@@ -441,6 +441,54 @@ pub(crate) fn client_part_of(
     ask(f, state, &text, data).map(engine_part)
 }
 
+/// Block entity `entity` came into its level: a registered block's part turns as it was saved.
+pub(crate) fn entity_came(
+    host: &mut dyn crate::platform::ServerHost,
+    entity: crate::platform::BlockEntityRef,
+) {
+    let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
+        return;
+    };
+    let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+        return;
+    };
+    let Some(dim) = level_index(&dimension) else {
+        return;
+    };
+    let Some(state) = level.block_state(&*host, pos) else {
+        return;
+    };
+    let Some(text) = host.block_state_string(state) else {
+        return;
+    };
+    let Some(f) = part_fn(super::states::split(&text).0) else {
+        return;
+    };
+    let chunk = [pos[0] >> 4, pos[2] >> 4];
+    if super::contraptions::log::awaited(dim, chunk) {
+        return;
+    }
+    super::ensure_column(host, &dimension, chunk);
+    let data = entity.data(&*host).unwrap_or_default();
+    let part = ask(f, state, &text, &data);
+    with_world(|w| {
+        // Java's load shapes nothing: Create's drives beside it keep their saved chain.
+        w.set_addon_part_quietly(dim, pos, part.map(engine_part));
+        if let Some(part) = part {
+            super::kinetics::restore_addon_state(w, dim, pos, &data);
+            w.dims[dim]
+                .kinetics
+                .set_propagation(pos, part.propagation.into_iter().flatten());
+            // Like Create's sources (`GeneratingKineticBlockEntity`), a generating part
+            // tells its clients the speed it generates after the solve, for the goggles. The
+            // engine says when it changes after that.
+            if part.generated != 0.0 || part.capacity != 0.0 {
+                w.dims[dim].generator_changes.push(pos);
+            }
+        }
+    });
+}
+
 /// Create's part on a registered block's block entity type.
 struct AddonKinetics;
 
@@ -455,43 +503,7 @@ impl BlockEntityPart for AddonKinetics {
             return;
         };
         super::told::loaded(&*host, entity);
-        let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
-            return;
-        };
-        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
-            return;
-        };
-        let Some(dim) = level_index(&dimension) else {
-            return;
-        };
-        let Some(state) = level.block_state(&*host, pos) else {
-            return;
-        };
-        let Some(text) = host.block_state_string(state) else {
-            return;
-        };
-        let Some(f) = part_fn(super::states::split(&text).0) else {
-            return;
-        };
-        super::ensure_column(host, &dimension, [pos[0] >> 4, pos[2] >> 4]);
-        let data = entity.data(&*host).unwrap_or_default();
-        let part = ask(f, state, &text, &data);
-        with_world(|w| {
-            // Java's load shapes nothing: Create's drives beside it keep their saved chain.
-            w.set_addon_part_quietly(dim, pos, part.map(engine_part));
-            if let Some(part) = part {
-                super::kinetics::restore_addon_state(w, dim, pos, &data);
-                w.dims[dim]
-                    .kinetics
-                    .set_propagation(pos, part.propagation.into_iter().flatten());
-                // Like Create's sources (`GeneratingKineticBlockEntity`), a generating part
-                // tells its clients the speed it generates after the solve, for the goggles. The
-                // engine says when it changes after that.
-                if part.generated != 0.0 || part.capacity != 0.0 {
-                    w.dims[dim].generator_changes.push(pos);
-                }
-            }
-        });
+        entity_came(host, entity);
     }
 
     /// `KineticBlockEntity.getUpdateTag`: the speeds its clients read and draw with.

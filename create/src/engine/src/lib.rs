@@ -137,6 +137,7 @@ pub mod states;
 pub mod station_map;
 pub mod steam;
 pub mod stock;
+pub mod structure_log;
 pub mod symmetry;
 pub mod tank;
 pub mod told;

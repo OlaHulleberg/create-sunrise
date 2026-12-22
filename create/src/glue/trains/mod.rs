@@ -338,6 +338,7 @@ pub(super) fn remove_car_cells(
         .map(|&(p, _)| p)
         .filter(|p| !refused.contains(p))
         .collect();
+    crate::glue::contraptions::log::touch(dim, taken.iter().copied());
     crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
     crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
     refused

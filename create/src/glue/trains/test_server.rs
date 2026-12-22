@@ -8,16 +8,16 @@ use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
 use crate::platform::prelude::*;
 use crate::platform::testing::{FakeHost, FakeJournal};
 use crate::platform::{
-    AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
-    BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    Compound, CreativeModeTabs, CreativeTabReadError, CriterionTest, DimensionKey, EntityRef,
-    EntitySpawn, EntityTypeKey, EntityUuid, FluidKey, FluidState, Hand, Hooks, Host, HostSide,
-    Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
-    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NbtDataType, NbtUpgradeError,
-    NeighbourUpdate, PlayerRef, PushReaction, Registrar, RegistrationContext, RegistryEntry,
-    RegistryName, RemovalReason, ServerHost, ServerTickPhase, SpawnBody, StackWriteError,
-    StartRidingRefusal, StateConstraint, Tag, TagKey, TagMembers, Tags, Text, TextFormError,
-    TransactionContext, TransactionScopeError, TriggerCriterionError,
+    AttachmentError, AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite,
+    BlockEntityRef, BlockKey, BlockShapeKind, BlockSide, BlockState, BlockStateError,
+    BlockStateRange, BlockUpdateFlags, Compound, CreativeModeTabs, CreativeTabReadError,
+    CriterionTest, DimensionKey, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidKey,
+    FluidState, Hand, Hooks, Host, HostSide, Identifier, ItemKey, ItemStack, ItemStackView,
+    LevelHost, LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry, MoveWriteError,
+    NbtDataType, NbtUpgradeError, NeighbourUpdate, PlayerRef, PushReaction, Registrar,
+    RegistrationContext, RegistryEntry, RegistryName, RemovalReason, ServerHost, ServerTickPhase,
+    SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, Tag, TagKey, TagMembers, Tags,
+    Text, TextFormError, TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -450,6 +450,11 @@ pub(in crate::glue) struct TestServer {
     /// Every subsystem is told of a write as it is made, as the game does in a player's action;
     /// otherwise only `Kinetics` is.
     pub(in crate::glue) tells_all: bool,
+    /// As in the game, a column's saved data is its own, and a block entity the mod itself gives
+    /// data loads nothing.
+    pub(in crate::glue) saves_apart: bool,
+    /// Each column's saved data, with [`Self::saves_apart`]: the SDK's fake has one for all.
+    columns: ColumnData,
     /// What the level's random draws from; nothing without one.
     pub(in crate::glue) random: Option<crate::platform::LegacyRandomSource>,
     /// What every entity looks at.
@@ -630,6 +635,8 @@ impl TestServer {
             held_notices: None,
             fluids: Vec::new(),
             tells_all: false,
+            saves_apart: false,
+            columns: ColumnData::default(),
             random: None,
             picked: None,
             chests: HashMap::new(),
@@ -1308,6 +1315,9 @@ impl TestServer {
         old_state: Option<BlockState>,
         new_state: BlockState,
     ) {
+        if crate::glue::contraptions::log::was_put_right(self.dim, pos, new_state) {
+            return;
+        }
         match &mut self.held_notices {
             // One for a cell, from what stood there before the first write to what does now.
             Some(held) => match held.iter_mut().find(|n| n.pos == pos) {
@@ -2252,8 +2262,32 @@ impl LevelBlockUpdatesBackendMut for TestServer {
     }
 }
 
+#[derive(Default)]
+struct ColumnData(HashMap<Option<[i32; 2]>, crate::platform::Attachments>);
+
+impl crate::platform::AttachmentHost for ColumnData {
+    fn validate_attachment(&self, _: &str, _: &str, _: bool) -> Result<(), AttachmentError> {
+        Ok(())
+    }
+
+    fn attachments(
+        &mut self,
+        holder: crate::platform::Holder,
+        _: crate::platform::AttachmentAccess,
+    ) -> Result<&mut crate::platform::Attachments, AttachmentError> {
+        let column = match holder {
+            crate::platform::Holder::Chunk(at) => Some(at),
+            _ => None,
+        };
+        Ok(self.0.entry(column).or_default())
+    }
+}
+
 impl ModStateHost for TestServer {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
+        if self.saves_apart {
+            return &mut self.columns;
+        }
         self.fake.attachments()
     }
 
@@ -2756,7 +2790,8 @@ impl BlockEntitiesBackend for TestServer {
     }
 
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
-        self.entity_data.get(&entity.fields().position).cloned()
+        let pos = entity.fields().position;
+        self.entity_data.get(&pos).cloned()
     }
 
     /// A Create block entity of the fake level declares no item slots, but those a test made
@@ -2995,7 +3030,10 @@ impl BlockEntitiesBackendMut for TestServer {
         {
             items.slots.fill(None);
         }
-        self.load_entity(pos, &data);
+        // The game tells the mod of no data the mod itself puts in.
+        if !self.saves_apart {
+            self.load_entity(pos, &data);
+        }
         Ok(true)
     }
 }
@@ -3122,6 +3160,19 @@ impl LevelChunksBackend for TestServer {
 
     fn chunk_loaded(&self, chunk: crate::platform::ChunkRef) -> bool {
         !self.unloaded.contains(&chunk.pos())
+    }
+
+    fn chunk_sections_with_block(
+        &self,
+        chunk: crate::platform::ChunkRef,
+        block: BlockKey,
+    ) -> Option<Vec<i32>> {
+        let of = self
+            .blocks
+            .iter()
+            .filter(|(p, state)| [p[0] >> 4, p[2] >> 4] == chunk.pos() && state.block() == block);
+        let sections: std::collections::BTreeSet<i32> = of.map(|(p, _)| p[1] >> 4).collect();
+        Some(sections.into_iter().collect())
     }
 
     fn level_is_loaded(&self, _: LevelRef, pos: [i32; 3]) -> bool {
@@ -3736,6 +3787,10 @@ impl LevelSpawningBackendMut for TestServer {
         spawn: &EntitySpawn,
     ) -> Option<EntityRef> {
         assert_eq!(spawn.body, SpawnBody::General);
+        // The one entity it has room for is a cart's rider, not what a structure is stood on by.
+        if kind == "create:stationary_contraption" {
+            return None;
+        }
         self.spawned.push(kind.to_owned());
         let rider = EntityRef::new(level.epoch(), 10);
         assert_eq!(self.rider.replace(rider), None);

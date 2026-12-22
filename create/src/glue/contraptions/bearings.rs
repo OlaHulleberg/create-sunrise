@@ -616,6 +616,7 @@ fn put_back(
     let place = |o| add(bearing, o);
     let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, place, |p| planned.contains(&p));
+    super::log::touch(lv.dim, [bearing]);
     let landed = put_back_over(lv, &blocks, written);
     let placed = Pose::translated(bearing.map(f64::from));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
@@ -847,6 +848,7 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         world.windmill_assembled(dim, pos, state, w);
         world.bearing_ticked(dim, pos, now);
     });
+    super::log::touch(dim, [pos]);
     show_windmill_changes(lv);
 }
 
@@ -1079,6 +1081,7 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
         stalled: false,
     };
     with_world(|world| world.bearing_assembled(dim, pos, w));
+    super::log::touch(dim, [pos]);
 }
 
 /// `ControlledContraptionEntity.disassemble` with its `StructureTransform`: each block turned
@@ -1109,6 +1112,7 @@ fn put_back_turned(
         .collect();
     let planned: HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, turn, |p| planned.contains(&p));
+    super::log::touch(lv.dim, [bearing]);
     let landed = put_back_over(lv, &turned, written);
     if axis != Axis::Y && contraption::clockwise_turns(quarter) != 0 {
         super::ropes::tipped(lv, &turned);
@@ -1399,6 +1403,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 actors::release(lv, key, at, &mut g.carried, |p| written.contains(&p));
                 draw::hide(lv, gantry_anchor(&g));
                 super::super::persist::mark_pos_unsaved(dim, g.start);
+                super::log::touch(dim, [g.start]);
             }
         }
     }
@@ -1517,6 +1522,7 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     show_gantry(lv, &g);
     super::super::persist::mark_pos_unsaved(dim, c);
     with_world(|w| w.dims[dim].gantries.push(g));
+    super::log::touch(dim, [c]);
 }
 
 /// A cell of the world and the block of a structure, as its offset, that enters it.
@@ -2045,6 +2051,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     };
     show_moving_piston(lv, pos, &moving, facing);
     with_world(|w| w.dims[dim].pistons.insert(pos, moving));
+    super::log::touch(dim, [pos]);
 }
 
 /// `tryDisassemble`: the structure goes back into the world at the nearest whole offset; the
@@ -2074,6 +2081,7 @@ fn put_back_piston(
     let grid = m.offset.round() as i32;
     let cells = piston_cells(pos, &m, facing);
     super::load_columns(lv, &cells);
+    super::log::touch(lv.dim, cells.iter().map(|c| c.0).chain([pos]));
     let origin = piston_world(m.anchor, [0; 3], facing, grid);
     let place = |l| add(origin, l);
     let planned: HashSet<[i32; 3]> = cells.iter().map(|(p, _)| *p).collect();

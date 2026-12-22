@@ -373,7 +373,17 @@ pub(crate) fn changed(
 /// The new block entity at `pos` was given `data`, as a copy or a loaded structure is: a pulley's
 /// names its rope.
 pub(crate) fn loaded(level: &dyn LevelHost, dim: usize, pos: [i32; 3], data: &Compound) {
-    let cells = Cells(|p| level.block_state(p));
+    given(|p| level.block_state(p), dim, pos, data);
+}
+
+/// [`loaded`], in a level whose blocks `state` tells.
+pub(super) fn given(
+    state: impl Fn([i32; 3]) -> Option<BlockState>,
+    dim: usize,
+    pos: [i32; 3],
+    data: &Compound,
+) {
+    let cells = Cells(state);
     if cells.part(pos) == Some(RopePart::Pulley) {
         let length = super::draw::resting(data);
         LOOSE.with_borrow_mut(|l| l.entry(dim).or_default().loaded(&cells, pos, length));

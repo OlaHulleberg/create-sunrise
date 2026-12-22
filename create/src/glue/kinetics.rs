@@ -1712,6 +1712,35 @@ pub fn shown_speeds(
         .map_or([0.0; 2], |d| client_speeds(&*host, &d))
 }
 
+/// Block entity `entity` came into its level: the engine reads it if it is of a block of Create's.
+pub(crate) fn entity_came(
+    host: &mut dyn crate::platform::ServerHost,
+    entity: crate::platform::BlockEntityRef,
+) {
+    let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
+        return;
+    };
+    let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+        return;
+    };
+    let Some(dim) = level_index(&dimension) else {
+        return;
+    };
+    let Some(state) = level.block_state(&*host, pos).and_then(states::id) else {
+        return;
+    };
+    let chunk = [pos[0] >> 4, pos[2] >> 4];
+    if super::contraptions::log::awaited(dim, chunk) {
+        return;
+    }
+    super::ensure_column(host, &dimension, chunk);
+    let data = entity.data(&*host).unwrap_or_default();
+    let block = with_world(|w| read_entity(w, dim, pos, state, &data)).flatten();
+    if block == Some(Block::SequencedGearshift) {
+        super::sequencer::loaded(&*host, dim, pos, entity);
+    }
+}
+
 /// The kinetic block entity: found by the world when it loads, drawn by its parts.
 struct KineticEntity;
 
@@ -1733,26 +1762,8 @@ impl BlockEntityPart for KineticEntity {
     }
 
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
-        let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
-            return;
-        };
-        let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
-            return;
-        };
-        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
-            return;
-        };
-        let Some(dim) = level_index(&dimension) else {
-            return;
-        };
-        let Some(state) = level.block_state(&*host, pos).and_then(states::id) else {
-            return;
-        };
-        super::ensure_column(host, &dimension, [pos[0] >> 4, pos[2] >> 4]);
-        let data = entity.data(&*host).unwrap_or_default();
-        let block = with_world(|w| read_entity(w, dim, pos, state, &data)).flatten();
-        if block == Some(Block::SequencedGearshift) {
-            super::sequencer::loaded(&*host, dim, pos, entity);
+        if let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) {
+            entity_came(host, entity);
         }
     }
 

@@ -9,6 +9,36 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures and crashes, stock links and gauges (branch `fix/structures-whole`, #1374, #1325, #1309, #1321), in game on Dev `814d486`
+
+Played on main `c3db96dc` and on the fix, on a dedicated server with a joined client and in single player. Scripts `border.py`, `lines.py`, `t8.py`, `vp.py`, `p9b.py`, `box.py`, `big.py` in `/root/orch/rig-torn8`; blocks,
+what they hold and what lies about counted by id, for the kills from the files on disk.
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| Pistons, bearings and gantries, 16 at once, each over a chunk border, with chests, a vault, a tank and a sign, driven at random; the game killed (`kill -9`), at once or right after a save; opened, landed, counted | server: 17 torn on disk in 4 kills, 18 wrong; single player: 22 in 5, 24 wrong | server: 51 torn in 18 kills, none wrong; single player: 13 in 9, none wrong |
+| Shafts, cogwheels, encased shafts and a gantry over a border, the motor's chunk from after it was taken away and the shafts' from before (put together from two saves) | all turn on without a motor, the gantry never lands (server) | all stop, the gantry lands (both modes) |
+| A chest, packager, stock links and gauges (networks, filters, amounts, promises, addresses) on a piston, a gantry, a bearing, a bearing on its side and a train; landed, then the network asked and an order packed; saved and reopened | links and gauges stay behind; after a bearing or a train the network is empty (server) | all come along and work, 20 of 20 checks in both modes; the player in survival without effects. A pair of joined gauges keeps the places it was joined to, as in Create |
+| A link or gauge lands first, planks after it in the same tick; a link or gauge on a standing one | not taken | each drops once, a gauge with its three panels |
+| A vanilla piston beside a placard, clipboard, peculiar bell, haunted bell | breaks them | doesn't move, as in Create (server) |
+| A toolbox with 9 diamonds and a shulker box with 3, refused by bedrock | the boxes lie there empty, all 21 diamonds beside them: nothing doubled (server) | the same code, not counted again |
+| 1,650 blocks on a piston, out and back: the second slowest of about 100 ticks, 12 moves | 55 to 95 ms | 58 to 94 ms |
+
+What the plays showed that the tests didn't: the game gives the mod a block entity's data without Create's own fields, so the first build's file had no moving structures in it; and a bearing's speed from the file broke it against
+a motor that turned the other way on disk. Both have a test now that fails without the fix. Blocks on a floor, wall or ceiling didn't turn about a level axis; links, gauges, levers and buttons now do (`StructureTransform`).
+
+By tests only: a structure a click lands is in the saved data at once (#1325). Not played: levers and buttons on a bearing on its side, #1309 on a pulley or elevator, windmills killed over a border, another mod's blocks.
+
+Not covered: structures on carts, item entities, what a structure breaks or picks up while it moves, elevator contacts. #1350 (blocks missing after a stop under load) isn't this fault: in the kept world whole chunks hold their
+state from one autosave, and no structure landed there.
+
+Loading 41,000 turning shafts takes 27 to 28 ms on main and 27 to 30 ms on the committed code, the tick after it 31 to 32 ms on both (engine, release build, best of 15, three runs, other work on the machine).
+
+The committed code was played once more at the end: 4 kills over a border in each mode, none wrong; the shafts and gantry without a motor; links and gauges, 20 of 20 in both modes. One single player run before that had 19 of 20: the
+script had asked the second link's empty network, as the first had landed on a wall; the order packed in that run too. The bearings had landed at whatever angle they were at; stopped by time they land a quarter round, twice in each mode, both bearings right.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1708 and 4 (8 ignored), engine 2106 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
+
 ## What a structure sets down (branch `fix/landing`, #1351, #1043, #957, #1056, #1014, #863), in game on Dev `814d486`
 
 Played on main `6101b1ac` and on the fix, at the end again in full on the fix over `186ad63d`, on a dedicated server with a joined client and in single player. Scripts `land.py` (bearings) and `movers.py` in `/root/orch/rig-land9`; items counted by id and
@@ -73,7 +103,7 @@ A chest, barrel or depot with an item of a removed mod taken by a structure and 
 The first row is a fault `0035e32c` brought in: main leaves another kind's landing to the game (by its code, not played here).
 
 In single player only: a furnace, brewing stand, campfire, shelf and basin with an unknown item; of the pairs, a deployer, depot, stopped cannon with items, arm, redstone link, basin and tank; one landing on anything but the package blocks, ticker, gauge and cloth. The rest was played in both modes, with the same results.
-A stock link or gauge isn't taken by a structure, on either build (its push reaction), so neither can land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
+A stock link or gauge wasn't taken by a structure on either build (#1374, mended since), so neither could land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
 
 By tests only: a block with an unknown item that can't be broken, a gauge losing the link joined to it, a cannon whose block goes in its own tick, stacks a block refuses back. Each part taken out fails its test, but for two that change nothing that shows: the guard
 in `empty_slots` against writing over an unknown item, as only slots that could be read are written, and `packages` answering that it handled the break.

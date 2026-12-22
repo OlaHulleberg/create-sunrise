@@ -119,6 +119,7 @@ pub(crate) mod interface;
 pub(crate) mod kept;
 mod landed_on;
 pub(super) mod lifts;
+pub(crate) mod log;
 pub(crate) mod lost_hands;
 pub(crate) use lifts::hanging_rope;
 pub(crate) mod mounted_menu;
@@ -195,6 +196,7 @@ impl Subsystem for Contraptions {
 
     fn world_opened(&self, host: &mut dyn crate::platform::ServerHost) {
         poles::check(&*host);
+        log::world_opened(&*host);
         ropes::world_opened(&*host);
     }
 
@@ -206,6 +208,7 @@ impl Subsystem for Contraptions {
         mounted_menu::forget();
         carried::forget();
         kept::forget();
+        log::forget();
         lost_hands::forget();
     }
 
@@ -213,7 +216,16 @@ impl Subsystem for Contraptions {
         lost_hands::world_save_start(&*overworld.host);
     }
 
+    fn level_turn_begins(&self, lv: &mut ServerLevel<'_>) {
+        log::put_right(lv);
+    }
+
+    fn world_saved(&self, _overworld: &mut ServerLevel<'_>, flushed: bool) {
+        log::world_saved(flushed);
+    }
+
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+        log::chunk_load(lv.dim, chunk, data);
         bearings::chunk_load(lv, data);
         lifts::chunk_load(lv, data);
         kept::chunk_load(lv, chunk, data);
@@ -232,6 +244,7 @@ impl Subsystem for Contraptions {
         actors::glue_chunk_save(lv.dim, chunk, data);
         bearings::gantries_save(lv, chunk, data);
         kept::chunk_data_save(lv.dim, chunk, data);
+        log::chunk_data_save(lv.dim, chunk, data);
     }
 
     /// The bearings', pistons', gantries', clocks', pulleys' and elevators' `write` (with the
@@ -1196,6 +1209,7 @@ pub(crate) fn put_back_blocks_with_flags(
     blocks: &[([i32; 3], u32)],
     flags: BlockUpdateFlags,
 ) -> std::collections::HashSet<[i32; 3]> {
+    log::touch(lv.dim, blocks.iter().map(|b| b.0));
     land_blocks(&mut Cells { lv, flags }, blocks)
 }
 
@@ -1651,6 +1665,7 @@ fn remove_cells_leaving(
             .map(|&(p, _)| p)
             .filter(|p| !refused.contains(p))
             .collect();
+        log::touch(lv.dim, taken.iter().copied());
         for p in &taken {
             lv.update_signal_neighbors(*p);
         }
@@ -2191,7 +2206,7 @@ fn clicker(host: &dyn ServerHost, click: &BlockClick<'_>) -> Clicker {
     }
 }
 
-/// Runs `f` in the level a click was in.
+/// Runs `f` in the level a click was in, and publishes what a structure took or set down.
 fn in_click_level<R>(
     host: &mut dyn ServerHost,
     click: &BlockClick<'_>,
@@ -2199,7 +2214,9 @@ fn in_click_level<R>(
 ) -> Option<R> {
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
-    Some(f(&mut lv))
+    let done = f(&mut lv);
+    log::publish_landed(&mut lv);
+    Some(done)
 }
 
 #[cfg(test)]
@@ -2212,6 +2229,8 @@ mod carried_parts_tests;
 mod carried_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod removed_tests;
 #[cfg(test)]

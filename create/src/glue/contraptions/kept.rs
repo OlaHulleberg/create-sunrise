@@ -223,6 +223,44 @@ pub(crate) fn chunk_load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compo
     }
 }
 
+fn listed(data: &mut Compound, change: impl FnOnce(&mut Vec<i64>)) {
+    let mut ids = match data.remove(&LANDED.into()) {
+        Some(Tag::LongArray(ids)) => ids,
+        _ => Vec::new(),
+    };
+    change(&mut ids);
+    if !ids.is_empty() {
+        data.insert(LANDED.into(), Tag::LongArray(ids));
+    }
+}
+
+/// The structures `ids` landed for good: a column's `data` neither has them waiting nor names
+/// them. Whether it did.
+pub(super) fn landed_since(data: &mut Compound, ids: &BTreeSet<i64>) -> bool {
+    let before = data.clone();
+    if let Some(Tag::List(mut list)) = data.remove(&REMOVED.into()) {
+        list.retain(|t| match t {
+            Tag::Compound(c) => {
+                !matches!(c.get(&ID.into()), Some(Tag::Long(id)) if ids.contains(id))
+            }
+            _ => true,
+        });
+        let waiting = (!list.is_empty()).then_some(Tag::List(list));
+        crate::glue::put_or_remove(data, REMOVED, waiting);
+    }
+    listed(data, |named| named.retain(|id| !ids.contains(id)));
+    *data != before
+}
+
+/// A column's `data` names the changes `ids` of trains.
+pub(super) fn name_landed(data: &mut Compound, ids: impl Iterator<Item = i64>) {
+    listed(data, |named| {
+        named.extend(ids);
+        named.sort_unstable();
+        named.dedup();
+    });
+}
+
 /// The structures column `chunk` came in naming as landed there stay named.
 pub(super) fn chunk_data_save(dim: usize, chunk: [i32; 2], data: &mut Compound) {
     let ids = with_world(|w| w.dims[dim].on_disk.landed_in(chunk).to_vec()).unwrap_or_default();
@@ -319,6 +357,7 @@ pub(crate) fn leave_out(
 /// landed there already, the rest lands.
 pub(super) fn landing(lv: &mut ServerLevel<'_>, r: &mut RemovedAnchor) {
     let (dim, id) = (lv.dim, r.id);
+    super::log::touch_removed(dim, r.pos, id);
     RECORDS.with_borrow_mut(|m| m.remove(&id));
     if with_world(|w| w.dims[dim].on_disk.holds(id)) != Some(true) {
         with_world(|w| w.dims[dim].on_disk.landed(id, BTreeSet::new()));
