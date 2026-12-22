@@ -2069,6 +2069,7 @@ mod tests {
                 resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
                 let id = block_entity_type_key("create:kinetic").unwrap();
                 let level = s.level().level;
+                crate::glue::world::note_level(level, 0);
                 let track = create_engine::Block::Track;
                 let laid = Saved {
                     to: FAR,
@@ -2098,7 +2099,8 @@ mod tests {
                 };
                 let ends = [
                     ("nothing", Some(AIR.to_owned()), false),
-                    ("a plain track", Some(stock("zo", false)), false),
+                    ("a plain track across it", Some(stock("xo", false)), false),
+                    ("a plain track along it", Some(stock("zo", false)), true),
                     ("a track holding curves", Some(stock("zo", true)), true),
                     (
                         "an inactive material's plain track",
@@ -2241,6 +2243,267 @@ mod tests {
                         .map(|c| c.to)
                         .collect();
                     assert_eq!(ends, vec![FAR], "{end}: saved");
+                }
+            },
+        );
+    }
+
+    /// #1323: a curve the track that draws it lists is kept between a track holding curves and a
+    /// plain one along it, which is made to hold it, in whatever order the two columns and the
+    /// railway's file come in. One only the file has goes (#1305).
+    #[test]
+    fn a_listed_curve_to_a_plain_track_is_kept_and_one_only_the_railway_has_is_not() {
+        use super::super::tracks::validate_loaded;
+        use crate::glue::entity_data::{known, note_loaded};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const FAR: [i32; 3] = [24, 64, 8];
+        const TRACK: create_engine::Block = create_engine::Block::Track;
+        material_world(
+            "glue::trains::track_materials::tests::a_listed_curve_to_a_plain_track_is_kept_and_one_only_the_railway_has_is_not",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                crate::glue::world::note_level(level, 0);
+                let laid = Saved {
+                    to: FAR,
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                let listing = |curves: &[Saved]| {
+                    Compound::from([
+                        ("Connections".into(), saved::curves_to_nbt(curves)),
+                        ("create:fields".into(), Tag::Byte(1)),
+                    ])
+                };
+                let lists = Some(listing(std::slice::from_ref(&laid)));
+                let lists_none = Some(listing(&[]));
+                let (on, off) = (stock("xo", true), stock("xo", false));
+                let (far_on, far_off) = (stock("zo", true), stock("zo", false));
+                let cases = [
+                    ("listed, far end plain", &on, &far_off, &lists, true),
+                    ("listed by the plain end", &off, &far_on, &lists, true),
+                    ("listed, both plain", &off, &far_off, &lists, false),
+                    ("listed, far end across", &on, &off, &lists, false),
+                    ("not listed", &on, &far_off, &lists_none, false),
+                    ("no data read", &on, &far_off, &None, false),
+                    ("no data read, near plain", &off, &far_on, &None, false),
+                ];
+                let orders = ["raf", "rfa", "arf", "afr", "fra", "far"];
+                for (case, near, far, data, kept) in cases {
+                    for order in orders {
+                        let when = format!("{case}, {order}");
+                        with_world(|w| {
+                            w.railway = Default::default();
+                            w.dims[0] = Default::default();
+                        });
+                        crate::glue::entity_data::clear();
+                        crate::glue::forget_columns();
+                        persist::clear();
+                        s.place(A, near);
+                        s.place(FAR, far);
+                        s.set_entity_kind(A, id);
+                        for comes in order.chars() {
+                            match comes {
+                                'r' => {
+                                    if !known(0, A, TRACK) {
+                                        with_world(|w| {
+                                            w.dims[0].track_curves.restore(laid.clone());
+                                        });
+                                    }
+                                    validate_loaded(&mut s.level());
+                                }
+                                'a' => match data {
+                                    Some(data) => {
+                                        note_loaded(level, A, TRACK, data.clone());
+                                        crate::glue::load_entities(&mut s.level());
+                                    }
+                                    None => {
+                                        crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
+                                    }
+                                },
+                                _ => crate::glue::ensure_column_in(&mut s.level(), [1, 0]),
+                            }
+                            if case == "listed, far end plain" && order.starts_with('r') {
+                                let c = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                                assert_eq!(c, Some(true), "{when}: there all along");
+                            }
+                        }
+                        let have = with_world(|w| {
+                            let c = &w.dims[0].track_curves;
+                            assert!(c.dropped.is_empty(), "{when}");
+                            c.connected(A, FAR)
+                        });
+                        assert_eq!(have, Some(kept), "{when}");
+                        let lv = s.level();
+                        let turned = |p, was: &str| {
+                            let state = lv.block_state(p).unwrap();
+                            let turn = super::super::property(&*lv.host, state, "turn");
+                            let turn = turn.as_deref() == Some("true");
+                            assert_eq!(turn, kept || was.contains("turn=true"), "{when}: {p:?}");
+                        };
+                        turned(A, near);
+                        turned(FAR, far);
+                    }
+                }
+            },
+        );
+    }
+
+    /// #1315: `/data` gives a track that stands there the curves it names and no others, a plain
+    /// far end along one made to hold it.
+    #[test]
+    fn data_merged_into_a_track_is_kept_as_for_a_placed_one() {
+        use crate::glue::entity_data::note_loaded;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const B: [i32; 3] = [8, 64, 8];
+        const C: [i32; 3] = [8, 64, -8];
+        const ACROSS: [i32; 3] = [8, 64, 12];
+        material_world(
+            "glue::trains::track_materials::tests::data_merged_into_a_track_is_kept_as_for_a_placed_one",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                s.place(A, &stock("xo", true));
+                s.place(B, &stock("zo", true));
+                s.place(C, &stock("zo", false));
+                s.place(ACROSS, &stock("xo", false));
+                s.set_entity_kind(A, id);
+                let to = |to| Saved {
+                    to,
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                with_world(|w| w.dims[0] = Default::default());
+                crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
+                crate::glue::ensure_column_in(&mut s.level(), [0, -1]);
+                with_world(|w| w.dims[0].track_curves.add(to(B)));
+                let data = Compound::from([
+                    (
+                        "Connections".into(),
+                        saved::curves_to_nbt(&[to(C), to(ACROSS)]),
+                    ),
+                    ("create:fields".into(), Tag::Byte(1)),
+                ]);
+                let level = s.level().level;
+                note_loaded(level, A, create_engine::Block::Track, data);
+                crate::glue::load_entities(&mut s.level());
+                with_world(|w| {
+                    let c = &w.dims[0].track_curves;
+                    assert_eq!(c.drawn_from(A), vec![to(C)]);
+                    assert!(c.dropped.is_empty());
+                });
+                let lv = s.level();
+                let state = lv.block_state(C).unwrap();
+                let turn = super::super::property(&*lv.host, state, "turn");
+                assert_eq!(turn.as_deref(), Some("true"));
+            },
+        );
+    }
+
+    /// #1323: a curve whose other end is printed later, in another column, is written into the data
+    /// of the track that draws it. Saved without that by an older version, it is still among those
+    /// the track drew: kept where both its ends hold curves, and not where one is plain.
+    #[test]
+    fn a_curve_joined_by_a_later_print_is_in_its_track_s_data() {
+        use crate::glue::entity_data::{merged, note_loaded, read_keys};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const B: [i32; 3] = [8, 64, 8];
+        const FAR: [i32; 3] = [24, 64, 8];
+        const TRACK: create_engine::Block = create_engine::Block::Track;
+        material_world(
+            "glue::trains::track_materials::tests::a_curve_joined_by_a_later_print_is_in_its_track_s_data",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                crate::glue::world::note_level(level, 0);
+                let near = curve(STOCK_MATERIAL, false);
+                let late = Saved {
+                    to: FAR,
+                    ..near.clone()
+                };
+                let both = [near.clone(), late.clone()];
+                let list = |list: Tag| {
+                    Compound::from([
+                        ("Connections".into(), list),
+                        ("create:fields".into(), Tag::Byte(1)),
+                    ])
+                };
+                let ends = |data: &Compound| {
+                    let curves = saved::curves_of(data.get(&"Connections".into()));
+                    curves.iter().map(|c| c.to).collect::<Vec<_>>()
+                };
+                let fresh = || {
+                    with_world(|w| w.dims[0] = Default::default());
+                    crate::glue::entity_data::clear();
+                    crate::glue::forget_columns();
+                    persist::clear();
+                };
+                fresh();
+                s.place(A, &stock("xo", true));
+                s.place(B, &stock("zo", true));
+                s.set_entity_kind(A, id);
+                for column in [[0, 0], [1, 0]] {
+                    crate::glue::ensure_column_in(&mut s.level(), column);
+                }
+                merged(&s.level(), A, TRACK, &list(saved::curves_to_nbt(&both)));
+                crate::glue::load_entities(&mut s.level());
+                persist::publish(&mut s.level());
+                let saved = |s: &mut TestServer| {
+                    persist::publish(&mut s.level());
+                    read_keys(level, A, TRACK, &["Connections"], 1 << 20).unwrap()
+                };
+                assert_eq!(ends(&saved(s)), [B]);
+                s.place(FAR, &stock("zo", true));
+                s.set_entity_kind(FAR, id);
+                let copy = list(Tag::List(vec![saved::secondary_to_nbt(&late)]));
+                merged(&s.level(), FAR, TRACK, &copy);
+                crate::glue::load_entities(&mut s.level());
+                assert_eq!(ends(&saved(s)), [B, FAR]);
+
+                let cases = [
+                    ("true", true),
+                    ("true", false),
+                    ("false", true),
+                    ("false", false),
+                ];
+                for (far, far_first) in cases {
+                    let kept = if far == "true" { vec![B, FAR] } else { vec![B] };
+                    fresh();
+                    s.place(FAR, &stock("zo", far == "true"));
+                    if far_first {
+                        crate::glue::ensure_column_in(&mut s.level(), [1, 0]);
+                    }
+                    let data = list(saved::curves_to_nbt(std::slice::from_ref(&near)));
+                    let mut old = data.clone();
+                    old.insert(
+                        super::super::tracks::CURVES.into(),
+                        saved::curves_to_nbt(&both),
+                    );
+                    s.entity_data.insert(A, old);
+                    note_loaded(level, A, TRACK, data.clone());
+                    crate::glue::load_entities(&mut s.level());
+                    if !far_first {
+                        with_world(|w| w.mark_unsaved(0, A));
+                        let there = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                        assert_eq!((there, ends(&saved(s))), (Some(true), vec![B]));
+                        crate::glue::ensure_column_in(&mut s.level(), [1, 0]);
+                    }
+                    let have = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                    assert_eq!(have, Some(far == "true"), "far end {far}");
+                    assert_eq!(ends(&saved(s)), kept, "far end {far}");
+                    // `/data` then takes it off.
+                    note_loaded(level, A, TRACK, data);
+                    crate::glue::load_entities(&mut s.level());
+                    let have = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                    assert_eq!(have, Some(false), "far end {far}, changed since");
                 }
             },
         );

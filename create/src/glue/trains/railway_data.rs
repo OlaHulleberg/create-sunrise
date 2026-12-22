@@ -102,9 +102,9 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let levels = with_world(|w| w.dims.len()).unwrap_or(0);
     for dim in 0..levels {
         if let Some(id) = super::super::world::level_id(dim)
-            && let Some(at) = ServerLevel::new(&mut *lv.host, &id)
+            && let Some(mut at) = ServerLevel::new(&mut *lv.host, &id)
         {
-            super::tracks::validate_loaded(&at);
+            super::tracks::validate_loaded(&mut at);
         }
     }
     super::station_map::forget_maps();
