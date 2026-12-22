@@ -224,7 +224,7 @@ API, and remove it once the API has it and the port uses it.
 - **Which block entity a drawing distance is asked for**: `BlockEntityViewDistanceEvent` names the block alone, not its
   state, place or data. Create's plain tracks have no block entity, but here they do, so to draw curves 192 blocks away
   (`TrackRenderer.getViewDistance`) every plain track within that is looked at each frame as well: about 1.5 ms of CPU
-  a frame for 5,000 of them. The block's state would do.
+  a frame for 5,000 of them. The block's state would do. Filed: [sunrise#8481](https://github.com/sunrise-org/sunrise/issues/8481).
 - **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
   sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
   `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
