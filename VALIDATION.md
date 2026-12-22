@@ -9,6 +9,15 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon train conductors, after the review of #1382 (branch `fix/conductor-api`)
+
+The review played #1382 with an addon of its own, in single player and on a server with two clients. It worked, with two faults:
+
+- A client drew the state a callback returned, but clicked on the block's old outline: on empty air above a block that had become a slab. The train is now sent whole after such a change.
+- Conductors were counted again from the blocks as a train loaded. Whose own callback had returned a state `is_valid` refuses no longer conducted after a reopen. The count from assembly is saved now (`block_conductors`), as Create saves `FrontBlazeConductor`; a save without it is counted from the blocks as before.
+
+`an_addon_conductor_counts_for_carriages_handles_clicks_and_updates_its_state` covers both and fails without either.
+
 ## Addon API: press cycles, after the review of #1379 (branch `fix/press-api`)
 
 The review played #1379 with an addon block of its own in single player and on a dedicated server with a joined client (`/root/orch/rig-rv1379`): the bottom of the cycle is seen exactly once at 1, 16, 64, 256 and -32 rpm, and the
@@ -15659,3 +15668,96 @@ Not tested in game: an actual block-entity removal hook calling `clear_press_bas
 mid-cycle, a dedicated server, or a client renderer reading the moving head (covered only by the
 engine/glue tests and Create's existing press cycle sync). `cargo sunrise-mod check` was run with
 the standard local copy/symlink workaround rather than the shared `.sunrise` link.
+
+## Addon API: train conductors (branch `feat/api-conductor-interactions`), in game on Dev `814d486`
+
+`create::api::trains::conductors` exposes Create's `ConductorBlockInteractionBehavior` to an addon block:
+
+- `register_conductor(r, block, is_valid, on_schedule_update)` registers `block`; registering the
+  same block again replaces its callbacks. A malformed id is refused with
+  `RegisterError::InvalidId`, and one in `create:` or `minecraft:` with
+  `RegisterError::ReservedNamespace`.
+- `ConductorCheckFn` is `is_valid` (`ConductorBlockInteractionBehavior.isValidConductor`), asked on
+  the server during carriage assembly and saved-train load to count the block beside train
+  controls, and on each main-hand click on the block on a carriage. A valid conductor drives the
+  train on its side and takes Create's standard conductor clicks: hand over a held
+  `create:schedule`, continue a driver-paused train, take the schedule back with an empty hand,
+  with the usual messages, sounds and advancement. A refused state is not counted and its click
+  takes the ordinary carriage path (for example a moving interaction or storage).
+- The optional `ScheduleUpdateFn` maps to `ConductorBlockInteractionBehavior.onScheduleUpdate`
+  and its `blockStateSetter`: called with `has_schedule = true` before a click sets a handed-over
+  schedule, and with `has_schedule = false` after a click removes the schedule (including an
+  auto-schedule and a paused entry that cannot run). `ScheduleUpdate` carries `has_schedule`, the
+  block's current carriage `state`, `host()`, and `with_property(name, value)`. A returned state
+  of the same block is written into the carriage's blocks and saved; `None` or another block
+  leaves it. Schedules changed elsewhere (station, screen, commands) do not call it.
+- Callbacks run under `Role::Conductor` (`"train conductor"`): a panic in either drops the whole
+  conductor registration until restart/re-registration, and a panicking update callback still
+  lets the schedule change happen.
+
+`create/src/glue/trains/conductor.rs` adds the addon conductor registry, predicate check, click
+updates and carriage state write; `create/src/glue/addon_calls.rs` adds the `Conductor` role;
+`docs/addon-conductor-interactions.md`, `docs/addon-api.md` §5 and `docs/addon-contraptions.md`
+document it. New glue tests
+`an_addon_conductor_counts_for_carriages_handles_clicks_and_updates_its_state` and
+`a_panicking_addon_conductor_is_dropped_and_re_registering_restores_it` cover registration
+errors, replacement, valid/invalid states beside controls, saved-train reload counting, hand
+over/refuse/continue/take back callbacks and state writes, the blocked-paused branch, panics in
+both callbacks dropping the registration, and re-registration restoring it.
+
+Checks on this worktree off `origin/main` `fc37d059` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1708 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (with a copied `.sunrise`; symlink refused) | Pass; 6364 API items, made for 814d486, usual generated-data and field-by-field warnings only |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2105 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; registry outputs check clean |
+
+Single player, world `ConductorSP` (a copy of `ScheduleCopy2SP` with its schedules cleared and
+probe blocks added to train 0's car: two active `conductorprobe:cap` blocks beside the controls at
+local `(-2, 2, 0)` and `(2, 2, 0)`, plus an inactive `conductorprobe:cap[active=false]` at
+`(-4, 2, 0)` beside an extra controls block), native image
+`native-814d486-94ce51a2db90` built with a temporary `conductorprobe` mod (not committed). The
+probe registered a `never_valid`/`first_update` pair for `conductorprobe:cap` and immediately
+replaced it with a predicate reading `active` and a callback logging `has_schedule` and returning
+`occupied = has_schedule`; it gave the player a "Hold" rename schedule in hotbar slot 0 and a
+destination `Beta` schedule in slot 1.
+
+- **Registration:** logged `first=Ok(()) replaced=Ok(()) invalid=Err(InvalidId { block: "bad" })
+  create=Err(ReservedNamespace { block: "create:blaze_burner" })
+  minecraft=Err(ReservedNamespace { block: "minecraft:stone" })`.
+- **Loaded train and replacement:** at t=0 the load asked the active predicate for both active
+  caps (`active=Some("true") -> true`) and the inactive one (`Some("false") -> false`);
+  `create_debug railway` showed train 12 at `[11.5, 200.0, 0.5]` with `conductors [[true, true]]`
+  (train 13 without caps `[[false, false]]`). The first `never_valid` predicate had been
+  replaced (it would have counted nothing).
+- **Invalid state click:** clicking the inactive cap while holding the "Hold" schedule logged
+  `valid ... active=Some("false") -> false` at t=638 with no update callback, no schedule on the
+  train and the schedule still in hand.
+- **Hand over and callback:** clicking an active cap at `[9.5, 203.5, 0.5]` with the "Hold"
+  schedule logged at t=752:
+  `valid ... cap[active=true,occupied=false] -> true` and
+  `update has_schedule=true state=...cap[active=true,occupied=false] next=...cap[active=true,occupied=true]`;
+  the action bar said "Train is now following this Schedule" and the held stack was consumed.
+- **Take back, written state and return:** an empty-hand click logged at t=1077 the predicate on
+  `cap[active=true,occupied=true]` (the state written by the previous callback) and
+  `update has_schedule=false state=...cap[active=true,occupied=true] next=...cap[active=true,occupied=false]`;
+  the action bar said "Schedule retrieved from Train" and the "Hold" schedule came back in hand
+  with `Progress:1`.
+- **Driving the train:** selecting the destination-`Beta` schedule and clicking the active cap
+  logged at t=1225 `valid ... cap[active=true,occupied=false] -> true` and
+  `update has_schedule=true ... next=...cap[active=true,occupied=true]`; the train entered
+  `InTransit`, moved from `x=11.5` to `12.52` (speed `-0.120`, nav to Beta `22.98`) and later to
+  `x=35.53` at `PostTransit station Beta` (`[36, 200, 1]`), with `conductors [[true, true]]`
+  throughout. No `FIRST` (replaced) callback or predicate logged at any point.
+
+No probe errors or panics appeared in the game log; the client quit cleanly.
+
+Not tested in game: assembling a train with an addon conductor at a station (the saved-train load
+path and `block_conductors` unit tests cover counting), auto-schedule update callbacks, a paused
+train's continue click, the `Unrunnable` branch, panic dropping and re-registration (all covered
+by the glue tests), visual client sync of a changed state (the probe's glass states render alike;
+server state was verified by the callback seeing the previous write), or a dedicated server.

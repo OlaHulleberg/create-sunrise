@@ -1115,6 +1115,128 @@ pub mod schedule {
     }
 }
 
+/// Addon train conductor blocks (`ConductorBlockInteractionBehavior`).
+///
+/// A block registered here conducts a train when it stands on a carriage beside the train's
+/// controls, as a lit blaze burner does, and its carriage clicks hand a schedule to the train,
+/// continue it when paused, or take the schedule back. The conductor's `is_valid` decides per
+/// state; the optional `on_schedule_update` lets the block change its own state on the carriage
+/// when a schedule is handed over or taken back. See `docs/addon-conductor-interactions.md`.
+pub mod conductors {
+    use crate::platform::{BlockState, Host, HostBlockStates, Registrar, ServerHost};
+
+    /// Why [`register_conductor`] refused a block id.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RegisterError {
+        /// Not a `namespace:path` block id.
+        InvalidId { block: String },
+        /// In `create:` or `minecraft:`, which addons can't register conductors in.
+        ReservedNamespace { block: String },
+    }
+
+    impl std::fmt::Display for RegisterError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::InvalidId { block } => write!(f, "`{block}` is not a namespaced block id"),
+                Self::ReservedNamespace { block } => write!(
+                    f,
+                    "`{block}` is in a namespace another mod can't register conductors in"
+                ),
+            }
+        }
+    }
+
+    impl std::error::Error for RegisterError {}
+
+    /// Whether a block state acts as a train conductor
+    /// (`ConductorBlockInteractionBehavior.isValidConductor`).
+    ///
+    /// Asked on the server when a carriage is assembled, and on each main-hand click on the block
+    /// on a carriage. The count from assembly is saved with the train: a state it refuses later
+    /// takes no clicks, but the block goes on conducting. It is asked while Create assembles a
+    /// train, or reads one from before this was saved, so it must be pure and quick: change nothing and call no `create::api` write. If it panics, the
+    /// whole conductor registration is dropped ([`crate::api`]) and the block conducts none.
+    pub type ConductorCheckFn = fn(&dyn Host, BlockState) -> bool;
+
+    /// A conductor block on a carriage told what its train's schedule did
+    /// (`ConductorBlockInteractionBehavior.onScheduleUpdate`).
+    #[non_exhaustive]
+    pub struct ScheduleUpdate<'a> {
+        host: &'a dyn ServerHost,
+        /// `true` when a clicked schedule item is about to be handed to the train, which has none
+        /// yet, `false` when the train's schedule was taken back.
+        pub has_schedule: bool,
+        /// The block's state on the carriage before any change.
+        pub state: BlockState,
+    }
+
+    impl<'a> ScheduleUpdate<'a> {
+        pub(crate) fn new(host: &'a dyn ServerHost, has_schedule: bool, state: BlockState) -> Self {
+            Self {
+                host,
+                has_schedule,
+                state,
+            }
+        }
+
+        /// The server, for reads through the mod API and the host.
+        pub fn host(&self) -> &'a dyn ServerHost {
+            self.host
+        }
+
+        /// [`Self::state`] with property `name` set to `value` (`BlockState.with`), `None` when
+        /// the block has no such property or value.
+        pub fn with_property(&self, name: &str, value: &str) -> Option<BlockState> {
+            self.state.with(&self.host.block_states(), name, value).ok()
+        }
+    }
+
+    /// Returns the state to put on the carriage after a schedule change, or `None` to leave it
+    /// (`ConductorBlockInteractionBehavior.onScheduleUpdate`'s `blockStateSetter`).
+    ///
+    /// Only a state of the same block is applied; clients receive the carriage's new state on
+    /// its next sync. If it panics, the whole conductor registration is dropped
+    /// ([`crate::api`]) and the schedule change still happens.
+    pub type ScheduleUpdateFn = fn(&ScheduleUpdate<'_>) -> Option<BlockState>;
+
+    /// Registers `block` as a train conductor (`ConductorBlockInteractionBehavior`). Call it at
+    /// registration, in `Hooks::register` (both sides is fine; the server asks the callbacks).
+    /// Registering the same block again replaces its callbacks.
+    ///
+    /// The block's states act as conductors where [`ConductorCheckFn`] returns `true`: a valid
+    /// conductor beside train controls on a carriage drives the train and gives its carriage
+    /// clicks Create's standard schedule interactions (hand a held `create:schedule` over,
+    /// continue a train its driver paused, take the schedule back with an empty hand, with the
+    /// usual messages, sounds and advancement). A state for which `is_valid` returns `false` is
+    /// not a conductor, and its clicks take the ordinary carriage path (for example a
+    /// [`register_moving_interaction`](crate::api::contraptions::register_moving_interaction)
+    /// registered for the block).
+    ///
+    /// The optional `on_schedule_update` is called when a carriage click hands the train a
+    /// schedule (`has_schedule = true`, before the schedule is set) or took one back
+    /// (`has_schedule = false`, including an auto-schedule); its returned state is set on the
+    /// carriage block when it is of the same block, as the `blockStateSetter` argument's
+    /// consumer would. It is not called for schedules changed elsewhere (a station, the screen,
+    /// commands).
+    ///
+    /// Refused, as [`RegisterError`] says: an id that isn't a namespaced block id, and one in
+    /// `create:` or `minecraft:`. `r` is asked nothing; it marks the call as registration's.
+    pub fn register_conductor(
+        r: &mut dyn Registrar,
+        block: &str,
+        is_valid: ConductorCheckFn,
+        on_schedule_update: Option<ScheduleUpdateFn>,
+    ) -> Result<(), RegisterError> {
+        let _ = r;
+        crate::glue::trains::conductor::register_addon_conductor(
+            block,
+            is_valid,
+            on_schedule_update,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
