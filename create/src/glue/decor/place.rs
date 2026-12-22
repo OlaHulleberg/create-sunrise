@@ -10,8 +10,8 @@ use super::super::states;
 use super::{add, block_of, creative, dir, flag, girders, prop, with, with_props};
 use crate::platform::{
     BlockFace, BlockState, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
-    LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar, ServerHost, StateForPlacementEvent,
-    Text, UseOnEvent,
+    LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar, ServerHost, SoundSource,
+    StateForPlacementEvent, Text, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::decor;
@@ -74,6 +74,32 @@ impl ItemPart for NozzleItem {
             crate::glue::processing::ask_registered_air_source(&lv, pos);
         }
         None
+    }
+
+    /// The placer's client predicted a refusal on an addon source, so it hasn't played the place
+    /// sound, and the game leaves the placer out of its own.
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let o = dir_of(event.face).offset();
+        let behind = [0, 1, 2].map(|i| event.pos[i] - o[i]);
+        let on_addon_source = event
+            .level
+            .block_state(&*host, behind)
+            .and_then(|state| host.block_state_string(state))
+            .is_some_and(|text| crate::api::fan::air_source_of(states::split(&text).0).is_some());
+        let Some(player) = event.placer.filter(|_| on_addon_source) else {
+            return;
+        };
+        if !crate::glue::is_fake(&*host, player)
+            && let Some(sound) = host.block_states().sound(event.state)
+        {
+            let _ = player.play_sound(
+                host,
+                sound.place.as_str(),
+                SoundSource::Blocks,
+                (sound.volume + 1.0) / 2.0,
+                sound.pitch * 0.8,
+            );
+        }
     }
 }
 
@@ -409,6 +435,83 @@ mod tests {
                     // No source now: refused.
                     with_world(|w| w.set_addon_air_source(0, SOURCE, None));
                     assert_eq!(place(Dir::East, true), Some(None));
+                });
+            },
+        );
+    }
+
+    /// The game leaves the placer out of the place sound, which their client plays itself, but
+    /// not on an addon source, where it predicted a refusal: the server plays it to them.
+    #[test]
+    fn the_placer_hears_a_nozzle_placed_on_an_addon_source() {
+        isolated_assembly(
+            "glue::decor::place::tests::the_placer_hears_a_nozzle_placed_on_an_addon_source",
+            || {
+                use crate::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
+                use crate::glue::trains::test_server::TestServer;
+                use crate::platform::__private::OnBlockPlacedByCall;
+                use crate::platform::{BlockSoundType, BlockSoundTypeIdentity, SoundEventKey};
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    Some(AirCurrentSource::new(Direction::East, 64.0))
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                let fan = "create:encased_fan[facing=east]";
+                extra.push((fan, 0));
+                let (mut server, world) =
+                    TestServer::with_extra_states_and_items(&extra, &["create:nozzle"], |r| {
+                        r.block_key("mymod:electric_fan");
+                        register_nozzle_item(r);
+                    });
+                const PLAYER: u128 = 1;
+                const NOZZLE: [i32; 3] = [1, 64, 0];
+                server.join(PLAYER);
+                let event = |name| SoundEventKey::parse(&format!("mymod:{name}")).unwrap();
+                server.block_sound = Some(BlockSoundType {
+                    identity: BlockSoundTypeIdentity::Other,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    break_sound: event("break"),
+                    step: event("step"),
+                    place: event("place"),
+                    hit: event("hit"),
+                    fall: event("fall"),
+                });
+                let stack = server.stack("create:nozzle", 1);
+                let nozzle = "create:nozzle[facing=east]";
+                let state = server.state(nozzle);
+                server.place(NOZZLE, nozzle);
+                let level = server.level().level;
+                let placer = crate::glue::player_of(&server, PLAYER);
+                with_test_world(world, || {
+                    for (behind, by, heard) in [
+                        ("mymod:electric_fan[powered=true]", placer, true),
+                        ("mymod:electric_fan[powered=true]", None, false),
+                        (fan, placer, false),
+                    ] {
+                        server.place([0, 64, 0], behind);
+                        server.player_sounds.clear();
+                        crate::platform::dispatch_on_block_placed_by(
+                            &mut server,
+                            OnBlockPlacedByCall {
+                                stack: &stack,
+                                placer: by,
+                                level,
+                                pos: NOZZLE,
+                                state,
+                                face: BlockFace::East,
+                                click: [1.0, 64.5, 0.5],
+                            },
+                        );
+                        let expected = heard.then(|| (PLAYER, "mymod:place".to_owned()));
+                        let expected: Vec<_> = expected.into_iter().collect();
+                        assert_eq!(server.player_sounds, expected, "{behind}");
+                    }
                 });
             },
         );
