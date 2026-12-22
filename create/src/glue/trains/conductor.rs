@@ -4,23 +4,31 @@
 //! schedule (`StationBlockEntity.applyAutoSchedule`): one dropped on it, given to each train
 //! that arrives there, taken back by a click. A blaze burner holding a blaze beside controls
 //! conducts too (`CarriageContraption.blockConductors`), and takes and gives the schedule by a click
-//! of its own (`ConductorBlockInteractionBehavior`). Create's train status messages
+//! of its own (`ConductorBlockInteractionBehavior`). Addon blocks registered through
+//! `create::api::trains::conductors` conduct the same way, by their validity predicate and with
+//! an optional schedule-update callback. Create's train status messages
 //! (`TrainStatus.missingConductor`) are not shown: the port keeps no train owner to send them
 //! to.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::schedule_screen::{schedule_of, with_schedule};
+use crate::api::trains::conductors::{
+    ConductorCheckFn, RegisterError, ScheduleUpdate, ScheduleUpdateFn,
+};
+use crate::glue::addon_calls::Role;
 use crate::glue::items;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    EntityInteractEvent, EntityRef, Hand, InteractionResult, PlayerRef, ServerHost, SoundSource,
-    Text,
+    BlockState, EntityInteractEvent, EntityRef, Hand, Host, InteractionResult, PlayerRef,
+    ServerHost, SoundSource, Text,
 };
 use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 use create_engine::train_controls::Target;
 use create_engine::trains::{ConductorClick, InHand, OnTrain, TrainOnTrack, conductor_click};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A sound at the player (`AllSoundEvents.CONFIRM` / `DENY`, `playOnServer`).
 fn sound_at(host: &mut dyn ServerHost, player: PlayerRef, id: &str, volume: f32, pitch: f32) {
@@ -138,11 +146,140 @@ fn conductor_seat(train: u32, car: usize, local: [i32; 3], host: &dyn ServerHost
         .any(|c| c)
 }
 
-/// `ConductorBlockInteractionBehavior.BlazeBurner.isValidConductor`: a burner holding a blaze.
-fn conducts(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> bool {
-    super::super::states::key_of(create_engine::Block::BlazeBurner)
+/// One registered addon conductor block: its validity predicate and optional schedule update.
+#[derive(Clone, Copy)]
+struct AddonConductor {
+    is_valid: ConductorCheckFn,
+    on_schedule_update: Option<ScheduleUpdateFn>,
+}
+
+/// Each registered addon conductor, in order of registration.
+static ADDON_CONDUCTORS: RwLock<Vec<(String, AddonConductor)>> = RwLock::new(Vec::new());
+/// Whether any addon conductor is registered: a game without one reads no registry.
+static ANY_ADDON_CONDUCTOR: AtomicBool = AtomicBool::new(false);
+
+/// `create::api::trains::conductors::register_conductor`.
+pub(crate) fn register_addon_conductor(
+    block: &str,
+    is_valid: ConductorCheckFn,
+    on_schedule_update: Option<ScheduleUpdateFn>,
+) -> Result<(), RegisterError> {
+    if !crate::api::is_id(block) {
+        return Err(RegisterError::InvalidId {
+            block: block.to_owned(),
+        });
+    }
+    if matches!(block.split_once(':'), Some(("create" | "minecraft", _))) {
+        return Err(RegisterError::ReservedNamespace {
+            block: block.to_owned(),
+        });
+    }
+    let mut list = ADDON_CONDUCTORS.write().unwrap_or_else(|e| e.into_inner());
+    list.retain(|(id, _)| id != block);
+    list.push((
+        block.to_owned(),
+        AddonConductor {
+            is_valid,
+            on_schedule_update,
+        },
+    ));
+    Role::Conductor.registered(block);
+    ANY_ADDON_CONDUCTOR.store(true, Ordering::Release);
+    Ok(())
+}
+
+fn addon_conductor(block: &str) -> Option<AddonConductor> {
+    if !ANY_ADDON_CONDUCTOR.load(Ordering::Acquire) || Role::Conductor.dropped(block) {
+        return None;
+    }
+    ADDON_CONDUCTORS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(id, _)| id == block)
+        .map(|(_, entry)| *entry)
+}
+
+/// Whether `state` is a registered addon conductor whose predicate accepts it.
+fn addon_conducts(host: &dyn Host, state: BlockState) -> bool {
+    if !ANY_ADDON_CONDUCTOR.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(id) = state.block().id(host) else {
+        return false;
+    };
+    let Some(entry) = addon_conductor(id) else {
+        return false;
+    };
+    Role::Conductor
+        .call(id, "valid", || (entry.is_valid)(host, state))
+        .unwrap_or(false)
+}
+
+/// `ConductorBlockInteractionBehavior.BlazeBurner.isValidConductor`: a burner holding a blaze,
+/// or a registered addon conductor block whose predicate accepts its state.
+fn conducts(host: &dyn Host, state: BlockState) -> bool {
+    if super::super::states::key_of(create_engine::Block::BlazeBurner)
         .is_some_and(|burner| state.block() == burner)
-        && super::property(host, state, "blaze").as_deref() != Some("none")
+    {
+        return super::property(host, state, "blaze").as_deref() != Some("none");
+    }
+    addon_conducts(host, state)
+}
+
+/// The addon conductor block id of `state`, when any addon conductor is registered.
+fn addon_block(host: &dyn Host, state: BlockState) -> Option<String> {
+    if !ANY_ADDON_CONDUCTOR.load(Ordering::Acquire) {
+        return None;
+    }
+    state.block().id(host).map(str::to_owned)
+}
+
+/// Tells the addon conductor `block` at `at` that its train's schedule was handed over or taken
+/// back, and sets on the carriage the state its callback returns when it is of the same block
+/// (`ConductorBlockInteractionBehavior.onScheduleUpdate` and its `blockStateSetter`).
+fn update_conductor_state(
+    host: &mut dyn ServerHost,
+    at: Target,
+    block: Option<&str>,
+    has_schedule: bool,
+    state: BlockState,
+) {
+    let Some(block) = block else {
+        return;
+    };
+    let Some(callback) = addon_conductor(block).and_then(|entry| entry.on_schedule_update) else {
+        return;
+    };
+    let query = ScheduleUpdate::new(host, has_schedule, state);
+    let Some(next) = Role::Conductor
+        .call(block, "schedule update", || callback(&query))
+        .flatten()
+    else {
+        return;
+    };
+    if next.block() != state.block() || next == state {
+        return;
+    }
+    let new_id = super::car_id(next);
+    let changed = with_world(|w| {
+        let t = w.railway.trains.iter_mut().find(|t| t.id == at.train)?;
+        let entry = t
+            .cars
+            .get_mut(usize::from(at.car))?
+            .iter_mut()
+            .find(|(p, _)| *p == at.local)?;
+        if entry.1 == new_id {
+            return None;
+        }
+        entry.1 = new_id;
+        Some(())
+    })
+    .flatten()
+    .is_some();
+    if changed {
+        super::railway_data::mark_unsaved();
+    }
 }
 
 /// The conductors a carriage's blocks give, per carriage: a blaze burner with a blaze beside
@@ -340,11 +477,12 @@ pub(super) fn click_block(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     at: Target,
-    state: crate::platform::BlockState,
+    state: BlockState,
 ) -> Option<bool> {
     if !conducts(&*host, state) {
         return None;
     }
+    let block = addon_block(&*host, state);
     let in_control = conductor_seat(at.train, usize::from(at.car), at.local, &*host);
     let on_train = with_world(|w| {
         let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
@@ -373,27 +511,32 @@ pub(super) fn click_block(
         ConductorClick::Unrunnable => {
             deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
             give_back_schedule(host, player, at.train);
+            update_conductor_state(host, at, block.as_deref(), false, state);
         }
         ConductorClick::RemoveWithEmptyHand => {
             deny(host, player, "create.schedule.remove_with_empty_hand");
         }
         ConductorClick::TakeBack => {
             say(host, player, removed_message(at.train));
-            let stack = take_schedule(at.train)
-                .flatten()
-                .and_then(|s| schedule_stack(&*host, &s));
+            let taken = take_schedule(at.train);
+            let had = taken.is_some();
+            let stack = taken.flatten().and_then(|s| schedule_stack(&*host, &s));
             if let Some(stack) = stack
                 && !items::set_held(host, player, Hand::Main, Some(stack.clone()))
             {
                 items::give_back(host, player, stack);
             }
             pickup_sound(host, player);
+            if had {
+                update_conductor_state(host, at, block.as_deref(), false, state);
+            }
         }
         ConductorClick::NoStops => deny(host, player, "create.schedule.no_stops"),
         ConductorClick::HandOver => {
             if let Some(schedule) = schedule
                 && items::shrink_held(host, player, Hand::Main, 1)
             {
+                update_conductor_state(host, at, block.as_deref(), true, state);
                 hand_over(host, player, at.train, schedule);
             }
         }
@@ -1227,6 +1370,420 @@ mod tests {
                         });
                         refresh(&s);
                     }
+                });
+            },
+        );
+    }
+
+    const CAP: &str = "condtest:cap";
+    const CAP_OFF: &str = "condtest:cap[active=false,occupied=false]";
+    const CAP_ON: &str = "condtest:cap[active=true,occupied=false]";
+    const CAP_SET: &str = "condtest:cap[active=true,occupied=true]";
+    const PANIC_VALID: &str = "condtest:panic_valid[active=true]";
+    const PANIC_UPDATE: &str = "condtest:panic_update[active=true]";
+
+    thread_local! {
+        static UPDATES: std::cell::RefCell<Vec<(bool, Option<bool>, String)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn never_valid(_: &dyn Host, _: BlockState) -> bool {
+        false
+    }
+
+    fn always_valid(_: &dyn Host, _: BlockState) -> bool {
+        true
+    }
+
+    fn cap_active(host: &dyn Host, state: BlockState) -> bool {
+        use crate::platform::HostBlockStates;
+        state
+            .property(&host.block_states(), "active")
+            .ok()
+            .flatten()
+            == Some("true")
+    }
+
+    fn panic_valid(_: &dyn Host, _: BlockState) -> bool {
+        panic!("valid boom")
+    }
+
+    fn cap_schedule(update: &ScheduleUpdate<'_>) -> Option<BlockState> {
+        let now = crate::glue::world::try_with_world(|w| {
+            w.railway
+                .trains
+                .first()
+                .is_some_and(|t| t.schedule.is_some())
+        });
+        let state = update
+            .host()
+            .block_state_string(update.state)
+            .unwrap_or_default();
+        UPDATES.with_borrow_mut(|u| u.push((update.has_schedule, now, state)));
+        update.with_property(
+            "occupied",
+            if update.has_schedule { "true" } else { "false" },
+        )
+    }
+
+    fn panic_update(_: &ScheduleUpdate<'_>) -> Option<BlockState> {
+        panic!("update boom")
+    }
+
+    struct ConductorAddon;
+
+    #[crate::platform::__subscriptions]
+    impl crate::platform::Hooks for ConductorAddon {
+        fn register(
+            &self,
+            r: &mut dyn crate::platform::Registrar,
+            _: &crate::platform::RegistrationContext,
+        ) {
+            use crate::api::trains::conductors::{self, RegisterError};
+            for block in [CAP, "condtest:panic_valid", "condtest:panic_update"] {
+                r.block_key(block);
+            }
+            assert_eq!(
+                conductors::register_conductor(r, "bad", never_valid, None),
+                Err(RegisterError::InvalidId {
+                    block: "bad".into()
+                })
+            );
+            for block in ["create:blaze_burner", "minecraft:stone"] {
+                assert_eq!(
+                    conductors::register_conductor(r, block, never_valid, None),
+                    Err(RegisterError::ReservedNamespace {
+                        block: block.into()
+                    })
+                );
+            }
+            // A second registration replaces the callbacks of the first.
+            conductors::register_conductor(r, CAP, never_valid, None).unwrap();
+            conductors::register_conductor(r, CAP, cap_active, Some(cap_schedule)).unwrap();
+            conductors::register_conductor(r, "condtest:panic_valid", panic_valid, None).unwrap();
+            conductors::register_conductor(
+                r,
+                "condtest:panic_update",
+                always_valid,
+                Some(panic_update),
+            )
+            .unwrap();
+            assert!(!Role::Conductor.dropped(CAP));
+        }
+    }
+
+    fn addon_server() -> (TestServer, create_engine::world::CreateWorld) {
+        TestServer::with_create_and_addon(
+            &[
+                (CONTROLS[0], 0),
+                (CONTROLS[1], 1),
+                (CONTROLS[2], 2),
+                (CONTROLS[3], 3),
+                (CAP_OFF, 0),
+                (CAP_ON, 1),
+                (CAP_SET, 2),
+                (PANIC_VALID, 0),
+                (PANIC_UPDATE, 0),
+            ],
+            &["create:schedule", "create:wrench"],
+            Some(crate::platform::ModEntry::new(
+                "condtest",
+                Box::new(ConductorAddon),
+            )),
+        )
+    }
+
+    #[test]
+    fn an_addon_conductor_counts_for_carriages_handles_clicks_and_updates_its_state() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::an_addon_conductor_counts_for_carriages_handles_clicks_and_updates_its_state",
+            || {
+                use create_engine::schedule::{Entry, Instruction};
+                let (mut s, mut world) = addon_server();
+                // A click on a valid conductor hands the schedule over, updates its state on
+                // the carriage, continues a paused train and takes the schedule back.
+                burner_train(
+                    &s,
+                    &mut world,
+                    &[
+                        ([0, 0, 0], CAP_ON),
+                        ([1, 0, 0], CONTROLS[0]),
+                        ([0, 1, 0], CAP_OFF),
+                        ([1, 1, 0], CONTROLS[0]),
+                    ],
+                );
+                s.join(7);
+                s.standing.push((7, [1.0, 64.0, 2.0]));
+                let blank = s.stack_of("create:schedule", 1);
+                let full = with_schedule(&s.stack_of("create:schedule", 2), &two_stops());
+                let shaft = s.stack_of("create:shaft", 1);
+                let cap_on = super::super::car_id(s.state(CAP_ON));
+                let cap_set = super::super::car_id(s.state(CAP_SET));
+                with_test_world(world, || {
+                    // It counts on the side of the controls it stands beside, and only in a
+                    // state its predicate accepts.
+                    let addon = super::super::car_id(s.state(CAP_ON));
+                    let controls = super::super::car_id(s.state(CONTROLS[0]));
+                    let off = super::super::car_id(s.state(CAP_OFF));
+                    let car = vec![([0, 0, 0], addon), ([1, 0, 0], controls)];
+                    let off_car = vec![([0, 0, 0], off), ([1, 0, 0], controls)];
+                    assert_eq!(
+                        block_conductors(&s, std::slice::from_ref(&car), [1, 0]),
+                        [[true, false]]
+                    );
+                    assert_eq!(block_conductors(&s, &[off_car], [1, 0]), [[false, false]]);
+                    refresh(&s);
+                    with_world(|w| {
+                        assert_eq!(w.railway.trains[0].conductors, [[true, false]]);
+                    });
+                    let mut click = |local, stack: Option<&crate::platform::ItemStack>| {
+                        s.act(7, stack);
+                        s.action_bars.clear();
+                        s.sounds.clear();
+                        let at = Target {
+                            train: 3,
+                            car: 0,
+                            local,
+                        };
+                        super::super::controls::click(&mut s.level(), 7, at, false);
+                        let player = s.fake.players.get(7).unwrap();
+                        let said = format!("{:?}", s.action_bars);
+                        let key = said
+                            .split("create.schedule.")
+                            .nth(1)
+                            .map_or("", |k| k.split('"').next().unwrap())
+                            .to_owned();
+                        let sound = s.sounds.last().cloned().unwrap_or_default();
+                        let hand = player.slots.get(&(player.selected_slot as i32)).cloned();
+                        (key, sound, hand)
+                    };
+                    let schedule = || with_world(|w| w.railway.trains[0].schedule.clone()).unwrap();
+                    let state_at = |local: [i32; 3]| {
+                        with_world(|w| {
+                            w.railway.trains[0].cars[0]
+                                .iter()
+                                .find(|(p, _)| *p == local)
+                                .map(|(_, id)| *id)
+                        })
+                        .flatten()
+                    };
+                    UPDATES.with_borrow_mut(Vec::clear);
+                    // An invalid state does not conduct: its click does nothing.
+                    assert_eq!(
+                        click([0, 1, 0], Some(&full)),
+                        (String::new(), String::new(), Some(full.clone()))
+                    );
+                    assert_eq!(schedule(), None);
+                    assert_eq!(state_at([0, 0, 0]), Some(cap_on));
+                    // The schedule is handed over, and the callback sees no schedule yet.
+                    let one = full.clone().shrink(1);
+                    assert_eq!(
+                        click([0, 0, 0], Some(&full)),
+                        (
+                            "applied_to_train".into(),
+                            "create:confirm".into(),
+                            one.clone()
+                        )
+                    );
+                    assert_eq!(schedule(), Some(two_stops()));
+                    assert_eq!(state_at([0, 0, 0]), Some(cap_set));
+                    assert_eq!(
+                        UPDATES.with_borrow(|u| u.clone()),
+                        vec![(
+                            true,
+                            Some(false),
+                            "condtest:cap[active=true,occupied=false]".into()
+                        )]
+                    );
+                    for held in [&shaft, &full] {
+                        assert_eq!(
+                            click([0, 0, 0], Some(held)),
+                            (
+                                "remove_with_empty_hand".into(),
+                                "create:deny".into(),
+                                Some(held.clone())
+                            )
+                        );
+                    }
+                    assert_eq!(UPDATES.with_borrow(|u| u.len()), 1);
+                    // Paused by a driver: it goes on, without a schedule update.
+                    with_world(|w| {
+                        let r = &mut w.railway.trains[0].runtime;
+                        (r.paused, r.current) = (true, 1);
+                    });
+                    assert_eq!(
+                        click([0, 0, 0], Some(&shaft)),
+                        (
+                            "continued".into(),
+                            "create:confirm".into(),
+                            Some(shaft.clone())
+                        )
+                    );
+                    assert_eq!(UPDATES.with_borrow(|u| u.len()), 1);
+                    // Empty hand: the schedule comes back, callback first sees it gone.
+                    let (key, sound, hand) = click([0, 0, 0], None);
+                    assert_eq!(key, "removed_from_train");
+                    assert_eq!(sound, "minecraft:entity.item.pickup");
+                    let hand = hand.expect("the schedule is in the hand");
+                    let mut resumed = two_stops();
+                    resumed.saved_progress = 1;
+                    assert_eq!(schedule_of(&hand), Some(resumed));
+                    assert_eq!(schedule(), None);
+                    assert_eq!(state_at([0, 0, 0]), Some(cap_on));
+                    assert_eq!(
+                        UPDATES.with_borrow(|u| u.clone()),
+                        vec![
+                            (
+                                true,
+                                Some(false),
+                                "condtest:cap[active=true,occupied=false]".into()
+                            ),
+                            (
+                                false,
+                                Some(false),
+                                "condtest:cap[active=true,occupied=true]".into()
+                            ),
+                        ]
+                    );
+                    // Handed back: starts again, state set again.
+                    assert_eq!(
+                        click([0, 0, 0], Some(&hand)),
+                        ("applied_to_train".into(), "create:confirm".into(), None)
+                    );
+                    assert_eq!(state_at([0, 0, 0]), Some(cap_set));
+                    // Empty the train again before handing over a blocked schedule.
+                    let _ = click([0, 0, 0], None);
+                    // A blocked schedule taken back while paused announces why and updates.
+                    let blocked = Schedule {
+                        entries: vec![Entry {
+                            instruction: Instruction::Addon(create_engine::schedule::Part::new(
+                                "railways:waypoint",
+                                Vec::new(),
+                            )),
+                            conditions: Vec::new(),
+                        }],
+                        cyclic: true,
+                        saved_progress: 0,
+                    };
+                    assert_eq!(
+                        click([0, 0, 0], Some(&with_schedule(&blank, &blocked))),
+                        ("applied_to_train".into(), "create:confirm".into(), None)
+                    );
+                    with_world(|w| w.railway.trains[0].runtime.paused = true);
+                    UPDATES.with_borrow_mut(Vec::clear);
+                    let (key, sound, hand) = click([0, 0, 0], None);
+                    assert_eq!(key, "cannot_run");
+                    assert_eq!(sound, "minecraft:entity.item.pickup");
+                    assert_eq!(schedule_of(&hand.unwrap()), Some(blocked));
+                    assert_eq!(schedule(), None);
+                    assert_eq!(state_at([0, 0, 0]), Some(cap_on));
+                    assert_eq!(
+                        UPDATES.with_borrow(|u| u.clone()),
+                        vec![(
+                            false,
+                            Some(false),
+                            "condtest:cap[active=true,occupied=true]".into()
+                        )]
+                    );
+                    // A saved train recomputes its block conductors with the addon predicate.
+                    refresh(&s);
+                    let saved = with_world(|w| {
+                        let t = &w.railway.trains[0];
+                        super::super::saved::trains_to_nbt(
+                            &s,
+                            std::slice::from_ref(t),
+                            &mut |_| Vec::new(),
+                            &|_| None,
+                        )
+                    })
+                    .unwrap();
+                    let saved = crate::platform::Compound::from([("trains".into(), saved)]);
+                    let (mut read, _, _) =
+                        super::super::saved::trains_from_nbt(&s, 0, &saved).remove(0);
+                    read.id = 4;
+                    assert_eq!(read.block_conductors, vec![[true, false]]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_addon_conductor_is_dropped_and_re_registering_restores_it() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_panicking_addon_conductor_is_dropped_and_re_registering_restores_it",
+            || {
+                let (mut s, mut world) = addon_server();
+                burner_train(
+                    &s,
+                    &mut world,
+                    &[([0, 0, 0], PANIC_UPDATE), ([1, 0, 0], CONTROLS[0])],
+                );
+                s.join(7);
+                s.standing.push((7, [1.0, 64.0, 2.0]));
+                let full = with_schedule(&s.stack_of("create:schedule", 2), &two_stops());
+                let update_state = super::super::car_id(s.state(PANIC_UPDATE));
+                with_test_world(world, || {
+                    let bad_valid = super::super::car_id(s.state(PANIC_VALID));
+                    let controls = super::super::car_id(s.state(CONTROLS[0]));
+                    assert_eq!(
+                        block_conductors(
+                            &s,
+                            &[vec![([0, 0, 0], bad_valid), ([1, 0, 0], controls)]],
+                            [1, 0]
+                        ),
+                        [[false, false]]
+                    );
+                    assert!(Role::Conductor.dropped("condtest:panic_valid"));
+                    register_addon_conductor("condtest:panic_valid", always_valid, None).unwrap();
+                    assert!(!Role::Conductor.dropped("condtest:panic_valid"));
+                    assert_eq!(
+                        block_conductors(
+                            &s,
+                            &[vec![([0, 0, 0], bad_valid), ([1, 0, 0], controls)]],
+                            [1, 0]
+                        ),
+                        [[true, false]]
+                    );
+                    refresh(&s);
+                    s.act(7, Some(&full));
+                    let at = Target {
+                        train: 3,
+                        car: 0,
+                        local: [0, 0, 0],
+                    };
+                    super::super::controls::click(&mut s.level(), 7, at, false);
+                    assert_eq!(
+                        with_world(|w| w.railway.trains[0].schedule.clone()).unwrap(),
+                        Some(two_stops()),
+                        "the schedule still applies after the callback panics"
+                    );
+                    assert_eq!(
+                        with_world(|w| w.railway.trains[0].cars[0][0].1).unwrap(),
+                        update_state,
+                        "the panicking callback sets no state"
+                    );
+                    assert!(Role::Conductor.dropped("condtest:panic_update"));
+                    // Dropped: a click no longer takes the schedule back.
+                    s.act(7, None);
+                    s.action_bars.clear();
+                    super::super::controls::click(&mut s.level(), 7, at, false);
+                    assert!(s.action_bars.is_empty());
+                    assert_eq!(
+                        with_world(|w| w.railway.trains[0].schedule.clone()).unwrap(),
+                        Some(two_stops())
+                    );
+                    // Registering again brings it back.
+                    register_addon_conductor("condtest:panic_update", always_valid, None).unwrap();
+                    s.action_bars.clear();
+                    super::super::controls::click(&mut s.level(), 7, at, false);
+                    assert!(
+                        format!("{:?}", s.action_bars)
+                            .contains("create.schedule.removed_from_train")
+                    );
+                    assert_eq!(
+                        with_world(|w| w.railway.trains[0].schedule.clone()).unwrap(),
+                        None
+                    );
                 });
             },
         );
