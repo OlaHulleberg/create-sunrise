@@ -79,6 +79,10 @@ pub(crate) use crafter::crafter_turn;
 pub(crate) use crusher::{HEARD_KEY as CRUSH_HEARD_KEY, crusher_turn, fix_pending as fix_crushers};
 pub(crate) use deployer::{deployer_on_depot, deployer_turn};
 pub(crate) use fan::fan_turn;
+pub(crate) use fan::{
+    addon_source_facing, air_source_placed, air_source_removed, ask_registered_air_source,
+    refresh_air_source,
+};
 pub(crate) use millstone::HEARD_KEY as MILL_HEARD_KEY;
 pub(crate) use millstone::millstone_turn;
 pub(crate) use press::{depot_turn as press_depot_turn, press_turn};
@@ -587,6 +591,7 @@ impl Subsystem for Processing {
     }
 
     fn world_closed(&self) {
+        fan::forget_air_source_checks();
         recipes::clear();
         stacks::clear_items();
         crusher::clear();
@@ -680,14 +685,18 @@ impl Subsystem for Processing {
         basin::recipes_changed();
     }
 
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+    /// Its machines' saved data, and other mods' air sources with a block entity there, asked
+    /// for their current again.
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         persist::load(lv.dim, data);
+        fan::air_sources_loaded(lv, chunk);
     }
 
     /// A column's basins take their `recipeBackupCheck` with them: it is not saved, so a block
     /// entity that loads starts at 20 again.
-    fn chunk_unload(&self, dim: usize, _chunk: [i32; 2]) {
+    fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         basin::forget_backups(dim);
+        fan::air_sources_unloaded(dim, chunk);
     }
 
     fn save_entities(

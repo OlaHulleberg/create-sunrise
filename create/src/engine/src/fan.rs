@@ -136,6 +136,10 @@ pub const PROCESSING_TIME: i32 = 150;
 /// `fanBlockCheckRate`: ticks between looks at what blocks the current.
 pub const CHECK_RATE: u32 = 30;
 
+/// The farthest another mod's air source may reach (`IAirCurrentSource.getMaxDistance` of its
+/// own).
+pub const MAX_CUSTOM_DISTANCE: f32 = 64.0;
+
 /// `IAirCurrentSource.getMaxDistance`.
 pub fn max_distance(speed: f32) -> f32 {
     let factor = (speed.abs() / ROTATION_ARGMAX).min(1.0);
@@ -150,6 +154,41 @@ pub fn max_distance(speed: f32) -> f32 {
 /// leaves through its facing.
 pub fn pushing(speed: f32, facing: Dir) -> bool {
     convert_to_direction(speed, facing) > 0.0
+}
+
+/// How far a current of `speed` reaches: `custom` (another mod's source's own
+/// `getMaxDistance`) clamped to `0..=MAX_CUSTOM_DISTANCE`, nowhere when it is not a finite
+/// number, or an encased fan's [`max_distance`] without one.
+pub fn reach(custom: Option<f32>, speed: f32) -> f32 {
+    match custom {
+        Some(distance) if distance.is_finite() => distance.clamp(0.0, MAX_CUSTOM_DISTANCE),
+        Some(_) => 0.0,
+        None => max_distance(speed),
+    }
+}
+
+/// The way the air moves through a current leaving from `facing` (`AirCurrent.direction`): out
+/// through it while pushing, in through it while pulling.
+pub fn flow_direction(speed: f32, facing: Dir) -> Dir {
+    if pushing(speed, facing) {
+        facing
+    } else {
+        facing.opposite()
+    }
+}
+
+/// The signed speed of a fan facing `facing` whose current is as strong as `magnitude` and
+/// pushes when `push`: [`pushing`] of it is `push`. Zero for a zero or not finite `magnitude`.
+pub fn signed_speed(magnitude: f32, facing: Dir, push: bool) -> f32 {
+    if !magnitude.is_finite() || magnitude == 0.0 {
+        return 0.0;
+    }
+    let size = magnitude.abs();
+    if pushing(size, facing) == push {
+        size
+    } else {
+        -size
+    }
 }
 
 /// A block in the current's way, for `getFlowLimit`.
@@ -982,5 +1021,29 @@ mod tests {
         assert!((0..1000).all(|_| !advance(&mut r, Kind::Smoking, 1, false)));
         assert_eq!(propeller_rpm(4.0), 80.0);
         assert_eq!(propeller_rpm(-512.0), -1280.0);
+    }
+
+    #[test]
+    fn another_mods_source_pushes_or_pulls_whichever_way_it_faces() {
+        for facing in Dir::ALL {
+            let push = signed_speed(64.0, facing, true);
+            assert_eq!(push.abs(), 64.0);
+            assert!(pushing(push, facing), "{facing:?}");
+            assert_eq!(flow_direction(push, facing), facing);
+            let pull = signed_speed(-64.0, facing, false);
+            assert_eq!(pull.abs(), 64.0);
+            assert!(!pushing(pull, facing), "{facing:?}");
+            assert_eq!(flow_direction(pull, facing), facing.opposite());
+            for nothing in [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(signed_speed(nothing, facing, true), 0.0);
+            }
+        }
+        assert_eq!(reach(Some(12.0), 64.0), 12.0);
+        assert_eq!(reach(Some(-5.0), 64.0), 0.0);
+        assert_eq!(reach(Some(999.0), 64.0), MAX_CUSTOM_DISTANCE);
+        assert_eq!(reach(Some(f32::NAN), 64.0), 0.0);
+        assert_eq!(reach(Some(f32::INFINITY), 64.0), 0.0);
+        assert_eq!(reach(None, 64.0), max_distance(64.0));
+        assert_eq!(reach(None, -256.0), PULL_DISTANCE);
     }
 }

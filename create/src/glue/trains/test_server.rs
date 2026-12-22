@@ -1465,6 +1465,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_datapacks,
         level_dimension,
         level_entities,
+        level_fluids,
         level_rules,
         level_signals,
         level_ticking,
@@ -1692,6 +1693,17 @@ impl ServerHost for TestServer {
         capture: &mut dyn FnMut() -> crate::platform::__private::SnapshotEntry,
     ) -> Result<(), crate::platform::InvalidTransactionContext> {
         self.fake.enlist_snapshot_journal(tx, id, capture)
+    }
+}
+
+/// The fake level holds no fluid.
+impl crate::platform::prelude::LevelFluidsBackend for TestServer {
+    fn level_fluid_state(
+        &self,
+        _level: LevelRef,
+        _pos: [i32; 3],
+    ) -> Option<crate::platform::FluidState> {
+        None
     }
 }
 
@@ -2679,6 +2691,23 @@ impl BlockEntitiesBackend for TestServer {
 
     fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef> {
         Some(entity.fields().level)
+    }
+
+    /// The block entities a test gave a kind ([`TestServer::set_entity_kind`]) in the box.
+    fn level_block_entities(
+        &self,
+        _level: LevelRef,
+        min: [i32; 3],
+        max: [i32; 3],
+    ) -> Option<Vec<crate::platform::BlockEntityAt>> {
+        let inside = |p: &[i32; 3]| (0..3).all(|i| min[i] <= p[i] && p[i] < max[i]);
+        Some(
+            self.entity_kinds
+                .iter()
+                .filter(|(p, _)| inside(p))
+                .map(|(&p, &kind)| crate::platform::BlockEntityAt::new(p, kind))
+                .collect(),
+        )
     }
 
     fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {

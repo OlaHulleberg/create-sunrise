@@ -1,4 +1,4 @@
-# Add a fan processing type
+# Fan processing types and air current sources
 
 Declare `create` as a dependency and call `register_fan_type` during registration on both sides.
 Give the type a stable id in your namespace. Invalid ids and `minecraft:` or `create:` ids are
@@ -50,7 +50,9 @@ register_fan_type("example:freezing", 350, &Freezing).unwrap();
 ## Catalysts
 
 The server checks `is_valid_at` when it rebuilds a current. `Catalyst` includes the server,
-level, position, state, block id and optional fluid id. The handler decides what counts: no
+level, position, state, block id, optional fluid id and the `direction` the air flows through
+the block: the fan's facing while it pushes, the opposite while it pulls. Every current gives a
+direction; `None` is only for a block asked outside one. The handler decides what counts: no
 catalyst tag is derived from the type id. `block_tagged` and `fluid_tagged` test tags of names
 it chooses; Create's own types read per-type `fan_processing_catalysts` tags, the pattern the
 example follows. Tag names omit `#`. A full collision shape still blocks air unless the block
@@ -88,3 +90,63 @@ runs on the server at the item position; throttle particle sends there. It runs 
 is processed: a stack it changes or takes is read again first, so a taken stack gives no result.
 `morph_air_flow` runs on the client and returns RGBA, not arbitrary extra particles. An unknown
 type renders as plain air.
+
+## Air current sources
+
+A block of your own can blow or pull a current as an encased fan does (`IAirCurrentSource`), without
+being kinetic: an electric fan or a spreader. Register it with `register_air_source` during
+registration on the server side (both sides is fine). Its callback answers the current the block
+blows now, a source with speed 0 while it is off (it keeps its place and facing, and holds a
+nozzle), or `None` when no source stands there now (it holds no nozzle either):
+
+```rust
+use create::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
+use mod_api::Direction;
+
+fn electric_fan(q: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+    let facing = match q.property("facing")? {
+        "north" => Direction::North,
+        "south" => Direction::South,
+        "west" => Direction::West,
+        "east" => Direction::East,
+        "up" => Direction::Up,
+        _ => Direction::Down,
+    };
+    if q.property("powered") != Some("true") {
+        return Some(AirCurrentSource::new(facing, 0.0));
+    }
+    Some(AirCurrentSource::new(facing, 128.0).with_max_distance(12.0))
+}
+
+// In the mod's registration:
+register_air_source("example:electric_fan", electric_fan).unwrap();
+```
+
+- `AirCurrentSource::new(facing, speed)` blows out through `facing`, as strong as an encased fan
+  at `speed` RPM; only the speed's size counts. `.pulling()` pulls air in through `facing`
+  instead. Without `.with_max_distance(blocks)` it reaches as far as an encased fan of that speed
+  (3 to 20 blocks); with it, from 0 to `MAX_AIR_DISTANCE` (64), clamped. A speed of 0, or a speed
+  or distance that is not a finite number, blows nothing; a source with speed 0 is still there,
+  off: it keeps its place and facing, and holds its nozzle. Returning `None` is no source there:
+  it holds no nozzle.
+- The current is Create's own: it processes items on the ground, on depots and on belts with the
+  fan processing types, pushes entities, stops at full blocks as an encased fan's does, and its
+  clients draw it. A catalyst's `direction` follows `pushing`. A nozzle on its front works with
+  the source's speed, pushing direction and reach (its own `getMaxDistance`, or the fan distance
+  without one); an off source holds its nozzle and lets go of what the nozzle held once. It earns
+  no fan advancement.
+- The callback is asked when the block is placed or its state changes, when its column loads
+  (for a block with a block entity), and each time the current is looked at again, every 31
+  ticks while it blows. Breaking the block, or changing it to another, stops the current at once;
+  its column unloading takes it too. After a change Create can't see, such as power or speed kept
+  in your block entity, call `refresh_air_source(host, level, pos)`: the block is asked again
+  before its level's next tick. A block without a block entity also needs that call when its
+  column loads; placing a nozzle on it or a nozzle neighbour change asks it first.
+- The query has the server, level, position, state, its properties (`property`) and the block
+  entity's saved data (`data`, empty without one). The callback runs on the server and must not
+  write to the world.
+- Registering a block again replaces its callback. Invalid ids, and `minecraft:` and `create:`
+  blocks, are refused. A block that acts as one of Create's blocks (`acts_as`) is that block, not
+  an air source.
+- A callback that panics counts as `None`: the block stops blowing and its registration is
+  [dropped](addon-api.md#a-callback-that-panics).

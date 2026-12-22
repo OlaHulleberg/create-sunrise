@@ -1,10 +1,13 @@
-//! Addon processing types for encased fans (`FanProcessingType`).
+//! Addon processing types for encased fans (`FanProcessingType`), and other mods' blocks that
+//! blow or pull an air current of their own (`IAirCurrentSource`).
 
 use crate::glue::addon_calls::Role;
 use crate::platform::{
-    BlockState, EntityRef, FluidKey, Identifier, ItemStack, LevelRef, ServerHost,
+    BlockState, Compound, Direction, EntityRef, FluidKey, Identifier, ItemStack, LevelRef,
+    ServerHost,
 };
 use create_engine::fan::{self, Kind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 /// A block in a current as it is rebuilt (`isValidAt`).
@@ -16,6 +19,10 @@ pub struct Catalyst<'a> {
     pub state: BlockState,
     pub block: String,
     pub fluid: Option<&'a str>,
+    /// The way the air flows through this block: the source's facing while it pushes, the
+    /// opposite while it pulls. Every current Create rebuilds gives one; `None` is for a block
+    /// asked outside a current.
+    pub direction: Option<Direction>,
     pub(crate) fluid_key: Option<FluidKey>,
 }
 
@@ -169,6 +176,173 @@ pub(crate) fn select<'a>(
     })
 }
 
+/// The air current of another mod's block as its callback answers now (`IAirCurrentSource`:
+/// `getAirflowOriginSide`, `getSpeed`, `getAirFlowDirection`, `getMaxDistance`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct AirCurrentSource {
+    /// The face the current leaves from (`getAirflowOriginSide`).
+    pub facing: Direction,
+    /// The speed in RPM the current is as strong as; only its size counts. Zero, or not a finite
+    /// number, blows no current.
+    pub speed: f32,
+    /// Whether the air blows out through `facing` (`true`) or is pulled in through it (`false`).
+    pub pushing: bool,
+    /// How far the current reaches in blocks, from 0 to [`MAX_AIR_DISTANCE`] (a value outside is
+    /// clamped, one not finite reaches nowhere). `None` reaches as far as an encased fan of
+    /// `speed` (`IAirCurrentSource.getMaxDistance`'s default).
+    pub max_distance: Option<f32>,
+}
+
+/// The farthest an [`AirCurrentSource`] may reach.
+pub const MAX_AIR_DISTANCE: f32 = fan::MAX_CUSTOM_DISTANCE;
+
+impl AirCurrentSource {
+    /// A current blowing out through `facing` as strong as `speed` RPM, as far as an encased fan
+    /// of that speed reaches.
+    pub const fn new(facing: Direction, speed: f32) -> Self {
+        Self {
+            facing,
+            speed,
+            pushing: true,
+            max_distance: None,
+        }
+    }
+
+    /// The same current pulling air in through `facing` instead.
+    pub const fn pulling(self) -> Self {
+        Self {
+            pushing: false,
+            ..self
+        }
+    }
+
+    /// The same current reaching `blocks` far (clamped to 0..=[`MAX_AIR_DISTANCE`]).
+    pub const fn with_max_distance(self, blocks: f32) -> Self {
+        Self {
+            max_distance: Some(blocks),
+            ..self
+        }
+    }
+}
+
+/// What an air source's callback is asked from: its block, where it stands, its state and its
+/// block entity's data.
+#[non_exhaustive]
+pub struct AirSourceQuery<'a> {
+    /// The server, to read the block entity or ask the other `create::api` calls. Nothing may be
+    /// written from the callback.
+    pub host: &'a dyn ServerHost,
+    pub level: LevelRef,
+    pub pos: [i32; 3],
+    pub state: BlockState,
+    /// The state's properties, as `("facing", "north")`.
+    pub properties: &'a [(&'a str, &'a str)],
+    /// The block entity's saved data, empty for a block without one.
+    pub data: &'a Compound,
+}
+
+impl<'a> AirSourceQuery<'a> {
+    /// The value of property `name` (`"north"` for `facing`).
+    pub fn property(&self, name: &str) -> Option<&'a str> {
+        self.properties
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+    }
+}
+
+/// The block's current now, or `None` while it blows none.
+pub type AirSourceFn = fn(&AirSourceQuery<'_>) -> Option<AirCurrentSource>;
+
+/// Why [`register_air_source`] refused a block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegisterAirSourceError {
+    /// The block id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in its
+    /// path), as `mymod:electric_fan`.
+    InvalidId { block: String },
+    /// The block id is in a namespace whose blocks Create or the game already decide
+    /// (`create:`, `minecraft:`).
+    ReservedNamespace { block: String },
+}
+
+impl std::fmt::Display for RegisterAirSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { block } => write!(f, "`{block}` is not a namespaced block id"),
+            Self::ReservedNamespace { block } => write!(
+                f,
+                "`{block}` is in a namespace another mod can't register air sources in"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RegisterAirSourceError {}
+
+/// Each registered block (`mymod:electric_fan`) and its callback.
+static SOURCES: RwLock<Vec<(&'static str, AirSourceFn)>> = RwLock::new(Vec::new());
+/// Whether any block is registered: the block changes and chunk loads of a game without one
+/// cost nothing.
+static ANY_SOURCE: AtomicBool = AtomicBool::new(false);
+
+/// Makes `block`, a block of another mod, blow or pull an air current of its own, as Create's
+/// `IAirCurrentSource` block entities do: it processes items and pushes entities as an encased
+/// fan's does, and its clients draw it. Register on the server side at startup (both sides is
+/// fine). Registering a block again replaces its callback.
+///
+/// `source` is asked when the block is placed or its state changes, when its block entity's
+/// column loads, on [`refresh_air_source`], when a nozzle is placed against it or checked in
+/// front of it before it has been asked, and each time the current is looked at again (every
+/// `fanBlockCheckRate`, 31 ticks while it blows). A block that acts as one of Create's blocks is
+/// that block, not an air source.
+pub fn register_air_source(
+    block: &'static str,
+    source: AirSourceFn,
+) -> Result<(), RegisterAirSourceError> {
+    if !super::is_id(block) {
+        return Err(RegisterAirSourceError::InvalidId {
+            block: block.to_owned(),
+        });
+    }
+    if matches!(block.split_once(':'), Some(("create" | "minecraft", _))) {
+        return Err(RegisterAirSourceError::ReservedNamespace {
+            block: block.to_owned(),
+        });
+    }
+    let mut sources = SOURCES.write().unwrap_or_else(|err| err.into_inner());
+    sources.retain(|(id, _)| *id != block);
+    sources.push((block, source));
+    Role::AirSource.registered(block);
+    ANY_SOURCE.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Asks the registered block at `pos` of `level` for its current again before that level's next
+/// tick, after something other than its state changed it (its power or speed in its block
+/// entity), or for a block without a block entity whose column loaded. Nothing happens for a
+/// block that isn't a registered air source. A state change needs no call.
+pub fn refresh_air_source(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    crate::glue::processing::refresh_air_source(host, level, pos);
+}
+
+pub(crate) fn has_air_sources() -> bool {
+    ANY_SOURCE.load(Ordering::Acquire)
+}
+
+pub(crate) fn air_source_of(block: &str) -> Option<AirSourceFn> {
+    if !has_air_sources() {
+        return None;
+    }
+    SOURCES
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .iter()
+        .find(|(id, _)| *id == block)
+        .map(|(_, f)| *f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +381,34 @@ mod tests {
                 "{reserved}"
             );
         }
+    }
+
+    #[test]
+    fn air_sources_refuse_reserved_and_malformed_ids() {
+        for bad in ["a:b:c", ":a", "a:", "", "Bad", "my mod:a"] {
+            assert_eq!(
+                register_air_source(bad, |_| None),
+                Err(RegisterAirSourceError::InvalidId {
+                    block: bad.to_owned()
+                }),
+            );
+        }
+        for reserved in ["minecraft:fan", "create:encased_fan"] {
+            assert_eq!(
+                register_air_source(reserved, |_| None),
+                Err(RegisterAirSourceError::ReservedNamespace {
+                    block: reserved.to_owned()
+                }),
+            );
+        }
+        assert!(air_source_of("minecraft:fan").is_none());
+        let source = AirCurrentSource::new(Direction::East, 64.0)
+            .pulling()
+            .with_max_distance(12.0);
+        assert_eq!(source.facing, Direction::East);
+        assert_eq!(source.speed, 64.0);
+        assert!(!source.pushing);
+        assert_eq!(source.max_distance, Some(12.0));
+        assert!(AirCurrentSource::new(Direction::Up, 8.0).pushing);
     }
 }

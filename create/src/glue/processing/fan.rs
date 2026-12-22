@@ -8,6 +8,8 @@
 //! saved data (`Haunted`, its progress kept on the horse as Create's `CreateHaunting`).
 //! The processing particles of the items in a current (`spawnProcessingParticles`) are sent from
 //! here; the clients get the currents to push their own players and draw the air (`super::air`).
+//! Other mods' blocks registered as air sources (`create::api::fan::register_air_source`,
+//! `IAirCurrentSource`) blow the same currents, by their callback's answer instead of a speed.
 
 use super::{recipes, stacks};
 use crate::api::fan as addon;
@@ -17,23 +19,28 @@ use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::server::ServerLevel;
+use crate::glue::states;
 use crate::glue::world::with_world;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
-    Compound, EntityPart, EntityPartState, EntityRef, ItemStack, ParticleOptions, PlayerRef,
-    Registrar, ServerHost, SoundSource, Tag,
+    BlockState, Compound, Direction, EntityPart, EntityPartState, EntityRef, ItemStack, LevelHost,
+    LevelRef, ParticleOptions, PlayerRef, Registrar, ServerHost, SoundSource, Tag,
 };
 use create_engine::fan::{self, Catalyst, Current, Heat, Kind, Way};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::{Block, belt, depot, nozzle, processing};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 thread_local! {
     /// Per level: the turning fans' currents last sent to its players.
     static LAST_SENT: RefCell<HashMap<usize, Vec<u8>>> = RefCell::new(HashMap::new());
     static PARTICLE_RNG: RefCell<processing::Rng> = RefCell::new(processing::Rng::new(0xFA2));
+    /// Other mods' air sources to ask again before their level's next tick, by level index: a
+    /// block changed, a column loaded or a mod called `refresh_air_source`.
+    static AIR_SOURCE_CHECKS: RefCell<HashSet<(usize, [i32; 3])>> =
+        RefCell::new(HashSet::new());
 }
 
 /// The level's turning fans and their currents (`AirCurrent`, which Create keeps on both sides
@@ -196,9 +203,203 @@ fn load_progress(saved: &Compound) -> Option<fan::Progress> {
     })
 }
 
-/// Before the level's block entities tick: nozzles whose fan went break.
+/// Before the level's block entities tick: other mods' air sources blow (an `IAirCurrentSource`
+/// block entity ticks its own current), then nozzles whose source went break.
 pub fn begin_tick(lv: &mut ServerLevel<'_>) {
+    tick_air_sources(lv);
     check_nozzles(lv);
+}
+
+/// The engine's direction of the API's.
+fn engine_dir(d: Direction) -> Dir {
+    match d {
+        Direction::Down => Dir::Down,
+        Direction::Up => Dir::Up,
+        Direction::North => Dir::North,
+        Direction::South => Dir::South,
+        Direction::West => Dir::West,
+        Direction::East => Dir::East,
+    }
+}
+
+fn check_air_source(dim: usize, pos: [i32; 3]) {
+    AIR_SOURCE_CHECKS.with_borrow_mut(|c| {
+        c.insert((dim, pos));
+    });
+}
+
+/// Before Create's own subsystems hear of a block change at `pos`: a registered air source that
+/// went, or became another block, blows no more.
+pub(crate) fn air_source_removed(
+    level: &dyn LevelHost,
+    dim: usize,
+    pos: [i32; 3],
+    old: BlockState,
+    new: BlockState,
+) {
+    if !addon::has_air_sources() || old == new {
+        return;
+    }
+    let Some(was) = level.state_block(old) else {
+        return;
+    };
+    if level.state_block(new) == Some(was) || addon::air_source_of(was).is_none() {
+        return;
+    }
+    with_world(|w| w.set_addon_air_source(dim, pos, None));
+}
+
+/// After Create's own subsystems heard of a block change at `pos`: a registered air source placed
+/// there or changed is asked for its current before the level's next tick.
+pub(crate) fn air_source_placed(
+    level: &dyn LevelHost,
+    dim: usize,
+    pos: [i32; 3],
+    old: BlockState,
+    new: BlockState,
+) {
+    if !addon::has_air_sources() || old == new {
+        return;
+    }
+    if level
+        .state_block(new)
+        .is_some_and(|block| addon::air_source_of(block).is_some())
+    {
+        check_air_source(dim, pos);
+    }
+}
+
+/// A column of `lv` loaded: the registered air sources with a block entity in it are asked for
+/// their current before the level's next tick.
+pub(crate) fn air_sources_loaded(lv: &ServerLevel<'_>, [cx, cz]: [i32; 2]) {
+    if !addon::has_air_sources() {
+        return;
+    }
+    let (x, z) = (cx << 4, cz << 4);
+    let found = lv
+        .level
+        .block_entities(&*lv.host, [x, i32::MIN, z], [x + 16, i32::MAX, z + 16]);
+    for pos in found.into_iter().flatten().map(|e| e.pos) {
+        let registered = lv
+            .block_state(pos)
+            .and_then(|state| lv.host.block_state_string(state))
+            .is_some_and(|text| addon::air_source_of(states::split(&text).0).is_some());
+        if registered {
+            check_air_source(lv.dim, pos);
+        }
+    }
+}
+
+/// A column of level `dim` unloaded: what was to be asked there is not.
+pub(crate) fn air_sources_unloaded(dim: usize, [cx, cz]: [i32; 2]) {
+    AIR_SOURCE_CHECKS.with_borrow_mut(|c| {
+        c.retain(|(d, p)| *d != dim || (p[0] >> 4, p[2] >> 4) != (cx, cz));
+    });
+}
+
+/// The world closed: nothing is left to ask.
+pub(super) fn forget_air_source_checks() {
+    AIR_SOURCE_CHECKS.with_borrow_mut(HashSet::clear);
+}
+
+/// `create::api::fan::refresh_air_source`.
+pub(crate) fn refresh_air_source(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    if !addon::has_air_sources() {
+        return;
+    }
+    let dim = crate::glue::world::level_of(level).or_else(|| {
+        level
+            .dimension()
+            .id(host)
+            .and_then(crate::glue::world::known_level_index)
+    });
+    if let Some(dim) = dim {
+        check_air_source(dim, pos);
+    }
+}
+
+/// The registered air source at `pos` as its callback answers now, into the world: its current
+/// from that facing, speed and reach, or none when it answers `None`, panics, or is not a
+/// registered air source (any more).
+fn ask_air_source(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let answer = (|| {
+        if !lv.is_loaded(pos) {
+            return None;
+        }
+        let state = lv.block_state(pos)?;
+        let text = lv.host.block_state_string(state)?;
+        let (block, properties) = states::split(&text);
+        let callback = addon::air_source_of(block)?;
+        let data = lv
+            .host
+            .block_entity(lv.level, pos)
+            .and_then(|e| e.data(&*lv.host))
+            .unwrap_or_default();
+        let query = addon::AirSourceQuery {
+            host: &*lv.host,
+            level: lv.level,
+            pos,
+            state,
+            properties: &properties,
+            data: &data,
+        };
+        let source = Role::AirSource.call(block, "air_source", || callback(&query))??;
+        let facing = engine_dir(source.facing);
+        let speed = fan::signed_speed(source.speed, facing, source.pushing);
+        Some((facing, speed, source.max_distance))
+    })();
+    with_world(|w| w.set_addon_air_source(lv.dim, pos, answer));
+}
+
+/// Asks the registered air source at `pos` for its current now, when the block there is one.
+/// A placement or nozzle check calls this when the source has not been asked yet.
+pub(crate) fn ask_registered_air_source(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let registered = lv
+        .block_state(pos)
+        .and_then(|state| lv.host.block_state_string(state))
+        .is_some_and(|text| addon::air_source_of(states::split(&text).0).is_some());
+    if registered {
+        ask_air_source(lv, pos);
+    }
+}
+
+/// The source facing of another mod's air source at `pos` in `dim`, as the engine last asked
+/// it: `None` when it answered no source there (or has not been asked yet).
+pub(crate) fn addon_source_facing(dim: usize, pos: [i32; 3]) -> Option<Dir> {
+    with_world(|w| w.dims[dim].fans.get(&pos).and_then(|f| f.facing)).flatten()
+}
+
+/// Other mods' air sources: those to be asked again are, then each source whose turn is due
+/// takes it, asked again whenever its current is due to be looked at.
+fn tick_air_sources(lv: &mut ServerLevel<'_>) {
+    if !addon::has_air_sources() {
+        return;
+    }
+    let dim = lv.dim;
+    let checks: HashSet<[i32; 3]> = AIR_SOURCE_CHECKS.with_borrow_mut(|c| {
+        let mut mine = HashSet::new();
+        c.retain(|&(d, p)| {
+            if d == dim {
+                mine.insert(p);
+                false
+            } else {
+                true
+            }
+        });
+        mine
+    });
+    let mut checked: Vec<[i32; 3]> = checks.iter().copied().collect();
+    checked.sort_unstable();
+    for pos in checked {
+        ask_air_source(lv, pos);
+    }
+    let turns = with_world(|w| w.addon_fan_turns(dim)).unwrap_or_default();
+    for (pos, due) in turns {
+        if due && !checks.contains(&pos) {
+            ask_air_source(lv, pos);
+        }
+        fan_turn(lv, pos);
+    }
 }
 
 /// `EncasedFanBlockEntity.tick` at the fan's turn in the level's block-entity order: the
@@ -206,22 +407,23 @@ pub fn begin_tick(lv: &mut ServerLevel<'_>) {
 /// processed (`tickAffectedHandlers`).
 pub(crate) fn fan_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((rebuild, speed, facing)) = with_world(|w| {
+    let Some((rebuild, speed, facing, reach, addon)) = with_world(|w| {
         let f = w.dims[dim].fans.get(&pos)?;
         // A type dropped for a panic leaves the current to what is under it.
         let dropped = |kind| matches!(kind, Some(Kind::Custom(id)) if Role::FanType.dropped(id));
         let stale = f.current.segments.iter().any(|(_, _, kind)| dropped(*kind));
-        Some((f.rebuild || stale, f.speed, f.facing))
+        let addon = w.dims[dim].addon_fans.contains(&pos);
+        Some((f.rebuild || stale, f.speed, f.facing, f.max_distance, addon))
     })
     .flatten() else {
         return;
     };
     if rebuild {
         let (current, handlers) = match facing {
-            Some(facing) if speed != 0.0 => fan_current(lv, pos, facing, speed),
+            Some(facing) if speed != 0.0 => fan_current(lv, pos, facing, speed, reach),
             _ => Default::default(),
         };
-        if current.max > 0.0 {
+        if current.max > 0.0 && !addon {
             crate::glue::advancements::award_placer(lv, pos, "encased_fan");
         }
         with_world(|w| {
@@ -234,14 +436,15 @@ pub(crate) fn fan_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         });
     }
     // The nozzle on its front (`NozzleBlockEntity.tick`): it does something only while its
-    // fan turns, so it ticks with it (and once more when it stops, to let go).
+    // source turns, so it ticks with it (and once more when it stops, to let go). Any air
+    // current source holds one: an encased fan or another mod's registered source.
     if let Some(f) = facing {
-        tick_nozzle(lv, super::step(pos, f, 1), (speed, f));
+        tick_nozzle(lv, super::step(pos, f, 1), (speed, f, reach));
     }
-    fan_tick(lv, pos, speed);
+    fan_tick(lv, pos, speed, addon);
 }
 
-fn fan_tick(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32) {
+fn fan_tick(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32, addon: bool) {
     let dim = lv.dim;
     if speed == 0.0 {
         return;
@@ -259,7 +462,7 @@ fn fan_tick(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32) {
     if !recipes::ready() {
         return;
     }
-    fan_on_items(lv, pos, search);
+    fan_on_items(lv, pos, search, addon);
     let handlers = with_world(|w| w.dims[dim].fans.get(&pos).map(|f| f.handlers.clone()))
         .flatten()
         .unwrap_or_default();
@@ -267,7 +470,7 @@ fn fan_tick(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32) {
         let Some(kind) = kind else {
             continue;
         };
-        if fan_on_depot(lv, at, kind) | fan_on_belt(lv, at, kind) {
+        if (fan_on_depot(lv, at, kind) | fan_on_belt(lv, at, kind)) && !addon {
             crate::glue::advancements::award_placer(lv, pos, "fan_processing");
         }
     }
@@ -279,7 +482,8 @@ pub fn end_tick(lv: &mut ServerLevel<'_>) {
 }
 
 /// Nozzles whose neighbour changed break, with their drops, when the block behind them is no
-/// longer an encased fan facing their way (`NozzleBlock.neighborChanged`, `canSurvive`).
+/// longer an air source facing their way (`NozzleBlock.neighborChanged`, `canSurvive`): an
+/// encased fan, or another mod's registered source (which holds its nozzle while it is off).
 fn check_nozzles(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let checks = with_world(|w| {
@@ -295,7 +499,19 @@ fn check_nozzles(lv: &mut ServerLevel<'_>) {
         let Some(facing) = lv.facing_of(pos, Block::Nozzle) else {
             continue;
         };
-        let fan = lv.facing_of(super::step(pos, facing, -1), Block::EncasedFan);
+        let behind = super::step(pos, facing, -1);
+        let fan = lv.facing_of(behind, Block::EncasedFan).or_else(|| {
+            let state = lv.block_state(behind)?;
+            let text = lv.host.block_state_string(state)?;
+            let (block, _) = states::split(&text);
+            addon::air_source_of(block)?;
+            addon_source_facing(dim, behind).or_else(|| {
+                // A source without a block entity may not have been asked since its column
+                // loaded, or its mod has not refreshed it: ask it now, then decide.
+                ask_air_source(lv, behind);
+                addon_source_facing(dim, behind)
+            })
+        });
         if !nozzle::survives(facing, fan) {
             lv.destroy_block(pos, true);
         }
@@ -355,14 +571,15 @@ fn others_in(lv: &mut ServerLevel<'_>, lo: [f64; 3], hi: [f64; 3]) -> Vec<Pushed
     out
 }
 
-/// `NozzleBlockEntity.tick` for the nozzle at `pos` on the front of a ticking fan (`fan`: its
-/// speed and facing): every sixth tick it looks for the entities within half its range that it
-/// sees (`lazyTick`, `canSee` through whole blocks); then it takes its range from the fan and
-/// pushes (or pulls) each caught one by `(range - distance)` along the line from its centre,
-/// 1/128 for items and 1/32 for anything else a tick, forgetting its fall (`fallDistance = 0`).
-/// Sneaking players and flyers are let go. Pulling more than 256 discards the items and mobs it
-/// holds, after a power 2 explosion that breaks no block (`Level.explode`).
-fn tick_nozzle(lv: &mut ServerLevel<'_>, pos: [i32; 3], fan: (f32, Dir)) {
+/// `NozzleBlockEntity.tick` for the nozzle at `pos` on the front of a ticking source (`fan`: its
+/// speed, facing and own reach): every sixth tick it looks for the entities within half its range
+/// that it sees (`lazyTick`, `canSee` through whole blocks); then it takes its range from the
+/// source (`calcRange`, `fan::reach`) and pushes (or pulls) each caught one by
+/// `(range - distance)` along the line from its centre, 1/128 for items and 1/32 for anything
+/// else a tick, forgetting its fall (`fallDistance = 0`). Sneaking players and flyers are let
+/// go. Pulling more than 256 discards the items and mobs it holds, after a power 2 explosion that
+/// breaks no block (`Level.explode`).
+fn tick_nozzle(lv: &mut ServerLevel<'_>, pos: [i32; 3], fan: (f32, Dir, Option<f32>)) {
     use nozzle::{Push, Target};
     let dim = lv.dim;
     let Some(mut n) = with_world(|w| w.dims[dim].nozzles.remove(&pos)).flatten() else {
@@ -478,7 +695,7 @@ fn tick_nozzle(lv: &mut ServerLevel<'_>, pos: [i32; 3], fan: (f32, Dir)) {
 /// still in its box are pushed along the current, and processed by the type at their distance
 /// (`FanProcessing.applyProcessing`): the first result replaces the stack, the others are
 /// dropped beside it with its motion, none discards it.
-fn fan_on_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
+fn fan_on_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool, addon: bool) {
     let dim = lv.dim;
     let Some((facing, speed, current)) = with_world(|w| {
         let f = w.dims[dim].fans.get(&pos)?;
@@ -533,7 +750,7 @@ fn fan_on_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
                 continue;
             };
             d = now;
-            next = apply_to_loose(lv, pos, kind, &d, motion, &mut rng);
+            next = apply_to_loose(lv, pos, kind, &d, motion, &mut rng, addon);
         }
         lv.set_dropped(&d, next, motion);
     }
@@ -551,6 +768,7 @@ fn apply_to_loose(
     d: &stacks::Dropped,
     motion: [f64; 3],
     rng: &mut processing::Rng,
+    addon: bool,
 ) -> Option<ItemStack> {
     let Some(mut out) = process_loose(lv, kind, d, rng) else {
         return Some(d.stack.clone());
@@ -558,7 +776,9 @@ fn apply_to_loose(
     if out.is_empty() {
         return None;
     }
-    crate::glue::advancements::award_placer(lv, pos, "fan_processing");
+    if !addon {
+        crate::glue::advancements::award_placer(lv, pos, "fan_processing");
+    }
     let (first, n) = out.remove(0);
     for (i, c) in out {
         if let Some(stack) = items::stack_of(lv.host, &i, u32::from(c)) {
@@ -1047,17 +1267,24 @@ pub(crate) fn flow_limit_from(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, 
     fan::flow_limit(max, way)
 }
 
-/// `AirCurrent.rebuild` and `findAffectedHandlers` for the fan at `pos`.
+/// `AirCurrent.rebuild` and `findAffectedHandlers` for the fan at `pos`, reaching as far as
+/// `reach` (another mod's source's own `getMaxDistance`) or its speed says.
 fn fan_current(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
     facing: Dir,
     speed: f32,
+    reach: Option<f32>,
 ) -> (Current, Handlers) {
     let dim = lv.dim;
     let at = |i: i32| super::step(pos, facing, i);
-    let max = flow_limit_from(lv, pos, facing, fan::max_distance(speed));
-    let current = Current::build(max, fan::pushing(speed, facing), |i| catalyst_at(lv, at(i)));
+    let max = flow_limit_from(lv, pos, facing, fan::reach(reach, speed));
+    let flow = Some(crate::glue::interaction::values::direction(
+        fan::flow_direction(speed, facing),
+    ));
+    let current = Current::build(max, fan::pushing(speed, facing), |i| {
+        catalyst_at(lv, at(i), flow)
+    });
     let mut handlers = Vec::new();
     for i in 1..=current.limit() {
         let segment = current.type_at((i - 1) as f32);
@@ -1065,7 +1292,7 @@ fn fan_current(
             let p = at(i);
             let p = [p[0], p[1] - below, p[2]];
             if super::takes_from_side(dim, p) {
-                handlers.push((p, catalyst_at(lv, p).or(segment)));
+                handlers.push((p, catalyst_at(lv, p, flow).or(segment)));
             }
             if facing.axis() == Axis::Y {
                 break;
@@ -1119,20 +1346,22 @@ fn max_depth(shape: &[[f64; 6]], facing: Dir) -> f32 {
 }
 
 /// `FanProcessingType.getAt` at a block: its fluid and the catalyst block tags with the state
-/// properties they check (a campfire's `lit`, a blaze burner's `blaze` and `flame_type`).
-fn catalyst_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Kind> {
+/// properties they check (a campfire's `lit`, a blaze burner's `blaze` and `flame_type`). An
+/// addon type is told the way the air flows through it (`direction`).
+fn catalyst_at(lv: &ServerLevel<'_>, p: [i32; 3], direction: Option<Direction>) -> Option<Kind> {
     let fluid_key = lv
         .level
         .fluid_state(&*lv.host, p)
         .filter(|f| f.amount > 0)
         .map(|f| f.fluid);
-    catalyst_with_fluid(lv, p, fluid_key)
+    catalyst_with_fluid(lv, p, fluid_key, direction)
 }
 
 fn catalyst_with_fluid(
     lv: &ServerLevel<'_>,
     p: [i32; 3],
     fluid_key: Option<crate::platform::FluidKey>,
+    direction: Option<Direction>,
 ) -> Option<Kind> {
     let fluid = fluid_key.map(|key| key.name(lv.host));
     let mut c = Catalyst {
@@ -1166,6 +1395,7 @@ fn catalyst_with_fluid(
             state,
             block: state.block().name(lv.host),
             fluid: fluid.as_deref(),
+            direction,
             fluid_key,
         })
     })
@@ -1406,14 +1636,17 @@ mod tests {
                     server.container(at, "create:depot", depot::SLOTS);
                     server.tag_block("create:fan_processing_catalysts/haunting", "create:depot");
                     assert_eq!(
-                        catalyst_with_fluid(&server.level(), at, None),
+                        catalyst_with_fluid(&server.level(), at, None, None),
                         Some(Kind::Haunting)
                     );
                     server.tag_block(id, "create:depot");
-                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None, None),
+                        Some(kind)
+                    );
                     server.tag_block("create:fan_processing_catalysts/splashing", "create:depot");
                     assert_eq!(
-                        catalyst_with_fluid(&server.level(), at, None),
+                        catalyst_with_fluid(&server.level(), at, None, None),
                         Some(Kind::Splashing)
                     );
                     server.put_slot(at, 0, Some(server.stack("minecraft:coal", 3)));
@@ -1537,17 +1770,23 @@ mod tests {
                 let at = [0, 64, 0];
                 with_test_world(world, || {
                     server.place(at, "create:depot");
-                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None, None),
+                        Some(kind)
+                    );
                     server.tag_block("create:fan_processing_catalysts/haunting", "create:depot");
                     assert_eq!(
-                        catalyst_with_fluid(&server.level(), at, None),
+                        catalyst_with_fluid(&server.level(), at, None, None),
                         Some(Kind::Haunting)
                     );
 
                     // Re-registering raises priority above splashing and swaps the handler.
                     addon::register_fan_type(id, 450, &HandlerB).unwrap();
                     server.tag_block("create:fan_processing_catalysts/splashing", "create:depot");
-                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None, None),
+                        Some(kind)
+                    );
                     let coal = server.stack("minecraft:coal", 1);
                     let mut rng = processing::Rng::new(1);
                     assert_eq!(
@@ -1562,7 +1801,7 @@ mod tests {
                         Some(Kind::Blasting)
                     );
                     assert_eq!(
-                        catalyst_with_fluid(&server.level(), at, None),
+                        catalyst_with_fluid(&server.level(), at, None, None),
                         Some(Kind::Splashing)
                     );
                 });
@@ -1998,8 +2237,15 @@ mod tests {
                     let mut d = loose(&mut server, 40, coal.clone());
                     // Each tick in the air counts down the item's own progress.
                     for left in (1..=fan::PROCESSING_TIME).rev() {
-                        let next =
-                            apply_to_loose(&mut server.level(), fan_at, kind, &d, motion, &mut rng);
+                        let next = apply_to_loose(
+                            &mut server.level(),
+                            fan_at,
+                            kind,
+                            &d,
+                            motion,
+                            &mut rng,
+                            false,
+                        );
                         assert_eq!(next, Some(coal.clone()));
                         assert_eq!(
                             progress(&mut server, d.entity),
@@ -2009,8 +2255,15 @@ mod tests {
                             })
                         );
                     }
-                    let next =
-                        apply_to_loose(&mut server.level(), fan_at, kind, &d, motion, &mut rng);
+                    let next = apply_to_loose(
+                        &mut server.level(),
+                        fan_at,
+                        kind,
+                        &d,
+                        motion,
+                        &mut rng,
+                        false,
+                    );
                     let diamonds = server.stack("minecraft:diamond", 3);
                     assert_eq!(next, Some(diamonds.clone()));
                     // The first result rides on with the progress, and nothing writes progress
@@ -2034,8 +2287,15 @@ mod tests {
                     // takes it again.
                     d.stack = diamonds.clone();
                     for time in [-1, -1] {
-                        let next =
-                            apply_to_loose(&mut server.level(), fan_at, kind, &d, motion, &mut rng);
+                        let next = apply_to_loose(
+                            &mut server.level(),
+                            fan_at,
+                            kind,
+                            &d,
+                            motion,
+                            &mut rng,
+                            false,
+                        );
                         assert_eq!(next, Some(diamonds.clone()));
                         assert_eq!(
                             progress(&mut server, d.entity),
@@ -2205,7 +2465,10 @@ mod tests {
                 with_test_world(world, || {
                     server.container(at, "create:depot", depot::SLOTS);
                     server.tag_block("create:fan_processing_catalysts/haunting", "create:depot");
-                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None, None),
+                        Some(kind)
+                    );
                     server.put_slot(at, 0, Some(server.stack("minecraft:coal", 3)));
                     let fan = [0, 64, 5];
                     with_world(|w| {
@@ -2225,12 +2488,624 @@ mod tests {
                     );
                     // The next look leaves it out, and a current that had it looks again.
                     assert_eq!(
-                        catalyst_with_fluid(&server.level(), at, None),
+                        catalyst_with_fluid(&server.level(), at, None, None),
                         Some(Kind::Haunting)
                     );
                     fan_turn(&mut server.level(), fan);
                     let current = with_world(|w| w.dims[0].fans[&fan].current.clone()).unwrap();
                     assert!(current.segments.is_empty());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn another_mods_air_source_blows_a_current_that_flows_its_way() {
+        isolated_assembly(
+            "glue::processing::fan::tests::another_mods_air_source_blows_a_current_that_flows_its_way",
+            || {
+                use crate::api::fan::{
+                    AirCurrentSource, AirSourceQuery, refresh_air_source, register_air_source,
+                };
+                use crate::glue::trains::test_server::{AIR, LevelView};
+                use std::sync::Mutex;
+                use std::sync::atomic::{AtomicBool, Ordering};
+
+                static PULLING: AtomicBool = AtomicBool::new(false);
+                static PANICS: AtomicBool = AtomicBool::new(false);
+                static SEEN: Mutex<Vec<Option<Direction>>> = Mutex::new(Vec::new());
+
+                struct Breath;
+                impl addon::FanProcessingType for Breath {
+                    fn is_valid_at(&self, at: &addon::Catalyst<'_>) -> bool {
+                        SEEN.lock().unwrap().push(at.direction);
+                        at.block == "mymod:dragon_head" && at.direction == Some(Direction::East)
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        false
+                    }
+                    fn process(&self, _: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        None
+                    }
+                }
+
+                fn electric_fan(q: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    assert!(!PANICS.load(Ordering::Relaxed), "short circuit");
+                    let speed = if q.property("powered") == Some("true") {
+                        64.0
+                    } else {
+                        0.0
+                    };
+                    let source =
+                        AirCurrentSource::new(Direction::East, speed).with_max_distance(5.0);
+                    Some(if PULLING.load(Ordering::Relaxed) {
+                        source.pulling()
+                    } else {
+                        source
+                    })
+                }
+
+                const ON: &str = "mymod:electric_fan[powered=true]";
+                const OFF: &str = "mymod:electric_fan[powered=false]";
+                const HEAD: &str = "mymod:dragon_head";
+                let kind = Kind::Custom("mymod:east_breath");
+                addon::register_fan_type("mymod:east_breath", 500, &Breath).unwrap();
+                register_air_source("mymod:electric_fan", electric_fan).unwrap();
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[(ON, 0), (OFF, 1), (HEAD, 0)], |r| {
+                        r.block_key("mymod:electric_fan");
+                        r.block_key("mymod:dragon_head");
+                        crate::glue::trains::test_server::game_kinds(r, &["mymod:electric_fan"]);
+                    });
+                let (fan_at, head_at) = ([0, 64, 0], [1, 64, 0]);
+                server.place(fan_at, ON);
+                server.place(head_at, HEAD);
+                let head = server.state(HEAD);
+                server.hollow.insert(head);
+                let (on, off, air) = (server.state(ON), server.state(OFF), server.state(AIR));
+                with_test_world(world, || {
+                    let level = server.level().level;
+                    let blowing = |server: &mut TestServer| {
+                        begin_tick(&mut server.level());
+                        with_world(|w| w.dims[0].fans.get(&fan_at).cloned()).flatten()
+                    };
+                    // Nothing blows before it is asked.
+                    assert!(blowing(&mut server).is_none());
+                    refresh_air_source(&server, level, fan_at);
+                    let fan = blowing(&mut server).expect("an air source blows once asked");
+                    assert_eq!((fan.facing, fan.max_distance), (Some(Dir::East), Some(5.0)));
+                    assert!(fan.current.pushing);
+                    assert_eq!(fan.current.max, 5.0);
+                    assert_eq!(fan.current.type_at(0.5), Some(kind));
+                    assert!(
+                        SEEN.lock()
+                            .unwrap()
+                            .iter()
+                            .all(|d| *d == Some(Direction::East))
+                    );
+                    // Its clients see it as they see an encased fan's.
+                    assert!(
+                        !fan::decode_seen(&currents(0), addon::resolve)
+                            .unwrap()
+                            .is_empty()
+                    );
+
+                    // Pulling, the air flows west through the head: no longer this type's.
+                    PULLING.store(true, Ordering::Relaxed);
+                    SEEN.lock().unwrap().clear();
+                    refresh_air_source(&server, level, fan_at);
+                    let fan = blowing(&mut server).unwrap();
+                    assert!(!fan.current.pushing);
+                    assert_eq!(fan.current.type_at(0.5), None);
+                    let seen = SEEN.lock().unwrap().clone();
+                    assert!(!seen.is_empty() && seen.iter().all(|d| *d == Some(Direction::West)));
+                    PULLING.store(false, Ordering::Relaxed);
+
+                    // A state change is heard without a refresh: unpowered, it is off, keeping
+                    // its place and facing, out of the running fans and with no current.
+                    server.place(fan_at, OFF);
+                    let view = LevelView(&server);
+                    air_source_removed(&view, 0, fan_at, on, off);
+                    air_source_placed(&view, 0, fan_at, on, off);
+                    begin_tick(&mut server.level());
+                    assert_eq!(
+                        with_world(|w| {
+                            let d = &w.dims[0];
+                            (
+                                d.fans
+                                    .get(&fan_at)
+                                    .map(|f| (f.facing, f.speed, f.current.max)),
+                                d.addon_fans.contains(&fan_at),
+                                d.running_fans.contains(&fan_at),
+                            )
+                        }),
+                        Some((Some((Some(Dir::East), 0.0, 0.0)), true, false))
+                    );
+                    assert!(
+                        fan::decode_seen(&currents(0), addon::resolve)
+                            .unwrap()
+                            .is_empty()
+                    );
+                    server.place(fan_at, ON);
+                    let view = LevelView(&server);
+                    air_source_placed(&view, 0, fan_at, off, on);
+                    assert!(blowing(&mut server).is_some());
+
+                    // Broken, it stops at once, before the next tick.
+                    server.place(fan_at, AIR);
+                    air_source_removed(&LevelView(&server), 0, fan_at, on, air);
+                    assert!(with_world(|w| w.dims[0].fans.contains_key(&fan_at)) == Some(false));
+                    server.place(fan_at, ON);
+                    air_source_placed(&LevelView(&server), 0, fan_at, air, on);
+                    assert!(blowing(&mut server).is_some());
+
+                    // Its column unloading takes it; loading it again finds its block entity.
+                    with_world(|w| w.column_unloaded(0, 0, 0));
+                    assert!(with_world(|w| w.dims[0].addon_fans.is_empty()) == Some(true));
+                    assert!(blowing(&mut server).is_none());
+                    server.game_entity(fan_at, ON, "mymod:electric_fan", Compound::new());
+                    air_sources_loaded(&server.level(), [0, 0]);
+                    assert!(blowing(&mut server).is_some());
+
+                    // A refresh elsewhere, or of another block, blows nothing.
+                    refresh_air_source(&server, level, head_at);
+                    refresh_air_source(&server, level, [100, 64, 100]);
+                    begin_tick(&mut server.level());
+                    assert!(with_world(|w| w.dims[0].addon_fans.len()) == Some(1));
+
+                    // A panic counts as no current and drops the registration.
+                    PANICS.store(true, Ordering::Relaxed);
+                    refresh_air_source(&server, level, fan_at);
+                    assert!(blowing(&mut server).is_none());
+                    assert!(Role::AirSource.dropped("mymod:electric_fan"));
+                    PANICS.store(false, Ordering::Relaxed);
+                    refresh_air_source(&server, level, fan_at);
+                    assert!(blowing(&mut server).is_none());
+                    // Registered again, it blows again.
+                    register_air_source("mymod:electric_fan", electric_fan).unwrap();
+                    refresh_air_source(&server, level, fan_at);
+                    assert!(blowing(&mut server).is_some());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn without_air_sources_block_changes_and_refreshes_cost_nothing() {
+        isolated_assembly(
+            "glue::processing::fan::tests::without_air_sources_block_changes_and_refreshes_cost_nothing",
+            || {
+                use crate::glue::trains::test_server::{AIR, LevelView, STONE};
+                let (mut server, world) = TestServer::with_extra_states(&[], &[], |_| {});
+                let (stone, air) = (server.state(STONE), server.state(AIR));
+                with_test_world(world, || {
+                    let level = server.level().level;
+                    air_source_placed(&LevelView(&server), 0, [0, 64, 0], air, stone);
+                    crate::api::fan::refresh_air_source(&server, level, [0, 64, 0]);
+                    assert!(AIR_SOURCE_CHECKS.with_borrow(HashSet::is_empty));
+                    begin_tick(&mut server.level());
+                    assert!(with_world(|w| w.dims[0].fans.is_empty()) == Some(true));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addon_air_source_awards_no_fan_advancements() {
+        isolated_assembly(
+            "glue::processing::fan::tests::an_addon_air_source_awards_no_fan_advancements",
+            || {
+                use crate::api::fan::{
+                    AirCurrentSource, AirSourceQuery, refresh_air_source, register_air_source,
+                };
+                use crate::glue::advancements::{self, Owners};
+                use crate::glue::subsystem::Subsystem as _;
+                use crate::glue::trains::test_server::TestServer;
+                use crate::platform::prelude::PlayersHost as _;
+                const PLAYER: u128 = 0xA11CE;
+                const FAN: [i32; 3] = [0, 64, 0];
+                const DEPOT: [i32; 3] = [1, 64, 0];
+
+                struct Processing;
+                impl addon::FanProcessingType for Processing {
+                    fn is_valid_at(&self, catalyst: &addon::Catalyst<'_>) -> bool {
+                        catalyst.block == "create:depot"
+                    }
+                    fn can_process(&self, input: &addon::FanItem<'_>) -> bool {
+                        input.item == "minecraft:coal"
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        Some(vec![stacks::stack(input.host, "minecraft:diamond", 1)?])
+                    }
+                }
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    Some(AirCurrentSource::new(Direction::East, 128.0).with_max_distance(4.0))
+                }
+                fn install(r: &mut dyn crate::platform::Registrar) {
+                    super::register(r);
+                    r.block_key("mymod:electric_fan");
+                    crate::glue::trains::test_server::game_kinds(r, &["mymod:electric_fan"]);
+                }
+
+                addon::register_fan_type("test:award", 500, &Processing).unwrap();
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let (mut server, world) = TestServer::with_extra_states(
+                    &[],
+                    &[("create:depot", 0), ("mymod:electric_fan", 0)],
+                    install,
+                );
+                server.whole_transactions = true;
+                server.item_entities = Some(Vec::new());
+                let depot_state = server.state("create:depot");
+                server.hollow.insert(depot_state);
+                server.join(PLAYER);
+                server.place(FAN, "mymod:electric_fan");
+                server.container(DEPOT, "create:depot", depot::SLOTS);
+                server.put_slot(DEPOT, 0, Some(server.stack("minecraft:coal", 1)));
+                let owner =
+                    Compound::from([("Owner".into(), Tag::IntArray(vec![0, 0, 0, PLAYER as i32]))]);
+                Owners.load_entity(&mut server.level(), FAN, Block::EncasedFan, &owner);
+                let kind = Kind::Custom("test:award");
+                with_test_world(world, || {
+                    crate::glue::processing::recipes::install_empty();
+                    // The depot is one tick from completing, so the handler's turn does work.
+                    let held = depot::Held {
+                        fan: fan::Progress {
+                            by: Some(kind),
+                            time: 0,
+                        },
+                        ..depot::Held::new(0, false)
+                    };
+                    with_world(|w| {
+                        w.dims[0].depots.insert(DEPOT, Some(held));
+                    });
+                    assert_eq!(advancements::owner(0, FAN), Some(PLAYER));
+                    assert!(server.player(PLAYER).is_some());
+
+                    // The source's current is built and its depot handler converts an item.
+                    let level = server.level().level;
+                    refresh_air_source(&server, level, FAN);
+                    begin_tick(&mut server.level());
+                    assert_eq!(
+                        with_world(|w| {
+                            let f = w.dims[0].fans.get(&FAN)?;
+                            Some((f.current.max, f.handlers.clone()))
+                        }),
+                        Some(Some((4.0, vec![(DEPOT, Some(kind))])))
+                    );
+                    assert_eq!(
+                        server.barrel_slot(DEPOT),
+                        Some(&server.stack("minecraft:diamond", 1))
+                    );
+                    assert!(
+                        server.criteria.is_empty(),
+                        "the fan turn and depot handler award nothing for an addon source: {:?}",
+                        server.criteria
+                    );
+
+                    // A loose item converted in its current awards nothing either.
+                    {
+                        server.fake.level.entity(41, "minecraft:item");
+                        let entity =
+                            crate::platform::prelude::EntitiesHost::entity(&server.fake, 41)
+                                .unwrap();
+                        let coal = server.stack("minecraft:coal", 1);
+                        let d = stacks::Dropped {
+                            entity,
+                            item: crate::platform::ItemEntityRef::new(entity),
+                            stack: coal,
+                            at: [0.5, 65.0, 0.5],
+                            velocity: [0.0; 3],
+                        };
+                        let mut rng = processing::Rng::new(3);
+                        let motion = [0.0, 0.0, 0.1];
+                        let mut result = None;
+                        for _ in 0..fan::PROCESSING_TIME + 4 {
+                            result = apply_to_loose(
+                                &mut server.level(),
+                                FAN,
+                                kind,
+                                &d,
+                                motion,
+                                &mut rng,
+                                true,
+                            );
+                            if result.as_ref().is_some_and(|s| s != &d.stack) {
+                                break;
+                            }
+                        }
+                        assert_eq!(result, Some(server.stack("minecraft:diamond", 1)));
+                        assert!(
+                            server.criteria.is_empty(),
+                            "a loose item's conversion awards nothing for an addon source: {:?}",
+                            server.criteria
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    static NOZZLE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static NOZZLE_NONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[test]
+    fn an_addon_air_sources_nozzle_uses_its_reach_and_holds_while_off() {
+        isolated_assembly(
+            "glue::processing::fan::tests::an_addon_air_sources_nozzle_uses_its_reach_and_holds_while_off",
+            || {
+                use crate::api::fan::{
+                    AirCurrentSource, AirSourceQuery, refresh_air_source, register_air_source,
+                };
+                use crate::glue::trains::test_server::{AIR, TestServer};
+                use std::sync::atomic::Ordering;
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    if NOZZLE_NONE.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let speed = if NOZZLE_OFF.load(Ordering::Relaxed) {
+                        0.0
+                    } else {
+                        128.0
+                    };
+                    Some(AirCurrentSource::new(Direction::East, speed).with_max_distance(7.0))
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.extend([
+                    ("mymod:electric_fan[powered=true]", 0),
+                    ("mymod:electric_fan[powered=false]", 1),
+                ]);
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                    crate::glue::trains::test_server::game_kinds(r, &["mymod:electric_fan"]);
+                });
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                const NOZZLE: [i32; 3] = [1, 64, 0];
+                const NOZZLE_EAST: &str = "create:nozzle[facing=east]";
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                server.place(NOZZLE, NOZZLE_EAST);
+                let nozzle_state = server.state(NOZZLE_EAST);
+                with_test_world(world, || {
+                    let nozzle_id = states::id(nozzle_state).unwrap();
+                    with_world(|w| {
+                        w.apply_block_change(0, NOZZLE, 0, nozzle_id, false);
+                        w.dims[0]
+                            .nozzles
+                            .insert(NOZZLE, nozzle::Nozzle::new(Dir::East));
+                        w.dims[0].nozzle_checks.push(NOZZLE);
+                    });
+                    let level = server.level().level;
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert_eq!(
+                        with_world(|w| w.dims[0]
+                            .nozzles
+                            .get(&NOZZLE)
+                            .map(|n| { (n.range, n.pushing, n.entities.len()) })),
+                        Some(Some((7.0, true, 0))),
+                        "the nozzle takes the source's own reach and pushing"
+                    );
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+                    let source_facing = with_world(|w| {
+                        let d = &w.dims[0];
+                        (
+                            d.fans[&SOURCE].facing,
+                            d.fans[&SOURCE].speed,
+                            d.addon_fans.contains(&SOURCE),
+                            d.running_fans.contains(&SOURCE),
+                        )
+                    });
+                    assert_eq!(source_facing, Some((Some(Dir::East), 128.0, true, true)));
+                    with_world(|w| {
+                        w.dims[0]
+                            .nozzles
+                            .get_mut(&NOZZLE)
+                            .unwrap()
+                            .entities
+                            .push(nozzle::Target::Item(77));
+                    });
+
+                    // Off: the source keeps its place and facing, holds the nozzle, and the
+                    // nozzle takes a range of 0 once, letting go of what it held.
+                    NOZZLE_OFF.store(true, Ordering::Relaxed);
+                    server.place(SOURCE, "mymod:electric_fan[powered=false]");
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert_eq!(
+                        with_world(|w| {
+                            let d = &w.dims[0];
+                            let n = d.nozzles.get(&NOZZLE)?;
+                            Some((
+                                (
+                                    d.fans.get(&SOURCE).map(|f| (f.facing, f.speed)),
+                                    d.running_fans.contains(&SOURCE),
+                                ),
+                                (n.range, n.entities.len()),
+                            ))
+                        }),
+                        Some(Some(((Some((Some(Dir::East), 0.0)), false), (0.0, 0))))
+                    );
+                    assert_eq!(
+                        server.blocks[&NOZZLE], nozzle_state,
+                        "an off source still holds its nozzle"
+                    );
+
+                    // No source now (`None`): the nozzle goes at its next check.
+                    NOZZLE_NONE.store(true, Ordering::Relaxed);
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert!(with_world(|w| !w.dims[0].fans.contains_key(&SOURCE)).unwrap_or(false));
+                    assert_eq!(
+                        server.blocks.get(&NOZZLE).copied(),
+                        Some(server.state(AIR)),
+                        "no source does not hold a nozzle"
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_nozzle_on_an_unasked_source_asks_it_before_deciding() {
+        isolated_assembly(
+            "glue::processing::fan::tests::a_nozzle_on_an_unasked_source_asks_it_before_deciding",
+            || {
+                use crate::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
+                use crate::glue::trains::test_server::{AIR, TestServer};
+                use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+                static MODE: AtomicU8 = AtomicU8::new(0);
+                static ASKS: AtomicU32 = AtomicU32::new(0);
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    ASKS.fetch_add(1, Ordering::Relaxed);
+                    match MODE.load(Ordering::Relaxed) {
+                        0 => Some(AirCurrentSource::new(Direction::East, 64.0)),
+                        1 => Some(AirCurrentSource::new(Direction::East, 0.0)),
+                        _ => None,
+                    }
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                });
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                const NOZZLE: [i32; 3] = [1, 64, 0];
+                const NOZZLE_EAST: &str = "create:nozzle[facing=east]";
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                server.place(NOZZLE, NOZZLE_EAST);
+                let nozzle_state = server.state(NOZZLE_EAST);
+                let air = server.state(AIR);
+                with_test_world(world, || {
+                    let nozzle_id = states::id(nozzle_state).unwrap();
+                    with_world(|w| {
+                        w.apply_block_change(0, NOZZLE, 0, nozzle_id, false);
+                        w.dims[0]
+                            .nozzles
+                            .insert(NOZZLE, nozzle::Nozzle::new(Dir::East));
+                        w.dims[0].nozzle_checks.clear();
+                    });
+                    let queue_check = || {
+                        with_world(|w| w.dims[0].nozzle_checks.push(NOZZLE));
+                    };
+                    let unask = || {
+                        with_world(|w| {
+                            w.dims[0].fans.remove(&SOURCE);
+                            w.dims[0].addon_fans.remove(&SOURCE);
+                            w.dims[0].running_fans.remove(&SOURCE);
+                        });
+                    };
+
+                    // The source has never answered: a neighbour check must ask it, not
+                    // break a nozzle on a working (on) source.
+                    queue_check();
+                    begin_tick(&mut server.level());
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 1);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].fans[&SOURCE].facing),
+                        Some(Some(Dir::East))
+                    );
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+
+                    // An off source also holds its nozzle once asked.
+                    unask();
+                    MODE.store(1, Ordering::Relaxed);
+                    queue_check();
+                    begin_tick(&mut server.level());
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 2);
+                    assert_eq!(
+                        with_world(|w| {
+                            let f = &w.dims[0].fans[&SOURCE];
+                            Some((f.facing, f.speed))
+                        }),
+                        Some(Some((Some(Dir::East), 0.0)))
+                    );
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+
+                    // No source there now: once asked, the nozzle goes.
+                    unask();
+                    MODE.store(2, Ordering::Relaxed);
+                    queue_check();
+                    begin_tick(&mut server.level());
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 3);
+                    assert!(with_world(|w| !w.dims[0].fans.contains_key(&SOURCE)).unwrap_or(false));
+                    assert_eq!(server.blocks.get(&NOZZLE).copied(), Some(air));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_nozzle_on_the_old_face_goes_when_a_source_turns() {
+        isolated_assembly(
+            "glue::processing::fan::tests::a_nozzle_on_the_old_face_goes_when_a_source_turns",
+            || {
+                use crate::api::fan::{
+                    AirCurrentSource, AirSourceQuery, refresh_air_source, register_air_source,
+                };
+                use crate::glue::trains::test_server::{AIR, TestServer};
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static NORTH: AtomicBool = AtomicBool::new(false);
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    let facing = if NORTH.load(Ordering::Relaxed) {
+                        Direction::North
+                    } else {
+                        Direction::East
+                    };
+                    Some(AirCurrentSource::new(facing, 64.0))
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                });
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                const NOZZLE: [i32; 3] = [1, 64, 0];
+                const NOZZLE_EAST: &str = "create:nozzle[facing=east]";
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                server.place(NOZZLE, NOZZLE_EAST);
+                let nozzle_state = server.state(NOZZLE_EAST);
+                let air = server.state(AIR);
+                with_test_world(world, || {
+                    let nozzle_id = states::id(nozzle_state).unwrap();
+                    with_world(|w| {
+                        w.apply_block_change(0, NOZZLE, 0, nozzle_id, false);
+                        w.dims[0]
+                            .nozzles
+                            .insert(NOZZLE, nozzle::Nozzle::new(Dir::East));
+                    });
+                    let level = server.level().level;
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].fans[&SOURCE].facing),
+                        Some(Some(Dir::East))
+                    );
+
+                    // Turning the source makes the old front a neighbour check: its nozzle goes.
+                    NORTH.store(true, Ordering::Relaxed);
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert_eq!(
+                        with_world(|w| w.dims[0].fans[&SOURCE].facing),
+                        Some(Some(Dir::North))
+                    );
+                    assert_eq!(server.blocks.get(&NOZZLE).copied(), Some(air));
                 });
             },
         );
