@@ -28,8 +28,10 @@ use crate::platform::{
     Text,
 };
 use create_engine::Block;
+use create_engine::contraption::Transform;
 use create_engine::depot;
 use create_engine::kinetics::Dir;
+use create_engine::pos::{saturating_add, saturating_sub};
 use create_engine::stock::{self as st, Order, RequestType, Summary};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -43,6 +45,9 @@ pub const DATA: &str = "TableCloth";
 
 /// The key of a column's cloths in its saved data.
 pub(super) const SAVED: &str = "create_table_cloths";
+
+/// The key of a cloth riding a moving structure.
+const CARRIED: &str = "Cloth";
 
 /// The shopping list's components (`AllDataComponents.SHOPPING_LIST`, `SHOPPING_LIST_ADDRESS`),
 /// in its custom data.
@@ -460,25 +465,78 @@ fn set_has_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], on: bool) {
     );
 }
 
-/// The cloth at `pos` became another block (or is gone): what lay on it drops
-/// (`TableClothBlockEntity.destroy`); one that lost its block entity (`entity=false`) forgets it.
+/// `HAS_BE` of the cloth at `pos`.
+fn has_entity(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.block_state(pos)
+        .and_then(|s| lv.host.block_state_string(s))
+        .is_some_and(|t| t.contains("entity=true"))
+}
+
+/// The cloth at `pos` became another block, one without a block entity (`entity=false`) or is
+/// gone: what lay on it drops (`TableClothBlockEntity.destroy`).
 pub(super) fn block_moved(lv: &mut ServerLevel<'_>, pos: [i32; 3], is: Option<Block>) {
-    let keeps = is.is_some_and(is_cloth)
-        && lv
-            .block_state(pos)
-            .and_then(|s| lv.host.block_state_string(s))
-            .is_some_and(|t| t.contains("entity=true"));
-    if keeps {
+    if is.is_some_and(is_cloth) && has_entity(lv, pos) {
         return;
     }
     let Some(c) = cloths(lv.dim, |m| m.remove(&pos)) else {
         return;
     };
     mark(lv, pos);
-    if is.is_some_and(is_cloth) {
-        return;
-    }
     drop_items(lv, pos, c.items);
+}
+
+/// The cloth at `pos` as a moving structure takes it, out of the level's (`Contraption.addBlock`
+/// keeps `write`'s fields), with where it stood.
+pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], out: &mut Compound) {
+    let taken = cloths(lv.dim, |m| m.remove(&pos));
+    if let Some(c) = taken.or_else(|| has_entity(lv, pos).then(Cloth::default)) {
+        let mut tag = cloth_tag(&*lv.host, &c);
+        tag.insert("Pos".into(), Tag::IntArray(pos.to_vec()));
+        out.insert(CARRIED.into(), Tag::Compound(tag));
+    }
+}
+
+/// The cloth [`carry_out`] took stands at `pos` now, turned by `turn`. What lay on one that stood
+/// there drops. The ticker is as far from it as it was (`AutoRequestData.targetOffset`, which
+/// nothing turns).
+pub(super) fn carry_in(lv: &mut ServerLevel<'_>, pos: [i32; 3], data: &Compound, turn: Transform) {
+    let Some(Tag::Compound(tag)) = data.get(&CARRIED.into()) else {
+        return;
+    };
+    let host: &dyn Host = &*lv.host;
+    let mut c = cloth_of(host, tag);
+    c.facing = create_engine::decor::table_cloth_turned(c.facing, turn);
+    if let (Some(s), &[x, y, z]) = (&mut c.shop, ints(tag.get(&"Pos".into())).as_slice()) {
+        s.ticker = saturating_add(pos, saturating_sub(s.ticker, [x, y, z]));
+        s.item_data = item_data(host, &s.order, &s.address, s.ticker, &s.dim);
+    }
+    if let Some(stood) = cloths(lv.dim, |m| m.insert(pos, c)) {
+        drop_items(lv, pos, stood.items);
+    }
+    // Shown in the level's tick: its block entity is yet to get the data it was taken with.
+    changed(lv.dim, pos);
+}
+
+/// What [`carry_out`] writes of a cloth at `pos` with `item` on it.
+#[cfg(test)]
+pub(super) fn carried(pos: [i32; 3], item: Tag) -> Compound {
+    let tag = [
+        ("Items", Tag::List(vec![item])),
+        ("Facing", Tag::Int(0)),
+        ("PriceCount", Tag::Int(1)),
+        ("Occluded", Tag::Byte(0)),
+        ("Stock", Tag::IntArray(Vec::new())),
+        ("Pos", Tag::IntArray(pos.to_vec())),
+    ];
+    Compound::from([(CARRIED.into(), Tag::compound(tag))])
+}
+
+/// What lay on a cloth that could not go back.
+pub(super) fn carry_drops(host: &dyn Host, data: &Compound) -> Vec<ItemStack> {
+    match data.get(&CARRIED.into()) {
+        Some(Tag::Compound(tag)) => cloth_of(host, tag).items,
+        _ => Vec::new(),
+    }
 }
 
 /// The cloth at `pos` goes with data not read yet: what the mod has of it is older.
@@ -555,6 +613,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     for pos in mine {
         let is = super::block_at(lv, pos);
         block_moved(lv, pos, is);
+        show(lv, pos);
     }
     let shops: Vec<[i32; 3]> = cloths(lv.dim, |m| {
         m.iter()

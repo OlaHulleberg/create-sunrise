@@ -463,6 +463,8 @@ pub(super) fn land(lv: &mut ServerLevel<'_>, t: &TrainOnTrack, lands: &[Landing]
             }
         }
     }
+    // The game may write the columns before this tick ends, with the change named as in them.
+    super::super::persist::publish(lv);
 }
 
 /// Whether the station is in assembly mode.
@@ -1576,10 +1578,12 @@ pub(super) mod tests {
     const HATCH: &str = "create:item_hatch";
     const COPYCAT: &str = "create:copycat_panel";
     pub(in crate::glue::trains) const SIGN_AT: [i32; 3] = [15, 67, 0];
-    pub(in crate::glue::trains) const KEPT: [([i32; 3], &str, Block); 3] = [
+    const CLOTH: &str = "create:white_table_cloth";
+    pub(in crate::glue::trains) const KEPT: [([i32; 3], &str, Block); 4] = [
         ([16, 66, 0], PLACARD, Block::Placard),
         ([17, 66, 0], HATCH, Block::ItemHatch),
         ([18, 66, 0], COPYCAT, Block::CopycatPanel),
+        ([19, 66, 0], CLOTH, Block::WhiteTableCloth),
     ];
     static SIGN_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
         std::sync::OnceLock::new();
@@ -1596,6 +1600,7 @@ pub(super) mod tests {
         match i {
             0 => Compound::from([("PlacardItem".into(), stack())]),
             1 => Compound::from([("HatchFilter".into(), stack())]),
+            3 => crate::glue::stock::carried_cloth(KEPT[3].0, stack()),
             _ => Compound::from([
                 (
                     "CopycatMaterial".into(),
@@ -1638,14 +1643,16 @@ pub(super) mod tests {
                 (PLACARD, 0),
                 (HATCH, 0),
                 (COPYCAT, 0),
+                (CLOTH, 0),
             ],
             &["create:schedule"],
             |r| {
+                crate::glue::persist::register(r);
                 r.block_key(SIGN);
                 let _ = SIGN_KIND.set(r.block_entity_type("mymod:sign").blocks(&[SIGN]).build());
                 let own = r
                     .block_entity_type("create:placard")
-                    .blocks(&[PLACARD, HATCH, COPYCAT])
+                    .blocks(&[PLACARD, HATCH, COPYCAT, CLOTH])
                     .build();
                 let _ = OWN_KIND.set(own);
             },
@@ -1667,7 +1674,7 @@ pub(super) mod tests {
         world.railway.assembling.insert(station, TARGET.direction);
         world.dims[0]
             .glue
-            .push(Glue::span([15, 65, 0], [18, 67, 0]));
+            .push(Glue::span([15, 65, 0], [19, 67, 0]));
         s.place([15, 65, 0], BOGEY);
         s.place([15, 66, 0], TRAIN_CONTROLS);
         s.with_entity(SIGN_AT, SIGN, *SIGN_KIND.get().unwrap(), sign_text());
