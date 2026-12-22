@@ -1418,8 +1418,9 @@ impl Landing for Cells<'_, '_> {
     /// The engine hears now that a Create block went, as of one that lands ([`Self::set`]).
     fn destroy(&mut self, p: [i32; 3], landing: u32) -> bool {
         let held = match (self.lv.block_state(p), unnum(landing)) {
-            (Some(old), Some(new)) if landed_on::stands_again(&*self.lv.host, old, new) => {
-                landed_on::take(self.lv, p)
+            (Some(old), Some(new)) => {
+                let again = landed_on::stands_again(&*self.lv.host, old, new);
+                landed_on::take(self.lv, p, again)
             }
             _ => None,
         };
@@ -1994,6 +1995,8 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         };
         turn_dir(d).axis()
     });
+    // Create's vault has no `facing`: it is the template's, which points nowhere.
+    let vault = create_info(state).is_some_and(|(b, _)| b == Block::ItemVault);
     let mut changed = Vec::<(String, String)>::new();
     if let Some((_, info)) = create_info(state)
         && let Some(belt) = info.belt
@@ -2003,7 +2006,7 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         changed.push(("facing".into(), dir_name(t.facing).into()));
         changed.push(("slope".into(), t.slope.name().into()));
         changed.push(("part".into(), t.part.name().into()));
-    } else if let Some(d) = prop(&props, "facing").and_then(dir_of) {
+    } else if let Some(d) = prop(&props, "facing").and_then(dir_of).filter(|_| !vault) {
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
         // `DirectionalAxisKineticBlock.transform`: its shaft turns with it.
         if turns % 2 == 1

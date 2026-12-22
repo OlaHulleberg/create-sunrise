@@ -124,7 +124,7 @@ fn read_press(tag: &Compound) -> press::Press {
 }
 
 /// The press's cycle as `PressingBehaviour.write` saves it.
-fn write_press(pr: &press::Press, out: &mut Compound) {
+pub(super) fn write_press(pr: &press::Press, out: &mut Compound) {
     out.insert(PRESS_RUNNING.into(), Tag::Byte(i8::from(pr.running)));
     out.insert(PRESS_MODE.into(), Tag::Int(i32::from(pr.mode.index())));
     out.insert(PRESS_FINISHED.into(), Tag::Byte(i8::from(pr.finished)));

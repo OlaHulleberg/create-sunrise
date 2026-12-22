@@ -31,6 +31,8 @@ const PISTON_EAST_ACROSS: &str =
     "create:mechanical_piston[axis_along_first=false,facing=east,state=retracted]";
 const PISTON_SOUTH: &str =
     "create:mechanical_piston[axis_along_first=true,facing=south,state=retracted]";
+const VAULT_X: &str = "create:item_vault[axis=x,facing=north,large=false,open=false]";
+const VAULT_Z: &str = "create:item_vault[axis=z,facing=north,large=false,open=false]";
 const WET_STAIRS: &str = "test:stairs[waterlogged=true]";
 
 fn run(test: &str, body: fn(&mut TestServer)) {
@@ -47,6 +49,8 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             (PISTON_UP_ACROSS, 4),
             (PISTON_EAST_ACROSS, 5),
             (PISTON_SOUTH, 6),
+            (VAULT_X, 0),
+            (VAULT_Z, 1),
         ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
             r.block_key(WATER);
@@ -205,6 +209,22 @@ fn a_piston_s_shaft_turns_with_it() {
             (PISTON_UP, 180, Axis::Y, PISTON_UP),
             (PISTON_EAST, 90, Axis::X, PISTON_EAST_ACROSS),
             (PISTON_UP, 90, Axis::X, PISTON_SOUTH),
+        ] {
+            let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
+            assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
+        }
+    });
+}
+
+/// `ItemVaultBlock.rotate`: its `facing` is the template's and stays.
+#[test]
+fn a_vault_s_axis_turns_with_it() {
+    run("a_vault_s_axis_turns_with_it", |s| {
+        for (from, quarter, axis, to) in [
+            (VAULT_X, 90, Axis::Y, VAULT_Z),
+            (VAULT_Z, 270, Axis::Y, VAULT_X),
+            (VAULT_X, 180, Axis::Y, VAULT_X),
+            (VAULT_X, 90, Axis::X, VAULT_X),
         ] {
             let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
             assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");

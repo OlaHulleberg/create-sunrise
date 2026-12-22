@@ -14,12 +14,15 @@ use crate::platform::{Compound, Host, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::journal::Store;
+use create_engine::plumbing::SavedHose;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 
 const TANK: &str = "FluidTank";
 const BOILER: &str = "BoilerState";
 const SMART_PIPE: &str = "SmartPipe";
 pub(super) const HOSE: &str = "HosePulley";
+/// In a hose's data: its exact length is one a structure landed it with.
+const HOSE_LANDED: &str = "Landed";
 const CREATIVE: &str = "CreativeTank";
 const SPOUT: &str = "SpoutTank";
 const DRAIN: &str = "DrainTank";
@@ -170,19 +173,27 @@ pub(super) fn processing_ticks(c: &Compound) -> i32 {
 }
 
 /// `HosePulleyBlockEntity.write`: its hose's `Offset` and its tank.
-pub(super) fn hose_to_tag(offset: f32, tank: Tank) -> Compound {
+pub(super) fn hose_to_tag(hose: SavedHose) -> Compound {
+    let tank = hose.tank;
     let mut c = fluid_tank(tank.fluid.map(|f| (f, tank.amount)), None);
-    c.insert("Offset".into(), Tag::Float(offset.to_bits()));
+    c.insert("Offset".into(), Tag::Float(hose.offset.to_bits()));
+    if hose.landed {
+        c.insert(HOSE_LANDED.into(), byte(true));
+    }
     c
 }
 
 /// What [`hose_to_tag`] wrote, the tank within the most it holds and the hose never above its pulley.
-pub(super) fn hose_of(c: &Compound) -> (f32, Tank) {
+pub(super) fn hose_of(c: &Compound) -> SavedHose {
     let tank = Tank {
         fluid: fluid_of(c),
         amount: int(c, "Amount").clamp(0, create_engine::hose::MOST as i32) as u32,
     };
-    (float(c, "Offset").max(0.0), tank)
+    SavedHose {
+        offset: float(c, "Offset").max(0.0),
+        tank,
+        landed: c.contains_key(&HOSE_LANDED.into()),
+    }
 }
 
 /// What `SpoutBlockEntity.write` saved: its fluid and `ProcessingTicks` (`int` returns `0` when
@@ -261,13 +272,13 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
                 fluid: held.map(|h| h.0),
                 amount: held.map_or(0, |h| h.1),
             };
-            (p, h.offset, tank)
+            (p, SavedHose { tank, ..h.saved() })
         });
-        let staged = plumbing.hose_saved.iter().map(|(p, s)| (p, s.0, s.1));
-        for (p, offset, tank) in hoses.chain(staged).filter(|(p, _, _)| here(p)) {
+        let staged = plumbing.hose_saved.iter().map(|(p, s)| (p, *s));
+        for (p, hose) in hoses.chain(staged).filter(|(p, _)| here(p)) {
             out.entry(*p)
                 .or_default()
-                .insert(HOSE.into(), Tag::Compound(hose_to_tag(offset, tank)));
+                .insert(HOSE.into(), Tag::Compound(hose_to_tag(hose)));
         }
         let creative = plumbing.creative.iter().chain(&plumbing.creative_saved);
         for (p, f) in creative.filter(|(p, _)| here(p)) {
@@ -399,8 +410,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
             p.filter_changes.push(pos);
         }
         if let Some(c) = compound(HOSE) {
-            let (offset, tank) = hose_of(c);
-            w.read_hose(dim, pos, offset, tank);
+            w.read_hose(dim, pos, hose_of(c));
         }
         let d = &mut w.dims[dim];
         if let Some(c) = compound(SPOUT) {

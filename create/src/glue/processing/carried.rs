@@ -4,12 +4,13 @@
 //! crafter's slot cover and its joined inputs (`ConnectedInput`, turned with the structure as
 //! `MechanicalCrafterBlockEntity.transform` turns them), and its phase, countdown and the grid
 //! it holds mid-craft (`Phase`, `CountDown`, `GroupedItems`, each cell's whole stack: they ride
-//! and go back rather than drop). The keys are this module's.
+//! and go back rather than drop), and the cycle a mixer or a press is in. The keys are this
+//! module's.
 
 use super::persist::{CREATIVE_BURNER, basin_amount, burner_from, slot_count};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::processing::Stack;
@@ -25,6 +26,7 @@ const INPUT: &str = "CrafterInput";
 const CRAFTING: &str = "CrafterPhase";
 const GRID: &str = "CrafterGrid";
 const MIXER: &str = "MixerCycle";
+const PRESS: &str = "PressCycle";
 
 pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
     let dim = lv.dim;
@@ -91,6 +93,13 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                     out.insert(MIXER.into(), Tag::Compound(c));
                 }
             }
+            Block::MechanicalPress => {
+                if let Some(p) = d.presses.get(&pos).filter(|p| p.running) {
+                    let mut c = Compound::new();
+                    super::persist::write_press(p, &mut c);
+                    out.insert(PRESS.into(), Tag::Compound(c));
+                }
+            }
             _ => {}
         }
     });
@@ -146,6 +155,42 @@ fn land_crafter(d: &mut Dimension, pos: [i32; 3], c: crafter::Crafter) {
     d.crafter_checks.push(pos);
 }
 
+/// A saw's stacks as a version before they were kept whole wrote them.
+fn plain_stacks(items: &[Tag]) -> Vec<Stack> {
+    let stack = |t: &Tag| {
+        let Tag::Compound(c) = t else { return None };
+        let (Some(Tag::String(id)), Some(Tag::Int(n))) =
+            (c.get(&"id".into()), c.get(&"count".into()))
+        else {
+            return None;
+        };
+        Some(Stack::new(id.to_string_lossy(), slot_count(*n)))
+    };
+    items.iter().filter_map(stack).collect()
+}
+
+/// What lay in a saw, and a crafter's grid and slot cover, that could not go back, dropped as a
+/// broken one's (`SawBlockEntity.destroy`, `MechanicalCrafterBlock.onRemove`); Create loses them
+/// there.
+pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+    let host = &*lv.host;
+    let sawn = match data.get(&SAW.into()) {
+        Some(Tag::Compound(saved)) => super::saw::stacks_of(saved),
+        Some(Tag::List(items)) => plain_stacks(items),
+        _ => Vec::new(),
+    };
+    let sawn = sawn.iter().filter_map(|s| super::saw::game_stack(host, s));
+    let grid = super::grid_stacks::grid_from_tag(data.get(&GRID.into()));
+    let grid = grid
+        .iter()
+        .filter_map(|(_, cell)| super::grid_stacks::stack_of(host, cell));
+    let cover = data
+        .contains_key(&COVER.into())
+        .then(|| super::stacks::stack(host, "create:crafter_slot_cover", 1))
+        .flatten();
+    sawn.chain(cover).chain(grid).collect()
+}
+
 pub(super) fn carry_in(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
@@ -185,24 +230,11 @@ pub(super) fn carry_in(
             });
         }
         Block::MechanicalSaw => {
-            // A list from before the stacks were kept whole.
-            let items = match data.get(&SAW.into()) {
+            let slots = match data.get(&SAW.into()) {
                 Some(Tag::Compound(saved)) => return super::saw::load_saw(dim, pos, saved),
-                Some(Tag::List(items)) => items,
+                Some(Tag::List(items)) => plain_stacks(items),
                 _ => return,
             };
-            let slots = items
-                .iter()
-                .filter_map(|t| {
-                    let Tag::Compound(c) = t else { return None };
-                    let (Some(Tag::String(id)), Some(Tag::Int(n))) =
-                        (c.get(&"id".into()), c.get(&"count".into()))
-                    else {
-                        return None;
-                    };
-                    Some(Stack::new(id.to_string_lossy(), slot_count(*n)))
-                })
-                .collect();
             // `[remaining's bits, applied, index]`, converted once here; `saw_from` bounds them.
             let state = ints(SAW_STATE).unwrap_or_default();
             let s = super::saw::saw_from(
@@ -235,6 +267,12 @@ pub(super) fn carry_in(
         // One still in its cycle goes on with it, or its head would stay down.
         Block::MechanicalMixer => {
             if let Some(Tag::Compound(c)) = data.get(&MIXER.into()) {
+                super::persist::load_entity(dim, pos, block, c);
+            }
+        }
+        // It presses what it held still, which passed an idle one unpressed.
+        Block::MechanicalPress => {
+            if let Some(Tag::Compound(c)) = data.get(&PRESS.into()) {
                 super::persist::load_entity(dim, pos, block, c);
             }
         }

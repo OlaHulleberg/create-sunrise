@@ -174,6 +174,23 @@ fn fall_all(lv: &mut ServerLevel<'_>, events: Vec<chain::Event<ItemStack>>) {
     }
 }
 
+/// What stood at `pos` was broken for a block that lands there, though the notice of it may still
+/// be to come: its packages and chains drop.
+pub(super) fn broken(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    settle(lv, Some(pos));
+    let stood = with(dim, |pk| {
+        [
+            (pk.packagers.contains_key(&pos), Block::Packager),
+            (pk.ports.contains_key(&pos), Block::PackageFrogport),
+            (pk.chains.conveyors.contains_key(&pos), Block::ChainConveyor),
+        ]
+    });
+    for (_, was) in stood.into_iter().filter(|(here, _)| *here) {
+        block_moved(lv, dim, pos, Some(was), None, Spill::All);
+    }
+}
+
 /// The block is back at `pos` as it was taken. What stood there was broken for it, though that
 /// notice may still be to come.
 pub(super) fn land(
@@ -187,17 +204,7 @@ pub(super) fn land(
         return;
     }
     let dim = lv.dim;
-    settle(lv, Some(pos));
-    let stood = with(dim, |pk| {
-        [
-            (pk.packagers.contains_key(&pos), Block::Packager),
-            (pk.ports.contains_key(&pos), Block::PackageFrogport),
-            (pk.chains.conveyors.contains_key(&pos), Block::ChainConveyor),
-        ]
-    });
-    for (_, was) in stood.into_iter().filter(|(here, _)| *here) {
-        block_moved(lv, dim, pos, Some(was), None, Spill::All);
-    }
+    broken(lv, pos);
     frog_draw::forget(dim, pos);
     box_draw::forget(dim, pos);
     CHAINS_SENT.with_borrow_mut(|s| s.remove(&(dim, pos)));

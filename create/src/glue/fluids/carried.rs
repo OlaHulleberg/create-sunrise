@@ -12,6 +12,7 @@ use crate::glue::world::with_world;
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
+use create_engine::plumbing::SavedHose;
 use create_engine::tank::{Codes, Fluid};
 
 const SPOUT: &str = "SpoutTank";
@@ -81,7 +82,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             }
             Block::HosePulley => {
                 if let Some(h) = d.plumbing.take_hose(pos) {
-                    out.insert(HOSE.into(), Tag::Compound(hose_to_tag(h.offset, h.tank)));
+                    out.insert(HOSE.into(), Tag::Compound(hose_to_tag(h.saved())));
                 }
             }
             _ => {}
@@ -165,8 +166,11 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
         }
         Block::HosePulley => {
             if let Some(Tag::Compound(c)) = data.get(&HOSE.into()) {
-                let (offset, tank) = hose_of(c);
-                with_world(|w| w.read_hose(dim, pos, offset, tank));
+                let hose = SavedHose {
+                    landed: true,
+                    ..hose_of(c)
+                };
+                with_world(|w| w.read_hose(dim, pos, hose));
             }
         }
         _ => {}
@@ -284,7 +288,7 @@ mod tests {
                             s.place(from, name);
                             with_world(|w| {
                                 w.apply_block_change(0, from, air, pulley, false);
-                                w.read_hose(0, from, 2.25, tank);
+                                w.read_hose(0, from, SavedHose::new(2.25, tank));
                             });
                             assert_eq!(hose(from), Some((2.25, tank)), "{name}");
 
@@ -307,6 +311,10 @@ mod tests {
                                 tell();
                             }
                             assert_eq!(hose(to), Some((2.25, tank)), "{name} {told_first}");
+                            let landed =
+                                with_world(|w| w.dims[0].plumbing.hoses[&to].saved()).unwrap();
+                            assert!(landed.landed, "{name} {told_first}");
+                            assert!(hose_of(&hose_to_tag(landed)).landed, "saved");
                             s.place(to, AIR);
                             with_world(|w| w.apply_block_change(0, to, pulley, air, false));
                         }
@@ -317,7 +325,7 @@ mod tests {
                         s.place(at, name);
                         with_world(|w| {
                             w.apply_block_change(0, at, air, pulley, false);
-                            w.read_hose(0, at, 2.25, tank);
+                            w.read_hose(0, at, SavedHose::new(2.25, tank));
                         });
                         let (parts, _) =
                             actors::carry_storage(&mut s.level(), KEY, at, &[([0; 3], 0)]);
@@ -355,8 +363,11 @@ mod tests {
                     ("Amount".into(), Tag::Int(amount)),
                     ("FluidName".into(), Tag::String("minecraft:water".into())),
                 ]);
-                let (o, t) = hose_of(&c);
-                assert_eq!((o, t.fluid, t.amount), (want, Some(Fluid::Water), held));
+                let h = hose_of(&c);
+                assert_eq!(
+                    (h.offset, h.tank.fluid, h.tank.amount),
+                    (want, Some(Fluid::Water), held)
+                );
             }
         }
     }
