@@ -570,7 +570,7 @@ fn a_cart_brings_back_what_its_blocks_held() {
         let o = [1, 0, 0];
         for placed in [true, false] {
             let held = stand(s, case, add(A, o));
-            actors::carry_held(&mut s.level(), KEY, A, &[(o, 0)]);
+            actors::carry_held(&mut s.level(), KEY, A, &[(o, 0)], &HashSet::new());
             s.place(add(A, o), AIR);
             notice(s, add(A, o), case.name, AIR);
             tick(s);
@@ -1679,7 +1679,7 @@ fn a_toolbox_keeps_its_id_name_and_compartments() {
                     s.set_entity_kind(from, kind);
                     s.set_entity_data(from, own.clone());
                     if cart {
-                        actors::carry_held(&mut s.level(), KEY, A, &[(o, 0)]);
+                        actors::carry_held(&mut s.level(), KEY, A, &[(o, 0)], &HashSet::new());
                     } else {
                         actors::carry_storage(&mut s.level(), KEY, A, &[(o, 0)]);
                     }

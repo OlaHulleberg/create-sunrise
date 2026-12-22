@@ -9,6 +9,55 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Named chests on a cart, and blocks that stand over air (branch `fix/carried-names`, #1322, #1324), in game on Dev `814d486`
+
+**#1322.** A cart took only the items of a chest, barrel, trapped chest, shulker box, dispenser or dropper; the rest of its block entity's data was lost. It now takes that data as the other structures do
+(`take_shown_data`). A storage block whose items couldn't be taken is left alone, and one that refuses to go gets its data back before its items: the other structures did it the other
+way round, which would have emptied it (seen in a test, not in game).
+Also fixed by this: chests, trapped chests and shulker boxes weren't drawn while they rode a cart (seen in screenshots, single player and server).
+
+**#1324.** Blocks declared from a template that needs support where Create's `canSurvive` doesn't, found by comparing the Java of every block on the `white_carpet`, `lever`, `iron_door`, `bell`, `repeater`,
+`powered_rail`, `ladder` and `scaffolding` templates; the other templates in use have no support rule. The mod API's `can_survive` answers for them, so no declaration changed:
+
+| Block | Create | Before |
+| --- | --- | --- |
+| Table cloths (19; white and brass played) | stand anywhere | need a block below |
+| Sliding doors (andesite, brass, copper, train, framed glass) | the lower half stands anywhere | needs a sturdy top below |
+| Clipboard | on anything that can't be replaced | needs a sturdy face |
+
+The placard, metal ladders and metal scaffolding already had their own rule. The analog lever, bells, diodes and controller rail follow the template's rule in Create too. The cart assembler's `canSurvive` is always
+false in Create; ours goes as a rail does, unchanged.
+
+Played (scripts `cart.py`, `sup.py`, `loot.py` in `/root/orch/rig-carried2/names`), the same in single player and on a dedicated server with a joined client unless it says otherwise:
+
+| Case | Main `bcce26dc` | Fix |
+| --- | --- | --- |
+| 15 blocks on a cart (chest, barrel, trapped chest, shulker box, dispenser, dropper, vault, toolbox, lectern, sign, banner, spawner, jukebox, brewing stand, furnace), carried and landed: state, data and items | 9 of 15, the six above without their names | 15 of 15 |
+| The same, saved while riding and opened again before it lands | 9 of 15 | 15 of 15 |
+| The same without the spawner, picked up with a wrench and placed again | 8 of 14 | 14 of 14 |
+| A cloth, a cloth with goods, a brass cloth and the five doors over air, a neighbour changed | all break | all stay |
+| A clipboard whose wall turns into a chain; into air | breaks; breaks | stays; breaks |
+| A survival player puts a cloth, a brass door and a train door on a stone's side over air | nothing placed | placed, one item used |
+| Such a door broken with a pickaxe | | both halves go, one item |
+| A cloth set down by a piston over air | gone, no item | stands |
+| A cloth with goods, the same | gone, its goods drop | stands with its goods |
+| A door, a bell, a repeater and a controller rail, the same (on main the last three in single player only) | the first two land, the others drop as items | the same |
+| A chest whose loot was never rolled, on a cart and on a piston (fix, single player) | | rolled once, as one opened in place |
+
+None of the carried items lay about after a landing. A cloth or door that stays drops nothing (item entities listed by id, fix, single player). No panics.
+
+Tests: a named barrel through a cart's landing, its save and its item; one that refuses to go, on a cart and on another structure; one whose items couldn't be taken; the doors' and the clipboard's rule.
+Each part taken out alone fails at least one of them: the whole data on a cart, leaving a failed take alone, data before items, the clipboard's rule, the doors' hook and the doors' rule. The cloths' hook has no
+unit test (its event can't be built in one); the played cases cover it.
+
+On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1631 mod, 2080 engine, 76 create-data and 173 fuzz, 0 failed.
+
+An independent review played both modes again with its own scenes: whole and half-glued double chests, straight and turned landings, two reopenings, a nether portal, the cart as an item, and the same 17 blocks on
+a cart, a piston and a train. All came back whole but a decorated pot's item, which drops as any structure takes the pot (#975). Carts and cart items of 0.2.6 land all items; the names were never in their save, and such a
+cart's chests stay undrawn until it lands. Killed right after a save nothing is lost; killed between saves a cart's chests can be lost or doubled, as in 0.2.6 and with vanilla's chest minecart.
+
+**Not played:** a block that refuses to go, addon blocks acting as these.
+
 ## What a deployer holds (branch `fix/deployer-hand`, #1329, #1331, #1332), in game on Dev `814d486`
 
 - **An arm takes a deployer's overflow first, then its hand** (`DeployerItemHandler`'s slots: the overflow's, then the hand's, which alone asks the filter). It only took the hand, so a digging deployer whose filter keeps

@@ -1940,7 +1940,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
     // What their block entities and the engine keep for its other blocks rides too.
     let key = held_key(nc.uuid);
-    let taken_parts = actors::carry_held(lv, key, pos, &blocks);
+    let taken_parts = actors::carry_held(lv, key, pos, &blocks, &kept_standing);
     // `removeBlocksFromWorld`: anchors stay. A block that refuses to go stays standing.
     let cells: Vec<([i32; 3], u32)> = blocks
         .iter()
@@ -4057,9 +4057,10 @@ mod tests {
                     let Some(Tag::List(held)) = on.held else {
                         panic!("the cleared belt's inventory should ride");
                     };
-                    let [Tag::Compound(cell)] = held.as_slice() else {
-                        panic!("only the cleared belt should have held data: {held:?}");
+                    let [Tag::Compound(barrel), Tag::Compound(cell)] = held.as_slice() else {
+                        panic!("only the cleared cells should have held data: {held:?}");
                     };
+                    assert_eq!(get(barrel, "pos"), Some(&Tag::IntArray(vec![0, 1, 0])));
                     assert_eq!(get(cell, "pos"), Some(&Tag::IntArray(vec![0, 2, 0])));
                     let Some(Tag::Compound(data)) = get(cell, "held") else {
                         panic!("missing held data")
@@ -4103,6 +4104,104 @@ mod tests {
                         assert_eq!(dropped, &standing_item);
                     })
                     .unwrap();
+                });
+            },
+        );
+    }
+
+    const NAMED: [i32; 3] = [0, 65, 0];
+
+    /// A barrel of `count` diamonds at `pos` with a name and a lock.
+    fn named_barrel(s: &mut TestServer, pos: [i32; 3], count: u32) -> (ItemStack, Compound) {
+        let stack = s.barrel(pos, count);
+        let text = |v: &str| Tag::String(v.into());
+        let data = Compound::from([
+            ("CustomName".into(), text("Ores")),
+            ("Lock".into(), text("key")),
+        ]);
+        s.set_entity_data(pos, data.clone());
+        (stack, data)
+    }
+
+    /// `Contraption.addBlock` keeps a storage block's whole block entity: its name rides with a
+    /// cart, is saved with it and goes into the cart's item.
+    #[test]
+    fn a_named_barrel_on_a_cart_keeps_its_name_and_items() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_named_barrel_on_a_cart_keeps_its_name_and_items",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[[0.5, 64.0, 0.5]], &[], register_attachments);
+                let nc = cart(&s, 0);
+                s.barrels_bring_entities = true;
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                let (stack, data) = named_barrel(&mut s, NAMED, 5);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let on = (*payload(&mut s, rider).unwrap()).clone();
+                    let named = |s: &TestServer, n: &str| super::super::car_of_text(s, n);
+                    let body = encode_payload(
+                        &on,
+                        |id| super::super::car_text(&s, id),
+                        |item| Some(item.name(&s)),
+                    );
+                    let saved = decode_payload(&s, &body, |n| named(&s, n)).unwrap();
+                    let item = packed(&s, ITEM, &on, None).unwrap();
+                    let item = item_contraption(&item).unwrap();
+                    let mut placed = contraption_of(&s, &item, |n| named(&s, n)).unwrap();
+                    placed.cart = nc.uuid;
+                    for on in [on, saved, placed] {
+                        s.place(NAMED, AIR);
+                        put_back(&mut s.level(), rider, nc.pos, on);
+                        assert_eq!(s.entity_data[&NAMED], data);
+                        assert_eq!(s.barrel_slot(NAMED), Some(&stack));
+                        assert!(s.dropped.is_empty());
+                        let kept = keys().unwrap().drops;
+                        let waiting =
+                            kept.get_existing(&mut s, Holder::Entity(rider.id()), |d| d.cloned());
+                        assert!(waiting.unwrap().is_none());
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_named_barrel_that_stays_standing_keeps_its_name_and_items() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_named_barrel_that_stays_standing_keeps_its_name_and_items",
+            || {
+                let (mut s, mut world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.barrel(NAMED, 3);
+                let refused = [1, 65, 0];
+                let (stack, data) = named_barrel(&mut s, refused, 7);
+                s.refuse.insert(refused);
+                world.dims[0].glue.push(Glue::span(NAMED, refused));
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    assert_eq!(s.blocks[&NAMED], s.state(AIR));
+                    assert_eq!(s.entity_data[&refused], data);
+                    assert_eq!(s.barrel_slot(refused), Some(&stack));
+
+                    // As every other structure takes it.
+                    let (key, blocks) = ([9, 9, 9], [([0; 3], 0)]);
+                    let mut lv = s.level();
+                    let (parts, _) = actors::carry_storage(&mut lv, key, refused, &blocks);
+                    let stays = HashSet::from([refused]);
+                    actors::return_refused_cargo(&mut lv, key, refused, &[], &parts, &stays);
+                    assert_eq!(s.entity_data[&refused], data);
+                    assert_eq!(s.barrel_slot(refused), Some(&stack));
+
+                    // One whose items could not be taken is left alone.
+                    let mut lv = s.level();
+                    let blocks = [([1, 0, 0], 0)];
+                    actors::carry_held(&mut lv, key, NAMED, &blocks, &stays);
+                    assert!(!actors::has_test_held(0, key));
+                    assert!(s.dropped.is_empty());
                 });
             },
         );

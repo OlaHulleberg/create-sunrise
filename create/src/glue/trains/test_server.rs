@@ -432,6 +432,8 @@ pub(in crate::glue) struct TestServer {
     /// A write of another state of the same block keeps its block entity and data, as the game
     /// does (`LevelChunk.setBlockState`); off, every write gives the new state a fresh one.
     pub(in crate::glue) keep_entities_of_same_block: bool,
+    /// A barrel written brings a new, empty block entity.
+    pub(in crate::glue) barrels_bring_entities: bool,
     /// The states whose break particles the level showed, where (`levelEvent(2001)`).
     pub(in crate::glue) break_effects: Vec<([i32; 3], BlockState)>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
@@ -614,6 +616,7 @@ impl TestServer {
             containers: HashSet::new(),
             whole_transactions: false,
             keep_entities_of_same_block: false,
+            barrels_bring_entities: false,
             break_effects: Vec::new(),
             held_notices: None,
             fluids: Vec::new(),
@@ -2960,6 +2963,13 @@ impl BlockEntitiesBackendMut for TestServer {
             return Err(crate::platform::BlockEntityError::Stale);
         };
         *saved = data.clone();
+        // A game's container reads its items anew: none without them.
+        if !data.contains_key(&"Items".into())
+            && self.blocks.get(&pos) == Some(&self.state(BARREL))
+            && let Some(items) = &mut self.fake.level.block_entity(pos).items
+        {
+            items.slots.fill(None);
+        }
         self.load_entity(pos, &data);
         Ok(true)
     }
@@ -3410,6 +3420,10 @@ impl LevelBlocksBackendMut for TestServer {
                 self.entity_data.remove(&pos);
                 if let Some(&kind) = self.entity_blocks.get(&state.block()) {
                     self.set_entity_kind(pos, kind);
+                    self.entity_data.insert(pos, Compound::new());
+                }
+                if self.barrels_bring_entities && state == self.state(BARREL) {
+                    self.fake.level.block_entity(pos).with_items(1);
                     self.entity_data.insert(pos, Compound::new());
                 }
                 if let Some(id) = states::id(state)

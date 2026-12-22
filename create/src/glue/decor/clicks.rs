@@ -640,6 +640,15 @@ struct TableCloth;
 
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockPart for TableCloth {
+    /// `TableClothBlock.canSurvive`: anywhere (its carpet template needs a block below).
+    fn can_survive(
+        &self,
+        _level: crate::platform::LevelSide<'_>,
+        _event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        Some(true)
+    }
+
     fn use_item_on(
         &self,
         host: crate::platform::HostSide,
