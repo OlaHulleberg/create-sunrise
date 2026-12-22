@@ -543,6 +543,19 @@ pub fn is_generating(block: Block) -> bool {
     ) || crate::dye::is_valve_handle(block)
 }
 
+/// Whether `block` is a structure's anchor that sets off and lands as its speed changes
+/// (`assembleNextTick` in Create's `onSpeedChanged`).
+pub fn assembles_by_speed(block: Block) -> bool {
+    matches!(
+        block,
+        Block::MechanicalBearing
+            | Block::ClockworkBearing
+            | Block::MechanicalPiston
+            | Block::StickyMechanicalPiston
+            | Block::RopePulley
+    )
+}
+
 pub fn is_kinetic(block: Block) -> bool {
     let probe = StateInfo {
         axis: Some(Axis::Y),

@@ -22,6 +22,8 @@ pub struct Left<T, R> {
     /// What landed there that a column may still hold as waiting, or a train's file names, with the
     /// change it did.
     pub names: BTreeSet<(i64, i64)>,
+    /// The changes others share, those a later one covers too, with how many columns each was to.
+    pub shared: BTreeMap<i64, i64>,
     /// The change it was last written with, and whether a save ended since.
     written: Option<(i64, bool)>,
     /// Read back, not yet compared with the column.
@@ -34,6 +36,7 @@ impl<T, R> Default for Left<T, R> {
             cells: BTreeMap::new(),
             rest: None,
             names: BTreeSet::new(),
+            shared: BTreeMap::new(),
             written: None,
             unread: false,
         }
@@ -54,6 +57,15 @@ impl<T, R> Left<T, R> {
         self.cells.retain(|_, c| c.0 > id);
         self.rest = self.rest.take().filter(|r| r.0 > id);
         self.names.retain(|n| n.0 > id);
+        self.shared.retain(|n, _| *n > id);
+    }
+
+    /// Whether one of its changes is on disk elsewhere: a train's is in the railway's file, and
+    /// one to more columns than `lack` it is in another.
+    fn is_torn(&self, lack: &HashMap<i64, i64>) -> bool {
+        let mut shared = self.shared.iter();
+        self.names.iter().any(|n| n.1 > 0)
+            || shared.any(|(id, columns)| lack.get(id).is_none_or(|n| n < columns))
     }
 
     fn is_empty(&self) -> bool {
@@ -119,6 +131,10 @@ impl<T, R> Log<T, R> {
             left.written = None;
         }
         if columns.len() > 1 {
+            for c in &columns {
+                let left = self.columns.entry(*c).or_default();
+                left.shared.insert(id, columns.len() as i64);
+            }
             self.unfiled.insert(id);
         }
     }
@@ -153,11 +169,7 @@ impl<T, R> Log<T, R> {
             left.written = Some((last, false));
             let name = self.names.entry(column).or_default();
             *name = last.max(*name);
-            let mut of = left.cells.values().map(|c| c.0);
-            let rest = left.rest.as_ref().map(|r| r.0);
-            log_first = !self.unfiled.is_empty()
-                && (of.any(|id| self.unfiled.contains(&id))
-                    || rest.is_some_and(|id| self.unfiled.contains(&id)));
+            log_first = left.shared.keys().any(|id| self.unfiled.contains(id));
         }
         let name = *self.names.get(&column)?;
         Some(Write { name, log_first })
@@ -222,18 +234,67 @@ impl<T, R> Log<T, R> {
 }
 
 impl<T: Clone, R: Clone> Log<T, R> {
-    /// Column `column`, read back, is on disk with change `name` as its last: what it lacks, which
-    /// it has from now on. None when it has all.
-    pub fn compare(&mut self, column: Column, name: i64) -> Option<Left<T, R>> {
-        self.came(column, name);
-        let left = self.columns.get_mut(&column)?;
-        left.unread = false;
-        left.keep_after(name);
-        if left.is_empty() {
-            self.columns.remove(&column);
-            return None;
+    /// The columns read back, each on disk with the change `on_disk` says as its last: what those
+    /// lack that are torn from another, which they have from now on. The log forgets the changes
+    /// no column on disk has, as the disk is whole without them; whether there were any.
+    pub fn compare(
+        &mut self,
+        on_disk: &BTreeMap<Column, i64>,
+    ) -> (BTreeMap<Column, Left<T, R>>, bool) {
+        let mut behind = BTreeSet::new();
+        let mut lack: HashMap<i64, i64> = HashMap::new();
+        for (c, name) in on_disk {
+            self.came(*c, *name);
+            let Some(left) = self.columns.get_mut(c) else {
+                continue;
+            };
+            left.unread = false;
+            left.keep_after(*name);
+            if left.is_empty() {
+                self.columns.remove(c);
+                continue;
+            }
+            behind.insert(*c);
+            for id in left.shared.keys() {
+                *lack.entry(*id).or_default() += 1;
+            }
         }
-        Some(left.clone())
+        let mut torn = BTreeMap::new();
+        while let Some(c) = behind
+            .iter()
+            .copied()
+            .find(|c| self.columns[c].is_torn(&lack))
+        {
+            behind.remove(&c);
+            let left = self.columns[&c].clone();
+            for id in left.shared.keys() {
+                *lack.entry(*id).or_default() -= 1;
+            }
+            torn.insert(c, left);
+        }
+        for c in &behind {
+            self.columns.remove(c);
+        }
+        (torn, !behind.is_empty())
+    }
+}
+
+/// The world's times a log on disk goes with: that of the last save, or as the world opened, and
+/// that of the save going on. At any other the world went on without the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times(pub [i64; 2]);
+
+impl Times {
+    pub fn opened(now: i64) -> Self {
+        Self([now; 2])
+    }
+
+    pub fn save_starts(self, now: i64) -> Self {
+        Self([self.0[1], now])
+    }
+
+    pub fn fits(self, now: i64) -> bool {
+        self.0.contains(&now)
     }
 }
 
@@ -263,6 +324,14 @@ mod tests {
         next
     }
 
+    /// What the columns get, each of `on_disk` with its last change there; whether any was left out.
+    fn opened(
+        log: &Log<&'static str, ()>,
+        on_disk: &[(Column, i64)],
+    ) -> (BTreeMap<Column, Left<&'static str, ()>>, bool) {
+        reopened(log).compare(&on_disk.iter().copied().collect())
+    }
+
     fn write(name: i64, log_first: bool) -> Option<Write> {
         Some(Write { name, log_first })
     }
@@ -277,9 +346,10 @@ mod tests {
         assert_eq!(log.write(A), write(5, false), "it is on disk");
         let mut next = reopened(&log);
         assert_eq!(next.unread(), [A, B]);
-        assert!(next.compare(B, 5).is_none());
-        let left = next.compare(A, 0).unwrap();
-        assert_eq!(left.cells[&IN_A], (5, "air"));
+        let (torn, left_out) = next.compare(&BTreeMap::from([(A, 0), (B, 5)]));
+        assert_eq!(torn.keys().collect::<Vec<_>>(), [&A]);
+        assert_eq!(torn[&A].cells[&IN_A], (5, "air"));
+        assert!(!left_out);
         assert!(next.unread().is_empty());
         assert!(!next.is_empty(), "until the column is written");
         assert_eq!(next.write(A), write(5, false));
@@ -294,18 +364,73 @@ mod tests {
         let other = [2, 64, 1];
         log.changed(5, change(&[(IN_A, "x"), (other, "y")]));
         log.changed(6, change(&[(IN_A, "air"), (IN_B, "x")]));
-        let left = reopened(&log).compare(A, 5).unwrap();
-        assert_eq!(
-            left.cells.into_iter().collect::<Vec<_>>(),
-            [(IN_A, (6, "air"))]
-        );
-        let left = reopened(&log).compare(A, 4).unwrap();
-        assert_eq!(
-            left.cells.len(),
-            2,
-            "one column's change too: the next built on it"
-        );
-        assert_eq!(left.last(), 6);
+        let (torn, _) = opened(&log, &[(A, 5), (B, 6)]);
+        assert_eq!(torn[&A].cells, BTreeMap::from([(IN_A, (6, "air"))]));
+        let (torn, _) = opened(&log, &[(A, 4), (B, 6)]);
+        let left = &torn[&A];
+        let why = "one column's change too: the next built on it";
+        assert_eq!((left.cells.len(), left.last()), (2, 6), "{why}");
+    }
+
+    #[test]
+    fn changes_no_column_on_disk_has_are_left_out() {
+        let mut log = Log::default();
+        let in_c = [33, 64, 1];
+        let c = column(in_c);
+        log.changed(5, change(&[(IN_A, "air"), (IN_B, "x")]));
+        log.changed(6, change(&[(IN_B, "air"), (in_c, "x")]));
+        log.changed(7, change(&[(IN_A, "y")]));
+        let (torn, left_out) = opened(&log, &[(A, 0), (B, 0), (c, 0)]);
+        assert!(torn.is_empty() && left_out);
+        // What a column gets has the changes of others in it, and they get them too.
+        for on_disk in [
+            [(A, 0), (B, 0), (c, 6)],
+            [(A, 5), (B, 0), (c, 0)],
+            [(A, 0), (B, 5), (c, 0)],
+        ] {
+            let (torn, left_out) = opened(&log, &on_disk);
+            let all = [(A, 7), (B, 6), (c, 6)];
+            let want: Vec<_> = match on_disk {
+                // A has 5, and 7 is its own; B gets 5 with the 6 it shares with C.
+                [(A, 5), ..] => all[1..].to_vec(),
+                // A lacks the 5 that B has, and nobody has B's 6.
+                [_, (B, 5), _] => all[..1].to_vec(),
+                _ => all[..2].to_vec(),
+            };
+            let got: Vec<_> = torn.iter().map(|(c, left)| (*c, left.last())).collect();
+            assert_eq!(got, want, "{on_disk:?}");
+            assert_eq!(left_out, on_disk[2].1 == 0, "{on_disk:?}");
+        }
+        // One that couldn't be loaded may have it.
+        let (torn, _) = opened(&log, &[(A, 0)]);
+        assert_eq!(torn[&A].last(), 7);
+        // A column that let go of a change is on disk with it.
+        log.write(c);
+        log.saved(true);
+        let (torn, left_out) = opened(&log, &[(A, 0), (B, 0)]);
+        assert_eq!((torn.len(), left_out), (2, false));
+    }
+
+    /// A bearing and its hub in A, its arm in B: it lands a quarter round, wholly in A.
+    #[test]
+    fn a_change_that_covers_a_shared_one_still_needs_the_log() {
+        let mut log = Log::default();
+        log.changed(5, change(&[(IN_A, "moving"), (IN_B, "air")]));
+        log.changed(6, change(&[(IN_A, "stands"), ([1, 64, 2], "arm")]));
+        assert_eq!(log.write(A), write(6, true), "B on disk still has the arm");
+        let (torn, _) = opened(&log, &[(A, 6), (B, 0)]);
+        assert_eq!(torn[&B].cells[&IN_B], (5, "air"));
+    }
+
+    #[test]
+    fn it_goes_with_the_last_save_and_the_one_going_on() {
+        let times = Times::opened(40);
+        assert!(times.fits(40) && !times.fits(41) && !times.fits(39));
+        let times = times.save_starts(90);
+        assert!(times.fits(40), "killed before `level.dat` was written");
+        assert!(times.fits(90) && !times.fits(60));
+        let times = times.save_starts(90).save_starts(120);
+        assert!(times.fits(90) && times.fits(120) && !times.fits(40));
     }
 
     #[test]
@@ -348,9 +473,10 @@ mod tests {
         log.changed(5, change(&[(IN_A, "air"), (IN_B, "x")]));
         log.named([A, [9, 9]], 3);
         log.forget([IN_A, [500, 0, 0]]);
-        let left = reopened(&log).compare(A, 0).unwrap();
-        assert!(left.cells.is_empty());
-        assert_eq!(left.names, BTreeSet::from([(5, 3)]));
-        assert!(reopened(&log).compare(A, 5).is_none());
+        // The other file has the change named 3, whatever the columns on disk have.
+        let (torn, _) = opened(&log, &[(A, 0), (B, 0)]);
+        assert!(torn[&A].cells.is_empty());
+        assert_eq!(torn[&A].names, BTreeSet::from([(5, 3)]));
+        assert!(!opened(&log, &[(A, 5), (B, 0)]).0.contains_key(&A));
     }
 }

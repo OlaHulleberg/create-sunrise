@@ -126,6 +126,15 @@ pub(super) fn remove(dir: &Path, file: &str) -> bool {
         .is_ok()
 }
 
+/// `file` of the world's folder `dir`, which can't be read, gets another name.
+pub(super) fn put_aside(dir: &Path, file: &str) {
+    let aside = dir.join(format!("{file}.damaged"));
+    match fs::rename(dir.join(file), &aside) {
+        Ok(()) => log::error!("create: it is kept as {}", aside.display()),
+        Err(e) => log::error!("create: {file} can't be put aside: {e}"),
+    }
+}
+
 pub(super) fn folder(host: &dyn ServerHost) -> Option<PathBuf> {
     Some(host.world_dir()?.join("sunrise-mod-data").join("create"))
 }

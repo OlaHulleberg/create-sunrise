@@ -599,6 +599,7 @@ pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
                 crate::create_log!("[create] skipped a damaged change of a train's blocks");
                 continue;
             };
+            kept::known(change.id);
             LEDGER.with_borrow_mut(|l| l.happened(change.id, true));
             ALL.with_borrow_mut(|l| l.push(change));
         }

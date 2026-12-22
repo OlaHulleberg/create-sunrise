@@ -214,6 +214,7 @@ impl Subsystem for Contraptions {
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
         lost_hands::world_save_start(&*overworld.host);
+        log::world_save_start(overworld.game_time());
     }
 
     fn level_turn_begins(&self, lv: &mut ServerLevel<'_>) {

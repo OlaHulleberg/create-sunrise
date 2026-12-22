@@ -5,7 +5,7 @@
 
 use super::{num, state_of_text, state_text, unnum};
 use crate::glue::entity_data;
-use crate::glue::kinetics::network_key;
+use crate::glue::kinetics::{network_key, saved_turning};
 use crate::glue::persist::{self, column_key};
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS};
 use crate::glue::states;
@@ -14,15 +14,18 @@ use crate::glue::world_data;
 use crate::platform::{BlockState, BlockUpdateFlags, Compound, Holder, ServerHost, Tag};
 use create_engine::glue::Glue;
 use create_engine::kept::column;
-use create_engine::structure_log::{Change, Left, Log};
+use create_engine::parts::assembles_by_speed;
+use create_engine::structure_log::{Change, Left, Log, Times};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 type Column = [i32; 2];
 
 const FILE: &str = "structures.nbt";
+/// The key of the world's times it goes with.
+const TIMES: &str = "times";
 /// The key in a column's data of the last change it has.
 const CHANGED: &str = "changed";
 /// What a column keeps for structures besides its blocks: super glue and moving gantries.
@@ -39,6 +42,7 @@ const DATA: &str = "data";
 const REST_ID: &str = "rest_id";
 const REST_DATA: &str = "rest";
 const NAMES: &str = "names";
+const SHARED: &str = "shared";
 
 /// A block as a change left it: its state and its block entity's data.
 #[derive(Clone)]
@@ -65,6 +69,8 @@ thread_local! {
     static FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// Whether a level's tick runs.
     static IN_TICK: Cell<bool> = const { Cell::new(false) };
+    /// The world's times the file goes with.
+    static WORLD_TIMES: Cell<Times> = const { Cell::new(Times([0; 2])) };
     /// Whether the file is there.
     static FILED: Cell<bool> = const { Cell::new(false) };
 }
@@ -215,10 +221,11 @@ pub(super) fn chunk_data_save(dim: usize, chunk: Column, data: &mut Compound) {
 }
 
 fn name_of(data: &Compound) -> i64 {
-    match data.get(&CHANGED.into()) {
-        Some(Tag::Long(id)) => *id,
-        _ => 0,
-    }
+    let Some(Tag::Long(id)) = data.get(&CHANGED.into()) else {
+        return 0;
+    };
+    super::kept::known(*id);
+    *id
 }
 
 pub(super) fn chunk_load(dim: usize, chunk: Column, data: &Compound) {
@@ -227,14 +234,23 @@ pub(super) fn chunk_load(dim: usize, chunk: Column, data: &Compound) {
     }
 }
 
+/// A world save begins: the file goes with the time it writes too.
+pub(super) fn world_save_start(now: i64) {
+    let times = WORLD_TIMES.get().save_starts(now);
+    if WORLD_TIMES.replace(times) != times && FILED.get() {
+        file();
+    }
+}
+
 /// A world save ended.
 pub(super) fn world_saved(flushed: bool) {
-    let empty = LOGS.with_borrow_mut(|logs| {
-        logs.iter_mut().for_each(|l| l.saved(flushed));
-        logs.iter().all(Log::is_empty)
-    });
-    if empty
-        && FILED.get()
+    LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(|l| l.saved(flushed)));
+    remove_empty();
+}
+
+fn remove_empty() {
+    if FILED.get()
+        && LOGS.with_borrow(|logs| logs.iter().all(Log::is_empty))
         && FOLDER.with_borrow(|f| f.as_ref().is_some_and(|f| world_data::remove(f, FILE)))
     {
         FILED.set(false);
@@ -262,7 +278,10 @@ fn to_nbt(logs: &[Log<Block, Compound>]) -> Compound {
             (COLUMNS.into(), Tag::List(columns.collect())),
         ])))
     });
-    Compound::from([(LEVELS.into(), Tag::List(levels.collect()))])
+    Compound::from([
+        (TIMES.into(), Tag::LongArray(WORLD_TIMES.get().0.to_vec())),
+        (LEVELS.into(), Tag::List(levels.collect())),
+    ])
 }
 
 fn column_nbt(at: Column, left: &Left<Block, Compound>) -> Compound {
@@ -298,6 +317,10 @@ fn column_nbt(at: Column, left: &Left<Block, Compound>) -> Compound {
     if !left.names.is_empty() {
         let names = left.names.iter().flat_map(|(id, name)| [*id, *name]);
         c.insert(NAMES.into(), Tag::LongArray(names.collect()));
+    }
+    if !left.shared.is_empty() {
+        let shared = left.shared.iter().flat_map(|(id, columns)| [*id, *columns]);
+        c.insert(SHARED.into(), Tag::LongArray(shared.collect()));
     }
     c
 }
@@ -345,30 +368,22 @@ fn column_from_nbt(c: &Compound) -> Option<(Column, Left<Block, Compound>)> {
     {
         left.rest = Some((*id, rest.clone()));
     }
-    if let Some(Tag::LongArray(names)) = c.get(&NAMES.into()) {
-        left.names = names
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|n| (n[0], n[1]))
-            .collect();
-    }
+    let pairs = |key: &str| match c.get(&key.into()) {
+        Some(Tag::LongArray(l)) => l.as_chunks::<2>().0,
+        _ => &[],
+    };
+    left.names = pairs(NAMES).iter().map(|n| (n[0], n[1])).collect();
+    left.shared = pairs(SHARED).iter().map(|n| (n[0], n[1])).collect();
     Some((at, left))
 }
 
 /// The world opened, before any of its columns: what the last game left.
 pub(super) fn world_opened(host: &dyn ServerHost) {
+    let overworld = host.level("minecraft:overworld");
+    let now = overworld.and_then(|l| l.game_time(host));
+    WORLD_TIMES.set(Times::opened(now.unwrap_or(0)));
     let folder = world_data::folder(host);
-    let read = folder.as_ref().map(|f| world_data::read(f, FILE));
-    let data = match read {
-        Some(Ok(data)) => data,
-        Some(Err(e)) => {
-            // Not written over: it may be read again another time.
-            log::error!("create: {FILE} can't be read, so structures a crash tore stay so: {e}");
-            return;
-        }
-        None => None,
-    };
+    let data = folder.as_deref().and_then(|f| read_back(f, now));
     FOLDER.set(folder);
     FILED.set(data.is_some());
     let Some(Tag::List(levels)) = data.as_ref().and_then(|d| d.get(&LEVELS.into())) else {
@@ -390,11 +405,33 @@ pub(super) fn world_opened(host: &dyn ServerHost) {
                 _ => None,
             };
             match read {
-                Some((c, left)) => with_log(dim, |l| l.read(c, left)),
+                Some((c, left)) => {
+                    super::kept::known(left.last());
+                    with_log(dim, |l| l.read(c, left));
+                }
                 None => crate::create_log!("[create] skipped a damaged column of {FILE}"),
             }
         }
     }
+}
+
+/// The file in the world's folder `dir`, if it is this world's as it was saved at `now`.
+fn read_back(dir: &Path, now: Option<i64>) -> Option<Compound> {
+    let data = world_data::read(dir, FILE).unwrap_or_else(|e| {
+        log::error!("create: {FILE} can't be read, so structures a crash tore stay so: {e}");
+        world_data::put_aside(dir, FILE);
+        None
+    })?;
+    let times = match data.get(&TIMES.into()) {
+        Some(Tag::LongArray(t)) => t.as_slice().try_into().ok().map(Times),
+        _ => None,
+    };
+    if times.zip(now).is_some_and(|(t, now)| t.fits(now)) {
+        return Some(data);
+    }
+    log::warn!("create: the world went on without {FILE}, so it is left out");
+    world_data::remove(dir, FILE);
+    None
 }
 
 /// Whether column `chunk` of level `dim` is yet to be brought up to the log: the mod reads it once
@@ -403,55 +440,66 @@ pub(crate) fn awaited(dim: usize, chunk: Column) -> bool {
     LOGS.with_borrow(|logs| logs.get(dim).is_some_and(|l| l.is_unread(chunk)))
 }
 
-/// As level `lv`'s first turn begins: each column of the log that is on disk from before a change
-/// is brought up to it, then read.
+/// As level `lv`'s first turn begins: each column of the log that is torn from another on disk
+/// is brought up to it, then all are read.
 pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let unread = with_log(dim, |l| l.unread());
     if unread.is_empty() {
         return;
     }
-    let waited: BTreeSet<i64> = with_log(dim, |l| {
-        let names = l.columns().flat_map(|(_, left)| &left.names);
-        names.map(|n| -n.1).filter(|id| *id > 0).collect()
-    });
     let mut there = Vec::new();
     for c in unread {
         let corner = [c[0] << 4, 0, c[1] << 4];
         super::load_columns(lv, &[(corner, 0)]);
-        if !lv.is_loaded(corner) {
-            continue;
+        if lv.is_loaded(corner) {
+            there.push((c, persist::read(lv, c)));
         }
-        let mut data = persist::read(lv, c);
-        let left = with_log(dim, |l| l.compare(c, name_of(&data)));
-        let mut changed = super::kept::landed_since(&mut data, &waited);
-        if let Some(left) = left {
-            bring_up(lv, &left);
+    }
+    let on_disk: BTreeMap<_, _> = there.iter().map(|(c, data)| (*c, name_of(data))).collect();
+    let (torn, left_out) = with_log(dim, |l| l.compare(&on_disk));
+    let names = torn.values().flat_map(|left| &left.names);
+    let waited: BTreeSet<i64> = names.map(|n| -n.1).filter(|id| *id > 0).collect();
+    for (c, data) in &mut there {
+        let c = *c;
+        let mut changed = super::kept::landed_since(data, &waited);
+        if let Some(left) = torn.get(&c) {
+            bring_up(lv, left);
             if let Some((_, rest)) = &left.rest {
                 for key in REST {
                     let own = rest.get(&key.into()).cloned();
-                    crate::glue::put_or_remove(&mut data, key, own);
+                    crate::glue::put_or_remove(data, key, own);
                 }
             }
             let trains = left.names.iter().map(|n| n.1).filter(|id| *id > 0);
-            super::kept::name_landed(&mut data, trains);
+            super::kept::name_landed(data, trains);
             data.insert(CHANGED.into(), Tag::Long(left.last()));
             with_log(dim, |l| l.came(c, left.last()));
             changed = true;
         }
         if changed {
             if let Some(key) = column_key()
-                && let Err(e) = key.set(&mut *lv.host, Holder::Chunk(c), data)
+                && let Err(e) = key.set(&mut *lv.host, Holder::Chunk(c), std::mem::take(data))
             {
                 crate::create_log!("[create] column {c:?} of {}: {e:?}", lv.dimension);
             }
             persist::mark_unsaved(dim, c);
         }
-        there.push(c);
     }
-    for c in there {
+    if left_out {
+        // Changes made from now on would look like the ones left out reached the disk.
+        file();
+        remove_empty();
+    }
+    for (c, _) in there {
         crate::glue::column_came(lv, c);
     }
+}
+
+/// Whether a structure moves on the anchor that has `data`.
+fn moves(data: &Compound) -> bool {
+    let mut keys = super::STRUCTURES.iter();
+    keys.any(|(_, key)| data.contains_key(&(*key).into()))
 }
 
 /// The blocks of `left` as they were then, with what they held. Nothing drops and no neighbour
@@ -473,7 +521,7 @@ fn bring_up(lv: &mut ServerLevel<'_>, left: &Left<Block, Compound>) {
         let same = old
             .and_then(|old| text(lv, num(old)))
             .is_some_and(|old| states::split(&old).0 == states::split(&block.state).0);
-        let turning = lv
+        let on_disk = lv
             .host
             .block_entity(lv.level, *p)
             .filter(|_| same)
@@ -489,18 +537,20 @@ fn bring_up(lv: &mut ServerLevel<'_>, left: &Left<Block, Compound>) {
         }
         let of_create = lv.create_block(*p);
         let mut data = block.data.clone();
-        // Its speed may not be the one it was assembled at: it looks again, as when that changes.
+        // Its speed may not be the one it was assembled at, or it turns on disk and stood in the
+        // log: it looks again, as when its speed changes.
         if let Some(data) = &mut data
-            && of_create.is_some_and(|b| b != create_engine::Block::WindmillBearing)
-            && super::STRUCTURES
-                .iter()
-                .any(|(_, key)| data.contains_key(&(*key).into()))
+            && of_create.is_some_and(assembles_by_speed)
+            && (moves(data) || on_disk.as_ref().is_some_and(|d| saved_turning(d, *p)))
         {
             data.insert(super::ASSEMBLE.into(), Tag::Byte(1));
         }
         if let Some(data) = &data
             && let Some(entity) = lv.host.block_entity(lv.level, *p)
         {
+            // A windmill turns by what it carries, not by what drives it.
+            let windmill = of_create == Some(create_engine::Block::WindmillBearing);
+            let turning = on_disk.filter(|d| !windmill || moves(d) == moves(data));
             let turning = turning.into_iter().flatten();
             let turning = turning.filter(|(k, _)| network_key(&k.to_string_lossy()));
             let whole = data.clone().into_iter().chain(turning).collect();

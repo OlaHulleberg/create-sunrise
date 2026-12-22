@@ -72,7 +72,14 @@ impl Names for Read<'_> {
 /// The first number no structure has, in any game of this world.
 fn first_free() -> i64 {
     let clock = SystemTime::now().duration_since(UNIX_EPOCH);
-    clock.map_or(0, |t| t.as_nanos() as i64).max(LAST.get() + 1)
+    clock
+        .map_or(0, |t| t.as_nanos() as i64)
+        .max(LAST.get().saturating_add(1))
+}
+
+/// Number `id` is in the world's files: later ones are higher, though the clock was set back.
+pub(crate) fn known(id: i64) {
+    LAST.set(LAST.get().max(id));
 }
 
 /// A number of its own for a train's change, which columns name as they do a structure.
@@ -133,7 +140,7 @@ pub(crate) fn note_removed(level: &dyn LevelHost, dim: usize) {
     }
     let first = first_free();
     let removed = with_world(|w| w.dims[dim].number_removed(first)).unwrap_or_default();
-    LAST.set(first + removed.len() as i64);
+    LAST.set(first.saturating_add(removed.len() as i64));
     for r in removed {
         if let Some(record) = to_nbt(&Read(level, dim), &r) {
             RECORDS.with_borrow_mut(|m| m.insert(r.id, record));
@@ -186,6 +193,9 @@ fn from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<([i32; 3], Structure)>
 /// turn.
 pub(crate) fn chunk_load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
     let dim = lv.dim;
+    if let Some(Tag::LongArray(ids)) = data.get(&LANDED.into()) {
+        ids.iter().copied().for_each(known);
+    }
     if let Some(Tag::LongArray(ids)) = data.get(&LANDED.into())
         && with_world(|w| w.dims[dim].on_disk.read_landed(chunk, ids.clone())) == Some(true)
     {
@@ -201,6 +211,7 @@ pub(crate) fn chunk_load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compo
         let Some(Tag::Long(id)) = c.get(&ID.into()) else {
             continue;
         };
+        known(*id);
         if with_world(|w| w.dims[dim].on_disk.read(*id, chunk)) != Some(true) {
             continue;
         }

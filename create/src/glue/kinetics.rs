@@ -817,6 +817,14 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
     })
 }
 
+/// Whether the one part of the block entity at `pos` turns in its saved `data`.
+pub(crate) fn saved_turning(data: &Compound, pos: [i32; 3]) -> bool {
+    let Some(Tag::Compound(saved)) = data.get(&SAVED_KINETICS.into()) else {
+        return false;
+    };
+    matches!(saved_kinetics_from_nbt(saved, pos), SavedKinetics::State(s) if s.speed != 0.0)
+}
+
 /// The keys Create's networks write into a block entity's data, its own or another mod's part's,
 /// which mean nothing in another place.
 pub(crate) fn network_key(k: &str) -> bool {

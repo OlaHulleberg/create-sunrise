@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const WINDMILL: &str = "create:windmill_bearing[facing=up]";
+const CLOCK: &str = "create:clockwork_bearing[facing=up]";
 const SIGN: &str = "minecraft:oak_sign";
 static SIGN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 static OWN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
@@ -51,8 +52,11 @@ const TICKED: &[&str] = &["minecraft:overworld"];
 fn run(test: &str, body: fn(&mut TestServer)) {
     isolated_assembly(&format!("glue::contraptions::log_tests::{test}"), || {
         let addon = ModEntry::new("mymod", Box::new(Kinds));
-        let (mut s, world) =
-            TestServer::with_create_and_addon(&[(SIGN, 0), (WINDMILL, 0)], &[], Some(addon));
+        let (mut s, world) = TestServer::with_create_and_addon(
+            &[(SIGN, 0), (WINDMILL, 0), (CLOCK, 0)],
+            &[],
+            Some(addon),
+        );
         with_test_world(world, || {
             note_level(s.level().level, 0);
             s.saves_apart = true;
@@ -64,6 +68,8 @@ fn run(test: &str, body: fn(&mut TestServer)) {
                 dispatch_chunk_load(&mut s, "minecraft:overworld", chunk, false);
             }
             with_world(|w| w.dims[0].glue.push(glue()));
+            persist::mark_unsaved(0, COLUMNS[1]);
+            persist::publish(&mut s.level());
             set(&mut s, HUB, SLIME);
             set(&mut s, OUT, SLIME);
             s.with_entity(SIGN_AT, SIGN, *SIGN_KIND.get().unwrap(), text());
@@ -121,6 +127,8 @@ fn write(s: &mut TestServer, chunk: [i32; 2]) -> Column {
             data.insert(*p, d);
         }
     }
+    let now = s.level().game_time();
+    log::world_save_start(now);
     let live = persist::read(&mut s.level(), chunk);
     let own = test_disk::written(s, chunk, &live);
     Column { blocks, data, own }
@@ -163,6 +171,21 @@ fn dies(s: &mut TestServer, columns: Columns, disk: &[&Column; 2]) {
         for p in column.data.keys() {
             came(s, *p);
         }
+    }
+}
+
+/// The file and the world's time as they are on disk.
+type Left = (i64, Option<Vec<u8>>);
+
+fn left(s: &TestServer) -> Left {
+    (s.game_time, std::fs::read(file(s)).ok())
+}
+
+fn put_back(s: &mut TestServer, (time, bytes): &Left) {
+    s.game_time = *time;
+    let _ = std::fs::remove_file(file(s));
+    if let Some(bytes) = bytes {
+        std::fs::write(file(s), bytes).unwrap();
     }
 }
 
@@ -272,8 +295,10 @@ fn every_mix(
     let all = total(s);
     change(s);
     let after = columns.map(|c| write(s, c));
+    let killed = left(s);
     for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
         let of = [&before, &after];
+        put_back(s, &killed);
         dies(s, columns, &[&of[a][0], &of[b][1]]);
         for what in ["opened", "landed"] {
             tick(s);
@@ -415,8 +440,7 @@ fn a_gantry_s_landing_torn_between_two_columns_loses_and_doubles_nothing() {
 #[test]
 fn a_save_of_both_columns_lets_go_of_the_file() {
     run("a_save_of_both_columns_lets_go_of_the_file", |s| {
-        let world = s.world.as_ref().unwrap().path();
-        let file = world.join("sunrise-mod-data/create/structures.nbt");
+        let file = file(s);
         assemble(s);
         assert!(!file.exists(), "no column is written yet");
         write(s, COLUMNS[0]);
@@ -464,6 +488,138 @@ fn what_a_click_lands_is_whole_in_the_saved_data_at_once() {
             let columns = COLUMNS.map(|c| write(s, c));
             assert!(!columns[0].data[&BEARING].contains_key(&moves));
             assert!(columns[1].own.contains_key(&lands));
+        },
+    );
+}
+
+/// Landed in the log, turning by its motor on disk, or the other way round: it runs, and lands
+/// once the motor is gone.
+#[test]
+fn a_bearing_or_clock_from_the_log_sets_off_and_lands() {
+    run("a_bearing_or_clock_from_the_log_sets_off_and_lands", |s| {
+        s.entity_block(CLOCK, *OWN_KIND.get().unwrap());
+        let runs = |s: &mut TestServer, motor: &str| {
+            let has = s.blocks.get(&MOTOR).copied().unwrap_or(s.state(AIR));
+            if has != s.state(motor) {
+                set(s, MOTOR, motor);
+            }
+            (0..70).for_each(|_| tick(s));
+            with_world(|w| w.dims[0].lifts.clocks.len() + w.dims[0].windmills.len()) == Some(1)
+        };
+        for name in [CLOCK, BEARING_UP] {
+            set(s, BEARING, AIR);
+            set(s, BEARING, name);
+            assert!(!runs(s, AIR));
+            let rests = COLUMNS.map(|c| write(s, c));
+            assert!(runs(s, MOTOR_UP));
+            let moves = COLUMNS.map(|c| write(s, c));
+            let moved = left(s);
+            assert!(!runs(s, AIR));
+            let landed = COLUMNS.map(|c| write(s, c));
+            let lands = left(s);
+            for (killed, a, b) in [
+                (&moved, &rests, &moves),
+                (&moved, &moves, &rests),
+                (&lands, &moves, &landed),
+                (&lands, &landed, &moves),
+            ] {
+                put_back(s, killed);
+                dies(s, COLUMNS, &[&a[0], &b[1]]);
+                let turns = s.blocks.get(&MOTOR) == Some(&s.state(MOTOR_UP));
+                let motor = if turns { MOTOR_UP } else { AIR };
+                assert_eq!(runs(s, motor), turns, "{name}");
+                assert!(!runs(s, AIR), "{name} lands");
+                assert_eq!(total(s), ALL, "{name}");
+            }
+        }
+    });
+}
+
+fn file(s: &TestServer) -> std::path::PathBuf {
+    let world = s.world.as_ref().unwrap().path();
+    world.join("sunrise-mod-data/create/structures.nbt")
+}
+
+/// The world was played without this file since: nothing of it is brought back, and its columns
+/// are read all the same.
+#[test]
+fn a_file_of_another_time_is_left_out() {
+    run("a_file_of_another_time_is_left_out", |s| {
+        let before = COLUMNS.map(|c| write(s, c));
+        assemble(s);
+        let after = write(s, COLUMNS[0]);
+        assert!(file(s).exists());
+        s.game_time += 20;
+        dies(s, COLUMNS, &[&after, &before[1]]);
+        assert!(!file(s).exists());
+        tick(s);
+        let [stands, moves] = count(s);
+        assert_eq!((stands.slime, moves), (1, ALL), "torn, as on disk");
+        set(s, MOTOR, AIR);
+        (0..70).for_each(|_| tick(s));
+        assert_eq!(count(s)[1], Count::default(), "the bearing works");
+    });
+}
+
+/// Neither column has the landing, which knocked blocks off: they are as they were, blocks and all.
+#[test]
+fn a_change_that_reached_no_column_is_left_out() {
+    run("a_change_that_reached_no_column_is_left_out", |s| {
+        assemble(s);
+        let moving = COLUMNS.map(|c| write(s, c));
+        log::world_saved(true);
+        for p in [HUB, OUT] {
+            set(s, p, STONE);
+        }
+        set(s, MOTOR, AIR);
+        (0..3).for_each(|_| tick(s));
+        write(s, COLUMNS[0]);
+        assert!(file(s).exists());
+        dies(s, COLUMNS, &[&moving[0], &moving[1]]);
+        tick(s);
+        assert_eq!(count(s), [Count::default(), ALL]);
+        assert!(!file(s).exists(), "or a later change would look like it");
+        // Landed again, the first column alone on disk: the next has it from the new log.
+        land(s);
+        let again = write(s, COLUMNS[0]);
+        dies(s, COLUMNS, &[&again, &moving[1]]);
+        tick(s);
+        assert_eq!(count(s), [ALL, Count::default()]);
+    });
+}
+
+#[test]
+fn a_damaged_file_is_put_aside_and_the_log_goes_on() {
+    run("a_damaged_file_is_put_aside_and_the_log_goes_on", |s| {
+        assemble(s);
+        let disk = COLUMNS.map(|c| write(s, c));
+        std::fs::write(file(s), b"damaged").unwrap();
+        dies(s, COLUMNS, &[&disk[0], &disk[1]]);
+        let aside = file(s).with_extension("nbt.damaged");
+        assert_eq!(std::fs::read(aside).unwrap(), b"damaged");
+        assert!(!file(s).exists());
+        tick(s);
+        every_mix(s, COLUMNS, land, land);
+    });
+}
+
+/// The columns name changes from a time the clock hasn't reached again.
+#[test]
+fn a_clock_set_back_makes_no_change_older_than_those_on_disk() {
+    run(
+        "a_clock_set_back_makes_no_change_older_than_those_on_disk",
+        |s| {
+            assemble(s);
+            let mut disk = COLUMNS.map(|c| write(s, c));
+            log::world_saved(true);
+            let ahead = kept::new_id() + (1 << 50);
+            for column in &mut disk {
+                column.own.insert("changed".into(), Tag::Long(ahead));
+            }
+            dies(s, COLUMNS, &[&disk[0], &disk[1]]);
+            tick(s);
+            assert!(kept::new_id() > ahead);
+            every_mix(s, COLUMNS, land, land);
         },
     );
 }
