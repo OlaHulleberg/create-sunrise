@@ -949,6 +949,36 @@ fn is_stairs(props: &BTreeMap<String, String>) -> bool {
         })
 }
 
+/// The properties of Create's blocks that [`rotate_state`] and [`mirror_state`] read or change.
+pub const TURNED: [&str; 26] = [
+    "axis",
+    "axis_along_first",
+    "backwards",
+    "bottom_shaft",
+    "east",
+    "facing",
+    "flipped",
+    "half",
+    "hinge",
+    "north",
+    "part",
+    "rail_type",
+    "shape",
+    "slope",
+    "south",
+    "sticky_bottom",
+    "sticky_east",
+    "sticky_north",
+    "sticky_south",
+    "sticky_top",
+    "sticky_west",
+    "top_shaft",
+    "turn",
+    "west",
+    "x",
+    "z",
+];
+
 /// `BlockState.rotate(rotation)`, by the properties vanilla's and Create's blocks turn: a
 /// sixteen-step `rotation`, a rail's `shape`, `facing`, `axis` (x and z swap on a quarter turn),
 /// the four sides of fences, walls, panes, wire and vines, and Create's `axis_along_first`
@@ -1679,6 +1709,50 @@ mod tests {
     #[test]
     fn create_s_blocks_turn_as_their_own_rotate_and_mirror_say() {
         let cases: &[(&str, [&str; 6])] = &[
+            (
+                "track",
+                [
+                    "shape=ae,turn=true",
+                    "shape=as,turn=true",
+                    "shape=aw,turn=true",
+                    "shape=an,turn=true",
+                    "shape=ae,turn=true",
+                    "shape=aw,turn=true",
+                ],
+            ),
+            (
+                "cut_andesite_stairs",
+                [
+                    "facing=east,half=bottom,shape=inner_left",
+                    "facing=south,half=bottom,shape=inner_left",
+                    "facing=west,half=bottom,shape=inner_left",
+                    "facing=north,half=bottom,shape=inner_left",
+                    "facing=east,half=bottom,shape=inner_left",
+                    "facing=west,half=bottom,shape=inner_right",
+                ],
+            ),
+            (
+                "andesite_door",
+                [
+                    "facing=north,half=lower,hinge=left",
+                    "facing=east,half=lower,hinge=left",
+                    "facing=south,half=lower,hinge=left",
+                    "facing=west,half=lower,hinge=left",
+                    "facing=south,half=lower,hinge=right",
+                    "facing=north,half=lower,hinge=right",
+                ],
+            ),
+            (
+                "fluid_pipe",
+                [
+                    "east=false,north=true,south=false,west=false",
+                    "east=true,north=false,south=false,west=false",
+                    "east=false,north=false,south=true,west=false",
+                    "east=false,north=false,south=false,west=true",
+                    "east=false,north=false,south=true,west=false",
+                    "east=false,north=true,south=false,west=false",
+                ],
+            ),
             // `ControllerRailBlock`.
             (
                 "controller_rail",
@@ -1865,10 +1939,24 @@ mod tests {
         };
         for (name, [before, cw, half, ccw, left_right, front_back]) in cases {
             let name = format!("create:{name}");
+            // With [`TURNED`] alone at hand the answer is the same.
+            let by_turned = |turn: &dyn Fn(&mut BTreeMap<String, String>)| {
+                let mut some = read(before);
+                some.retain(|key, _| TURNED.contains(&key.as_str()));
+                turn(&mut some);
+                let mut all = read(before);
+                all.extend(some);
+                all
+            };
             for (r, want) in Rotation::ALL.into_iter().zip([before, cw, half, ccw]) {
                 let mut p = read(before);
                 rotate_state(&name, &mut p, r);
                 assert_eq!(p, read(want), "{name} {before} {r:?}");
+                assert_eq!(
+                    by_turned(&|p| rotate_state(&name, p, r)),
+                    p,
+                    "{name} {before}"
+                );
             }
             for (m, want) in Mirror::ALL
                 .into_iter()
@@ -1877,6 +1965,11 @@ mod tests {
                 let mut p = read(before);
                 mirror_state(&name, &mut p, m);
                 assert_eq!(p, read(want), "{name} {before} {m:?}");
+                assert_eq!(
+                    by_turned(&|p| mirror_state(&name, p, m)),
+                    p,
+                    "{name} {before}"
+                );
             }
         }
     }

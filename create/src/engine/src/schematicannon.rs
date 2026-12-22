@@ -1675,19 +1675,13 @@ impl Cannon {
         let Some(entry) = l.printer.at(rel).map(|i| &l.entries[i as usize]) else {
             return false;
         };
-        checked_add(l.printer.anchor, rel).is_some_and(|pos| {
-            self.should_place_at(w, pos, entry, l.printer.ignores(rel, entry))
-        })
+        checked_add(l.printer.anchor, rel)
+            .is_some_and(|pos| self.should_place_at(w, pos, entry, l.printer.ignores(rel, entry)))
     }
 
     /// Whether the track `entry` at `rel`, once shot, stands beside the other end of `curve`, so
     /// that they join: whether that is still to be charged, or None where they don't.
-    fn joins(
-        &self,
-        w: &mut impl CannonWorld,
-        entry: &Entry,
-        curve: &PrintedCurve,
-    ) -> Option<bool> {
+    fn joins(&self, w: &mut impl CannonWorld, entry: &Entry, curve: &PrintedCurve) -> Option<bool> {
         let Saved { from, to, axes, .. } = curve.curve;
         let there = w.spot(to).state;
         if !w.takes_curve(there, axes[1]) || !w.takes_curve(entry.state, axes[0]) {
@@ -2891,9 +2885,15 @@ mod tests {
                 return;
             };
             for to in list {
-                let Nbt::IntArray(to) = to else { panic!("{to:?}") };
+                let Nbt::IntArray(to) = to else {
+                    panic!("{to:?}")
+                };
                 let to = [to[0], to[1], to[2]];
-                if self.blocks.get(&to).is_some_and(|b| self.tracks.contains(b)) {
+                if self
+                    .blocks
+                    .get(&to)
+                    .is_some_and(|b| self.tracks.contains(b))
+                {
                     self.laid.insert([pos.min(to), pos.max(to)]);
                 }
             }
@@ -2913,7 +2913,11 @@ mod tests {
                 assert!(laid == due || due && lacks, "{case}: to {to:?} {laid}");
                 spent += if laid { cost } else { 0 };
             }
-            assert_eq!((had - self.items["item5"], self.dropped), (spent, 0), "{case}");
+            assert_eq!(
+                (had - self.items["item5"], self.dropped),
+                (spent, 0),
+                "{case}"
+            );
         }
     }
 

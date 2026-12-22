@@ -74,6 +74,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             r.block_key(WATER);
             r.block_key(OBSIDIAN);
             r.block_key("test:stairs");
+            crate::glue::templates::register(r);
         });
         with_test_world(world, || {
             note_level(s.level().level, 0);
@@ -257,6 +258,70 @@ fn cogwheel_shafts_chains_and_tracks_turn_with_a_structure() {
             }
         },
     );
+}
+
+/// By the game's own placement of a structure (`BlockPart::rotate` and `mirror`), which has no
+/// `Host`.
+#[test]
+fn the_games_structures_turn_creates_blocks() {
+    use crate::glue::{states, templates::Turned};
+    use crate::platform::__private::WorldgenReader;
+    use crate::platform::prelude::*;
+    use crate::platform::{BlockState, HookId, OwningWorldgen};
+    use create_engine::Block;
+    use create_engine::schematic::{Mirror, Rotation, mirror_state, rotate_state};
+    struct Nothing;
+    impl WorldgenReader for Nothing {
+        fn registry(&self, _: &str) -> Option<&[String]> {
+            None
+        }
+        fn setting(&self, _: &str, _: &str) -> Option<&str> {
+            None
+        }
+    }
+    run("the_games_structures_turn_creates_blocks", |s| {
+        let s = &*s;
+        let get = |state: BlockState, key: &str| {
+            let text = s.block_state_string(state)?;
+            let (_, props) = states::split(&text);
+            props.iter().find(|p| p.0 == key).map(|p| p.1.to_owned())
+        };
+        let set = |state: BlockState, key: &str, value: &str| {
+            let (text, was) = (s.block_state_string(state)?, get(state, key)?);
+            s.block_state_id(&text.replace(&format!("{key}={was}"), &format!("{key}={value}")))
+        };
+        let context = OwningWorldgen::new(&Nothing, &set, &get);
+        for (block, from, r, to) in [
+            (Block::Track, TRACK_ND, Rotation::Clockwise90, TRACK_PD),
+            (
+                Block::EncasedChainDrive,
+                DRIVE_X,
+                Rotation::Clockwise180,
+                DRIVE_X_BACK,
+            ),
+            (
+                Block::AndesiteEncasedCogwheel,
+                COG_X,
+                Rotation::Clockwise90,
+                COG_Z,
+            ),
+        ] {
+            let turned = Turned(block).by(&context, s.state(from), |n, p| rotate_state(n, p, r));
+            assert_eq!(turned, Some(s.state(to)), "{from} {r:?}");
+            let parts = states::recorded::<Turned>(block);
+            let hooks: Vec<_> = parts
+                .iter()
+                .flat_map(|p| p.block_subscribed())
+                .flatten()
+                .collect();
+            let turns = |h: &&&HookId| matches!(h, HookId::Rotate | HookId::Mirror);
+            assert_eq!(hooks.iter().filter(turns).count(), 2, "{block:?}");
+        }
+        let mirrored = Turned(Block::Track).by(&context, s.state(TRACK_ND), |n, p| {
+            mirror_state(n, p, Mirror::FrontBack);
+        });
+        assert_eq!(mirrored, Some(s.state(TRACK_PD)));
+    });
 }
 
 /// Whatever its data said when it was taken, or with none saved.
