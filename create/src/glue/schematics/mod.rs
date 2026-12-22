@@ -1061,6 +1061,20 @@ impl CannonWorld for World<'_, '_> {
     fn same_block(&mut self, a: u32, b: u32) -> bool {
         interned(a).map(BlockState::block) == interned(b).map(BlockState::block)
     }
+    fn takes_curve(&mut self, state: u32, axis: [f64; 3]) -> bool {
+        interned(state)
+            .is_some_and(|s| crate::glue::trains::tracks::takes_curve(&*self.lv.host, s, axis))
+    }
+    fn has_curve(&mut self, c: &create_engine::track_curves::Saved) -> bool {
+        let curve = c.curve();
+        super::world::with_world(|w| {
+            let held = w.dims[self.lv.dim].track_curves.at.get(&c.from);
+            held.is_some_and(|l| {
+                (l.iter()).any(|h| h.to == c.to && h.curve == curve && h.girder == c.girder)
+            })
+        })
+        .unwrap_or(false)
+    }
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
         self.grab_like(item, &Like::Item, count, simulate)
     }
@@ -1856,77 +1870,82 @@ fn price_addons(
     }
 }
 
-/// The curves of the tracks `printer` prints: each also at its other end's track, as the file holds
-/// it at both (`writeTurns`; an older version's has it once), and the tracks each costs
-/// (`TrackBlock.getRequiredItems`). A curve is charged at the track that draws it, or where that
-/// one isn't printed with it, at its other end, where Create gives it for nothing.
+/// The curves of the tracks `printer` prints, out of their data, each at both its ends as the file
+/// holds it (`writeTurns`; an older version's has it once), with the tracks it costs
+/// (`TrackBlock.getRequiredItems`). It is the curve that the track drawing it has, whatever its
+/// other end's copy says, and priced as that track's; where that one isn't printed with it, the
+/// copy, priced as the track holding it.
 fn track_curves(printer: &mut Printer, entries: &[Entry]) {
+    use crate::glue::trains::saved::{curves_of, curves_to_nbt, secondaries_of, secondary_to_nbt};
+    use create_engine::track_curves::{Saved, curve_items};
+    type Ends = ([i32; 3], [i32; 3]);
     let track = |printer: &Printer, rel: [i32; 3]| {
         let e = entries
             .get(printer.at(rel)? as usize)
             .filter(|e| e.safe_nbt)?;
         (states::id(interned(e.state)?).and_then(block_of) == Some(Block::Track)).then_some(e)
     };
-    use crate::glue::trains::saved::{curves_of, secondaries_of};
-    let mut listed = Vec::new();
-    for (rel, data) in &printer.data {
-        let Some(e) = track(printer, *rel) else {
+    let anchor = printer.anchor;
+    let rel =
+        |pos: [i32; 3]| -> [i32; 3] { std::array::from_fn(|i| pos[i].wrapping_sub(anchor[i])) };
+    let holding: Vec<_> = printer
+        .data
+        .iter()
+        .filter(|(at, data)| {
+            track(printer, **at).is_some() && data.unpack().get("Connections").is_some()
+        })
+        .map(|(at, _)| *at)
+        .collect();
+    // Each curve as its first end draws it, and the track that lists it, by its two ends.
+    let mut all: BTreeMap<Ends, (bool, [i32; 3], Saved)> = BTreeMap::new();
+    for at in holding {
+        let Some(sch::Nbt::Compound(mut data)) = printer.data.get(&at).map(Packed::unpack) else {
             continue;
         };
-        let list = data.unpack().get("Connections").map(body::to_game);
-        let (curves, copies) = (curves_of(list.as_ref()), secondaries_of(list.as_ref()));
-        if !curves.is_empty() || !copies.is_empty() {
-            listed.push((*rel, e, curves, copies));
-        }
-    }
-    let printed: HashSet<_> = listed
-        .iter()
-        .flat_map(|(_, _, curves, _)| curves.iter().map(|c| (c.from, c.to)))
-        .collect();
-    let mut drawn = Vec::new();
-    for (rel, e, curves, mut paid) in listed {
-        paid.retain(|c| !printed.contains(&(c.to, c.from)));
-        paid.extend_from_slice(&curves);
-        if paid.is_empty() {
-            continue;
-        }
-        let cost = e.requirement.first_stack().map(|(item, _)| {
-            Requirement::Items(create_engine::track_curves::required_items(
-                item,
-                &paid,
-                crate::glue::trains::track_materials::item_id_for_material,
-            ))
-        });
-        drawn.push((rel, cost, curves));
-    }
-    for (rel, cost, curves) in drawn {
-        if let Some(cost) = cost {
-            printer.required.insert(rel, cost);
-        }
-        for c in curves {
-            let other: [i32; 3] = std::array::from_fn(|i| c.to[i].wrapping_sub(printer.anchor[i]));
-            if track(printer, other).is_none() {
-                continue;
+        let list = data.remove("Connections").map(|l| body::to_game(&l));
+        printer
+            .data
+            .insert(at, Packed::new(&sch::Nbt::Compound(data)));
+        let drawn = curves_of(list.as_ref()).into_iter().map(|c| (false, c));
+        let copies = secondaries_of(list.as_ref()).into_iter();
+        for (copy, c) in drawn.chain(copies.map(|c| (true, c.secondary()))) {
+            let ends = (c.from.min(c.to), c.from.max(c.to));
+            // One drawn from both ends is the one from the first of them.
+            let better =
+                |(was, _, have): &(bool, [i32; 3], Saved)| (copy, c.from) < (*was, have.from);
+            if all.get(&ends).is_none_or(better) {
+                all.insert(ends, (copy, at, c));
             }
-            let mut data = match printer.data.get(&other).map(Packed::unpack) {
-                Some(sch::Nbt::Compound(d)) => d,
-                _ => Default::default(),
-            };
-            let mut list = match data.remove("Connections") {
-                Some(sch::Nbt::List(l)) => l,
-                _ => Vec::new(),
-            };
-            // The copy is of the curve that is charged, whatever the file's own copy says.
-            list.retain(|k| {
-                let k = body::to_game(&sch::Nbt::List(vec![k.clone()]));
-                !secondaries_of(Some(&k)).iter().any(|s| s.to == c.from)
-            });
-            let copy = crate::glue::trains::saved::secondary_to_nbt(&c);
-            list.push(body::to_engine(&copy));
-            data.insert("Connections".to_owned(), sch::Nbt::List(list));
-            printer
-                .data
-                .insert(other, Packed::new(&sch::Nbt::Compound(data)));
+        }
+    }
+    for (_, at, c) in all.into_values() {
+        let item = track(printer, at).and_then(|e| e.requirement.first_stack());
+        let pays = crate::glue::trains::track_materials::item_id_for_material;
+        let item = item.map_or_else(|| pays(&c.material), |(item, _)| item.to_owned());
+        let cost = curve_items(&item, &c, pays);
+        let near = match curves_to_nbt(std::slice::from_ref(&c)) {
+            Tag::List(mut l) if !l.is_empty() => l.remove(0),
+            _ => continue,
+        };
+        let near = Packed::new(&body::to_engine(&near));
+        let far = Packed::new(&body::to_engine(&secondary_to_nbt(&c)));
+        let ends = [
+            (rel(c.from), near.clone(), far.clone(), c.clone()),
+            (rel(c.to), far, near, c.secondary()),
+        ];
+        for (at, entry, other, curve) in ends {
+            if track(printer, at).is_some() {
+                printer
+                    .curves
+                    .entry(at)
+                    .or_default()
+                    .push(cn::PrintedCurve {
+                        curve,
+                        cost: cost.clone(),
+                        entry,
+                        other,
+                    });
+            }
         }
     }
 }
@@ -3899,7 +3918,7 @@ mod hardening_tests {
 
     /// A curve laid by hand, saved with its tracks and printed elsewhere, turned and mirrored,
     /// either end first: the first end's copy waits for the other end, whose own copy joins
-    /// them (`validateConnections`); the first end is charged its curve's tracks. A file of the
+    /// them (`validateConnections`); each end can be charged the curve's tracks. A file of the
     /// far end alone joins it to a plain track there (#1314).
     #[test]
     fn a_printed_curve_joins_its_tracks_turned_and_mirrored_either_end_first() {
@@ -4062,16 +4081,15 @@ mod hardening_tests {
                                     (mirror, rotation),
                                     &CellData::new(),
                                 );
-                                let paid =
-                                    Requirement::Items(vec![("create:track".into(), 1 + cost)]);
-                                // The far end pays only where the first isn't printed.
-                                let charged = rels.map(|r| printer.required.get(&r));
-                                let want = if alone {
-                                    [None, Some(&paid)]
-                                } else {
-                                    [Some(&paid), None]
-                                };
-                                assert_eq!(charged, want, "{case}");
+                                // Either end lays the curve, whichever is shot last.
+                                let paid = vec![("create:track".to_owned(), cost)];
+                                for (i, rel) in rels.iter().enumerate() {
+                                    let curves = printer.curves.get(rel);
+                                    let costs = curves.into_iter().flatten().map(|c| &c.cost);
+                                    let want = if alone && i == 0 { vec![] } else { vec![&paid] };
+                                    assert_eq!(costs.collect::<Vec<_>>(), want, "{case}");
+                                    assert_eq!(printer.required.get(rel), None, "{case}");
+                                }
                                 let far = &entries[printer.at(rels[1]).unwrap() as usize];
                                 let far = printer.block_data(rels[1], far).unwrap().unpack();
                                 let far = far.get("Connections").map(body::to_game);
@@ -6384,7 +6402,7 @@ mod hardening_tests {
                     let print = |s: &mut TestServer,
                                  ends_blocks: [&str; 2],
                                  material: &str,
-                                 paid: Requirement,
+                                 paid: (&str, u32),
                                  (mirror, rotation): (Mirror, Rotation),
                                  first: usize| {
                         let case = format!(
@@ -6463,8 +6481,11 @@ mod hardening_tests {
                                 &CellData::new(),
                             )
                         };
-                        assert_eq!(printer.required.get(&rels[0]), Some(&paid), "{case}");
-                        assert_eq!(printer.required.get(&rels[1]), None, "{case}");
+                        for rel in rels {
+                            let costs = printer.curves[&rel].iter().map(|c| c.cost.clone());
+                            let want = vec![(paid.0.to_owned(), paid.1)];
+                            assert_eq!(costs.collect::<Vec<_>>(), [want], "{case}");
+                        }
                         let joined = || {
                             with_world(|w| {
                                 let c = &w.dims[0].track_curves;
@@ -6519,44 +6540,29 @@ mod hardening_tests {
                             assert_eq!(joined(), want, "{case}: {n} printed");
                         }
                     };
-                    let copper_cost = Requirement::Items(vec![(COPPER.into(), 1 + cost)]);
+                    let copper_cost = (COPPER, cost);
                     for mirror in Mirror::ALL {
                         for rotation in Rotation::ALL {
                             for first in [0, 1] {
                                 let turn = (mirror, rotation);
                                 // All copper: the copper end pays the curve's copper tracks.
                                 let ends = [COPPER, COPPER];
-                                print(
-                                    &mut s,
-                                    ends,
-                                    "mymod:copper",
-                                    copper_cost.clone(),
-                                    turn,
-                                    first,
-                                );
+                                print(&mut s, ends, "mymod:copper", copper_cost, turn, first);
                                 // Copper and stock ends, a copper curve: the end holding it pays
                                 // its own item for its own material, one copper for another's.
                                 let ends = [COPPER, STOCK];
-                                print(
-                                    &mut s,
-                                    ends,
-                                    "mymod:copper",
-                                    copper_cost.clone(),
-                                    turn,
-                                    first,
-                                );
-                                let paid =
-                                    Requirement::Items(vec![(STOCK.into(), 1), (COPPER.into(), 1)]);
+                                print(&mut s, ends, "mymod:copper", copper_cost, turn, first);
+                                let paid = (COPPER, 1);
                                 print(&mut s, [STOCK, COPPER], "mymod:copper", paid, turn, first);
                             }
                         }
                     }
                     // An unknown curve material pays in Create's track, as andesite, and the
                     // printed curve keeps its id.
-                    let paid = Requirement::Items(vec![(COPPER.into(), 1), (STOCK.into(), 1)]);
+                    let paid = (STOCK, 1);
                     let turn = (Mirror::FrontBack, Rotation::Clockwise90);
                     print(&mut s, [COPPER, COPPER], "mymod:missing", paid, turn, 0);
-                    let paid = Requirement::Items(vec![(STOCK.into(), 1 + cost)]);
+                    let paid = (STOCK, cost);
                     print(&mut s, [STOCK, COPPER], "mymod:missing", paid, turn, 1);
                 });
             },
