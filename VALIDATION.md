@@ -52,8 +52,11 @@ unit test (its event can't be built in one); the played cases cover it.
 
 On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1631 mod, 2080 engine, 76 create-data and 173 fuzz, 0 failed.
 
-**Not played:** a block that refuses to go, a game killed while a cart carries a chest, a cart saved by an older version (its chests have no name to give back; by reading they land with their items), double chests, a cart
-through a portal.
+An independent review played both modes again with its own scenes: whole and half-glued double chests, straight and turned landings, two reopenings, a nether portal, the cart as an item, and the same 17 blocks on
+a cart, a piston and a train. All came back whole but a decorated pot's item, which drops as any structure takes the pot (#975). Carts and cart items of 0.2.6 land all items; the names were never in their save, and such a
+cart's chests stay undrawn until it lands. Killed right after a save nothing is lost; killed between saves a cart's chests can be lost or doubled, as in 0.2.6 and with vanilla's chest minecart.
+
+**Not played:** a block that refuses to go, addon blocks acting as these.
 
 ## What a deployer holds (branch `fix/deployer-hand`, #1329, #1331, #1332), in game on Dev `814d486`
 
