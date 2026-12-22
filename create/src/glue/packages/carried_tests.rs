@@ -341,6 +341,59 @@ fn a_new_port_keeps_what_its_slots_came_with() {
     });
 }
 
+/// An item of a mod that is gone in a port's slot: nothing is written over it, and a package the
+/// port has in that place stays the port's.
+#[test]
+fn a_port_writes_over_no_item_it_cannot_read() {
+    in_world("a_port_writes_over_no_item_it_cannot_read", |s| {
+        s.whole_transactions = true;
+        let p = boxed(s, "far").stack;
+        for name in [POSTBOX, FROGPORT] {
+            s.container(A, name, 18);
+            s.unknown_slots.insert((A, 5));
+            notice(s, A, AIR, name);
+            carried::settle(&mut s.level(), None);
+            for slot in [3, 5] {
+                with(0, |pk| {
+                    pk.ports.get_mut(&A).unwrap().items[slot] = Some(parcel(p.clone()))
+                });
+            }
+            automation::sync(&mut s.level());
+            assert!(s.unknown_slots.contains(&(A, 5)), "{name}");
+            assert_eq!(s.level().slot(A, 3).as_ref(), Some(&p), "{name}");
+            automation::port_contents_changed(&mut s.level(), A);
+            assert_eq!(held(A), 2, "{name}");
+            // Broken, it drops the one its slots don't.
+            let both = vec![p.clone(); 2];
+            let left = automation::port_unmirrored(0, A, both);
+            assert_eq!(left, std::slice::from_ref(&p), "{name}");
+            automation::port_taken(&mut s.level(), A);
+            assert!(s.unknown_slots.contains(&(A, 5)), "{name}");
+            assert_eq!(s.level().slot(A, 3), None, "{name}");
+            notice(s, A, name, AIR);
+            carried::settle(&mut s.level(), None);
+        }
+    });
+}
+
+/// A packager an older version saved a package put in for, beside such an item.
+#[test]
+fn an_older_packager_s_slots_are_emptied_around_an_unknown_item() {
+    in_world(
+        "an_older_packager_s_slots_are_emptied_around_an_unknown_item",
+        |s| {
+            s.whole_transactions = true;
+            s.container(A, PACKAGER, 2);
+            s.unknown_slots.insert((A, 0));
+            s.put_slot(A, 1, Some(boxed(s, "far").stack));
+            automation::loaded(0, A);
+            automation::reconcile(&mut s.level());
+            assert!(s.unknown_slots.contains(&(A, 0)));
+            assert_eq!(s.level().slot(A, 1), None);
+        },
+    );
+}
+
 /// `/data modify`: a block reads its saved data in place of what it has.
 #[test]
 fn saved_data_read_into_a_block_replaces_what_it_has() {

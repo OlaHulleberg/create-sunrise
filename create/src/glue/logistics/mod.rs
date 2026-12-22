@@ -1351,7 +1351,7 @@ pub(crate) fn item_landed(
                 }
                 return;
             }
-            if !depot::depot_items(lv, spot).is_empty() || !arms::ejector_accepts(dim, spot) {
+            if !depot::depot_is_empty(lv, spot) || !arms::ejector_accepts(dim, spot) {
                 return;
             }
             let id = items::id_of(&*lv.host, &s);
@@ -2123,6 +2123,9 @@ fn brass_from_packed(c: &Compound) -> Vec<([i32; 3], create_engine::tunnel::Save
         })
         .collect()
 }
+
+#[cfg(test)]
+mod refused_tests;
 
 #[cfg(test)]
 mod belt_save_tests {

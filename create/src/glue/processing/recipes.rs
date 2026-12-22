@@ -441,6 +441,12 @@ pub(crate) fn install_emptying(recipes: &[(&str, tank::Fluid)]) {
     });
 }
 
+/// `assembly` beside the recipes a test set.
+#[cfg(test)]
+pub(crate) fn add_test_sequenced(assembly: sequenced::Assembly) {
+    RECIPES.with_borrow_mut(|r| r.as_mut().unwrap().books.sequenced.push(assembly));
+}
+
 /// Adds `create:filling` recipes to those installed in a test.
 #[cfg(test)]
 pub(crate) fn add_test_filling(recipes: impl IntoIterator<Item = spout::Filling>) {

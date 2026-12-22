@@ -823,7 +823,7 @@ fn chute_direct_input(
         return item.count;
     }
     if simulate {
-        return if super::chute::chute_stack(lv, pos).is_none() {
+        return if super::chute::chute_is_empty(lv, pos) {
             item.count - part.count
         } else {
             item.count

@@ -325,6 +325,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
     /// The block entities whose item slots refuse writes, so a transaction on them aborts.
     pub(in crate::glue) refuse_slots: HashSet<[i32; 3]>,
+    /// Slots holding an item of a mod that is gone: they can't be read, and a write erases it.
+    pub(in crate::glue) unknown_slots: HashSet<([i32; 3], u32)>,
     /// Writes here answer `Unavailable`, as a level that is not ticking does.
     pub(in crate::glue) unavailable: HashSet<[i32; 3]>,
     /// The swings asked for: the hand, and whether the swinger is told.
@@ -565,6 +567,7 @@ impl TestServer {
             loads: true,
             refuse: HashSet::new(),
             refuse_slots: HashSet::new(),
+            unknown_slots: HashSet::new(),
             unavailable: HashSet::new(),
             swings: Vec::new(),
             replaces: Vec::new(),
@@ -2765,6 +2768,9 @@ impl BlockEntitiesBackend for TestServer {
         if !self.containers.contains(&pos) {
             return Err(BlockEntityItemError::Unavailable);
         }
+        if self.unknown_slots.contains(&(pos, slot)) {
+            return Err(StackWriteError::UnknownItem.into());
+        }
         let slots = &self
             .fake
             .level
@@ -2890,7 +2896,9 @@ impl BlockEntitiesBackendMut for TestServer {
         if self.refuse_slots.contains(&entity.fields().position) {
             return Err(crate::platform::BlockEntityItemError::Unavailable);
         }
-        let changed = self.block_entity_item_slot(entity, slot)? != stack;
+        let pos = entity.fields().position;
+        let erased = self.unknown_slots.remove(&(pos, slot));
+        let changed = erased || self.block_entity_item_slot(entity, slot)? != stack;
         self.put_slot(entity.fields().position, slot as usize, stack);
         Ok(changed)
     }
@@ -3582,6 +3590,11 @@ impl LevelEntitiesBackend for TestServer {
             if (0..3).all(|i| (min[i]..max[i]).contains(&cart.pos[i]))
                 && visit(cart.entity).is_break()
             {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        for (e, at, _) in &self.loose_items {
+            if (0..3).all(|i| (min[i]..max[i]).contains(&at[i])) && visit(*e).is_break() {
                 return Ok(ControlFlow::Break(()));
             }
         }

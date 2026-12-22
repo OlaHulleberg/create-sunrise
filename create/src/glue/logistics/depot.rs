@@ -15,7 +15,7 @@ use create_engine::{Block, depot};
 
 /// Whether the depot at `pos` holds no stack.
 pub fn depot_is_empty(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    (0..depot::SLOTS as u32).all(|i| items::slot(lv, pos, i).is_none())
+    (0..depot::SLOTS).all(|i| lv.slot_free(pos, i))
 }
 
 /// The stacks of the depot at `pos`, by slot: (slot, item named with its components
@@ -113,7 +113,8 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
 
     fn take_contents(&mut self) -> Option<Vec<Self::Stack>> {
         let stacks = items::slots(self.lv, self.pos, depot::SLOTS as u32)?;
-        let clear: Vec<_> = (0..depot::SLOTS).map(|i| (i, None)).collect();
+        let held = (0..depot::SLOTS).filter(|&i| stacks[i].is_some());
+        let clear: Vec<_> = held.map(|i| (i, None)).collect();
         if !self.lv.set_slots(self.pos, &clear) {
             return None;
         }
@@ -202,6 +203,9 @@ pub(super) fn merge_insert(
     .flatten() else {
         return count;
     };
+    if lv.unknown_in(pos, 0..depot::SLOTS) {
+        return count;
+    }
     let stacks = depot_items(lv, pos);
     let held = stacks
         .iter()

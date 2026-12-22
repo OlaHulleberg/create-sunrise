@@ -1407,11 +1407,7 @@ fn catalyst_with_fluid(
 fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     let dim = lv.dim;
     let holds = || with_world(|w| w.dims[dim].depots.get(&at).copied()).flatten();
-    if !matches!(holds(), Some(Some(_)))
-        || lv
-            .slots(at, depot::SLOTS)
-            .is_none_or(|slots| slots[0].is_none())
-    {
+    if !matches!(holds(), Some(Some(_))) || lv.slot(at, 0).is_none() {
         return false;
     }
     // `getWorldPositionOf`: the depot's centre. Before the stack is read: the particle callback
@@ -1420,10 +1416,8 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     let Some(Some(mut held)) = holds() else {
         return false;
     };
-    let Some(slots) = lv.slots(at, depot::SLOTS) else {
-        return false;
-    };
-    let Some(stack) = slots[0].clone() else {
+    let (Some(stack), Some(mut outputs)) = (lv.slot(at, 0), lv.room_slots(at, depot::OUTPUTS))
+    else {
         return false;
     };
     let host = &*lv.host;
@@ -1441,13 +1435,6 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
         return false;
     };
     let mut first = None;
-    let mut outputs: Vec<processing::Slot> = slots[depot::OUTPUTS]
-        .iter()
-        .map(|slot| {
-            slot.as_ref()
-                .map(|stack| (items::key_of(host, stack), stack.count().min(255) as u8))
-        })
-        .collect();
     let original = outputs.clone();
     let mut dropped = Vec::new();
     for (i, n) in &results {
@@ -1628,6 +1615,21 @@ mod tests {
                 );
                 register_fan_type(id, 350, &Freezing).unwrap();
                 register_fan_type(id, 351, &Freezing).unwrap();
+                struct Both;
+                impl addon::FanProcessingType for Both {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        let made = Freezing.process(input)?.pop()?;
+                        Some(vec![made, input.stack.clone()])
+                    }
+                }
+                register_fan_type("test:both", 1, &Both).unwrap();
+                let both = Kind::Custom("test:both");
                 let (mut server, world) =
                     TestServer::with_extra_states(&[], &[("create:depot", 0)], |_| {});
                 server.whole_transactions = true;
@@ -1677,6 +1679,22 @@ mod tests {
                         Some(&server.stack("minecraft:diamond", 3))
                     );
                     assert!(!fan_on_depot(&mut server.level(), at, kind));
+
+                    // Past an unknown item in an output (a splash of two results).
+                    server.put_slot(at, 0, Some(server.stack("minecraft:coal", 3)));
+                    server.unknown_slots.insert((at, 1));
+                    let last = depot::Held {
+                        fan: fan::Progress {
+                            by: Some(both),
+                            time: 0,
+                        },
+                        ..depot::Held::new(0, false)
+                    };
+                    with_world(|world| world.dims[0].depots.insert(at, Some(last)));
+                    assert!(fan_on_depot(&mut server.level(), at, both));
+                    let coal = server.stack("minecraft:coal", 3);
+                    assert_eq!(server.level().slot(at, 2), Some(coal));
+                    assert!(server.unknown_slots.contains(&(at, 1)));
                     let controller = [3, 64, 0];
                     let mut coal = belt::Item::new("minecraft:coal", 2, 0, false);
                     coal.position = 0.5;

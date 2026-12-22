@@ -276,6 +276,8 @@ fn a_brass_tunnel_s_filter_and_its_stacks() {
         &[],
         |s| {
             place(s, POS, TUNNEL);
+            s.container(POS, TUNNEL, 1);
+            s.whole_transactions = true;
             let (axis, shape) = (
                 create_engine::kinetics::Axis::Z,
                 create_engine::tunnel::Shape::Straight,
