@@ -9,6 +9,45 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a structure sets down (branch `fix/landing`, #1351, #1043, #957, #1056, #1014, #863), in game on Dev `814d486`
+
+Played on main `6101b1ac` and on the fix, at the end again in full on the fix over `186ad63d`, on a dedicated server with a joined client and in single player. Scripts `land.py` (bearings) and `movers.py` in `/root/orch/rig-land9`; items counted by id and
+number, blocks and their data read back.
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| Set down where bedrock stands: a saw with 9 logs | the logs are gone | they drop |
+| The same: a crafter in mid-craft with a slot cover, a content observer's and a threshold switch's filter, a shaft's bracket | gone | drop |
+| The same: a deployer's hand, a basin's waiting items, a depot, millstone, basin, schematicannon and placard with items | drop | drop |
+| Placards and clipboards on stone, on a floor, wall and ceiling | drop as items | land |
+| Links, the three pulse diodes, smart pipes, valve handles, repeaters on stone and on their own kind | land | land |
+| Two structures landing in one cell in one tick, six pairs | in some rounds a chest's 12 diamonds, a pot's 21 bricks or a depot's 9 gold are gone | what stood or landed first drops |
+| A tank landing under, or in line with, another one | separate tanks | one tank, fluids added up (3000 + 2000 mB) |
+| A vault three long turned a quarter by a bearing, 33 diamonds | three vaults | one, 33 diamonds |
+| A hose taken while it moves, landed, then turned and stopped | lands at its length; after it stops 2.92, 3.92 and 3.01 blocks in its data | lands at its length (2.48, 3.40, 2.11); after it stops 3, 4 and 3, the same on disk |
+| A basin placed by hand under a press or mixer; under a spout | placed; placed | refused, the item kept; placed |
+| A train landing a paused schematicannon on another | stopped, its options gone | paused, 5 gunpowder and its options kept |
+| A train taken apart with an ingot under its press's head | that ingot arrives unpressed (2 of 2) | all pressed (4 of 4, watched until the belt was empty) |
+| A saw, crafter, placard, chest on a chest, creative crate on another, cannon and tank by piston, gantry, pulley, cart and train | 14 of 35 | 35 of 35 |
+
+The bearing script's 56 cases all pass on the server with the fix, 37 on main. In single player the fix passed every case too, but not all in one run: in the full runs a bearing on the busy machine had
+turned past 45 degrees before it was taken away, so a depot or a crate landed in another cell, its own gold in it; run alone, those pass.
+
+Right on both builds: a filter on a refused saw, basin, deployer, smart chute, roller, track observer, contraption controls and brass tunnel drops; a lone vault joins the one it lands beside, on either side,
+items kept; a toolbox keeps its id, name and items; a creative crate, placard or clipboard broken just before another lands, frozen, leaves the landed one its own; a basin a structure sets under a press
+or mixer stands. The press scene fails when it runs in the same world after the train scene, on main too: both use one track.
+
+#863: `/clone ... replace move` of a packager, a repackager, two joined chain conveyors, a frogport and a postbox with 11 packages (held, queued, riding round and along the chain, in the ports): all
+11 in the copy and none lying about, on main (single player 4 times, server 2) and with the fix (4 and 2).
+
+By tests only: a deployer's spare items and a basin's items waiting at its spout where the landing is refused, a chest whose loot was never rolled and that can't be broken, hoses saved by older versions, a
+piston made sticky with another item tagged `c:slimeballs`. Each part taken out fails a test, but for two seen only in game: marking a stopped hose unsaved, and what
+a decorated pot held.
+
+Not played: structures saved while they ride and landed after opening the world again, another mod's blocks, portals.
+
+Checks (Rust 1.99.1): the SDK check, formatting and Clippy pass; tests: mod 1682 and 4 (8 ignored), engine 2091 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
+
 ## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
 
 - **A deployer's overflow with a gap was doubled.** Hoppers and arms took from the list with its gaps closed and wrote back by position. Both now take from the slot the stack stands in, by one rule (`take_overflow`).
@@ -7083,7 +7122,7 @@ a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emeral
 
 Not right yet, seen here and the same before:
 
-- Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
+- (Since fixed, see `fix/landing` at the top.) Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
   timer, smart pipe, clipboard and valve handle; on their own kind at least the lever, placard and repeater. Create's
   `addBlocksToWorld` drops a block only where it has no collision shape and what stands there has one, so of these only the
   lever on stone should.

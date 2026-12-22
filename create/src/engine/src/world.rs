@@ -6008,16 +6008,17 @@ impl CreateWorld {
     }
 
     /// `HosePulleyBlockEntity.read`: a placed pulley's hose `Offset` and tank at once.
-    pub fn read_hose(&mut self, dim: usize, pos: [i32; 3], offset: f32, tank: crate::tank::Tank) {
+    pub fn read_hose(&mut self, dim: usize, pos: [i32; 3], saved: crate::plumbing::SavedHose) {
         let p = &mut self.dims[dim].plumbing;
         match p.hoses.get_mut(&pos) {
             Some(live) => {
-                live.offset = offset;
-                live.tank = tank;
+                live.offset = saved.offset;
+                live.tank = saved.tank;
+                live.landed = saved.landed;
                 p.hose_changes.push(pos);
             }
             None => {
-                p.hose_saved.insert(pos, (offset, tank));
+                p.hose_saved.insert(pos, saved);
             }
         }
     }
@@ -8345,12 +8346,13 @@ impl CreateWorld {
         match block {
             Block::FluidValve => p.valve_placed(pos),
             Block::HosePulley if !p.hoses.contains_key(&pos) => {
-                let (offset, tank) = p.hose_saved.remove(&pos).unwrap_or_default();
+                let saved = p.hose_saved.remove(&pos).unwrap_or_default();
                 p.hoses.insert(
                     pos,
                     crate::hose::Hose {
-                        offset,
-                        tank,
+                        offset: saved.offset,
+                        tank: saved.tank,
+                        landed: saved.landed,
                         ..Default::default()
                     },
                 );

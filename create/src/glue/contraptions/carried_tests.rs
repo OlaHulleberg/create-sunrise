@@ -177,6 +177,25 @@ const CASES: &[Case] = &[
         },
         drops: &[],
     },
+    // `PressingBehaviour.write`'s `Running`, `Mode` and `Ticks`.
+    Case {
+        name: "create:mechanical_press[facing=north]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let p = w.dims[0].presses.get_mut(&pos).unwrap();
+                p.start(create_engine::press::Mode::Belt);
+                p.ticks = 90;
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let p = w.dims[0].presses.get(&pos).filter(|p| p.running)?;
+                Some(format!("{:?} {}", p.mode, p.ticks))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
     // `SawBlockEntity.write`'s `Inventory`.
     Case {
         name: "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",
@@ -194,7 +213,59 @@ const CASES: &[Case] = &[
             })
             .flatten()
         },
-        drops: &[],
+        drops: &["minecraft:stone"],
+    },
+    Case {
+        name: SHAFT,
+        fill: |s, pos| {
+            let bracket = Tag::compound([
+                ("Wooden", Tag::Byte(1)),
+                ("Facing", Tag::Int(1)),
+                ("AlongFirst", Tag::Byte(1)),
+                ("Kind", Tag::Int(2)),
+            ]);
+            load(s, pos, "BracketState", bracket);
+        },
+        held: |s, pos| saved(s, pos, "BracketState").map(|t| format!("{t:?}")),
+        drops: &["create:wooden_bracket"],
+    },
+    Case {
+        name: "create:mechanical_crafter[facing=north,pointing=up]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let stack = create_engine::crafter::Stack::plain("minecraft:stone", 1);
+                let crafter = create_engine::crafter::Crafter {
+                    grid: vec![((0, 0), stack)],
+                    ..Default::default()
+                };
+                w.dims[0].crafters.insert(pos, crafter);
+                w.dims[0].crafter_covers.insert(pos);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let c = w.dims[0]
+                    .crafters
+                    .get(&pos)
+                    .filter(|c| !c.grid.is_empty())?;
+                let covered = w.dims[0].crafter_covers.contains(&pos);
+                Some(format!("{:?} {covered}", c.grid))
+            })
+            .flatten()
+        },
+        drops: &["create:crafter_slot_cover", "minecraft:stone"],
+    },
+    Case {
+        name: "create:content_observer[facing=south,powered=false,target=wall]",
+        fill: fill_detector,
+        held: detector_filter,
+        drops: &["create:filter"],
+    },
+    Case {
+        name: "create:stockpile_switch[facing=north,level=0,target=wall]",
+        fill: fill_detector,
+        held: detector_filter,
+        drops: &["create:filter"],
     },
     Case {
         name: "create:brass_tunnel[axis=x,shape=straight]",
@@ -315,11 +386,21 @@ const CASES: &[Case] = &[
     },
 ];
 
+const SHAFT: &str = "create:shaft[axis=x,waterlogged=false]";
 const GOODS_CLOTH: &str = "create:white_table_cloth[entity=true]";
 const SHOP_CLOTH: &str = "create:red_table_cloth[entity=true]";
 const SHULKER: &str = "minecraft:shulker_box";
 /// Where a shop's ticker is from its cloth.
 const TICKER_FROM: [i32; 3] = [5, 0, -2];
+
+fn fill_detector(s: &mut TestServer, pos: [i32; 3]) {
+    let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+    with_world(|w| w.dims[0].detectors.set_filter(pos, Some(filter)).unwrap());
+}
+
+fn detector_filter(_: &mut TestServer, pos: [i32; 3]) -> Option<String> {
+    with_world(|w| Some(w.dims[0].detectors.filter(pos)?.describe())).flatten()
+}
 
 fn nbt(s: &TestServer, stack: &ItemStack) -> Tag {
     Tag::Compound(stack.to_nbt(s).unwrap())
@@ -424,7 +505,13 @@ fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
         &format!("glue::contraptions::carried_tests::{test}"),
         || {
             let extra: Vec<_> = CASES.iter().map(|c| (c.name, 0)).collect();
-            let items = ["create:linked_controller", "create:filter", SHULKER];
+            let items = [
+                "create:linked_controller",
+                "create:filter",
+                SHULKER,
+                "create:wooden_bracket",
+                "create:crafter_slot_cover",
+            ];
             let (mut s, world) = TestServer::with_extra_states_and_items(
                 &extra,
                 &items,
@@ -451,6 +538,7 @@ fn tick(s: &mut TestServer) {
     super::lifts::contact_names(&mut s.level());
     crate::glue::schematics::handle_events(&mut s.level(), 0);
     crate::glue::fluids::drop_drained(&mut s.level());
+    crate::glue::processing::Processing.drop_gone(&mut s.level());
     crate::glue::logistics::Arms.level_tick(&mut s.level());
     crate::glue::decor::Decor.level_tick(&mut s.level());
     crate::glue::stock::Stock.drop_gone(&mut s.level());
@@ -619,7 +707,13 @@ const LANDING: &[Over] = &[
                 fluid: Some(Fluid::Lava),
                 amount: n * 100,
             };
-            with_world(|w| w.read_hose(0, pos, n as f32, tank));
+            with_world(|w| {
+                w.read_hose(
+                    0,
+                    pos,
+                    create_engine::plumbing::SavedHose::new(n as f32, tank),
+                )
+            });
         },
         held: |_, pos| {
             with_world(|w| {
@@ -721,11 +815,19 @@ const LANDING: &[Over] = &[
         held: |s, pos| cloth(s, pos).map(|c| format!("{c:?}")),
         drops: &["create:filter"],
     },
+    Over {
+        name: "create:schematicannon",
+        other: "mymod:cannon",
+        fill: |_, pos, n| crate::glue::schematics::load_cannon(pos, n as i32),
+        held: |s, pos| crate::glue::schematics::cannon_text(s, pos),
+        drops: &[],
+    },
 ];
 
 /// `Contraption.addBlocksToWorld` breaks what stands there and only then loads what the block
 /// carried, though the host tells of both in one notice after the tick, or in none where the
-/// same state stood there.
+/// same state stood there. In a player's action, as a station's screen takes a train apart, it
+/// tells of each write as it is made.
 #[test]
 fn what_lands_where_a_block_stood_keeps_what_it_brings() {
     use crate::glue::states::add_alias;
@@ -745,6 +847,7 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
                     ("mymod:drain", Block::ItemDrain),
                     ("mymod:tank", Block::FluidTank),
                     ("mymod:deployer", Block::Deployer),
+                    ("mymod:cannon", Block::Schematicannon),
                 ] {
                     add_alias(r, id, block).unwrap();
                 }
@@ -753,8 +856,11 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
                 note_level(s.level().level, 0);
                 for case in LANDING {
                     let both = [case.name, case.other];
-                    for (name, stood) in both.iter().flat_map(|a| both.map(|b| (*a, b))) {
-                        let what = format!("{name} on {stood}");
+                    let pairs = both.iter().flat_map(|a| both.map(|b| (*a, b)));
+                    for ((name, stood), at_once) in
+                        pairs.flat_map(|pair| [(pair, false), (pair, true)])
+                    {
+                        let what = format!("{name} on {stood}, told at once: {at_once}");
                         for (pos, name, n) in [(A, name, 2), (B, stood, 1)] {
                             s.place(pos, name);
                             notice(&s, pos, AIR, name);
@@ -770,7 +876,8 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
                         tick(&mut s);
                         s.dropped_items.clear();
 
-                        s.held_notices = Some(Vec::new());
+                        s.tells_all = at_once;
+                        s.held_notices = (!at_once).then(Vec::new);
                         let at = |o| add(B, o);
                         actors::expect_back(&mut s.level(), KEY, at, |_| true);
                         let land = [(B, super::num(s.state(name)))];
@@ -781,6 +888,7 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
                         crate::glue::processing::Processing.level_tick(&mut s.level());
                         crate::glue::logistics::Logistics.level_tick(&mut s.level());
                         s.release_notices();
+                        s.tells_all = false;
                         tick(&mut s);
                         assert_eq!((case.held)(&mut s, B), held, "{what}");
                         let mut fell = items(&s);
@@ -1365,9 +1473,46 @@ fn what_lands_and_goes_before_the_next_pass_leaves_nothing() {
                 assert_eq!((case.held)(s, B), None, "{what}");
                 let engine = with_world(|w| w.block_at(0, B));
                 assert_eq!(engine, Some(None), "{what}");
-                assert_eq!(items(s), case.drops, "{what}");
+                // A standing saw's fall by the game's own removal effects, which don't run here.
+                let saw = name.starts_with("create:mechanical_saw");
+                let want = if saw { &[] } else { case.drops };
+                assert_eq!(items(s), want, "{what}");
                 s.dropped_items.clear();
             }
+        },
+    );
+}
+
+/// A train taken apart from its station's screen lands in a player's action, where the game tells
+/// of each write as it is made.
+#[test]
+fn what_lands_on_its_own_kind_in_a_players_action_keeps_what_it_brings() {
+    in_world(
+        "what_lands_on_its_own_kind_in_a_players_action_keeps_what_it_brings",
+        |s, case| {
+            let name = case.name;
+            // A face-attached block is brittle: it drops where another one stands.
+            if name.starts_with("create:smart_fluid_pipe") {
+                return;
+            }
+            let held = stand(s, case, A);
+            actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+            s.place(A, AIR);
+            notice(s, A, name, AIR);
+            s.place(B, name);
+            notice(s, B, AIR, name);
+            tick(s);
+
+            s.tells_all = true;
+            let at = |o| add(B, o);
+            actors::expect_back(&mut s.level(), KEY, at, |_| true);
+            let land = [(B, super::num(s.state(name)))];
+            assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+            actors::release_storage(&mut s.level(), KEY, at, |_| true);
+            s.tells_all = false;
+            tick(s);
+            assert_eq!((case.held)(s, B), held, "{name}");
+            clear(s, case, B);
         },
     );
 }

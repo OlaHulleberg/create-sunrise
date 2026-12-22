@@ -25,6 +25,13 @@ pub fn fits_over(below: Option<crate::Block>) -> bool {
     !is_basin(below)
 }
 
+/// `BasinBlock.canSurvive`: a basin never stands right under a press or a mixer
+/// (`BasinOperatingBlockEntity`).
+pub fn fits_under(above: Option<crate::Block>) -> bool {
+    use crate::Block::{MechanicalMixer, MechanicalPress};
+    !matches!(above, Some(MechanicalPress | MechanicalMixer))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tanks {
     pub input: [Option<(Fluid, u32)>; 2],
@@ -757,6 +764,9 @@ mod tests {
         assert!(!fits_over(Some(crate::Block::Basin)));
         assert!(fits_over(Some(crate::Block::Depot)));
         assert!(fits_over(None), "on anything else it stands");
+        assert!(!fits_under(Some(crate::Block::MechanicalPress)));
+        assert!(!fits_under(Some(crate::Block::MechanicalMixer)));
+        assert!(fits_under(Some(crate::Block::Spout)) && fits_under(None));
     }
 
     #[test]

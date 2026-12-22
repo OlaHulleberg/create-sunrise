@@ -1,7 +1,7 @@
-//! What a block of the same kind holds where a structure's block lands on it
-//! (`Contraption.addBlocksToWorld`'s `world.destroyBlock`, whose `onRemove` drops it). The host
-//! runs a removal's effects once the tick's writes are done and only where another block stands
-//! then, so these stacks drop here and nothing is left for it to drop.
+//! What a block holds where a structure's block lands on it (`Contraption.addBlocksToWorld`'s
+//! `world.destroyBlock`, whose `onRemove` drops it). The host runs a removal's effects once the
+//! tick's writes are done and only where another block stands then, which a second landing in the
+//! cell can undo, so these stacks drop here and nothing is left for it to drop.
 
 use super::actors::{put_slots, take_slots};
 use super::{center, in_tag};
@@ -25,6 +25,8 @@ const IN_LOOT: [&str; 2] = [
     crate::glue::processing::TOOLBOX_TYPE,
 ];
 
+const POT: &str = "minecraft:decorated_pot";
+
 /// Where vanilla block entities keep the stacks they drop: a container's, campfire's or
 /// bookshelf's, a jukebox's record and a lectern's book.
 const STACKS: [&str; 3] = ["Items", "RecordItem", "Book"];
@@ -42,15 +44,24 @@ pub(super) struct Held {
     from: Source,
     /// A basin's items waiting at its spout.
     spout: Vec<(String, u8)>,
+    /// The data it had before its loot was rolled, when it wasn't yet.
+    unrolled: Option<Compound>,
 }
 
-/// Takes what the block at `pos` drops of its block entity as it goes.
-pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Held> {
+/// Takes what the block at `pos` drops of its block entity as it goes. Another mod's that
+/// another kind of block lands on (`again` false) is left to the host, which knows whether its
+/// slots drop.
+pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], again: bool) -> Option<Held> {
     let e = lv.host.block_entity(lv.level, pos)?;
-    let kind = e.kind(&*lv.host)?.name(&*lv.host);
-    if IN_LOOT.contains(&kind.as_str()) {
+    let id = e.kind(&*lv.host)?;
+    let kind = id.name(&*lv.host);
+    let known = kind.starts_with("minecraft:") || kind.starts_with("create:");
+    if IN_LOOT.contains(&kind.as_str()) || !(again || known) {
         return None;
     }
+    let unrolled = e
+        .data(&*lv.host)
+        .filter(|data| data.contains_key(&"LootTable".into()));
     let _ = e.unpack_loot_table(&mut *lv.host);
     let mut size = 0;
     while e.item_slot(&*lv.host, size as u32).is_ok() {
@@ -59,21 +70,25 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Held> {
     let from = if size > 0 {
         take_slots(lv, e, size).map_or(Source::Nothing, Source::Slots)
     } else if kind.starts_with("minecraft:") {
-        take_data(lv, e)
+        take_data(lv, e, kind.as_str() == POT)
     } else {
         Source::Nothing
     };
     let spout = take_spout(lv, pos);
-    Some(Held { from, spout })
+    Some(Held {
+        from,
+        spout,
+        unrolled,
+    })
 }
 
-fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef) -> Source {
+fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef, pot: bool) -> Source {
     let Some(data) = e.data(&*lv.host) else {
         return Source::Nothing;
     };
     let mut stacks = Vec::new();
     let mut left = data.clone();
-    for key in STACKS {
+    for key in STACKS.into_iter().chain(pot.then_some("item")) {
         let one = |t: &Tag| match t {
             Tag::Compound(c) => ItemStack::from_nbt(&*lv.host, c),
             _ => None,
@@ -110,6 +125,10 @@ impl Held {
         let Some(e) = lv.host.block_entity(lv.level, pos) else {
             return;
         };
+        if let Some(data) = self.unrolled {
+            let _ = e.replace_data(&mut *lv.host, data);
+            return;
+        }
         match self.from {
             Source::Slots(slots) => {
                 put_slots(lv, e, slots.len(), slots);
@@ -229,10 +248,9 @@ mod tests {
                         s.game_entity(AT, name, kind, data(s, key));
                         assert_eq!(land(s, landing), (true, vec![3]), "{landing} on {name}");
                     }
-                    // The host drops what a block another kind replaces held.
                     let another = if name == BARREL { DEPOT } else { BARREL };
                     s.game_entity(AT, name, kind, data(s, key));
-                    assert_eq!(land(s, another), (true, vec![]), "{another} on {name}");
+                    assert_eq!(land(s, another), (true, vec![3]), "{another} on {name}");
                 }
                 // A shulker box's loot carries its items.
                 for landing in SHULKER {
@@ -252,6 +270,15 @@ mod tests {
                 assert_eq!(land(s, other), (false, vec![]), "{name}");
                 assert_eq!(s.entity_data[&AT], data(s, key), "{name}");
             }
+            // A chest nobody opened yet keeps its table.
+            let (name, other, kind, key) = GAMES[0];
+            let table = Compound::from([("LootTable".into(), Tag::String("a:b".into()))]);
+            s.loot = data(s, key);
+            s.game_entity(AT, name, kind, table.clone());
+            assert_eq!(land(s, other), (false, vec![]));
+            assert_eq!(s.entity_data[&AT], table);
+            s.refuse.clear();
+            assert_eq!(land(s, other), (true, vec![3]));
         });
     }
 
@@ -275,7 +302,7 @@ mod tests {
                     stand(s, name);
                     assert_eq!(land(s, name), (true, vec![5, 7]), "{name}");
                     stand(s, name);
-                    assert_eq!(land(s, another), (true, vec![]), "{another} on {name}");
+                    assert_eq!(land(s, another), (true, vec![5, 7]), "{another} on {name}");
                 }
                 stand(s, BASIN);
                 put_spout(&mut s.level(), AT, vec![(DIRT.into(), 2)]);

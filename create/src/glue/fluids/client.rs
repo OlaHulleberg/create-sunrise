@@ -676,7 +676,7 @@ fn carried_hose(nbt: &crate::platform::Compound) -> f32 {
     let carried = crate::glue::contraptions::actors::SHOWN_CARRIED;
     match nbt.get(&carried.into()) {
         Some(Tag::Compound(c)) => match c.get(&saved::HOSE.into()) {
-            Some(Tag::Compound(h)) => saved::hose_of(h).0,
+            Some(Tag::Compound(h)) => saved::hose_of(h).offset,
             _ => 0.0,
         },
         _ => 0.0,
@@ -726,7 +726,10 @@ mod tests {
     #[test]
     fn a_carried_hose_stays_where_the_structure_took_it() {
         use crate::platform::Compound;
-        let hose = saved::hose_to_tag(2.25, create_engine::tank::Tank::default());
+        let hose = saved::hose_to_tag(create_engine::plumbing::SavedHose::new(
+            2.25,
+            create_engine::tank::Tank::default(),
+        ));
         let engine = Compound::from([(saved::HOSE.into(), Tag::Compound(hose))]);
         // What its clients last heard of a moving hose is older.
         let moving = Tag::List(vec![

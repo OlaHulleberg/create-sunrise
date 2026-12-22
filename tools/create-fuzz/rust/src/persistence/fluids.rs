@@ -186,11 +186,15 @@ pub fn save_entities(w: &CreateWorld, column: (i32, i32), out: &mut BTreeMap<Pos
             .or_default()
             .insert(SMART_PIPE.into(), Tag::Compound(c));
     }
-    let hoses = plumbing.hoses.iter().map(|(p, h)| (p, h.offset, h.tank));
-    let staged = plumbing.hose_saved.iter().map(|(p, s)| (p, s.0, s.1));
-    for (p, offset, tank) in hoses.chain(staged).filter(|(p, _, _)| here(p)) {
+    let hoses = plumbing.hoses.iter().map(|(p, h)| (p, h.saved()));
+    let staged = plumbing.hose_saved.iter().map(|(p, s)| (p, *s));
+    for (p, hose) in hoses.chain(staged).filter(|(p, _)| here(p)) {
+        let tank = hose.tank;
         let mut c = fluid_tank(tank.fluid.map(|f| (f, tank.amount)), None);
-        c.insert("Offset".into(), Tag::Float(offset.to_bits()));
+        c.insert("Offset".into(), Tag::Float(hose.offset.to_bits()));
+        if hose.landed {
+            c.insert("Landed".into(), Tag::Byte(1));
+        }
         out.entry(*p)
             .or_default()
             .insert(HOSE.into(), Tag::Compound(c));
@@ -306,7 +310,12 @@ pub fn load(w: &mut CreateWorld, pos: Pos, block: create_engine::Block, tag: &Co
             fluid: fluid_of(c),
             amount: int(c, "Amount").clamp(0, create_engine::hose::CAPACITY as i32) as u32,
         };
-        w.read_hose(0, pos, float(c, "Offset").max(0.), tank);
+        let hose = create_engine::plumbing::SavedHose {
+            offset: float(c, "Offset").max(0.),
+            tank,
+            landed: c.contains_key("Landed"),
+        };
+        w.read_hose(0, pos, hose);
     }
     let d = &mut w.dims[0];
     if let Some(c) = compound(SPOUT) {
