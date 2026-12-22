@@ -4034,6 +4034,30 @@ mod tests {
         assert!(f.laid.is_empty());
     }
 
+    /// A curve the world holds, or one on its way with its other track, isn't paid for again.
+    #[test]
+    fn a_printed_curve_that_is_held_or_coming_is_free() {
+        let (near, far) = ([10, 0, 0], [11, 0, 0]);
+        // The first track is printed again, in another state, over the curve it holds.
+        let mut f = fake_curves(90);
+        f.blocks.extend([(near, TURNED + 5), (far, 5)]);
+        f.laid.insert([near, far]);
+        let c = played(&mut f, mode(REPLACE_ANY), 300);
+        assert_eq!(c.status, Status::Finished);
+        assert_eq!(f.landed, [near, [12, 0, 0]]);
+        assert_eq!((f.items["item5"], f.dropped), (90 - 2 - 12, 0));
+
+        // The first was shot with the curve to a standing track, which is gone before it lands.
+        let mut f = fake_curves(90);
+        f.blocks.insert(far, 5);
+        let mut c = played(&mut f, mode(REPLACE_ANY), 2);
+        assert_eq!((f.items["item5"], c.flying.len()), (90 - 1 - 7, 1));
+        f.blocks.remove(&far);
+        run(&mut c, &mut f, 3, 300);
+        assert_eq!(c.status, Status::Finished);
+        f.check_curves(90, "gone on the way");
+    }
+
     /// The checklist asks for each curve the print will lay, once.
     #[test]
     fn a_checklist_counts_a_printed_curve_once() {

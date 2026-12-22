@@ -4121,6 +4121,37 @@ mod hardening_tests {
                                         crate::glue::kinetics::kind().unwrap(),
                                     );
                                 }
+                                // What the cannon asks the world of the curve at each of its ends.
+                                let held = |s: &mut TestServer, want: bool| {
+                                    let plain = [
+                                        "create:track[shape=xo,turn=false,waterlogged=false]",
+                                        "create:track[shape=zo,turn=false,waterlogged=false]",
+                                        AIR,
+                                    ]
+                                    .map(|state| intern(s.state(state)));
+                                    for c in printer.curves.values().flatten().map(|c| &c.curve) {
+                                        let mut lv = s.level();
+                                        let mut w = World {
+                                            access: Access::Ordinary,
+                                            lv: &mut lv,
+                                            pos: [0; 3],
+                                            found: None,
+                                            stock: Stock::default(),
+                                            turn: None,
+                                        };
+                                        assert_eq!(w.has_curve(c), want, "{case}");
+                                        let mut higher = c.clone();
+                                        higher.starts[1][1] += 1.0;
+                                        assert!(!w.has_curve(&higher), "{case}");
+                                        let along = |a: usize| c.axes[0][a] != 0.0;
+                                        assert_eq!(w.takes_curve(plain[0], c.axes[0]), along(0));
+                                        assert_eq!(w.takes_curve(plain[1], c.axes[0]), along(2));
+                                        assert!(!w.takes_curve(plain[2], c.axes[0]), "{case}");
+                                    }
+                                };
+                                if !alone {
+                                    held(&mut s, false);
+                                }
                                 for (n, i) in [first, 1 - first].into_iter().enumerate() {
                                     if alone && i == 0 {
                                         continue;
@@ -4155,6 +4186,7 @@ mod hardening_tests {
                                     };
                                     assert_eq!(joined(), want, "{case}: {n} printed");
                                 }
+                                held(&mut s, true);
                                 let lv = s.level();
                                 let state = lv.block_state(ends[0]).unwrap();
                                 let name = lv.host.block_state_string(state).unwrap();
