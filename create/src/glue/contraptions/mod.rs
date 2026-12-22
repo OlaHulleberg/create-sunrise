@@ -1967,11 +1967,10 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str, state: BlockStat
 
 /// A block state turned `quarter`° about `axis` (`StructureTransform.apply`): its `facing` or
 /// `axis` turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times; a
-/// belt by `BeltBlock.transform`);
-/// about the vertical, also what vanilla's `BlockState.rotate` turns (a sign's `rotation`, the
-/// sides of fences, walls and panes, a rail's `shape`); a half turn about a level axis flips
-/// slabs and top or bottom halves; and Create's chassis turn their glued sides
-/// (`ITransformableBlock`). A state that has no such turned form stays as it was.
+/// belt by `BeltBlock.transform`), its sides and what it says of its axis' ends; a half turn about
+/// a level axis flips slabs and top or bottom halves. About the vertical it is the block's own
+/// `rotate`, [`create_engine::schematic::rotate_state`]. A state that has no such turned form
+/// stays as it was.
 pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
     let turns = create_engine::contraption::clockwise_turns(quarter);
     if turns == 0 {
@@ -1980,6 +1979,18 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
     let Some((name, mut props)) = name_props(host, state) else {
         return state;
     };
+    if axis == Axis::Y {
+        // `ITransformableBlock.transform` about the vertical is each block's own `rotate`.
+        let mut turned: std::collections::BTreeMap<String, String> =
+            props.iter().cloned().collect();
+        let quarters = create_engine::schematic::Rotation::ALL[usize::from(turns % 4)];
+        create_engine::schematic::rotate_state(&name, &mut turned, quarters);
+        let p: Vec<(&str, &str)> = turned
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        return state_with(host, &name, &p).unwrap_or(state);
+    }
     let turn_dir = |d: Dir| (0..turns).fold(d, |d, _| create_engine::wrench::clockwise(d, axis));
     let axis_name = |a: Axis| match a {
         Axis::X => "x",
@@ -1987,14 +1998,12 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         Axis::Z => "z",
     };
     let old_axis = prop(&props, "axis").map(|a| axis_of(Some(a)));
-    let turned_axis = old_axis.map(|a| {
-        let d = match a {
-            Axis::X => Dir::East,
-            Axis::Y => Dir::Up,
-            Axis::Z => Dir::South,
-        };
-        turn_dir(d).axis()
-    });
+    let positive_end = |a: Axis| match a {
+        Axis::X => Dir::East,
+        Axis::Y => Dir::Up,
+        Axis::Z => Dir::South,
+    };
+    let turned_axis = old_axis.map(|a| turn_dir(positive_end(a)).axis());
     // Create's vault has no `facing`: it is the template's, which points nowhere.
     let vault = create_info(state).is_some_and(|(b, _)| b == Block::ItemVault);
     let mut changed = Vec::<(String, String)>::new();
@@ -2010,7 +2019,7 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
         // `DirectionalAxisKineticBlock.transform`: its shaft turns with it.
         if turns % 2 == 1
-            && (axis == Axis::Y || turn_dir(d).axis() == axis)
+            && turn_dir(d).axis() == axis
             && let Some(first) = prop(&props, "axis_along_first")
         {
             changed.push(("axis_along_first".into(), (first != "true").to_string()));
@@ -2033,21 +2042,7 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
             changed.push((dir_name(turn_dir(*d)).into(), v.clone()));
         }
     }
-    if axis == Axis::Y {
-        // `RotationSegment`: sixteen steps, four a quarter turn clockwise.
-        if let Some(r) = prop(&props, "rotation").and_then(|r| r.parse::<i32>().ok()) {
-            changed.push((
-                "rotation".into(),
-                ((r + 4 * i32::from(turns)) % 16).to_string(),
-            ));
-        }
-        if let Some(t) = prop(&props, "shape")
-            .filter(|_| movement_checks::rail(&name))
-            .and_then(|shape| turned_rail(shape, &turn_dir))
-        {
-            changed.push(("shape".into(), t));
-        }
-    } else if turns == 2 {
+    if turns == 2 {
         let flip = |v: &str| match v {
             "top" => Some("bottom"),
             "bottom" => Some("top"),
@@ -2059,7 +2054,7 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
             }
         }
     }
-    // RadialChassisBlock / LinearChassisBlock `transform`: the glued sides go where they turn.
+    // `RadialChassisBlock.transform`: the glued sides go where they turn.
     if name == "create:radial_chassis"
         && let (Some(from), Some(to)) = (old_axis, turned_axis)
     {
@@ -2079,20 +2074,37 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
             }
         }
     }
-    if matches!(
-        name.as_str(),
-        "create:linear_chassis" | "create:secondary_linear_chassis"
-    ) && let Some(from) = old_axis
+    // A linear chassis' glue and an encased cogwheel's shafts (`swapShaftsForRotation`).
+    if let Some(from) = old_axis
+        && !turn_dir(positive_end(from)).positive()
     {
-        let top = match from {
-            Axis::X => Dir::East,
-            Axis::Y => Dir::Up,
-            Axis::Z => Dir::South,
+        for (a, b) in [
+            ("sticky_top", "sticky_bottom"),
+            ("top_shaft", "bottom_shaft"),
+        ] {
+            if let (Some(x), Some(y)) = (prop(&props, a), prop(&props, b)) {
+                changed.push((a.into(), y.to_owned()));
+                changed.push((b.into(), x.to_owned()));
+            }
+        }
+    }
+    // `ChainDriveBlock.rotate`: its chain's axis turns too. A gauge has an `axis` as well, which is
+    // the template's.
+    if prop(&props, "part").is_some()
+        && let (Some(from), Some(to)) = (old_axis, turned_axis)
+        && let Some(first) = prop(&props, "axis_along_first")
+    {
+        use create_engine::chain::connection_axis;
+        let chain = turn_dir(positive_end(connection_axis(from, first == "true")));
+        let first = connection_axis(to, true) == chain.axis();
+        changed.push(("axis_along_first".into(), first.to_string()));
+        let other = match prop(&props, "part") {
+            Some("start") => Some("end"),
+            Some("end") => Some("start"),
+            _ => None,
         };
-        if !turn_dir(top).positive() {
-            let (t, b) = (flag(&props, "sticky_top"), flag(&props, "sticky_bottom"));
-            changed.push(("sticky_top".into(), b.to_string()));
-            changed.push(("sticky_bottom".into(), t.to_string()));
+        if let Some(other) = other.filter(|_| !chain.positive()) {
+            changed.push(("part".into(), other.into()));
         }
     }
     if changed.is_empty() {
@@ -2106,41 +2118,6 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     state_with(host, &name, &p).unwrap_or(state)
-}
-
-/// `RailShape` turned about the vertical (`BaseRailBlock.rotate`): each end's direction turned.
-fn turned_rail(shape: &str, turn: &impl Fn(Dir) -> Dir) -> Option<String> {
-    use Dir::{East, North, South, West};
-    let ends: (Dir, Dir, bool) = match shape {
-        "north_south" => (North, South, false),
-        "east_west" => (East, West, false),
-        "ascending_north" => (North, South, true),
-        "ascending_south" => (South, North, true),
-        "ascending_east" => (East, West, true),
-        "ascending_west" => (West, East, true),
-        "south_east" => (South, East, false),
-        "south_west" => (South, West, false),
-        "north_west" => (North, West, false),
-        "north_east" => (North, East, false),
-        _ => return None,
-    };
-    let (a, b) = (turn(ends.0), turn(ends.1));
-    if ends.2 {
-        return Some(format!("ascending_{}", dir_name(a)));
-    }
-    let straight = a.axis() == b.axis();
-    Some(if straight {
-        if a.axis() == Axis::Z {
-            "north_south"
-        } else {
-            "east_west"
-        }
-        .to_owned()
-    } else {
-        let ns = if a.axis() == Axis::Z { a } else { b };
-        let ew = if a.axis() == Axis::Z { b } else { a };
-        format!("{}_{}", dir_name(ns), dir_name(ew))
-    })
 }
 
 fn set_prop(props: &mut [(String, String)], key: &str, value: &str) {

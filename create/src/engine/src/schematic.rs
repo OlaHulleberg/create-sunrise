@@ -7,9 +7,12 @@
 //! `crate::gzip` handles schematic file framing and compression. The glue converts this NBT
 //! tree to and from the Sunrise mod API's `Tag` for binary serialization.
 
+use crate::copycat::{dir_name, dir_named};
 use crate::glue::Glue;
+use crate::kinetics::{Axis, Dir};
 use crate::schematic_capture::Capture;
 use crate::schematic_file::Limits;
+use crate::track::TrackShape;
 use std::collections::BTreeMap;
 
 /// An NBT tag (`net.minecraft.nbt.Tag`); floats keep their bit patterns.
@@ -599,7 +602,7 @@ impl Rotation {
             })
     }
     /// Quarter turns clockwise (seen from above).
-    fn quarters(self) -> usize {
+    pub(crate) fn quarters(self) -> usize {
         [0, 1, 2, 3][self as usize]
     }
 }
@@ -822,11 +825,122 @@ fn mirror_rail(shape: &str, m: Mirror) -> String {
     out.unwrap_or_else(|| shape.to_owned())
 }
 
+/// A rail, or a cart assembler, which is one with a `rail_type`.
 fn is_rail(name: &str, props: &BTreeMap<String, String>) -> bool {
-    name.ends_with("rail")
+    (name.ends_with("rail") || props.contains_key("rail_type"))
         && props
             .get("shape")
             .is_some_and(|s| RAIL_SHAPES.contains(&s.as_str()))
+}
+
+/// `ControllerRailBlock.getPointingTowards`: whether a rail of `shape` runs along z.
+fn rail_along_z(shape: &str) -> bool {
+    !matches!(shape, "east_west" | "ascending_east" | "ascending_west")
+}
+
+/// A controller rail's or cart assembler's `backwards` turned round.
+fn toggle(props: &mut BTreeMap<String, String>, key: &str) {
+    if let Some(v) = props.get_mut(key) {
+        *v = if v == "true" { "false" } else { "true" }.into();
+    }
+}
+
+fn track_shape(props: &BTreeMap<String, String>) -> Option<TrackShape> {
+    props.get("turn")?;
+    TrackShape::read(props.get("shape")?)
+}
+
+/// `FluidTankBlock.rotateOnce`: the corner a window is in, clockwise.
+const TANK_WINDOWS: [&str; 4] = ["window_ne", "window_se", "window_sw", "window_nw"];
+
+fn tank_window(props: &BTreeMap<String, String>) -> Option<usize> {
+    let shape = props.get("shape")?;
+    TANK_WINDOWS.iter().position(|w| w == shape)
+}
+
+/// Whether a turn or a mirror takes the positive end of `axis` to a negative one.
+type Reverses<'a> = &'a dyn Fn(&str) -> bool;
+
+fn swap(props: &mut BTreeMap<String, String>, a: &str, b: &str) {
+    if let (Some(x), Some(y)) = (props.get(a).cloned(), props.get(b).cloned()) {
+        props.insert(a.into(), y);
+        props.insert(b.into(), x);
+    }
+}
+
+fn swap_part(props: &mut BTreeMap<String, String>) {
+    if let Some(p) = props.get_mut("part") {
+        match p.as_str() {
+            "start" => *p = "end".into(),
+            "end" => *p = "start".into(),
+            _ => {}
+        }
+    }
+}
+
+/// What a block says of the two ends of an axis, before that axis is turned: an encased cogwheel's
+/// shafts (`EncasedCogwheelBlock.swapShafts`), a linear chassis' glue (`AbstractChassisBlock`), a
+/// chain drive's part (`ChainDriveBlock.reversePart`, along its chain) and the way a saw lying flat
+/// cuts (`SawBlock`, along its shaft).
+fn turn_ends(props: &mut BTreeMap<String, String>, reverses: Reverses<'_>) {
+    let along_first = props.get("axis_along_first").map(|v| v == "true");
+    let Some(axis) = props.get("axis").cloned() else {
+        let flat = matches!(props.get("facing").map(String::as_str), Some("up" | "down"));
+        if let Some(first) = along_first
+            && flat
+            && reverses(if first { "x" } else { "z" })
+        {
+            toggle(props, "flipped");
+        }
+        return;
+    };
+    if reverses(&axis) {
+        swap(props, "top_shaft", "bottom_shaft");
+        swap(props, "sticky_top", "sticky_bottom");
+    }
+    let chain = match (along_first, axis.as_str()) {
+        (None, _) => return,
+        (Some(true), "x") | (Some(false), "z") => "y",
+        (Some(true), _) => "x",
+        (Some(false), _) => "z",
+    };
+    if reverses(chain) {
+        swap_part(props);
+    }
+}
+
+/// `AbstractChassisBlock.rotate` and `mirror`: a radial chassis' glued sides, named by its axis
+/// (`before`, now `after`), each where `turn` takes it.
+fn turn_glue(
+    props: &mut BTreeMap<String, String>,
+    before: &str,
+    after: &str,
+    turn: impl Fn(&str) -> String,
+) {
+    let axis = |a: &str| match a {
+        "x" => Axis::X,
+        "y" => Axis::Y,
+        _ => Axis::Z,
+    };
+    let side = |a: &str, d: &str| crate::contraption::radial_side(axis(a), dir_named(d)?);
+    let old = props.clone();
+    for d in Dir::ALL.map(dir_name) {
+        if let Some(from) = side(before, d)
+            && let Some(to) = side(after, &turn(d))
+            && let Some(glued) = old.get(from)
+        {
+            props.insert(to.into(), glued.clone());
+        }
+    }
+}
+
+fn is_radial(props: &BTreeMap<String, String>) -> bool {
+    props.contains_key("sticky_north") && props.contains_key("axis")
+}
+
+/// Whether it is an item vault: Create's has no `facing`, it is the template's, which points nowhere.
+fn is_vault(props: &BTreeMap<String, String>) -> bool {
+    props.contains_key("large") && props.contains_key("axis")
 }
 
 fn is_stairs(props: &BTreeMap<String, String>) -> bool {
@@ -840,10 +954,44 @@ fn is_stairs(props: &BTreeMap<String, String>) -> bool {
         })
 }
 
+/// The properties of Create's blocks that [`rotate_state`] and [`mirror_state`] read or change.
+pub const TURNED: [&str; 27] = [
+    "axis",
+    "axis_along_first",
+    "backwards",
+    "bottom_shaft",
+    "east",
+    "facing",
+    "flipped",
+    "half",
+    "hinge",
+    "large",
+    "north",
+    "part",
+    "rail_type",
+    "shape",
+    "slope",
+    "south",
+    "sticky_bottom",
+    "sticky_east",
+    "sticky_north",
+    "sticky_south",
+    "sticky_top",
+    "sticky_west",
+    "top_shaft",
+    "turn",
+    "west",
+    "x",
+    "z",
+];
+
 /// `BlockState.rotate(rotation)`, by the properties vanilla's and Create's blocks turn: a
 /// sixteen-step `rotation`, a rail's `shape`, `facing`, `axis` (x and z swap on a quarter turn),
 /// the four sides of fences, walls, panes, wire and vines, and Create's `axis_along_first`
-/// (`DirectionalAxisKineticBlock`: it flips on a quarter turn).
+/// (`DirectionalAxisKineticBlock`: it flips on a quarter turn); and what Create's own `rotate`s
+/// turn: a track's `shape`, a controller rail's and cart assembler's `backwards`, a tank's corner
+/// window, a girder's `x` and `z`, a vertical belt's ends, a radial chassis' glue and
+/// [`turn_ends`].
 pub fn rotate_state(name: &str, props: &mut BTreeMap<String, String>, r: Rotation) {
     let mut segment = props.get("rotation").and_then(|v| legacy_rotation(v));
     rotate_properties(name, props, r, &mut segment);
@@ -862,14 +1010,54 @@ fn rotate_properties(
         *n = rotate16(*n, r);
         props.insert("rotation".into(), n.to_string());
     }
+    turn_ends(props, &|axis| {
+        matches!(
+            (r, axis),
+            (Rotation::Clockwise180, "x" | "z")
+                | (Rotation::Clockwise90, "z")
+                | (Rotation::Counterclockwise90, "x")
+        )
+    });
     if is_rail(name, props) {
-        let shape = props["shape"].clone();
-        props.insert("shape".into(), rotate_rail(&shape, r));
+        let shape = rotate_rail(&props["shape"], r);
+        if r == Rotation::Clockwise180
+            || rail_along_z(&shape) == (r == Rotation::Counterclockwise90)
+        {
+            toggle(props, "backwards");
+        }
+        props.insert("shape".into(), shape);
     }
-    if let Some(f) = props.get_mut("facing") {
-        *f = rotate_dir(f, r);
+    if let Some(shape) = track_shape(props) {
+        props.insert("shape".into(), shape.rotate(r).name().into());
+    }
+    if let Some(i) = tank_window(props) {
+        let turned = TANK_WINDOWS[(i + r.quarters()) % 4];
+        props.insert("shape".into(), turned.into());
+    }
+    let vault = is_vault(props);
+    if let Some(f) = props.get_mut("facing").filter(|_| !vault) {
+        let positive = |d: &str| matches!(d, "south" | "east" | "up");
+        let turned = rotate_dir(f, r);
+        let reversed = positive(f) != positive(&turned);
+        *f = turned;
+        // `BeltBlock.rotate`.
+        if reversed && props.get("slope").is_some_and(|s| s == "vertical") {
+            swap_part(props);
+        }
+    }
+    if is_radial(props) {
+        let before = props["axis"].clone();
+        let after = match before.as_str() {
+            "x" if r != Rotation::Clockwise180 => "z",
+            "z" if r != Rotation::Clockwise180 => "x",
+            same => same,
+        };
+        turn_glue(props, &before, after, |d| rotate_dir(d, r));
     }
     if r != Rotation::Clockwise180 {
+        // `GirderBlock.rotate` loses the arms along x (it sets both from `Z`), which its
+        // neighbours give back only where there are any.
+        swap(props, "x", "z");
         if let Some(a) = props.get_mut("axis") {
             match a.as_str() {
                 "x" => *a = "z".into(),
@@ -877,9 +1065,7 @@ fn rotate_properties(
                 _ => {}
             }
         }
-        if let Some(v) = props.get_mut("axis_along_first") {
-            *v = if v == "true" { "false" } else { "true" }.into();
-        }
+        toggle(props, "axis_along_first");
     }
     if HORIZONTAL.iter().all(|h| props.contains_key(*h)) {
         let old: Vec<String> = HORIZONTAL.iter().map(|h| props[*h].clone()).collect();
@@ -895,7 +1081,8 @@ fn rotate_properties(
 /// along their facing's axis they turn round and their corners change hands, otherwise they stay);
 /// doors (`DoorBlock.mirror`: turned and `hinge` swapped) and chests (`ChestBlock.mirror`: turned
 /// and `type` swapped); a rail's `shape`; any other `facing` turned round when it lies along the
-/// mirrored axis (`state.rotate(mirror.getRotation(facing))`); the four sides swapped across it.
+/// mirrored axis (`state.rotate(mirror.getRotation(facing))`); the four sides swapped across it;
+/// and what Create's own `mirror`s turn, as for [`rotate_state`].
 pub fn mirror_state(name: &str, props: &mut BTreeMap<String, String>, m: Mirror) {
     let mut segment = props.get("rotation").and_then(|v| legacy_rotation(v));
     mirror_properties(name, props, m, &mut segment);
@@ -931,12 +1118,38 @@ fn mirror_properties(
         }
         return;
     }
+    turn_ends(props, &|axis| {
+        matches!(
+            (m, axis),
+            (Mirror::FrontBack, "x") | (Mirror::LeftRight, "z")
+        )
+    });
     if is_rail(name, props) {
-        let shape = props["shape"].clone();
-        props.insert("shape".into(), mirror_rail(&shape, m));
+        let shape = mirror_rail(&props["shape"], m);
+        if rail_along_z(&shape) == (m == Mirror::LeftRight) {
+            toggle(props, "backwards");
+        }
+        props.insert("shape".into(), shape);
         return;
     }
-    if let Some(facing) = props.get("facing").cloned() {
+    if let Some(shape) = track_shape(props) {
+        props.insert("shape".into(), shape.mirror(m).name().into());
+        return;
+    }
+    if let Some(i) = tank_window(props) {
+        // The corners across x, or z, from each other.
+        let across = if m == Mirror::FrontBack { 3 } else { 1 };
+        props.insert("shape".into(), TANK_WINDOWS[i ^ across].into());
+        return;
+    }
+    if is_radial(props) {
+        let axis = props["axis"].clone();
+        turn_glue(props, &axis, &axis, |d| {
+            rotate_dir(d, mirror_rotation(m, d))
+        });
+        return;
+    }
+    if let Some(facing) = props.get("facing").filter(|_| !is_vault(props)).cloned() {
         let turn = mirror_rotation(m, &facing);
         rotate_properties(name, props, turn, segment);
         if let Some(h) = props.get_mut("hinge") {
@@ -1496,6 +1709,333 @@ mod tests {
                 ])]),
             ),
         ])
+    }
+
+    /// Create's own `rotate` and `mirror`, block by block: `before`, then what a quarter turn
+    /// clockwise, a half turn, a quarter back and the mirrors across z and x make of it.
+    #[test]
+    fn create_s_blocks_turn_as_their_own_rotate_and_mirror_say() {
+        let cases: &[(&str, [&str; 6])] = &[
+            (
+                "track",
+                [
+                    "shape=ae,turn=true",
+                    "shape=as,turn=true",
+                    "shape=aw,turn=true",
+                    "shape=an,turn=true",
+                    "shape=ae,turn=true",
+                    "shape=aw,turn=true",
+                ],
+            ),
+            (
+                "cut_andesite_stairs",
+                [
+                    "facing=east,half=bottom,shape=inner_left",
+                    "facing=south,half=bottom,shape=inner_left",
+                    "facing=west,half=bottom,shape=inner_left",
+                    "facing=north,half=bottom,shape=inner_left",
+                    "facing=east,half=bottom,shape=inner_left",
+                    "facing=west,half=bottom,shape=inner_right",
+                ],
+            ),
+            (
+                "andesite_door",
+                [
+                    "facing=north,half=lower,hinge=left",
+                    "facing=east,half=lower,hinge=left",
+                    "facing=south,half=lower,hinge=left",
+                    "facing=west,half=lower,hinge=left",
+                    "facing=south,half=lower,hinge=right",
+                    "facing=north,half=lower,hinge=right",
+                ],
+            ),
+            (
+                "fluid_pipe",
+                [
+                    "east=false,north=true,south=false,west=false",
+                    "east=true,north=false,south=false,west=false",
+                    "east=false,north=false,south=true,west=false",
+                    "east=false,north=false,south=false,west=true",
+                    "east=false,north=false,south=true,west=false",
+                    "east=false,north=true,south=false,west=false",
+                ],
+            ),
+            // `ControllerRailBlock`.
+            (
+                "controller_rail",
+                [
+                    "backwards=false,shape=north_south",
+                    "backwards=true,shape=east_west",
+                    "backwards=true,shape=north_south",
+                    "backwards=false,shape=east_west",
+                    "backwards=true,shape=north_south",
+                    "backwards=false,shape=north_south",
+                ],
+            ),
+            (
+                "controller_rail",
+                [
+                    "backwards=false,shape=ascending_east",
+                    "backwards=false,shape=ascending_south",
+                    "backwards=true,shape=ascending_west",
+                    "backwards=true,shape=ascending_north",
+                    "backwards=false,shape=ascending_east",
+                    "backwards=true,shape=ascending_west",
+                ],
+            ),
+            // `CartAssemblerBlock`.
+            (
+                "cart_assembler",
+                [
+                    "backwards=false,rail_type=regular,shape=east_west",
+                    "backwards=false,rail_type=regular,shape=north_south",
+                    "backwards=true,rail_type=regular,shape=east_west",
+                    "backwards=true,rail_type=regular,shape=north_south",
+                    "backwards=false,rail_type=regular,shape=east_west",
+                    "backwards=true,rail_type=regular,shape=east_west",
+                ],
+            ),
+            // `FluidTankBlock`.
+            (
+                "fluid_tank",
+                [
+                    "bottom=true,shape=window_ne,top=true",
+                    "bottom=true,shape=window_se,top=true",
+                    "bottom=true,shape=window_sw,top=true",
+                    "bottom=true,shape=window_nw,top=true",
+                    "bottom=true,shape=window_se,top=true",
+                    "bottom=true,shape=window_nw,top=true",
+                ],
+            ),
+            // `EncasedCogwheelBlock`.
+            (
+                "andesite_encased_cogwheel",
+                [
+                    "axis=x,bottom_shaft=false,top_shaft=true",
+                    "axis=z,bottom_shaft=false,top_shaft=true",
+                    "axis=x,bottom_shaft=true,top_shaft=false",
+                    "axis=z,bottom_shaft=true,top_shaft=false",
+                    "axis=x,bottom_shaft=false,top_shaft=true",
+                    "axis=x,bottom_shaft=true,top_shaft=false",
+                ],
+            ),
+            (
+                "andesite_encased_cogwheel",
+                ["axis=y,bottom_shaft=false,top_shaft=true"; 6],
+            ),
+            // `LinearChassisBlock.getGlueableSide`.
+            (
+                "linear_chassis",
+                [
+                    "axis=z,sticky_bottom=false,sticky_top=true",
+                    "axis=x,sticky_bottom=true,sticky_top=false",
+                    "axis=z,sticky_bottom=true,sticky_top=false",
+                    "axis=x,sticky_bottom=false,sticky_top=true",
+                    "axis=z,sticky_bottom=true,sticky_top=false",
+                    "axis=z,sticky_bottom=false,sticky_top=true",
+                ],
+            ),
+            // `RadialChassisBlock.getGlueableSide`: up and north, east, then east again.
+            (
+                "radial_chassis",
+                [
+                    "axis=x,sticky_east=false,sticky_north=true,sticky_south=false,sticky_west=true",
+                    "axis=z,sticky_east=true,sticky_north=true,sticky_south=false,sticky_west=false",
+                    "axis=x,sticky_east=true,sticky_north=true,sticky_south=false,sticky_west=false",
+                    "axis=z,sticky_east=false,sticky_north=true,sticky_south=false,sticky_west=true",
+                    "axis=x,sticky_east=true,sticky_north=true,sticky_south=false,sticky_west=false",
+                    "axis=x,sticky_east=false,sticky_north=true,sticky_south=false,sticky_west=true",
+                ],
+            ),
+            (
+                "radial_chassis",
+                [
+                    "axis=y,sticky_east=true,sticky_north=false,sticky_south=false,sticky_west=false",
+                    "axis=y,sticky_east=false,sticky_north=false,sticky_south=true,sticky_west=false",
+                    "axis=y,sticky_east=false,sticky_north=false,sticky_south=false,sticky_west=true",
+                    "axis=y,sticky_east=false,sticky_north=true,sticky_south=false,sticky_west=false",
+                    "axis=y,sticky_east=true,sticky_north=false,sticky_south=false,sticky_west=false",
+                    "axis=y,sticky_east=false,sticky_north=false,sticky_south=false,sticky_west=true",
+                ],
+            ),
+            // `ChainDriveBlock`: a chain along x, then one going up.
+            (
+                "encased_chain_drive",
+                [
+                    "axis=y,axis_along_first=true,part=start",
+                    "axis=y,axis_along_first=false,part=start",
+                    "axis=y,axis_along_first=true,part=end",
+                    "axis=y,axis_along_first=false,part=end",
+                    "axis=y,axis_along_first=true,part=start",
+                    "axis=y,axis_along_first=true,part=end",
+                ],
+            ),
+            (
+                "encased_chain_drive",
+                [
+                    "axis=x,axis_along_first=true,part=start",
+                    "axis=z,axis_along_first=false,part=start",
+                    "axis=x,axis_along_first=true,part=start",
+                    "axis=z,axis_along_first=false,part=start",
+                    "axis=x,axis_along_first=true,part=start",
+                    "axis=x,axis_along_first=true,part=start",
+                ],
+            ),
+            // `ItemVaultBlock`, whose `facing` is the template's.
+            (
+                "item_vault",
+                [
+                    "axis=x,facing=north,large=true,open=false",
+                    "axis=z,facing=north,large=true,open=false",
+                    "axis=x,facing=north,large=true,open=false",
+                    "axis=z,facing=north,large=true,open=false",
+                    "axis=x,facing=north,large=true,open=false",
+                    "axis=x,facing=north,large=true,open=false",
+                ],
+            ),
+            // `SawBlock`.
+            (
+                "mechanical_saw",
+                [
+                    "axis_along_first=true,facing=up,flipped=false",
+                    "axis_along_first=false,facing=up,flipped=false",
+                    "axis_along_first=true,facing=up,flipped=true",
+                    "axis_along_first=false,facing=up,flipped=true",
+                    "axis_along_first=true,facing=up,flipped=false",
+                    "axis_along_first=true,facing=up,flipped=true",
+                ],
+            ),
+            (
+                "mechanical_saw",
+                [
+                    "axis_along_first=true,facing=east,flipped=false",
+                    "axis_along_first=false,facing=south,flipped=false",
+                    "axis_along_first=true,facing=west,flipped=false",
+                    "axis_along_first=false,facing=north,flipped=false",
+                    "axis_along_first=true,facing=east,flipped=false",
+                    "axis_along_first=true,facing=west,flipped=false",
+                ],
+            ),
+            // `BeltBlock`: a vertical one, and one going up along its facing.
+            (
+                "belt",
+                [
+                    "casing=false,facing=east,part=start,slope=vertical",
+                    "casing=false,facing=south,part=start,slope=vertical",
+                    "casing=false,facing=west,part=end,slope=vertical",
+                    "casing=false,facing=north,part=end,slope=vertical",
+                    "casing=false,facing=east,part=start,slope=vertical",
+                    "casing=false,facing=west,part=end,slope=vertical",
+                ],
+            ),
+            (
+                "belt",
+                [
+                    "casing=false,facing=east,part=start,slope=upward",
+                    "casing=false,facing=south,part=start,slope=upward",
+                    "casing=false,facing=west,part=start,slope=upward",
+                    "casing=false,facing=north,part=start,slope=upward",
+                    "casing=false,facing=east,part=start,slope=upward",
+                    "casing=false,facing=west,part=start,slope=upward",
+                ],
+            ),
+            // `GirderBlock`, but for the arms its `rotate` loses.
+            (
+                "metal_girder",
+                [
+                    "axis=y,bottom=false,top=false,x=true,z=false",
+                    "axis=y,bottom=false,top=false,x=false,z=true",
+                    "axis=y,bottom=false,top=false,x=true,z=false",
+                    "axis=y,bottom=false,top=false,x=false,z=true",
+                    "axis=y,bottom=false,top=false,x=true,z=false",
+                    "axis=y,bottom=false,top=false,x=true,z=false",
+                ],
+            ),
+        ];
+        let read = |text: &str| -> BTreeMap<String, String> {
+            let pairs = text.split(',').filter_map(|p| p.split_once('='));
+            pairs.map(|(k, v)| (k.into(), v.into())).collect()
+        };
+        for (name, [before, cw, half, ccw, left_right, front_back]) in cases {
+            let name = format!("create:{name}");
+            // With [`TURNED`] alone at hand the answer is the same.
+            let by_turned = |turn: &dyn Fn(&mut BTreeMap<String, String>)| {
+                let mut some = read(before);
+                some.retain(|key, _| TURNED.contains(&key.as_str()));
+                turn(&mut some);
+                let mut all = read(before);
+                all.extend(some);
+                all
+            };
+            for (r, want) in Rotation::ALL.into_iter().zip([before, cw, half, ccw]) {
+                let mut p = read(before);
+                rotate_state(&name, &mut p, r);
+                assert_eq!(p, read(want), "{name} {before} {r:?}");
+                assert_eq!(
+                    by_turned(&|p| rotate_state(&name, p, r)),
+                    p,
+                    "{name} {before}"
+                );
+            }
+            for (m, want) in Mirror::ALL
+                .into_iter()
+                .zip([before, left_right, front_back])
+            {
+                let mut p = read(before);
+                mirror_state(&name, &mut p, m);
+                assert_eq!(p, read(want), "{name} {before} {m:?}");
+                assert_eq!(
+                    by_turned(&|p| mirror_state(&name, p, m)),
+                    p,
+                    "{name} {before}"
+                );
+            }
+        }
+    }
+
+    /// Every track shape, turned and mirrored, runs where the turn takes its axes, and says what
+    /// `TrackShape` does; so do the curves of the same print ([`Saved::transformed`]).
+    ///
+    /// [`Saved::transformed`]: crate::track_curves::Saved::transformed
+    #[test]
+    fn every_track_shape_turns_with_its_template() {
+        let flat = |v: [f64; 3], m: Mirror, r: Rotation| {
+            let mut c = [v[0], v[2]];
+            match m {
+                Mirror::LeftRight => c[1] = -c[1],
+                Mirror::FrontBack => c[0] = -c[0],
+                Mirror::None => {}
+            }
+            for _ in 0..r.quarters() {
+                c = [-c[1], c[0]];
+            }
+            [c[0], v[1], c[1]]
+        };
+        for shape in TrackShape::ALL {
+            for m in Mirror::ALL {
+                for r in Rotation::ALL {
+                    let old = state("create:track", &[("shape", shape.name()), ("turn", "true")]);
+                    let (_, new) = old.transformed(m, r).into_parts();
+                    assert_eq!(new["turn"], "true");
+                    let turned = TrackShape::read(&new["shape"]).unwrap();
+                    assert_eq!(turned, shape.mirror(m).rotate(r));
+                    // Create leaves a portal's track as it is.
+                    if shape.is_portal() {
+                        assert_eq!(turned, shape);
+                        continue;
+                    }
+                    assert_eq!(turned.axes().len(), shape.axes().len());
+                    for axis in shape.axes() {
+                        let to = flat(*axis, m, r);
+                        assert!(turned.runs_along(to), "{shape:?} {m:?} {r:?}: {to:?}");
+                    }
+                    // Only a slope has one: it climbs the way it is turned.
+                    let up = flat(shape.normal(), m, r);
+                    let near = (0..3).all(|i| (turned.normal()[i] - up[i]).abs() < 1e-9);
+                    assert!(near, "{shape:?} {m:?} {r:?}");
+                }
+            }
+        }
     }
 
     #[test]

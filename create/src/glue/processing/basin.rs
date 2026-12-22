@@ -1161,6 +1161,93 @@ fn predicate_allows(
     .unwrap_or(true)
 }
 
+/// Resolves a loaded mechanical press at `pos`: its engine dimension and speed, or `None` when
+/// `pos` is not a loaded mechanical press, no world is open, or called inside one of Create's
+/// writes.
+fn api_press(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<(usize, f32)> {
+    if crate::glue::world::try_with_world(|_| ()).is_none() || !level.is_loaded(host, pos) {
+        return None;
+    }
+    let state = level.block_state(host, pos)?;
+    if crate::glue::states::key_of(Block::MechanicalPress) != Some(state.block()) {
+        return None;
+    }
+    let dimension = level.dimension().id(host)?;
+    let dim = crate::glue::world::known_level_index(dimension)?;
+    crate::glue::world::try_with_world(|w| {
+        let present = w.dims.get(dim)?.presses.contains_key(&pos);
+        let speed = w.speed(dim, pos).unwrap_or(0.0);
+        present.then(|| (dim, crate::api::kinetics::unless_frozen(host, speed)))
+    })?
+}
+
+/// `create::api::basin::press_state`: the mechanical press at `pos` and its cycle.
+pub(crate) fn api_press_state(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<crate::api::basin::PressState> {
+    let (dim, speed) = api_press(host, level, pos)?;
+    let p = crate::glue::world::try_with_world(|w| {
+        w.dims.get(dim).and_then(|d| d.presses.get(&pos).copied())
+    })??;
+    Some(crate::api::basin::PressState {
+        running: p.running,
+        ticks: p.ticks,
+        mode: match p.mode {
+            create_engine::press::Mode::World => crate::api::basin::PressMode::World,
+            create_engine::press::Mode::Belt => crate::api::basin::PressMode::Belt,
+            create_engine::press::Mode::Basin => crate::api::basin::PressMode::Basin,
+        },
+        finished: p.finished,
+        speed,
+        tick_speed: if speed.is_finite() && speed != 0.0 {
+            create_engine::press::tick_speed(speed)
+        } else {
+            0
+        },
+    })
+}
+
+/// `create::api::basin::start_press_basin`: `PressingBehaviour.start(Mode.BASIN)` on the press
+/// at `pos`, telling its clients at the next publication (`sendData`).
+pub(crate) fn api_start_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    let Some((dim, _)) = api_press(host, level, pos) else {
+        return false;
+    };
+    crate::glue::world::try_with_world_mut(|w| {
+        let Some(d) = w.dims.get_mut(dim) else {
+            return false;
+        };
+        let Some(p) = d.presses.get_mut(&pos) else {
+            return false;
+        };
+        p.start(create_engine::press::Mode::Basin);
+        d.press_changes.push(pos);
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// `create::api::basin::clear_press_basin`: `BasinOperatingBlockEntity.basinRemoved = true` on
+/// the press at `pos`, which its next turn takes (`onBasinRemoved`).
+pub(crate) fn api_clear_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    let Some((dim, _)) = api_press(host, level, pos) else {
+        return false;
+    };
+    crate::glue::world::try_with_world_mut(|w| {
+        let Some(d) = w.dims.get_mut(dim) else {
+            return false;
+        };
+        let Some(p) = d.presses.get_mut(&pos) else {
+            return false;
+        };
+        p.clear_basin_link();
+        true
+    })
+    .unwrap_or(false)
+}
+
 /// `create::api::basin::matching_recipes`: matching recipes for `recipe_types` in the basin at
 /// `pos`, in Create's `RecipeTrie` + descending item-ingredient-count order.
 pub(crate) fn api_matching_recipes(
@@ -3697,6 +3784,190 @@ mod addon_basin_tests {
                         step_press(s);
                     }
                     assert_eq!(plates(s), 1);
+                });
+            },
+        );
+    }
+
+    const ADDON_VAT: &str = "mymod:vat";
+
+    struct VatAddon;
+
+    #[crate::platform::__subscriptions]
+    impl crate::platform::Hooks for VatAddon {
+        fn register(
+            &self,
+            registrar: &mut dyn crate::platform::Registrar,
+            _: &crate::platform::RegistrationContext,
+        ) {
+            registrar.block_key(ADDON_VAT);
+        }
+    }
+
+    fn press_api_state(s: &mut TestServer, pos: [i32; 3]) -> Option<crate::api::basin::PressState> {
+        let lv = s.level();
+        crate::api::basin::press_state(&*lv.host, lv.level, pos)
+    }
+
+    fn start_press_at(s: &mut TestServer, pos: [i32; 3]) -> bool {
+        let lv = s.level();
+        crate::api::basin::start_press_basin(&mut *lv.host, lv.level, pos)
+    }
+
+    fn clear_press_at(s: &mut TestServer, pos: [i32; 3]) -> bool {
+        let lv = s.level();
+        crate::api::basin::clear_press_basin(&mut *lv.host, lv.level, pos)
+    }
+
+    #[test]
+    fn the_press_api_reads_starts_and_clears_an_addon_basins_cycle() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::the_press_api_reads_starts_and_clears_an_addon_basins_cycle",
+            || {
+                use crate::api::basin::{PRESS_CYCLE, PressMode};
+                recipes::clear();
+                let extra = [(PRESS, 0), (ADDON_VAT, 0)];
+                let (mut s, world) = TestServer::with_create_and_addon(
+                    &extra,
+                    &[IRON],
+                    Some(crate::platform::ModEntry::new("mymod", Box::new(VatAddon))),
+                );
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    let level = s.level().level;
+                    note_level(level, 0);
+                    let vat = s.state(ADDON_VAT);
+                    assert!(s.level().set_state(BASIN_POS, vat, update_all()));
+                    setup_press(&mut s);
+                    install_recipes(Vec::new(), Vec::new(), HashMap::new());
+
+                    // A block that is not a press is neither read nor changed.
+                    assert_eq!(press_api_state(&mut s, [5, 64, 5]), None);
+                    assert!(!start_press_at(&mut s, [5, 64, 5]));
+                    assert!(!clear_press_at(&mut s, [5, 64, 5]));
+                    assert_eq!(press_api_state(&mut s, BASIN_POS), None);
+
+                    let idle = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert!(!idle.running);
+                    assert_eq!(idle.ticks, 0);
+                    assert_eq!(idle.mode, PressMode::World);
+                    assert!(!idle.finished);
+                    assert_ne!(idle.speed, 0.0);
+                    assert_eq!(idle.speed, s.level().speed(PRESS_POS));
+                    assert_eq!(
+                        idle.tick_speed,
+                        create_engine::press::tick_speed(idle.speed)
+                    );
+
+                    s.frozen = true;
+                    let frozen = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert_eq!((frozen.speed, frozen.tick_speed), (0.0, 0));
+                    s.frozen = false;
+
+                    s.join(1);
+                    s.online.push(1);
+                    s.container(BASIN_POS, ADDON_VAT, 9);
+                    let iron = s.stack(IRON, 3);
+                    s.put_slot(BASIN_POS, 0, Some(iron));
+
+                    // Starts a basin cycle over the addon block and tells clients.
+                    assert!(start_press_at(&mut s, PRESS_POS));
+                    let started = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert!(started.running);
+                    assert_eq!(started.ticks, 0);
+                    assert_eq!(started.mode, PressMode::Basin);
+                    assert!(!started.finished);
+                    assert!(with_world(|w| w.dims[0].press_changes.contains(&PRESS_POS)).unwrap());
+
+                    // Its own turns move it down to the bottom even though the block below is
+                    // not a Create basin.
+                    let mut at_bottom = false;
+                    for _ in 0..400 {
+                        step_press(&mut s);
+                        let now = press_api_state(&mut s, PRESS_POS).unwrap();
+                        if now.running && now.ticks == PRESS_CYCLE / 2 {
+                            at_bottom = true;
+                            break;
+                        }
+                    }
+                    assert!(at_bottom, "reaches the head's lowest point");
+                    let bottom = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert_eq!(bottom.mode, PressMode::Basin);
+                    assert!(!bottom.finished);
+
+                    // Clearing the link waits for the press's next turn, then stops the cycle
+                    // and its ticks go back to 0, as `onBasinRemoved` does.
+                    assert!(clear_press_at(&mut s, PRESS_POS));
+                    let pending = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert!(pending.running, "cleared at the press's next turn");
+                    assert_eq!(pending.ticks, bottom.ticks);
+                    s.game_time += 1;
+                    with_world(|w| w.tick(0, &mut Vec::new()));
+                    press_turn(&mut s.level(), PRESS_POS);
+                    let cleared = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert!(!cleared.running);
+                    assert_eq!(cleared.ticks, 0);
+                    assert_eq!(cleared.mode, PressMode::Basin);
+                    assert!(with_world(|w| w.dims[0].press_changes.contains(&PRESS_POS)).unwrap());
+
+                    // Look again (the turn was spent clearing), start again, and run the cycle
+                    // to its end: over a non-basin it stops rather than restarting.
+                    step_press(&mut s);
+                    assert!(start_press_at(&mut s, PRESS_POS));
+                    let mut ended = false;
+                    for _ in 0..400 {
+                        step_press(&mut s);
+                        let now = press_api_state(&mut s, PRESS_POS).unwrap();
+                        if !now.running {
+                            assert!(now.finished);
+                            assert_eq!(now.mode, PressMode::Basin);
+                            assert!(now.ticks > PRESS_CYCLE);
+                            ended = true;
+                            break;
+                        }
+                    }
+                    assert!(ended, "the cycle ends over an addon basin");
+                    // `getBasin` finds none: no crumbs of what the block holds.
+                    let crumbs = |s: &TestServer| {
+                        s.sent
+                            .iter()
+                            .any(|m| m.1 == create_engine::machine_fx::CHANNEL)
+                    };
+                    assert!(!crumbs(&s));
+
+                    // Starting again while it runs resets the cycle to the top.
+                    assert!(start_press_at(&mut s, PRESS_POS));
+                    for _ in 0..3 {
+                        step_press(&mut s);
+                    }
+                    let running = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert!(running.running && running.ticks > 0);
+                    assert!(start_press_at(&mut s, PRESS_POS));
+                    let restarted = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert_eq!(
+                        (restarted.running, restarted.ticks, restarted.finished),
+                        (true, 0, false)
+                    );
+
+                    // Calls made inside Create's own write do nothing and do not panic.
+                    let inside = with_world(|_| {
+                        let lv = s.level();
+                        (
+                            crate::api::basin::press_state(&*lv.host, lv.level, PRESS_POS),
+                            crate::api::basin::start_press_basin(
+                                &mut *lv.host,
+                                lv.level,
+                                PRESS_POS,
+                            ),
+                            crate::api::basin::clear_press_basin(
+                                &mut *lv.host,
+                                lv.level,
+                                PRESS_POS,
+                            ),
+                        )
+                    });
+                    assert_eq!(inside, Some((None, false, false)));
+                    recipes::clear();
                 });
             },
         );

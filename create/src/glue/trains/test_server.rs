@@ -398,7 +398,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) parked: bool,
     /// The Nether is there too, its blocks the one level's, and in place while that is parked.
     pub(in crate::glue) nether: bool,
-    frozen: bool,
+    pub(in crate::glue) frozen: bool,
     /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
     pub(super) unreadable: bool,
     /// Whether the game refuses to spawn what a mod summons.

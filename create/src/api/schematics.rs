@@ -65,7 +65,8 @@ pub struct RequirementQuery<'a> {
     ///
     /// The callback is asked once a cell, and the material checklist and the cannon's price use
     /// that one answer. Whether the NBT is written to the printed block still follows Create's
-    /// `create:safe_nbt` tag.
+    /// `create:safe_nbt` tag. A track's curves aren't in it: the port charges them on top of
+    /// the callback's price, with the track that lays them.
     pub data: Option<&'a Compound>,
 }
 
