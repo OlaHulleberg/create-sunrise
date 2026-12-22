@@ -514,6 +514,7 @@ impl Structure<'_> {
             max_step: 0.0,
             client_player: false,
             walks: false,
+            holds: false,
             suppress_bounce: false,
             item: false,
         };
@@ -876,6 +877,8 @@ pub struct Body {
     pub client_player: bool,
     /// The client's own player, on foot, while their keys move them.
     pub walks: bool,
+    /// The client's own player holds on, with sneak, in a climbable block of the world.
+    pub holds: bool,
     /// `isSuppressingBounce` (a player holding sneak).
     pub suppress_bounce: bool,
     pub item: bool,
@@ -1225,7 +1228,8 @@ pub enum Taker {
 /// would fly on, and a way down of many ticks would take them through its floor in the next.
 ///
 /// Who `hopped` took this tick elsewhere, to be where the server lets them ([`Trail`]): they did not
-/// fall or rise in it with the structure.
+/// fall or rise in it with the structure. Who `holds` on to a ladder beside a lift stays there as it
+/// goes down.
 pub fn take_along(
     s: &Structure<'_>,
     body: &mut Body,
@@ -1254,7 +1258,8 @@ pub fn take_along(
         rotation: stood.left.1,
         ..s
     };
-    if !stood.touching || !goes {
+    let lets_go = body.holds && !sideways && s.at[1] < stood.left.0[1];
+    if !stood.touching || !goes || lets_go {
         return None;
     }
     // A lift gave them its speed, and they rose by that on their own.
@@ -1771,6 +1776,7 @@ mod tests {
             max_step: 0.6,
             client_player: true,
             walks: false,
+            holds: false,
             suppress_bounce: false,
             item: false,
         }
@@ -1900,6 +1906,7 @@ mod tests {
             max_step: 0.0,
             client_player: false,
             walks: false,
+            holds: false,
             suppress_bounce: false,
             item: false,
         };
@@ -2497,6 +2504,7 @@ mod tests {
             max_step: 0.0,
             client_player: false,
             walks: false,
+            holds: false,
             item: true,
             ..standing([0.0; 3])
         };
@@ -2703,6 +2711,7 @@ mod tests {
             max_step: 0.0,
             client_player: false,
             walks: false,
+            holds: false,
             ..standing([0.0, -0.5, 0.0])
         };
         let mut b = fallen();
@@ -2823,6 +2832,7 @@ mod tests {
             moved: [0.0, -0.0784, 0.0],
             client_player: true,
             walks: false,
+            holds: false,
             max_step: 0.6,
             suppress_bounce: false,
             item: false,
@@ -3585,6 +3595,22 @@ mod tests {
         assert!(taken(false, 0.0, 50.0, 50.0, 49.51).is_some_and(|up| (up - 0.5).abs() < 1.0e-3));
         // Unless their own went to a hop.
         assert!(taken(true, 0.0, 50.0, 50.0, 49.51).is_some_and(|up| (up - 0.5).abs() < 1.0e-3));
+        // Who holds a ladder beside it stands still too, and stays there, a stutter or not.
+        let held = |left: f64, from: f64, to: f64| {
+            let mut b = Walker::at([1.0, left + 0.5, 1.0]).body;
+            b.holds = true;
+            let on = Stood {
+                left: ([0.0, left, 0.0], level),
+                touching: true,
+                height: None,
+                taken: [0.0; 3],
+                taker: Taker::None,
+            };
+            take_along(&floor(to, from), &mut b, &on, false, &mut |_, d| d)
+        };
+        assert_eq!(held(50.0, 50.0, 49.51), None);
+        assert_eq!(held(50.0, 40.5, 40.0), None);
+        assert!(held(50.0, 58.9, 59.4).is_some(), "it comes up under them");
         // Who jumps off a slower one does.
         assert_eq!(taken(false, 0.42, 50.0, 58.9, 59.2), None);
         // It holds who it brought there, not who is as far off as it went.
@@ -3906,6 +3932,7 @@ mod tests {
             max_step: 0.6,
             client_player: false,
             walks: false,
+            holds: false,
             suppress_bounce: false,
             item: false,
         };

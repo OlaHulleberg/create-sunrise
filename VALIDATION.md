@@ -281,7 +281,7 @@ Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1661 mod, 
 The causes, each logged on both sides first:
 
 - After a stutter a structure goes several ticks at once, or back. The carriage next to a rider was met first and threw or dragged them. Now the structure that held them takes them its whole way since its last tick, before any other meets them
-  (`contact::take_along`), sideways, up and down. On a lift going down fast it also takes them in the tick after, when they stood still and its floor went from under them.
+  (`contact::take_along`), sideways, up and down. On a lift going down it also takes them for as long as they stand still while its floor goes from under them, unless they hold a ladder.
 - A client drew pistons and gantries past their end until the server's word came, and a platform that became blocks again left a rider whose client was behind inside or under them. The client now stops them at their end, as Create's does, and the
   server puts a rider on the blocks where they stood on the platform, beside a wall the platform stopped at.
 - **The kicks for floating:** at 256 rpm the collider under a rider's feet was out of reach of their next move, or of two that came at once. It now reaches higher and goes on inside them. It is a new entity each tick: one that moved carried who
@@ -326,6 +326,10 @@ when it puts who comes back, and what it forgets) is only covered by playing.
 
 Not every row is from the final build. The lifts and trains with a frozen server, six of the walks at 256 rpm in each mode, the jumps at 64 rpm and 2 of the 9 walks off after docking were played with everything in. Coming back was
 played before the last two commits, the rest partly on `dab23584`.
+
+**After the second review** (on `10df63e5`, main beside it: 40 of 40 rides at 256 rpm with freezes in place, 2 hurt by falls of 8 on the elevator, cause unknown; trains 8 of 8, main 3 of 8; a lift that turns from up to down in mid way loses its
+rider 2 of 20 times, main 12 of 15): two of the rules did harm where main is right. Who docked 0.1 or more over the platform's edge against the thin side of a closed door or an open trapdoor was put behind it, 7 of 10; they now stay over their
+own structure (`collider::beside`). Who held a ladder of the world with sneak beside a lift was taken down with it, 9 of 9; they now stay (`contact::take_along`). Each has a test that fails without it.
 
 **Not played:** two riders who stand close together on a fast lift for longer than 40 ticks (a test covers their footing), hangs over 1.2 s (#1263), a horse or boat with freezes, who comes back while they hold a walking key. Holding a ladder on a train
 going down a slope still loses the player, on main too (#1228).

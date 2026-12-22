@@ -526,11 +526,15 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
     let around = lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default();
     let carriers: Vec<u32> = CARRIERS.with_borrow(|c| c.keys().copied().collect());
     let mut moved = Vec::new();
+    let platform: Vec<_> = boxes
+        .iter()
+        .map(|b| collider::placed_box(b, frames[0].shift, &placed))
+        .collect();
     // Where the server has a player is where a slow client or connection last had them.
     for player in lv.players() {
         let e = player.entity();
         if let Some(at) = super::rejoin::stands_on(lv, player, carrier.id()) {
-            let to = super::rejoin::beside_blocks(lv, collider::on_placed(at, &placed));
+            let to = super::rejoin::beside_blocks(lv, &platform, collider::on_placed(at, &placed));
             e.teleport_to(&mut *lv.host, to, None);
             super::rejoin::docks(&mut *lv.host, player, to);
             moved.push(e);

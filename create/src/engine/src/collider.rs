@@ -152,6 +152,16 @@ pub fn placed_rider(boxes: &[Aabb], frame: Frame, body: Aabb, placed: &Pose) -> 
     Some(on_placed(structure, placed))
 }
 
+/// Where the box `b` of a structure, in its carrier's frame shifted by `shift`, is as its blocks are
+/// placed.
+pub fn placed_box(b: &Aabb, shift: [f64; 3], placed: &Pose) -> Aabb {
+    let corner = |n: usize| placed.to_world([0, 1, 2].map(|i| b[n + i] - shift[i] + 0.5));
+    let (from, to) = (corner(0), corner(3));
+    let [lo, hi] =
+        [f64::min, f64::max].map(|f: fn(f64, f64) -> f64| [0, 1, 2].map(|i| f(from[i], to[i])));
+    [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]
+}
+
 /// Where who stands at the point `at` of a structure goes as its blocks are placed.
 pub fn on_placed(at: [f64; 3], placed: &Pose) -> [f64; 3] {
     let mut to = placed.to_world(at);
@@ -161,9 +171,26 @@ pub fn on_placed(at: [f64; 3], placed: &Pose) -> [f64; 3] {
 
 /// Out of the `blocks` a body `[half its width, height]` with its feet at `at` would be in the side
 /// of, by the shortest ways: a rider goes over their platform's edge, which may stop at a wall. What
-/// they could step on is a floor. Where they were if there is no way out nearby.
-pub fn beside(blocks: &[Aabb], at: [f64; 3], [half, height]: [f64; 2]) -> [f64; 3] {
+/// they could step on is a floor. They stay over the `platform`, their structure's own boxes: the
+/// shortest way out of a closed door may be through it. Where they were if there is no way out nearby.
+pub fn beside(
+    platform: &[Aabb],
+    blocks: &[Aabb],
+    at: [f64; 3],
+    [half, height]: [f64; 2],
+) -> [f64; 3] {
     const CLEAR: f64 = 1.0e-4;
+    /// How far over it they may be, as in a jump.
+    const OVER: f64 = 1.5;
+    let on_it = |to: [f64; 3]| {
+        platform.iter().any(|b| {
+            [0, 2]
+                .iter()
+                .all(|&i| to[i] + half > b[i] && to[i] - half < b[i + 3])
+                && b[4] < to[1] + CLEAR
+                && b[4] > to[1] - OVER
+        })
+    };
     let mut to = at;
     for _ in 0..4 {
         let hit = blocks.iter().find(|b| {
@@ -178,7 +205,12 @@ pub fn beside(blocks: &[Aabb], at: [f64; 3], [half, height]: [f64; 2]) -> [f64; 
         };
         let ways = [0, 2]
             .into_iter()
-            .flat_map(|i| [b[i] - half - CLEAR, b[i + 3] + half + CLEAR].map(|v| (i, v)));
+            .flat_map(|i| [b[i] - half - CLEAR, b[i + 3] + half + CLEAR].map(|v| (i, v)))
+            .filter(|&(i, v)| {
+                let mut there = to;
+                there[i] = v;
+                on_it(there)
+            });
         let short = ways.min_by(|a, b| (a.1 - to[a.0]).abs().total_cmp(&(b.1 - to[b.0]).abs()));
         let Some((i, v)) = short.filter(|(i, v)| (v - at[*i]).abs() < 2.0 * half) else {
             return at;
@@ -265,16 +297,20 @@ mod tests {
         let body = [0.3, 1.8];
         let floor = block(0.0, 0.0, 0.0);
         let at = [0.9, 1.0625, 0.5];
-        assert_eq!(beside(&[floor], at, body), at, "on the floor");
+        assert_eq!(beside(&[floor], &[floor], at, body), at, "on the floor");
         let slab = [1.0, 1.0, 0.0, 2.0, 1.5, 1.0];
-        assert_eq!(beside(&[floor, slab], at, body), at, "beside a step");
+        assert_eq!(
+            beside(&[floor], &[floor, slab], at, body),
+            at,
+            "beside a step"
+        );
         // The wall may only be at their head.
         for y in [1.0, 2.0] {
-            let [x, up, z] = beside(&[floor, block(1.0, y, 0.0)], at, body);
+            let [x, up, z] = beside(&[floor], &[floor, block(1.0, y, 0.0)], at, body);
             assert!((x - 0.7).abs() < 1.0e-3 && [up, z] == [at[1], at[2]], "{x}");
         }
         let corner = [block(1.0, 1.0, 0.0), block(0.0, 1.0, 1.0)];
-        let [x, _, z] = beside(&corner, [0.9, 1.0625, 0.8], body);
+        let [x, _, z] = beside(&[floor], &corner, [0.9, 1.0625, 0.8], body);
         assert!(
             (x - 0.7).abs() < 1.0e-3 && (z - 0.7).abs() < 1.0e-3,
             "{x} {z}"
@@ -286,7 +322,31 @@ mod tests {
         ];
         let walled = [&walled[..], &[block(0.0, 1.0, 1.0), block(0.0, 1.0, -1.0)]].concat();
         let inside = [0.5, 1.0625, 0.5];
-        assert_eq!(beside(&walled, inside, body), inside, "no way out");
+        assert_eq!(
+            beside(&[floor], &walled, inside, body),
+            inside,
+            "no way out"
+        );
+    }
+
+    /// Its thin side is towards the platform: out of it behind is shorter, over nothing or not.
+    #[test]
+    fn who_is_put_down_in_a_closed_door_stays_on_their_side_of_it() {
+        let platform = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let door = [1.0, 1.0, 0.0, 1.1875, 3.0, 1.0];
+        let behind = [1.0, 0.0, 0.0, 3.0, 1.0, 1.0];
+        for over in [0.05, 0.15, 0.29] {
+            for blocks in [&[platform, door][..], &[platform, door, behind]] {
+                for up in [1.0625, 2.2] {
+                    let at = [1.0 + over, up, 0.5];
+                    let [x, y, z] = beside(&[platform], blocks, at, [0.3, 1.8]);
+                    assert!(
+                        (x - 0.7).abs() < 1.0e-3 && [y, z] == [up, 0.5],
+                        "{over}: {x}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

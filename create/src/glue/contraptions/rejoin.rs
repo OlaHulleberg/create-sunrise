@@ -602,8 +602,8 @@ pub fn docks(host: &mut dyn ServerHost, player: PlayerRef, at: [f64; 3]) {
     RESTS.with_borrow_mut(|r| r.remove(&player.uuid()));
 }
 
-/// Where a player put at `at` is beside the blocks they would be in.
-pub fn beside_blocks(lv: &ServerLevel<'_>, at: [f64; 3]) -> [f64; 3] {
+/// Where a player put at `at` on their `platform`'s boxes is beside the blocks they would be in.
+pub fn beside_blocks(lv: &ServerLevel<'_>, platform: &[Aabb], at: [f64; 3]) -> [f64; 3] {
     let [half, height] = BODY;
     let near = [
         at[0] - 3.0 * half,
@@ -614,7 +614,7 @@ pub fn beside_blocks(lv: &ServerLevel<'_>, at: [f64; 3]) -> [f64; 3] {
         at[2] + 3.0 * half,
     ];
     let blocks = crate::glue::collision_boxes(lv.level, &*lv.host, near).unwrap_or_default();
-    create_engine::collider::beside(&blocks, at, BODY)
+    create_engine::collider::beside(platform, &blocks, at, BODY)
 }
 
 /// A client's player is on the structure they come back to.

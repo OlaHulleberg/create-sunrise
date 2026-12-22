@@ -876,6 +876,7 @@ fn body(
             .unwrap_or(0.0),
         client_player,
         walks: false,
+        holds: false,
         suppress_bounce: player && e.is_shift_key_down(host) == Some(true),
         item: kind.is_some() && kind == kinds.item,
     })
@@ -1412,6 +1413,11 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 taken: [0.0; 3],
                 taker: Taker::None,
             };
+            let feet = b.position.map(|v| v.floor() as i32);
+            b.holds = b.suppress_bounce
+                && level
+                    .block_state(&*host, feet)
+                    .is_some_and(|st| super::in_tag(&*host, st, "minecraft:climbable"));
             let surface = |_| None;
             let s = p.standing(&surface);
             let went = contact::take_along(&s, &mut b, &on, hopped, &mut |bounds, delta| {
