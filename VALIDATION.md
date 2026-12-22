@@ -18,6 +18,8 @@ Causes, each seen in game on main `6a94ac50` first:
 - **#1354.** A track whose only curve was joined by a later print in 0.2.6 lists none, so its data was never looked at, and the curve it still drew was lost at the first opening. It is now taken from what the track drew, if both ends hold
   curves. A track that goes in the tick it was given its data dropped a curve that leads to a track across it; it now goes by the same rule as a load.
 - **#1314.** A schematic had a curve only at the end that draws it, so an area with only the other end lost it. Saved schematics now have it at both ends, as Create's do. Files saved before can't be mended: the curve isn't in them.
+  A curve is charged at the end that draws it or, where that isn't printed with it, at the far end: Create gives that one for nothing (the review printed a far end for 1 track and broke 14 out of it). A curve no player could lay is left
+  out of a print (`Saved::can_be_laid`): one of 100,000 blocks in a handmade file froze the server when it was broken.
 - **#1275.** The API does let a mod say how far a block entity is drawn. Tracks use it: 192 blocks, as Create.
 
 Played with scripts `sb.py`, `far.py`, `oldw.py`, `legs.py`, `cut.py`, `mig.py`, `view.py`, `perf.py` in `/root/orch/rig-curve8`, checks passed in single player / on a dedicated server with a joined client:
@@ -34,6 +36,7 @@ Played with scripts `sb.py`, `far.py`, `oldw.py`, `legs.py`, `cut.py`, `mig.py`,
 
 **Frame time** with 256 curves 70 to 190 blocks away, all in view, single player, two runs of three each, other programs running: 1.1 to 1.6 ms of CPU a frame on main, which draws almost none of them, 6.8 to 9.1 ms on the fix: about 0.025 ms a
 curve drawn. With 5,000 plain tracks added: 1.8 to 3.0 and 9.1 to 10.2 ms.
+Those curves are 4 by 4 blocks. The review measured 16 by 16 ones at about 0.09 ms each: 24 to 27 ms a frame for 256 in view, 3 to 5 on 0.2.7, on a busy machine. The port builds each curve once; the rest is the game drawing the kept pieces.
 
 **#1195 doesn't happen on main any more:** 7 returns to a parked train (2 reopenings in each mode, 3 joins of a running server) all came back seated with the train drawn. On a join the very first picture can lack the train; a second later it
 is there.

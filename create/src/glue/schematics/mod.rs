@@ -1857,7 +1857,9 @@ fn price_addons(
 }
 
 /// The curves of the tracks `printer` prints: each also at its other end's track, as the file holds
-/// it at both (`writeTurns`; an older version's has it once), and the tracks each costs (`TrackBlock.getRequiredItems`).
+/// it at both (`writeTurns`; an older version's has it once), and the tracks each costs
+/// (`TrackBlock.getRequiredItems`). A curve is charged at the track that draws it, or where that
+/// one isn't printed with it, at its other end, where Create gives it for nothing.
 fn track_curves(printer: &mut Printer, entries: &[Entry]) {
     let track = |printer: &Printer, rel: [i32; 3]| {
         let e = entries
@@ -1865,24 +1867,37 @@ fn track_curves(printer: &mut Printer, entries: &[Entry]) {
             .filter(|e| e.safe_nbt)?;
         (states::id(interned(e.state)?).and_then(block_of) == Some(Block::Track)).then_some(e)
     };
-    let mut drawn = Vec::new();
+    use crate::glue::trains::saved::{curves_of, secondaries_of};
+    let mut listed = Vec::new();
     for (rel, data) in &printer.data {
         let Some(e) = track(printer, *rel) else {
             continue;
         };
-        let curves = data.unpack().get("Connections").map(body::to_game);
-        let curves = crate::glue::trains::saved::curves_of(curves.as_ref());
-        if curves.is_empty() {
+        let list = data.unpack().get("Connections").map(body::to_game);
+        let (curves, copies) = (curves_of(list.as_ref()), secondaries_of(list.as_ref()));
+        if !curves.is_empty() || !copies.is_empty() {
+            listed.push((*rel, e, curves, copies));
+        }
+    }
+    let printed: HashSet<_> = listed
+        .iter()
+        .flat_map(|(_, _, curves, _)| curves.iter().map(|c| (c.from, c.to)))
+        .collect();
+    let mut drawn = Vec::new();
+    for (rel, e, curves, mut paid) in listed {
+        paid.retain(|c| !printed.contains(&(c.to, c.from)));
+        paid.extend_from_slice(&curves);
+        if paid.is_empty() {
             continue;
         }
         let cost = e.requirement.first_stack().map(|(item, _)| {
             Requirement::Items(create_engine::track_curves::required_items(
                 item,
-                &curves,
+                &paid,
                 crate::glue::trains::track_materials::item_id_for_material,
             ))
         });
-        drawn.push((*rel, cost, curves));
+        drawn.push((rel, cost, curves));
     }
     for (rel, cost, curves) in drawn {
         if let Some(cost) = cost {
@@ -3949,6 +3964,23 @@ mod hardening_tests {
                 alone.0.blocks.remove(0);
                 let files = [(once, 0), (twice.clone(), 0), (twice, 1), (alone, 1)];
                 with_test_world(world, || {
+                    // A curve too long to lay is left out, drawn or held as a copy.
+                    let state = s.state("create:track[shape=xo,turn=true,waterlogged=false]");
+                    let mut long = laid.clone();
+                    long.to[0] += 2000;
+                    long.starts[1][0] += 2000.0;
+                    let Tag::List(mut list) = curves_to_nbt(&[laid.clone(), long.clone()]) else {
+                        unreachable!()
+                    };
+                    list.push(secondary_to_nbt(&long.secondary()));
+                    let list = body::to_engine(&Tag::List(list));
+                    let mut data = sch::Nbt::compound([("Connections", list)]);
+                    let still = (Mirror::None, Rotation::None);
+                    let lv = s.level();
+                    saved_data::adopt(&lv, Block::Track, state, laid.from, still, &mut data);
+                    let kept = data.get("Connections").map(body::to_game);
+                    assert_eq!(curves_of(kept.as_ref()), std::slice::from_ref(&laid));
+                    assert!(secondaries_of(kept.as_ref()).is_empty());
                     for mirror in Mirror::ALL {
                         for rotation in Rotation::ALL {
                             for ((structure, file), first) in &files {
@@ -4008,9 +4040,14 @@ mod hardening_tests {
                                 );
                                 let paid =
                                     Requirement::Items(vec![("create:track".into(), 1 + cost)]);
-                                let charged = printer.required.get(&rels[0]);
-                                assert_eq!(charged, (!alone).then_some(&paid), "{case}");
-                                assert_eq!(printer.required.get(&rels[1]), None, "{case}");
+                                // The far end pays only where the first isn't printed.
+                                let charged = rels.map(|r| printer.required.get(&r));
+                                let want = if alone {
+                                    [None, Some(&paid)]
+                                } else {
+                                    [Some(&paid), None]
+                                };
+                                assert_eq!(charged, want, "{case}");
                                 let far = &entries[printer.at(rels[1]).unwrap() as usize];
                                 let far = printer.block_data(rels[1], far).unwrap().unpack();
                                 let far = far.get("Connections").map(body::to_game);

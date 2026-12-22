@@ -348,7 +348,8 @@ fn open_sides(state: BlockState, data: &mut Nbt) {
 }
 
 /// `TrackBlockEntity.transform` as a print loads: the curves a track printed at `pos` holds, drawn
-/// from it or from their other end, there and turned with the template.
+/// from it or from their other end, there and turned with the template. One that no player could
+/// lay is left out: its tracks would be counted, and dropped, by its length.
 fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut Nbt) {
     let Nbt::Compound(c) = data else { return };
     let Some(list) = c.get(CONNECTIONS) else {
@@ -357,11 +358,14 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     let list = super::body::to_game(list);
     let turned =
         |s: create_engine::track_curves::Saved| s.read_at(pos).transformed(mirror, rotation);
-    let curves: Vec<_> = curves_of(Some(&list)).into_iter().map(turned).collect();
+    let laid = |s: &create_engine::track_curves::Saved| s.can_be_laid();
+    let curves = curves_of(Some(&list)).into_iter().filter(laid);
+    let curves: Vec<_> = curves.map(turned).collect();
     let Tag::List(mut out) = curves_to_nbt(&curves) else {
         return;
     };
-    let copies = secondaries_of(Some(&list)).into_iter().map(turned);
+    let copies = secondaries_of(Some(&list)).into_iter().filter(laid);
+    let copies = copies.map(turned);
     out.extend(copies.map(|s| secondary_to_nbt(&s.secondary())));
     c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }
