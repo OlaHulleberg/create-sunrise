@@ -3572,6 +3572,10 @@ impl LevelEntitiesBackend for TestServer {
                     .find(|m| m.uuid == uuid.0 && !m.gone)
                     .map(|m| m.entity)
             })
+            .or_else(|| {
+                let mut items = self.item_entities.iter().flatten();
+                items.find(|e| u128::from(e.id()) == uuid.0).copied()
+            })
             .or_else(|| PlayersHost::player(self, uuid.0).map(|p| p.entity()))
     }
 
@@ -3818,6 +3822,10 @@ impl EntityIdentityBackendMut for TestServer {
             .map(|cart| cart.uuid)
             .or_else(|| self.live_mob(entity).map(|m| m.uuid))
             .or_else(|| self.standing(entity).map(|(uuid, _)| uuid))
+            .or_else(|| {
+                let items = self.item_entities.as_ref()?;
+                items.contains(&entity).then(|| u128::from(entity.id()))
+            })
     }
 }
 

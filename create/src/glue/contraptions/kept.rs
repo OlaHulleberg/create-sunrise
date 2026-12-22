@@ -243,6 +243,9 @@ pub(crate) fn written(dim: usize, chunk: [i32; 2]) -> Option<impl FnOnce(&mut Co
             .collect();
         let waiting = (!waiting.is_empty()).then_some(Tag::List(waiting));
         crate::glue::put_or_remove(data, REMOVED, waiting);
+        if !now.unnamed.is_empty() {
+            crate::glue::trains::railway_data::mark_unsaved();
+        }
         if !now.landed.is_empty() || !now.unnamed.is_empty() {
             let mut ids = match data.get(&LANDED.into()) {
                 Some(Tag::LongArray(ids)) => ids.clone(),

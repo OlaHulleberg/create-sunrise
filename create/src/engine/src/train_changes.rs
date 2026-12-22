@@ -2,7 +2,8 @@
 //! until the world on disk has all of it: its columns ([`crate::kept::OnDisk::changed`]) and what
 //! a train taken apart let off, the mobs that sat on it and its schedule. The game writes those
 //! apart from the columns, so each is put back after a crash only while no copy of it can be on
-//! disk: until it is in the level and a save ended since, or a player holding it was saved.
+//! disk: until it is in the level and a save ended since, its chunk was unloaded with it, or a
+//! player holding it was saved.
 
 /// Something a train taken apart let off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ enum Where {
     Out,
     /// Given to this player, until their data is saved.
     With(u128),
+    /// Held by this player as the game writes them, until it has.
+    Saving(u128),
 }
 
 #[derive(Debug)]
@@ -116,18 +119,25 @@ impl Changes {
         c.is_some_and(|c| c.off.contains(&(off, Where::Out)))
     }
 
-    /// The players holding a schedule.
-    pub fn players(&self) -> Vec<u128> {
-        let with = self.list.iter().flat_map(|c| &c.off);
-        let mut players: Vec<u128> = with
-            .filter_map(|(_, w)| match w {
-                Where::With(p) => Some(*p),
+    /// The changes whose schedule a player was given, and who.
+    pub fn given_to(&self) -> Vec<(i64, u128)> {
+        let of = |c: &Change| {
+            c.off.iter().find_map(|(_, w)| match w {
+                Where::With(p) | Where::Saving(p) => Some((c.id, *p)),
                 _ => None,
             })
-            .collect();
-        players.sort_unstable();
-        players.dedup();
-        players
+        };
+        self.list.iter().filter_map(of).collect()
+    }
+
+    /// The game is about to write `player`, who was given the schedule of change `id`: whether
+    /// they still hold it. Else it is somewhere in the world, which a save writes.
+    pub fn player_saves(&mut self, id: i64, player: u128, holds: bool) {
+        let at = match holds {
+            true => Where::Saving(player),
+            false => Where::Out,
+        };
+        self.set(id, Off::Schedule, at);
     }
 
     /// `player`'s data was saved: the changes whose schedule they held, which the file forgets.
@@ -135,7 +145,7 @@ impl Changes {
         let mut had = Vec::new();
         for c in &mut self.list {
             let before = c.off.len();
-            c.off.retain(|(_, w)| *w != Where::With(player));
+            c.off.retain(|(_, w)| *w != Where::Saving(player));
             if c.off.len() < before {
                 had.push(c.id);
             }
@@ -238,11 +248,26 @@ mod tests {
         let mut c = Changes::default();
         c.happened(1, false);
         c.given(1, 7);
-        assert_eq!(c.players(), [7]);
+        assert_eq!(c.given_to(), [(1, 7)]);
+        assert!(c.saved(true, |_| true).off.is_empty());
+        assert!(c.player_saved(7).is_empty(), "they weren't seen to hold it");
+        c.player_saves(1, 7, true);
+        assert_eq!(c.given_to(), [(1, 7)], "their file may still fail");
         assert!(c.saved(true, |_| true).off.is_empty());
         assert!(c.player_saved(8).is_empty());
         assert_eq!(c.player_saved(7), [1]);
         assert_eq!(c.saved(true, |_| true).settled, [1]);
+    }
+
+    #[test]
+    fn a_schedule_a_player_no_longer_holds_waits_for_the_world_s_save() {
+        let mut c = Changes::default();
+        c.happened(1, false);
+        c.given(1, 7);
+        c.player_saves(1, 7, false);
+        assert!(c.is_out(1, Off::Schedule) && c.given_to().is_empty());
+        assert!(c.player_saved(7).is_empty());
+        assert_eq!(c.saved(true, |_| false).off, [(1, Off::Schedule)]);
     }
 
     #[test]

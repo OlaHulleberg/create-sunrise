@@ -83,6 +83,13 @@ impl OnDisk {
         kept.all(|k| k.id != id || k.unwritten.is_empty())
     }
 
+    /// The columns of change `id`, any of which may name it on disk.
+    pub fn columns_of(&self, id: i64) -> Vec<Column> {
+        let k = self.kept.iter().find(|k| k.id == id);
+        let columns = k.and_then(|k| k.landed.as_ref());
+        columns.into_iter().flatten().copied().collect()
+    }
+
     /// The railway's file was written without change `id`. The loaded columns that named it,
     /// to write again; the others stop naming it once they come in.
     pub fn settled(&mut self, id: i64) -> Vec<Column> {
@@ -253,6 +260,7 @@ mod tests {
         assert!(!d.all_written(7), "one is on disk as it was before");
         assert_eq!(d.write(B), says(&[], &[7]));
         assert!(d.all_written(7));
+        assert_eq!(d.columns_of(7), [A, B]);
         assert_eq!(d.write(A), says(&[], &[7]), "the file still holds it");
         d.read_landed(A, vec![3, 7]);
         assert_eq!(d.settled(7), [A], "loaded, it is written again");

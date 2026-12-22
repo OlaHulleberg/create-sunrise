@@ -553,19 +553,17 @@ pub(super) fn drop_schedules(lv: &mut ServerLevel<'_>) -> bool {
     any
 }
 
-/// A schedule item holding `s` dropped at block `pos` (`Containers.dropItemStack`).
-pub fn drop_schedule(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Schedule) {
-    let Some(key) = crate::platform::Identifier::parse("create:schedule")
+/// A schedule item holding `s` dropped at block `pos` (`Containers.dropItemStack`): its UUID.
+pub fn drop_schedule(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Schedule) -> Option<u128> {
+    let key = crate::platform::Identifier::parse("create:schedule")
         .ok()
-        .and_then(|i| lv.host.item_key(&i))
-    else {
-        return;
-    };
+        .and_then(|i| lv.host.item_key(&i))?;
     let stack = with_schedule(&crate::platform::ItemStack::of(key), s);
     let p = pos.map(|v| f64::from(v) + 0.5);
-    let _ = lv
+    let item = lv
         .level
         .spawn_item(&mut *lv.host, p[0], p[1], p[2], stack, 10);
+    item.ok().flatten()?.uuid(&mut *lv.host)
 }
 
 /// The train's schedule into `player`'s inventory (`placeItemBackInInventory`), with

@@ -926,11 +926,44 @@ impl Hooks for Create {
         glue::drop_carried(host);
         glue::contraptions::save_moving(host);
         glue::drop_before_save(host);
+        glue::contraptions::rejoin::save_starts(host);
         let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
             return;
         };
         for s in SUBSYSTEMS {
             s.world_save_start(&mut lv);
+        }
+    }
+
+    fn player_save_to_file(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerSaveToFileEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.player_saved(host, event.player);
+        }
+    }
+
+    fn entities_unload(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntitiesUnloadEvent<'_>,
+    ) {
+        if let Some(dim) = world::known_level_index(event.dimension) {
+            for s in SUBSYSTEMS {
+                s.entities_unloaded(dim, event.chunk);
+            }
+        }
+    }
+
+    fn item_picked_up_post(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ItemPickedUpPostEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.item_picked_up(host, event.player, event.item.entity());
         }
     }
 

@@ -76,7 +76,8 @@ enum State {
 /// A seat that has a rider: its level, the carriage's block it is, the rider's UUID (saved with
 /// the train) and what the rider is doing. A seat has one `Seated` rider; riders waiting for it
 /// to be free are other entries. A `Pending` mob may carry its saved data
-/// (`Entity.saveAsPassenger`), and counts the ticks its carriage was back without it found; a
+/// (`Entity.saveAsPassenger`), and counts the ticks its carriage was back without it found, or until it is
+/// asked for again; a
 /// `Seated` mob keeps its data as last read, for a stand-in that goes before it is put away.
 #[derive(Clone, Debug)]
 struct Seat {
@@ -112,6 +113,8 @@ thread_local! {
     static BOARDED: Cell<bool> = const { Cell::new(false) };
     /// The stand-ins by level whose mobs went on without them (`idle_tick`).
     static LEFT_BEHIND: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) };
+    /// The mobs the game didn't put back on their seats when asked, each logged once.
+    static REFUSED: RefCell<HashSet<u128>> = RefCell::new(HashSet::new());
 }
 
 pub fn forget() {
@@ -120,6 +123,7 @@ pub fn forget() {
     SEATS.with_borrow_mut(Vec::clear);
     JOINED.with_borrow_mut(Vec::clear);
     LEFT_BEHIND.with_borrow_mut(Vec::clear);
+    REFUSED.with_borrow_mut(HashSet::clear);
 }
 
 /// A seat for tests of other modules: `rider` sits on carriage `car` (or waits for it,
@@ -236,6 +240,12 @@ fn loaded_in(host: &dyn ServerHost, dim: usize, uuid: u128) -> bool {
         .and_then(|id| host.level(&id))
         .and_then(|level| level.entity_by_uuid(host, EntityUuid(uuid)))
         .is_some()
+}
+
+/// Whether the entity `uuid` is loaded in any level.
+pub(super) fn loaded_anywhere(host: &dyn ServerHost, uuid: u128) -> bool {
+    let dims = with_world(|w| w.dims.len()).unwrap_or(0);
+    (0..dims).any(|dim| loaded_in(host, dim, uuid))
 }
 
 /// Whether a mob sits on a train's seat: its only copy is the train's save, which has to be
@@ -367,20 +377,31 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
                 continue;
             }
             // Back with its chunk already (saved there as the world saved): that one sits.
-            let mob = lv
-                .level
-                .entity_by_uuid(&*lv.host, EntityUuid(uuid))
-                .or_else(|| {
-                    let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
-                        return None;
-                    };
-                    let kind = kind.to_string().ok()?;
-                    let spawned = lv.level.summon(lv.host, &kind, spawn_at, data);
-                    spawned.ok().flatten()
-                });
-            // The only copy of it: refused, it waits and is asked for again.
-            if mob.is_some_and(|mob| sit_entity(lv.host, dim, mob, at)) {
-                remove(&seat);
+            let there = lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid));
+            if there.is_none() && seat.misses > 0 {
+                missed(&seat, seat.misses - 1);
+                continue;
+            }
+            let mob = there.or_else(|| {
+                let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
+                    return None;
+                };
+                let kind = kind.to_string().ok()?;
+                let spawned = lv.level.summon(lv.host, &kind, spawn_at, data);
+                spawned.ok().flatten()
+            });
+            // The only copy of it: refused, it waits and is asked for again a little later.
+            match mob {
+                Some(mob) if sit_entity(lv.host, dim, mob, at) => remove(&seat),
+                Some(_) => {}
+                None => {
+                    if REFUSED.with_borrow_mut(|r| r.insert(uuid)) {
+                        crate::create_log!(
+                            "[create] a mob saved on a train's seat can't be put back yet"
+                        );
+                    }
+                    missed(&seat, GRACE_TICKS);
+                }
             }
             continue;
         }
@@ -395,16 +416,18 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
                 }
             }
             None if seat.misses + 1 >= GRACE_TICKS => remove(&seat),
-            None => SEATS.with_borrow_mut(|s| {
-                if let Some(s) = s
-                    .iter_mut()
-                    .find(|s| s.at == at && s.rider == uuid && s.state == State::Pending)
-                {
-                    s.misses += 1;
-                }
-            }),
+            None => missed(&seat, seat.misses + 1),
         }
     }
+}
+
+fn missed(seat: &Seat, misses: u8) {
+    let of = |s: &&mut Seat| s.at == seat.at && s.rider == seat.rider && s.state == State::Pending;
+    SEATS.with_borrow_mut(|s| {
+        if let Some(s) = s.iter_mut().find(of) {
+            s.misses = misses;
+        }
+    });
 }
 
 /// `DimensionalCarriageEntity.removeAndSaveEntity`, for a carriage that left the
@@ -1893,6 +1916,11 @@ pub(in crate::glue) mod tests {
                     seat_pending(&mut s.level());
                     assert_eq!(riders_of(id), waits);
                     s.refuses_summons = false;
+                    // Asked for again a little later, not every tick.
+                    for _ in 0..GRACE_TICKS {
+                        seat_pending(&mut s.level());
+                        assert_eq!(s.mobs_of(99), 0);
+                    }
 
                     let other = s.mob(VILLAGER, 7, Compound::new());
                     assert!(sit_entity(&mut s, 0, other, at));

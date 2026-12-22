@@ -83,6 +83,7 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    own place, and else its own place; a change of level or a death forgets both. Back in the world, their
    client holds them until it draws the structure and puts them at that place on it (`contraptions/rejoin.rs`,
    `create_engine::rejoin`); a structure that is no more leaves them on the ground below.
+   Their place is written as they leave and at the start of every world save, so a server killed after one has it too.
 5. **Saving.** After all subsystem ticks, `write_entities` publishes live entity state (including
    mutations made by later subsystems) into its attachments, whose codecs encode it when the holder
    is saved (a cart's contraption, `glue/trains/carts.rs`). Then each changed column is
@@ -108,9 +109,13 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, with the change in it (`glue/trains/changes.rs`), and columns written after name the
    change. As the world opens, a column that doesn't name it is brought up to it: the blocks go, or are put back. What a train
-   taken apart let off (its riders, its schedule) is put back only while no save can have written it. The rules of when the file
+   taken apart let off (its riders, its schedule) is put back only while no save can have written it: a world save, its chunk
+   30 seconds after it unloaded (the game tells of that as it queues the write), or, for a schedule in a player's inventory,
+   that player's own file. Where that isn't sure it is put back, as one too many is the smaller harm. The rules of when the file
    forgets a change are `engine/src/train_changes.rs`; it forgets it once all of its columns are on disk and nothing it let off
-   waits, and those columns then stop naming it.
+   waits, and those columns then stop naming it; until each is written so, the file lists them.
+   A curve is kept in the data of the track that draws it. Taken up from its other end, it goes from there too: that
+   column is loaded for it, as Create loads it (`tracks::take_up_both_ends`).
 
 ## Adding a block
 
