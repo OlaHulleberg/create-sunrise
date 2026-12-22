@@ -34,8 +34,8 @@ API, and remove it once the API has it and the port uses it.
   sunrise-org/sunrise#8429.
 - **When a chunk's entities are on disk**: `entities_unload` says they were queued for saving, and only an idle column's
   sweep waits for the write. As a player left, the hook came before it (seen on Dev `814d486`). The railway's file forgets
-  the riders and schedules a train let go once the world has them, so it waits five seconds after the unload; a write later than that,
-  with the game killed in between, would lose them. A notice once the write is done would do. Not asked yet.
+  the riders and schedules a train let go once the world has them, so it waits 30 seconds after the unload; a write later than that,
+  with the game killed in between, would lose them. A notice once the write is done would do. sunrise-org/sunrise#8476.
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from

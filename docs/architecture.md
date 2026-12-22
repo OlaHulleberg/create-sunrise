@@ -110,7 +110,7 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    a train is assembled or taken apart, with the change in it (`glue/trains/changes.rs`), and columns written after name the
    change. As the world opens, a column that doesn't name it is brought up to it: the blocks go, or are put back. What a train
    taken apart let off (its riders, its schedule) is put back only while no save can have written it: a world save, its chunk
-   five seconds after it unloaded (the game tells of that as it queues the write), or, for a schedule in a player's inventory,
+   30 seconds after it unloaded (the game tells of that as it queues the write), or, for a schedule in a player's inventory,
    that player's own file. Where that isn't sure it is put back, as one too many is the smaller harm. The rules of when the file
    forgets a change are `engine/src/train_changes.rs`; it forgets it once all of its columns are on disk and nothing it let off
    waits, and those columns then stop naming it; until each is written so, the file lists them.

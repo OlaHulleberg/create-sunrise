@@ -43,7 +43,7 @@ const GRACE_TICKS: u8 = 40;
 
 /// Ticks from when a chunk's entities left the level until they are taken to be on disk: the game
 /// tells of it as it queues them to be written, and one in the file too long is the smaller harm.
-const WRITTEN_TICKS: u8 = 100;
+const WRITTEN_TICKS: u16 = 600;
 
 #[derive(Clone)]
 enum What {
@@ -126,7 +126,7 @@ struct Loose {
     /// Its level and chunk.
     at: (usize, [i32; 2]),
     /// Ticks until it is on disk, once its chunk unloaded with it.
-    unloaded: Option<u8>,
+    unloaded: Option<u16>,
 }
 
 pub(super) fn forget() {
