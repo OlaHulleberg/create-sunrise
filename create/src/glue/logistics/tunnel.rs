@@ -192,6 +192,31 @@ pub fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
     });
 }
 
+/// The stack the brass tunnel at `t` holds.
+fn held_stack(lv: &ServerLevel<'_>, t: [i32; 3]) -> Option<crate::platform::ItemStack> {
+    let dim = lv.dim;
+    let ((item, n), progress) = with_world(|w| {
+        let b = w.dims[dim].brass.get(&t)?;
+        Some((b.stack.clone()?, b.stack_progress.clone()))
+    })??;
+    super::items::slot(lv, t, 0).or_else(|| {
+        let mut one = create_engine::belt::Item::new(&item, n, 0, false);
+        one.progress = progress;
+        super::belt::belt_stack(lv, &one)
+    })
+}
+
+/// `grabAllStacksOfGroup(true)`: what the brass tunnel at `pos` and those joined to it hold.
+pub(crate) fn group_stacks(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<crate::platform::ItemStack> {
+    let Some(axis) = brass_axis(lv, pos) else {
+        return Vec::new();
+    };
+    brass_group(lv, pos, axis)
+        .into_iter()
+        .filter_map(|t| held_stack(lv, t))
+        .collect()
+}
+
 /// `BrassTunnelBlock.useWithoutItem` (`grabAllStacksOfGroup`). True when there were any.
 pub fn grab_stacks(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> bool {
     let Some(axis) = brass_axis(lv, pos) else {

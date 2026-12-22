@@ -2528,6 +2528,25 @@ pub(super) fn may_administrate(dim: usize, pos: [i32; 3], player: PlayerRef) -> 
     (admin, known)
 }
 
+/// What shoppers paid at the ticker at `pos`, most first (`StockTickerBlockEntity.addToTooltip`),
+/// for a `player` who may take it.
+pub(super) fn payments_for(dim: usize, pos: [i32; 3], player: PlayerRef) -> Vec<(ItemStack, u32)> {
+    if !present() || !may_administrate(dim, pos, player).0 {
+        return Vec::new();
+    }
+    let mut summary = Summary::default();
+    with(dim, |n| {
+        for s in n.tickers.get(&pos).iter().flat_map(|t| &t.payments) {
+            summary.add(&Key::of(s), s.count() as i32);
+        }
+    });
+    summary
+        .by_count()
+        .into_iter()
+        .map(|(k, n)| (k.0, n.max(0) as u32))
+        .collect()
+}
+
 /// `GlobalLogisticsManager.isLocked`.
 pub(super) fn is_locked(dim: usize, pos: [i32; 3]) -> bool {
     network_at(dim, pos)

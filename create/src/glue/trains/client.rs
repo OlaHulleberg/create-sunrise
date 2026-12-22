@@ -545,6 +545,16 @@ pub fn carriage_hit(
     best
 }
 
+/// The train the player's look meets (`TrainRelocator.hoveredEntity`).
+pub(crate) fn looked_at(host: &dyn ClientHost) -> Option<u32> {
+    if !knows_trains() {
+        return None;
+    }
+    let (_, eye, target) = crate::glue::contraptions::draw::ray_inputs(host)?;
+    let partial = host.camera().map_or(1.0, |c| c.partial_tick);
+    carriage_hit(host, eye, target, partial).map(|(t, _)| t.train)
+}
+
 /// Whether train `train`, as this client knows it, carries a steam whistle
 /// (`Train.determineHonk` finding one).
 pub fn has_whistle(train: u32) -> bool {

@@ -9,6 +9,44 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riding hands given back, the cannon's wear, hover texts and a nozzle's swing (branch `fix/hands-and-goggles`, #1341, #1343, #1336, #1333), in game on Dev `814d486`
+
+**#1341.** 0.2.0 to 0.2.6 emptied the hand of a riding deployer that held a named, worn or brewed item the moment it acted. What such a world's structures still say of the item is now put back
+in the hand, once. 0.2.7 doesn't lose these items, and one it really used up leaves the same save, so only a world last saved by 0.2.6 or older gets them back. Structures saved from now on carry a mark, and the world a file
+(`sunrise-mod-data/create/lost_hands.nbt`), so a structure in a far column is still known later. A world that was opened in 0.2.7 in between gets nothing back.
+
+**#1343.** The potato cannon wears by the game's own rule: Unbreaking, Creative and either hand. A backtank with air pays instead.
+
+**#1336.** Every `addToGoggleTooltip` and `addToTooltip` of Create compared. Added: the contents of basins, deployers, chutes and brass tunnels, a stock ticker's payments, a large water wheel's frame, and the hints of a full
+deployer, an arm without targets, a bottomless hose pulley, a blocked frogport and a derailed train. The client asks the server for these while it looks at the block or train.
+
+**#1333.** The placer's own client didn't swing for a nozzle on an addon's air source. It does now.
+
+Played (scripts `open.py`, `maket.py`, `cannon.py`, `gog.py`, `gog2.py`, `gog3.py`, `nozzle.py` in `/root/orch/rig-hands8`), in single player and on a dedicated server with a joined client unless it says otherwise; the fix
+was built as 0.2.8:
+
+| Case | Main `0709520f` | Fix |
+| --- | --- | --- |
+| World of 0.2.6: a bearing's and a cart's deployers with a worn pick, a potion and a named stone, and a train at rest; landed, or saved riding and opened again | bearing and cart lost theirs | 3 of 3 picks and potions, the stones held or placed; the same after two more openings |
+| The same with a train that drove (its deployers acted) | no pick or potion left | 3 of 3 |
+| World of 0.2.7, the same scene | | nothing lost, nothing given back |
+| World of 0.2.6, then 0.2.7, then this (single player) | | nothing given back |
+| Cannon shots in the main hand and the off hand | no wear | 1 each, breaks at its last use |
+| Creative; Unbreaking III, 12 shots | no wear | no wear or ammunition; 4 wear in single player, 1 on the server |
+| Backtank with air; with air for one shot | air pays | air pays; then the cannon wears |
+| The hover texts above, with and without goggles | none of them | all shown |
+| A nozzle put on an addon's source, either hand | the server swings, the hand on screen stays still | both swing |
+
+Bars and texts were read from screenshots. No panics.
+
+Tests: the hands given back once and by version, the cannon's wear, the texts and who may ask for them, the overlay, the swing. With any of 15 parts taken out, a test fails: the giving back, the mark, the version rule, the
+wear, the deployer's lines, the wheel's frame, the swing, and eight parts of the texts (among them who may ask, and dropping an answer about something else). What the server reads of a basin, chute, tunnel's group,
+arm, hose pulley, frogport, ticker or derailed train has no unit test beyond a chute without fans; it was played.
+
+On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1645 mod, 2087 engine, 76 create-data and 173 fuzz, 0 failed.
+
+**Not played:** the overstressed warning, now in the player's language; a riding hand that took something else after its loss, beyond the test of it; the hover texts in another language.
+
 ## Named chests on a cart, and blocks that stand over air (branch `fix/carried-names`, #1322, #1324), in game on Dev `814d486`
 
 **#1322.** A cart took only the items of a chest, barrel, trapped chest, shulker box, dispenser or dropper; the rest of its block entity's data was lost. It now takes that data as the other structures do

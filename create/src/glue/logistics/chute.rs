@@ -300,6 +300,11 @@ pub fn chute_motion(lv: &ServerLevel<'_>, pos: [i32; 3]) -> f32 {
     create_engine::chute::item_motion(chute_push(lv, pos, 0), chute_pull(lv, pos, 0))
 }
 
+/// The `pull` and `push` of the chute at `pos`.
+pub(crate) fn fans(lv: &ServerLevel<'_>, pos: [i32; 3]) -> (f32, f32) {
+    (chute_pull(lv, pos, 0), chute_push(lv, pos, 0))
+}
+
 /// `ChuteBlockEntity.canDirectlyInsert` of the chute at `pos`: whether it takes a stack straight
 /// from a belt's end (`create_engine::chute::can_directly_insert`).
 pub fn can_directly_insert(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
