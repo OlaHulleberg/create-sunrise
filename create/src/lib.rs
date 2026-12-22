@@ -16,12 +16,12 @@ use crate::platform::{
     EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, LeftClickBlockEvent, LevelHost,
     LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent,
-    MapDecorationsEvent, ModContainerViewersEvent, MouseScrollingEvent, NeighborChangedEvent,
-    PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRespawnedEvent,
-    PlayerStartTrackingEvent, PlayerStopTrackingEvent, PlayerTickPostEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    MapDecorationsEvent, ModContainerViewersEvent, ModMismatchEvent, MouseScrollingEvent,
+    NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerRespawnedEvent, PlayerStartTrackingEvent, PlayerStopTrackingEvent, PlayerTickPostEvent,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
+    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
     ServerHost, ServerStoppedEvent, ServerStoppingEvent, ShouldCheckWeakPowerEvent,
     StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent, WorldSavedEvent,
@@ -128,6 +128,10 @@ impl Hooks for Create {
         for s in SUBSYSTEMS {
             s.server_stopping();
         }
+    }
+
+    fn mod_mismatch(&self, _: HostSide, event: &mut ModMismatchEvent<'_>) {
+        glue::contraptions::lost_hands::mod_mismatch(event);
     }
 
     /// The server is gone, after a failed start too: Create's world closes.

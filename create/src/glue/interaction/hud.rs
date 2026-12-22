@@ -4,6 +4,7 @@
 
 use super::super::items::{self, Item};
 use super::board::{self, block_at};
+use super::hover;
 use crate::platform::{ClientHost, CrosshairTarget, DrawContext};
 use create_engine::kinetics::Dir;
 
@@ -219,12 +220,49 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
     }
 }
 
-fn collect_overlay(
+type Overlay = ([i32; 3], Vec<OverlayLine>, Option<crate::platform::ItemKey>);
+
+fn collect_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Option<Overlay> {
+    // `TrainRelocator.addToTooltip`, after a block's own lines.
+    let train = hover::told_train()
+        .map(|t| hover::lines(host, &t.always, &|s| cut_hint(text_width, s)))
+        .filter(|l| !l.is_empty());
+    let block = block_overlay(host, text_width);
+    let Some(train) = train else {
+        return block;
+    };
+    let (pos, mut lines, icon) = block.unwrap_or(([i32::MIN; 3], Vec::new(), None));
+    lines.extend(train.into_iter().map(OverlayLine::Runs));
+    Some((pos, lines, icon))
+}
+
+/// `IProxyHoveringInformation.getInformationSource`: a large water wheel's frame tells what the
+/// wheel does.
+fn proxied(
     host: &dyn ClientHost,
-    text_width: &dyn Fn(&str) -> f32,
-) -> Option<([i32; 3], Vec<OverlayLine>, Option<crate::platform::ItemKey>)> {
+    pos: [i32; 3],
+    state: crate::platform::BlockState,
+) -> ([i32; 3], crate::platform::BlockState) {
+    use create_engine::waterwheel::{frame_holds, master};
+    let Some((create_engine::Block::WaterWheelStructure, info)) =
+        super::super::client_state(host, state)
+    else {
+        return (pos, state);
+    };
+    let level = host.level(host.dimension());
+    let state_at = |p| level.and_then(|l| l.block_state(host, p));
+    let info_at = |p| super::super::client_state(host, state_at(p)?);
+    info.facing
+        .filter(|f| frame_holds(pos, *f, false, &info_at))
+        .and_then(|f| master(pos, f, &info_at))
+        .and_then(|(p, ..)| Some((p, state_at(p)?)))
+        .unwrap_or((pos, state))
+}
+
+fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Option<Overlay> {
     let player = host.local_player()?;
     let (pos, state) = aimed(host)?;
+    let (pos, state) = proxied(host, pos, state);
     // A value box looked at (its outline highlighted, not passive) hides the overlay.
     if board::hovered_box(host).is_some() {
         return None;
@@ -232,17 +270,11 @@ fn collect_overlay(
     let goggles = super::super::goggles::is_wearing_goggles(host, player);
     let kinetic = super::super::client_table(host, |t| {
         let (block, info) = t.get(block_at(host, pos))?;
-        // A powered shaft's capacity is its engine's share (`calculateAddedStressCapacity`).
-        let mut settings = create_engine::parts::Settings::default();
-        if block == create_engine::Block::PoweredShaft
-            && let Some(d) = host
-                .level(host.dimension())
-                .and_then(|l| host.block_entity(l, pos))
-                .and_then(|e| e.data(host))
-        {
-            settings.steam = super::super::fluids::engine::shown_steam(&d);
+        // A powered shaft tells nothing itself; its engine does (`addToEngineTooltip`).
+        if block == create_engine::Block::PoweredShaft {
+            return Some((Some(block), 0.0, 0.0));
         }
-        let part = create_engine::parts::parts(block, info, &settings);
+        let part = create_engine::parts::parts(block, info, &Default::default());
         Some(part.map_or((Some(block), 0.0, 0.0), |p| {
             (Some(block), p.impact, p.capacity)
         }))
@@ -306,6 +338,15 @@ fn collect_overlay(
     // Create's tooltip: a header, then each stat indented by four spaces and its value by one
     // more; a line may change colour along the way.
     let mut lines: Vec<OverlayLine> = Vec::new();
+    let told = kinetic
+        .and_then(|(block, ..)| block)
+        .and_then(|_| hover::told(create_engine::hover::Target::Block(pos)))
+        .unwrap_or_default();
+    let shown = |entries: &[create_engine::hover::Entry]| {
+        hover::lines(host, entries, &|s| cut_hint(text_width, s))
+            .into_iter()
+            .map(OverlayLine::Runs)
+    };
     let at_speed = |su: f32| {
         vec![
             (format!("     {}su", number(su)), 0x55FFFF),
@@ -315,11 +356,17 @@ fn collect_overlay(
     if let Some((block, impact, capacity)) = kinetic
         && goggles
     {
+        // `DeployerBlockEntity.addToGoggleTooltip`: its own header, a blank line, its stress.
+        let deployer = block == Some(create_engine::Block::Deployer);
+        if deployer {
+            lines.extend(shown(&told.goggles));
+        }
         if impact != 0.0 {
-            lines.push(OverlayLine::Runs(vec![(
-                "    Kinetic Stats:".into(),
-                0xFFFFFF,
-            )]));
+            lines.push(OverlayLine::Runs(if deployer {
+                Vec::new()
+            } else {
+                vec![("    Kinetic Stats:".into(), 0xFFFFFF)]
+            }));
             lines.push(OverlayLine::Runs(vec![(
                 "    Kinetic Stress Impact:".into(),
                 0xAAAAAA,
@@ -356,6 +403,9 @@ fn collect_overlay(
                 s.goggle_tooltip(host, pos, block, &mut sub_lines);
             }
             lines.extend(sub_lines.into_iter().map(OverlayLine::Runs));
+            if !deployer {
+                lines.extend(shown(&told.goggles));
+            }
         }
     }
     if let (Some(callback), Some(query)) = (addon_tooltip, addon_query.as_ref()) {
@@ -370,19 +420,22 @@ fn collect_overlay(
     if let Some((block, _, _)) = kinetic {
         // `KineticBlockEntity.addToTooltip` (shown with or without goggles): an overstressed
         // network's warning, after a blank line.
+        let before = lines.len();
         if overstressed {
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
-            lines.push(OverlayLine::Runs(vec![(
-                "    Overstressed".into(),
-                0xFFAA00,
-            )]));
+            let title = translated(host, "create.gui.stressometer.overstressed", "Overstressed");
+            lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
             lines.extend(
                 cut_hint(
                     text_width,
-                    "It appears that this contraption is _overstressed_. Add more sources or \
-                     _slow_ _down_ the components with a high _stress_ _impact_.",
+                    &translated(
+                        host,
+                        "create.gui.contraptions.network_overstressed",
+                        "It appears that this contraption is _overstressed_. Add more sources or \
+                         _slow_ _down_ the components with a high _stress_ _impact_.",
+                    ),
                 )
                 .into_iter()
                 .map(OverlayLine::Runs),
@@ -398,28 +451,45 @@ fn collect_overlay(
                 if !lines.is_empty() {
                     lines.push(OverlayLine::Runs(Vec::new()));
                 }
-                lines.push(OverlayLine::Runs(vec![(
-                    "    Speed Requirement:".into(),
-                    0xFFAA00,
-                )]));
+                let title = translated(
+                    host,
+                    "create.tooltip.speedRequirement",
+                    "Speed Requirement:",
+                );
+                lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
                 let name = host
                     .translate(&format!("block.create.{}", block.name()))
                     .unwrap_or_else(|| block.name().to_owned());
                 lines.extend(
                     cut_hint(
                         text_width,
-                        &format!(
-                            "It appears that this _{name}_ is _not_ rotating with _enough_ _speed_."
-                        ),
+                        &translated(
+                            host,
+                            "create.gui.contraptions.not_fast_enough",
+                            "It appears that this %1$s is _not_ rotating with _enough_ _speed_.",
+                        )
+                        .replace("%1$s", &name),
                     )
                     .into_iter()
                     .map(OverlayLine::Runs),
                 );
             }
         }
+        // The rest comes when neither warning does (`super.addToTooltip`).
+        let warned = lines.len() > before;
+        if let Some(block) = block
+            && !warned
+            && !told.always.is_empty()
+            && !hover::hidden(host, block)
+        {
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            lines.extend(shown(&told.always));
+        }
         // `MechanicalBearingBlockEntity.addToTooltip`: a bearing that hasn't taken the structure
-        // in front of it says how to (after the overstressed warning, which comes instead).
-        if !overstressed && block.is_some_and(|b| bearing_hint(host, pos, b)) {
+        // in front of it says how to.
+        if !warned && block.is_some_and(|b| bearing_hint(host, pos, b)) {
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
@@ -1188,6 +1258,13 @@ pub(super) mod tests {
         }
     }
 
+    /// What the overlay shows `client`, a line each.
+    pub(in crate::glue) fn overlay_text(client: &TestClient) -> Vec<String> {
+        collect_overlay(client, &|s| s.len() as f32)
+            .map(|(_, lines, _)| text_strings(&lines))
+            .unwrap_or_default()
+    }
+
     fn text_strings(lines: &[OverlayLine]) -> Vec<String> {
         lines
             .iter()
@@ -1246,7 +1323,10 @@ pub(super) mod tests {
             .is_some_and(|s| s.item().id(q.host()) == Some("minecraft:compass"))
     }
 
-    fn block_target(pos: [i32; 3], state: crate::platform::BlockState) -> CrosshairTarget {
+    pub(in crate::glue) fn block_target(
+        pos: [i32; 3],
+        state: crate::platform::BlockState,
+    ) -> CrosshairTarget {
         CrosshairTarget::Block {
             pos: BlockPos {
                 x: pos[0],

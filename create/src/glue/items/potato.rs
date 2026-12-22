@@ -20,11 +20,12 @@ use crate::platform::{
     ActiveEffect, AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey,
     AttachmentSyncCodec, BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, ClipOutcome,
     CodecContext, CollisionContext, Compound, DamageTypeKey, EntityPart, EntityRef,
-    EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory, GeneralEntityHurtEvent,
-    GeneralEntityTickEvent, GeneralSavePolicy, Hand, Holder, Host, HostSide, HostTransaction,
-    Identifier, InteractionResult, ItemDisplayContext, ItemKey, ItemPart, ItemPlace, ItemStack,
-    LevelRef, ParticleKey, ParticleOptions, PlayerRef, Registrar, RegistrationContext, ServerHost,
-    SoundSource, SpawnBody, Tag, TagKey, Text, TooltipEvent, UseItemEvent,
+    EntityRenderState, EntityRenderer, EntitySpawn, EquipmentSlot, GeneralEntityCategory,
+    GeneralEntityHurtEvent, GeneralEntityTickEvent, GeneralSavePolicy, Hand, Holder, Host,
+    HostSide, HostTransaction, Identifier, InteractionResult, ItemDisplayContext, ItemKey,
+    ItemPart, ItemPlace, ItemStack, LevelRef, ParticleKey, ParticleOptions, PlayerRef, Registrar,
+    RegistrationContext, ServerHost, SoundSource, SpawnBody, Tag, TagKey, Text, TooltipEvent,
+    UseItemEvent,
 };
 use create_engine::potato::{self, Type};
 use std::cell::RefCell;
@@ -607,6 +608,104 @@ fn recovery_level(stack: &ItemStack) -> i32 {
     }
 }
 
+/// A use of the cannon as it was when its shots were made.
+struct Use<'a> {
+    hand: Hand,
+    cannon: &'a ItemStack,
+    other_cannon: Option<&'a ItemStack>,
+    selected_slot: u32,
+    /// The ammunition's slot and stack.
+    ammo: (u32, &'a ItemStack),
+}
+
+/// What a use costs: a piece of the ammunition, and a backtank's air or the cannon's wear. False
+/// when it can't be paid.
+///
+/// Join listeners can change the held items. Check the captured stacks and selection
+/// before debiting, then use only physical slots, even if an inventory listener changes
+/// the selection during payment. Inventory and marker edits are journaled with tank air.
+fn pay(host: &mut dyn ServerHost, player: PlayerRef, paid: &Use<'_>) -> bool {
+    let &Use {
+        hand,
+        cannon,
+        other_cannon,
+        selected_slot,
+        ammo: (ammo_slot, ammo_stack),
+    } = paid;
+    let main = hand == Hand::Main;
+    let cannon_slot = if main { selected_slot } else { OFFHAND_SLOT };
+    let payment = host.transaction(|host, tx| {
+        let slots = player.inventory_slots(host).ok_or(())?;
+        let at = |slot| slots.iter().find(|(i, _)| *i == slot).map(|(_, s)| s);
+        let other_slot = if main { OFFHAND_SLOT } else { selected_slot };
+        if ((cannon_slot == selected_slot || ammo_slot == selected_slot || other_cannon.is_some())
+            && player.selected_slot(host) != Some(selected_slot as usize))
+            || at(cannon_slot) != Some(cannon)
+            || at(ammo_slot) != Some(ammo_stack)
+            || other_cannon.is_some_and(|other| at(other_slot) != Some(other))
+        {
+            return Err(());
+        }
+        let warnings = equipment::debit_backtank(host, tx, player, MAX_USES)?;
+        let marker = |host: &mut dyn ServerHost, slot, expected: &ItemStack, value| {
+            let place = ItemPlace::PlayerSlot {
+                player: player.uuid(),
+                slot,
+            };
+            let mut matched = false;
+            place
+                .edit(host, tx, |stack| {
+                    if stack.original().project().as_ref() == Some(expected) {
+                        matched = true;
+                        super::edit_custom(stack, &[(SWAP, value)]);
+                    }
+                })
+                .map_err(|_| ())?;
+            matched.then_some(()).ok_or(())
+        };
+        if main && other_cannon.is_some() {
+            marker(host, selected_slot as i32, cannon, Some(Tag::Byte(1)))?;
+        } else if !main {
+            if custom(cannon).contains_key(&SWAP.into()) {
+                marker(host, -106, cannon, None)?;
+            }
+            if let Some(other) = other_cannon
+                && custom(other).contains_key(&SWAP.into())
+            {
+                marker(host, selected_slot as i32, other, None)?;
+            }
+        }
+        if !creative(host, player) {
+            // This write can notify synchronously on the pin. Make it the last journal
+            // write so that listener sees the completed payment, not just the ammo debit.
+            player
+                .set_inventory_slot(host, ammo_slot, ammo_stack.clone().shrink(1))
+                .map_err(|_| ())?;
+        }
+        Ok(warnings)
+    });
+    let Ok(warnings) = payment else {
+        return false;
+    };
+    match warnings {
+        Some(warnings) => equipment::warn_air(host, player, warnings),
+        // Listeners to the payment can have put something else in the hand.
+        None => {
+            if let Some(living) = host.living(player.entity())
+                && held(host, player, hand).is_some_and(|s| s.same_item(cannon))
+            {
+                let slot = if main {
+                    EquipmentSlot::MainHand
+                } else {
+                    EquipmentSlot::OffHand
+                };
+                living.hurt_and_break(host, slot, 1);
+            }
+        }
+    }
+    true
+}
+
 fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
     let Some(player) = crate::glue::player_of(&*host, event.player) else {
         return false;
@@ -621,7 +720,6 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
     let Some(selected_slot) = player.selected_slot(host).map(|slot| slot as u32) else {
         return false;
     };
-    let cannon_slot = if main { selected_slot } else { OFFHAND_SLOT };
     let Some((source, ammo_stack, t)) = ammo(host, player) else {
         return false;
     };
@@ -707,71 +805,18 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
         }
         return false;
     }
-    // Join listeners can change the held items. Check the captured stacks and selection
-    // before debiting, then use only physical slots, even if an inventory listener changes
-    // the selection during payment. Inventory and marker edits are journaled with tank air.
-    let payment = host.transaction(|host, tx| {
-        let slots = player.inventory_slots(host).ok_or(())?;
-        let at = |slot| slots.iter().find(|(i, _)| *i == slot).map(|(_, s)| s);
-        let other_slot = if main { OFFHAND_SLOT } else { selected_slot };
-        if ((cannon_slot == selected_slot || ammo_slot == selected_slot || other_cannon.is_some())
-            && player.selected_slot(host) != Some(selected_slot as usize))
-            || at(cannon_slot) != Some(cannon)
-            || at(ammo_slot) != Some(&ammo_stack)
-            || other_cannon
-                .as_ref()
-                .is_some_and(|other| at(other_slot) != Some(other))
-        {
-            return Err(());
-        }
-        // With no worn air, the pin has no native damage operation for the captured slot.
-        // Don't apply wear to a potentially different item in the currently selected hand.
-        let warnings = equipment::debit_backtank(host, tx, player, MAX_USES)?;
-        let marker = |host: &mut dyn ServerHost, slot, expected: &ItemStack, value| {
-            let place = ItemPlace::PlayerSlot {
-                player: player.uuid(),
-                slot,
-            };
-            let mut matched = false;
-            place
-                .edit(host, tx, |stack| {
-                    if stack.original().project().as_ref() == Some(expected) {
-                        matched = true;
-                        super::edit_custom(stack, &[(SWAP, value)]);
-                    }
-                })
-                .map_err(|_| ())?;
-            matched.then_some(()).ok_or(())
-        };
-        if main && other_cannon.is_some() {
-            marker(host, selected_slot as i32, cannon, Some(Tag::Byte(1)))?;
-        } else if !main {
-            if custom(cannon).contains_key(&SWAP.into()) {
-                marker(host, -106, cannon, None)?;
-            }
-            if let Some(other) = other_cannon.as_ref()
-                && custom(other).contains_key(&SWAP.into())
-            {
-                marker(host, selected_slot as i32, other, None)?;
-            }
-        }
-        if !creative(host, player) {
-            // This write can notify synchronously on the pin. Make it the last journal
-            // write so that listener sees the completed payment, not just the ammo debit.
-            player
-                .set_inventory_slot(host, ammo_slot, ammo_stack.shrink(1))
-                .map_err(|_| ())?;
-        }
-        Ok(warnings)
-    });
-    let Ok(warnings) = payment else {
+    let shot = Use {
+        hand: event.hand,
+        cannon,
+        other_cannon: other_cannon.as_ref(),
+        selected_slot,
+        ammo: (ammo_slot, &ammo_stack),
+    };
+    if !pay(host, player, &shot) {
         for shot in shots {
             shot.remove(host, crate::platform::RemovalReason::Discarded);
         }
         return false;
-    };
-    if let Some(warnings) = warnings {
-        equipment::warn_air(host, player, warnings);
     }
     let cooldown = potato::cooldown(t, other_cannon.is_some());
     if cooldown > 0 {
@@ -1364,6 +1409,77 @@ fn block_hit(host: &mut dyn ServerHost, level: LevelRef, ammo: &Ammo, hit: ClipH
 mod tests {
     use super::*;
     use crate::platform::prelude::ItemsHost;
+
+    /// `PotatoCannonItem.use` with no backtank: the game's wear, in the hand that fired.
+    #[test]
+    fn a_cannon_wears_by_the_game_s_rule_when_no_air_pays() {
+        use crate::glue::deployer_clicks::{PLAYER, run};
+        use crate::platform::GameMode;
+        run(
+            "glue::items::potato::tests::a_cannon_wears_by_the_game_s_rule_when_no_air_pays",
+            &[],
+            &[CANNON, "minecraft:potato"],
+            |s| {
+                s.whole_transactions = true;
+                let mut worn = s.stack(CANNON, 1);
+                worn.set_damage(41);
+                let mut last = worn.clone();
+                last.set_damage(99);
+                let mut spared = worn.clone();
+                let levels = Compound::from([("minecraft:unbreaking".into(), Tag::Int(3))]);
+                spared
+                    .set_components(Compound::from([
+                        ("minecraft:damage".into(), Tag::Int(41)),
+                        ("minecraft:enchantments".into(), Tag::Compound(levels)),
+                    ]))
+                    .unwrap();
+                for (mode, hand, cannon, left) in [
+                    (GameMode::Survival, Hand::Main, &worn, Some(42)),
+                    (GameMode::Survival, Hand::Off, &worn, Some(42)),
+                    (GameMode::Survival, Hand::Main, &last, None),
+                    (GameMode::Survival, Hand::Main, &spared, Some(41)),
+                    (GameMode::Creative, Hand::Main, &worn, Some(41)),
+                ] {
+                    s.set_game_mode(PLAYER, mode);
+                    s.act(PLAYER, None);
+                    let player = crate::glue::player_of(s, PLAYER).unwrap();
+                    let potatoes = s.stack("minecraft:potato", 5);
+                    let other = if hand == Hand::Main {
+                        Hand::Off
+                    } else {
+                        Hand::Main
+                    };
+                    assert!(crate::glue::items::set_held(
+                        s,
+                        player,
+                        hand,
+                        Some(cannon.clone())
+                    ));
+                    assert!(crate::glue::items::set_held(
+                        s,
+                        player,
+                        other,
+                        Some(potatoes.clone())
+                    ));
+                    let shot = Use {
+                        hand,
+                        cannon,
+                        other_cannon: None,
+                        selected_slot: player.selected_slot(s).unwrap() as u32,
+                        ammo: match hand {
+                            Hand::Main => (OFFHAND_SLOT, &potatoes),
+                            Hand::Off => (player.selected_slot(s).unwrap() as u32, &potatoes),
+                        },
+                    };
+                    assert!(pay(s, player, &shot));
+                    let now = held(s, player, hand).map(|c| c.damage());
+                    assert_eq!(now, left, "{mode:?} {hand:?}");
+                    let spent = u32::from(mode == GameMode::Survival);
+                    assert_eq!(held(s, player, other).unwrap().count(), 5 - spent);
+                }
+            },
+        );
+    }
 
     #[test]
     fn a_saved_flight_keeps_recovery_and_the_owner_exit_flag() {

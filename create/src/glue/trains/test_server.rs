@@ -327,6 +327,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) refuse_slots: HashSet<[i32; 3]>,
     /// Writes here answer `Unavailable`, as a level that is not ticking does.
     pub(in crate::glue) unavailable: HashSet<[i32; 3]>,
+    /// The swings asked for: the hand, and whether the swinger is told.
+    pub(in crate::glue) swings: Vec<(Hand, bool)>,
     /// A write that lands at the first position also replaces the block at the second with the
     /// state, as a neighbour update would, while still reporting its own success.
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
@@ -564,6 +566,7 @@ impl TestServer {
             refuse: HashSet::new(),
             refuse_slots: HashSet::new(),
             unavailable: HashSet::new(),
+            swings: Vec::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
             missing_items: HashSet::new(),
@@ -2562,7 +2565,11 @@ impl ItemsHost for TestServer {
     }
 
     fn max_damage(&self, item: ItemKey) -> Option<u32> {
-        (self.item_key_id(item) == Some(SAND_PAPER)).then_some(8)
+        match self.item_key_id(item)? {
+            SAND_PAPER => Some(8),
+            "create:potato_cannon" => Some(100),
+            _ => None,
+        }
     }
 
     fn item_default_component(&self, _: ItemKey, _: &str) -> Option<crate::platform::Tag> {
@@ -3962,8 +3969,42 @@ impl LivingBackendMut for TestServer {
         Ok(true)
     }
 
-    /// Swinging shows nothing in the fake level.
-    fn living_swing(&mut self, _: crate::platform::LivingRef, _: Hand, _: bool) -> bool {
+    /// Spares the stack in Creative too, as the game does.
+    fn living_hurt_and_break(
+        &mut self,
+        living: crate::platform::LivingRef,
+        slot: crate::platform::EquipmentSlot,
+        amount: i32,
+    ) -> Option<ItemStack> {
+        let (uuid, _) = self.standing(living.entity())?;
+        let hand = match slot {
+            crate::platform::EquipmentSlot::MainHand => Hand::Main,
+            crate::platform::EquipmentSlot::OffHand => Hand::Off,
+            _ => panic!("{slot:?}"),
+        };
+        let at = self.hand_slot(uuid, hand)?;
+        let held = self.fake.players.get(uuid)?.slots.get(&at)?.clone();
+        let creative = self
+            .player(uuid)
+            .is_some_and(|p| crate::glue::items::creative(self, p));
+        if creative {
+            return Some(held);
+        }
+        let level = self.fake.level.level();
+        let left = self
+            .item_stack_hurt_and_break(&held, level, amount, None)
+            .ok()?;
+        self.living_set_hand_item(living, hand, left.clone()).ok()?;
+        left
+    }
+
+    fn living_swing(
+        &mut self,
+        _: crate::platform::LivingRef,
+        hand: Hand,
+        send_to_self: bool,
+    ) -> bool {
+        self.swings.push((hand, send_to_self));
         true
     }
 
@@ -4100,10 +4141,16 @@ impl PlayerInventoryBackendMut for TestServer {
         if slot > 42 {
             return Err(crate::platform::PlayerDataRefusal::SlotOutOfRange { slot, last: 42 });
         }
+        // The fake keeps `ItemPlace`'s numbers.
+        let slot = match slot {
+            36..=39 => slot as i32 + 64,
+            40 => -106,
+            _ => slot as i32,
+        };
         let slots = &mut self.fake.players.get_mut(player.uuid()).unwrap().slots;
         match stack {
-            Some(stack) => slots.insert(slot as i32, stack),
-            None => slots.remove(&(slot as i32)),
+            Some(stack) => slots.insert(slot, stack),
+            None => slots.remove(&slot),
         };
         Ok(())
     }

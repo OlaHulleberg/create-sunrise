@@ -578,7 +578,8 @@ pub(crate) fn printed_deployer(saved: &Compound) -> Compound {
     })
 }
 
-fn deployer_of(c: &Compound) -> Option<deployer::Deployer> {
+/// The deployer [`deployer_to_tag`] saved.
+pub(crate) fn deployer_of(c: &Compound) -> Option<deployer::Deployer> {
     let mut c = c.clone();
     if let Some(Tag::IntArray(mut v)) = c.remove(&"Values".into()) {
         v.splice(..0, [0; 3]);

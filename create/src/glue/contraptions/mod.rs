@@ -119,6 +119,7 @@ pub(crate) mod interface;
 pub(crate) mod kept;
 mod landed_on;
 pub(super) mod lifts;
+pub(crate) mod lost_hands;
 pub(crate) use lifts::hanging_rope;
 pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
@@ -205,6 +206,11 @@ impl Subsystem for Contraptions {
         mounted_menu::forget();
         carried::forget();
         kept::forget();
+        lost_hands::forget();
+    }
+
+    fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        lost_hands::world_save_start(&*overworld.host);
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
