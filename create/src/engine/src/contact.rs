@@ -1267,8 +1267,10 @@ pub struct Trail {
     over: bool,
     /// The number of the place where they last were all the way back.
     reached: Option<usize>,
-    /// Ticks since the server first put them back from a place they had not been back at since,
-    /// while it is not done with that.
+    /// The least they had to go when the server put them back.
+    least: Option<f64>,
+    /// Ticks since the server first put them back from a place they had not been back at since, or
+    /// with less to go than ever, while it is not done with that.
     trying: usize,
     /// Ticks since the server last had them elsewhere.
     calm: usize,
@@ -1373,7 +1375,11 @@ impl Trail {
                 self.wait = STAYS;
             }
             // The server took them being back: something stopped them again.
-            if self.reached.take_if(|r| number >= *r).is_some() {
+            let took = self.reached.take_if(|r| number >= *r).is_some();
+            let goes = off(now, left);
+            let least = self.least.filter(|_| self.trying > 0);
+            self.least = Some(least.map_or(goes, |l| l.min(goes)));
+            if took || least.is_some_and(|l| goes < l - 1.0) {
                 self.trying = 0;
             }
             self.trying = self.trying.max(1);
@@ -3014,6 +3020,31 @@ mod tests {
             told.push_back(on.map_or(now, |[hop, _]| hop));
             t.went(told[tick], way(tick + 1), true);
         }
+    }
+
+    #[test]
+    fn a_player_put_back_goes_on_as_long_as_they_have_less_to_go_each_time() {
+        // For how long they try, `nearer` every 30 ticks.
+        let tries = |nearer: f64| {
+            let mut t = Trail::default();
+            let x = |tick: usize| [tick as f64, 64.0, 0.0];
+            (0..60).for_each(|tick| t.went(x(tick), x(tick + 1), true));
+            let left = x(60);
+            let mut tick = 0;
+            while tick < 80 {
+                let to = nearer * (tick / 30) as f64;
+                let back = tick % 3 == 0;
+                let now = if back { x(30 + to as usize) } else { left };
+                if t.resumes(now).is_none() {
+                    break;
+                }
+                t.went(now, left, true);
+                tick += 1;
+            }
+            tick
+        };
+        assert!(tries(0.0) <= TRIES + STAYS, "no nearer: {}", tries(0.0));
+        assert_eq!(tries(10.0), 80);
     }
 
     #[test]

@@ -28,6 +28,7 @@ use create_engine::contact::{
     self, Body, Candidate, Contact, Ridden, Seat, Spot, Structure, Surface, Taker,
 };
 use create_engine::package_entity;
+use create_engine::rejoin::Puts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -662,14 +663,12 @@ struct Back {
     carrier: Option<u32>,
     place: [f64; 3],
     held: Option<[f64; 3]>,
-    /// The ticks they are put there still, as places they were sent to before may yet come.
-    put: Option<u8>,
+    puts: Puts,
     /// The ticks left, should the server say no more.
     ticks: u16,
 }
 
 const HELD_BACK: u16 = 600;
-const PUT_BACK: u8 = 10;
 
 /// How many ticks the place a player is let off at may come after the word of it.
 const LET_OFF: u8 = 20;
@@ -1196,7 +1195,10 @@ fn tell_place(host: &mut dyn ClientHost, on: Option<(u32, [f64; 3])>) {
 /// (`rejoin::PLACE`), or that they wait for none any more.
 pub fn comes_back(data: &[u8]) {
     let Some((carrier, place)) = super::rejoin::decode(data) else {
-        BACK.set(None);
+        BACK.set(BACK.get().and_then(|b| {
+            let puts = b.puts.let_go()?;
+            Some(Back { puts, ..b })
+        }));
         return;
     };
     let last = BACK.get();
@@ -1204,7 +1206,7 @@ pub fn comes_back(data: &[u8]) {
         carrier: Some(carrier).filter(|c| *c != 0),
         place,
         held: last.and_then(|b| b.held),
-        put: last.and_then(|b| b.put),
+        puts: last.map_or_else(Puts::default, |b| b.puts.told()),
         ticks: HELD_BACK,
     }));
 }
@@ -1221,26 +1223,24 @@ fn hold_back(host: &mut dyn ClientHost, me: EntityRef, told: [f64; 3]) -> [f64; 
     }
     let near = |at: &[f64; 3]| (0..3).all(|i| (at[i] - told[i]).abs() < 1.0);
     let at = back.held.filter(near).unwrap_or(told);
-    if back.put.is_none() {
+    if !back.puts.begun() {
         let _ = me.set_pos(&mut *host, at);
         let _ = me.set_delta_movement(&mut *host, [0.0; 3]);
         back.held = Some(at);
     }
     BACK.set(Some(back));
-    if back.put.is_none() { at } else { told }
+    if back.puts.begun() { told } else { at }
 }
 
 /// Where the client's player goes on `carrier`'s structure `s`, if they come back to it, and
 /// whether for the first time.
 fn put_back(carrier: u32, s: &Structure<'_>, walks: bool) -> Option<([f64; 3], bool)> {
     let mut back = BACK.get().filter(|b| b.carrier == Some(carrier))?;
-    let first = back.put.is_none();
-    let ticks = back.put.unwrap_or(PUT_BACK);
-    if ticks == 0 || (walks && !first) {
+    let first = !back.puts.begun();
+    if !back.puts.tick(walks) {
         BACK.set(None);
         return None;
     }
-    back.put = Some(ticks - 1);
     BACK.set(Some(back));
     let place = Spot {
         at: back.place,
@@ -1351,7 +1351,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     };
     let told = hold_back(host, me, told);
     let hopped = HOPPED.take();
-    let onward = ONWARD.take().filter(|_| BACK.get().is_none());
+    // Sent back along their way since they were put on it, they go on along it.
+    let rides = BACK.get().is_none_or(|b| b.puts.begun() && hopped);
+    let onward = ONWARD.take().filter(|_| rides);
     let feet = onward.map_or(told, |(at, _)| at);
     if let Some((at, velocity)) = onward {
         let _ = me.set_pos(&mut *host, at);
@@ -1399,7 +1401,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let (p, drawn) = place(host, (&shape_key, &turn_key), near[i], now, Some(l))?;
             (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((p, (l.at, l.rotation)))
         });
-        let free = !spectating && BACK.get().is_none() && own.is_alive(&*host) == Some(true);
+        let free = !spectating && rides && own.is_alive(&*host) == Some(true);
         if let Some((p, (at, turn))) = drawn.filter(|_| free)
             && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
         {
@@ -1476,7 +1478,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 SEAT.set(Some((carrier.id(), seat.off)));
             }
         }
-        let back = drawn.then(|| put_back(carrier.id(), &s, walks)).flatten();
+        let puts = drawn && !(rides && hopped);
+        let back = puts.then(|| put_back(carrier.id(), &s, walks)).flatten();
         if let Some((put, first)) = back {
             let _ = me.set_pos(&mut *host, put);
             let velocity;
@@ -1485,9 +1488,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let _ = me.set_on_ground(&mut *host, true);
             touching.insert(me.id(), 0);
             HELD.set(Some(carrier.id()));
-            TRAIL.take();
             stands = Some((carrier.id(), s.spot_of(put)));
             if first {
+                TRAIL.take();
                 crate::glue::net::send_to_server(host, super::rejoin::PLACED, &[]);
             }
         }
@@ -1613,7 +1616,6 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         && !spectating
         && seen.values().any(|s| s.touching.get(&me.id()) == Some(&0));
     let left = me.position(&*host).unwrap_or(feet);
-    let told = if BACK.get().is_some() { left } else { told };
     TRAIL.with_borrow_mut(|t| t.went(told, left, carried));
     STOOD.set(seen);
     tell_place(host, stands.filter(|_| !spectating));
@@ -1882,12 +1884,17 @@ mod tests {
                 let on = [31.5, 73.0, 0.5];
                 assert_eq!(structure.spot_of(on), place, "as it is told back");
                 assert_eq!(put_back(7, &structure, false), Some((on, true)));
-                assert_eq!(put_back(7, &structure, false), Some((on, false)));
+                // Loading, it makes up for many ticks before the server lets go of them.
+                for _ in 0..30 {
+                    assert_eq!(put_back(7, &structure, false), Some((on, false)));
+                }
+                comes_back(&[]);
+                assert_eq!(put_back(7, &structure, false), Some((on, false)), "let go");
                 assert_eq!(put_back(7, &structure, true), None, "walks");
                 assert!(BACK.get().is_none());
                 told(0);
                 comes_back(&[]);
-                assert!(BACK.get().is_none(), "let go");
+                assert!(BACK.get().is_none(), "never put");
             },
         );
     }

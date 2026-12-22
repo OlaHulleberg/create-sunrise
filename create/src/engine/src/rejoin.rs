@@ -228,6 +228,55 @@ fn distance(a: V, b: V) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
 }
 
+/// Ticks a client goes on putting its player on their structure once the server let go of them: the
+/// last places it had them at may yet come.
+const PUT: u8 = 10;
+
+/// A client's player put on the structure they come back to, tick after tick. As long as the server
+/// has not let go it may send them back to where it held them, however many ticks a loaded client
+/// makes up for meanwhile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Puts {
+    begun: bool,
+    /// The ticks left since the server let go.
+    left: Option<u8>,
+}
+
+impl Puts {
+    /// Whether they were put on it.
+    pub fn begun(self) -> bool {
+        self.begun
+    }
+
+    /// The server tells of a structure: after it let go, they come back anew.
+    #[must_use]
+    pub fn told(self) -> Puts {
+        if self.left.is_some() {
+            Puts::default()
+        } else {
+            self
+        }
+    }
+
+    /// The server lets go; none if they were never put on it.
+    pub fn let_go(self) -> Option<Puts> {
+        self.begun.then_some(Puts {
+            begun: true,
+            left: self.left.or(Some(PUT)),
+        })
+    }
+
+    /// Whether they are put on it this tick; `walks`: they move by themselves.
+    pub fn tick(&mut self, walks: bool) -> bool {
+        if self.left == Some(0) || (walks && self.begun) {
+            return false;
+        }
+        self.begun = true;
+        self.left = self.left.map(|n| n - 1);
+        true
+    }
+}
+
 /// The structure of a player who came back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Found {
@@ -620,6 +669,23 @@ mod tests {
         }
         assert_eq!(w.step(on, false), Step::Tell);
         assert_eq!(w.step(on, true), Step::Done);
+    }
+
+    #[test]
+    fn a_client_puts_its_player_on_their_structure_until_the_server_let_go() {
+        let mut puts = Puts::default();
+        assert_eq!(puts.let_go(), None, "never put on it");
+        assert!(puts.tick(true), "the first time, walking too");
+        // A client that loads makes up for many ticks before the server hears of it.
+        assert!((0..100).all(|_| puts.tick(false)));
+        assert_eq!(puts.told(), puts, "told again");
+        puts = puts.let_go().unwrap();
+        assert!(puts.begun());
+        assert_eq!(puts.told(), Puts::default(), "another one");
+        let left = (0..100).take_while(|_| puts.tick(false)).count();
+        assert_eq!(left, usize::from(PUT));
+        let mut puts = Puts::default();
+        assert!(puts.tick(false) && !puts.tick(true), "walks");
     }
 
     #[test]
