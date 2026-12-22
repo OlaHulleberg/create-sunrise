@@ -971,6 +971,8 @@ selection, range, motion and the held stack. The full contract is in [mechanical
 Each offset coordinate must be finite and in `[-1.0, 2.0]`; `register_point` refuses any other with
 `RegisterPointError::InvalidOffset`. `.with_offset` overrides `.with_top_face()`, and `.with_top_face()` clears an
 offset. Java subclasses can also return any vector and point the claw in another direction; here the claw points down.
+The offset is fixed along the world's axes and doesn't turn with the block's facing: keep x and z at 0.5 for a block
+that can be turned.
 
 ```rust
 use create::api::arms::{Input, InteractionPoint, register_point};

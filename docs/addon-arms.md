@@ -66,7 +66,9 @@ literals, so fields added later don't break your code.
   clears `top_face` and `.with_top_face` clears any offset.
 - **Difference from Java:** a Java point overrides `getInteractionPositionVector` and
   `getInteractionDirection` freely; here the aim is one of the block's centre, its top face
-  or a bounded block-local offset, and the claw always points down.
+  or a bounded block-local offset, and the claw always points down. The offset is fixed along
+  the world's axes: it doesn't turn with the block's facing, where a Java point can read its
+  state. Keep x and z at 0.5 for a block that can be turned (#1369).
 
 ## Scope
 
