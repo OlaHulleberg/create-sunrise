@@ -30,6 +30,7 @@ pub fn adopt(block: Block, data: &mut Nbt) {
         }
         Block::FactoryGauge => ("GaugePanels", panels(data)),
         Block::StockpileSwitch => return whole_amounts(data),
+        Block::Track => return curves(data),
         // `PlacardBlockEntity.write`, `CopycatBlockEntity.write`.
         Block::Placard => ("PlacardItem", compound(data, "Item")),
         Block::CopycatPanel | Block::CopycatStep => ("CopycatItem", compound(data, "Item")),
@@ -54,6 +55,73 @@ pub fn adopt(block: Block, data: &mut Nbt) {
 }
 
 const FILTER: &str = "Filter";
+
+/// `TrackBlockEntity.writeTurns`: each `BezierConnection` as the port writes one.
+fn curves(data: &mut Nbt) {
+    let Nbt::Compound(c) = data else { return };
+    if let Some(Nbt::List(list)) = c.get_mut("Connections") {
+        for entry in list {
+            if entry.get("Positions").is_some()
+                && entry.get("ends").is_none()
+                && let Some(read) = curve(entry)
+            {
+                *entry = read;
+            }
+        }
+    }
+}
+
+/// `BezierConnection.write`. A track between two slopes is drawn tilted, with its curves' ends
+/// there (`Smoothing`); they are put back as a print does (`restoreToOriginalCurve`: the ends'
+/// height with [`Saved::transformed`](crate::track_curves::Saved::transformed)).
+fn curve(entry: &Nbt) -> Option<Nbt> {
+    let pair = |key: &str| match entry.get(key)? {
+        Nbt::List(l) => <&[Nbt; 2]>::try_from(l.as_slice()).ok(),
+        _ => None,
+    };
+    let mut ends = Vec::new();
+    for tag in pair("Positions")? {
+        // `NBTHelper.readBlockPos`: before 1.20.5 by its axes.
+        match tag.get("Pos")? {
+            Nbt::IntArray(at) if at.len() == 3 => ends.extend(at),
+            old => {
+                for key in ["X", "Y", "Z"] {
+                    ends.push(old.get(key)?.int()?);
+                }
+            }
+        }
+    }
+    let tilted = entry.get("Smoothing").is_some();
+    let mut numbers = Vec::new();
+    for key in ["Starts", "Axes", "Normals"] {
+        for tag in pair(key)? {
+            let Nbt::List(v) = tag.get("V")? else {
+                return None;
+            };
+            let v: Vec<f64> = (v.iter())
+                .filter_map(|v| match v {
+                    Nbt::Double(bits) => Some(f64::from_bits(*bits)),
+                    _ => None,
+                })
+                .collect();
+            let mut v: [f64; 3] = v.try_into().ok()?;
+            if tilted && key == "Axes" {
+                v = crate::bezier::normalize([v[0], 0.0, v[2]]);
+            }
+            numbers.extend(v.map(|v| Nbt::Double(v.to_bits())));
+        }
+    }
+    let is = |key: &str| matches!(entry.get(key), Some(Nbt::Byte(v)) if *v != 0);
+    let mut out = vec![("ends", Nbt::IntArray(ends)), ("curve", Nbt::List(numbers))];
+    out.extend(entry.get("Material").map(|m| ("Material", m.clone())));
+    if is("Girder") {
+        out.push(("Girder", Nbt::Byte(1)));
+    }
+    if !is("Primary") {
+        out.push(("Primary", Nbt::Byte(0)));
+    }
+    Some(Nbt::compound(out))
+}
 
 /// `ThresholdSwitchBlockEntity.writeCommon` writes its whole amounts as floats.
 fn whole_amounts(data: &mut Nbt) {
@@ -268,6 +336,96 @@ mod tests {
         let mut motor = Nbt::compound([("ScrollValue", Nbt::Int(5))]);
         adopt(Block::CreativeMotor, &mut motor);
         assert_eq!(motor, Nbt::compound([("ScrollValue", Nbt::Int(5))]));
+    }
+
+    fn vectors(vs: [[f64; 3]; 2]) -> Nbt {
+        let v = |v: [f64; 3]| Nbt::List(v.map(|v| Nbt::Double(v.to_bits())).to_vec());
+        Nbt::List(vs.map(|a| Nbt::compound([("V", v(a))])).to_vec())
+    }
+
+    /// A `BezierConnection` as Java's `write` gives it: a rise of one to the east, 8 blocks long.
+    fn java_curve(primary: bool, girder: bool) -> BTreeMap<String, Nbt> {
+        let at = |p: [i32; 3]| Nbt::compound([("Pos", Nbt::IntArray(p.to_vec()))]);
+        let up = [0.0, 1.0, 0.0];
+        let entry = Nbt::compound([
+            ("Girder", Nbt::Byte(i8::from(girder))),
+            ("Primary", Nbt::Byte(i8::from(primary))),
+            ("Positions", Nbt::List(vec![at([0; 3]), at([8, 1, 0])])),
+            ("Starts", vectors([[1.0, 0.0, 0.5], [8.0, 1.0, 0.5]])),
+            ("Axes", vectors([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]])),
+            ("Normals", vectors([up, up])),
+            ("Material", text("create:andesite")),
+        ]);
+        let Nbt::Compound(entry) = entry else {
+            unreachable!()
+        };
+        entry
+    }
+
+    fn read_curves(list: Vec<Nbt>) -> Vec<Nbt> {
+        let mut data = Nbt::compound([("Connections", Nbt::List(list))]);
+        adopt(Block::Track, &mut data);
+        match data.get("Connections") {
+            Some(Nbt::List(l)) => l.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn javas_curves_are_read_as_the_ports_entries() {
+        let numbers = |starts: [[f64; 3]; 2]| {
+            let (axes, up) = ([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], [0.0, 1.0, 0.0]);
+            let all = [starts, axes, [up, up]].concat().concat();
+            Nbt::List(all.iter().map(|v| Nbt::Double(v.to_bits())).collect())
+        };
+        let port = |starts, more: &[(&'static str, Nbt)]| {
+            let own = [
+                ("ends", Nbt::IntArray(vec![0, 0, 0, 8, 1, 0])),
+                ("curve", numbers(starts)),
+                ("Material", text("create:andesite")),
+            ];
+            Nbt::compound(own.into_iter().chain(more.iter().cloned()))
+        };
+        let flat = [[1.0, 0.0, 0.5], [8.0, 1.0, 0.5]];
+        let drawn = Nbt::Compound(java_curve(true, false));
+        let copy = Nbt::Compound(java_curve(false, true));
+        let own = port(flat, &[]);
+        let copied = port(flat, &[("Primary", Nbt::Byte(0)), ("Girder", Nbt::Byte(1))]);
+        let read = read_curves(vec![drawn, copy, own.clone()]);
+        assert_eq!(read, [own.clone(), copied, own.clone()]);
+        // Places as the game wrote them before 1.20.5.
+        let mut old = java_curve(true, false);
+        let at = |x, y, z| {
+            let at = [("X", Nbt::Int(x)), ("Y", Nbt::Int(y)), ("Z", Nbt::Int(z))];
+            Nbt::compound([("Pos", Nbt::compound(at))])
+        };
+        let ends = Nbt::List(vec![at(0, 0, 0), at(8, 1, 0)]);
+        old.insert("Positions".into(), ends);
+        assert_eq!(read_curves(vec![Nbt::Compound(old)]), [own]);
+        // Tilted at its first end, between two slopes: its axis lies flat again.
+        let raised = [[1.0, 0.125, 0.5], [8.0, 1.0, 0.5]];
+        let mut tilted = java_curve(true, false);
+        tilted.insert("Starts".into(), vectors(raised));
+        let axis = crate::bezier::normalize([1.0, 0.125, 0.0]);
+        tilted.insert("Axes".into(), vectors([axis, [-1.0, 0.0, 0.0]]));
+        let v = |v| Nbt::compound([("V", Nbt::Int(v))]);
+        tilted.insert("Smoothing".into(), Nbt::List(vec![v(2), v(0)]));
+        assert_eq!(
+            read_curves(vec![Nbt::Compound(tilted)]),
+            [port(raised, &[])]
+        );
+        // What isn't as Java writes it stays, for the port to leave out.
+        for key in ["Positions", "Starts", "Axes", "Normals"] {
+            for odd in [Nbt::Int(3), Nbt::List(vec![]), vectors([[0.0; 3]; 2])] {
+                let mut entry = java_curve(true, false);
+                if key != "Positions" && odd == vectors([[0.0; 3]; 2]) {
+                    continue;
+                }
+                entry.insert(key.into(), odd);
+                let entry = Nbt::Compound(entry);
+                assert_eq!(read_curves(vec![entry.clone()]), [entry], "{key}");
+            }
+        }
     }
 
     #[test]
