@@ -83,6 +83,95 @@ the funnel and the two landings on a standing holder were played again in both m
 
 Checks (Rust 1.99.1): the SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1691 and 4 (8 ignored), engine 2091 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
 
+## Curves under plain tracks, in schematics and far away (branch `fix/curve-leftovers`, #1330, #1354, #1314, #1275, #1195), in game on Dev `814d486`
+
+Causes, each seen in game on main `6a94ac50` first:
+
+- **#1330.** Setting a plain track over the end of a curve left the curve, and the next load turned the track back to hold it. `TrackBlock.onRemove` takes the curve without drops; so do we now, also where the track that draws it is in a
+  chunk that isn't loaded, or its data isn't read yet.
+- **#1354.** A track whose only curve was joined by a later print in 0.2.6 lists none, so its data was never looked at, and the curve it still drew was lost at the first opening. It is now taken from what the track drew, if both ends hold
+  curves. A track that goes in the tick it was given its data dropped a curve that leads to a track across it; it now goes by the same rule as a load.
+- **#1314.** A schematic had a curve only at the end that draws it, so an area with only the other end lost it. Saved schematics now have it at both ends, as Create's do. Files saved before can't be mended: the curve isn't in them.
+  A curve is charged at the end that draws it or, where that isn't printed with it, at the far end: Create gives that one for nothing (the review printed a far end for 1 track and broke 14 out of it). A curve no player could lay is left
+  out of a print (`Saved::can_be_laid`): one of 100,000 blocks in a handmade file froze the server when it was broken. It is asked once the curve lies on the print's grid, which can part two lines that met nearby.
+  Where a file's two ends disagree, the curve charged is the one laid. Both were played by the review (single player; the payment table on a server too), and 14,983,200 curves the placement rules accept at 32 and 128 blocks all pass the check.
+- **#1275.** The API does let a mod say how far a block entity is drawn. Tracks use it: 192 blocks, as Create.
+
+Played with scripts `sb.py`, `far.py`, `oldw.py`, `legs.py`, `cut.py`, `mig.py`, `view.py`, `perf.py` in `/root/orch/rig-curve8`, checks passed in single player / on a dedicated server with a joined client:
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| A plain track over a curve's far end, then over the end that draws it; saved, killed, opened, closed, opened | 11 / 11 of 22 | 22 / 22 |
+| The same with only the far end's chunk loaded, then killed | 1 / 1 of 2 | 2 / 2 |
+| Three curves joined late in 0.2.6, `railway.nbt` taken away; opened, one ended, killed, opened, closed, opened | 9 / 9 of 19 | 19 / 19 |
+| The quill (by its clicks) on a curve's far end, printed beside a plain track, broken, killed, opened; and a track gone in the tick it was placed, its far end across, holding, plain, and a plain track over it | 4 / 4 of 10 | 10 / 10 |
+| A junction's four curves in eight layouts by eight cannons, counted live, on disk and after a reopening | 34 / 34 of 36 | 36 / 36 |
+| Curves laid by hand in 0.2.6 and in 0.2.7, one broken; opened, killed, opened, a plain track over an end, closed, opened | 21 / 21 of 24, each | 24 / 24, each |
+| Curves 40, 80, 120 and 180 blocks away (screenshots) | only the one at 40 | all four |
+
+**Frame time** with 256 curves 70 to 190 blocks away, all in view, single player, two runs of three each, other programs running: 1.1 to 1.6 ms of CPU a frame on main, which draws almost none of them, 6.8 to 9.1 ms on the fix: about 0.025 ms a
+curve drawn. With 5,000 plain tracks added: 1.8 to 3.0 and 9.1 to 10.2 ms.
+Those curves are 4 by 4 blocks. The review measured 16 by 16 ones at about 0.09 ms each: 24 to 27 ms a frame for 256 in view, 3 to 5 on 0.2.7, on a busy machine. The port builds each curve once; the rest is the game drawing the kept pieces.
+
+**#1195 doesn't happen on main any more:** 7 returns to a parked train (2 reopenings in each mode, 3 joins of a running server) all came back seated with the train drawn. On a join the very first picture can lack the train; a second later it
+is there.
+
+All fix numbers are from the final build, in both modes; only tests changed after it.
+The server's own save (`/create_debug schematic save`) holds both ends too: read from its files with `be.py`, as no test reaches that call. The three late curves were made in 0.2.6 with `/setblock` and a print's data written by hand, not by a cannon.
+
+Tests: each part taken out fails at least one, but for that call and the drawing distance's hook, which only the game shows. On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1658 mod, 2089 engine, 76 create-data and 173 fuzz, 0 failed.
+
+**Seen, not changed:** a schematic printed turned or mirrored joins its curves, but its track blocks keep the direction they were saved with, so the ends lie across the curve (the same on main; `TrackBlock.rotate` and `mirror` turn them).
+
+**Not played:** addon track materials (a test covers their plain tracks), other dimensions, the quill's settings answer with very many curves on one track.
+
+## Addon API: arm interaction point offset (branch `feat/api-arm-point-offset`, cs-bes.5), in game on Dev `814d486`
+
+`create::api::arms::InteractionPoint` gains `.with_offset([x, y, z])` and a public `offset: Option<[f32; 3]>`:
+an explicit block-local aim position from the block's `[0, 0, 0]` corner, such as `[0.5, 1.0 / 16.0, 0.5]`
+for 1/16 above the bottom. The offset reaches `create_engine::arm::Kind::Addon`, `Point::interaction` and the arm's
+target angles, and saved arm points reload through their point type id with it intact. Each coordinate must be
+finite and in `[-1.0, 2.0]` (one block of margin around the block); `register_point` refuses any other offset with
+the new non-exhaustive `RegisterPointError::InvalidOffset` before touching an earlier registration. `.with_offset`
+clears `top_face` and `.with_top_face` clears `offset`. `Offset` stores canonical `f32` bits and maps `-0.0` to
+`0.0` so `Kind` and `Point` keep `Eq` and `Hash`. See `docs/addon-arms.md` and `docs/addon-api.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (`b62e837`) | Here |
+|---|---|
+| `ArmInteractionPoint.getInteractionPositionVector` returns the block centre with `getInteractionDirection` `DOWN`; `TopFaceArmInteractionPoint` returns the lower corner plus `[0.5, 1.0, 0.5]`; Java subclasses override both methods freely | Default centre or `.with_top_face()` as before; `.with_offset([x, y, z])` aims at a bounded block-local offset and still points down (a documented difference from arbitrary Java subclasses); `register_point` validates finite `[-1.0, 2.0]` coordinates |
+| `getTargetAngles` caches angles from the overridden position vector; an arm's saved points keep their type and relative position | `Point::interaction` and `Angles::new` use the offset; `arm_to_tag`/`arm_from_tag` keep and restore it through the registered block id |
+
+Checks on this worktree at main `186ad63d` (Rust 1.99.1; Dev `814d486`): `create/` fmt
+(`cargo fmt --all -- --check`), clippy (`--all-targets --locked -- -D warnings`), test `--locked` (1681 passed,
+4 doctests passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy
+(`--all-targets --locked -- -D warnings`) and tests (`--locked`, 2089 + 1 passed); `tools/create-fuzz/rust` fmt,
+clippy (`--release --all-targets --locked -- -D warnings`) and tests (`--release --locked`, 173 + 1 passed);
+`create-data` and generated data are untouched and were not rerun. Tests cover the builder clearing the opposite
+aim, boundary and invalid (`NaN`/infinite/out-of-range) offsets, bit canonicalisation, the API error text,
+`Point::interaction` and arm angles using the offset, invalid re-registration keeping the previous point, and
+saved-arm round trips (`api::arms::tests`, `create_engine`'s `arm::tests`,
+`glue::logistics::arms::hardening_tests::addon_point_offset_aims_and_survives_saving`). The existing arm, point
+and tooltip tests still pass.
+
+In game on Dev `814d486` (`native-814d486-8efef8b63a71`), single-player creative world `arm-offset` with the
+local `arm-offset` probe (`armprobe:board`, a `minecraft:white_carpet`-template block registered with
+`.with_offset([0.5, 1.0 / 16.0, 0.5])`): a creative-motor-driven cog powered an arm at `[11, 201, 11]` with a saved
+output point at the board `[11, 201, 13]` and a depot input at `[13, 201, 11]` holding three iron ingots. The probe
+logged `insert commit pos=[11, 201, 13] item=Some("minecraft:iron_ingot") count=3 total=3`; later single and 30-item
+deliveries reached total 35. The screenshot `arm-offset-probe.png` showed the claw aimed down at the board's
+1/16-high top surface. No panic or error beyond the usual narrator warning; the client quit cleanly.
+
+Played in the review with another probe, in single player and on a dedicated server with a joined client: 13 arms on
+floor and ceiling (the low board, no offset, a corner, aims at the limits and on the arm's own axis), 20 of 20 ingots
+delivered in each, saved, reopened and killed; arms turned on a bearing, driven on a train and copied with `/clone`;
+four bad offsets refused and logged. The server works out the angles and sends them. After a kill an arm and a target
+across a chunk border can disagree by what it carried, as the game writes the two chunks at different moments.
+
+Not played: a schematic's print, a save from before an offset changed, a hanging arm on a moving structure.
+`./run.sh fuzz check` was not run.
+
 ## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
 
 - **A deployer's overflow with a gap was doubled.** Hoppers and arms took from the list with its gaps closed and wrote back by position. Both now take from the slot the stack stands in, by one rule (`take_overflow`).
@@ -7157,7 +7246,7 @@ a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emeral
 
 Not right yet, seen here and the same before:
 
-- (Since fixed, see `fix/landing` at the top.) Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
+- Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
   timer, smart pipe, clipboard and valve handle; on their own kind at least the lever, placard and repeater. Create's
   `addBlocksToWorld` drops a block only where it has no collision shape and what stands there has one, so of these only the
   lever on stone should.

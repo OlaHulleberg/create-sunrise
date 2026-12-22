@@ -1739,6 +1739,37 @@ impl CreateWorld {
         )
     }
 
+    /// Whether a track holding curves (`HAS_BE`) is made one that holds none by the change from
+    /// `old` to `new`.
+    pub fn loses_curves(&self, old: u32, new: u32) -> bool {
+        let track = |s| self.table.get(s).filter(|(b, _)| *b == Block::Track);
+        let portal = |i: &StateInfo| i.track.is_some_and(crate::track::TrackShape::is_portal);
+        track(old).is_some()
+            && self.table.has_block_entity(old)
+            && track(new).is_some_and(|(_, i)| !portal(i))
+            && !self.table.has_block_entity(new)
+    }
+
+    /// What stands at `pos` for the end of a curve that runs along `axis` there, its column in.
+    pub fn curve_end(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+        axis: crate::bezier::Vec3,
+    ) -> crate::track_curves::CurveEnd {
+        use crate::track_curves::CurveEnd::{Gone, Holds, Plain};
+        let state = self.state_at(dim, pos);
+        let shape = state.and_then(|s| match self.table.get(s)? {
+            (Block::Track, info) => info.track,
+            _ => None,
+        });
+        match (state, shape) {
+            (Some(s), Some(t)) if t.is_portal() || self.table.has_block_entity(s) => Holds,
+            (_, Some(t)) if t.runs_along(axis) => Plain,
+            _ => Gone,
+        }
+    }
+
     /// Level entity registration survives state changes and same-entity recolouring.
     fn register_block_entity(&mut self, dim: usize, pos: [i32; 3], old: u32, new: u32) {
         let retains = self.table.has_block_entity(new)
@@ -2535,11 +2566,19 @@ impl CreateWorld {
         if !self.dims[dim].analog_levels.is_empty() {
             self.dims[dim].analog_levels.remove(&pos);
         }
-        // A track that is gone takes its curves (`TrackBlockEntity.removeInboundConnections`).
+        // `TrackBlock.onRemove`: a track that is gone takes its curves; a plain one in its place
+        // too, without drops (`cancelDrops`).
         let track = |s: u32| self.table.get(s).is_some_and(|(b, _)| b == Block::Track);
-        if track(old) && !track(new) && self.dims[dim].track_curves.at.contains_key(&pos) {
+        let plain = self.loses_curves(old, new);
+        if (track(old) && !track(new) || plain) && self.dims[dim].track_curves.at.contains_key(&pos)
+        {
             let d = &mut self.dims[dim];
-            for p in d.track_curves.remove_at(pos).into_iter().chain([pos]) {
+            let others = if plain {
+                d.track_curves.take_at(pos)
+            } else {
+                d.track_curves.remove_at(pos)
+            };
+            for p in others.into_iter().chain([pos]) {
                 d.unsaved.push((p[0] >> 4, p[2] >> 4));
             }
         }
@@ -10793,6 +10832,68 @@ mod tests {
             for [x, _, z] in at {
                 let column = (x >> 4, z >> 4);
                 assert!(d.unsaved.contains(&column), "case {n}: both ends change");
+            }
+        }
+    }
+
+    /// #1330: `TrackBlock.onRemove`.
+    #[test]
+    fn a_plain_track_over_an_end_takes_its_curves_without_drops() {
+        let at = [[0, 64, 0], [20, 64, 8]];
+        const TURN: u32 = 10;
+        const PLAIN: u32 = 11;
+        const PORTAL: u32 = 12;
+        const WET: u32 = 13;
+        let states = [
+            [("shape", "zo"), ("turn", "true"), ("waterlogged", "false")],
+            [("shape", "zo"), ("turn", "false"), ("waterlogged", "false")],
+            [("shape", "tn"), ("turn", "false"), ("waterlogged", "false")],
+            [("shape", "zo"), ("turn", "true"), ("waterlogged", "true")],
+        ];
+        for (new, end, goes) in [
+            (PLAIN, 0, true),
+            (PLAIN, 1, true),
+            (PORTAL, 0, false),
+            (WET, 1, false),
+        ] {
+            let states = states.map(|props| ("create:track", props.into_iter()));
+            let mut w = CreateWorld::new(StateTable::new(TURN, states.into_iter()));
+            for pos in at {
+                w.block_changed(0, pos, 0, TURN);
+            }
+            let curve = crate::track_curves::Saved {
+                from: at[0],
+                to: at[1],
+                starts: [[0.5, 64.0, 1.0], [20.0, 64.0, 8.5]],
+                axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+                material: crate::track::STOCK_MATERIAL.to_owned(),
+            };
+            w.dims[0].track_curves.add(curve.clone());
+            w.dims[0].unsaved.clear();
+            w.block_changed(0, at[end], TURN, new);
+            let d = &w.dims[0];
+            let case = format!("{new} over end {end}");
+            assert_eq!(d.track_curves.connected(at[0], at[1]), !goes, "{case}");
+            assert!(d.track_curves.dropped.is_empty(), "{case}");
+            let taken: &[_] = if goes {
+                std::slice::from_ref(&curve)
+            } else {
+                &[]
+            };
+            assert_eq!(d.track_curves.taken, taken, "{case}");
+            assert_eq!(d.unsaved.len(), if goes { 2 } else { 0 }, "{case}");
+            if goes {
+                // The other end is made plain by the port itself, and a curve laid after stays.
+                w.dims[0].track_curves.taken.clear();
+                w.block_changed(0, at[1 - end], TURN, PLAIN);
+                assert!(w.dims[0].track_curves.taken.is_empty(), "{case}");
+                for pos in at {
+                    w.block_changed(0, pos, PLAIN, TURN);
+                }
+                w.dims[0].track_curves.add(curve);
+                assert!(w.dims[0].track_curves.connected(at[1], at[0]), "{case}");
             }
         }
     }

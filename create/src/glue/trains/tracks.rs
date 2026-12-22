@@ -942,12 +942,19 @@ fn pay_item(
 /// sleeper segment but the last, and two metal girders beside it on a girder curve.
 pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
-    let dropped = with_world(|w| {
+    let (dropped, taken) = with_world(|w| {
         w.settle_moves();
-        std::mem::take(&mut w.dims[dim].track_curves.dropped)
+        let curves = &mut w.dims[dim].track_curves;
+        (
+            std::mem::take(&mut curves.dropped),
+            std::mem::take(&mut curves.taken),
+        )
     })
     .unwrap_or_default();
     let any = !dropped.is_empty();
+    for s in taken {
+        take_up_both_ends(lv, &s);
+    }
     for s in dropped {
         take_up_both_ends(lv, &s);
         spawn_curve_items(lv, &s);
@@ -1133,6 +1140,11 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
     with_world(|w| w.dims[dim].track_curves.lazy_tick(|p| loaded.contains(&p)));
     lay_fake_track(lv);
     drop_curves(lv);
+    let came: Vec<[i32; 3]> = LOADED.with_borrow(|l| {
+        let here = l.iter().filter(|e| e.0 == dim);
+        here.map(|e| e.1).collect()
+    });
+    take_drawn(lv, &came);
     let changed = with_world(|w| {
         let c = &mut w.dims[dim].track_curves.changed;
         if c.is_empty() {
@@ -1145,6 +1157,11 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for pos in changed {
+        // What it loaded may give it curves: a plain track in its place would lose them.
+        if crate::glue::entity_data::unread(dim, pos) && lv.is_loaded(pos) {
+            with_world(|w| w.dims[dim].track_curves.changed.push(pos));
+            continue;
+        }
         let none = with_world(|w| !w.dims[dim].track_curves.at.contains_key(&pos)).unwrap_or(true);
         if none
             && let Some(state) = lv.block_state(pos)
@@ -1293,6 +1310,33 @@ pub(super) fn drawn_unlisted(lv: &ServerLevel<'_>, pos: [i32; 3], lists: &[Saved
         .into_iter()
         .filter(|c| c.from == pos && !lists.iter().any(|l| l.to == c.to))
         .collect()
+}
+
+/// The curves that the tracks at `came` drew when they were saved, for those whose data lists
+/// none: [`drawn_unlisted`] for a track such a curve is the only one of.
+fn take_drawn(lv: &mut ServerLevel<'_>, came: &[[i32; 3]]) {
+    let dim = lv.dim;
+    for &pos in came {
+        let track = lv.block_state(pos).and_then(|s| shape_of(&*lv.host, s));
+        if track.is_none() || crate::glue::entity_data::unread(dim, pos) {
+            continue;
+        }
+        let drawn = drawn_unlisted(lv, pos, &[]);
+        let new = with_world(|w| {
+            let curves = &mut w.dims[dim].track_curves;
+            let had = curves.unsure.len();
+            for c in drawn {
+                if !curves.connected(pos, c.to) {
+                    curves.unsure.insert((pos, c.to));
+                    curves.add(c);
+                }
+            }
+            curves.unsure.len() > had
+        });
+        if new == Some(true) {
+            validate(lv, vec![pos]);
+        }
+    }
 }
 
 /// An end of a curve: its place and the curve's axis there.
@@ -2481,6 +2525,18 @@ fn expand_curve_bounds(bounds: &mut [f32; 6], origin: [i32; 3], endpoints: [[i32
     }
 }
 
+/// `TrackRenderer.getViewDistance`: twice the game's 96 blocks.
+const VIEW_DISTANCE: f64 = 192.0;
+
+/// How far the block entity of `block` is drawn, which others draw `given` blocks away.
+pub(super) fn view_distance(block: &str, given: f64) -> f64 {
+    if block == "create:track" || super::track_materials::is_registered_id(block) {
+        given.max(VIEW_DISTANCE)
+    } else {
+        given
+    }
+}
+
 /// Create's track and signal blocks' part on the kept blocks' block entity: their data is set
 /// when they come in, carried to clients, and drawn there.
 pub struct TrackEntity;
@@ -2556,6 +2612,14 @@ impl BlockEntityPart for TrackEntity {
             super::station_draw::MARK,
         ];
         crate::glue::told::update_tag(event.pos, event.entity.nbt(), keys.into_iter())
+    }
+
+    fn block_entity_view_distance(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntityViewDistanceEvent<'_>,
+    ) {
+        event.distance = view_distance(event.block, event.distance);
     }
 
     fn block_entity_render_bounding_box(

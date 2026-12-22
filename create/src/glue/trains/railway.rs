@@ -291,18 +291,29 @@ impl Subsystem for Trains {
         }
     }
 
-    /// The engine drops them with their track (`removeInboundConnections`): those whose other end
-    /// is a track, or in a column that isn't known yet.
+    /// The engine drops them with their track (`removeInboundConnections`): those that would have
+    /// stayed had the data been read ([`curve_fate`](create_engine::track_curves::curve_fate)).
     fn read_leaving(&self, dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
         if block != create_engine::Block::Track {
             return;
         }
+        use create_engine::track_curves::{CurveEnd, CurveFate, curve_fate};
         with_world(|w| {
             for c in saved::curves_of(tag.get(&CONNECTIONS.into())) {
                 let c = c.read_at(pos);
-                if w.block_at(dim, c.to) == Some(create_engine::Block::Track)
-                    || !crate::glue::column_told(dim, [c.to[0] >> 4, c.to[2] >> 4])
-                {
+                let ends = [
+                    if w.state_at(dim, pos).is_some() {
+                        w.curve_end(dim, pos, c.axes[0])
+                    } else {
+                        CurveEnd::Holds
+                    },
+                    if crate::glue::column_told(dim, [c.to[0] >> 4, c.to[2] >> 4]) {
+                        w.curve_end(dim, c.to, c.axes[1])
+                    } else {
+                        CurveEnd::Away
+                    },
+                ];
+                if curve_fate(ends, Some(true)) != CurveFate::Goes {
                     w.dims[dim].track_curves.add(c);
                 }
             }

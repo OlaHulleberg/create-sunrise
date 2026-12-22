@@ -2606,4 +2606,320 @@ mod tests {
             },
         );
     }
+
+    /// The engine is told of the block at `pos`, as its chunk brings it.
+    fn see(s: &mut TestServer, pos: [i32; 3]) {
+        let state = s.level().block(pos);
+        with_world(|w| w.block_loaded(0, pos, state));
+    }
+
+    /// #1330: a plain track put over a curve's end, whose data was read or not, ends the curve
+    /// without drops; the track that draws it is loaded for that, and its data lists it no more.
+    #[test]
+    fn a_plain_track_over_an_end_ends_the_curve_in_both_tracks_data() {
+        use crate::glue::entity_data::{known, note_loaded, read_keys};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [8, 64, 0];
+        const B: [i32; 3] = [16, 64, 8];
+        const TRACK: create_engine::Block = create_engine::Block::Track;
+        material_world(
+            "glue::trains::track_materials::tests::a_plain_track_over_an_end_ends_the_curve_in_both_tracks_data",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                crate::glue::world::note_level(level, 0);
+                let laid = curve(STOCK_MATERIAL, false).read_at(A);
+                let data = Compound::from([
+                    (
+                        "Connections".into(),
+                        saved::curves_to_nbt(std::slice::from_ref(&laid)),
+                    ),
+                    ("create:fields".into(), Tag::Byte(1)),
+                ]);
+                let shapes = [(A, "xo"), (B, "zo")];
+                for (end, away, unread) in [
+                    (A, false, false),
+                    (A, false, true),
+                    (B, false, false),
+                    (B, true, false),
+                ] {
+                    let case = format!("over {end:?}, away: {away}, unread: {unread}");
+                    with_world(|w| w.dims[0] = Default::default());
+                    crate::glue::entity_data::clear();
+                    crate::glue::forget_columns();
+                    persist::clear();
+                    s.dropped.clear();
+                    for (pos, shape) in shapes {
+                        s.place(pos, &stock(shape, true));
+                        s.set_entity_kind(pos, id);
+                    }
+                    s.entity_data.insert(A, data.clone());
+                    if away {
+                        s.unloaded.insert([0, 0]);
+                        with_world(|w| w.dims[0].track_curves.restore(laid.clone()));
+                    }
+                    let columns = if away {
+                        vec![[1, 0]]
+                    } else {
+                        vec![[0, 0], [1, 0]]
+                    };
+                    for column in columns {
+                        crate::glue::ensure_column_in(&mut s.level(), column);
+                    }
+                    for (pos, _) in shapes {
+                        if !(away && pos == A) {
+                            see(s, pos);
+                        }
+                    }
+                    note_loaded(level, A, TRACK, data.clone());
+                    if !unread && !away {
+                        crate::glue::load_entities(&mut s.level());
+                    }
+                    let shape = shapes.iter().find(|(p, _)| *p == end).unwrap().1;
+                    let old = s.level().block(end);
+                    s.place(end, &stock(shape, false));
+                    let new = s.level().block(end);
+                    let flags = crate::glue::server::update_all();
+                    crate::glue::block_changed(0, end, old, new, flags);
+                    let last = |s: &mut TestServer| {
+                        tracks::drop_curves(&mut s.level());
+                        crate::glue::load_entities(&mut s.level());
+                        tracks::sync(&mut s.level());
+                    };
+                    last(s);
+                    assert!(s.dropped.is_empty(), "{case}");
+                    assert!(s.unloaded.is_empty(), "{case}");
+                    let held = |a, b| with_world(|w| w.dims[0].track_curves.connected(a, b));
+                    assert_eq!(
+                        (held(A, B), held(B, A)),
+                        (Some(false), Some(false)),
+                        "{case}"
+                    );
+                    persist::mark_unsaved(0, [0, 0]);
+                    persist::publish(&mut s.level());
+                    let tag = read_keys(level, A, TRACK, &["Connections"], 1 << 20).unwrap();
+                    let left = saved::curves_of(tag.get(&"Connections".into()));
+                    assert!(left.is_empty(), "{case}");
+                    for (pos, _) in shapes {
+                        let lv = s.level();
+                        let state = lv.block_state(pos).unwrap();
+                        let turn = super::super::property(&*lv.host, state, "turn");
+                        assert_eq!(turn.as_deref(), Some("false"), "{case}: {pos:?}");
+                    }
+                }
+                assert!(!known(0, B, TRACK));
+                // Both ends lost their last curve and are given one again before the next tick.
+                s.place(A, &stock("xo", true));
+                s.set_entity_kind(A, id);
+                see(s, A);
+                note_loaded(level, A, TRACK, data);
+                with_world(|w| w.dims[0].track_curves.changed.push(A));
+                tracks::sync(&mut s.level());
+                let turned = stock("xo", true);
+                let lv = s.level();
+                let now = lv.block_state(A).unwrap();
+                assert_eq!(lv.host.block_state_string(now), Some(turned), "unread");
+                crate::glue::load_entities(&mut s.level());
+                tracks::sync(&mut s.level());
+                let held = with_world(|w| w.dims[0].track_curves.connected(A, B));
+                assert_eq!(held, Some(true));
+                for (pos, _) in shapes {
+                    let lv = s.level();
+                    let state = lv.block_state(pos).unwrap();
+                    let turn = super::super::property(&*lv.host, state, "turn");
+                    assert_eq!(turn.as_deref(), Some("true"), "{pos:?}");
+                }
+            },
+        );
+    }
+
+    /// #1354: a track that goes before its data is read drops the curves it lists that would have
+    /// stayed, and none to a track across the curve.
+    #[test]
+    fn an_unread_track_drops_no_curve_to_a_track_across_it() {
+        use crate::glue::entity_data::note_loaded;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const FAR: [i32; 3] = [24, 64, 8];
+        material_world(
+            "glue::trains::track_materials::tests::an_unread_track_drops_no_curve_to_a_track_across_it",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                crate::glue::world::note_level(level, 0);
+                let laid = Saved {
+                    to: FAR,
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                let data = Compound::from([
+                    ("Connections".into(), saved::curves_to_nbt(&[laid])),
+                    ("create:fields".into(), Tag::Byte(1)),
+                ]);
+                for (far, told, drops) in [
+                    (stock("zo", true), true, 1),
+                    (stock("zo", false), true, 1),
+                    (stock("xo", true), true, 1),
+                    (stock("xo", false), true, 0),
+                    (AIR.to_owned(), true, 0),
+                    (stock("xo", false), false, 1),
+                ] {
+                    with_world(|w| w.dims[0] = Default::default());
+                    crate::glue::entity_data::clear();
+                    crate::glue::forget_columns();
+                    s.place(A, &stock("xo", true));
+                    s.set_entity_kind(A, id);
+                    s.place(FAR, &far);
+                    crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
+                    if told {
+                        crate::glue::ensure_column_in(&mut s.level(), [1, 0]);
+                        see(s, FAR);
+                    }
+                    see(s, A);
+                    note_loaded(level, A, create_engine::Block::Track, data.clone());
+                    let old = s.level().block(A);
+                    s.place(A, AIR);
+                    let flags = crate::glue::server::update_all();
+                    crate::glue::block_changed(0, A, old, 0, flags);
+                    let dropped = with_world(|w| w.dims[0].track_curves.dropped.len());
+                    assert_eq!(dropped, Some(drops), "{far}, told: {told}");
+                }
+            },
+        );
+    }
+
+    /// #1354: a curve printed in two halves by an older version, the only one of the track that
+    /// draws it and lists none, is taken from what the track drew.
+    #[test]
+    fn a_track_s_only_curve_that_an_old_version_never_listed_is_kept() {
+        use crate::glue::entity_data::read_keys;
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const FAR: [i32; 3] = [24, 64, 8];
+        const TRACK: create_engine::Block = create_engine::Block::Track;
+        material_world(
+            "glue::trains::track_materials::tests::a_track_s_only_curve_that_an_old_version_never_listed_is_kept",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                crate::glue::world::note_level(level, 0);
+                let laid = Saved {
+                    to: FAR,
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                let drew = Compound::from([
+                    (
+                        super::super::tracks::CURVES.into(),
+                        saved::curves_to_nbt(std::slice::from_ref(&laid)),
+                    ),
+                    ("create:fields".into(), Tag::Byte(1)),
+                ]);
+                for (far, far_first, kept) in [
+                    (stock("zo", true), true, true),
+                    (stock("zo", true), false, true),
+                    (stock("zo", false), true, false),
+                    (stock("zo", false), false, false),
+                    (AIR.to_owned(), true, false),
+                ] {
+                    let case = format!("{far}, far end first: {far_first}");
+                    with_world(|w| w.dims[0] = Default::default());
+                    crate::glue::entity_data::clear();
+                    crate::glue::forget_columns();
+                    persist::clear();
+                    s.place(A, &stock("xo", true));
+                    s.set_entity_kind(A, id);
+                    s.place(FAR, &far);
+                    s.entity_data.insert(A, drew.clone());
+                    let [first, then] = if far_first {
+                        [[1, 0], [0, 0]]
+                    } else {
+                        [[0, 0], [1, 0]]
+                    };
+                    for column in [first, then] {
+                        crate::glue::ensure_column_in(&mut s.level(), column);
+                        if column == [0, 0] {
+                            super::super::tracks::note_loaded(0, A);
+                        }
+                        crate::glue::load_entities(&mut s.level());
+                        tracks::sync(&mut s.level());
+                    }
+                    let have = with_world(|w| {
+                        let c = &w.dims[0].track_curves;
+                        assert!(c.dropped.is_empty() && c.taken.is_empty(), "{case}");
+                        c.connected(A, FAR) && c.connected(FAR, A)
+                    });
+                    assert_eq!(have, Some(kept), "{case}");
+                    persist::publish(&mut s.level());
+                    let tag = read_keys(level, A, TRACK, &["Connections"], 1 << 20).unwrap();
+                    let list = saved::curves_of(tag.get(&"Connections".into()));
+                    assert_eq!(list.len(), usize::from(kept), "{case}");
+                }
+            },
+        );
+    }
+
+    /// #1330, for tracks of a material: a plain one of the same block takes the curve without
+    /// drops, one of another block breaks it.
+    #[test]
+    fn a_plain_track_of_a_material_ends_the_curve_of_the_one_it_replaces() {
+        const A: [i32; 3] = [0, 64, 0];
+        const B: [i32; 3] = [8, 64, 8];
+        material_world(
+            "glue::trains::track_materials::tests::a_plain_track_of_a_material_ends_the_curve_of_the_one_it_replaces",
+            |s| {
+                let of = |state: String| state.replace("create:track", COPPER_BLOCK);
+                for (was, now, taken) in [
+                    (of(stock("zo", true)), of(stock("zo", false)), true),
+                    (stock("zo", true), of(stock("zo", false)), false),
+                ] {
+                    with_world(|w| w.dims[0] = Default::default());
+                    s.place(A, &of(stock("xo", true)));
+                    s.place(B, &was);
+                    see(s, A);
+                    see(s, B);
+                    with_world(|w| w.dims[0].track_curves.add(curve(COPPER, false)));
+                    let old = s.level().block(B);
+                    s.place(B, &now);
+                    let new = s.level().block(B);
+                    let flags = crate::glue::server::update_all();
+                    crate::glue::block_changed(0, B, old, new, flags);
+                    with_world(|w| {
+                        let c = &w.dims[0].track_curves;
+                        assert!(!c.connected(A, B));
+                        let went = [c.taken.len(), c.dropped.len()];
+                        assert_eq!(
+                            went,
+                            [usize::from(taken), usize::from(!taken)],
+                            "{was} {now}"
+                        );
+                    });
+                }
+            },
+        );
+    }
+
+    /// #1275: a track, of Create's or a material's, is drawn as far as Create draws it.
+    #[test]
+    fn tracks_are_drawn_192_blocks_away() {
+        material_world(
+            "glue::trains::track_materials::tests::tracks_are_drawn_192_blocks_away",
+            |_| {
+                for (block, given, drawn) in [
+                    ("create:track", 64.0, 192.0),
+                    (COPPER_BLOCK, 64.0, 192.0),
+                    ("create:track", 256.0, 256.0),
+                    ("create:track_signal", 64.0, 64.0),
+                ] {
+                    assert_eq!(tracks::view_distance(block, given), drawn, "{block}");
+                }
+            },
+        );
+    }
 }

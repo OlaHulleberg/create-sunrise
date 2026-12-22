@@ -550,6 +550,8 @@ impl Failure {
 
 /// `CTrains.maxTrackPlacementLength` default (16 to 128).
 pub const MAX_PLACEMENT_LENGTH: i32 = 32;
+/// The highest `maxTrackPlacementLength` can be set to.
+pub const LONGEST_PLACEMENT: i32 = 128;
 
 /// What `tryConnect` reads besides the two ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
