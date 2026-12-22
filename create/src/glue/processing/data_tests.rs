@@ -709,3 +709,189 @@ fn wheels_let_go_of_the_item_they_take() {
         assert_eq!(c.entity, None);
     });
 }
+
+const PRESS: &str = "create:mechanical_press[facing=north]";
+const DEPLOYER: &str = "create:deployer[axis_along_first=false,facing=down]";
+const BURNER: &str = "create:blaze_burner[blaze=smouldering,facing=north]";
+const BELT_AT: [i32; 3] = [2, 64, 6];
+const OVER: [i32; 3] = [2, 66, 6];
+const COAL: &str = "minecraft:coal";
+const POTION: &str = "minecraft:potion";
+const PAPER: &str = "create:sand_paper";
+
+/// The block `over` at `OVER`, turning, with recipes that make flour of an ingot and of a potion.
+fn over_a_belt(name: &str, over: &'static str, run: fn(&mut TestServer)) {
+    isolated_assembly(&format!("glue::processing::data_tests::{name}"), || {
+        let items = [IRON, FLOUR, COAL, POTION, PAPER];
+        let (mut s, mut world) = TestServer::with_create(&[(over, 0)], &items);
+        let state = crate::glue::states::id(s.state(over)).unwrap();
+        world.block_loaded(0, OVER, state);
+        with_test_world(world, || {
+            let kind = crate::glue::kinetics::kind().unwrap();
+            s.with_entity(OVER, over, kind, Compound::new());
+            s.whole_transactions = true;
+            stacks::publish_test_items(&s, &items);
+            let output = create_engine::processing::Output {
+                item: FLOUR.to_owned(),
+                count: 1,
+                chance: 1.0,
+            };
+            let book = || {
+                let recipes = [IRON, POTION].map(|item| create_engine::processing::Recipe {
+                    id: format!("test:{item}"),
+                    ingredients: vec![vec![item.to_owned()]],
+                    results: vec![output.clone()],
+                    time: 0,
+                });
+                create_engine::processing::Book::new(recipes.into())
+            };
+            super::recipes::set_test_recipes(super::recipes::Recipes {
+                pressing: book(),
+                polishing: book(),
+                ..Default::default()
+            });
+            with_world(|w| {
+                if let Some(mut saved) = w.dims[0].kinetics.saved_state(OVER) {
+                    saved.speed = 128.0;
+                    assert!(w.dims[0].kinetics.restore_state(OVER, saved));
+                }
+            });
+            run(&mut s);
+        });
+    });
+}
+
+/// Three named ingots, and a potion of swiftness.
+fn for_a_belt(s: &TestServer) -> [ItemStack; 2] {
+    let key = create_engine::tank::potion_item(POTION, "minecraft:swiftness");
+    let potion = crate::glue::logistics::items::stack_of(s, &key, 1).unwrap();
+    [named(s, IRON, "Ingot", 3), potion]
+}
+
+/// What a machine made of one of `stack` on a belt, the rest as it was.
+fn made(s: &mut TestServer, stack: &ItemStack, process: Option<belt::Process>) {
+    let Some(belt::Process::Convert { held, outputs }) = process else {
+        panic!("{process:?} for {stack:?}");
+    };
+    let lv = s.level();
+    let back = |i: &belt::Item| crate::glue::logistics::belt_stack(&lv, i);
+    let held: Vec<_> = held.iter().filter(|i| i.count > 0).map(back).collect();
+    let rest = with_count(stack, stack.count() - 1);
+    assert_eq!(held, rest.map(Some).into_iter().collect::<Vec<_>>());
+    assert_eq!(outputs.len(), 1);
+    assert_eq!((outputs[0].item.as_str(), outputs[0].count), (FLOUR, 1));
+}
+
+/// `BeltPressingCallbacks`: a recipe looks at the item alone.
+#[test]
+fn a_press_works_items_with_data_on_a_belt() {
+    over_a_belt("a_press_works_items_with_data_on_a_belt", PRESS, |s| {
+        for stack in for_a_belt(s) {
+            with_world(|w| w.dims[0].presses.insert(OVER, Default::default()));
+            let mut item = belt_item(s, &stack);
+            let took = Processing.belt_process(&mut s.level(), BELT_AT, &mut item, false);
+            assert_eq!(took, Some(belt::Process::Hold), "{stack:?}");
+            with_world(|w| {
+                let p = w.dims[0].presses.get_mut(&OVER).unwrap();
+                p.ticks = create_engine::press::CYCLE / 2;
+            });
+            let done = Processing.belt_process(&mut s.level(), BELT_AT, &mut item, true);
+            made(s, &stack, done);
+        }
+    });
+}
+
+/// An arm gives a deployer its tool whole (`DeployerItemHandler`), and the deployer works items
+/// with data on a belt with it (`BeltDeployerCallbacks`).
+#[test]
+fn an_arm_gives_a_deployer_a_named_tool_it_works_with() {
+    over_a_belt(
+        "an_arm_gives_a_deployer_a_named_tool_it_works_with",
+        DEPLOYER,
+        |s| {
+            use crate::glue::logistics::arms::{put_for_test, take_for_test};
+            let paper = named(s, PAPER, "Mine", 1);
+            let mut worn = s.stack(PAPER, 1);
+            worn.set_damage(3);
+            for tool in [paper, worn] {
+                let d = create_engine::deployer::Deployer {
+                    initialized: true,
+                    ..Default::default()
+                };
+                with_world(|w| w.dims[0].deployers.insert(OVER, d));
+                let key = key_of(s, &tool);
+                assert_eq!(put_for_test(&mut s.level(), OVER, &key, 1), 0);
+                let d = with_world(|w| w.dims[0].deployers[&OVER].clone()).unwrap();
+                assert_eq!(d.held, Some((PAPER.to_owned(), 1)));
+                assert_eq!(d.held_damage, tool.damage());
+                for stack in for_a_belt(s) {
+                    let mut item = belt_item(s, &stack);
+                    let mut d = d.clone();
+                    with_world(|w| w.dims[0].deployers.insert(OVER, d.clone()));
+                    let took = Processing.belt_process(&mut s.level(), BELT_AT, &mut item, false);
+                    assert_eq!(took, Some(belt::Process::Hold), "{stack:?}");
+                    d.state = create_engine::deployer::State::Retracting;
+                    d.timer = 1000;
+                    with_world(|w| w.dims[0].deployers.insert(OVER, d));
+                    let done = Processing.belt_process(&mut s.level(), BELT_AT, &mut item, true);
+                    made(s, &stack, done);
+                }
+                with_world(|w| w.dims[0].deployers.insert(OVER, d));
+                assert_eq!(take_for_test(&mut s.level(), OVER, 1), Some((key, 1)));
+                assert_eq!(
+                    with_world(|w| w.dims[0].deployers[&OVER].held.clone()),
+                    Some(None)
+                );
+            }
+        },
+    );
+}
+
+/// `DeployerItemHandler.insertItem`: onto the same stack only, and the filter reads the stack.
+#[test]
+fn a_deployer_s_hand_tells_named_items_apart() {
+    over_a_belt("a_deployer_s_hand_tells_named_items_apart", DEPLOYER, |s| {
+        use crate::glue::logistics::arms::{put_for_test, take_for_test};
+        use create_engine::filter::{ATTRIBUTE_FILTER, Filter, Spec};
+        with_world(|w| w.dims[0].deployers.insert(OVER, Default::default()));
+        let mine = key_of(s, &named(s, IRON, "Mine", 1));
+        assert_eq!(put_for_test(&mut s.level(), OVER, &mine, 60), 0);
+        assert_eq!(put_for_test(&mut s.level(), OVER, IRON, 2), 2);
+        assert_eq!(put_for_test(&mut s.level(), OVER, &mine, 9), 5);
+        let taken = take_for_test(&mut s.level(), OVER, 64);
+        assert_eq!(taken, Some((mine.clone(), 64)));
+
+        let renamed = Filter::compile(&Spec {
+            item: ATTRIBUTE_FILTER.into(),
+            typed: true,
+            mode: Some("whitelist_disj".into()),
+            attributes: Some(vec![("create:renamed".into(), None, false)]),
+            ..Spec::item(ATTRIBUTE_FILTER)
+        });
+        with_world(|w| w.dims[0].chute_filters.insert(OVER, renamed));
+        let handler = super::deployer::DeployerItems {
+            level: s.level().level,
+            dim: 0,
+            pos: OVER,
+        };
+        for (stack, passes) in [(s.stack(IRON, 1), false), (named(s, IRON, "Mine", 1), true)] {
+            assert_eq!(handler.is_valid(s, 0, &ItemResource::of(&stack)), passes);
+            let key = key_of(s, &stack);
+            let left = put_for_test(&mut s.level(), OVER, &key, 1);
+            assert_eq!(left, u8::from(!passes));
+        }
+        assert_eq!(take_for_test(&mut s.level(), OVER, 1), None, "it keeps it");
+    });
+}
+
+/// `BlazeBurnerBlockEntity.tryUpdateFuel` reads the item's burn time alone.
+#[test]
+fn a_burner_takes_named_coal() {
+    over_a_belt("a_burner_takes_named_coal", BURNER, |s| {
+        use crate::glue::logistics::arms::put_for_test;
+        let coal = key_of(s, &named(s, COAL, "Mine", 1));
+        assert_eq!(put_for_test(&mut s.level(), OVER, &coal, 2), 1);
+        let burner = with_world(|w| w.dims[0].burners[&OVER]).unwrap();
+        assert_eq!(burner.remaining, 1600);
+    });
+}

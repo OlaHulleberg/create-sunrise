@@ -4,7 +4,7 @@
 //! processing results, a sequenced assembly's steps. The press over a basin is `basin`'s.
 
 use super::{recipes, stacks};
-use crate::glue::logistics::{random_angle, upright};
+use crate::glue::logistics::{items, random_angle, upright};
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
@@ -423,7 +423,7 @@ pub fn press_on_belt(
         return Some(Process::Pass);
     }
     let sequenced = sequenced_for(
-        create_engine::arm::item_id(&item.item),
+        items::base(&item.item),
         item.progress.as_ref(),
         "create:pressing",
         None,
@@ -433,11 +433,8 @@ pub fn press_on_belt(
             return Some(Process::Hold);
         }
         let fits = sequenced.is_some()
-            || recipes::with(|r| {
-                r.pressing
-                    .find_single(create_engine::arm::item_id(&item.item))
-                    .is_some()
-            }) == Some(true);
+            || recipes::with(|r| r.pressing.find_single(items::base(&item.item)).is_some())
+                == Some(true);
         if !fits {
             return Some(Process::Pass);
         }
@@ -462,9 +459,7 @@ pub fn press_on_belt(
         None => {
             let seed = lv.game_time() as u64 ^ (at[0] as u64).wrapping_mul(0x9E37_79B9);
             let results = recipes::with(|r| {
-                let id = r
-                    .pressing
-                    .find_single(create_engine::arm::item_id(&item.item))?;
+                let id = r.pressing.find_single(items::base(&item.item))?;
                 Some(processing::roll(
                     r.pressing.get(id),
                     &mut processing::Rng::new(seed),
