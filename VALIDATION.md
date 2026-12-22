@@ -15761,3 +15761,109 @@ path and `block_conductors` unit tests cover counting), auto-schedule update cal
 train's continue click, the `Unrunnable` branch, panic dropping and re-registration (all covered
 by the glue tests), visual client sync of a changed state (the probe's glass states render alike;
 server state was verified by the callback seeing the previous write), or a dedicated server.
+
+## Addon API: mounted menus for addon containers (branch `feat/api-mounted-menus`), in game on Dev `814d486`
+
+`create::api::mounted_menus` lets an addon container block registered with
+`create::api::contraptions::register_simple_storage` open its own content menu type when clicked
+on a moving structure. `register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))`
+registers `MenuSpec` for a block, replacing an earlier registration; `MenuSpec::with_title`,
+`extra`, `data`, `opening_sound` and `closing_sound` configure the opening. Without a title,
+Create uses `create.contraptions.moving_container` with the block's name; the default opening
+sound is `minecraft:block.barrel.open` at `0.75`/`1.0` and the default closing sound is silent.
+Registration validates block, menu and sound ids and reserves `create:`/`minecraft:` blocks.
+Create's moving-structure click resolves the registered menu first, opens the content menu type
+with `PlayerRef::open_mod_menu`, backs its first container slots with `MenuSlotPlace::EntityItems`
+on the structure's carrier, keeps it valid while the structure exists and the player is within
+8 blocks, resyncs changed carried stacks each tick, and plays the configured opening/closing
+sounds. Generic 9/18/27/36/45/54-slot menus and the dispenser 3x3 keep their existing behavior
+when no custom menu is registered; a custom menu takes precedence even over a 27- or 54-slot
+generic menu. `create/src/glue/contraptions/mounted_menu.rs` holds the opening, backing, tick,
+close and sound glue; `create/src/api/mounted_menus.rs` the API registry and validation;
+`create/src/lib.rs` adds reopening cleanup and the `player_container_close` hook;
+`docs/addon-mounted-menus.md`, `docs/addon-api.md` §16 and `docs/addon-contraptions.md`
+document it (the `addon-api.md` "What comes next" heading moved to §17 and the subsequent
+sections shifted by one). New API tests
+`new_menu_uses_create_simple_mounted_storage_defaults` and
+`validation_rejects_bad_and_reserved_ids_and_malformed_parts` and extended glue tests
+`a_custom_menu_opens_for_an_addon_storage_with_any_slot_count` (now also checks a menu type with
+too few slots refuses backing and closes) and
+`a_custom_menu_replaces_the_generic_menu_of_a_standard_slot_count` cover registration,
+replacement, defaults, sounds, backing places, resync, reach close and closing sound.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MountedItemStorage.handleInteraction` opens a `MenuProvider`, plays the opening sound only when `player.openMenu` returns an id, checks `isMenuValid` and plays the closing sound in `stopOpen` | The moving-structure click resolves the registered custom menu or Create's generic menu, opens the content menu type with `PlayerRef::open_mod_menu` and records the opening; the `player_container_open` hook backs slots once the menu is live; the server tick closes it when the structure is gone or the player leaves 8 blocks; the `player_container_close` hook plays the configured closing sound once |
+| `MountedItemStorage.getMenuName` default `CreateLang.translateDirect("contraptions.moving_container", blockName)` | `default_title` builds the same `create.contraptions.moving_container` translation with `block.<namespace>.<path>`; `MenuSpec::with_title` overrides it |
+| `MountedItemStorage.playOpeningSound` `BARREL_OPEN` 0.75/1.0 and `playClosingSound` empty | `MenuSpec` defaults match; `MenuSound` sets id, volume and pitch; chest and dispenser built-in sounds are unchanged |
+| `MountedItemStorage.getHandlerForMenu` and `isMenuValid` / `createMenuProvider` are overridable methods | Not exposed as callbacks: a custom mounted menu backs the clicked block's own carried storage slots and uses Create's 8-block/structure validity; multi-block handler composition and custom validity are documented as API limits in the guide |
+| `MountedItemStorage.isMenuValid`: `contraption.entity.isAlive() && player.distanceToSqr(pos) < 64` | `mounted_menu::in_reach` and the structure's present pose: no pose or at least 8 blocks from the block's current centre closes the menu |
+| `MountedStorageMenus.createGeneric` only opens complete 9-slot rows 1..6 and a 9-slot dispenser opens 3x3 | Existing generic menus and dispenser 3x3 stay the fallback when no custom menu is registered; registered custom menus open any slot count (including 12 or a 27-slot override) and `back_slots` refusal closes a menu declaring fewer container slots than the block's storage |
+
+Checks on this worktree off `origin/main` `363dbbbc` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1712 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (with `.sunrise` copied because the symlink is refused) | Pass; made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2105 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; registry outputs check clean |
+
+Single player creative, world `MountedMenusSP`, client on the ports profile with a throwaway
+`mountedprobe` mod (not committed: two blocks, `mountedprobe:crate` with a 12-slot `ModContainer`
+and `mountedprobe:cabinet` with 27 slots, custom content menus declared in
+`data/mountedprobe/sunrise/menu/` and screen factories registered for both, `register_simple_storage`
+and `register_mounted_menu`; the probe log and screenshots are in `/work/.tmp/opencode/mounted-menus-run/`:
+`crate-open.png`, `cabinet-open.png`, `game-latest.log`). World setup: a stone platform with a
+creative motor under a cogwheel under an upward mechanical bearing at `(4,101,4)` and `(10,101,4)`,
+with the probe block above each at `y=102`; before the motors were placed, `item replace block`
+seeded the standing crate (5 diamonds in slot 0, 2 coal in slot 11) and cabinet (7 gold ingots in
+slot 0, 3 emeralds in slot 26).
+
+- **Registration:** the probe logged
+  `invalid block=Err(InvalidId { block: "bad" }) reserved=Err(ReservedNamespace { block: "create:vault" })
+  menu=Err(InvalidMenu { menu: "bad menu" }) sound=Err(InvalidSound { sound: "bad sound" })`,
+  a first registration for `mountedprobe:crate` replaced before registration finished, and
+  `crate menu=Ok(()) cabinet menu=Ok(()) screens crate=Ok(()) cabinet=Ok(())`.
+- **Assembly:** after the motors were placed and 60 ticks waited, `/data get block 4 101 4`
+  showed the bearing's contraption carrying `mountedprobe:crate` with storage size 12 holding
+  the diamonds in slot 0 and coal in slot 11; the cabinet rig likewise assembled with its 27
+  slots.
+- **12-slot custom menu:** right-clicking the turning crate opened
+  `mountedprobe:crate_menu` (server `player_container_open` log `menu_type=mountedprobe:crate_menu
+  window=Some(1) menu=true`). The client screen factory logged title
+  `Probe Crate Menu`, `slots=12`, `data_slots=2`, `extra=[18, 52]`, and first draw
+  `data=[11, 22]`. `sunrise-ctl screen` listed 12 container slots (`100000`..`100011`) with the
+  seeded diamond and coal stacks; the screenshot shows the custom title and layout.
+- **Take and put:** shift-clicking slot `100000` moved the 5 diamonds to hotbar slot 8; left
+  clicking hotbar slot 0 and container slot `100003` put the wheat seeds in slot 3. After closing,
+  `/data get block 4 101 4 Bearing` showed the carried storage with slot 3 `wheat_seeds` and
+  slot 11 `coal`, confirming menu writes reach the structure's carried items.
+- **27-slot custom menu replaces the generic one:** right-clicking the turning cabinet opened
+  `mountedprobe:cabinet_menu` with the default `create.contraptions.moving_container` title
+  wrapping `block.mountedprobe.cabinet`, `slots=27`, `data_slots=0`, `extra=[]`; the client showed
+  27 container slots with the seeded gold and emerald stacks (`cabinet-open.png`).
+- **Reach close:** teleporting the player to `(20.5, 99, 4.5)` (more than 8 blocks from the
+  cabinet's centre) while its menu was open closed the screen and logged `player_container_close`
+  for `mountedprobe:cabinet_menu window=Some(2)`.
+- **Structure gone:** reopening the crate (`window=Some(3)`) showed the persisted wheat seeds and
+  coal, then removing the motor under the bearing closed the menu (`player_container_close` for
+  `mountedprobe:crate_menu window=Some(3)`) and put the crate back at `(4,102,4)` with its items in
+  slots 3 and 11 (`/data get block 4 102 4`); the 5 diamonds stayed in the player's hotbar and
+  nothing dropped or duplicated.
+- **Close by player:** `sunrise-ctl close` closed the first crate menu through
+  `player_container_close` (`mountedprobe:crate_menu window=Some(1)`); one close hook was logged per
+  close and no panics or probe errors appeared.
+
+Not tested in game: hearing the opening and closing sounds (the harness has no audio output device;
+the sound ids, volumes, pitches and one-shot close are covered by the glue tests), a menu type
+declaring fewer container slots than the block's storage (covered by the extended glue test, not
+the in-game probe), a mismatched `MenuSpec::data` count, a missing menu type key, resync while
+another player or an actor changes the carried stacks (the glue test changes carried storage and
+checks a second `back_slots`), extra slots past the storage count and their `MenuPart` hooks,
+a dedicated server or second player, and a 54-slot custom menu override (the same path as the
+27-slot cabinet). `./run.sh fuzz check` was not run.

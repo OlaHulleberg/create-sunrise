@@ -74,6 +74,7 @@ impl Hooks for Create {
         states::register(r);
         glue::contraptions::actors::reset_controlled();
         api::arms::reset();
+        api::mounted_menus::reset();
         persist::register(r);
         glue::trains::portal::register(r);
         glue::packages::riding::register(r);
@@ -727,6 +728,14 @@ impl Hooks for Create {
         event: &mut crate::platform::PlayerContainerOpenEvent<'_>,
     ) {
         glue::contraptions::container_opened(host, event);
+    }
+
+    fn player_container_close(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerContainerCloseEvent<'_>,
+    ) {
+        glue::contraptions::container_closed(host, event);
     }
 
     fn player_tick_pre(&self, mut host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
