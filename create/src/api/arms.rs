@@ -70,7 +70,13 @@ pub struct InteractionPoint {
     pub insert: fn(Transfer<'_>, Point, ItemStack) -> Option<ItemStack>,
     /// Whether the claw approaches the block's top face (`TopFaceArmInteractionPoint`) rather
     /// than its centre (`ArmInteractionPoint.getInteractionPositionVector`). Off by default.
+    /// Ignored when [`Self::offset`] is `Some`.
     pub top_face: bool,
+    /// Optional block-local target position from the block's `[0, 0, 0]` corner
+    /// (`ArmInteractionPoint.getInteractionPositionVector`), e.g. `[0.5, 1.0 / 16.0, 0.5]` for
+    /// 1/16 above the bottom. Each component must be finite and in `[-1.0, 2.0]`. Overrides
+    /// [`Self::top_face`] when `Some`.
+    pub offset: Option<[f32; 3]>,
 }
 
 impl InteractionPoint {
@@ -85,6 +91,7 @@ impl InteractionPoint {
             input: None,
             insert,
             top_face: false,
+            offset: None,
         }
     }
 
@@ -97,9 +104,23 @@ impl InteractionPoint {
     }
 
     /// With the claw aimed at the centre of the block's top face (`TopFaceArmInteractionPoint`).
+    /// Clears any explicit [`Self::offset`].
     pub const fn with_top_face(self) -> Self {
         Self {
             top_face: true,
+            offset: None,
+            ..self
+        }
+    }
+
+    /// With the claw aimed at `offset` relative to the block's `[0, 0, 0]` corner, pointing down
+    /// (`ArmInteractionPoint.getInteractionPositionVector`). Each component must be finite and in
+    /// `[-1.0, 2.0]`; [`register_point`] rejects out-of-range or non-finite offsets with
+    /// [`RegisterPointError::InvalidOffset`]. Clears [`Self::top_face`].
+    pub const fn with_offset(self, offset: [f32; 3]) -> Self {
+        Self {
+            top_face: false,
+            offset: Some(offset),
             ..self
         }
     }
@@ -107,12 +128,14 @@ impl InteractionPoint {
 
 static POINTS: RwLock<Vec<(&'static str, InteractionPoint)>> = RwLock::new(Vec::new());
 
-/// Why [`register_point`] refused an id.
+/// Why [`register_point`] refused a registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterPointError {
     InvalidId,
     ReservedNamespace,
+    /// `offset` contains a non-finite value or a component outside `[-1.0, 2.0]`.
+    InvalidOffset,
 }
 
 impl std::fmt::Display for RegisterPointError {
@@ -120,6 +143,9 @@ impl std::fmt::Display for RegisterPointError {
         formatter.write_str(match self {
             Self::InvalidId => "expected a namespaced block id",
             Self::ReservedNamespace => "cannot register a Create or Minecraft block",
+            Self::InvalidOffset => {
+                "interaction point offset components must be finite and within [-1.0, 2.0]"
+            }
         })
     }
 }
@@ -138,6 +164,11 @@ pub fn register_point(
         }
         _ => RegisterPointError::InvalidId,
     })?;
+    if let Some(offset) = point.offset
+        && create_engine::arm::Offset::from_local(offset).is_none()
+    {
+        return Err(RegisterPointError::InvalidOffset);
+    }
     let mut points = POINTS.write().unwrap_or_else(|error| error.into_inner());
     points.retain(|(id, _)| *id != block);
     points.push((block, point));
@@ -159,4 +190,48 @@ pub(crate) fn registered(block: &str) -> Option<(&'static str, InteractionPoint)
         .iter()
         .find(|(id, _)| *id == block)
         .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_builder_and_validation_work() {
+        let base = InteractionPoint::new(|_, _| true, |_, _, stack| Some(stack));
+        assert!(base.offset.is_none() && !base.top_face);
+
+        let top = base.with_top_face();
+        assert!(top.top_face && top.offset.is_none());
+
+        let low = top.with_offset([0.5, 1.0 / 16.0, 0.5]);
+        assert!(!low.top_face);
+        assert_eq!(low.offset, Some([0.5, 1.0 / 16.0, 0.5]));
+        assert_eq!(low.with_top_face().offset, None);
+
+        assert_eq!(
+            register_point("test:bad_nan", base.with_offset([f32::NAN, 0.5, 0.5])),
+            Err(RegisterPointError::InvalidOffset)
+        );
+        assert_eq!(
+            register_point("test:bad_inf", base.with_offset([0.5, f32::INFINITY, 0.5])),
+            Err(RegisterPointError::InvalidOffset)
+        );
+        assert_eq!(
+            register_point("test:bad_range", base.with_offset([0.5, 2.5, 0.5])),
+            Err(RegisterPointError::InvalidOffset)
+        );
+        assert_eq!(
+            register_point("test:bad_low", base.with_offset([-1.5, 0.5, 0.5])),
+            Err(RegisterPointError::InvalidOffset)
+        );
+        assert_eq!(
+            register_point("test:bad_high_z", base.with_offset([0.5, 0.5, 2.5])),
+            Err(RegisterPointError::InvalidOffset)
+        );
+        assert_eq!(
+            RegisterPointError::InvalidOffset.to_string(),
+            "interaction point offset components must be finite and within [-1.0, 2.0]"
+        );
+    }
 }
