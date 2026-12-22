@@ -75,7 +75,7 @@ at its own next opening (by reading).
 The same fault was found in:
 
 - **Item drains:** a named bucket or honey bottle went across full (`drain::contents`). Potions were read right.
-- **Deployers given their tool by an arm:** the hand kept the whole name as the item's id, so named or worn sand paper polished nothing, and an arm never took such a tool back.
+- **Deployers given their tool by an arm:** the hand kept the whole name as the item's id, so named or worn sand paper polished nothing.
   Arms go through the same insert and extract rules as the deployer's item handler now.
 - **Blaze burners:** fuel with any component was refused, from an arm or a hand. `tryUpdateFuel` looks at the item alone.
 - **A deployer's filter** was asked about the item without its data, so an attribute filter could not tell a named one.
