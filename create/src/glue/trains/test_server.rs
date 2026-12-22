@@ -393,6 +393,10 @@ pub(in crate::glue) struct TestServer {
     /// When set, a `back_slots` call with more places than this is refused
     /// (`MenuSlotBackRefusal::TooManyPlaces`), as for a menu type declaring fewer container slots.
     pub(in crate::glue) menu_back_limit: Option<usize>,
+    /// What every `back_slots` call answers instead of backing.
+    pub(in crate::glue) menu_back_refusal: Option<crate::platform::MenuSlotBackRefusal>,
+    /// What every `open_mod_menu` call answers instead of opening.
+    pub(in crate::glue) menu_open_refusal: Option<crate::platform::OpenMenuError>,
     /// What the menu saves in an inventory slot once its cursor is given back.
     pub(in crate::glue) menu_saves: Option<fn(&mut ItemStack)>,
     /// A closed menu's cursor is given back later, as in a projectile's tick: it waits here.
@@ -617,6 +621,8 @@ impl TestServer {
             mod_menu_opens: Vec::new(),
             menu_backed: Vec::new(),
             menu_back_limit: None,
+            menu_back_refusal: None,
+            menu_open_refusal: None,
             menu_saves: None,
             returned_late: None,
             screen_slots: std::cell::RefCell::default(),
@@ -2027,6 +2033,9 @@ impl PlayerMenusBackendMut for TestServer {
         player: PlayerRef,
         request: crate::platform::ModMenuOpen,
     ) -> Result<Option<crate::platform::MenuRef>, crate::platform::OpenMenuError> {
+        if let Some(refusal) = self.menu_open_refusal.clone() {
+            return Err(refusal);
+        }
         let id = request
             .menu
             .id(&*self)
@@ -2081,6 +2090,9 @@ impl MenusBackendMut for TestServer {
     ) -> Result<(), crate::platform::MenuSlotBackRefusal> {
         if self.menu.is_none() {
             return Err(crate::platform::MenuSlotBackRefusal::NoPlayerOrWindow);
+        }
+        if let Some(refusal) = self.menu_back_refusal {
+            return Err(refusal);
         }
         if self
             .menu_back_limit

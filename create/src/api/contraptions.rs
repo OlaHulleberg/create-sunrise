@@ -114,8 +114,10 @@ pub fn register_seat(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterE
 
 /// Like `#create:simple_mounted_storage` for a block entity with an unsided item handler.
 ///
-/// Only 27 and 54 slots open a mounted menu today; any other count opens nothing and the click
-/// is used up. Any slot count still works for actor storage and restoration.
+/// Only 27 and 54 slots open Create's own mounted menu; another count opens nothing and the click
+/// is used up, unless the block has a menu of its own
+/// ([`register_mounted_menu`](super::mounted_menus::register_mounted_menu)). Any slot count still
+/// works for actor storage and restoration.
 pub fn register_simple_storage(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
     addon::register(block, |entry| entry.storage = true)
 }

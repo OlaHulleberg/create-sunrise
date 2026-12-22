@@ -15776,8 +15776,8 @@ Create's moving-structure click resolves the registered menu first, opens the co
 with `PlayerRef::open_mod_menu`, backs its first container slots with `MenuSlotPlace::EntityItems`
 on the structure's carrier, keeps it valid while the structure exists and the player is within
 8 blocks, resyncs changed carried stacks each tick, and plays the configured opening/closing
-sounds. Generic 9/18/27/36/45/54-slot menus and the dispenser 3x3 keep their existing behavior
-when no custom menu is registered; a custom menu takes precedence even over a 27- or 54-slot
+sounds. An addon block's generic menu (27 or 54 slots only) and the dispenser 3x3 keep their
+existing behavior when no custom menu is registered; a custom menu takes precedence even over a 27- or 54-slot
 generic menu. `create/src/glue/contraptions/mounted_menu.rs` holds the opening, backing, tick,
 close and sound glue; `create/src/api/mounted_menus.rs` the API registry and validation;
 `create/src/lib.rs` adds reopening cleanup and the `player_container_close` hook;
@@ -15795,12 +15795,12 @@ Checked against Create's source at the pin, `b62e837`:
 
 | Upstream (at `b62e837`) | Here |
 |---|---|
-| `MountedItemStorage.handleInteraction` opens a `MenuProvider`, plays the opening sound only when `player.openMenu` returns an id, checks `isMenuValid` and plays the closing sound in `stopOpen` | The moving-structure click resolves the registered custom menu or Create's generic menu, opens the content menu type with `PlayerRef::open_mod_menu` and records the opening; the `player_container_open` hook backs slots once the menu is live; the server tick closes it when the structure is gone or the player leaves 8 blocks; the `player_container_close` hook plays the configured closing sound once |
+| `MountedItemStorage.handleInteraction` opens a `MenuProvider`, plays the opening sound only when `player.openMenu` returns an id, checks `isMenuValid` and plays the closing sound in `stopOpen` | The moving-structure click resolves the registered custom menu or Create's generic menu, opens the content menu type with `PlayerRef::open_mod_menu` and records the opening; the `player_container_open` hook backs slots once the menu is live and then plays the opening sound; the server tick closes it when the structure is gone or the player leaves 8 blocks; the `player_container_close` hook plays the configured closing sound once |
 | `MountedItemStorage.getMenuName` default `CreateLang.translateDirect("contraptions.moving_container", blockName)` | `default_title` builds the same `create.contraptions.moving_container` translation with `block.<namespace>.<path>`; `MenuSpec::with_title` overrides it |
 | `MountedItemStorage.playOpeningSound` `BARREL_OPEN` 0.75/1.0 and `playClosingSound` empty | `MenuSpec` defaults match; `MenuSound` sets id, volume and pitch; chest and dispenser built-in sounds are unchanged |
 | `MountedItemStorage.getHandlerForMenu` and `isMenuValid` / `createMenuProvider` are overridable methods | Not exposed as callbacks: a custom mounted menu backs the clicked block's own carried storage slots and uses Create's 8-block/structure validity; multi-block handler composition and custom validity are documented as API limits in the guide |
 | `MountedItemStorage.isMenuValid`: `contraption.entity.isAlive() && player.distanceToSqr(pos) < 64` | `mounted_menu::in_reach` and the structure's present pose: no pose or at least 8 blocks from the block's current centre closes the menu |
-| `MountedStorageMenus.createGeneric` only opens complete 9-slot rows 1..6 and a 9-slot dispenser opens 3x3 | Existing generic menus and dispenser 3x3 stay the fallback when no custom menu is registered; registered custom menus open any slot count (including 12 or a 27-slot override) and `back_slots` refusal closes a menu declaring fewer container slots than the block's storage |
+| `MountedStorageMenus.createGeneric` only opens complete 9-slot rows 1..6 and a 9-slot dispenser opens 3x3 | Create's own menus stay the fallback when no custom menu is registered: 27 or 54 slots for an addon block, the 3x3 only for a dispenser or dropper; registered custom menus open any slot count (including 12 or a 27-slot override) and `back_slots` refusal closes a menu declaring fewer container slots than the block's storage |
 
 Checks on this worktree off `origin/main` `363dbbbc` (Linux x86_64, Rust 1.99.1; Sunrise Dev
 `814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
@@ -15867,3 +15867,43 @@ another player or an actor changes the carried stacks (the glue test changes car
 checks a second `back_slots`), extra slots past the storage count and their `MenuPart` hooks,
 a dedicated server or second player, and a 54-slot custom menu override (the same path as the
 27-slot cabinet). `./run.sh fuzz check` was not run.
+
+## Addon mounted menus: sounds, log lines and leftovers (branch `fix/mounted-menus`), in game on Dev `814d486`
+
+What the review of #1384 found:
+
+| | Before | Now |
+|---|---|---|
+| The structure lands, or its bearing breaks, with the menu open | No closing sound, for Create's chest too: the block's pose was gone | Played once, where the block last was |
+| A menu that closes at once (too few slots, `owned_slots`) | Its opening sound was heard | Silent, as in Create, where the sound follows `openMenu` |
+| A wrong registration | Nothing in the log | One warning for each mistake, with the block, the menu and the reason |
+| A menu registered without `register_simple_storage` | The client didn't send the click | It does, and the server logs it |
+| An opening another mod refused | Kept until the player's next one; a later menu of its type could take it | Dropped at the end of the server tick; a menu with a block position never takes it |
+
+New tests, each of which fails without its fix (tried by switching the fixes off one at a time):
+`landing_plays_an_addon_menus_closing_sound_where_the_block_was`,
+`landing_plays_a_chests_closing_sound_where_the_block_was`, `an_opening_no_menu_came_for_backs_no_later_menu`,
+`a_menu_without_its_storage_is_told_once`, `a_menu_type_nobody_declares_is_told_once` and
+`a_refused_menu_is_told_once_and_plays_nothing`. The two older custom menu tests now look for the opening sound after
+the slots are backed.
+
+Played in survival, 20 health, no effects, in single player and on a dedicated server with a joined client, with a
+throwaway addon (not committed). Sounds were read from the game's sound hook, items counted by id before and after.
+"Before" is the review's play of #1384, whose code here is the same as main's.
+
+| Played, both sides unless noted | Result |
+|---|---|
+| Addon crate, chest and double chest on a bearing, a stack on the cursor: closed by hand, landed, bearing broken, player out of reach | One opening and one closing sound each, at the block; counts exact |
+| Crate and chest on a train: closed by hand, train taken apart under the open menu | The same |
+| Crate on a train that drives off with the menu open | One closing sound, 7 blocks along, where the crate was by then; counts exact |
+| The five mistakes, each clicked three times | One line each in `logs/latest.log`, no sound, no menu left open, no item moved |
+| 12, 15 and 27 slot addon menus, one with slot rules, chest, barrel, shulker box, dispenser, double chest: put in, take out, close, open again | Contents kept, counts exact |
+| Train at a station and riding it: crate, chest and a 15 slot menu | Contents kept, counts exact |
+| The addon's own standing crate with the same menu type, after the moving one | Shows its own items |
+| Number keys, offhand key, throw, drags and double-click on the slots of the crate and the chest | Nothing moves and nothing is lost: a gap in the mod API, now in `API_GAPS.md` |
+
+Checks, all passing (Linux x86_64, Rust 1.99.1): `sunrise-mod check`, fmt and clippy with `-D warnings` for the mod,
+the engine and the fuzzer; tests: mod 1721 and 4 doctests, engine 2119 + 1, `create-data` 77, fuzzer 173 + 1.
+
+Not played: hearing the sounds (no audio device), an open that another mod refuses (tests only), a cart, a landing after
+the structure has moved (tests only), two players in one menu.

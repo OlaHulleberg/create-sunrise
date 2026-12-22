@@ -25,6 +25,10 @@ The menu type `mymod:crate_menu` is the addon's own content menu type: declare i
 first container slots are backed by the clicked block's carried storage; slots past the
 storage stay the addon's own (`menu_clicked`, `menu_button`, and the other mod menu hooks).
 
+On the slots that show the storage, click and shift-click work. Number keys, the offhand key,
+throwing, dragging and double-click gathering do nothing there yet; no item moves or is lost
+([API_GAPS.md](../API_GAPS.md), "Contraptions").
+
 ## Registration
 
 `register_mounted_menu(r, block, MenuSpec)` registers the menu for `block`, replacing any earlier
@@ -54,12 +58,13 @@ its mounted storage path; a registered mounted menu is tried before the generic 
 opens whatever the block's slot count, including 27 or 54 slots. The block must also be a simple
 mounted storage (`register_simple_storage`). Create opens the content
 menu type with `PlayerRef::open_mod_menu` and `ModMenuOpen::new(key, title)`, applies `spec.extra`
-and `spec.data`, plays `opening_sound` at the block's current world centre, and backs the menu's
-first slots with `MenuSlotPlace::EntityItems` on the structure's carrier entity. The addon does
+and `spec.data`, backs the menu's first slots with `MenuSlotPlace::EntityItems` on the structure's
+carrier entity, and then plays `opening_sound` at the block's current world centre. The addon does
 not need to call `open_mod_menu` or `back_slots` itself.
 
 The menu type must declare at least as many container slots as the clicked block carries. If it
-declares fewer, `MenuRef::back_slots` refuses and the menu closes without staying open. Slots
+declares fewer, or declares `owned_slots`, `MenuRef::back_slots` refuses and the menu closes
+without staying open or playing a sound. Slots
 from the storage count on are the mod's own: they are not backed by carried items, and clicks on
 them reach the menu type's `MenuPart` hooks. The menu's slots are in the order of the clicked
 block's carried slots, as the structure exposes them through `ENTITY_ITEMS`.
@@ -70,6 +75,20 @@ multiblock container) is not exposed; double chests, barrels, shulker boxes, dis
 droppers keep Create's built-in menus (`create:moving_container_3`, `create:moving_container_6`,
 `create:moving_container_3x3`).
 
+## When nothing opens
+
+Create writes one warning to the game's log (the server's, on a dedicated server) the first time a
+player clicks a block whose menu can't open for a mistake in its registration. It names the block,
+the menu and the reason:
+
+| Mistake | The log says |
+|---|---|
+| The block isn't a simple mounted storage | ``the block isn't registered with `register_simple_storage` `` |
+| No such menu type | `no mod declares that menu type` |
+| `data` has more or fewer values than the menu type's `data_slots` | ``its `data` has 1 value(s), not as many as the menu type's `data_slots` `` |
+| The menu type has fewer slots than the block | `the block has 12 slots, more than the menu type` |
+| The menu type declares `owned_slots` | ``the menu type declares `owned_slots` `` |
+
 ## Reach, changes and closing
 
 The menu is `MountedItemStorage.isMenuValid`: it stays open while the structure exists and the
@@ -78,7 +97,8 @@ structure, transformed to the world). On each server tick Create checks this and
 when the structure is gone or the player is further away, and checks the carried stacks against
 what the menu last showed; when actors or another player change them it calls `back_slots` again
 with the same places so the menu resyncs. `closing_sound` plays once when the menu closes,
-whether by the player, reach, a replaced menu, or the structure going away.
+whether by the player, reach, a replaced menu, or the structure going away. Once the
+structure is gone, it plays where the block last was.
 
 The title, opening/closing sounds and reach are per registration; a custom `isMenuValid`
 predicate, custom `getHandlerForMenu` composition and mounted fluid storage are not exposed.

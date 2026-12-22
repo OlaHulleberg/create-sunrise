@@ -125,6 +125,7 @@ pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::closed as container_closed;
 pub(crate) use mounted_menu::open as open_carried;
 pub(crate) use mounted_menu::opened as container_opened;
+pub(crate) use mounted_menu::tick_ended as container_tick_ended;
 pub(crate) mod moving_seats;
 pub(crate) mod poles;
 pub(crate) mod recorded;
