@@ -133,31 +133,18 @@ fn take_filtered(
     pos: [i32; 3],
     behind: [i32; 3],
     side: Direction,
-    max: (u32, bool),
-) -> Option<crate::platform::ItemStack> {
-    take_but(lv, pos, behind, side, max, &[])
-}
-
-/// [`take_filtered`] of anything but `refused`.
-fn take_but(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    behind: [i32; 3],
-    side: Direction,
     (amount, exact): (u32, bool),
-    refused: &[ItemResource],
 ) -> Option<crate::platform::ItemStack> {
     let dim = lv.dim;
     let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
+    let Some(filter) = filter else {
+        return items::take_from(lv, behind, side, |_| true, amount, exact);
+    };
     let from = items::items_at(lv, behind, Some(side))?;
     items::extract_matching(
         lv,
         &*from,
-        |host, r| {
-            !refused.contains(r)
-                && (filter.is_none()
-                    || crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack()))
-        },
+        |host, r| crate::glue::items::filters::passes(&*host, Some(&filter), r.as_stack()),
         amount,
         exact,
     )
@@ -292,7 +279,7 @@ fn push_into_machine(
 
 /// Up to `max` of the inventory behind through `handleInsertion(stack, facing)` of the block
 /// below. As Create's extraction it asks before anything leaves the inventory, and passes over
-/// an item that is refused. Of a stack that fits only in part Create moves nothing; here that
+/// a slot that is refused. Of a stack that fits only in part Create moves nothing; here that
 /// part goes. `lies` is the angle of an item there and whether it stands. Answers as
 /// `extract_in_front`.
 fn push_what_fits(
@@ -305,7 +292,30 @@ fn push_what_fits(
     lies: impl Fn(&ServerLevel<'_>, &str) -> (i32, bool),
 ) -> Option<Option<bool>> {
     let below = [pos[0], pos[1] - 1, pos[2]];
-    // What the block below would leave, or leaves, of `stack`.
+    let dim = lv.dim;
+    let ejector = super::arms::is_ejector(dim, below);
+    // An ejector that takes nothing now is not worth a look behind the funnel, and one that
+    // holds something takes only that.
+    let mut holds = None;
+    if ejector {
+        if !super::arms::ejector_accepts(dim, below)
+            || lv.unknown_in(below, 0..create_engine::depot::SLOTS)
+        {
+            return Some(Some(false));
+        }
+        if let Some(held) = items::slot(lv, below, 0) {
+            let room = items::max_stack(&*lv.host, &held).saturating_sub(held.count());
+            if room == 0 {
+                return Some(Some(false));
+            }
+            holds = Some((ItemResource::of(&held), room));
+        }
+    }
+    let amount = match &holds {
+        Some((_, room)) if !exact => amount.min(*room),
+        _ => amount,
+    };
+    // What the block below leaves of `stack`.
     let insert = |lv: &mut ServerLevel<'_>, stack: &crate::platform::ItemStack, simulate| {
         let Ok(count) = u8::try_from(stack.count()) else {
             return stack.count();
@@ -317,25 +327,72 @@ fn push_what_fits(
         let left = super::belt::handle_insertion(lv, below, facing, &item, false, simulate);
         u32::from(left.unwrap_or(count))
     };
-    let mut refused: Vec<ItemResource> = Vec::new();
-    let mut most = amount;
+    // How many of `n` of `kind` it would take.
+    let fits = |lv: &mut ServerLevel<'_>, kind: &ItemResource, n| {
+        kind.to_stack(n).map_or(0, |s| n - insert(lv, &s, true))
+    };
+    let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
+    let Some(from) = items::items_at(lv, behind, Some(side)) else {
+        return Some(None);
+    };
+    let refused = std::cell::Cell::new(false);
+    let mut offers = items::offers(lv.host, &*from, |host, r| {
+        let passes = filter.is_none()
+            || crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack());
+        let other = holds.as_ref().is_some_and(|(held, _)| held != r);
+        refused.set(refused.get() || passes && other);
+        passes && !other
+    });
+    // One pass over the slots, as Create's: each is asked for once, and what is refused is
+    // passed over.
+    let mut at = 0;
+    let mut last: Option<(ItemResource, u32)> = None;
     let moved = loop {
-        let mut asked = None;
-        let moved = lv.atomically(|lv| {
-            let stack = take_but(lv, pos, behind, side, (most, exact), &refused)?;
-            let left = insert(lv, &stack, true);
-            let whole = left == 0 && insert(lv, &stack, false) == 0;
-            asked = Some((ItemResource::of(&stack), stack.count() - left));
-            whole.then_some(stack)
-        });
-        match (moved, asked) {
-            (Some(stack), _) => break stack,
-            (None, None) => return Some((!refused.is_empty()).then_some(false)),
-            (None, Some((_, fits))) if fits > 0 && fits < most && !exact => most = fits,
-            (None, Some((item, _))) => {
-                refused.push(item);
-                most = amount;
+        let Some(offer) = offers.get(at) else {
+            return Some(refused.get().then_some(false));
+        };
+        let Some((kind, n, max)) = offer.clone() else {
+            at += 1;
+            continue;
+        };
+        let ask = if exact { amount } else { n.min(amount) };
+        let again = last.as_ref().is_some_and(|(k, n)| *n <= ask && *k == kind);
+        let one = match again || ask > max && exact {
+            true => 0,
+            false => fits(lv, &kind, ask.min(max)),
+        };
+        let mut plan = Vec::new();
+        if one > 0 && (!exact || one == ask) {
+            plan = create_engine::chute::extract(&offers, |k| *k == kind, exact, amount);
+            let all: u32 = plan.iter().map(|(_, n)| n).sum();
+            if !exact && all > one {
+                let most = fits(lv, &kind, all).max(one);
+                plan = create_engine::chute::extract(&offers, |k| *k == kind, false, most);
             }
+        }
+        if plan.is_empty() {
+            refused.set(true);
+            last = Some((kind, ask));
+            offers[at] = None;
+            continue;
+        }
+        let mut less = false;
+        let moved =
+            lv.atomically(
+                |lv| match items::take_planned(lv.host, &*from, &mut offers, &plan)? {
+                    items::Taken::All(stack) => (insert(lv, &stack, false) == 0).then_some(stack),
+                    items::Taken::Less => {
+                        less = true;
+                        None
+                    }
+                },
+            );
+        if let Some(moved) = moved {
+            break moved;
+        }
+        if !less {
+            refused.set(true);
+            offers[at] = None;
         }
     };
     super::flaps::funnel(lv, pos, false);

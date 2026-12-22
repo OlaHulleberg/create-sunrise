@@ -420,6 +420,65 @@ pub fn insert_room(
     })
 }
 
+/// An index of a container: its item, how many it gives and the item's largest stack.
+pub type Offer = Option<(ItemResource, u32, u32)>;
+
+/// What the indices of `from` hold of what `test` passes.
+pub fn offers(
+    host: &mut dyn ServerHost,
+    from: &dyn ResourceHandler<ItemResource>,
+    test: impl Fn(&mut dyn ServerHost, &ItemResource) -> bool,
+) -> Vec<Offer> {
+    let size = from.size(host);
+    let offer = |i| {
+        let r = from.resource(host, i).filter(|r| test(host, r))?;
+        let n = from.amount(host, i);
+        let id = r.item().name(&*host);
+        let max = u32::from(stack_limit(&*host, &id));
+        (n > 0).then_some((r, n, max))
+    };
+    (0..size).map(offer).collect()
+}
+
+/// Takes the counts `plan` names of one item of `offers` from `from`, in its own transaction.
+/// None when the container refused. An index may give less than it shows, such as a
+/// millstone's input: then nothing is taken, and it counts for what it gives from now on
+/// (`extractItem`, simulated).
+pub fn take_planned(
+    host: &mut dyn ServerHost,
+    from: &dyn ResourceHandler<ItemResource>,
+    offers: &mut [Offer],
+    plan: &[(usize, u32)],
+) -> Option<Taken> {
+    let resource = offers[plan.first()?.0].as_ref()?.0.clone();
+    let taken = host.transaction(|host, tx| {
+        let mut n = 0;
+        for &(i, want) in plan {
+            let got = from.extract_at(host, tx, i, &resource, want);
+            match got.unwrap_or(0) {
+                got if got < want => return Err((i, got)),
+                got => n += got,
+            }
+        }
+        Ok(n)
+    });
+    match taken {
+        Ok(n) => resource.to_stack(n).map(Taken::All),
+        Err(crate::platform::TransactionError::Aborted((i, got))) => {
+            let less = offers[i].take().filter(|_| got > 0);
+            offers[i] = less.map(|(r, _, max)| (r, got, max));
+            Some(Taken::Less)
+        }
+        Err(_) => None,
+    }
+}
+
+pub enum Taken {
+    All(ItemStack),
+    /// Nothing: an index had less to give than its offer, which now says so.
+    Less,
+}
+
 /// Up to `amount` of the first item `test` passes from `from` (`ItemHelper.extract`), or with
 /// `exact` exactly `amount` of one item or nothing (`ExtractionCountMode.EXACTLY`): gathered
 /// from its indices in order, in its own transaction.
@@ -430,45 +489,11 @@ pub fn extract_matching(
     amount: u32,
     exact: bool,
 ) -> Option<ItemStack> {
-    let host = &mut *lv.host;
-    let size = from.size(host);
-    let mut keys: Vec<Option<(ItemResource, u32, u32)>> = Vec::with_capacity(size);
-    for i in 0..size {
-        let key = from.resource(host, i).and_then(|r| {
-            if !test(host, &r) {
-                return None;
-            }
-            let n = from.amount(host, i);
-            let id = r.item().name(&*host);
-            let max = u32::from(stack_limit(&*host, &id));
-            (n > 0).then_some((r, n, max))
-        });
-        keys.push(key);
-    }
+    let mut offers = offers(lv.host, from, test);
     loop {
-        let plan = create_engine::chute::extract(&keys, |_| true, exact, amount);
-        let &(first, _) = plan.first()?;
-        let resource = keys[first].as_ref()?.0.clone();
-        // An index may give less than it shows, such as a millstone's input: it counts for what
-        // it gives (`extractItem`, simulated), and the plan is made again.
-        let taken = host.transaction(|host, tx| {
-            let mut n = 0;
-            for &(i, want) in &plan {
-                let got = from.extract_at(host, tx, i, &resource, want);
-                match got.unwrap_or(0) {
-                    got if got < want => return Err((i, got)),
-                    got => n += got,
-                }
-            }
-            Ok(n)
-        });
-        match taken {
-            Ok(n) => return resource.to_stack(n),
-            Err(crate::platform::TransactionError::Aborted((i, got))) => {
-                let less = keys[i].take().filter(|_| got > 0);
-                keys[i] = less.map(|(r, _, max)| (r, got, max));
-            }
-            Err(_) => return None,
+        let plan = create_engine::chute::extract(&offers, |_| true, exact, amount);
+        if let Taken::All(stack) = take_planned(lv.host, from, &mut offers, &plan)? {
+            return Some(stack);
         }
     }
 }

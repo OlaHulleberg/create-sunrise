@@ -536,14 +536,18 @@ fn a_funnel_passes_over_what_the_ejector_refuses() {
                     (BRASS, [(COAL, 40), (COAL, 10)], 1, ([25, 10], 16)),
                     (BRASS, [(COAL, 6), (COAL, 6)], 5, ([0, 1], 16)),
                     (BRASS, [(STONE, 3), (STONE, 5)], 4, ([3, 5], 4)),
+                    (BRASS, [(COAL, 64), (COAL, 64)], 1, ([49, 64], 16)),
+                    (BRASS, [(STONE, 64), (COAL, 40)], 0, ([48, 40], 16)),
                 ] {
                     with_world(|w| w.dims[0] = Default::default());
                     s.dropped_stacks.clear();
                     block(&mut s, AT, EJECTOR, SLOTS);
                     charge(16);
-                    s.put_slot(AT, 0, Some(s.stack(COAL, holds)));
-                    let held = create_engine::depot::Held::new(0, false);
-                    with_world(|w| w.dims[0].depots.insert(AT, Some(held)));
+                    if holds > 0 {
+                        s.put_slot(AT, 0, Some(s.stack(COAL, holds)));
+                        let held = create_engine::depot::Held::new(0, false);
+                        with_world(|w| w.dims[0].depots.insert(AT, Some(held)));
+                    }
                     depot(&mut s, behind, 0);
                     for (i, (item, n)) in has.into_iter().enumerate() {
                         s.put_slot(behind, i, Some(s.stack(item, n)));
