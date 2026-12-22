@@ -7246,7 +7246,7 @@ a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emeral
 
 Not right yet, seen here and the same before:
 
-- Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
+- (Since fixed, see `fix/landing` at the top.) Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
   timer, smart pipe, clipboard and valve handle; on their own kind at least the lever, placard and repeater. Create's
   `addBlocksToWorld` drops a block only where it has no collision shape and what stands there has one, so of these only the
   lever on stone should.
