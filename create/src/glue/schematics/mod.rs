@@ -1856,8 +1856,10 @@ fn price_addons(
     }
 }
 
-/// The curves of the tracks `printer` prints: each also at its other end's track, as Java's file
-/// holds it at both (`writeTurns`), and the tracks each costs (`TrackBlock.getRequiredItems`).
+/// The curves of the tracks `printer` prints: each also at its other end's track, as the file holds
+/// it at both (`writeTurns`; an older version's has it once), and the tracks each costs
+/// (`TrackBlock.getRequiredItems`). A curve is charged at the track that draws it, or where that
+/// one isn't printed with it, at its other end, where Create gives it for nothing.
 fn track_curves(printer: &mut Printer, entries: &[Entry]) {
     let track = |printer: &Printer, rel: [i32; 3]| {
         let e = entries
@@ -1865,24 +1867,37 @@ fn track_curves(printer: &mut Printer, entries: &[Entry]) {
             .filter(|e| e.safe_nbt)?;
         (states::id(interned(e.state)?).and_then(block_of) == Some(Block::Track)).then_some(e)
     };
-    let mut drawn = Vec::new();
+    use crate::glue::trains::saved::{curves_of, secondaries_of};
+    let mut listed = Vec::new();
     for (rel, data) in &printer.data {
         let Some(e) = track(printer, *rel) else {
             continue;
         };
-        let curves = data.unpack().get("Connections").map(body::to_game);
-        let curves = crate::glue::trains::saved::curves_of(curves.as_ref());
-        if curves.is_empty() {
+        let list = data.unpack().get("Connections").map(body::to_game);
+        let (curves, copies) = (curves_of(list.as_ref()), secondaries_of(list.as_ref()));
+        if !curves.is_empty() || !copies.is_empty() {
+            listed.push((*rel, e, curves, copies));
+        }
+    }
+    let printed: HashSet<_> = listed
+        .iter()
+        .flat_map(|(_, _, curves, _)| curves.iter().map(|c| (c.from, c.to)))
+        .collect();
+    let mut drawn = Vec::new();
+    for (rel, e, curves, mut paid) in listed {
+        paid.retain(|c| !printed.contains(&(c.to, c.from)));
+        paid.extend_from_slice(&curves);
+        if paid.is_empty() {
             continue;
         }
         let cost = e.requirement.first_stack().map(|(item, _)| {
             Requirement::Items(create_engine::track_curves::required_items(
                 item,
-                &curves,
+                &paid,
                 crate::glue::trains::track_materials::item_id_for_material,
             ))
         });
-        drawn.push((*rel, cost, curves));
+        drawn.push((rel, cost, curves));
     }
     for (rel, cost, curves) in drawn {
         if let Some(cost) = cost {
@@ -1901,6 +1916,11 @@ fn track_curves(printer: &mut Printer, entries: &[Entry]) {
                 Some(sch::Nbt::List(l)) => l,
                 _ => Vec::new(),
             };
+            // The copy is of the curve that is charged, whatever the file's own copy says.
+            list.retain(|k| {
+                let k = body::to_game(&sch::Nbt::List(vec![k.clone()]));
+                !secondaries_of(Some(&k)).iter().any(|s| s.to == c.from)
+            });
             let copy = crate::glue::trains::saved::secondary_to_nbt(&c);
             list.push(body::to_engine(&copy));
             data.insert("Connections".to_owned(), sch::Nbt::List(list));
@@ -2534,8 +2554,10 @@ fn export(
     let (min, max) = span(a, b);
     let host: &dyn Host = &*lv.host;
     let keep = |p: &PaletteState| keeps_data(host, p);
+    let dim = lv.dim;
+    let far = |at, data: &mut Compound| crate::glue::trains::saved::list_far_copies(dim, at, data);
     let (mut structure, mut left) =
-        export_blocks(host, lv.level, (min, max), limits, keep, |add| {
+        export_blocks(host, lv.level, (min, max), limits, keep, far, |add| {
             loaded_blocks(host, lv.level, min, max, add)
         })?;
     for (e, kind, at) in box_entities(host, lv.level, min, max) {
@@ -2544,7 +2566,6 @@ fn export(
         };
         add_entity(&mut structure, &mut left, min, &kind, at, nbt)?;
     }
-    let dim = lv.dim;
     super::world::with_world(|w| structure.clamp_glue_boxes(min, max, &w.dims[dim].glue));
     (structure.entities.len() <= limits.entities).then_some(structure)
 }
@@ -2561,6 +2582,7 @@ fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Stru
         (min, max),
         &Limits::FILE,
         |_| true,
+        |_, _| {},
         |add| {
             for y in min[1]..=max[1] {
                 for x in min[0]..=max[0] {
@@ -2633,7 +2655,7 @@ fn loaded_blocks(
 }
 
 /// `StructureTemplate.fillFromWorld`'s blocks, of those `walk` hands over: each one's state and,
-/// for a block entity, its data with its `id` (`saveWithId`). With what `limits` leave the
+/// for a block entity, its data with its `id` (`saveWithId`) and what `complete` adds. With what `limits` leave the
 /// entities.
 fn export_blocks(
     host: &dyn Host,
@@ -2641,6 +2663,7 @@ fn export_blocks(
     (min, max): ([i32; 3], [i32; 3]),
     limits: &'static Limits,
     keep: impl Fn(&PaletteState) -> bool,
+    complete: impl Fn([i32; 3], &mut Compound),
     walk: impl FnOnce(&mut AddBlock<'_>) -> Result<(), OverLimit>,
 ) -> Option<(Structure, DataLeft)> {
     let [Some(x), Some(y), Some(z)] =
@@ -2688,6 +2711,7 @@ fn export_blocks(
             continue;
         };
         data.insert("id".into(), Tag::String(kind.into()));
+        complete(at, &mut data);
         let data = body::to_engine(&Tag::Compound(data));
         left.block(&data, keeps[b.state]).ok()?;
         b.nbt = Some(data);
@@ -3875,10 +3899,13 @@ mod hardening_tests {
 
     /// A curve laid by hand, saved with its tracks and printed elsewhere, turned and mirrored,
     /// either end first: the first end's copy waits for the other end, whose own copy joins
-    /// them (`validateConnections`); the first end is charged its curve's tracks.
+    /// them (`validateConnections`); the first end is charged its curve's tracks. A file of the
+    /// far end alone joins it to a plain track there (#1314).
     #[test]
     fn a_printed_curve_joins_its_tracks_turned_and_mirrored_either_end_first() {
-        use crate::glue::trains::saved::curves_to_nbt;
+        use crate::glue::trains::saved::{
+            curves_of, curves_to_nbt, secondaries_of, secondary_to_nbt,
+        };
         use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
         use create_engine::schematic::BlockInfo;
         use create_engine::track_curves::Saved;
@@ -3906,7 +3933,9 @@ mod hardening_tests {
                     PaletteState::new("create:track".into(), props.into()).unwrap()
                 };
                 let curve = body::to_engine(&curves_to_nbt(std::slice::from_ref(&laid)));
-                let structure = Structure {
+                let copy = body::to_engine(&Tag::List(vec![secondary_to_nbt(&laid)]));
+                let copy = sch::Nbt::compound([("Connections", copy)]);
+                let whole = Structure {
                     data_version: None,
                     size: [9, 1, 9],
                     palette: vec![track("xo"), track("zo")],
@@ -3926,17 +3955,72 @@ mod hardening_tests {
                 };
                 let anchor = [16, 64, 16];
                 let cost = (laid.curve().segments as u32).div_ceil(2);
+                // The curve held at its first end alone, as older versions saved it.
+                let once = (whole.clone(), "once");
+                let mut twice = (whole.clone(), "twice");
+                twice.0.blocks[1].nbt = Some(copy);
+                let mut alone = (twice.0.clone(), "the far end alone");
+                alone.0.blocks.remove(0);
+                // A file whose copy isn't the curve its first end draws, which is the one charged.
+                let mut other = (twice.0.clone(), "another copy");
+                let girder = Saved {
+                    girder: true,
+                    ..laid.clone()
+                };
+                let copy = body::to_engine(&Tag::List(vec![secondary_to_nbt(&girder)]));
+                other.0.blocks[1].nbt = Some(sch::Nbt::compound([("Connections", copy)]));
+                let files = [
+                    (once, 0),
+                    (twice.clone(), 0),
+                    (twice, 1),
+                    (alone, 1),
+                    (other.clone(), 0),
+                    (other, 1),
+                ];
                 with_test_world(world, || {
+                    // A curve too long to lay is left out, drawn or held as a copy.
+                    let state = s.state("create:track[shape=xo,turn=true,waterlogged=false]");
+                    let mut long = laid.clone();
+                    long.to[0] += 2000;
+                    long.starts[1][0] += 2000.0;
+                    // Two lines that meet nearby, but not once they lie on the grid.
+                    let near = Saved {
+                        from: [40, 64, 40],
+                        to: [40, 64, 60],
+                        starts: [[40.2499, 64.0, 40.5], [40.2501, 64.0, 60.5]],
+                        axes: [[1.0, 0.0, 0.0], [1.0, 0.0, 1.1e-5]],
+                        ..laid.clone()
+                    };
+                    assert!(near.can_be_laid());
+                    let drawn = [laid.clone(), long.clone(), near];
+                    let Tag::List(mut list) = curves_to_nbt(&drawn) else {
+                        unreachable!()
+                    };
+                    list.push(secondary_to_nbt(&long.secondary()));
+                    let list = body::to_engine(&Tag::List(list));
+                    let mut data = sch::Nbt::compound([("Connections", list)]);
+                    let still = (Mirror::None, Rotation::None);
+                    let lv = s.level();
+                    saved_data::adopt(&lv, Block::Track, state, laid.from, still, &mut data);
+                    let kept = data.get("Connections").map(body::to_game);
+                    assert_eq!(curves_of(kept.as_ref()), std::slice::from_ref(&laid));
+                    assert!(secondaries_of(kept.as_ref()).is_empty());
                     for mirror in Mirror::ALL {
                         for rotation in Rotation::ALL {
-                            for first in [0, 1] {
-                                let case = format!("{mirror:?} {rotation:?} end {first} first");
+                            for ((structure, file), first) in &files {
+                                let first = *first;
+                                let alone = structure.blocks.len() == 1;
+                                let case =
+                                    format!("{mirror:?} {rotation:?} {file}, end {first} first");
                                 let rels =
                                     [[0; 3], sch::transform([8, 0, 8], mirror, rotation, [0; 3])];
                                 let ends = rels.map(|r| saturating_add(anchor, r));
                                 with_world(|w| w.dims[0] = Default::default());
+                                crate::glue::entity_data::clear();
                                 for pos in ends {
                                     s.place(pos, AIR);
+                                    let column = [pos[0] >> 4, pos[2] >> 4];
+                                    crate::glue::ensure_column_in(&mut s.level(), column);
                                 }
                                 // `entry`, but for the conduction this game can't tell.
                                 let entries: Vec<Entry> = structure
@@ -3980,8 +4064,20 @@ mod hardening_tests {
                                 );
                                 let paid =
                                     Requirement::Items(vec![("create:track".into(), 1 + cost)]);
-                                assert_eq!(printer.required.get(&rels[0]), Some(&paid), "{case}");
-                                assert_eq!(printer.required.get(&rels[1]), None, "{case}");
+                                // The far end pays only where the first isn't printed.
+                                let charged = rels.map(|r| printer.required.get(&r));
+                                let want = if alone {
+                                    [None, Some(&paid)]
+                                } else {
+                                    [Some(&paid), None]
+                                };
+                                assert_eq!(charged, want, "{case}");
+                                let far = &entries[printer.at(rels[1]).unwrap() as usize];
+                                let far = printer.block_data(rels[1], far).unwrap().unpack();
+                                let far = far.get("Connections").map(body::to_game);
+                                let far = secondaries_of(far.as_ref());
+                                assert_eq!(far.len(), 1, "{case}");
+                                assert!(!far[0].girder, "{case}");
                                 let joined = || {
                                     with_world(|w| {
                                         let c = &w.dims[0].track_curves;
@@ -3990,7 +4086,27 @@ mod hardening_tests {
                                     })
                                     .unwrap()
                                 };
+                                if alone {
+                                    let quarter = !matches!(
+                                        rotation,
+                                        Rotation::None | Rotation::Clockwise180
+                                    );
+                                    let shape = if quarter { "zo" } else { "xo" };
+                                    s.place(
+                                        ends[0],
+                                        &format!(
+                                            "create:track[shape={shape},turn=false,waterlogged=false]"
+                                        ),
+                                    );
+                                    s.set_entity_kind(
+                                        ends[0],
+                                        crate::glue::kinetics::kind().unwrap(),
+                                    );
+                                }
                                 for (n, i) in [first, 1 - first].into_iter().enumerate() {
+                                    if alone && i == 0 {
+                                        continue;
+                                    }
                                     let (rel, pos) = (rels[i], ends[i]);
                                     let e = &entries[printer.at(rel).unwrap() as usize];
                                     let state = interned(e.state).unwrap();
@@ -4014,13 +4130,53 @@ mod hardening_tests {
                                         [pos[0] >> 4, pos[2] >> 4],
                                         false,
                                     );
-                                    let want = if n == 0 {
+                                    let want = if n == 0 && !alone {
                                         (false, None)
                                     } else {
                                         (true, Some(ends[1]))
                                     };
                                     assert_eq!(joined(), want, "{case}: {n} printed");
                                 }
+                                let lv = s.level();
+                                let state = lv.block_state(ends[0]).unwrap();
+                                let name = lv.host.block_state_string(state).unwrap();
+                                assert!(name.contains("turn=true"), "{case}");
+                                // Saved again, by the quill's client: each end has the curve.
+                                let had =
+                                    with_world(|w| w.dims[0].track_curves.drawn_from(ends[0]));
+                                if alone {
+                                    // This server's track lost its entity as it was turned.
+                                    let kind = crate::glue::kinetics::kind().unwrap();
+                                    s.set_entity_kind(ends[0], kind);
+                                    s.entity_data.insert(ends[0], Compound::new());
+                                }
+                                let mut saved = |i: usize| {
+                                    let column = [ends[i][0] >> 4, ends[i][2] >> 4];
+                                    crate::glue::entity_data::save(&mut s.level(), column);
+                                    let (lv, at) = (s.level(), ends[i]);
+                                    let block = Block::Track;
+                                    let limit = 1 << 20;
+                                    let data = saved_data::client_settings(&lv, at, block, limit);
+                                    data.unwrap().get(&"Connections".into()).cloned()
+                                };
+                                let near = saved(0);
+                                assert_eq!(Some(curves_of(near.as_ref())), had, "{case}");
+                                assert!(secondaries_of(near.as_ref()).is_empty(), "{case}");
+                                let far = saved(1);
+                                assert!(curves_of(far.as_ref()).is_empty(), "{case}");
+                                let far = secondaries_of(far.as_ref()).into_iter();
+                                let far: Vec<_> = far.map(Saved::secondary).collect();
+                                assert_eq!(Some(far), had, "{case}");
+                                // Its own data lists none that its other end draws.
+                                let own = crate::glue::entity_data::read_keys(
+                                    s.level().level,
+                                    ends[1],
+                                    Block::Track,
+                                    &["Connections"],
+                                    1 << 20,
+                                );
+                                let own = own.unwrap().get(&"Connections".into()).cloned();
+                                assert!(secondaries_of(own.as_ref()).is_empty(), "{case}");
                             }
                         }
                     }
@@ -4612,6 +4768,7 @@ mod hardening_tests {
                         span,
                         &Limits::UPLOAD,
                         |_| false,
+                        |_, _| {},
                         |add| {
                             add([4, 64, 4], shaft)?;
                             add([5, 64, 4], casing)
