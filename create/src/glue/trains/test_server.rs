@@ -3190,6 +3190,36 @@ impl crate::platform::prelude::ClientViewClientHost for TestServer {
     }
 }
 
+crate::platform::__mod_api_impl_client_backend_mut_areas!(
+    TestServer,
+    except(entity_physics, entity_position)
+);
+impl crate::platform::ClientBackendMut for TestServer {}
+
+impl EntityPositionClientBackendMut for TestServer {
+    fn entity_set_pos(&mut self, entity: EntityRef, pos: [f64; 3]) -> Result<(), MoveWriteError> {
+        EntityPositionBackendMut::entity_set_pos(self, entity, pos)
+    }
+
+    fn entity_set_on_ground(&mut self, e: EntityRef, on: bool) -> Result<(), MoveWriteError> {
+        EntityPositionBackendMut::entity_set_on_ground(self, e, on)
+    }
+}
+
+impl EntityPhysicsClientBackendMut for TestServer {
+    fn entity_set_delta_movement(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        EntityPhysicsBackendMut::entity_set_delta_movement(self, entity, velocity)
+    }
+
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError> {
+        EntityPhysicsBackendMut::entity_reset_fall_distance(self, entity)
+    }
+}
+
 /// Its client is on no server.
 impl crate::platform::prelude::PayloadsClientHost for TestServer {
     fn send_payload_to_server(
@@ -4018,8 +4048,8 @@ impl LivingBackend for TestServer {
         Some(true)
     }
 
-    fn living_attribute_value(&self, _: crate::platform::LivingRef, _: &str) -> Option<f64> {
-        None
+    fn living_attribute_value(&self, _: crate::platform::LivingRef, id: &str) -> Option<f64> {
+        (id == "minecraft:step_height").then_some(0.6)
     }
 
     fn living_hand_item(

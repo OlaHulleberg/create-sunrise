@@ -272,9 +272,15 @@ impl Puts {
         })
     }
 
-    /// Whether they are put on it this tick; `walks`: they move by themselves.
+    /// Whether they are on it for good and it takes them along by itself; `walks`: they move by
+    /// themselves.
+    pub fn over(self, walks: bool) -> bool {
+        self.left == Some(0) || (walks && self.begun)
+    }
+
+    /// Whether they are put on it this tick.
     pub fn tick(&mut self, walks: bool) -> bool {
-        if self.left == Some(0) || (walks && self.begun) {
+        if self.over(walks) {
             return false;
         }
         self.begun = true;
@@ -697,8 +703,9 @@ mod tests {
         puts = puts.let_go().unwrap();
         assert!(puts.begun());
         assert_eq!(puts.told(), Puts::default(), "another one");
-        let left = (0..100).take_while(|_| puts.tick(false)).count();
-        assert_eq!(left, usize::from(PUT));
+        let left = (0..100).take_while(|_| !puts.over(false) && puts.tick(false));
+        assert_eq!(left.count(), usize::from(PUT));
+        assert!(puts.over(false));
         let mut puts = Puts::default();
         assert!(puts.tick(false) && !puts.tick(true), "walks");
     }

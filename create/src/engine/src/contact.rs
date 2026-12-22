@@ -1543,9 +1543,16 @@ const STANDS: V = [0.0, -0.0784, 0.0];
 /// stands on it, as one that rode it. The structure takes it along sideways by itself. With less,
 /// the structure would not count it as standing on it in the next tick, and at an edge, where no
 /// block is under its middle, nothing would take it along. On one that only moves
-/// (`translating`), also the height it is held at, or it goes down without them.
+/// (`translating`), also the height it is held at, or it goes down without them. One that goes
+/// sideways takes them its whole way ([`take_along`]), up a slope too: they only stand.
 pub fn put_on(s: &Structure<'_>, at: V, translating: bool) -> (V, Option<f64>) {
-    let velocity = [0.0, s.contact_point_motion(at)[1] + STANDS[1], 0.0];
+    let [x, _, z] = sub(s.at, s.before.0);
+    let climbs = if x.hypot(z) > STILL {
+        0.0
+    } else {
+        s.contact_point_motion(at)[1]
+    };
+    let velocity = [0.0, climbs + STANDS[1], 0.0];
     (velocity, translating.then_some(at[1] - s.at[1]))
 }
 
@@ -3947,6 +3954,41 @@ mod tests {
                 (0..3).all(|i| (went[i] - goes[i]).abs() < 0.01),
                 "{step:?}: {went:?}"
             );
+        }
+    }
+
+    #[test]
+    fn who_was_put_on_a_train_on_a_slope_stays_in_their_place_as_the_putting_ends() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        for climbs in [0.29, -0.49] {
+            let at = |t: i32| [0.9, climbs, 0.0].map(|v| v * f64::from(t));
+            let structure = |t: i32| Structure {
+                boxes: &WIDE,
+                at: at(t),
+                rotation: level,
+                before: (at(t - 1), level),
+                shift: [0.0; 3],
+                surface: &plain,
+            };
+            let place = structure(1).point_at([1.0, 0.5, 1.0]);
+            let mut b = Walker::at(place).body;
+            (b.velocity, _) = put_on(&structure(1), place, false);
+            b.moved = b.velocity;
+            b.shift(b.velocity);
+            let mut on = Stood {
+                left: (at(1), level),
+                touching: true,
+                height: None,
+                taken: [0.0; 3],
+                taker: Taker::None,
+            };
+            let s = structure(2);
+            take_along(&s, &mut b, &on, false, &mut |_, d| d).unwrap();
+            on.taker = Taker::This;
+            let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+            assert!(r.surface, "{climbs}");
+            let off = sub(r.position, s.point_at([1.0, 0.5, 1.0]));
+            assert!(length(off) < 0.01, "{climbs}: {off:?}");
         }
     }
 

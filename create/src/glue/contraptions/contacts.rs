@@ -1352,6 +1352,10 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     };
     let told = hold_back(host, me, told);
     let hopped = HOPPED.take();
+    let vehicle = me.vehicle(&*host);
+    let walks = vehicle.is_none() && crate::glue::equipment::player_steering();
+    // Before anything takes them along: in this tick already their structure does.
+    BACK.set(BACK.get().filter(|b| !b.puts.over(walks)));
     // Sent back along their way since they were put on it, they go on along it.
     let rides = BACK.get().is_none_or(|b| b.puts.begun() && hopped);
     let onward = ONWARD.take().filter(|_| rides);
@@ -1383,7 +1387,6 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let kinds = kinds(&*host);
     let projectile =
         |_, kind: Option<EntityTypeKey>| kind.is_some_and(|k| kinds.projectiles.contains(&k));
-    let vehicle = me.vehicle(&*host);
     let own = vehicle.unwrap_or(me);
     if own.on_ground(&*host) == Some(true)
         && let Some(at) = own.position(&*host)
@@ -1391,7 +1394,6 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         GROUND.set(Some((own.id(), at, now)));
     }
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
-    let walks = vehicle.is_none() && crate::glue::equipment::player_steering();
     let mut stood = STOOD.take();
     let held = HELD.take();
     let held = held.and_then(|id| near.iter().position(|(c, _)| c.id() == id));
@@ -1496,6 +1498,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let _ = me.set_on_ground(&mut *host, true);
             touching.insert(me.id(), 0);
             HELD.set(Some(carrier.id()));
+            taker = Some((carrier.id(), source));
             stands = Some((carrier.id(), s.spot_of(put)));
             if first {
                 TRAIL.take();
@@ -1986,14 +1989,18 @@ mod tests {
         assert_eq!(decode_carriers(&sent, &ctx).unwrap(), carriers);
     }
 
-    /// A client's player over the rear end of a carriage going along x, beside another one's, after
-    /// they stood on it: whether it has them still a tick later, and whether the other one touches them.
-    fn leaves_the_rear(back: f64, gap: f64, keys: [f32; 2]) -> (bool, bool) {
+    const TRAIN: u32 = 0x00C0_FFE1;
+
+    /// A client whose player stands on the first of a train's two carriages, which goes `by` a tick,
+    /// and the entities of the two. The other is `gap` behind it and `up` higher.
+    fn aboard(
+        [gap, up]: [f64; 2],
+        by: [f32; 3],
+    ) -> (crate::glue::trains::test_server::TestServer, [u32; 2]) {
         use crate::glue::trains::client_tests::{goes_on, knows};
         use crate::glue::trains::test_server::TestServer;
         use crate::platform::prelude::PlayersHost as _;
 
-        const TRAIN: u32 = 0x00C0_FFE1;
         let (mut s, _) = TestServer::with_carts(&[], register);
         for (uuid, id) in [(1, 101), (2, 102), (3, 103)] {
             s.fake.join(uuid, id);
@@ -2021,32 +2028,71 @@ mod tests {
         ];
         carriers.set(&mut s, Holder::Level, Carriers(list)).unwrap();
         let at = [100.0, 64.0, 0.0];
-        knows(
-            TRAIN,
-            &[at, [at[0] - 6.0 - gap, at[1], at[2]]],
-            [0.5, 0.0, 0.0],
-        );
+        knows(TRAIN, &[at, [at[0] - 6.0 - gap, at[1] + up, at[2]]], by);
         goes_on(TRAIN);
-        let front = || Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
-        let on = |x: f64| {
-            let c = front();
-            [c[0] + x, c[1] + 0.5, c[2]]
-        };
         crate::glue::equipment::sample_movement(&Default::default());
-        s.standing = vec![(1, on(0.0))];
-        s.standing.extend([(2, front()), (3, front())]);
+        s.standing = vec![(1, on_the_front(0.0))];
+        s.standing
+            .extend([2, 3].map(|uuid| (uuid, on_the_front(0.0))));
         s.velocity = [0.0, -0.0784, 0.0];
+        (s, ids)
+    }
+
+    /// The point `x` from the middle of the front carriage's floor.
+    fn on_the_front(x: f64) -> [f64; 3] {
+        let c = Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
+        [c[0] + x, c[1] + 0.5, c[2]]
+    }
+
+    /// A client's player over the rear end of a carriage going along x, beside another one's, after
+    /// they stood on it: whether it has them still a tick later, and whether they stepped up onto the other.
+    fn leaves_the_rear(back: f64, next: [f64; 2], keys: [f32; 2]) -> (bool, bool) {
+        use crate::glue::trains::client_tests::goes_on;
+
+        let (mut s, ids) = aboard(next, [0.5, 0.0, 0.0]);
         client_pass(&mut s);
         assert_eq!(HELD.get(), Some(ids[0]), "stands on it");
-        s.standing[0].1 = on(-back);
+        let [x, y, z] = on_the_front(-back);
+        s.standing[0].1 = [x, y - 0.0784, z];
         goes_on(TRAIN);
         crate::glue::equipment::sample_movement(&crate::platform::MovementInput {
             move_vector: keys,
             ..Default::default()
         });
         client_pass(&mut s);
-        let other = STOOD.with_borrow(|s| s[&ids[1]].touching.get(&me.id()) == Some(&0));
-        (HELD.get() == Some(ids[0]), other)
+        let up = s.standing[0].1[1] - on_the_front(0.0)[1];
+        (HELD.get() == Some(ids[0]), up > 0.2)
+    }
+
+    #[test]
+    fn who_came_back_to_a_train_keeps_their_place_as_the_server_lets_go() {
+        use crate::glue::trains::client_tests::goes_on;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::who_came_back_to_a_train_keeps_their_place_as_the_server_lets_go",
+            || {
+                // At the rear end, which the next carriage comes over the place of.
+                let (mut s, ids) = aboard([0.0, 0.0], [0.8, 0.3, 0.0]);
+                let place = [0.5, 1.0, -2.2];
+                let mut data = ids[0].to_le_bytes().to_vec();
+                data.extend(place.map(f64::to_le_bytes).concat());
+                comes_back(&data);
+                for tick in 0..30 {
+                    goes_on(TRAIN);
+                    s.left.clear();
+                    let feet = &mut s.standing[0].1;
+                    *feet = [0, 1, 2].map(|i| feet[i] + s.velocity[i]);
+                    client_pass(&mut s);
+                    let [at, on] = [s.standing[0].1, on_the_front(-2.7)];
+                    let off = [0, 1, 2].map(|i| at[i] - on[i]);
+                    assert!(off.iter().all(|v| v.abs() < 0.01), "{tick}: {off:?}");
+                    if tick == 5 {
+                        comes_back(&[]);
+                    }
+                }
+                assert!(BACK.get().is_none());
+            },
+        );
     }
 
     #[test]
@@ -2054,9 +2100,9 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::contacts::tests::a_player_who_walks_off_a_carriage_by_the_keys_is_taken_on_over_the_gap",
             || {
-                assert!(leaves_the_rear(3.4, 3.0, [0.0, 1.0]).0, "walks");
-                assert!(leaves_the_rear(3.4, 3.0, [1.0, 0.0]).0, "sideways");
-                assert!(!leaves_the_rear(3.4, 3.0, [0.0, 0.0]).0, "stands");
+                assert!(leaves_the_rear(3.4, [3.0, 0.0], [0.0, 1.0]).0, "walks");
+                assert!(leaves_the_rear(3.4, [3.0, 0.0], [1.0, 0.0]).0, "sideways");
+                assert!(!leaves_the_rear(3.4, [3.0, 0.0], [0.0, 0.0]).0, "stands");
             },
         );
     }
@@ -2066,9 +2112,9 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::contacts::tests::only_who_walks_by_the_keys_goes_on_to_the_next_carriage",
             || {
-                assert!(leaves_the_rear(3.1, 0.1, [0.0, 1.0]).1, "walks");
-                assert!(leaves_the_rear(3.1, 0.1, [1.0, 0.0]).1, "sideways");
-                assert!(!leaves_the_rear(3.1, 0.1, [0.0, 0.0]).1, "stands");
+                assert!(leaves_the_rear(3.1, [0.1, 0.3], [0.0, 1.0]).1, "walks");
+                assert!(leaves_the_rear(3.1, [0.1, 0.3], [1.0, 0.0]).1, "sideways");
+                assert!(!leaves_the_rear(3.1, [0.1, 0.3], [0.0, 0.0]).1, "stands");
             },
         );
     }

@@ -3297,7 +3297,12 @@ mod carried_draw_tests {
         TestServer,
         except(client_view, effects, menus, payloads, screens)
     );
-    impl ClientHost for TestServer {}
+    impl ClientHost for TestServer {
+        fn client_backend_mut(&mut self) -> Option<crate::platform::ClientBackendMutRef<'_>> {
+            use crate::platform::__private::game::ClientBackendMutRefOf as _;
+            Some(crate::platform::ClientBackendMutRef::of(self))
+        }
+    }
 
     const DOOR: states::tests::Props = &[
         ("facing", &["north", "south", "west", "east"]),
