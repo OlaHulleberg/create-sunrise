@@ -1489,6 +1489,21 @@ pub(super) fn export_to_belt_funnel(
     stack: &crate::platform::ItemStack,
     simulate: bool,
 ) -> Option<u32> {
+    let left = into_belt_funnel(lv, pos, f, stack, simulate)?;
+    if !simulate && left != stack.count() {
+        exported(lv, pos, stack);
+    }
+    Some(left)
+}
+
+/// [`export_to_belt_funnel`] without what is seen and heard of it.
+fn into_belt_funnel(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    f: super::funnel::FunnelState,
+    stack: &crate::platform::ItemStack,
+    simulate: bool,
+) -> Option<u32> {
     if f.belt != Some(create_engine::funnel::BeltShape::Pulling) {
         return None;
     }
@@ -1506,11 +1521,13 @@ pub(super) fn export_to_belt_funnel(
         return Some(count.saturating_sub(room));
     }
     let left = items::insert_item(lv, behind, side, stack.clone()).map_or(0, |l| l.count());
-    if left != count {
-        super::flaps::funnel(lv, pos, true);
-        crate::glue::redstone::detectors::funnel_transfer(lv, pos, stack);
-    }
     Some(left)
+}
+
+/// The belt funnel at `pos` let `stack` through: its flap swings, and observers hear of it.
+fn exported(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::ItemStack) {
+    super::flaps::funnel(lv, pos, true);
+    crate::glue::redstone::detectors::funnel_transfer(lv, pos, stack);
 }
 
 /// [`export_to_belt_funnel`] of `stack`, what slot `slot` of `pos` holds, and what is left of it
@@ -1523,11 +1540,13 @@ fn export_slot(
     f: super::funnel::FunnelState,
     stack: &crate::platform::ItemStack,
 ) -> Option<u32> {
-    lv.atomically(|lv| {
-        let left = export_to_belt_funnel(lv, above, f, stack, false)?;
+    let left = lv.atomically(|lv| {
+        let left = into_belt_funnel(lv, above, f, stack, false)?;
         let rest = stack.clone().shrink(stack.count() - left);
         (left < stack.count() && items::set_slot(lv, pos, slot, rest)).then_some(left)
-    })
+    })?;
+    exported(lv, above, stack);
+    Some(left)
 }
 
 /// `DirectBeltInputBehaviour.handleInsertion(stack, UP)` at `target`: a depot or ejector (empty,

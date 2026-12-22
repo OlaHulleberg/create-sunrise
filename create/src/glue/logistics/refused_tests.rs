@@ -466,6 +466,51 @@ fn an_ejector_that_refuses_to_let_go_gives_nothing_twice() {
     );
 }
 
+/// The ejector at [`AT`] stands ready and holds nothing, set to `max_stack`.
+fn charge(max_stack: u8) {
+    with_world(|w| {
+        w.dims[0].depots.insert(AT, None);
+        let charged = create_engine::ejector::Ejector {
+            max_stack,
+            state: create_engine::ejector::State::Charged,
+            ..Default::default()
+        };
+        w.dims[0].ejectors.insert(AT, charged);
+    });
+}
+
+/// A funnel asks the ejector under it before it takes anything, as what is behind it may not take
+/// it back (`activateExtractingBeltFunnel`): a shut one, and one that is full.
+#[test]
+fn a_funnel_keeps_what_the_ejector_under_it_refuses() {
+    shut(
+        "a_funnel_keeps_what_the_ejector_under_it_refuses",
+        |s, how| {
+            let (over, behind) = (above(AT, 1), [-1, 65, 0]);
+            block(s, AT, EJECTOR, SLOTS);
+            charge(3);
+            depot(s, behind, 40);
+            block(s, over, FUNNEL, 0);
+            close(s, 0, how);
+            let turns = |s: &mut TestServer| {
+                for _ in 0..80 {
+                    s.game_time += 1;
+                    funnel::tick_funnel(&mut s.level(), over);
+                }
+                (coal(s, behind, SLOTS), fallen(s))
+            };
+            assert_eq!(turns(s), (40, 0), "{how:?}");
+            // Open again, it takes until it is full.
+            s.unknown_slots.clear();
+            s.refuse_slots.clear();
+            assert_eq!(turns(s), (37, 0), "{how:?}");
+            if how == Shut::Unknown {
+                s.unknown_slots.insert((AT, 0));
+            }
+        },
+    );
+}
+
 /// An ejector merges only onto what it can read.
 #[test]
 fn an_ejector_takes_nothing_beside_an_unknown_item() {
@@ -473,15 +518,7 @@ fn an_ejector_takes_nothing_beside_an_unknown_item() {
         "an_ejector_takes_nothing_beside_an_unknown_item",
         |s, how| {
             block(s, AT, EJECTOR, SLOTS);
-            with_world(|w| {
-                w.dims[0].depots.insert(AT, None);
-                let charged = create_engine::ejector::Ejector {
-                    max_stack: 64,
-                    state: create_engine::ejector::State::Charged,
-                    ..Default::default()
-                };
-                w.dims[0].ejectors.insert(AT, charged);
-            });
+            charge(64);
             close(s, 0, how);
             let above = create_engine::depot::Held::new(0, false);
             for simulate in [true, false] {

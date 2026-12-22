@@ -267,27 +267,50 @@ fn push_into_machine(
     if busy || exact && amount > most {
         return Some(Some(false));
     }
-    let Some(stack) = take_filtered(lv, pos, behind, side, (amount.min(most), exact)) else {
-        return Some(None);
+    push_whole(
+        lv,
+        pos,
+        facing,
+        side,
+        behind,
+        (amount.min(most), exact),
+        |lv, id| (random_angle(lv, pos), upright(&*lv.host, id)),
+    )
+}
+
+/// Up to `max` of the inventory behind through `handleInsertion(stack, facing)` of the block
+/// below, only when that takes all of it (Create's extraction asks a simulated insertion first):
+/// what it doesn't take never leaves the inventory. `lies` is the angle of an item there and
+/// whether it stands. Answers as `extract_in_front`.
+fn push_whole(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    side: Direction,
+    behind: [i32; 3],
+    max: (u32, bool),
+    lies: impl Fn(&ServerLevel<'_>, &str) -> (i32, bool),
+) -> Option<Option<bool>> {
+    let below = [pos[0], pos[1] - 1, pos[2]];
+    let mut refused = false;
+    let moved = lv.atomically(|lv| {
+        let stack = take_filtered(lv, pos, behind, side, max)?;
+        let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
+        let (angle, stands) = lies(lv, &id);
+        let count = u8::try_from(stack.count()).ok();
+        let taken = count.is_some_and(|count| {
+            let mut item = create_engine::belt::Item::new(&id, count, angle, stands);
+            item.progress = progress;
+            [true, false].into_iter().all(|simulate| {
+                super::belt::handle_insertion(lv, below, facing, &item, false, simulate) == Some(0)
+            })
+        });
+        refused = !taken;
+        taken.then_some(stack)
+    });
+    let Some(moved) = moved else {
+        return Some(refused.then_some(false));
     };
-    let count = stack.count().min(64) as u8;
-    let moved = stack.clone();
-    let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
-    let mut item =
-        create_engine::belt::Item::new(&id, count, random_angle(lv, pos), upright(&*lv.host, &id));
-    item.progress = progress;
-    let left =
-        super::belt::handle_insertion(lv, below, facing, &item, false, false).unwrap_or(count);
-    if left > 0
-        && let Some(back) = items::with_count(&stack, u32::from(left))
-        && let Some(rest) = items::insert_item(lv, behind, side, back)
-    {
-        let at = pos.map(|v| f64::from(v) + 0.5);
-        items::drop_stack(lv, at, [0.0; 3], rest, 0);
-    }
-    if left == count {
-        return Some(Some(false));
-    }
     super::flaps::funnel(lv, pos, false);
     crate::glue::redstone::detectors::funnel_transfer(lv, pos, &moved);
     Some(Some(true))
@@ -307,29 +330,9 @@ fn push_onto_depot(
     let below = [pos[0], pos[1] - 1, pos[2]];
     if super::arms::is_ejector(lv.dim, below) {
         // An ejector: its own insertion (charged only, merging up to its stack size).
-        let Some(stack) = take_filtered(lv, pos, behind, side, max) else {
-            return Some(None);
-        };
-        let moved = stack.clone();
-        let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
-        let count = stack.count().min(64) as u8;
-        let mut item = create_engine::belt::Item::new(&id, count, random_angle(lv, below), false);
-        item.progress = progress;
-        let left =
-            super::belt::handle_insertion(lv, below, facing, &item, false, false).unwrap_or(count);
-        if left > 0
-            && let Some(back) = items::with_count(&stack, u32::from(left))
-            && let Some(rest) = items::insert_item(lv, behind, side, back)
-        {
-            let at = pos.map(|v| f64::from(v) + 0.5);
-            items::drop_stack(lv, at, [0.0; 3], rest, 0);
-        }
-        if left == count {
-            return Some(Some(false));
-        }
-        super::flaps::funnel(lv, pos, false);
-        crate::glue::redstone::detectors::funnel_transfer(lv, pos, &moved);
-        return Some(Some(true));
+        return push_whole(lv, pos, facing, side, behind, max, |lv, _| {
+            (random_angle(lv, below), false)
+        });
     }
     if !super::depot::depot_is_empty(lv, below) {
         return Some(Some(false));
