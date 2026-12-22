@@ -281,9 +281,10 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
                 Mode::Basin => {
                     super::basin::compact_in_basin(lv, at);
                     // `tryProcessInBasin`: crumbs of what is left in the basin's inputs.
-                    let basin = [at[0], at[1] - 2, at[2]];
-                    let left: Vec<String> = lv
-                        .slots(basin, create_engine::basin::INPUTS.end)
+                    let below = [at[0], at[1] - 2, at[2]];
+                    let left: Vec<String> = Some(below)
+                        .filter(|p| super::basin::basin_at(lv, *p))
+                        .and_then(|p| lv.slots(p, create_engine::basin::INPUTS.end))
                         .unwrap_or_default()
                         .iter()
                         .flatten()

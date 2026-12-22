@@ -1176,7 +1176,8 @@ fn api_press(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<(u
     let dim = crate::glue::world::known_level_index(dimension)?;
     crate::glue::world::try_with_world(|w| {
         let present = w.dims.get(dim)?.presses.contains_key(&pos);
-        present.then(|| (dim, w.speed(dim, pos).unwrap_or(0.0)))
+        let speed = w.speed(dim, pos).unwrap_or(0.0);
+        present.then(|| (dim, crate::api::kinetics::unless_frozen(host, speed)))
     })?
 }
 
@@ -3810,12 +3811,12 @@ mod addon_basin_tests {
 
     fn start_press_at(s: &mut TestServer, pos: [i32; 3]) -> bool {
         let lv = s.level();
-        crate::api::basin::start_press_basin(&*lv.host, lv.level, pos)
+        crate::api::basin::start_press_basin(&mut *lv.host, lv.level, pos)
     }
 
     fn clear_press_at(s: &mut TestServer, pos: [i32; 3]) -> bool {
         let lv = s.level();
-        crate::api::basin::clear_press_basin(&*lv.host, lv.level, pos)
+        crate::api::basin::clear_press_basin(&mut *lv.host, lv.level, pos)
     }
 
     #[test]
@@ -3857,6 +3858,17 @@ mod addon_basin_tests {
                         idle.tick_speed,
                         create_engine::press::tick_speed(idle.speed)
                     );
+
+                    s.frozen = true;
+                    let frozen = press_api_state(&mut s, PRESS_POS).unwrap();
+                    assert_eq!((frozen.speed, frozen.tick_speed), (0.0, 0));
+                    s.frozen = false;
+
+                    s.join(1);
+                    s.online.push(1);
+                    s.container(BASIN_POS, ADDON_VAT, 9);
+                    let iron = s.stack(IRON, 3);
+                    s.put_slot(BASIN_POS, 0, Some(iron));
 
                     // Starts a basin cycle over the addon block and tells clients.
                     assert!(start_press_at(&mut s, PRESS_POS));
@@ -3915,6 +3927,13 @@ mod addon_basin_tests {
                         }
                     }
                     assert!(ended, "the cycle ends over an addon basin");
+                    // `getBasin` finds none: no crumbs of what the block holds.
+                    let crumbs = |s: &TestServer| {
+                        s.sent
+                            .iter()
+                            .any(|m| m.1 == create_engine::machine_fx::CHANNEL)
+                    };
+                    assert!(!crumbs(&s));
 
                     // Starting again while it runs resets the cycle to the top.
                     assert!(start_press_at(&mut s, PRESS_POS));
@@ -3935,8 +3954,16 @@ mod addon_basin_tests {
                         let lv = s.level();
                         (
                             crate::api::basin::press_state(&*lv.host, lv.level, PRESS_POS),
-                            crate::api::basin::start_press_basin(&*lv.host, lv.level, PRESS_POS),
-                            crate::api::basin::clear_press_basin(&*lv.host, lv.level, PRESS_POS),
+                            crate::api::basin::start_press_basin(
+                                &mut *lv.host,
+                                lv.level,
+                                PRESS_POS,
+                            ),
+                            crate::api::basin::clear_press_basin(
+                                &mut *lv.host,
+                                lv.level,
+                                PRESS_POS,
+                            ),
                         )
                     });
                     assert_eq!(inside, Some((None, false, false)));
