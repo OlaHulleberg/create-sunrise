@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: arm interaction point offset (branch `feat/api-arm-point-offset`, cs-bes.5), in game on Dev `814d486`
+
+`create::api::arms::InteractionPoint` gains `.with_offset([x, y, z])` and a public `offset: Option<[f32; 3]>`:
+an explicit block-local aim position from the block's `[0, 0, 0]` corner, such as `[0.5, 1.0 / 16.0, 0.5]`
+for 1/16 above the bottom. The offset reaches `create_engine::arm::Kind::Addon`, `Point::interaction` and the arm's
+target angles, and saved arm points reload through their point type id with it intact. Each coordinate must be
+finite and in `[-1.0, 2.0]` (one block of margin around the block); `register_point` refuses any other offset with
+the new non-exhaustive `RegisterPointError::InvalidOffset` before touching an earlier registration. `.with_offset`
+clears `top_face` and `.with_top_face` clears `offset`. `Offset` stores canonical `f32` bits and maps `-0.0` to
+`0.0` so `Kind` and `Point` keep `Eq` and `Hash`. See `docs/addon-arms.md` and `docs/addon-api.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (`b62e837`) | Here |
+|---|---|
+| `ArmInteractionPoint.getInteractionPositionVector` returns the block centre with `getInteractionDirection` `DOWN`; `TopFaceArmInteractionPoint` returns the lower corner plus `[0.5, 1.0, 0.5]`; Java subclasses override both methods freely | Default centre or `.with_top_face()` as before; `.with_offset([x, y, z])` aims at a bounded block-local offset and still points down (a documented difference from arbitrary Java subclasses); `register_point` validates finite `[-1.0, 2.0]` coordinates |
+| `getTargetAngles` caches angles from the overridden position vector; an arm's saved points keep their type and relative position | `Point::interaction` and `Angles::new` use the offset; `arm_to_tag`/`arm_from_tag` keep and restore it through the registered block id |
+
+Checks on this worktree at main `186ad63d` (Rust 1.99.1; Dev `814d486`): `create/` fmt
+(`cargo fmt --all -- --check`), clippy (`--all-targets --locked -- -D warnings`), test `--locked` (1681 passed,
+4 doctests passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy
+(`--all-targets --locked -- -D warnings`) and tests (`--locked`, 2089 + 1 passed); `tools/create-fuzz/rust` fmt,
+clippy (`--release --all-targets --locked -- -D warnings`) and tests (`--release --locked`, 173 + 1 passed);
+`create-data` and generated data are untouched and were not rerun. Tests cover the builder clearing the opposite
+aim, boundary and invalid (`NaN`/infinite/out-of-range) offsets, bit canonicalisation, the API error text,
+`Point::interaction` and arm angles using the offset, invalid re-registration keeping the previous point, and
+saved-arm round trips (`api::arms::tests`, `create_engine`'s `arm::tests`,
+`glue::logistics::arms::hardening_tests::addon_point_offset_aims_and_survives_saving`). The existing arm, point
+and tooltip tests still pass.
+
+In game on Dev `814d486` (`native-814d486-8efef8b63a71`), single-player creative world `arm-offset` with the
+local `arm-offset` probe (`armprobe:board`, a `minecraft:white_carpet`-template block registered with
+`.with_offset([0.5, 1.0 / 16.0, 0.5])`): a creative-motor-driven cog powered an arm at `[11, 201, 11]` with a saved
+output point at the board `[11, 201, 13]` and a depot input at `[13, 201, 11]` holding three iron ingots. The probe
+logged `insert commit pos=[11, 201, 13] item=Some("minecraft:iron_ingot") count=3 total=3`; later single and 30-item
+deliveries reached total 35. The screenshot `arm-offset-probe.png` showed the claw aimed down at the board's
+1/16-high top surface. No panic or error beyond the usual narrator warning; the client quit cleanly.
+
+Not tested in game: a ceiling-mounted arm with an offset, an arm carried on a moving structure with an offset,
+invalid-offset rejection in game (unit-tested), and a dedicated server (client-side aim only). `./run.sh fuzz
+check` was not run.
+
 ## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
 
 - **A deployer's overflow with a gap was doubled.** Hoppers and arms took from the list with its gaps closed and wrote back by position. Both now take from the slot the stack stands in, by one rule (`take_overflow`).
