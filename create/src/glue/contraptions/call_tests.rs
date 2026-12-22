@@ -31,6 +31,18 @@ const PISTON_EAST_ACROSS: &str =
     "create:mechanical_piston[axis_along_first=false,facing=east,state=retracted]";
 const PISTON_SOUTH: &str =
     "create:mechanical_piston[axis_along_first=true,facing=south,state=retracted]";
+const COG_X: &str = "create:andesite_encased_cogwheel[axis=x,bottom_shaft=false,top_shaft=true]";
+const COG_Z: &str = "create:andesite_encased_cogwheel[axis=z,bottom_shaft=false,top_shaft=true]";
+const COG_Z_BACK: &str =
+    "create:andesite_encased_cogwheel[axis=z,bottom_shaft=true,top_shaft=false]";
+const COG_Y_BACK: &str =
+    "create:andesite_encased_cogwheel[axis=y,bottom_shaft=true,top_shaft=false]";
+const DRIVE_Y: &str = "create:encased_chain_drive[axis=y,axis_along_first=false,part=start]";
+const DRIVE_Y_BACK: &str = "create:encased_chain_drive[axis=y,axis_along_first=true,part=end]";
+const DRIVE_X: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=start]";
+const DRIVE_X_BACK: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=end]";
+const TRACK_ND: &str = "create:track[shape=nd,turn=true,waterlogged=false]";
+const TRACK_PD: &str = "create:track[shape=pd,turn=true,waterlogged=false]";
 const WET_STAIRS: &str = "test:stairs[waterlogged=true]";
 
 fn run(test: &str, body: fn(&mut TestServer)) {
@@ -47,6 +59,16 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             (PISTON_UP_ACROSS, 4),
             (PISTON_EAST_ACROSS, 5),
             (PISTON_SOUTH, 6),
+            (COG_X, 0),
+            (COG_Z, 1),
+            (COG_Z_BACK, 2),
+            (COG_Y_BACK, 3),
+            (DRIVE_Y, 0),
+            (DRIVE_Y_BACK, 1),
+            (DRIVE_X, 2),
+            (DRIVE_X_BACK, 3),
+            (TRACK_ND, 60),
+            (TRACK_PD, 61),
         ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
             r.block_key(WATER);
@@ -210,6 +232,31 @@ fn a_piston_s_shaft_turns_with_it() {
             assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
         }
     });
+}
+
+/// As their own `transform` turns them.
+#[test]
+fn cogwheel_shafts_chains_and_tracks_turn_with_a_structure() {
+    run(
+        "cogwheel_shafts_chains_and_tracks_turn_with_a_structure",
+        |s| {
+            for (from, quarter, axis, to) in [
+                (COG_X, 270, Axis::Y, COG_Z),
+                (COG_X, 90, Axis::Y, COG_Z_BACK),
+                (COG_Z, 180, Axis::Y, COG_Z_BACK),
+                (COG_X, 270, Axis::Z, COG_Y_BACK),
+                (DRIVE_Y, 270, Axis::Y, DRIVE_Y_BACK),
+                (DRIVE_Y, 90, Axis::Z, DRIVE_X),
+                (DRIVE_Y, 270, Axis::Z, DRIVE_X),
+                (DRIVE_X, 180, Axis::Y, DRIVE_X_BACK),
+                (TRACK_ND, 90, Axis::Y, TRACK_PD),
+                (TRACK_ND, 180, Axis::Y, TRACK_ND),
+            ] {
+                let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
+                assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
+            }
+        },
+    );
 }
 
 /// Whatever its data said when it was taken, or with none saved.
