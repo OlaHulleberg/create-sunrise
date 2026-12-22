@@ -86,8 +86,9 @@ thread_local! {
     static ON: RefCell<HashMap<u128, (Place, u32, usize)>> = RefCell::new(HashMap::new());
     static BACK: RefCell<HashMap<u128, Back>> = RefCell::new(HashMap::new());
     /// The players' entities who are back, and for how many ticks more no fall counts: the one
-    /// they left in, or the way to where their client has the structure by now.
-    static SPARED: RefCell<HashMap<u32, u8>> = RefCell::new(HashMap::new());
+    /// they left in, or the way to where their client has the structure by now. Those put on its
+    /// blocks as it stopped only until they stand there, and where that is.
+    static SPARED: RefCell<HashMap<u32, Spared>> = RefCell::new(HashMap::new());
     /// How long each player has stood on a structure, and their entity.
     static RESTS: RefCell<HashMap<u128, (u32, Rest)>> = RefCell::new(HashMap::new());
     /// The players between their login and their logout. As the game stops they log out before the
@@ -96,6 +97,11 @@ thread_local! {
 }
 
 const SPARES: u8 = 40;
+
+struct Spared {
+    ticks: u8,
+    put: Option<[f64; 3]>,
+}
 
 /// Whether the player `entity` comes back to a structure, or did just now, or stands on one. After
 /// a stutter their moves come at once, and take them as far down as it went meanwhile.
@@ -388,9 +394,13 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         }
         let e = player.entity();
         SPARED.with_borrow_mut(|s| {
-            if let Some(ticks) = s.get_mut(&e.id()) {
+            if let Some(Spared { ticks, put }) = s.get_mut(&e.id()) {
                 *ticks -= 1;
-                if *ticks == 0 {
+                let on_ground = e.on_ground(&*lv.host) == Some(true);
+                let lands = put
+                    .zip(e.position(&*lv.host))
+                    .is_some_and(|(put, at)| rejoin::landed(put, at, on_ground));
+                if *ticks == 0 || lands {
                     s.remove(&e.id());
                 }
             }
@@ -560,11 +570,51 @@ fn waits(host: &mut dyn ServerHost, player: PlayerRef, place: Place, put: [f64; 
     spare(host, player.entity());
 }
 
-/// No fall counts for a player the server put on a structure or on its blocks, nor for a while: the
-/// last moves of their client are still on their way.
-pub fn spare(host: &mut dyn ServerHost, player: EntityRef) {
+/// No fall counts for a player who comes back to a structure, nor for a while: the last moves of
+/// their client are still on their way.
+fn spare(host: &mut dyn ServerHost, player: EntityRef) {
     let _ = player.reset_fall_distance(host);
-    SPARED.with_borrow_mut(|s| s.insert(player.id(), SPARES));
+    SPARED.with_borrow_mut(|s| {
+        s.insert(
+            player.id(),
+            Spared {
+                ticks: SPARES,
+                put: None,
+            },
+        )
+    });
+}
+
+/// Nor for one the server put at `at`, on the blocks of the structure they rode, until they stand
+/// there.
+pub fn docks(host: &mut dyn ServerHost, player: PlayerRef, at: [f64; 3]) {
+    let e = player.entity();
+    let _ = e.reset_fall_distance(host);
+    SPARED.with_borrow_mut(|s| {
+        s.insert(
+            e.id(),
+            Spared {
+                ticks: SPARES,
+                put: Some(at),
+            },
+        )
+    });
+    RESTS.with_borrow_mut(|r| r.remove(&player.uuid()));
+}
+
+/// Where a player put at `at` is beside the blocks they would be in.
+pub fn beside_blocks(lv: &ServerLevel<'_>, at: [f64; 3]) -> [f64; 3] {
+    let [half, height] = BODY;
+    let near = [
+        at[0] - 3.0 * half,
+        at[1],
+        at[2] - 3.0 * half,
+        at[0] + 3.0 * half,
+        at[1] + height,
+        at[2] + 3.0 * half,
+    ];
+    let blocks = crate::glue::collision_boxes(lv.level, &*lv.host, near).unwrap_or_default();
+    create_engine::collider::beside(&blocks, at, BODY)
 }
 
 /// A client's player is on the structure they come back to.
@@ -1052,6 +1102,11 @@ mod tests {
                         r.tells(&[]);
                         (0..10).for_each(|_| tick(&mut r.s.level(), &[]));
                         assert_eq!(falls(), !lands, "{late}: their last moves");
+                        // They stand there, and walk off.
+                        r.s.standing[0].1[1] = feet[1] - 6.0;
+                        r.s.grounded = true;
+                        tick(&mut r.s.level(), &[]);
+                        assert!(falls(), "{late}: a fall after");
                         SPARED.with_borrow_mut(HashMap::clear);
                     }
                 });

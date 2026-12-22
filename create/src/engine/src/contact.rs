@@ -542,6 +542,11 @@ const INSIDE: [f64; 2] = [0.1, 1.6];
 /// Half how wide that is: no more, or it stops who walks past them.
 const CORE: f64 = 0.1;
 
+/// How near another player's box is to that when they may be on their way through it, and for how many
+/// ticks they have it free. The server puts up with 80 without a footing.
+const PASSES: f64 = 0.5;
+const PASSING: u32 = 40;
+
 /// How thick a footing is.
 const THICKNESS: f64 = 0.1;
 
@@ -604,6 +609,8 @@ pub struct Afloat {
     ago: u32,
     /// The ticks since a structure went down ahead of them.
     level: u32,
+    /// For how many ticks another player has been that near ([`PASSES`]).
+    passed: u32,
 }
 
 /// How long the moves of a player on a structure may be held up on their way to the server.
@@ -636,6 +643,7 @@ impl Afloat {
             longest: 0,
             ago: 0,
             level: LEVEL_AGAIN,
+            passed: 0,
         }
     }
 
@@ -707,7 +715,8 @@ impl Afloat {
         // A fast lift takes them higher than that, and a slow client's moves come some at a time. So
         // it goes on inside them, where it is in nobody's way.
         let inside = (3.0 * self.lift - AROUND).min(INSIDE[1]);
-        if speed < LEVEL && inside > INSIDE[0] {
+        let passed = (1..=PASSING).contains(&self.passed);
+        if speed < LEVEL && inside > INSIDE[0] && !passed {
             let [x, feet, z] = self.at;
             footing.push([
                 x - CORE,
@@ -755,6 +764,25 @@ impl Afloat {
             0
         } else {
             self.level.saturating_add(1)
+        };
+    }
+
+    /// Where the bodies of `others` are this tick: one who walks through them must not be stopped by
+    /// the footing inside them, but who just stands close by does not take it away for long.
+    pub fn meets(&mut self, others: &[Aabb]) {
+        let [x, y, z] = self.at;
+        let near = CORE + PASSES;
+        let meets = others.iter().any(|o| {
+            o[0] < x + near
+                && o[3] > x - near
+                && o[2] < z + near
+                && o[5] > z - near
+                && (o[1] - y).abs() < 3.0
+        });
+        self.passed = if meets {
+            self.passed.saturating_add(1)
+        } else {
+            self.passed.min(PASSING).saturating_sub(1)
         };
     }
 
@@ -2233,6 +2261,27 @@ mod tests {
     }
 
     /// The server refuses a move into a collider that is new to them, and they would hang there.
+    #[test]
+    fn who_walks_through_a_rider_on_a_fast_lift_has_no_footing_in_their_way() {
+        let y = |tick: u32| [0.0, 64.0 + 0.5 * f64::from(tick), 0.0];
+        let mut on = Afloat::at(y(0));
+        let mut inside = |tick: u32, other: Option<f64>| {
+            on.needs_footing(y(tick), Some([0.0, 0.5, 0.0]));
+            let other = other.map(|x| [x - 0.3, y(tick)[1] - 1.0, -0.3, x + 0.3, 66.0, 0.3]);
+            on.meets(other.as_slice());
+            on.footing(other.as_slice()).len() > 1
+        };
+        assert!((1..20).all(|t| inside(t, None)));
+        assert!((20..30).all(|t| inside(t, Some(1.5))), "beside them");
+        for t in 30..50 {
+            assert!(!inside(t, Some(0.8 - f64::from(t - 30) / 10.0)), "{t}");
+        }
+        assert!((50..100).any(|t| inside(t, None)), "they went");
+        // Who stays that near doesn't cost them their footing.
+        let without = (100..400).filter(|t| !inside(*t, Some(0.7))).count();
+        assert!(without <= PASSING as usize, "{without}");
+    }
+
     #[test]
     fn who_comes_down_after_a_lift_has_no_footing_in_their_way() {
         let mut at = [0.5, 64.0, 0.5];

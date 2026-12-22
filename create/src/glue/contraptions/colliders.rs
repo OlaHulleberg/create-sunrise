@@ -530,8 +530,9 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
     for player in lv.players() {
         let e = player.entity();
         if let Some(at) = super::rejoin::stands_on(lv, player, carrier.id()) {
-            e.teleport_to(&mut *lv.host, collider::on_placed(at, &placed), None);
-            super::rejoin::spare(&mut *lv.host, e);
+            let to = super::rejoin::beside_blocks(lv, collider::on_placed(at, &placed));
+            e.teleport_to(&mut *lv.host, to, None);
+            super::rejoin::docks(&mut *lv.host, player, to);
             moved.push(e);
         }
     }

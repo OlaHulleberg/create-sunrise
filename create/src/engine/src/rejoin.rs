@@ -133,6 +133,12 @@ impl Rest {
     }
 }
 
+/// Whether a player put on the ground at `put`, a little over it, came down on it with a move of
+/// their own since: `on_ground` alone may be from before.
+pub fn landed(put: V, at: V, on_ground: bool) -> bool {
+    on_ground && at != put && (at[1] - put[1]).abs() < 0.1
+}
+
 /// The server's own record of a player on a structure: its carrier and level, how many ticks ago
 /// one of its poses last had a floor under their feet, and the place there in its blocks' space.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -646,6 +652,15 @@ mod tests {
         let off = run(false, 20);
         assert_eq!(off.iter().filter(|r| **r).count(), 5, "off it");
         assert_eq!(run(true, 5), [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn who_was_put_on_the_ground_landed_with_a_move_of_their_own() {
+        let put = [0.5, 64.0625, 0.5];
+        assert!(!landed(put, put, true), "on the ground before");
+        assert!(!landed(put, [0.5, 64.02, 0.5], false), "on their way down");
+        assert!(landed(put, [0.7, 64.0, 0.5], true));
+        assert!(!landed(put, [0.7, 52.0, 3.5], true), "beside it");
     }
 
     #[test]

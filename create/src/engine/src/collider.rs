@@ -159,6 +159,35 @@ pub fn on_placed(at: [f64; 3], placed: &Pose) -> [f64; 3] {
     to
 }
 
+/// Out of the `blocks` a body `[half its width, height]` with its feet at `at` would be in the side
+/// of, by the shortest ways: a rider goes over their platform's edge, which may stop at a wall. What
+/// they could step on is a floor. Where they were if there is no way out nearby.
+pub fn beside(blocks: &[Aabb], at: [f64; 3], [half, height]: [f64; 2]) -> [f64; 3] {
+    const CLEAR: f64 = 1.0e-4;
+    let mut to = at;
+    for _ in 0..4 {
+        let hit = blocks.iter().find(|b| {
+            [0, 2]
+                .iter()
+                .all(|&i| to[i] + half > b[i] && to[i] - half < b[i + 3])
+                && to[1] + height > b[1]
+                && to[1] + 0.5 < b[4]
+        });
+        let Some(b) = hit else {
+            return to;
+        };
+        let ways = [0, 2]
+            .into_iter()
+            .flat_map(|i| [b[i] - half - CLEAR, b[i + 3] + half + CLEAR].map(|v| (i, v)));
+        let short = ways.min_by(|a, b| (a.1 - to[a.0]).abs().total_cmp(&(b.1 - to[b.0]).abs()));
+        let Some((i, v)) = short.filter(|(i, v)| (v - at[*i]).abs() < 2.0 * half) else {
+            return at;
+        };
+        to[i] = v;
+    }
+    at
+}
+
 /// `v` turned by the unit quaternion `q`.
 fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let p = [v[0], v[1], v[2], 0.0];
@@ -228,6 +257,36 @@ mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn who_is_put_down_in_the_side_of_a_wall_goes_beside_it() {
+        let block = |x: f64, y: f64, z: f64| [x, y, z, x + 1.0, y + 1.0, z + 1.0];
+        let body = [0.3, 1.8];
+        let floor = block(0.0, 0.0, 0.0);
+        let at = [0.9, 1.0625, 0.5];
+        assert_eq!(beside(&[floor], at, body), at, "on the floor");
+        let slab = [1.0, 1.0, 0.0, 2.0, 1.5, 1.0];
+        assert_eq!(beside(&[floor, slab], at, body), at, "beside a step");
+        // The wall may only be at their head.
+        for y in [1.0, 2.0] {
+            let [x, up, z] = beside(&[floor, block(1.0, y, 0.0)], at, body);
+            assert!((x - 0.7).abs() < 1.0e-3 && [up, z] == [at[1], at[2]], "{x}");
+        }
+        let corner = [block(1.0, 1.0, 0.0), block(0.0, 1.0, 1.0)];
+        let [x, _, z] = beside(&corner, [0.9, 1.0625, 0.8], body);
+        assert!(
+            (x - 0.7).abs() < 1.0e-3 && (z - 0.7).abs() < 1.0e-3,
+            "{x} {z}"
+        );
+        let walled = [
+            block(0.0, 1.0, 0.0),
+            block(1.0, 1.0, 0.0),
+            block(-1.0, 1.0, 0.0),
+        ];
+        let walled = [&walled[..], &[block(0.0, 1.0, 1.0), block(0.0, 1.0, -1.0)]].concat();
+        let inside = [0.5, 1.0625, 0.5];
+        assert_eq!(beside(&walled, inside, body), inside, "no way out");
     }
 
     #[test]
