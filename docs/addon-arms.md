@@ -58,7 +58,17 @@ literals, so fields added later don't break your code.
 - The claw aims at the block's centre, pointing down
   (`ArmInteractionPoint.getInteractionPositionVector`). Add `.with_top_face()` to aim at
   the centre of its top face instead, as Create's chutes and jukeboxes do
-  (`TopFaceArmInteractionPoint`).
+  (`TopFaceArmInteractionPoint`), or `.with_offset([x, y, z])` to aim at an explicit
+  block-local position relative to the block's `[0, 0, 0]` corner (for example
+  `[0.5, 1.0 / 16.0, 0.5]` for 1/16 above the bottom). Each offset coordinate must be
+  finite and in `[-1.0, 2.0]` (one block of margin around the block); `register_point`
+  rejects an invalid offset with `RegisterPointError::InvalidOffset`. `.with_offset`
+  clears `top_face` and `.with_top_face` clears any offset.
+- **Difference from Java:** a Java point overrides `getInteractionPositionVector` and
+  `getInteractionDirection` freely; here the aim is one of the block's centre, its top face
+  or a bounded block-local offset, and the claw always points down. The offset is fixed along
+  the world's axes: it doesn't turn with the block's facing, where a Java point can read its
+  state. Keep x and z at 0.5 for a block that can be turned (#1369).
 
 ## Scope
 
@@ -69,9 +79,8 @@ registration replaces the first. Create's own built-in points take precedence
 over `register_point`; `acts_as` aliases for `create:belt`, `create:depot`,
 `create:deployer`, `create:mechanical_saw`, and `create:blaze_burner` do not inherit
 Create's built-in points and may register their own point instead, while any other
-built-in point in `point_kind` keeps precedence. No priority list, custom reach
-geometry beyond the centre or the top face, per-point addon data or client-side
-inventory access.
+built-in point in `point_kind` keeps precedence. No priority list, custom claw direction
+other than straight down, per-point addon data or client-side inventory access.
 
 Not offered yet, though Java has them: `canCreatePoint` receiving the level and the
 position (here it gets only the state and its properties), `keepAlive` (called each tick

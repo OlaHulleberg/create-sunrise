@@ -419,6 +419,9 @@ fn addon_kind((block, point): (&'static str, addon::InteractionPoint)) -> Kind {
         block,
         deposit_only: point.input.is_none(),
         top_face: point.top_face,
+        offset: point
+            .offset
+            .and_then(create_engine::arm::Offset::from_local),
     }
 }
 
@@ -3246,6 +3249,64 @@ mod hardening_tests {
                             facing: None,
                         }]
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_point_offset_aims_and_survives_saving() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use create_engine::math::Vec3;
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::addon_point_offset_aims_and_survives_saving",
+            || {
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[("kitchen:board", 0)], |registrar| {
+                        registrar.block_key("kitchen:board");
+                    });
+                let offset = [0.5, 1.0 / 16.0, 0.5];
+                let point =
+                    addon::InteractionPoint::new(|_, _| true, |_, _, _| None).with_offset(offset);
+                addon::register_point("kitchen:board", point).unwrap();
+
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [2, 64, 3];
+                    server.place(pos, "kitchen:board");
+                    let at = arm_point(&server.level(), pos).expect("registered addon point");
+                    assert_eq!(
+                        at.interaction(),
+                        (Vec3::new(2.5, 64.0 + 1.0 / 16.0, 3.5), Dir::Down)
+                    );
+                    let arm_pos = [2, 64, 0];
+                    let aimed = arm::Angles::of(arm_pos, &at, false);
+                    let centred = Point {
+                        kind: Kind::Addon {
+                            block: "kitchen:board",
+                            deposit_only: true,
+                            top_face: false,
+                            offset: None,
+                        },
+                        ..at
+                    };
+                    assert_ne!(aimed, arm::Angles::of(arm_pos, &centred, false));
+
+                    // A refused replacement keeps the earlier registration.
+                    assert_eq!(
+                        addon::register_point("kitchen:board", point.with_offset([0.5, 2.5, 0.5])),
+                        Err(addon::RegisterPointError::InvalidOffset)
+                    );
+                    assert_eq!(
+                        addon::registered("kitchen:board").unwrap().1.offset,
+                        Some(offset)
+                    );
+
+                    // Saved points reload through the registration and keep the offset.
+                    let mut machine = arm::Arm::new(false);
+                    machine.set_points(arm_pos, Vec::new(), vec![at]);
+                    let (_, saved) = arm_from_tag(&arm_to_tag(arm_pos, &machine)).unwrap();
+                    assert_eq!(saved.outputs, vec![at]);
                 });
             },
         );
