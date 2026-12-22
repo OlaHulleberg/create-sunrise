@@ -441,6 +441,12 @@ pub(crate) fn install_emptying(recipes: &[(&str, tank::Fluid)]) {
     });
 }
 
+/// Adds `create:filling` recipes to those installed in a test.
+#[cfg(test)]
+pub(crate) fn add_test_filling(recipes: impl IntoIterator<Item = spout::Filling>) {
+    RECIPES.with_borrow_mut(|r| r.as_mut().unwrap().books.filling.extend(recipes));
+}
+
 #[cfg(test)]
 pub(crate) fn clear_addon_basin_types_for_test() {
     ADDON_BASIN_TYPES

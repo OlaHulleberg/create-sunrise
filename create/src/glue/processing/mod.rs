@@ -46,7 +46,6 @@ pub(crate) use fan::flow_limit_from;
 mod filtering;
 mod fist;
 pub(crate) mod fx;
-pub(crate) use filtering::filter_at as machine_filter;
 mod millstone;
 mod operator;
 pub(crate) mod persist;
@@ -71,6 +70,7 @@ pub(crate) use deployer::attack_block as deployer_attacks;
 pub(crate) use deployer::held_stack as deployer_held_stack;
 pub(crate) use deployer::item_stack as deployer_item_stack;
 pub(crate) use deployer::set_held_stack as set_deployer_held;
+pub(crate) use deployer::{hand_extract, hand_insert};
 pub(crate) use persist::{deployers_from_nbt, deployers_to_nbt};
 pub use press::transitional_of;
 // The press's depot callbacks and its own turn, and the mixer's, in logistics' transport walk.

@@ -612,6 +612,18 @@ pub(crate) fn put_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, 
     left.map_or(0, |l| l.1)
 }
 
+/// Up to `amount` of what the point at `pos` gives from its first slot.
+#[cfg(test)]
+pub(crate) fn take_for_test(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    amount: u8,
+) -> Option<(String, u8)> {
+    use arm::World as _;
+    let point = arm_point(lv, pos)?;
+    ArmWorld { lv }.extract(&point, 0, amount, false)
+}
+
 /// What `block`'s point answers its arm.
 fn ask_point<R>(
     host: &mut dyn ServerHost,
@@ -808,29 +820,8 @@ impl arm::World for ArmWorld<'_, '_> {
             }
             // DeployerItemHandler: its held stack.
             Kind::Deployer => {
-                let mut d = with_world(|w| w.dims[dim].deployers.get(&pos).cloned()).flatten()?;
-                let (item, count) = d.held.clone()?;
-                // An arm carries an item by its id: a stack with components or wear stays in the
-                // hand.
-                if !d.held_components.is_empty() || d.held_damage > 0 {
-                    return None;
-                }
-                // `DeployerItemHandler.extractItem`: what its filter names stays in its hand.
-                let f = crate::glue::processing::machine_filter(dim, pos);
-                if f.is_some()
-                    && crate::glue::items::filters::passes_item(&*lv.host, f.as_ref(), &item)
-                {
-                    return None;
-                }
-                let n = count.min(amount);
-                if n == 0 {
-                    return None;
-                }
-                if !simulate {
-                    d.held = (count > n).then(|| (item.clone(), count - n));
-                    with_world(|w| w.set_deployer(dim, pos, d));
-                }
-                Some((item, n))
+                let s = crate::glue::processing::hand_extract(lv, pos, amount, simulate)?;
+                Some((items::key_of(&*lv.host, &s), s.count().min(255) as u8))
             }
             _ => None,
         }
@@ -1188,40 +1179,10 @@ impl ArmWorld<'_, '_> {
             }
             // DeployerItemHandler.insertItem: into an empty hand, or onto the same item.
             Kind::Deployer => {
-                let Some(mut d) =
-                    with_world(|w| w.dims[dim].deployers.get(&pos).cloned()).flatten()
-                else {
+                let Some(stack) = items::stack_of(&*lv.host, item, u32::from(count)) else {
                     return count;
                 };
-                // `isItemValid`: only what its filter lets through.
-                let f = crate::glue::processing::machine_filter(dim, pos);
-                if !crate::glue::items::filters::passes_item(
-                    &*lv.host,
-                    f.as_ref(),
-                    create_engine::arm::item_id(item),
-                ) {
-                    return count;
-                }
-                let (now, left) = match d.held.clone() {
-                    None => {
-                        let n = count.min(max);
-                        ((item.to_owned(), n), count - n)
-                    }
-                    Some((held, n)) if held == item => {
-                        let room = max.saturating_sub(n);
-                        if room == 0 {
-                            return count;
-                        }
-                        let put = count.min(room);
-                        ((held, n + put), count - put)
-                    }
-                    Some(_) => return count,
-                };
-                if !simulate {
-                    d.held = Some(now);
-                    with_world(|w| w.set_deployer(dim, pos, d));
-                }
-                left
+                count - crate::glue::processing::hand_insert(lv, pos, &stack, simulate)
             }
         }
     }

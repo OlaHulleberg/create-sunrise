@@ -69,6 +69,47 @@ killed after a save; the one with a `/setblock` curve between two plain tracks k
 **Not played:** addon track materials, a curve to a portal's track, a print into a column that isn't loaded, a game killed between two column writes. A curve in the third row that is its track's only listed one and isn't in `railway.nbt` is lost, as 0.2.6 loses it
 at its own next opening (by reading).
 
+## Items with data of their own under a belt's machines (branch `fix/belt-named-items`, #1327), in game on Dev `814d486`
+
+**Cause.** A belt names a stack by its item and its data. `spout_on_belt` looked ordinary filling recipes, bottles and buckets up by that whole name, so a named, worn, enchanted or dyed item passed.
+The same fault was found in:
+
+- **Item drains:** a named bucket or honey bottle went across full (`drain::contents`). Potions were read right.
+- **Deployers given their tool by an arm:** the hand kept the whole name as the item's id, so named or worn sand paper polished nothing, and an arm never took such a tool back.
+  Arms go through the same insert and extract rules as the deployer's item handler now.
+- **Blaze burners:** fuel with any component was refused, from an arm or a hand. `tryUpdateFuel` looks at the item alone.
+- **A deployer's filter** was asked about the item without its data, so an attribute filter could not tell a named one.
+- A recipe that takes a potion by its item (none of Create's do) didn't match under a press, deployer or spout on a belt, nor under a spout on a depot.
+
+What is filled is a new stack, as in `FillingBySpout.fillItem` and `GenericItemFilling.fillItem` for recipes and bottles: the name goes, the potion's contents are the fluid's, and what stays held keeps its name.
+What a named bucket's own fluid handler does with the name is NeoForge's and was not read; it becomes a plain filled bucket, as it already did on a depot.
+
+Read against Create's Java and found right: press, deployer and fan with named, worn, enchanted or dyed items; the saw, crushing wheels, millstone and basin (#1303); funnels' and tunnels' filters, which get the whole stack.
+
+Played in survival at 20 health, single player and a dedicated server with a joined client (`/root/orch/rig-1327`, `play.py`), both modes alike. "Before" is `8a088bab` (0.2.7's release commit, the same code in these places).
+A datapack gave leather chestplates recipes for filling, pressing, polishing and haunting.
+
+| Case | Before | Branch |
+| --- | --- | --- |
+| Spout, belt: named dirt x2, bottles x3 (water), bottles x2 (swiftness), bucket, bread; an enchanted bottle | none filled | all filled, right amounts used |
+| Spout, belt: chestplates worn, enchanted, dyed, plain | the plain one | all 4 |
+| The same on depots | all filled | all filled |
+| Spout, belt and depot: named stone, worn sword | pass, unchanged | pass, unchanged |
+| Press, belt: named iron x3, the three chestplates | all pressed | all pressed |
+| Deployer, belt, plain sand paper from an arm: named rose quartz x2, the chestplates | all polished | all polished |
+| The same with named or worn sand paper | none polished | all polished |
+| Fan (haunting), belt: chestplates enchanted, named | both | both |
+| Drain at a belt's end: named water bucket, honey bottles x2 | not emptied | emptied, 1000 and 500 mB |
+| Drain: named potion of swiftness | emptied | emptied |
+| Arm to a burner: named coal, named lava bucket | refused | burnt |
+
+26 checks a mode: before 13 pass, branch 26. Not played: the deployer's attribute filter, an arm taking a tool back, fuel by hand, a named stack through a saw, wheels, basin, funnel or tunnel (read or tested only), a save and reopen.
+A deployer an arm gave a named tool before this keeps it under the old name until it is taken out. An arm takes only from a deployer's hand, not its overflow, as before; Create's takes from both.
+
+Tests: each part taken out fails its test: the spout on a belt and on a depot, the drain, the press, the deployer, its hand, its filter, the burner.
+
+Run on the final code, `/root/orch/check.sh`: the SDK check, fmt and clippy with `-D warnings` clean; tests 1614 (mod), 2071 (engine), 76 (create-data), 173 (fuzzer) all passed. `./run.sh fuzz check` against a running server was not run.
+
 ## What a table cloth holds when a moving structure takes it (branch `fix/cloth-carried`, #1300), in game on Dev `814d486`
 
 **Cause.** A structure asks each subsystem for what a block holds (`Subsystem::carry_out`). The one for stock answered only for links, tickers, requesters and
