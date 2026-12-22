@@ -425,7 +425,7 @@ pub fn insert_room(
 /// from its indices in order, in its own transaction.
 pub fn extract_matching(
     lv: &mut ServerLevel<'_>,
-    from: &Items,
+    from: &dyn ResourceHandler<ItemResource>,
     test: impl Fn(&mut dyn ServerHost, &ItemResource) -> bool,
     amount: u32,
     exact: bool,
@@ -445,21 +445,32 @@ pub fn extract_matching(
         });
         keys.push(key);
     }
-    let plan = create_engine::chute::extract(&keys, |_| true, exact, amount);
-    let &(first, _) = plan.first()?;
-    let resource = keys[first].as_ref()?.0.clone();
-    let taken = host
-        .transaction(|host, tx| {
+    loop {
+        let plan = create_engine::chute::extract(&keys, |_| true, exact, amount);
+        let &(first, _) = plan.first()?;
+        let resource = keys[first].as_ref()?.0.clone();
+        // An index may give less than it shows, such as a millstone's input: it counts for what
+        // it gives (`extractItem`, simulated), and the plan is made again.
+        let taken = host.transaction(|host, tx| {
             let mut n = 0;
             for &(i, want) in &plan {
-                n += from
-                    .extract_at(host, tx, i, &resource, want)
-                    .map_err(|_| ())?;
+                let got = from.extract_at(host, tx, i, &resource, want);
+                match got.unwrap_or(0) {
+                    got if got < want => return Err((i, got)),
+                    got => n += got,
+                }
             }
-            if n == 0 { Err(()) } else { Ok(n) }
-        })
-        .ok()?;
-    resource.to_stack(taken)
+            Ok(n)
+        });
+        match taken {
+            Ok(n) => return resource.to_stack(n),
+            Err(crate::platform::TransactionError::Aborted((i, got))) => {
+                let less = keys[i].take().filter(|_| got > 0);
+                keys[i] = less.map(|(r, _, max)| (r, got, max));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Up to `max` of the first item `test` passes the container at `pos` gives through `side`
@@ -474,7 +485,7 @@ pub fn take_from(
     exact: bool,
 ) -> Option<ItemStack> {
     let from = items_at(lv, pos, Some(side))?;
-    extract_matching(lv, &from, |_, r| test(r.as_stack()), max, exact)
+    extract_matching(lv, &*from, |_, r| test(r.as_stack()), max, exact)
 }
 
 /// An item entity of `stack` at `at`, moving `motion` blocks a tick, picked up after

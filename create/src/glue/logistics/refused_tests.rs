@@ -6,13 +6,18 @@ use crate::glue::deployer_clicks;
 use crate::glue::processing::stacks;
 use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 use crate::glue::world::{note_level, with_test_world};
+use crate::platform::{
+    ItemResource, Overanswered, ResourceHandler, ServerHost, TransactionContext, TransactionError,
+};
 use create_engine::belt::Item;
 use create_engine::kinetics::SavedKineticState;
 
 const COAL: &str = "minecraft:coal";
+const STONE: &str = "minecraft:stone";
 const DEPOT: &str = "create:depot";
 const CHUTE: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
 const FUNNEL: &str = "create:andesite_belt_funnel[facing=east,powered=false,shape=pushing]";
+const BRASS: &str = "create:brass_belt_funnel[facing=east,powered=false,shape=pushing]";
 const PULLING: &str = "create:brass_belt_funnel[facing=west,powered=false,shape=pulling]";
 const TUNNEL: &str = "create:brass_tunnel[axis=x,shape=cross]";
 const FAN: &str = "create:encased_fan[facing=up]";
@@ -20,11 +25,12 @@ const FAN_DOWN: &str = "create:encased_fan[facing=down]";
 const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=up]";
 const EJECTOR: &str = "create:weighted_ejector[facing=east]";
 const BELT: &str = "create:belt[casing=false,facing=east,part=start,slope=horizontal]";
-const BLOCKS: [(&str, u16); 10] = [
+const BLOCKS: [(&str, u16); 11] = [
     (DEPOT, 0),
     (CHUTE, 0),
     (FUNNEL, 0),
     (PULLING, 0),
+    (BRASS, 1),
     (TUNNEL, 0),
     (FAN, 0),
     (FAN_DOWN, 1),
@@ -511,6 +517,58 @@ fn a_funnel_keeps_what_the_ejector_under_it_refuses() {
     );
 }
 
+/// What is behind a funnel, what the ejector under it (set to 16) holds, and what each has after.
+/// One kind the ejector refuses holds nothing up, and a stack that fits in part goes in part.
+#[test]
+fn a_funnel_passes_over_what_the_ejector_refuses() {
+    isolated_assembly(
+        "glue::logistics::refused_tests::a_funnel_passes_over_what_the_ejector_refuses",
+        || {
+            let (mut s, world) = TestServer::with_create(&BLOCKS, &[COAL, STONE]);
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                stacks::publish_test_items(&s, &[COAL, STONE]);
+                s.whole_transactions = true;
+                let (over, behind) = (above(AT, 1), [-1, 65, 0]);
+                for (funnel, has, holds, after) in [
+                    (FUNNEL, [(STONE, 3), (COAL, 5)], 4, ([3, 0], 9)),
+                    (BRASS, [(STONE, 3), (COAL, 5)], 4, ([3, 0], 9)),
+                    (BRASS, [(COAL, 40), (COAL, 10)], 1, ([25, 10], 16)),
+                    (BRASS, [(COAL, 6), (COAL, 6)], 5, ([0, 1], 16)),
+                    (BRASS, [(STONE, 3), (STONE, 5)], 4, ([3, 5], 4)),
+                ] {
+                    with_world(|w| w.dims[0] = Default::default());
+                    s.dropped_stacks.clear();
+                    block(&mut s, AT, EJECTOR, SLOTS);
+                    charge(16);
+                    s.put_slot(AT, 0, Some(s.stack(COAL, holds)));
+                    let held = create_engine::depot::Held::new(0, false);
+                    with_world(|w| w.dims[0].depots.insert(AT, Some(held)));
+                    depot(&mut s, behind, 0);
+                    for (i, (item, n)) in has.into_iter().enumerate() {
+                        s.put_slot(behind, i, Some(s.stack(item, n)));
+                    }
+                    block(&mut s, over, funnel, 0);
+                    for _ in 0..200 {
+                        s.game_time += 1;
+                        funnel::tick_funnel(&mut s.level(), over);
+                    }
+                    let lv = s.level();
+                    let left = [0, 1].map(|i| lv.slot(behind, i).map_or(0, |s| s.count()));
+                    let coming = with_world(|w| {
+                        let coming = w.depot_incoming(0, AT).iter();
+                        coming.map(|i| u32::from(i.count)).sum::<u32>()
+                    });
+                    let coming = coming.unwrap();
+                    let on = lv.slot(AT, 0).unwrap().count() + coming;
+                    assert_eq!((left, on), after, "{funnel} {has:?} {holds}");
+                    assert_eq!(fallen(&s), 0);
+                }
+            });
+        },
+    );
+}
+
 /// An ejector merges only onto what it can read.
 #[test]
 fn an_ejector_takes_nothing_beside_an_unknown_item() {
@@ -529,6 +587,70 @@ fn an_ejector_takes_nothing_beside_an_unknown_item() {
                 assert_eq!(left, 5, "{how:?} {simulate}");
             }
             assert_eq!(with_world(|w| w.depot_incoming(0, AT).len()), Some(0));
+        },
+    );
+}
+
+/// A millstone's slots, as the game hands them out: the input shows 5 and gives none, the first
+/// output holds 20.
+struct Mill([ItemResource; 2]);
+
+impl ResourceHandler<ItemResource> for Mill {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        2
+    }
+    fn resource(&self, _: &mut dyn ServerHost, i: usize) -> Option<ItemResource> {
+        Some(self.0[i].clone())
+    }
+    fn amount(&self, _: &mut dyn ServerHost, i: usize) -> u32 {
+        [5, 20][i]
+    }
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+        64
+    }
+    fn insert_at(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        _: usize,
+        _: &ItemResource,
+        _: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        Ok(0)
+    }
+    fn extract_at(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        i: usize,
+        _: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        Ok(amount.min([0, 20][i]))
+    }
+}
+
+/// `ItemHelper.extract` passes over a slot that gives nothing.
+#[test]
+fn a_slot_that_gives_nothing_holds_nothing_up() {
+    isolated_assembly(
+        "glue::logistics::refused_tests::a_slot_that_gives_nothing_holds_nothing_up",
+        || {
+            let (mut s, _world) = TestServer::with_create(&BLOCKS, &[COAL, STONE]);
+            for (input, most, exact, gives) in [
+                (STONE, 64, false, 20),
+                (STONE, 3, false, 3),
+                (STONE, 5, true, 5),
+                (STONE, 21, true, 0),
+                (COAL, 64, false, 20),
+                (COAL, 25, true, 0),
+            ] {
+                let mill = Mill([input, COAL].map(|i| ItemResource::of(&s.stack(i, 1))));
+                let got = items::extract_matching(&mut s.level(), &mill, |_, _| true, most, exact);
+                let got = got.map(|g| (items::id_of(&s, &g), g.count()));
+                let want = (gives > 0).then(|| (COAL.to_owned(), gives));
+                assert_eq!(got, want, "{input} {most} {exact}");
+            }
         },
     );
 }

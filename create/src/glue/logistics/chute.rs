@@ -847,7 +847,7 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
         let taken = lv.atomically(|lv| {
             let stack = items::extract_matching(
                 lv,
-                &from,
+                &*from,
                 |host, r| filters::passes(&*host, filter.as_ref(), r.as_stack()),
                 amount,
                 exact,

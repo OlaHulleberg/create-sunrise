@@ -10,7 +10,7 @@ use super::info_at;
 use super::items::{self, face, random_angle, upright};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use crate::platform::{Direction, HostBlockStates, StateConstraint};
+use crate::platform::{Direction, HostBlockStates, ItemResource, StateConstraint};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::{Axis, Dir};
@@ -133,18 +133,31 @@ fn take_filtered(
     pos: [i32; 3],
     behind: [i32; 3],
     side: Direction,
+    max: (u32, bool),
+) -> Option<crate::platform::ItemStack> {
+    take_but(lv, pos, behind, side, max, &[])
+}
+
+/// [`take_filtered`] of anything but `refused`.
+fn take_but(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    behind: [i32; 3],
+    side: Direction,
     (amount, exact): (u32, bool),
+    refused: &[ItemResource],
 ) -> Option<crate::platform::ItemStack> {
     let dim = lv.dim;
     let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
-    let Some(filter) = filter else {
-        return items::take_from(lv, behind, side, |_| true, amount, exact);
-    };
     let from = items::items_at(lv, behind, Some(side))?;
     items::extract_matching(
         lv,
-        &from,
-        |host, r| crate::glue::items::filters::passes(&*host, Some(&filter), r.as_stack()),
+        &*from,
+        |host, r| {
+            !refused.contains(r)
+                && (filter.is_none()
+                    || crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack()))
+        },
         amount,
         exact,
     )
@@ -242,8 +255,7 @@ pub(crate) fn export_up(
 }
 
 /// `activateExtractingBeltFunnel` over an item drain or upward saw: up to `max` of the inventory
-/// behind into it from the funnel's side (`handleInsertion(stack, facing)`), only what it takes
-/// whole (Create extracts only an amount its simulated insertion takes in full). Answers as
+/// behind into it from the funnel's side (`handleInsertion(stack, facing)`). Answers as
 /// `extract_in_front`.
 fn push_into_machine(
     lv: &mut ServerLevel<'_>,
@@ -267,7 +279,7 @@ fn push_into_machine(
     if busy || exact && amount > most {
         return Some(Some(false));
     }
-    push_whole(
+    push_what_fits(
         lv,
         pos,
         facing,
@@ -279,37 +291,52 @@ fn push_into_machine(
 }
 
 /// Up to `max` of the inventory behind through `handleInsertion(stack, facing)` of the block
-/// below, only when that takes all of it (Create's extraction asks a simulated insertion first):
-/// what it doesn't take never leaves the inventory. `lies` is the angle of an item there and
-/// whether it stands. Answers as `extract_in_front`.
-fn push_whole(
+/// below. As Create's extraction it asks before anything leaves the inventory, and passes over
+/// an item that is refused. Of a stack that fits only in part Create moves nothing; here that
+/// part goes. `lies` is the angle of an item there and whether it stands. Answers as
+/// `extract_in_front`.
+fn push_what_fits(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     facing: Dir,
     side: Direction,
     behind: [i32; 3],
-    max: (u32, bool),
+    (amount, exact): (u32, bool),
     lies: impl Fn(&ServerLevel<'_>, &str) -> (i32, bool),
 ) -> Option<Option<bool>> {
     let below = [pos[0], pos[1] - 1, pos[2]];
-    let mut refused = false;
-    let moved = lv.atomically(|lv| {
-        let stack = take_filtered(lv, pos, behind, side, max)?;
-        let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
+    // What the block below would leave, or leaves, of `stack`.
+    let insert = |lv: &mut ServerLevel<'_>, stack: &crate::platform::ItemStack, simulate| {
+        let Ok(count) = u8::try_from(stack.count()) else {
+            return stack.count();
+        };
+        let (id, progress) = super::belt::belt_name(&*lv.host, stack);
         let (angle, stands) = lies(lv, &id);
-        let count = u8::try_from(stack.count()).ok();
-        let taken = count.is_some_and(|count| {
-            let mut item = create_engine::belt::Item::new(&id, count, angle, stands);
-            item.progress = progress;
-            [true, false].into_iter().all(|simulate| {
-                super::belt::handle_insertion(lv, below, facing, &item, false, simulate) == Some(0)
-            })
+        let mut item = create_engine::belt::Item::new(&id, count, angle, stands);
+        item.progress = progress;
+        let left = super::belt::handle_insertion(lv, below, facing, &item, false, simulate);
+        u32::from(left.unwrap_or(count))
+    };
+    let mut refused: Vec<ItemResource> = Vec::new();
+    let mut most = amount;
+    let moved = loop {
+        let mut asked = None;
+        let moved = lv.atomically(|lv| {
+            let stack = take_but(lv, pos, behind, side, (most, exact), &refused)?;
+            let left = insert(lv, &stack, true);
+            let whole = left == 0 && insert(lv, &stack, false) == 0;
+            asked = Some((ItemResource::of(&stack), stack.count() - left));
+            whole.then_some(stack)
         });
-        refused = !taken;
-        taken.then_some(stack)
-    });
-    let Some(moved) = moved else {
-        return Some(refused.then_some(false));
+        match (moved, asked) {
+            (Some(stack), _) => break stack,
+            (None, None) => return Some((!refused.is_empty()).then_some(false)),
+            (None, Some((_, fits))) if fits > 0 && fits < most && !exact => most = fits,
+            (None, Some((item, _))) => {
+                refused.push(item);
+                most = amount;
+            }
+        }
     };
     super::flaps::funnel(lv, pos, false);
     crate::glue::redstone::detectors::funnel_transfer(lv, pos, &moved);
@@ -330,7 +357,7 @@ fn push_onto_depot(
     let below = [pos[0], pos[1] - 1, pos[2]];
     if super::arms::is_ejector(lv.dim, below) {
         // An ejector: its own insertion (charged only, merging up to its stack size).
-        return push_whole(lv, pos, facing, side, behind, max, |lv, _| {
+        return push_what_fits(lv, pos, facing, side, behind, max, |lv, _| {
             (random_angle(lv, below), false)
         });
     }
