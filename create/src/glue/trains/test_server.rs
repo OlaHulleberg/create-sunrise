@@ -3990,7 +3990,6 @@ impl LivingBackendMut for TestServer {
         left
     }
 
-    /// Swinging shows nothing in the fake level.
     fn living_swing(
         &mut self,
         _: crate::platform::LivingRef,

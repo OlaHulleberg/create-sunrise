@@ -100,9 +100,9 @@ pub(super) fn give_back(
     let Some(lost) = own.filter(|_| !marked).and_then(arms_item) else {
         return;
     };
-    let still_held = deployer.held == lost.held
-        && deployer.held_damage == lost.held_damage
-        && deployer.held_components == lost.held_components;
+    // The copy can be a tick old: its count and wear may differ from what the hand still holds.
+    let id = |d: &Deployer| d.held.as_ref().map(|(item, _)| item.clone());
+    let still_held = id(deployer) == id(&lost) && deployer.held_components == lost.held_components;
     if still_held || !world(host).is_some_and(|w| w.lost) {
         return;
     }
@@ -251,6 +251,30 @@ mod tests {
                 // A hand still whole, and one a player's click or nobody filled.
                 let (d, _) = read(&lv, &saved(&named, &named));
                 assert_eq!((d.held, d.inventory.len()), (stone.clone(), 0));
+                // The same with a stone more than in the copy.
+                let mut two = saved(&named, &named);
+                let Tag::List(blocks) = &mut two else {
+                    panic!()
+                };
+                let Tag::Compound(block) = &mut blocks[0] else {
+                    panic!()
+                };
+                let Some(Tag::Compound(held)) = block.get_mut(&"held".into()) else {
+                    panic!()
+                };
+                let Some(Tag::List(hands)) = held.get_mut(&"deployer".into()) else {
+                    panic!()
+                };
+                let Tag::Compound(hand) = &mut hands[0] else {
+                    panic!()
+                };
+                let Some(Tag::IntArray(values)) = hand.get_mut(&"pos".into()) else {
+                    panic!()
+                };
+                values[6] = 2;
+                let (d, _) = read(&lv, &two);
+                assert_eq!(d.held, Some(("minecraft:stone".to_owned(), 2)));
+                assert_eq!(d.inventory.len(), 0);
                 for took in ["minecraft:stone", ""] {
                     assert_eq!(read(&lv, &saved(took, "")).0.held, None);
                 }
