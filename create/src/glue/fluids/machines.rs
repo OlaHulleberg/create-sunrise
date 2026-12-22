@@ -93,7 +93,9 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             .then_some((a, progress, fluid, amount))
     });
     let mut filled = recipes::with(|r| {
-        let item = held_stack.as_ref().map(|stack| item_name(&*lv.host, stack));
+        let item = held_stack
+            .as_ref()
+            .map(|stack| stack.item().name(&*lv.host));
         match &sequenced {
             Some((a, _, fluid, amount)) => {
                 let step = step_filling(item.as_deref()?, a, *fluid, *amount);
@@ -246,15 +248,15 @@ pub(super) fn spout_on_belt(
     if !recipes::ready() {
         return Some(Process::Pass);
     }
-    let id = create_engine::arm::item_id(&item.item);
-    let sequenced = sequenced_filling(id, item.progress.as_ref());
+    let id = crate::glue::logistics::items::base(&item.item).to_owned();
+    let sequenced = sequenced_filling(&id, item.progress.as_ref());
     let before = s;
     let mut result = recipes::with(|r| match &sequenced {
         Some((a, fluid, amount)) => {
-            let step = step_filling(&item.item, a, *fluid, *amount);
-            spout::on_belt(&mut s, &item.item, &step, locked)
+            let step = step_filling(&id, a, *fluid, *amount);
+            spout::on_belt(&mut s, &id, &step, locked)
         }
-        None => spout::on_belt(&mut s, &item.item, &r.filling, locked),
+        None => spout::on_belt(&mut s, &id, &r.filling, locked),
     })?;
     // The stack is built only when an addon can be asked about it.
     if result == OnBelt::Pass
@@ -1841,5 +1843,205 @@ mod addon_fill_tests {
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod data_tests {
+    //! Items with data of their own under a spout and on an item drain.
+
+    use super::*;
+    use crate::glue::logistics::belt_stack;
+    use crate::glue::logistics::items::{key_of, with_count};
+    use crate::glue::logistics::names::testing;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::kinetics::Dir;
+    use create_engine::tank::{Bottle, Fluid, Ingredient, Potion};
+
+    const SPOUT: [i32; 3] = [0, 66, 0];
+    const DEPOT: [i32; 3] = [0, 64, 0];
+    const DRAIN: [i32; 3] = [4, 64, 0];
+    const CHESTPLATE: &str = "minecraft:leather_chestplate";
+    const BOTTLE: &str = "minecraft:glass_bottle";
+    const BUCKET: &str = "minecraft:bucket";
+    const POTION: &str = "minecraft:potion";
+    const DIRT: &str = "minecraft:dirt";
+    const GRASS: &str = "minecraft:grass_block";
+
+    fn fluids(name: &str, run: fn(&mut TestServer)) {
+        isolated_assembly(
+            &format!("glue::fluids::machines::data_tests::{name}"),
+            || {
+                let items = [
+                    CHESTPLATE,
+                    BOTTLE,
+                    BUCKET,
+                    POTION,
+                    DIRT,
+                    GRASS,
+                    "minecraft:water_bucket",
+                    "minecraft:honey_bottle",
+                ];
+                let blocks = [("create:spout", 0), ("create:depot", 0)];
+                let (mut s, world) = TestServer::with_create(&blocks, &items);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    recipes::install_emptying(&[("minecraft:honey_bottle", Fluid::Honey)]);
+                    recipes::add_test_filling([CHESTPLATE, DIRT, POTION].map(|item| Filling {
+                        item: item.to_owned(),
+                        fluid: Ingredient::Fluid(Fluid::Lava),
+                        amount: 100,
+                        result: GRASS.to_owned(),
+                    }));
+                    s.place(SPOUT, "create:spout");
+                    s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
+                    run(&mut s);
+                });
+            },
+        );
+    }
+
+    fn named(s: &TestServer, id: &str, count: u32) -> ItemStack {
+        let mut stack = s.stack(id, count);
+        let patch = Compound::from([("minecraft:custom_name".into(), Tag::String("Mine".into()))]);
+        stack.set_components(patch).unwrap();
+        stack
+    }
+
+    fn set_spout(fluid: Fluid) {
+        let s = spout::Spout {
+            fluid: Some((fluid, 1000)),
+            ..Default::default()
+        };
+        with_world(|w| w.dims[0].spouts.insert(SPOUT, s));
+    }
+
+    fn left() -> u32 {
+        with_world(|w| w.dims[0].spouts[&SPOUT].fluid.map_or(0, |f| f.1)).unwrap()
+    }
+
+    /// `stack` under the spout on a belt: what became of one, and the rest.
+    fn over_a_belt(
+        s: &mut TestServer,
+        stack: &ItemStack,
+    ) -> Option<(Vec<ItemStack>, Option<ItemStack>)> {
+        let mut item = belt::Item::new(key_of(s, stack), stack.count() as u8, 0, false);
+        if spout_on_belt(&mut s.level(), SPOUT, &mut item, false)? == belt::Process::Pass {
+            return None;
+        }
+        for _ in 0..17 {
+            match spout_on_belt(&mut s.level(), SPOUT, &mut item, true)? {
+                belt::Process::Hold => {}
+                belt::Process::Pass | belt::Process::Remove => return None,
+                belt::Process::Convert { held, outputs } => {
+                    let lv = s.level();
+                    let stacks = |l: Vec<belt::Item>| -> Vec<_> {
+                        l.iter().filter_map(|i| belt_stack(&lv, i)).collect()
+                    };
+                    return Some((stacks(outputs), stacks(held).pop()));
+                }
+            }
+            with_world(|w| w.tick_spout(0, SPOUT));
+        }
+        panic!("held for good");
+    }
+
+    /// The same on a depot.
+    fn over_a_depot(
+        s: &mut TestServer,
+        stack: &ItemStack,
+    ) -> Option<(Vec<ItemStack>, Option<ItemStack>)> {
+        s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
+        s.put_slot(DEPOT, 0, Some(stack.clone()));
+        let held = create_engine::depot::Held::new(0, false);
+        with_world(|w| w.dims[0].depots.insert(DEPOT, Some(held)));
+        for _ in 0..17 {
+            spout_on_depot(&mut s.level(), DEPOT);
+            let mut slots = s.level().slots(DEPOT, create_engine::depot::SLOTS)?;
+            if slots[0].as_ref() != Some(stack) {
+                let first = slots.remove(0);
+                let rest: Vec<_> = slots.into_iter().flatten().collect();
+                return Some(match stack.count() {
+                    1 => (first.into_iter().collect(), None),
+                    _ => (rest, first),
+                });
+            }
+            with_world(|w| w.tick_spout(0, SPOUT));
+        }
+        None
+    }
+
+    /// `FillingBySpout.fillItem`: a recipe and a bottle or bucket look at the item alone and make
+    /// a new stack, and what stays held keeps its data; on a belt as on a depot.
+    #[test]
+    fn a_spout_fills_items_with_data_as_plain_ones() {
+        fluids("a_spout_fills_items_with_data_as_plain_ones", |s| {
+            let mut worn = s.stack(CHESTPLATE, 1);
+            worn.set_damage(7);
+            let dyed_and_enchanted = testing::stack(s, &testing::chestplate());
+            let swiftness = Potion::of("minecraft:swiftness", Bottle::Regular).unwrap();
+            let potion = |s: &TestServer, name: &str| {
+                let key = create_engine::tank::potion_item(POTION, name);
+                crate::glue::logistics::items::stack_of(s, &key, 1).unwrap()
+            };
+            let (water_bottle, swift_bottle) = (
+                potion(s, "minecraft:water"),
+                potion(s, "minecraft:swiftness"),
+            );
+            let grass = s.stack(GRASS, 1);
+            let bucket = s.stack("minecraft:water_bucket", 1);
+            for (stack, fluid, becomes, used) in [
+                (worn, Fluid::Lava, &grass, 100),
+                (dyed_and_enchanted, Fluid::Lava, &grass, 100),
+                (named(s, DIRT, 1), Fluid::Lava, &grass, 100),
+                (named(s, DIRT, 3), Fluid::Lava, &grass, 100),
+                (swift_bottle.clone(), Fluid::Lava, &grass, 100),
+                (named(s, BOTTLE, 1), Fluid::Water, &water_bottle, 250),
+                (named(s, BOTTLE, 3), Fluid::Water, &water_bottle, 250),
+                (
+                    named(s, BOTTLE, 2),
+                    Fluid::Potion(swiftness),
+                    &swift_bottle,
+                    250,
+                ),
+                (named(s, BUCKET, 2), Fluid::Water, &bucket, 1000),
+            ] {
+                let rest = with_count(&stack, stack.count() - 1);
+                let want = Some((vec![becomes.clone()], rest));
+                set_spout(fluid);
+                assert_eq!(over_a_belt(s, &stack), want, "belt {stack:?}");
+                assert_eq!(left(), 1000 - used);
+                set_spout(fluid);
+                assert_eq!(over_a_depot(s, &stack), want, "depot {stack:?}");
+                assert_eq!(left(), 1000 - used);
+            }
+            set_spout(Fluid::Water);
+            let named_dirt = named(s, DIRT, 1);
+            assert_eq!(over_a_belt(s, &named_dirt), None);
+            assert_eq!(left(), 1000);
+        });
+    }
+
+    /// `GenericItemEmptying.emptyItem` looks at the item alone too.
+    #[test]
+    fn a_drain_empties_items_with_data_as_plain_ones() {
+        fluids("a_drain_empties_items_with_data_as_plain_ones", |s| {
+            for (id, fluid, amount, becomes) in [
+                ("minecraft:water_bucket", Fluid::Water, 1000, Some(BUCKET)),
+                ("minecraft:honey_bottle", Fluid::Honey, 250, None),
+            ] {
+                let name = key_of(s, &named(s, id, 1));
+                with_world(|w| w.dims[0].drains.insert(DRAIN, Default::default()));
+                let left = insert_into_drain(&mut s.level(), DRAIN, Dir::East, &name, 3);
+                assert_eq!(left, Some(2), "one at a time");
+                for _ in 0..20 {
+                    tick_drain(&mut s.level(), DRAIN);
+                }
+                let d = with_world(|w| w.dims[0].drains[&DRAIN].clone()).unwrap();
+                assert_eq!(d.fluid, Some((fluid, amount)));
+                assert_eq!(d.held.map(|h| h.item).as_deref(), becomes);
+            }
+        });
     }
 }

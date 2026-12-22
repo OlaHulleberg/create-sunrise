@@ -274,7 +274,7 @@ pub fn deployer_on_belt(
     }
     let tool = d.held.as_ref().map(|h| h.0.clone()).unwrap_or_default();
     let (sequenced, recipe) = recipe_for(
-        create_engine::arm::item_id(&item.item),
+        crate::glue::logistics::items::base(&item.item),
         item.progress.as_ref(),
         &tool,
     );
@@ -445,6 +445,58 @@ fn place_back(
     }
 }
 
+/// What the filter of the deployer at `pos` says of `stack`; None without a filter.
+fn filter_test(
+    host: &dyn crate::platform::Host,
+    dim: usize,
+    pos: [i32; 3],
+    stack: &ItemStack,
+) -> Option<bool> {
+    let f = super::filtering::filter_at(dim, pos)?;
+    Some(crate::glue::items::filters::passes(host, Some(&f), stack))
+}
+
+/// `DeployerItemHandler.insertItem` into the hand of the deployer at `pos`: how many of `stack`
+/// it takes, or (`simulate`) would.
+pub(crate) fn hand_insert(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    stack: &ItemStack,
+    simulate: bool,
+) -> u8 {
+    let dim = lv.dim;
+    let Some(mut d) = with_world(|w| w.dims[dim].deployers.get(&pos).cloned()).flatten() else {
+        return 0;
+    };
+    let host = &*lv.host;
+    let valid = filter_test(host, dim, pos, stack) != Some(false);
+    let max = stacks::limit(host, &stacks::id(host, stack));
+    let took = d.insert_held(&engine_stack(host, stack), max, valid, simulate);
+    if took > 0 && !simulate {
+        with_world(|w| w.set_deployer(dim, pos, d));
+    }
+    took
+}
+
+/// `DeployerItemHandler.extractItem` from the hand of the deployer at `pos`: up to `amount` of
+/// what it holds, unless its filter names it.
+pub(crate) fn hand_extract(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    amount: u8,
+    simulate: bool,
+) -> Option<ItemStack> {
+    let dim = lv.dim;
+    let mut d = with_world(|w| w.dims[dim].deployers.get(&pos).cloned()).flatten()?;
+    let held = held_of(lv, &d)?;
+    let keeps = filter_test(&*lv.host, dim, pos, &held) == Some(true);
+    let taken = d.extract_held(amount, keeps, simulate)?;
+    if !simulate {
+        with_world(|w| w.set_deployer(dim, pos, d));
+    }
+    crate::glue::logistics::items::with_count(&held, u32::from(taken.count))
+}
+
 /// `DeployerItemHandler`, the deployer's `ITEMS` handler on every side: its overflow's slots
 /// (`overflowItems`), then the hand. Out of either; into the hand only, what its filter lets
 /// through (`isItemValid`), and not out of it while a filter it passes is set. The hand is the
@@ -492,14 +544,9 @@ impl DeployerItems {
         Ok(())
     }
 
-    /// `filtering.test`: the filter (none lets all through) on `item`.
-    fn passes(&self, host: &dyn crate::platform::Host, item: &str) -> Option<bool> {
-        let f = super::filtering::filter_at(self.dim, self.pos)?;
-        Some(crate::glue::items::filters::passes_item(
-            host,
-            Some(&f),
-            item,
-        ))
+    /// `filtering.test`: the filter (none lets all through) on `stack`.
+    fn passes(&self, host: &dyn crate::platform::Host, stack: &ItemStack) -> Option<bool> {
+        filter_test(host, self.dim, self.pos, stack)
     }
 
     fn slot(&self, host: &dyn crate::platform::Host, index: usize) -> Option<ItemStack> {
@@ -544,8 +591,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
         _index: usize,
         resource: &crate::platform::ItemResource,
     ) -> bool {
-        let item = stacks::id(&*host, resource.as_stack());
-        self.passes(&*host, &item) != Some(false)
+        self.passes(&*host, resource.as_stack()) != Some(false)
     }
     fn insert_at(
         &self,
@@ -566,7 +612,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
         };
         let st = engine_stack(&*host, &stack);
         let max = host.max_stack_size(stack.item()).unwrap_or(64).min(64) as u8;
-        let valid = self.passes(&*host, &st.item) != Some(false);
+        let valid = self.passes(&*host, &stack) != Some(false);
         let n = d.insert_held(&st, max, valid, false);
         if n > 0 {
             self.set_hand(host, tx, d)?;
@@ -616,7 +662,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
         if !resource.matches(&held) {
             return Ok(0);
         }
-        let keeps = self.passes(&*host, &stacks::id(&*host, &held)) == Some(true);
+        let keeps = self.passes(&*host, &held) == Some(true);
         let taken = d.extract_held(amount.min(64) as u8, keeps, false);
         let n = taken.map_or(0, |t| u32::from(t.count));
         if n > 0 {
@@ -709,11 +755,8 @@ impl deployer::World for Turn<'_, '_> {
 
     fn held_passes(&mut self, d: &Deployer) -> bool {
         let lv = &*self.lv;
-        super::filtering::filter_at(lv.dim, self.pos).is_none_or(|f| {
-            d.held.as_ref().is_none_or(|held| {
-                crate::glue::items::filters::passes_item(&*lv.host, Some(&f), &held.0)
-            })
-        })
+        held_of(lv, d)
+            .is_none_or(|held| filter_test(&*lv.host, lv.dim, self.pos, &held) != Some(false))
     }
 
     fn add_overflow(&mut self, stacks_in: Vec<deployer::Stack>) {

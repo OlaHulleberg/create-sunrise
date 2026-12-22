@@ -1511,9 +1511,6 @@ pub fn feed_burner(
 /// blaze cake) or the special tag; else a furnace fuel's burn time, or the regular tag (as coal).
 fn fuel_of(host: &dyn Host, stack: &ItemStack) -> Option<(burner::Fuel, i32)> {
     use burner::Fuel;
-    if stack.components().is_some() {
-        return None;
-    }
     let held = stacks::id(host, stack);
     if held == "create:blaze_cake"
         || stacks::item_tagged(host, &held, "create:blaze_burner_fuel/special")

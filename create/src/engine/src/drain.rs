@@ -45,7 +45,8 @@ pub struct Emptying {
 
 /// `GenericItemEmptying.emptyItem`: a potion's quarter bucket leaving its glass bottle
 /// (`PotionFluidHandler.emptyPotion`), a `create:emptying` recipe for the item (`recipes`, by
-/// item), else a filled bucket's worth leaving the bucket.
+/// item), else a filled bucket's worth leaving the bucket. `item` is a stack's name, of which
+/// only the item, and a potion's contents, count.
 pub fn contents(item: &str, recipes: &[(String, Emptying)]) -> Option<Emptying> {
     if let Some(fluid) = crate::tank::potion_fluid(item) {
         return Some(Emptying {
@@ -54,6 +55,7 @@ pub fn contents(item: &str, recipes: &[(String, Emptying)]) -> Option<Emptying> 
             leftover: Some("minecraft:glass_bottle".into()),
         });
     }
+    let item = crate::arm::item_id(item);
     if let Some((_, e)) = recipes.iter().find(|(i, _)| i == item) {
         return Some(e.clone());
     }
