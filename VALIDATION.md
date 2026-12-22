@@ -9,6 +9,43 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Exact amounts, blocked saws and belts, late filter clicks, refused hand-backs (branch `fix/slow-and-handed-back`, #1364, #1306, #1272, #1352), in game on Dev `814d486`
+
+- **An exact amount over many kinds was slow.** A brass belt funnel set to "exactly 10" looked through the whole vault once for each kind. Each kind is now counted once, for a belt funnel and for all that uses `chute::extract`. The order of the slots and all-or-nothing stay: 3,000,000 random cases gave the same as the old rule.
+- **A blocked saw or belt read its item anew each tick.** Its components are read from its name, about 2 MB of text for a shulker box of written books. A target without room is now told by the item alone, before any components are read, and a big name's stack is read once and kept. Copies of a name share its text.
+- **A click on a condition's filter just after the editor opened was never sent.** The game sends clicks only on slots already placed, and the editor placed its slots while it was drawn, a frame or more later. They are now placed as the editor opens and as the kind of condition changes.
+- **What a player is handed back and doesn't get** (no room, and another mod cancels the throw) was dropped from the game. It now stays where it was; where nothing can hold it any more, it falls at the player.
+
+Played (`/root/orch/rig-slow8`: `saw6.py`, `t5.py`, `g/late.py`, `hb.py`), survival, full health, single player and a server with a joined client, items counted by id. Average ms a tick on the server, main and this branch run at the same time; other builds ran on the machine, so read them as sizes, not exact times.
+
+| Scene (server) | Main | This branch |
+| --- | --- | --- |
+| "Exactly 10" onto a drain, vault of 400 kinds of 5 | 18 to 37 | 9 to 19 |
+| The same, 1620 kinds of 5 | 114 to 137, 7 ticks a second | 14 to 16, 20 ticks a second |
+| Ten saws, each with a 1 MB shulker box between full basins | 108 to 111, 9.5 ticks a second | 4 to 6, 20 ticks a second |
+| The same with an apple in each | 4 | 4 |
+| Five belts, each with such a box before a full basin | 73 to 78, 13 ticks a second | 8 to 9, 20 ticks a second |
+| Five belts, the basin already holding the same box | 64 to 67, 15 ticks a second | 29 to 37, 20 ticks a second |
+| Ten saws, the basins already holding the same box | 164 to 201, 5 ticks a second | 85 to 87, 11 ticks a second |
+| Filter clicked 0.2 s and 1 s after opening, 300 ms each way, first filter a shulker box of books | 0 of 6 replaced | 6 of 6 replaced |
+
+8100 coal in 1620 kinds of 5 stay whole under "exactly 10", and of a kind of 30 among them just those 30 go, in tens, before and after. Three saws and three belts blocked with a box each hand it on once their basin has room: all six there, none lying about, in both modes.
+A basin, a millstone, a placard, a crafter, a toolbox and a clipboard taken by a player with a full inventory: nothing lost or doubled, before and after, in both modes.
+
+**Left:** a basin that already holds the same big box is still slow, as each read of its slot makes the item anew in the mod API, about 3.5 ms for this box. It is read once a tick now, not twice. In `API_GAPS.md`.
+**A cancelled throw** was played with a throwaway listener on `item_toss` that cancels every one, built into both sides (`hbc.py`), same results in both modes; the inventory full but for ten ingots:
+
+| Taken by the player | Main | This branch |
+| --- | --- | --- |
+| 30 iron from a basin, from a millstone | 10 got, 20 gone | 10 got, 20 stay in it |
+| A toolbox | gone | falls where it stood |
+| A placard's item; stacks with no room at all | stay | stay |
+
+In single player: filter clicks 0 of 6 before, 6 of 6 now, without any delay on the line; belts with a box were timed on this branch only (2 ms a tick). Ten saws with a box: 125 to 153 before, 5 to 6 now; 1620 kinds: 122 to 146 before, 15 to 19 now.
+
+Tests: each part taken out fails its test, but for the funnel's own call of `leave_out_short`: without it nothing is wrong, only slow.
+Checks: `sunrise-mod check`, fmt and clippy clean; 1684 mod, 2093 engine, 76 `create-data` and 173 `create-fuzz` tests pass. `./run.sh fuzz check` against a server was not run.
+
 ## What a structure sets down (branch `fix/landing`, #1351, #1043, #957, #1056, #1014, #863), in game on Dev `814d486`
 
 Played on main `6101b1ac` and on the fix, at the end again in full on the fix over `186ad63d`, on a dedicated server with a joined client and in single player. Scripts `land.py` (bearings) and `movers.py` in `/root/orch/rig-land9`; items counted by id and

@@ -497,7 +497,7 @@ pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: PlayerRef)
         && let Some(item) = had.item
     {
         // `placeItemBackInInventory`: what doesn't fit drops at the player.
-        let _ = player.give_stack(&mut *lv.host, item);
+        crate::glue::items::give_back(&mut *lv.host, player, item);
     }
     // `levelEvent(PARTICLES_DESTROY_BLOCK, pos, Block.getId(ufte.getBlockState()))`.
     if let Some(state) = lv.block_state(pos) {

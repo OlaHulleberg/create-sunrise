@@ -577,8 +577,8 @@ fn collect_clipboard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     if empty_hand && set_held(&mut *lv.host, player, Hand::Main, Some(stack.clone())) {
         return;
     }
-    if !crate::glue::items::place_back(&mut *lv.host, player, stack.clone()) {
-        lv.drop_at(pos, stack);
+    if let Some(rest) = crate::glue::items::place_back(&mut *lv.host, player, stack) {
+        lv.drop_at(pos, rest);
     }
 }
 
@@ -621,14 +621,18 @@ pub(crate) fn empty_placard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i
     let Some(stack) = with(dim, |d| d.placards.get(&pos).cloned()) else {
         return;
     };
-    // `player.getInventory().placeItemBackInInventory(heldItem)`: the placard lets go of its
-    // item only once the player has it.
-    if !crate::glue::items::place_back(&mut *lv.host, player, stack) {
-        crate::create_log!("[create] the placard's item was not given back");
+    // `player.getInventory().placeItemBackInInventory(heldItem)`: the placard lets go only of
+    // what the player has.
+    let count = stack.count();
+    let rest = crate::glue::items::place_back(&mut *lv.host, player, stack);
+    if rest.as_ref().is_some_and(|r| r.count() == count) {
         return;
     }
     with(dim, |d| {
-        d.placards.remove(&pos);
+        match rest {
+            Some(rest) => d.placards.insert(pos, rest),
+            None => d.placards.remove(&pos),
+        };
         d.shown.push(pos);
     });
     persist::mark_pos_unsaved(dim, pos);
@@ -1186,6 +1190,12 @@ mod deployer_tests {
                     assert_eq!(dropped, vec![1; usize::from(taken)], "{mode:?}");
                     assert_eq!(with(0, |d| d.placards.is_empty()), taken, "{mode:?}");
                 }
+                // A mod cancels the toss: the item stays on the placard.
+                with(0, |d| d.placards.insert(POS, shown.clone()));
+                s.set_game_mode(PLAYER, GameMode::Survival);
+                s.tosses_cancelled = true;
+                assert!(!s.left_click(PLAYER, Some(&coal), (POS, Dir::North)));
+                assert_eq!(with(0, |d| d.placards.get(&POS).cloned()), Some(shown));
             },
         );
     }

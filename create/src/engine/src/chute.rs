@@ -7,6 +7,8 @@
 //! below and beside it, away from its facing.
 
 use crate::kinetics::Dir;
+use std::collections::HashMap;
+use std::hash::Hash;
 
 /// `getItemMotion` with no fan: `-gravity / 20` chutes a tick.
 pub const MOTION: f32 = -4.0 / 20.0;
@@ -384,61 +386,80 @@ pub fn filter_slot(side: crate::kinetics::Dir) -> Option<[f64; 3]> {
         .then(|| crate::board::sided_offset([0.5, 11.0 / 16.0, 15.5 / 16.0], side))
 }
 
-/// `ItemHelper.extract` over slots (each empty, or `(item, count, max stack)` with `item`
-/// compared as stacks are by `isSameItemSameComponents`) of the items `test` accepts: in `exact`
-/// mode exactly `amount` of one item or nothing, else up to `amount` of the first item found,
-/// gathered from the slots in order. The count to take from each slot.
-pub fn extract<K: PartialEq>(
-    slots: &[Option<(K, u32, u32)>],
+/// A slot of an inventory: its item, how many it gives and the item's largest stack.
+pub type Offer<K> = Option<(K, u32, u32)>;
+
+/// How many of each item `slots` give in all, of those that can give `amount` at once. Each slot
+/// is read once, however many kinds there are.
+fn enough<K: Eq + Hash>(
+    slots: &[Offer<K>],
+    test: impl Fn(&K) -> bool,
+    amount: u32,
+) -> HashMap<&K, u32> {
+    let mut totals = HashMap::new();
+    for (key, count, max) in slots.iter().flatten() {
+        if amount <= *max && test(key) {
+            let total: &mut u32 = totals.entry(key).or_default();
+            *total = total.saturating_add(*count.min(max));
+        }
+    }
+    totals.retain(|_, total| *total >= amount);
+    totals
+}
+
+/// Empties the slots of every item there are too few of to give exactly `amount`
+/// (`ExtractionCountMode.EXACTLY`). Whether there were any.
+pub fn leave_out_short<K: Eq + Hash>(slots: &mut [Offer<K>], amount: u32) -> bool {
+    let short: Vec<usize> = {
+        let enough = enough(slots, |_| true, amount);
+        let kinds = slots.iter().enumerate();
+        kinds
+            .filter(|(_, s)| s.as_ref().is_some_and(|s| !enough.contains_key(&s.0)))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    for &i in &short {
+        slots[i] = None;
+    }
+    !short.is_empty()
+}
+
+/// `ItemHelper.extract` over slots (items compared as stacks are by `isSameItemSameComponents`)
+/// of the items `test` accepts: in `exact` mode exactly `amount` of the first item there are
+/// enough of, or nothing, else up to `amount` of the first item found, gathered from the slots in
+/// order. The count to take from each slot.
+pub fn extract<K: Eq + Hash>(
+    slots: &[Offer<K>],
     test: impl Fn(&K) -> bool,
     exact: bool,
     amount: u32,
 ) -> Vec<(usize, u32)> {
-    // Items given up on (`blackListed`), by a slot holding them.
-    let mut black: Vec<usize> = Vec::new();
-    let mut other_match = false;
-    loop {
-        let mut taking: Vec<(usize, u32)> = Vec::new();
-        let mut first: Option<usize> = None;
-        let mut total = 0;
-        for (slot, s) in slots.iter().enumerate() {
-            let Some((key, count, max)) = s else {
-                continue;
-            };
-            let n = (*count).min(amount - total).min(*max);
-            if n == 0
-                || !test(key)
-                || black
-                    .iter()
-                    .any(|&b| slots[b].as_ref().is_some_and(|x| x.0 == *key))
-            {
-                continue;
-            }
-            if let Some(f) = first {
-                let (fk, _, fmax) = slots[f].as_ref().expect("a slot taken from");
-                // canItemStackAmountsStack
-                if fk != key || n + total > *fmax {
-                    other_match = true;
-                    continue;
-                }
-            }
-            first.get_or_insert(slot);
+    let enough = exact.then(|| enough(slots, &test, amount));
+    let mut taking: Vec<(usize, u32)> = Vec::new();
+    let mut first: Option<(&K, u32)> = None;
+    let mut total = 0;
+    for (slot, s) in slots.iter().enumerate() {
+        if total >= amount {
+            break;
+        }
+        let Some((key, count, max)) = s else {
+            continue;
+        };
+        let n = (*count).min(amount - total).min(*max);
+        // canItemStackAmountsStack
+        let fits = match first {
+            Some((item, max)) => item == key && n + total <= max,
+            None => enough
+                .as_ref()
+                .map_or_else(|| test(key), |e| e.contains_key(key)),
+        };
+        if n > 0 && fits {
+            first.get_or_insert((key, *max));
             total += n;
             taking.push((slot, n));
-            if total >= amount {
-                break;
-            }
-        }
-        // Up to: what one pass found. Exactly: the pass that found enough of one item, after
-        // giving up on items there were too few of while others matched.
-        if !exact || total >= amount {
-            return taking;
-        }
-        match first {
-            Some(f) if other_match => black.push(f),
-            _ => return Vec::new(),
         }
     }
+    taking
 }
 
 #[cfg(test)]
@@ -609,6 +630,54 @@ mod tests {
         assert_eq!(extract(&slots, |k| *k != "dirt", true, 20), [(2, 20)]);
         // Up to 64 never mixes items, and never more than the first item's stack size.
         assert_eq!(extract(&slots[4..], |_| true, false, 64), [(0, 16)]);
+    }
+
+    /// An item that counts how often it is compared.
+    #[derive(Clone, Debug)]
+    struct Counted<'a>(u32, &'a std::cell::Cell<usize>);
+
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.1.set(self.1.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted<'_> {}
+
+    impl Hash for Counted<'_> {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    #[test]
+    fn an_exact_amount_over_many_kinds_reads_each_slot_a_few_times() {
+        let compared = std::cell::Cell::new(0);
+        let slot = |kind| Some((Counted(kind, &compared), 5, 64));
+        let mut slots: Vec<_> = (0..1620).map(slot).collect();
+        assert!(extract(&slots, |_| true, true, 10).is_empty());
+        slots.push(slot(1500));
+        let two = [(1500, 5), (1620, 5)];
+        assert_eq!(extract(&slots, |_| true, true, 10), two);
+        assert!(leave_out_short(&mut slots, 10));
+        let left: Vec<usize> = (0..slots.len()).filter(|&i| slots[i].is_some()).collect();
+        assert_eq!(left, [1500, 1620]);
+        assert!(!leave_out_short(&mut slots, 10));
+        assert!(compared.get() < 10 * slots.len(), "{}", compared.get());
+    }
+
+    #[test]
+    fn a_stack_too_small_for_the_amount_is_short() {
+        let mut slots = [
+            Some(("pearl", 16, 16)),
+            Some(("dirt", 40, 64)),
+            Some(("pearl", 16, 16)),
+        ];
+        assert!(leave_out_short(&mut slots, 20));
+        assert_eq!(slots, [None, Some(("dirt", 40, 64)), None]);
+        assert!(leave_out_short(&mut slots, 41));
+        assert_eq!(slots, [None; 3]);
     }
 
     #[test]

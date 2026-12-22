@@ -2093,7 +2093,7 @@ fn use_packager(
         return Some(InteractionResult::Success);
     };
     // `placeItemBackInInventory`: into the inventory, else dropped.
-    let _ = player.give_stack(&mut *lv.host, b.stack);
+    crate::glue::items::give_back(&mut *lv.host, player, b.stack);
     with(dim, |pk| pk.wake([pos[0], pos[1] + 1, pos[2]]));
     automation::sync(&mut lv);
     Some(InteractionResult::Success)

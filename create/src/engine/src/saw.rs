@@ -1,6 +1,7 @@
 //! Create's mechanical saw facing up (`SawBlockEntity` processing): an item dropped on it is
 //! cut by its cutting recipes (taking turns when several fit), then thrown off the way it turns.
 
+use crate::name::Name;
 use crate::processing::{Recipe, Rng, Stack, add_to_list, roll};
 use crate::sequenced::{Advanced, Assembly};
 use crate::sound::Played;
@@ -31,7 +32,7 @@ pub struct Saw {
     pub applied: bool,
     pub index: usize,
     /// `playEvent`: the item of the cut made this tick, for its sound.
-    pub cut: Option<String>,
+    pub cut: Option<Name>,
 }
 
 impl Default for Saw {
@@ -168,7 +169,7 @@ impl Saw {
         for _ in 0..input.count {
             let stack = match a.advance(input.progress.as_ref(), rng.next_float()) {
                 Advanced::Next { item, progress, .. } => Stack {
-                    item,
+                    item: item.into(),
                     count: 1,
                     progress: Some(progress),
                 },

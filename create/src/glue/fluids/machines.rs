@@ -300,7 +300,7 @@ pub(super) fn spout_on_belt(
                 }
                 None => {
                     let mut o = item.processing_copy();
-                    o.item = out;
+                    o.item = out.into();
                     o.count = 1;
                     o.progress = None;
                     vec![o]
@@ -1426,7 +1426,7 @@ mod addon_fill_tests {
         };
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].count, 1);
-        outputs[0].item.clone()
+        outputs[0].item.to_string()
     }
 
     #[test]
