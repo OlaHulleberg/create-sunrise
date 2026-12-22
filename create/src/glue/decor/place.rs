@@ -21,6 +21,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
     for block in [Block::FactoryGauge, Block::Placard] {
         states::block_part(r, block, LenientSupport);
     }
+    states::block_part(r, Block::Clipboard, ClipboardSupport);
     for block in [
         Block::DeskBell,
         Block::ItemHatch,
@@ -377,12 +378,65 @@ impl crate::platform::BlockPart for LenientSupport {
     }
 }
 
+/// `ClipboardBlock.canSurvive`, which its lever template is stricter than.
+struct ClipboardSupport;
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for ClipboardSupport {
+    fn can_survive(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        let (level, _) = states::level_view(level);
+        clipboard_survives(level, event.state, [event.pos.x, event.pos.y, event.pos.z])
+    }
+}
+
+/// Whether the block the clipboard `state` at `pos` hangs on can't be replaced.
+fn clipboard_survives(level: &dyn LevelHost, state: BlockState, pos: [i32; 3]) -> Option<bool> {
+    let (_, info) = states::level_info(level, state)?;
+    let on = create_engine::factory::connected_direction(info.face?, info.facing?).opposite();
+    let behind = level.block_state(add(pos, on))?;
+    level.block_states().replaceable(behind).map(|r| !r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::Direction;
+
+    #[test]
+    fn a_clipboard_hangs_on_anything_that_is_not_replaced() {
+        isolated_assembly(
+            "glue::decor::place::tests::a_clipboard_hangs_on_anything_that_is_not_replaced",
+            || {
+                const WALL: &str =
+                    "create:clipboard[face=wall,facing=east,waterlogged=false,written=false]";
+                const FLOOR: &str =
+                    "create:clipboard[face=floor,facing=east,waterlogged=false,written=false]";
+                const CHAIN: &str = "minecraft:iron_chain[axis=y,waterlogged=false]";
+                let extra = [(WALL, 0), (FLOOR, 1), (CHAIN, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("minecraft:iron_chain");
+                });
+                with_test_world(world, || {
+                    let at = [0, 64, 0];
+                    for (state, on) in [(WALL, [-1, 64, 0]), (FLOOR, [0, 63, 0])] {
+                        for (block, holds) in [(CHAIN, true), ("minecraft:air", false)] {
+                            s.place(on, block);
+                            let state = s.state(state);
+                            let held = clipboard_survives(&s.level_view(), state, at);
+                            assert_eq!(held, Some(holds), "{block}");
+                        }
+                        s.place(on, "minecraft:air");
+                    }
+                });
+            },
+        );
+    }
 
     /// A nozzle on another mod's registered air source: placed on its facing front while the
     /// source is off (it keeps its place and facing), refused elsewhere, and left to the server

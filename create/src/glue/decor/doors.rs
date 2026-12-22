@@ -6,11 +6,13 @@
 //! only decides when the door shows its block again. A door riding a moving structure is drawn
 //! this way always, closed too (`Contraption.capture` hides its block for the whole ride).
 
+use super::super::states;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockKey,
-    BlockPart, BlockState, ClientHost, HostBlockStates, Registrar,
+    BlockPart, BlockState, ClientHost, HostBlockStates, LevelHost, Registrar,
 };
-use create_engine::door::{FoldStep, fold_pose, slide_offset};
+use create_engine::Block;
+use create_engine::door::{FoldStep, fold_pose, slide_offset, survives};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -53,6 +55,11 @@ pub(super) fn register(r: &mut dyn Registrar) {
             )
         })
         .collect();
+    for (door, _) in DOORS {
+        if let Some(block) = door.strip_prefix("create:").and_then(Block::from_name) {
+            states::block_part(r, block, DoorSupport);
+        }
+    }
     let _ = KEYS.set(keys);
     let blocks: Vec<&str> = DOORS.iter().map(|(d, _)| *d).collect();
     let kind = r.block_entity_type(TYPE).blocks(&blocks).build();
@@ -85,6 +92,29 @@ impl Panel {
 
 std::thread_local! {
     static PANELS: RefCell<HashMap<[i32; 3], Panel>> = RefCell::new(HashMap::new());
+}
+
+/// `SlidingDoorBlock.canSurvive` (its template's lower half needs a sturdy top below).
+struct DoorSupport;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for DoorSupport {
+    fn can_survive(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        let (level, _) = states::level_view(level);
+        door_survives(level, event.state, [event.pos.x, event.pos.y, event.pos.z])
+    }
+}
+
+/// Whether the half of a sliding door `state` stands at `pos`.
+fn door_survives(level: &dyn LevelHost, state: BlockState, pos: [i32; 3]) -> Option<bool> {
+    let (_, info) = states::level_info(level, state)?;
+    let below = level.block_state([pos[0], pos[1] - 1, pos[2]]);
+    let same = below.is_some_and(|s| s.block() == state.block());
+    Some(survives(info.upper, same))
 }
 
 struct DoorEntity;
@@ -243,4 +273,43 @@ fn draw_closed(
 /// Forgets the panels when the client leaves its level.
 pub(super) fn forget() {
     PANELS.with_borrow_mut(HashMap::clear);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn every_sliding_door_stands_over_air_on_its_own_lower_half() {
+        isolated_assembly(
+            "glue::decor::doors::tests::every_sliding_door_stands_over_air_on_its_own_lower_half",
+            || {
+                let mut extra = Vec::new();
+                for (door, _) in DOORS {
+                    let halves: &[(&str, &[&str])] = &[("half", &["upper", "lower"])];
+                    extra.extend(states::tests::every_state(door, halves, &[]));
+                }
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, register);
+                with_test_world(world, || {
+                    for (door, _) in DOORS {
+                        let block = Block::from_name(&door["create:".len()..]).unwrap();
+                        assert_eq!(states::recorded::<DoorSupport>(block).len(), 1, "{door}");
+                        let lower = format!("{door}[half=lower]");
+                        for (half, below, stands) in [
+                            ("lower", AIR, true),
+                            ("upper", lower.as_str(), true),
+                            ("upper", AIR, false),
+                        ] {
+                            s.place([0, 63, 0], below);
+                            let state = s.state(&format!("{door}[half={half}]"));
+                            let answer = door_survives(&s.level_view(), state, [0, 64, 0]);
+                            assert_eq!(answer, Some(stands), "{door} {half} on {below}");
+                        }
+                    }
+                });
+            },
+        );
+    }
 }
