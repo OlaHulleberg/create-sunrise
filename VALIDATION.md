@@ -337,28 +337,44 @@ the source's facing when pushing, the opposite when pulling (the engine's `fan::
 in `Dimension::addon_fans` beside Create fans, take their turn before block entities, are removed with
 their column, cannot replace a Create block (including an `acts_as` alias), ignore kinetic speed updates,
 and share Create's current processing, item processing on loose items/depots/belts, entity pushing and
-client `create:air` sync, without a nozzle or fan advancements. Block placement/state changes and breaks
-are noticed in the top-level `block_changed` hook (removal stops the current at once, placement/change
-queues a check); `chunk_load` scans the chunk's block entities for registered air sources so a source
-with a block entity resumes after unload/reload; blocks without a block entity need `refresh_air_source`
-on load, as documented in `docs/addon-fan.md` and `docs/addon-api.md`.
+client `create:air` sync. Nozzles on their front work with the source's speed, pushing direction and own
+`getMaxDistance` (or the fan distance without one, through `fan::reach`): `NozzleBlock.canSurvive` accepts a
+registered source facing the nozzle's way, placement on a client defers a registered source behind it to
+the server, and `NozzleBlockEntity.calcRange` uses the source's reach. A source answered as speed 0 is off:
+it keeps its place and facing, stays out of `running_fans`, holds its nozzle and blows nothing; it takes one
+final turn to clear its current and let its nozzle go once. `None` is no source there and holds no nozzle.
+Addon sources earn no fan advancements (including loose items and depot/belt handlers). Block
+placement/state changes and breaks are noticed in the top-level `block_changed` hook (removal stops the
+current at once, placement/change queues a check); `chunk_load` scans the chunk's block entities for
+registered air sources so a source with a block entity resumes after unload/reload; blocks without a block
+entity need `refresh_air_source` on load, as documented in `docs/addon-fan.md` and `docs/addon-api.md`.
+`AIR_SOURCE_CHECKS` is a set, avoiding quadratic `/fill` checks, and `set_addon_air_source` clears a stale
+`addon_fans` entry before its Create-block early return.
 
-Checks on this worktree at main `0be01410` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
-(`--all-targets --locked -- -D warnings`), test --locked (1599 passed, 4 doctests passed, 8 ignored) and
-`cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
-(`--locked`, 2071 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked
+Checks on this worktree at main `0be01410` (Rust 1.99.1; Dev `814d486`), after review fixes: `create/` fmt,
+clippy (`--all-targets --locked -- -D warnings`), test --locked (1602 passed, 4 doctests passed, 8 ignored)
+and `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
+(`--locked`, 2073 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked
 -- -D warnings`) and tests (`--release --locked`, 173 + 1 passed); `create-data` and generated data are
 untouched and were not rerun. Tests cover API id/namespace validation and the builder (`api::fan::tests`),
 reach/flow-direction/signed-speed for every face and non-finite/zero values (`engine::fan::tests`),
-`addon_fans` turns, stopping, created-block protection, chunk unload and rebuild timing
-(`engine::world::tests`), and a glue test for current reach and client encoding, catalyst direction East
+`addon_fans` turns, stopping/off semantics, created-block protection, chunk unload, rebuild timing and
+kinetic-speed exclusion (`engine::world::tests`), nozzle reach from a source's own `getMaxDistance`
+(`engine::nozzle::tests`), and glue tests for current reach and client encoding, catalyst direction East
 when pushing and West when pulling, state-change and break stopping, unload/reload through the block
-entity, a stray refresh, a panicking callback being dropped and registering again (`glue::processing::fan::tests`);
-another checks block changes and refreshes do nothing with no registered sources. The `TestServer` gained
-a no-fluid `LevelFluidsBackend` and a `level_block_entities` read for these tests.
+entity, a stray refresh, a panicking callback being dropped and registering again, off/removal nozzle
+behavior including its reach and letting go once (`glue::processing::fan::tests`), and nozzle placement on
+an off addon source, wrong sides, client deferral and removal (`glue::decor::place::tests`); another checks
+block changes and refreshes do nothing with no registered sources. For the review, each of the three
+advancement guards (fan turn, depot/belt handler, loose item) and both kinetic-speed guards
+(`restore_kinetic_state`, `flush_kinetic_callbacks`) was removed in turn; each removal fails its named
+test. The `TestServer` gained a no-fluid `LevelFluidsBackend` and a `level_block_entities` read for these
+tests.
 
 The in-game build predates the rebase onto main `0be01410`; every branch hunk is unchanged by the
-rebase, which only brought in three upstream train and contraption commits.
+rebase, which only brought in three upstream train and contraption commits. The in-game probe below also
+predates the review fixes: the new nozzle, off-source, advancement and kinetic-speed behavior was verified
+by the unit tests above and was not played again in game.
 
 In game on build `native-814d486-a969d6d2f074`, single-player creative world `FanProbeSP` (temporary
 uncommitted `fanprobe` mod declaring three `minecraft:stone`-templated blocks with `facing` and
@@ -387,10 +403,10 @@ The client ran without errors and quit with no crash report.
 
 Not tested in game: a direct `refresh_air_source` call after block-entity data changes (unit-tested),
 an addon block without a block entity reloading its column (documented to need refresh), an addon block
-`acts_as` a Create fan (engine-tested), nozzle and advancement exclusion on an addon source (unit/code
-tested), evidence of air particles/wind sound on the client beyond the current being received and
-pushing the player, a dedicated server with a joined client, and `./run.sh fuzz check` against a
-running server.
+`acts_as` a Create fan (engine-tested), nozzle reach/off/hold/release behavior and advancement exclusion
+on an addon source (unit-tested after review; not replayed), evidence of air particles/wind sound on the
+client beyond the current being received and pushing the player, a dedicated server with a joined client,
+and `./run.sh fuzz check` against a running server.
 
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
 

@@ -64,7 +64,7 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   after a `None`.
 - **A basin predicate** holds its recipe back: the recipes of its type rest until the game restarts, as if it answered
   `false`.
-- **An air current source** counts as `None`: its block stops blowing at once.
+- **An air current source** counts as `None`: its block stops blowing at once and holds no nozzle.
 - **A spout's item-filling callback** counts as `None`: the callbacks after it are asked. At a commit nothing drains and
   nothing is made, and the item goes on.
 - **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that

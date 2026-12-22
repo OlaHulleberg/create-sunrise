@@ -761,15 +761,21 @@ impl Dimension {
 
     /// `EncasedFanBlockEntity.tick`'s `airCurrentUpdateCooldown` for the fan at `pos`, when it
     /// turns or has just stopped (its current goes): true when it ticks. Its current is due to be
-    /// looked at again every `fanBlockCheckRate` ticks. Fans standing still cost nothing.
+    /// looked at again every `fanBlockCheckRate` ticks. Fans standing still cost nothing. An off
+    /// air source is not in `running_fans`, but a pending `rebuild` (it just stopped, or its
+    /// facing changed while off) still gives it one final turn to clear its current and let its
+    /// nozzle go.
     fn fan_turn(&mut self, pos: [i32; 3]) -> bool {
-        if !self.running_fans.contains(&pos) {
-            return false;
-        }
-        let Some(fan) = self.fans.get_mut(&pos) else {
+        let Some(fan) = self.fans.get(&pos) else {
             self.running_fans.remove(&pos);
             return false;
         };
+        let running = self.running_fans.contains(&pos);
+        let stopping_addon = self.addon_fans.contains(&pos) && fan.speed == 0.0 && fan.rebuild;
+        if !running && !stopping_addon {
+            return false;
+        }
+        let fan = self.fans.get_mut(&pos).unwrap();
         if fan.cooldown == 0 {
             fan.cooldown = crate::fan::CHECK_RATE;
             fan.rebuild = true;
@@ -3809,22 +3815,43 @@ impl CreateWorld {
     }
 
     /// Another mod's air source at `pos` as its callback answers now: blowing from `facing` at
-    /// signed `speed` ([`crate::fan::signed_speed`]) as far as `reach` says, or no longer (`None`,
-    /// or a speed of 0), its current gone. A changed answer has its current looked at again at
-    /// its next turn. Nothing for a block the world keeps as one of Create's (an encased fan, or
-    /// a block acting as one).
+    /// signed `speed` ([`crate::fan::signed_speed`]) as far as `reach` says; off with a speed of
+    /// 0 (it keeps its place and facing, holds a nozzle, blows nothing, and takes one final turn
+    /// to clear its current); or no longer (`None`: no source, holding no nozzle either). A
+    /// changed answer has its current looked at again at its next turn. Nothing for a block the
+    /// world keeps as one of Create's (an encased fan, or a block acting as one), whose place is
+    /// taken out of [`Self::addon_fans`] first so its own speed changes always reach it.
     pub fn set_addon_air_source(
         &mut self,
         dim: usize,
         pos: [i32; 3],
         source: Option<(crate::kinetics::Dir, f32, Option<f32>)>,
     ) {
+        let table = &self.table;
         let d = &mut self.dims[dim];
+        let was_addon = d.addon_fans.remove(&pos);
         if d.states.contains_key(&pos) {
             return;
         }
+        let previous_facing = if was_addon {
+            d.fans.get(&pos).and_then(|f| f.facing)
+        } else {
+            None
+        };
+        let queue_nozzle = |d: &mut Dimension, facing: crate::kinetics::Dir| {
+            let o = facing.offset();
+            let nozzle = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            if d.states
+                .get(&nozzle)
+                .and_then(|&s| table.get(s))
+                .is_some_and(|(b, _)| b == Block::Nozzle)
+                && !d.nozzle_checks.contains(&nozzle)
+            {
+                d.nozzle_checks.push(nozzle);
+            }
+        };
         match source {
-            Some((facing, speed, reach)) if speed != 0.0 => {
+            Some((facing, speed, reach)) => {
                 let fan = d.fans.entry(pos).or_default();
                 if fan.facing != Some(facing) || fan.speed != speed || fan.max_distance != reach {
                     fan.facing = Some(facing);
@@ -3833,13 +3860,26 @@ impl CreateWorld {
                     fan.rebuild = true;
                     fan.changed = true;
                 }
-                d.running_fans.insert(pos);
-                d.addon_fans.insert(pos);
-            }
-            _ => {
-                if d.addon_fans.remove(&pos) {
+                if speed != 0.0 {
+                    d.running_fans.insert(pos);
+                } else {
                     d.running_fans.remove(&pos);
-                    d.fans.remove(&pos);
+                }
+                d.addon_fans.insert(pos);
+                if previous_facing != Some(facing) {
+                    if let Some(old) = previous_facing {
+                        queue_nozzle(d, old);
+                    }
+                    queue_nozzle(d, facing);
+                }
+            }
+            None => {
+                if was_addon {
+                    d.running_fans.remove(&pos);
+                    let facing = d.fans.remove(&pos).and_then(|f| f.facing);
+                    if let Some(facing) = facing {
+                        queue_nozzle(d, facing);
+                    }
                 }
             }
         }
@@ -15490,22 +15530,152 @@ mod tests {
             .count();
         assert_eq!(due, 1);
 
-        // A speed of 0 or no answer stops it, its current gone.
-        w.set_addon_air_source(0, source, Some((Dir::East, 0.0, None)));
+        // A speed of 0 is an off source: it keeps its place and facing, stays out of
+        // `running_fans`, and gets one final turn to clear its current and let its nozzle go.
+        w.set_addon_air_source(0, source, Some((Dir::East, 0.0, Some(5.0))));
+        let f = &w.dims[0].fans[&source];
+        assert_eq!((f.facing, f.speed, f.rebuild), (Some(Dir::East), 0.0, true));
+        assert!(w.dims[0].addon_fans.contains(&source));
+        assert!(!w.dims[0].running_fans.contains(&source));
+        assert_eq!(w.addon_fan_turns(0), [(source, true)]);
+        w.dims[0].fans.get_mut(&source).unwrap().rebuild = false;
+        assert!(w.addon_fan_turns(0).is_empty());
+        // The same off answer changes nothing; another facing gets one more turn.
+        w.set_addon_air_source(0, source, Some((Dir::East, 0.0, Some(5.0))));
+        assert!(w.addon_fan_turns(0).is_empty());
+        w.set_addon_air_source(0, source, Some((Dir::Up, 0.0, None)));
+        assert_eq!(w.dims[0].fans[&source].facing, Some(Dir::Up));
+        assert!(!w.dims[0].running_fans.contains(&source));
+        assert_eq!(w.addon_fan_turns(0), [(source, true)]);
+        w.dims[0].fans.get_mut(&source).unwrap().rebuild = false;
+        // Starting again runs it; `None` is no source here, at all.
+        w.set_addon_air_source(0, source, Some((Dir::Up, 8.0, None)));
+        assert!(w.dims[0].running_fans.contains(&source));
+        assert_eq!(w.addon_fan_turns(0), [(source, true)]);
+        w.set_addon_air_source(0, source, None);
+        assert!(!w.dims[0].addon_fans.contains(&source));
         assert!(!w.dims[0].fans.contains_key(&source));
         assert!(!w.dims[0].running_fans.contains(&source));
-        assert!(w.dims[0].addon_fans.is_empty());
         assert!(w.addon_fan_turns(0).is_empty());
-        w.set_addon_air_source(0, source, Some((Dir::Up, 8.0, None)));
-        w.set_addon_air_source(0, source, None);
-        assert!(!w.dims[0].fans.contains_key(&source));
+
+        // A source first answered off keeps its place and facing too, and one final turn.
+        let off = [7, 8, 7];
+        w.set_addon_air_source(0, off, Some((Dir::North, 0.0, None)));
+        assert_eq!(w.dims[0].fans[&off].facing, Some(Dir::North));
+        assert!(!w.dims[0].running_fans.contains(&off));
+        assert_eq!(w.addon_fan_turns(0), [(off, true)]);
+        w.dims[0].fans.get_mut(&off).unwrap().rebuild = false;
+        assert!(w.addon_fan_turns(0).is_empty());
+        w.set_addon_air_source(0, off, None);
 
         // Its column unloading takes it, as it does the encased fan.
         w.set_addon_air_source(0, source, Some((Dir::Up, 8.0, None)));
+        w.set_addon_air_source(0, off, Some((Dir::North, 0.0, None)));
         w.column_unloaded(0, 0, 0);
         assert!(w.dims[0].addon_fans.is_empty());
         assert!(w.dims[0].running_fans.is_empty());
         assert!(w.dims[0].fans.is_empty());
+    }
+
+    #[test]
+    fn an_addon_air_sources_speed_ignores_restored_and_updated_kinetic_speed() {
+        fn line() -> CreateWorld {
+            let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+                ("create:creative_motor", vec![("facing", "north")]),
+                ("create:encased_fan", vec![("facing", "north")]),
+            ];
+            let mut w = CreateWorld::new(StateTable::new(
+                10,
+                names.iter().map(|(n, p)| (*n, p.iter().copied())),
+            ));
+            let (motor, fan) = ([0, 8, 1], [0, 8, 0]);
+            w.block_changed(0, fan, 0, 11);
+            w.block_changed(0, motor, 0, 10);
+            w.set_motor(0, motor, 64.0);
+            w.tick(0, &mut Vec::new());
+            w
+        }
+
+        // `restore_kinetic_state` does not give an addon source's fan its kinetic speed.
+        let mut w = line();
+        let (motor, fan) = ([0, 8, 1], [0, 8, 0]);
+        let speed = w.speed(0, fan).unwrap();
+        let saved = [motor, fan].map(|p| w.dims[0].kinetics.saved_state(p).unwrap());
+        w.column_unloaded(0, 0, 0);
+        w.dims[0].kinetics = crate::kinetics::Kinetics::new();
+        w.load_settings(0, std::iter::once((motor, 64)));
+        w.block_loaded(0, fan, 11);
+        w.block_loaded(0, motor, 10);
+        w.dims[0].addon_fans.insert(fan);
+        {
+            let f = w.dims[0].fans.get_mut(&fan).unwrap();
+            f.speed = 12.0;
+            f.rebuild = false;
+        }
+        for (p, s) in [motor, fan].into_iter().zip(saved) {
+            assert!(w.restore_kinetic_state(0, p, s));
+        }
+        assert_eq!(w.dims[0].kinetics.speed(fan), Some(speed));
+        assert_eq!(w.dims[0].fans[&fan].speed, 12.0);
+        assert!(!w.dims[0].fans[&fan].rebuild);
+        assert!(!w.dims[0].running_fans.contains(&fan));
+
+        // Its control: a Create fan takes the restored speed.
+        let mut w = line();
+        w.column_unloaded(0, 0, 0);
+        w.dims[0].kinetics = crate::kinetics::Kinetics::new();
+        w.load_settings(0, std::iter::once((motor, 64)));
+        w.block_loaded(0, fan, 11);
+        w.block_loaded(0, motor, 10);
+        for (p, s) in [motor, fan].into_iter().zip(saved) {
+            assert!(w.restore_kinetic_state(0, p, s));
+        }
+        assert_eq!(w.dims[0].fans[&fan].speed, speed);
+        assert!(w.dims[0].running_fans.contains(&fan));
+
+        // `flush_kinetic_callbacks` does not replace an addon source's fan speed either.
+        let mut w = line();
+        w.dims[0].addon_fans.insert(fan);
+        {
+            let f = w.dims[0].fans.get_mut(&fan).unwrap();
+            f.speed = 12.0;
+            f.rebuild = false;
+            f.changed = false;
+        }
+        w.dims[0].running_fans.remove(&fan);
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -32.0,
+                ..old
+            },
+        );
+        w.flush_kinetic_callbacks(0);
+        let f = &w.dims[0].fans[&fan];
+        assert_eq!((f.speed, f.rebuild, f.changed), (12.0, false, false));
+        assert!(!w.dims[0].running_fans.contains(&fan));
+
+        // Its control: a Create fan's speed follows the motor's change.
+        let mut w = line();
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -32.0,
+                ..old
+            },
+        );
+        w.flush_kinetic_callbacks(0);
+        let f = &w.dims[0].fans[&fan];
+        assert_eq!(f.speed, w.dims[0].kinetics.speed(fan).unwrap());
+        assert!(f.speed != 12.0);
+        assert!(f.rebuild);
+        assert!(w.dims[0].running_fans.contains(&fan));
     }
 
     /// The level's walk of one tick, the host looking at a wheel's flow (`flow`) and recording

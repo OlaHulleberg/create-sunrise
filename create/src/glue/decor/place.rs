@@ -61,6 +61,52 @@ fn props_on(
 
 struct Placement;
 
+impl Placement {
+    /// The nozzle `state` placed on `clicked` face: only on the front of an air current source
+    /// facing the same way. `dimension` and `p` locate the block behind. `None` leaves the answer
+    /// to the server (an addon source whose callback a client cannot ask).
+    fn nozzle(
+        &self,
+        level: &dyn LevelHost,
+        server: bool,
+        dimension: &str,
+        p: [i32; 3],
+        state: BlockState,
+        clicked: Dir,
+    ) -> Option<Option<BlockState>> {
+        let behind_state = level.block_state(p);
+        let fan = behind_state
+            .and_then(|state| states::level_info(level, state))
+            .filter(|(b, _)| *b == Block::EncasedFan)
+            .and_then(|(_, i)| i.facing);
+        let behind = if fan.is_some() {
+            fan
+        } else {
+            let addon_source = behind_state
+                .and_then(|state| level.state_block(state))
+                .is_some_and(|block| crate::api::fan::air_source_of(block).is_some());
+            if addon_source && !server {
+                return None;
+            }
+            if addon_source {
+                crate::glue::world::known_level_index(dimension)
+                    .and_then(|dim| crate::glue::processing::addon_source_facing(dim, p))
+            } else {
+                None
+            }
+        };
+        if !create_engine::nozzle::survives(clicked, behind) {
+            return Some(None);
+        }
+        props_on(
+            level,
+            state,
+            &[("facing", super::super::kinetics::dir_name(clicked))],
+        )
+        .map(Some)
+    }
+}
+
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockPart for Placement {
     fn state_for_placement(
@@ -68,7 +114,7 @@ impl crate::platform::BlockPart for Placement {
         level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
-        let (level, _) = states::level_view(level);
+        let (level, server) = states::level_view(level);
         let block = states::level_block(level, event.state)?;
         let c = event.context;
         let clicked = dir(c.face);
@@ -104,23 +150,14 @@ impl crate::platform::BlockPart for Placement {
                 props_on(level, state, &[("axis", axis_name(axis))])
             }
             // `NozzleBlock.getStateForPlacement`: facing the clicked face; `canSurvive`: only on
-            // the front of an encased fan facing the same way.
+            // the front of an air current source facing the same way: an encased fan's state,
+            // or another mod's registered source, whose facing the engine last asked its
+            // callback for (`None` is no source there). A client cannot ask that callback: it
+            // leaves the answer to the server.
             Block::Nozzle => {
                 let o = clicked.offset();
                 let p = [c.pos.x - o[0], c.pos.y - o[1], c.pos.z - o[2]];
-                let behind = level
-                    .block_state(p)
-                    .and_then(|state| states::level_info(level, state))
-                    .filter(|(b, _)| *b == Block::EncasedFan)
-                    .and_then(|(_, i)| i.facing);
-                if !create_engine::nozzle::survives(clicked, behind) {
-                    return Some(None);
-                }
-                props_on(
-                    level,
-                    state,
-                    &[("facing", super::super::kinetics::dir_name(clicked))],
-                )
+                return self.nozzle(level, server, event.dimension.key().id(), p, state, clicked);
             }
             _ => return None,
         };
@@ -274,5 +311,68 @@ impl crate::platform::BlockPart for LenientSupport {
         level
             .collision_shape([0, 1, 2].map(|i| pos[i] + offset[i]))
             .map(|boxes| !boxes.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::{with_test_world, with_world};
+    use crate::platform::Direction;
+
+    /// A nozzle on another mod's registered air source: placed on its facing front while the
+    /// source is off (it keeps its place and facing), refused elsewhere, and left to the server
+    /// on a client.
+    #[test]
+    fn a_nozzle_stands_on_an_addon_air_source_facing_its_way() {
+        isolated_assembly(
+            "glue::decor::place::tests::a_nozzle_stands_on_an_addon_air_source_facing_its_way",
+            || {
+                use crate::api::fan::{AirCurrentSource, register_air_source};
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                register_air_source("mymod:electric_fan", |_| {
+                    Some(AirCurrentSource::new(Direction::East, 0.0))
+                })
+                .unwrap();
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                });
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                let nozzle = server.state("create:nozzle[facing=north]");
+                let nozzle_east = server.state("create:nozzle[facing=east]");
+                with_test_world(world, || {
+                    with_world(|w| {
+                        w.set_addon_air_source(0, SOURCE, Some((Dir::East, 0.0, None)));
+                    });
+                    let view = server.level_view();
+                    let place = |facing: Dir, server_side: bool| {
+                        Placement.nozzle(
+                            &view,
+                            server_side,
+                            "minecraft:overworld",
+                            SOURCE,
+                            nozzle,
+                            facing,
+                        )
+                    };
+                    // On the source's front, even off.
+                    assert_eq!(place(Dir::East, true), Some(Some(nozzle_east)));
+                    // Anywhere else is refused.
+                    assert_eq!(place(Dir::North, true), Some(None));
+                    // On a client the callback cannot be asked: the server decides.
+                    assert_eq!(place(Dir::East, false), None);
+                    // No source now: refused.
+                    with_world(|w| w.set_addon_air_source(0, SOURCE, None));
+                    assert_eq!(place(Dir::East, true), Some(None));
+                });
+            },
+        );
     }
 }

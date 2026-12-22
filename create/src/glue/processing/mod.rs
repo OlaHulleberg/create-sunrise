@@ -79,7 +79,9 @@ pub(crate) use crafter::crafter_turn;
 pub(crate) use crusher::{HEARD_KEY as CRUSH_HEARD_KEY, crusher_turn, fix_pending as fix_crushers};
 pub(crate) use deployer::{deployer_on_depot, deployer_turn};
 pub(crate) use fan::fan_turn;
-pub(crate) use fan::{air_source_placed, air_source_removed, refresh_air_source};
+pub(crate) use fan::{
+    addon_source_facing, air_source_placed, air_source_removed, refresh_air_source,
+};
 pub(crate) use millstone::HEARD_KEY as MILL_HEARD_KEY;
 pub(crate) use millstone::millstone_turn;
 pub(crate) use press::{depot_turn as press_depot_turn, press_turn};
