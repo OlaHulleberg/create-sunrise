@@ -4432,12 +4432,15 @@ impl EntityRidingBackend for TestServer {
                 return Ok(ControlFlow::Break(()));
             }
         }
-        Ok(ControlFlow::Continue(()))
+        Ok(match self.mounted {
+            Some((rider, on)) if on == entity && self.standing(rider).is_some() => visit(rider),
+            _ => ControlFlow::Continue(()),
+        })
     }
 }
 
 impl EntityRidingBackendMut for TestServer {
-    /// Every seat test mob riding `entity` gets off. False when none rode it.
+    /// Everyone riding `entity` gets off. False when none rode it.
     fn entity_eject_passengers(&mut self, entity: EntityRef) -> bool {
         let mut any = false;
         for m in self
@@ -4446,6 +4449,10 @@ impl EntityRidingBackendMut for TestServer {
             .filter(|m| m.vehicle == Some(entity) && !m.gone)
         {
             m.vehicle = None;
+            any = true;
+        }
+        if self.mounted.is_some_and(|(_, on)| on == entity) {
+            self.mounted = None;
             any = true;
         }
         any
