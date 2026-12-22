@@ -797,7 +797,7 @@ with the messages, sounds and advancement). Its optional `ScheduleUpdateFn` is
 `ConductorBlockInteractionBehavior.onScheduleUpdate`: called with `has_schedule` true before a
 click hands a schedule over and false after a click takes one back, returning a state of the same
 block to put on the carriage (synced to clients with the carriage's blocks, saved with the train)
-or `None` to leave it. `is_valid` runs on the server when a carriage is assembled or loaded and on
+or `None` to leave it. `is_valid` runs on the server when a carriage is assembled (the count is saved with the train) and on
 each click, and must be pure; a panic in either callback drops the whole conductor registration
 until restart, as elsewhere in this API. A state its predicate refuses takes the ordinary
 movement-interaction or storage click path on a carriage. See

@@ -273,6 +273,8 @@ fn update_conductor_state(
             return None;
         }
         entry.1 = new_id;
+        // `ContraptionBlockChangedPacket`: its clients click on it as it is now.
+        t.fresh = true;
         Some(())
     })
     .flatten()
@@ -305,7 +307,7 @@ pub(super) fn block_conductors(
 }
 
 /// `Carriage.updateConductors` / `CarriageContraptionEntity.checkConductors`: the block
-/// conductors counted at assembly or load, and non-player riders in conductor seats. Carriages
+/// conductors counted at assembly, and non-player riders in conductor seats. Carriages
 /// with passengers still to load keep the conductors saved with them.
 pub fn refresh(host: &dyn ServerHost) {
     with_world(|w| {
@@ -785,6 +787,7 @@ mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
+    use crate::platform::{Compound, Tag};
     use create_engine::network::Place;
     use create_engine::track::TrackShape;
     use create_engine::trains::{Train, TrainOnTrack};
@@ -1356,7 +1359,7 @@ mod tests {
                         )
                     })
                     .unwrap();
-                    let saved = crate::platform::Compound::from([("trains".into(), saved)]);
+                    let saved = Compound::from([("trains".into(), saved)]);
                     let (mut read, _, _) =
                         super::super::saved::trains_from_nbt(&s, 0, &saved).remove(0);
                     read.id = 4;
@@ -1535,6 +1538,7 @@ mod tests {
                     refresh(&s);
                     with_world(|w| {
                         assert_eq!(w.railway.trains[0].conductors, [[true, false]]);
+                        w.railway.trains[0].fresh = false;
                     });
                     let mut click = |local, stack: Option<&crate::platform::ItemStack>| {
                         s.act(7, stack);
@@ -1587,6 +1591,8 @@ mod tests {
                     );
                     assert_eq!(schedule(), Some(two_stops()));
                     assert_eq!(state_at([0, 0, 0]), Some(cap_set));
+                    let told = with_world(|w| std::mem::take(&mut w.railway.trains[0].fresh));
+                    assert_eq!(told, Some(true), "its clients are sent the new state");
                     assert_eq!(
                         UPDATES.with_borrow(|u| u.clone()),
                         vec![(
@@ -1685,7 +1691,7 @@ mod tests {
                             "condtest:cap[active=true,occupied=true]".into()
                         )]
                     );
-                    // A saved train recomputes its block conductors with the addon predicate.
+                    // A saved train keeps the count of its block conductors.
                     refresh(&s);
                     let saved = with_world(|w| {
                         let t = &w.railway.trains[0];
@@ -1697,11 +1703,38 @@ mod tests {
                         )
                     })
                     .unwrap();
-                    let saved = crate::platform::Compound::from([("trains".into(), saved)]);
+                    let saved = Compound::from([("trains".into(), saved)]);
                     let (mut read, _, _) =
                         super::super::saved::trains_from_nbt(&s, 0, &saved).remove(0);
                     read.id = 4;
                     assert_eq!(read.block_conductors, vec![[true, false]]);
+                    // It stays counted in a state its predicate refuses, unless the save is older.
+                    let cap_off = super::super::car_id(s.state(CAP_OFF));
+                    let counts = |keep: bool| {
+                        let saved = with_world(|w| {
+                            let t = &mut w.railway.trains[0];
+                            t.cars[0][0].1 = cap_off;
+                            super::super::saved::trains_to_nbt(
+                                &s,
+                                std::slice::from_ref(t),
+                                &mut |_| Vec::new(),
+                                &|_| None,
+                            )
+                        });
+                        let Some(Tag::List(mut list)) = saved else {
+                            panic!("no trains");
+                        };
+                        if let Tag::Compound(c) = &mut list[0]
+                            && !keep
+                        {
+                            c.remove(&"block_conductors".into());
+                        }
+                        let saved = Compound::from([("trains".into(), Tag::List(list))]);
+                        let mut read = super::super::saved::trains_from_nbt(&s, 0, &saved);
+                        read.remove(0).0.block_conductors
+                    };
+                    assert_eq!(counts(true), [[true, false]]);
+                    assert_eq!(counts(false), [[false, false]]);
                 });
             },
         );

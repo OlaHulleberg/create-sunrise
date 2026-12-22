@@ -9,6 +9,15 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon train conductors, after the review of #1382 (branch `fix/conductor-api`)
+
+The review played #1382 with an addon of its own, in single player and on a server with two clients. It worked, with two faults:
+
+- A client drew the state a callback returned, but clicked on the block's old outline: on empty air above a block that had become a slab. The train is now sent whole after such a change.
+- Conductors were counted again from the blocks as a train loaded. Whose own callback had returned a state `is_valid` refuses no longer conducted after a reopen. The count from assembly is saved now (`block_conductors`), as Create saves `FrontBlazeConductor`; a save without it is counted from the blocks as before.
+
+`an_addon_conductor_counts_for_carriages_handles_clicks_and_updates_its_state` covers both and fails without either.
+
 ## Addon API: press cycles, after the review of #1379 (branch `fix/press-api`)
 
 The review played #1379 with an addon block of its own in single player and on a dedicated server with a joined client (`/root/orch/rig-rv1379`): the bottom of the cycle is seen exactly once at 1, 16, 64, 256 and -32 rpm, and the
