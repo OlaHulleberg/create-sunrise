@@ -501,6 +501,10 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) told: Vec<(u128, crate::platform::Text)>,
     /// The sounds played in the level, in order.
     pub(in crate::glue) sounds: Vec<String>,
+    /// The sounds played to one player alone, in order.
+    pub(in crate::glue) player_sounds: Vec<(u128, String)>,
+    /// The sounds of every block, None until a test sets them.
+    pub(in crate::glue) block_sound: Option<crate::platform::BlockSoundType>,
     /// Where each of `sounds` played.
     pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
     /// The volume and pitch each of `sounds` played at.
@@ -643,6 +647,8 @@ impl TestServer {
             action_bars: Vec::new(),
             told: Vec::new(),
             sounds: Vec::new(),
+            player_sounds: Vec::new(),
+            block_sound: None,
             sounds_at: Vec::new(),
             sounds_volume: Vec::new(),
             particles: Vec::new(),
@@ -2059,6 +2065,18 @@ impl PayloadsBackendMut for TestServer {
 }
 
 impl PlayerMessagesBackendMut for TestServer {
+    fn player_play_sound(
+        &mut self,
+        player: PlayerRef,
+        sound: &str,
+        _: crate::platform::SoundSource,
+        _: f32,
+        _: f32,
+    ) -> bool {
+        self.player_sounds.push((player.uuid(), sound.to_owned()));
+        true
+    }
+
     fn player_action_bar(
         &mut self,
         player: PlayerRef,
@@ -2292,7 +2310,7 @@ impl BlockStatesBackend for TestServer {
     }
 
     fn block_state_sound(&self, _: BlockState) -> Option<crate::platform::BlockSoundType> {
-        None
+        self.block_sound.clone()
     }
 
     fn block_state_friction(&self, _: BlockState) -> Option<f32> {

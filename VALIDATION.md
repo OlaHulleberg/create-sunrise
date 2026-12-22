@@ -566,8 +566,17 @@ away to `[900, 71, 900]` let the `[500, 71, 500]` chunk unload (no callbacks whi
 of its air current source `fanprobe:broken`, and the callback count stayed at one over the next 3 s.
 The client ran without errors and quit with no crash report.
 
-Not tested in game: the second review's two fixes (client refused-nozzle stack and unasked-source
-placement/check; unit-tested), a direct `refresh_air_source` call after block-entity data changes
+The second review's two fixes were then played by us on head `fbe2cd63`, in survival, single player and a
+server with a joined client: refused nozzles keep their count (stacks of 16 and 1), and a source nobody
+asked since the world was opened takes a nozzle by hand and from a deployer, keeps one after a neighbour
+change, and drops it once when it answers `None`. The placer didn't hear a nozzle placed on an addon source
+(0 of 8 in each mode, 3 of 3 on encased fans): their client predicted a refusal, and the game leaves the
+placer out of the sound. The nozzle item's `on_block_placed_by` plays it to them alone now (branch
+`fix/nozzle-sound`): in each mode each of 4 placements on a source and 2 on an encased fan is heard once,
+none on a refusal, measured with the client's `play_level_sound_at_position`. Its test fails without the
+sound and when it also plays on Create's own fan. The placer's hand doesn't swing there (from the code).
+
+Not tested in game: a direct `refresh_air_source` call after block-entity data changes
 (unit-tested), an addon block `acts_as` a Create fan (engine-tested), evidence of air particles/wind sound
 on the client beyond the current being received and pushing the player, and `./run.sh fuzz check` against
 a running server.
