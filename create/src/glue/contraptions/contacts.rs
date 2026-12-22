@@ -25,9 +25,10 @@ use crate::platform::{
 };
 use create_engine::collider::Aabb;
 use create_engine::contact::{
-    self, Body, Candidate, Contact, Ridden, Seat, Spot, Structure, Surface,
+    self, Body, Candidate, Contact, Ridden, Seat, Spot, Structure, Surface, Taker,
 };
 use create_engine::package_entity;
+use create_engine::rejoin::Puts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -600,6 +601,9 @@ thread_local! {
     /// The client's: where its player is and their velocity, while they take a tick on the way there.
     /// What they run into on the way is not theirs to feel.
     static ONWARD: Cell<Option<([f64; 3], [f64; 3])>> = const { Cell::new(None) };
+    /// Whether the player's own tick started where their server has them, not where the last one
+    /// left them.
+    static HOPPED: Cell<bool> = const { Cell::new(false) };
     /// The server's: the bodies touching each level's structures, or about to land on them,
     /// whose next fall is not counted (Create zeroes `fallDistance` on each tick of contact).
     static SAFE: RefCell<HashMap<usize, HashSet<u32>>> = RefCell::new(HashMap::new());
@@ -659,14 +663,12 @@ struct Back {
     carrier: Option<u32>,
     place: [f64; 3],
     held: Option<[f64; 3]>,
-    /// The ticks they are put there still, as places they were sent to before may yet come.
-    put: Option<u8>,
+    puts: Puts,
     /// The ticks left, should the server say no more.
     ticks: u16,
 }
 
 const HELD_BACK: u16 = 600;
-const PUT_BACK: u8 = 10;
 
 /// How many ticks the place a player is let off at may come after the word of it.
 const LET_OFF: u8 = 20;
@@ -874,6 +876,7 @@ fn body(
             .unwrap_or(0.0),
         client_player,
         walks: false,
+        holds: false,
         suppress_bounce: player && e.is_shift_key_down(host) == Some(true),
         item: kind.is_some() && kind == kinds.item,
     })
@@ -1193,7 +1196,10 @@ fn tell_place(host: &mut dyn ClientHost, on: Option<(u32, [f64; 3])>) {
 /// (`rejoin::PLACE`), or that they wait for none any more.
 pub fn comes_back(data: &[u8]) {
     let Some((carrier, place)) = super::rejoin::decode(data) else {
-        BACK.set(None);
+        BACK.set(BACK.get().and_then(|b| {
+            let puts = b.puts.let_go()?;
+            Some(Back { puts, ..b })
+        }));
         return;
     };
     let last = BACK.get();
@@ -1201,7 +1207,7 @@ pub fn comes_back(data: &[u8]) {
         carrier: Some(carrier).filter(|c| *c != 0),
         place,
         held: last.and_then(|b| b.held),
-        put: last.and_then(|b| b.put),
+        puts: last.map_or_else(Puts::default, |b| b.puts.told()),
         ticks: HELD_BACK,
     }));
 }
@@ -1218,26 +1224,24 @@ fn hold_back(host: &mut dyn ClientHost, me: EntityRef, told: [f64; 3]) -> [f64; 
     }
     let near = |at: &[f64; 3]| (0..3).all(|i| (at[i] - told[i]).abs() < 1.0);
     let at = back.held.filter(near).unwrap_or(told);
-    if back.put.is_none() {
+    if !back.puts.begun() {
         let _ = me.set_pos(&mut *host, at);
         let _ = me.set_delta_movement(&mut *host, [0.0; 3]);
         back.held = Some(at);
     }
     BACK.set(Some(back));
-    if back.put.is_none() { at } else { told }
+    if back.puts.begun() { told } else { at }
 }
 
 /// Where the client's player goes on `carrier`'s structure `s`, if they come back to it, and
 /// whether for the first time.
 fn put_back(carrier: u32, s: &Structure<'_>, walks: bool) -> Option<([f64; 3], bool)> {
     let mut back = BACK.get().filter(|b| b.carrier == Some(carrier))?;
-    let first = back.put.is_none();
-    let ticks = back.put.unwrap_or(PUT_BACK);
-    if ticks == 0 || (walks && !first) {
+    let first = !back.puts.begun();
+    if !back.puts.tick(walks) {
         BACK.set(None);
         return None;
     }
-    back.put = Some(ticks - 1);
     BACK.set(Some(back));
     let place = Spot {
         at: back.place,
@@ -1291,11 +1295,21 @@ pub fn client_tick_begins(host: &mut dyn ClientHost) {
     let_off(host);
     if let Some(me) = host.local_player().map(|p| p.entity())
         && let Some(at) = me.position(&*host)
-        && let Some([hop, left]) = TRAIL.with_borrow_mut(|t| t.resumes(at))
     {
-        let _ = me.set_pos(&mut *host, hop);
-        if hop != left {
-            ONWARD.set(Some((left, me.delta_movement(&*host).unwrap_or_default())));
+        if TRAIL.with_borrow(|t| t.elsewhere(at)) {
+            TRAIL.take();
+            STOOD.with_borrow_mut(|s| {
+                s.values_mut().for_each(|s| {
+                    s.touching.remove(&me.id());
+                });
+            });
+        }
+        if let Some([hop, left]) = TRAIL.with_borrow_mut(|t| t.resumes(at)) {
+            let _ = me.set_pos(&mut *host, hop);
+            HOPPED.set(true);
+            if hop != left {
+                ONWARD.set(Some((left, me.delta_movement(&*host).unwrap_or_default())));
+            }
         }
     }
     let Some((id, left)) = LEFT.get() else {
@@ -1337,7 +1351,10 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         return;
     };
     let told = hold_back(host, me, told);
-    let onward = ONWARD.take().filter(|_| BACK.get().is_none());
+    let hopped = HOPPED.take();
+    // Sent back along their way since they were put on it, they go on along it.
+    let rides = BACK.get().is_none_or(|b| b.puts.begun() && hopped);
+    let onward = ONWARD.take().filter(|_| rides);
     let feet = onward.map_or(told, |(at, _)| at);
     if let Some((at, velocity)) = onward {
         let _ = me.set_pos(&mut *host, at);
@@ -1375,62 +1392,68 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     }
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
     let walks = vehicle.is_none() && crate::glue::equipment::player_steering();
-    let held = HELD.take().filter(|_| !walks);
-    let last = near.iter().position(|(c, source)| {
+    let mut stood = STOOD.take();
+    let held = HELD.take();
+    let held = held.and_then(|id| near.iter().position(|(c, _)| c.id() == id));
+    let mut taker = None;
+    if let Some(i) = held {
+        let (carrier, source) = near[i];
+        let drawn = stood.get(&carrier.id()).filter(|l| l.drawn).and_then(|l| {
+            let (p, drawn) = place(host, (&shape_key, &turn_key), near[i], now, Some(l))?;
+            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((p, (l.at, l.rotation)))
+        });
+        let free = !spectating && rides && own.is_alive(&*host) == Some(true);
+        if let Some((p, (at, turn))) = drawn.filter(|_| free)
+            && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
+        {
+            let on = contact::Stood {
+                left: (at, turn.map(f64::from)),
+                touching: true,
+                height: None,
+                taken: [0.0; 3],
+                taker: Taker::None,
+            };
+            let feet = b.position.map(|v| v.floor() as i32);
+            b.holds = b.suppress_bounce
+                && level
+                    .block_state(&*host, feet)
+                    .is_some_and(|st| super::in_tag(&*host, st, "minecraft:climbable"));
+            let surface = |_| None;
+            let s = p.standing(&surface);
+            let went = contact::take_along(&s, &mut b, &on, hopped, &mut |bounds, delta| {
+                sweep(&*host, level, bounds, delta)
+            });
+            if went.is_some() {
+                let _ = own.set_pos(&mut *host, b.position);
+                taker = Some((carrier.id(), source));
+            }
+        }
         let step = source.pose(now, 1.0).zip(source.pose(now, 0.0));
         let step = step.map(|(at, from)| [0, 1, 2].map(|i| at.centre[i] - from.centre[i]));
-        step.is_some_and(|step| contact::meets_last(held == Some(c.id()), step))
-    });
-    if let Some(i) = last {
-        near[i..].rotate_left(1);
+        if taker.is_some() {
+            near[..=i].rotate_right(1);
+        } else if step.is_some_and(|step| contact::meets_last(!walks, step)) {
+            near[i..].rotate_left(1);
+        }
     }
-    let mut stood = STOOD.take();
     let mut seen = HashMap::new();
     let mut taken: HashMap<_, [f64; 3]> = HashMap::new();
     let mut stands = None;
     for (carrier, source) in near {
         let holder = Holder::Entity(carrier.id());
-        let Ok(Some(shape)) = shape_key.get_existing(&mut *host, holder, |v| v.cloned().flatten())
-        else {
+        let last = stood.remove(&carrier.id());
+        let keys = (&shape_key, &turn_key);
+        let Some((p, drawn)) = place(host, keys, (carrier, source), now, last.as_ref()) else {
             continue;
         };
-        let last = stood.remove(&carrier.id());
-        let drawn = source.pose(now, 1.0);
-        let (at, rotation) = match drawn {
-            Some(pose) => (pose.centre, super::colliders::unit(pose.rotation())),
-            None => {
-                let turn = turn_key
-                    .get_existing(&mut *host, holder, |v| v.copied().flatten())
-                    .ok()
-                    .flatten();
-                let Some(at) = carrier.position(&*host) else {
-                    continue;
-                };
-                (at, turn.unwrap_or([0.0, 0.0, 0.0, 1.0]))
-            }
-        };
+        let (shape, at, rotation, before) = (p.shape.clone(), p.at, p.rotation, p.before);
         let left = last.as_ref().map(|l| (l.at, l.rotation));
-        // What the structure moves by in this tick alone: the client's clock skips or repeats a
-        // tick to keep to the server's, and the structure is drawn by it.
-        let before = match source.pose(now, 0.0) {
-            Some(pose) => (pose.centre, super::colliders::unit(pose.rotation())),
-            None => left.unwrap_or((at, rotation)),
-        };
-        let p = Placing {
-            carrier,
-            shape: shape.clone(),
-            at,
-            rotation,
-            before,
-            mounted: carrier.vehicle(&*host).is_some(),
-            held: (source == Source::Carrier).then_some((at, rotation)),
-        };
         let surfaces = &shape.surfaces;
         let surface = |o: [i32; 3]| surfaces.get(&o).copied();
         let s = p.standing(&surface);
         let set_off = source
             .set_off()
-            .filter(|_| drawn.is_some() && last.as_ref().is_none_or(|l| !l.drawn));
+            .filter(|_| drawn && last.as_ref().is_none_or(|l| !l.drawn));
         let mut touching = still_on(last.as_ref().map(|l| &l.touching));
         let mut height = last.as_ref().and_then(|l| l.height);
         // `TranslatingContraption`.
@@ -1461,7 +1484,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 SEAT.set(Some((carrier.id(), seat.off)));
             }
         }
-        let back = drawn.and_then(|_| put_back(carrier.id(), &s, walks));
+        let puts = drawn && !(rides && hopped);
+        let back = puts.then(|| put_back(carrier.id(), &s, walks)).flatten();
         if let Some((put, first)) = back {
             let _ = me.set_pos(&mut *host, put);
             let velocity;
@@ -1470,9 +1494,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let _ = me.set_on_ground(&mut *host, true);
             touching.insert(me.id(), 0);
             HELD.set(Some(carrier.id()));
-            TRAIL.take();
             stands = Some((carrier.id(), s.spot_of(put)));
             if first {
+                TRAIL.take();
                 crate::glue::net::send_to_server(host, super::rejoin::PLACED, &[]);
             }
         }
@@ -1514,8 +1538,18 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                         touching: touching.get(&e.id()) == Some(&1),
                         height: height.filter(|_| mine),
                         taken: taken.get(&e.id()).copied().unwrap_or_default(),
+                        taker: Taker::None,
                     }
                 });
+                if let Some((id, by)) = taker.filter(|_| e == own) {
+                    on.taker = if id == carrier.id() {
+                        Taker::This
+                    } else {
+                        Taker::Another {
+                            fellow: source.is_fellow(by),
+                        }
+                    };
+                }
                 let carried = contact::carry(&s, &mut b, &mut on, &mut |bounds, delta| {
                     sweep(&*host, level, bounds, delta)
                 });
@@ -1556,22 +1590,86 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             Stood {
                 at,
                 rotation,
-                drawn: drawn.is_some(),
+                drawn,
                 shape,
                 touching,
                 height,
             },
         );
     }
+    // Its blocks are back in the world: the server puts them there, and nowhere on their way.
+    if stood.values().any(|s| s.touching.contains_key(&me.id())) {
+        TRAIL.take();
+    }
+    // The end of the next carriage may have lifted them a little off the one that took them along.
+    if let Some((id, _)) = taker
+        && let Some(s) = seen.get_mut(&id)
+        && let Some(b) = body(&*host, own, &kinds, true, own == me)
+    {
+        let here = (s.at, s.rotation);
+        let surface = |_| None;
+        let structure = s.shape.structure(s.at, s.rotation, here, &surface);
+        if structure.keeps(b.bounds) {
+            let spot = structure.spot_of(b.position);
+            s.touching.insert(own.id(), 0);
+            HELD.set(Some(id));
+            if own == me {
+                stands = Some((id, spot));
+            }
+        }
+    }
     let carried = vehicle.is_none()
         && !spectating
         && seen.values().any(|s| s.touching.get(&me.id()) == Some(&0));
     let left = me.position(&*host).unwrap_or(feet);
-    let told = if BACK.get().is_some() { left } else { told };
     TRAIL.with_borrow_mut(|t| t.went(told, left, carried));
     STOOD.set(seen);
     tell_place(host, stands.filter(|_| !spectating));
     forget_moves(true);
+}
+
+type ShapeKey = AttachmentKey<Option<Arc<Shape>>>;
+type TurnKey = AttachmentKey<Option<[f32; 4]>>;
+
+/// Where the client has a structure in this tick, `last` being how its last tick left it, and whether
+/// it draws it there: else it is at its carrier.
+fn place(
+    host: &mut dyn ClientHost,
+    (shape, turn): (&ShapeKey, &TurnKey),
+    (carrier, source): (EntityRef, Source),
+    now: i64,
+    last: Option<&Stood>,
+) -> Option<(Placing, bool)> {
+    let holder = Holder::Entity(carrier.id());
+    let shape = shape.get_existing(&mut *host, holder, |v| v.cloned().flatten());
+    let shape = shape.ok().flatten()?;
+    let pose = |partial| {
+        let pose = source.pose(now, partial)?;
+        Some((pose.centre, super::colliders::unit(pose.rotation())))
+    };
+    let drawn = pose(1.0);
+    let (at, rotation) = match drawn {
+        Some(pose) => pose,
+        None => {
+            let turn = turn.get_existing(&mut *host, holder, |v| v.copied().flatten());
+            let turn = turn.ok().flatten().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            (carrier.position(&*host)?, turn)
+        }
+    };
+    // What the structure moves by in this tick alone: the client's clock skips or repeats a tick to
+    // keep to the server's, and the structure is drawn by it.
+    let left = || last.map(|l| (l.at, l.rotation));
+    let before = pose(0.0).or_else(left).unwrap_or((at, rotation));
+    let p = Placing {
+        carrier,
+        shape,
+        at,
+        rotation,
+        before,
+        mounted: carrier.vehicle(&*host).is_some(),
+        held: (source == Source::Carrier).then_some((at, rotation)),
+    };
+    Some((p, drawn.is_some()))
 }
 
 /// The stand-in `stand` of a seat goes `to` where the seat is drawn, with its riders, who are told.
@@ -1699,6 +1797,7 @@ pub fn client_reset() {
     OFF.set(None);
     PUT.take();
     ONWARD.take();
+    HOPPED.take();
     forget_moves(true);
 }
 
@@ -1791,12 +1890,17 @@ mod tests {
                 let on = [31.5, 73.0, 0.5];
                 assert_eq!(structure.spot_of(on), place, "as it is told back");
                 assert_eq!(put_back(7, &structure, false), Some((on, true)));
-                assert_eq!(put_back(7, &structure, false), Some((on, false)));
+                // Loading, it makes up for many ticks before the server lets go of them.
+                for _ in 0..30 {
+                    assert_eq!(put_back(7, &structure, false), Some((on, false)));
+                }
+                comes_back(&[]);
+                assert_eq!(put_back(7, &structure, false), Some((on, false)), "let go");
                 assert_eq!(put_back(7, &structure, true), None, "walks");
                 assert!(BACK.get().is_none());
                 told(0);
                 comes_back(&[]);
-                assert!(BACK.get().is_none(), "let go");
+                assert!(BACK.get().is_none(), "never put");
             },
         );
     }

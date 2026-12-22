@@ -158,6 +158,9 @@ pub fn started(key: [i32; 3]) -> ([i32; 3], i32) {
     ([key[0], key[1] - nth * KEY_STEP, key[2]], nth)
 }
 
+/// The longest way a gantry's clients are told of at once.
+const LONGEST: i32 = 1024;
+
 /// The shaft under a moving carriage, as `checkPinionShaft` reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shaft {
@@ -233,6 +236,40 @@ impl Moving {
             Some(l) => v.clamp(-l, l),
             None => v,
         })
+    }
+
+    /// The offsets it can get to on its way: the last shaft of its line that `shaft` knows, by
+    /// facing and part, and its limit. A client's `checkPinionShaft` stops it there before the
+    /// server's does. Where `known` isn't, the line may go on.
+    pub fn reach(
+        &self,
+        shaft: impl Fn([i32; 3]) -> Option<(Dir, Part)>,
+        known: impl Fn([i32; 3]) -> bool,
+    ) -> (f32, f32) {
+        let v = self.per_tick.unwrap_or(0.0);
+        let way = if v < 0.0 { -1 } else { 1 };
+        let at = self.offset.round() as i32;
+        let [from, o] = [self.shaft_pos(), self.shaft_facing.offset()];
+        let end = (0..LONGEST).find_map(|n| {
+            let p = [0, 1, 2].map(|i| from[i] + o[i] * way * n);
+            if !known(p) {
+                return Some(None);
+            }
+            let ends = shaft(p).is_none_or(|(facing, part)| {
+                let v = if facing == self.shaft_facing { v } else { -v };
+                !can_assemble_on(part, false, v)
+            });
+            ends.then_some(Some((at + way * n) as f32))
+        });
+        let end = end
+            .flatten()
+            .map_or(LONGEST as f32, |e| (e - self.offset).abs());
+        let most = self.limit.map_or(end, |l| l.min(end));
+        if way < 0 {
+            (self.offset - most, self.offset)
+        } else {
+            (self.offset, self.offset + most)
+        }
     }
 
     /// Moved `v` this tick: the limit is used up as it goes.
@@ -370,5 +407,41 @@ mod tests {
         assert_eq!(g.carriage(), [4, 0, 0]);
         assert!((g.offset - 4.0).abs() < 0.13, "{}", g.offset);
         assert_eq!(g.shaft_pos(), [4, -1, 0]);
+    }
+
+    #[test]
+    fn a_gantry_s_client_stops_it_at_the_end_of_its_line() {
+        let goes = |offset, v, limit| Moving {
+            start: [0, 0, 0],
+            nth: 1,
+            carriage_facing: Dir::Up,
+            shaft_facing: Dir::East,
+            offset,
+            per_tick: Some(v),
+            blocks: vec![],
+            carried: Default::default(),
+            limit,
+        };
+        let line = |facing: Dir| {
+            move |p: [i32; 3]| {
+                let part = match p[0] {
+                    0 => Part::of(facing == Dir::East, facing == Dir::West),
+                    1..=3 => Part::Middle,
+                    4 => Part::of(facing == Dir::West, facing == Dir::East),
+                    _ => return None,
+                };
+                (p[1] == -1).then_some((facing, part))
+            }
+        };
+        for facing in [Dir::East, Dir::West] {
+            let reach = |g: &Moving| g.reach(line(facing), |_| true);
+            assert_eq!(reach(&goes(1.25, 0.5, None)), (1.25, 4.0), "{facing:?}");
+            assert_eq!(reach(&goes(3.25, -0.5, None)), (0.0, 3.25), "{facing:?}");
+            assert_eq!(reach(&goes(1.25, 0.5, Some(2.0))), (1.25, 3.25));
+            assert_eq!(reach(&goes(1.25, 0.5, Some(8.0))), (1.25, 4.0));
+            // The rest of the line isn't loaded.
+            let (_, far) = goes(1.25, 0.5, None).reach(line(facing), |p| p[0] < 3);
+            assert!(far > 1000.0);
+        }
     }
 }

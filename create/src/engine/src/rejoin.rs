@@ -103,6 +103,42 @@ pub struct Said {
     pub dim: usize,
 }
 
+/// How long a player must have stood on a structure for their fall to be over. The game takes a
+/// landing for one only as their next move is on the ground.
+const LANDED: u32 = 5;
+
+/// How long they may be off it and have no fall yet: after a stutter their client has them off it for
+/// a tick or two.
+const OFF: u32 = 5;
+
+/// How long the server has had a player stand on a structure, as their client says too. On a lift
+/// going down fast few of their moves are on the ground, and the server would count its whole way
+/// down as one fall. Create zeroes `fallDistance` with each `ClientMotionPacket`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rest(u32);
+
+impl Rest {
+    /// A tick on, in which they stood on one or not.
+    pub fn tick(&mut self, stands: bool) {
+        self.0 = if stands {
+            (self.0 + 1).min(LANDED + OFF)
+        } else {
+            self.0.saturating_sub(1)
+        };
+    }
+
+    /// Whether they have no fall.
+    pub fn no_fall(self) -> bool {
+        self.0 >= LANDED
+    }
+}
+
+/// Whether a player put on the ground at `put`, a little over it, came down on it with a move of
+/// their own since: `on_ground` alone may be from before.
+pub fn landed(put: V, at: V, on_ground: bool) -> bool {
+    on_ground && at != put && (at[1] - put[1]).abs() < 0.1
+}
+
 /// The server's own record of a player on a structure: its carrier and level, how many ticks ago
 /// one of its poses last had a floor under their feet, and the place there in its blocks' space.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,6 +232,55 @@ pub fn fell_behind(at: V, place: V) -> bool {
 
 fn distance(a: V, b: V) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Ticks a client goes on putting its player on their structure once the server let go of them: the
+/// last places it had them at may yet come.
+const PUT: u8 = 10;
+
+/// A client's player put on the structure they come back to, tick after tick. As long as the server
+/// has not let go it may send them back to where it held them, however many ticks a loaded client
+/// makes up for meanwhile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Puts {
+    begun: bool,
+    /// The ticks left since the server let go.
+    left: Option<u8>,
+}
+
+impl Puts {
+    /// Whether they were put on it.
+    pub fn begun(self) -> bool {
+        self.begun
+    }
+
+    /// The server tells of a structure: after it let go, they come back anew.
+    #[must_use]
+    pub fn told(self) -> Puts {
+        if self.left.is_some() {
+            Puts::default()
+        } else {
+            self
+        }
+    }
+
+    /// The server lets go; none if they were never put on it.
+    pub fn let_go(self) -> Option<Puts> {
+        self.begun.then_some(Puts {
+            begun: true,
+            left: self.left.or(Some(PUT)),
+        })
+    }
+
+    /// Whether they are put on it this tick; `walks`: they move by themselves.
+    pub fn tick(&mut self, walks: bool) -> bool {
+        if self.left == Some(0) || (walks && self.begun) {
+            return false;
+        }
+        self.begun = true;
+        self.left = self.left.map(|n| n - 1);
+        true
+    }
 }
 
 /// The structure of a player who came back.
@@ -550,6 +635,35 @@ mod tests {
     const BODY: [f64; 2] = [0.3, 1.8];
 
     #[test]
+    fn who_stands_on_a_structure_has_no_fall_once_they_landed() {
+        let mut rest = Rest::default();
+        let mut run = |stands: bool, ticks: u32| {
+            let mut had = Vec::new();
+            for _ in 0..ticks {
+                rest.tick(stands);
+                had.push(rest.no_fall());
+            }
+            had
+        };
+        assert_eq!(run(true, 5), [false, false, false, false, true]);
+        assert!(run(true, 100).iter().all(|r| *r));
+        assert_eq!(run(false, 3), [true; 3], "a stutter");
+        assert!(run(true, 100).iter().all(|r| *r));
+        let off = run(false, 20);
+        assert_eq!(off.iter().filter(|r| **r).count(), 5, "off it");
+        assert_eq!(run(true, 5), [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn who_was_put_on_the_ground_landed_with_a_move_of_their_own() {
+        let put = [0.5, 64.0625, 0.5];
+        assert!(!landed(put, put, true), "on the ground before");
+        assert!(!landed(put, [0.5, 64.02, 0.5], false), "on their way down");
+        assert!(landed(put, [0.7, 64.0, 0.5], true));
+        assert!(!landed(put, [0.7, 52.0, 3.5], true), "beside it");
+    }
+
+    #[test]
     fn who_jumps_on_a_structure_is_on_it_and_who_steps_off_is_not() {
         assert!(still_on(0, false));
         assert!(still_on(8, true));
@@ -570,6 +684,23 @@ mod tests {
         }
         assert_eq!(w.step(on, false), Step::Tell);
         assert_eq!(w.step(on, true), Step::Done);
+    }
+
+    #[test]
+    fn a_client_puts_its_player_on_their_structure_until_the_server_let_go() {
+        let mut puts = Puts::default();
+        assert_eq!(puts.let_go(), None, "never put on it");
+        assert!(puts.tick(true), "the first time, walking too");
+        // A client that loads makes up for many ticks before the server hears of it.
+        assert!((0..100).all(|_| puts.tick(false)));
+        assert_eq!(puts.told(), puts, "told again");
+        puts = puts.let_go().unwrap();
+        assert!(puts.begun());
+        assert_eq!(puts.told(), Puts::default(), "another one");
+        let left = (0..100).take_while(|_| puts.tick(false)).count();
+        assert_eq!(left, usize::from(PUT));
+        let mut puts = Puts::default();
+        assert!(puts.tick(false) && !puts.tick(true), "walks");
     }
 
     #[test]

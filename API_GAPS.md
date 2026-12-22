@@ -60,7 +60,9 @@ API, and remove it once the API has it and the port uses it.
   A player on a moving structure floats to the server as well. They are not kicked, because a dedicated server puts a
   small collider in the structure under their feet (`contraptions/footing.rs`), also where their client sees the
   structure up to half a second late and, once they ride it, for 2 seconds in which it hears nothing of them, or 10 if
-  they hang in the air where it left them. The server counts on from the last move it took, so a footing that wasn't in
+  they hang in the air where it left them. A lift at 256 rpm takes its rider out of that collider's reach with two
+  moves that come in one tick, so part of it stands inside them, and it is a new entity each tick, as one that moves
+  would carry them. The server counts on from the last move it took, so a footing that wasn't in
   reach of that one is no help: a connection that is dead for over 4 seconds from just after a slope still gets its
   player kicked. Nor does it reach far ahead where another player stands lower in that line, as it would stop them. Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
@@ -224,6 +226,13 @@ API, and remove it once the API has it and the port uses it.
   an ore its ore block and glass itself. Create uses: vanilla `Block.dropResources(state, world, targetPos, null)`
   ([`Contraption.java:1138`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1138)).
   sunrise-org/sunrise#8348; related: sunrise-org/sunrise#7684, which would collect a standing block's drops.
+- **Every kind of click on slots backed with `MenuRef::back_slots`**: only click and shift-click go to the storage behind
+  them. Number keys, the offhand key, throwing, dragging and double-click gathering do nothing there: the clicks arrive,
+  and nothing moves or is lost (tried on Dev `814d486`, single player and server). So they do nothing in the menu of a
+  carried chest, barrel, shulker box or dispenser, or of an addon's container (`create::api::mounted_menus`). Create
+  uses: vanilla's `ChestMenu` and `DispenserMenu` over the carried items, which take them all
+  ([`MountedStorageMenus.java:41-55`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/api/contraption/storage/item/menu/MountedStorageMenus.java#L41-L55)).
+  sunrise-org/sunrise#8500; related: sunrise-org/sunrise#1213.
 
 ## Rendering
 

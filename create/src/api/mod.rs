@@ -26,6 +26,7 @@ pub mod filter;
 pub mod goggles;
 pub mod kinetics;
 pub mod links;
+pub mod mounted_menus;
 pub mod processing;
 pub mod schematics;
 pub mod settings;

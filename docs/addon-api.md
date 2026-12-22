@@ -14,8 +14,8 @@ sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
-materials](addon-track-materials.md), [settings widgets](addon-settings.md) and [wrench
-items](addon-wrench.md).
+materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
+[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -1159,7 +1159,25 @@ schematic printing leaves out the value for now).
 
 ---
 
-## 16. What comes next
+## 16. Mounted menus for addon containers (`create::api::mounted_menus`)
+
+An addon block registered with `contraptions::register_simple_storage` opens Create's generic
+mounted menu only for 27 or 54 slots.
+Use `mounted_menus::register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))` in
+`Hooks::register` on both sides, beside the storage registration, to open a content mod menu type
+declared in `data/<namespace>/sunrise/menu/<name>.json` instead for any slot count: Create opens
+it, backs its first slots with the clicked block's carried storage, keeps it open while the
+structure exists and the player is within 8 blocks, resyncs it when the stacks change and plays the spec's opening and
+closing sounds. `MenuSpec::with_title`, `extra`, `data`, `opening_sound` and `closing_sound`
+customize the opening; leaving `title` unset uses Create's "Moving <block>" translation, and the
+default opening sound is a barrel opening with no closing sound. Registration validates the block,
+menu and sound ids and replaces an earlier registration for the same block. See
+[Mounted menus for addon containers](addon-mounted-menus.md) for the menu type declaration,
+backing slots, the built-in menu precedence and limits.
+
+---
+
+## 17. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -1172,7 +1190,7 @@ addon needs, one area at a time.
 
 ---
 
-## 17. Mechanical crafting that keeps a source's data (`copy_from`)
+## 18. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's

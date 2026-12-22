@@ -309,6 +309,18 @@ pub(super) struct FakeCart {
 /// A recorded level teleport: who, to which level, where, and with what rotation.
 type Teleport = (EntityRef, String, [f64; 3], Option<[f32; 2]>);
 
+/// A mod menu a test opened through `PlayerRef::open_mod_menu`.
+#[derive(Clone)]
+pub(in crate::glue) struct OpenedModMenu {
+    pub(in crate::glue) player: PlayerRef,
+    pub(in crate::glue) menu: String,
+    pub(in crate::glue) title: Text,
+    pub(in crate::glue) extra: Vec<u8>,
+    pub(in crate::glue) data: Vec<i32>,
+    pub(in crate::glue) opening_hand: Option<Hand>,
+    pub(in crate::glue) replace: crate::platform::MenuReplace,
+}
+
 pub(in crate::glue) struct TestServer {
     /// The world's folder; `None`: no world is open.
     pub(in crate::glue) world: Option<TempDir>,
@@ -374,6 +386,17 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) menu: Option<(PlayerRef, Option<ItemStack>)>,
     /// That menu's kind.
     pub(in crate::glue) menu_kind: &'static str,
+    /// The mod menus a test opened, in order.
+    pub(in crate::glue) mod_menu_opens: Vec<OpenedModMenu>,
+    /// Every `MenuRef::back_slots` call's places, in order.
+    pub(in crate::glue) menu_backed: Vec<Vec<crate::platform::MenuSlotPlace>>,
+    /// When set, a `back_slots` call with more places than this is refused
+    /// (`MenuSlotBackRefusal::TooManyPlaces`), as for a menu type declaring fewer container slots.
+    pub(in crate::glue) menu_back_limit: Option<usize>,
+    /// What every `back_slots` call answers instead of backing.
+    pub(in crate::glue) menu_back_refusal: Option<crate::platform::MenuSlotBackRefusal>,
+    /// What every `open_mod_menu` call answers instead of opening.
+    pub(in crate::glue) menu_open_refusal: Option<crate::platform::OpenMenuError>,
     /// What the menu saves in an inventory slot once its cursor is given back.
     pub(in crate::glue) menu_saves: Option<fn(&mut ItemStack)>,
     /// A closed menu's cursor is given back later, as in a projectile's tick: it waits here.
@@ -413,6 +436,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     /// The motion each entity was given, in order.
     pub(super) motions: Vec<(EntityRef, [f64; 3])>,
+    /// The entities whose fall was reset.
+    pub landed: Vec<EntityRef>,
     pub(in crate::glue) teleports: Vec<EntityRef>,
     /// The entities sent to another level: which, the level's id, where and the look they were given.
     pub(in crate::glue) level_teleports: Vec<Teleport>,
@@ -598,6 +623,11 @@ impl TestServer {
             loose_items: Vec::new(),
             menu: None,
             menu_kind: "create:filter",
+            mod_menu_opens: Vec::new(),
+            menu_backed: Vec::new(),
+            menu_back_limit: None,
+            menu_back_refusal: None,
+            menu_open_refusal: None,
             menu_saves: None,
             returned_late: None,
             screen_slots: std::cell::RefCell::default(),
@@ -620,6 +650,7 @@ impl TestServer {
             mounted: None,
             removed: Vec::new(),
             motions: Vec::new(),
+            landed: Vec::new(),
             teleports: Vec::new(),
             level_teleports: Vec::new(),
             respawn: None,
@@ -1545,6 +1576,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         player_fakes,
         player_interaction,
         player_inventory,
+        player_menus,
         player_messages,
         player_progress
     )
@@ -2005,7 +2037,50 @@ impl PlayerMenusBackend for TestServer {
     }
 }
 
+impl PlayerMenusBackendMut for TestServer {
+    fn player_open_mod_menu(
+        &mut self,
+        player: PlayerRef,
+        request: crate::platform::ModMenuOpen,
+    ) -> Result<Option<crate::platform::MenuRef>, crate::platform::OpenMenuError> {
+        if let Some(refusal) = self.menu_open_refusal.clone() {
+            return Err(refusal);
+        }
+        let id = request
+            .menu
+            .id(&*self)
+            .ok_or(crate::platform::OpenMenuError::NotModMenu)?;
+        let known = crate::platform::__private::menu_keys()
+            .into_iter()
+            .any(|key| {
+                crate::platform::__private::menu_key_id(key)
+                    .is_some_and(|name| name.as_str() == id.as_str())
+            });
+        if !known {
+            return Err(crate::platform::OpenMenuError::NotModMenu);
+        }
+        self.mod_menu_opens.push(OpenedModMenu {
+            player,
+            menu: id.as_str().to_owned(),
+            title: request.title,
+            extra: request.extra,
+            data: request.data,
+            opening_hand: request.opening_hand,
+            replace: request.replace,
+        });
+        self.menu = Some((player, None));
+        self.menu_backed.clear();
+        Ok(Some(crate::platform::__private::game::menu_ref(
+            player, 1, 1,
+        )))
+    }
+}
+
 impl MenusBackend for TestServer {
+    fn menu_container_id(&self, _: crate::platform::MenuRef) -> Option<i32> {
+        self.menu.as_ref().map(|_| 1)
+    }
+
     fn menu_carried(&self, _: crate::platform::MenuRef) -> Option<Option<ItemStack>> {
         Some(self.menu.as_ref()?.1.clone())
     }
@@ -2018,6 +2093,27 @@ impl MenusBackend for TestServer {
 impl MenusClientBackend for TestServer {}
 
 impl MenusBackendMut for TestServer {
+    fn menu_back_slots(
+        &mut self,
+        _: crate::platform::MenuRef,
+        places: Vec<crate::platform::MenuSlotPlace>,
+    ) -> Result<(), crate::platform::MenuSlotBackRefusal> {
+        if self.menu.is_none() {
+            return Err(crate::platform::MenuSlotBackRefusal::NoPlayerOrWindow);
+        }
+        if let Some(refusal) = self.menu_back_refusal {
+            return Err(refusal);
+        }
+        if self
+            .menu_back_limit
+            .is_some_and(|limit| places.len() > limit)
+        {
+            return Err(crate::platform::MenuSlotBackRefusal::TooManyPlaces);
+        }
+        self.menu_backed.push(places);
+        Ok(())
+    }
+
     /// The carried stack goes to the inventory, a dead player's too, as the game does: into the
     /// stacks like it, then an empty slot.
     fn menu_close_container(&mut self, _: crate::platform::MenuRef) -> bool {
@@ -2711,7 +2807,7 @@ impl KeysHost for TestServer {
     }
 
     fn menu_keys(&self) -> Vec<crate::platform::MenuKey> {
-        Vec::new()
+        crate::platform::__private::menu_keys()
     }
 
     fn block_key(&self, id: &str) -> Option<BlockKey> {
@@ -2722,6 +2818,10 @@ impl KeysHost for TestServer {
 }
 
 impl KeysBackend for TestServer {
+    fn menu_key_id(&self, key: crate::platform::MenuKey) -> Option<RegistryName> {
+        crate::platform::__private::menu_key_id(key)
+    }
+
     fn block_key_id(&self, block: BlockKey) -> Option<&str> {
         self.states
             .iter()
@@ -3810,7 +3910,8 @@ impl LevelSpawningBackendMut for TestServer {
         }
         self.spawned.push(kind.to_owned());
         let rider = EntityRef::new(level.epoch(), 10);
-        assert_eq!(self.rider.replace(rider), None);
+        let last = self.rider.replace(rider);
+        assert!(last.is_none_or(|last| self.removed.iter().any(|(e, _)| *e == last)));
         Some(rider)
     }
 }
@@ -4379,7 +4480,8 @@ impl EntityPhysicsBackendMut for TestServer {
         Ok(())
     }
 
-    fn entity_reset_fall_distance(&mut self, _: EntityRef) -> Result<(), MoveWriteError> {
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError> {
+        self.landed.push(entity);
         Ok(())
     }
 }

@@ -62,10 +62,12 @@ moving::register_simple_storage(r, "example:crate").unwrap();
   seated, though players and mobs are not. Storage uses the existing simple mounted storage
   path: provide a block entity exposing an unsided `ITEMS` handler that allows exact
   extraction and reinsertion. Its stacks join the structure's shared inventory and may
-  be used while moving. Only 27 and 54 slots open a mounted menu today; any other count
-  opens nothing and the click is used up. Any slot count still works for actor storage and
-  restoration. On landing, a stack goes back to its own slot first, then to any other slot
-  of the block; only what fits none drops, rather than disappearing.
+  be used while moving. Only 27 and 54 slots open a generic mounted menu; give the
+  block a custom menu with [`create::api::mounted_menus`](addon-mounted-menus.md) for another
+  count or a custom screen.
+  Without one, another count opens nothing and the click is used up. Any slot count still works
+  for actor storage and restoration. On landing, a stack goes back to its own slot first, then
+  to any other slot of the block; only what fits none drops, rather than disappearing.
 
 This is a server behaviour subset, not a virtual level, a saved per-actor data API,
 custom rendering, arbitrary active offsets, stalling or mounted kinetic networks.

@@ -1277,6 +1277,8 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
     if checks.is_empty() && !moving {
         return;
     }
+    // Their line may end elsewhere now.
+    let anew = !checks.is_empty();
     // Those across a column's border: they may have been told as this column wasn't loaded.
     for pos in checks.clone() {
         if let Some((facing, ..)) = gantry_shaft(lv, pos) {
@@ -1369,7 +1371,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         };
         match step {
             Step::Move(v) => {
-                if g.per_tick != Some(v) {
+                if g.per_tick != Some(v) || anew {
                     g.per_tick = Some(v);
                     show_gantry(lv, &g);
                 }
@@ -1579,6 +1581,10 @@ pub(super) fn show_gantries_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// A moving gantry to its clients, gliding along the shaft line from its offset at its speed.
 fn show_gantry(lv: &mut ServerLevel<'_>, g: &create_engine::gantry::Moving) {
+    let reach = g.reach(
+        |p| gantry_shaft(lv, p).map(|(facing, part, _)| (facing, part)),
+        |p| lv.is_loaded(p),
+    );
     let origin = g.carriage_facing.offset();
     draw::show_glide(
         lv,
@@ -1589,7 +1595,7 @@ fn show_gantry(lv: &mut ServerLevel<'_>, g: &create_engine::gantry::Moving) {
             dir: g.shaft_facing.offset(),
             offset: g.offset,
             per_tick: g.per_tick.unwrap_or(0.0),
-            clamp: None,
+            clamp: Some(reach),
             rope: false,
         },
     );
@@ -2160,7 +2166,7 @@ fn show_moving_piston(
             dir: facing.offset(),
             offset: m.offset,
             per_tick,
-            clamp: m.limit.map(|l| (m.offset - l, m.offset + l)),
+            clamp: Some(m.reach()),
             rope: false,
         },
     );

@@ -418,6 +418,64 @@ Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1661 mod, 
 **Not run:** `./run.sh fuzz check` against a server.
 **Left:** a basin, millstone or chute with an unknown item in it does nothing until it is taken out, and an overflow with one has ten slots for the rest. The potato cannon never wears, while Create's does without a backtank (seen in the code, not part of this change).
 
+## Riders through stutters and on fast lifts (branch `fix/riders-hold`, #1345, #1175, #1194, #1317), in game on Dev `814d486`
+
+The causes, each logged on both sides first:
+
+- After a stutter a structure goes several ticks at once, or back. The carriage next to a rider was met first and threw or dragged them. Now the structure that held them takes them its whole way since its last tick, before any other meets them
+  (`contact::take_along`), sideways, up and down. On a lift going down it also takes them for as long as they stand still while its floor goes from under them, unless they hold a ladder.
+- A client drew pistons and gantries past their end until the server's word came, and a platform that became blocks again left a rider whose client was behind inside or under them. The client now stops them at their end, as Create's does, and the
+  server puts a rider on the blocks where they stood on the platform, beside a wall the platform stopped at.
+- **The kicks for floating:** at 256 rpm the collider under a rider's feet was out of reach of their next move, or of two that came at once. It now reaches higher and goes on inside them. It is a new entity each tick: one that moved carried who
+  walked on the lift away. While another player is close it leaves the inside free for up to 40 ticks, so they can walk through.
+- **The falls to death going down:** the server counted the whole way down as one fall. Create's client ends it each tick they stand; now the server does once they have stood for five ticks. After docking it counts falls again from the first tick
+  they stand on the blocks.
+- **Coming back under load (#1317):** a client that loads makes up for many ticks at once. It put its player on the structure for 10 ticks, which were over before the server had let go of them, forgot where they had been, and gave up on moves the
+  server refused after 40 ticks even as they got nearer. Now it goes on until the server lets go, keeps their way, and gives up only when they get no nearer.
+
+Freezes are SIGSTOP of the game or the server for 0.15 to 1.2 s, 0.5 to 1.6 s apart, drawn anew for each ride. The "stuttering client" runs of #1159 seem to have stopped the script around the game and not the game itself. My own first lift rides with a frozen
+server stopped its wrapper too and are not counted here. Survival, 20 health; "server" is a dedicated server with a joined client. Rides that kept their place, without damage unless said:
+
+| Ride | Main | Fix |
+| --- | --- | --- |
+| Lifts, pistons, gantries, elevators at 256 rpm, standing, server or server and client frozen; **the review's numbers**, on `dab23584` | 6 of 16; 6 dead, 2 kicked | 16 of 16 |
+| The same, final build, 50 ms of delay | | 20 of 20 |
+| Only the pulley, both frozen: 12 rides down and 12 up | | 24 of 24. Before the last commit 45 of 48, 3 hurt by falls, and 1 dead in a round of 16 rides on all of them |
+| Lifts, pistons, gantries, elevators at 256 rpm, standing, client frozen, single player | 5 of 16, 1 of them hurt; 5 dead, 6 off | 60 of 60 |
+| Lifts at 256 rpm, standing, no freezes, server | 2 of 16; 6 kicked, 4 dead, 4 off | not played |
+| Lifts at 128 rpm, standing, no freezes, both | | 16 of 16 |
+| At 256 rpm walking, server | 3 of 12 | 12 of 12 |
+| At 256 rpm walking, single player | 1 of 2 | 10 of 10 |
+| At 256 rpm jumping, server | 2 of 8; 3 kicked, 2 dead, 1 off | 6 of 6, 1 hurt by 3 on the elevator going down |
+| At 64 rpm jumping, server | 6 ways | the same in all 6, also the damage |
+| Train on slopes and bends, standing, also at carriage ends, freezes, server | 28 of 38, 2 off, 8 slid | 39 of 39 |
+| The same, single player | 8 of 12, 1 off, 3 slid | 8 of 8 |
+| Left a moving train and joined again, 100 ms of delay, client and server frozen five times each right after | 7 of 16; 3 off, 6 slid | 20 of 24; 1 off, 3 slid 2 to 13 blocks |
+| Left a lift at 64 and 128 rpm and joined again, 100 to 400 ms of delay or freezes, and rode on to its end | 32 of 56 | 56 of 56 |
+| Walked off a platform 12 blocks up right after it docked, single player and server at 100 ms | 9 damage, 7 of 7 (review) | 9 damage, 9 of 9 |
+| Docking 0.15 over the edge, against a wall, 150 ms | unhurt 7 of 7 (review) | unhurt 4 of 4; `dab23584` hurt 7 of 7 |
+| Walked through a rider at 256 rpm | stopped 0 of 2 (review) | 0 of 3; `dab23584` 2 of 2 |
+
+After a catch-up on the pulley going down, the client let go of its rider 54 of 58 times before the last commit, and 1 of 63 after it.
+
+Walking, sprinting and jumping along the train, and jumping off it, without freezes: as on main, with falls in the same places (up a slope most walkers fall, #1228). The recorded clocks replayed through the engine: standing riders lost 422 to 1 and
+31 to 0 of the two recordings.
+
+**As in Create:** jumping on a platform that goes down fast costs health each time, on main too. `ClientMotionPacket` deals that damage, and the fall counts the platform's way down.
+
+`sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1706 mod, 2110 engine, 77 create-data and 173 fuzz, 0 failed, with main merged. Each part of the rules taken out fails at least one test. The glue's client side (when it calls `take_along`,
+when it puts who comes back, and what it forgets) is only covered by playing.
+
+Not every row is from the final build. The lifts and trains with a frozen server, six of the walks at 256 rpm in each mode, the jumps at 64 rpm and 2 of the 9 walks off after docking were played with everything in. Coming back was
+played before the last two commits, the rest partly on `dab23584`.
+
+**After the second review** (on `10df63e5`, main beside it: 40 of 40 rides at 256 rpm with freezes in place, 2 hurt by falls of 8 on the elevator, cause unknown; trains 8 of 8, main 3 of 8; a lift that turns from up to down in mid way loses its
+rider 2 of 20 times, main 12 of 15): two of the rules did harm where main is right. Who docked 0.1 or more over the platform's edge against the thin side of a closed door or an open trapdoor was put behind it, 7 of 10; they now stay over their
+own structure (`collider::beside`). Who held a ladder of the world with sneak beside a lift was taken down with it, 9 of 9; they now stay (`contact::take_along`). Each has a test that fails without it.
+
+**Not played:** two riders who stand close together on a fast lift for longer than 40 ticks (a test covers their footing), hangs over 1.2 s (#1263), a horse or boat with freezes, who comes back while they hold a walking key. Holding a ladder on a train
+going down a slope still loses the player, on main too (#1228).
+
 ## Curves, riders and seats after a crash (branch `fix/rail-after-crash`, #1316, #1313, #1346), in game on Dev `814d486`
 
 Causes, each seen in game on main `0709520f` first:
@@ -15768,3 +15826,149 @@ path and `block_conductors` unit tests cover counting), auto-schedule update cal
 train's continue click, the `Unrunnable` branch, panic dropping and re-registration (all covered
 by the glue tests), visual client sync of a changed state (the probe's glass states render alike;
 server state was verified by the callback seeing the previous write), or a dedicated server.
+
+## Addon API: mounted menus for addon containers (branch `feat/api-mounted-menus`), in game on Dev `814d486`
+
+`create::api::mounted_menus` lets an addon container block registered with
+`create::api::contraptions::register_simple_storage` open its own content menu type when clicked
+on a moving structure. `register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))`
+registers `MenuSpec` for a block, replacing an earlier registration; `MenuSpec::with_title`,
+`extra`, `data`, `opening_sound` and `closing_sound` configure the opening. Without a title,
+Create uses `create.contraptions.moving_container` with the block's name; the default opening
+sound is `minecraft:block.barrel.open` at `0.75`/`1.0` and the default closing sound is silent.
+Registration validates block, menu and sound ids and reserves `create:`/`minecraft:` blocks.
+Create's moving-structure click resolves the registered menu first, opens the content menu type
+with `PlayerRef::open_mod_menu`, backs its first container slots with `MenuSlotPlace::EntityItems`
+on the structure's carrier, keeps it valid while the structure exists and the player is within
+8 blocks, resyncs changed carried stacks each tick, and plays the configured opening/closing
+sounds. An addon block's generic menu (27 or 54 slots only) and the dispenser 3x3 keep their
+existing behavior when no custom menu is registered; a custom menu takes precedence even over a 27- or 54-slot
+generic menu. `create/src/glue/contraptions/mounted_menu.rs` holds the opening, backing, tick,
+close and sound glue; `create/src/api/mounted_menus.rs` the API registry and validation;
+`create/src/lib.rs` adds reopening cleanup and the `player_container_close` hook;
+`docs/addon-mounted-menus.md`, `docs/addon-api.md` §16 and `docs/addon-contraptions.md`
+document it (the `addon-api.md` "What comes next" heading moved to §17 and the subsequent
+sections shifted by one). New API tests
+`new_menu_uses_create_simple_mounted_storage_defaults` and
+`validation_rejects_bad_and_reserved_ids_and_malformed_parts` and extended glue tests
+`a_custom_menu_opens_for_an_addon_storage_with_any_slot_count` (now also checks a menu type with
+too few slots refuses backing and closes) and
+`a_custom_menu_replaces_the_generic_menu_of_a_standard_slot_count` cover registration,
+replacement, defaults, sounds, backing places, resync, reach close and closing sound.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MountedItemStorage.handleInteraction` opens a `MenuProvider`, plays the opening sound only when `player.openMenu` returns an id, checks `isMenuValid` and plays the closing sound in `stopOpen` | The moving-structure click resolves the registered custom menu or Create's generic menu, opens the content menu type with `PlayerRef::open_mod_menu` and records the opening; the `player_container_open` hook backs slots once the menu is live and then plays the opening sound; the server tick closes it when the structure is gone or the player leaves 8 blocks; the `player_container_close` hook plays the configured closing sound once |
+| `MountedItemStorage.getMenuName` default `CreateLang.translateDirect("contraptions.moving_container", blockName)` | `default_title` builds the same `create.contraptions.moving_container` translation with `block.<namespace>.<path>`; `MenuSpec::with_title` overrides it |
+| `MountedItemStorage.playOpeningSound` `BARREL_OPEN` 0.75/1.0 and `playClosingSound` empty | `MenuSpec` defaults match; `MenuSound` sets id, volume and pitch; chest and dispenser built-in sounds are unchanged |
+| `MountedItemStorage.getHandlerForMenu` and `isMenuValid` / `createMenuProvider` are overridable methods | Not exposed as callbacks: a custom mounted menu backs the clicked block's own carried storage slots and uses Create's 8-block/structure validity; multi-block handler composition and custom validity are documented as API limits in the guide |
+| `MountedItemStorage.isMenuValid`: `contraption.entity.isAlive() && player.distanceToSqr(pos) < 64` | `mounted_menu::in_reach` and the structure's present pose: no pose or at least 8 blocks from the block's current centre closes the menu |
+| `MountedStorageMenus.createGeneric` only opens complete 9-slot rows 1..6 and a 9-slot dispenser opens 3x3 | Create's own menus stay the fallback when no custom menu is registered: 27 or 54 slots for an addon block, the 3x3 only for a dispenser or dropper; registered custom menus open any slot count (including 12 or a 27-slot override) and `back_slots` refusal closes a menu declaring fewer container slots than the block's storage |
+
+Checks on this worktree off `origin/main` `363dbbbc` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1712 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (with `.sunrise` copied because the symlink is refused) | Pass; made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2105 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; registry outputs check clean |
+
+Single player creative, world `MountedMenusSP`, client on the ports profile with a throwaway
+`mountedprobe` mod (not committed: two blocks, `mountedprobe:crate` with a 12-slot `ModContainer`
+and `mountedprobe:cabinet` with 27 slots, custom content menus declared in
+`data/mountedprobe/sunrise/menu/` and screen factories registered for both, `register_simple_storage`
+and `register_mounted_menu`; the probe log and screenshots are in `/work/.tmp/opencode/mounted-menus-run/`:
+`crate-open.png`, `cabinet-open.png`, `game-latest.log`). World setup: a stone platform with a
+creative motor under a cogwheel under an upward mechanical bearing at `(4,101,4)` and `(10,101,4)`,
+with the probe block above each at `y=102`; before the motors were placed, `item replace block`
+seeded the standing crate (5 diamonds in slot 0, 2 coal in slot 11) and cabinet (7 gold ingots in
+slot 0, 3 emeralds in slot 26).
+
+- **Registration:** the probe logged
+  `invalid block=Err(InvalidId { block: "bad" }) reserved=Err(ReservedNamespace { block: "create:vault" })
+  menu=Err(InvalidMenu { menu: "bad menu" }) sound=Err(InvalidSound { sound: "bad sound" })`,
+  a first registration for `mountedprobe:crate` replaced before registration finished, and
+  `crate menu=Ok(()) cabinet menu=Ok(()) screens crate=Ok(()) cabinet=Ok(())`.
+- **Assembly:** after the motors were placed and 60 ticks waited, `/data get block 4 101 4`
+  showed the bearing's contraption carrying `mountedprobe:crate` with storage size 12 holding
+  the diamonds in slot 0 and coal in slot 11; the cabinet rig likewise assembled with its 27
+  slots.
+- **12-slot custom menu:** right-clicking the turning crate opened
+  `mountedprobe:crate_menu` (server `player_container_open` log `menu_type=mountedprobe:crate_menu
+  window=Some(1) menu=true`). The client screen factory logged title
+  `Probe Crate Menu`, `slots=12`, `data_slots=2`, `extra=[18, 52]`, and first draw
+  `data=[11, 22]`. `sunrise-ctl screen` listed 12 container slots (`100000`..`100011`) with the
+  seeded diamond and coal stacks; the screenshot shows the custom title and layout.
+- **Take and put:** shift-clicking slot `100000` moved the 5 diamonds to hotbar slot 8; left
+  clicking hotbar slot 0 and container slot `100003` put the wheat seeds in slot 3. After closing,
+  `/data get block 4 101 4 Bearing` showed the carried storage with slot 3 `wheat_seeds` and
+  slot 11 `coal`, confirming menu writes reach the structure's carried items.
+- **27-slot custom menu replaces the generic one:** right-clicking the turning cabinet opened
+  `mountedprobe:cabinet_menu` with the default `create.contraptions.moving_container` title
+  wrapping `block.mountedprobe.cabinet`, `slots=27`, `data_slots=0`, `extra=[]`; the client showed
+  27 container slots with the seeded gold and emerald stacks (`cabinet-open.png`).
+- **Reach close:** teleporting the player to `(20.5, 99, 4.5)` (more than 8 blocks from the
+  cabinet's centre) while its menu was open closed the screen and logged `player_container_close`
+  for `mountedprobe:cabinet_menu window=Some(2)`.
+- **Structure gone:** reopening the crate (`window=Some(3)`) showed the persisted wheat seeds and
+  coal, then removing the motor under the bearing closed the menu (`player_container_close` for
+  `mountedprobe:crate_menu window=Some(3)`) and put the crate back at `(4,102,4)` with its items in
+  slots 3 and 11 (`/data get block 4 102 4`); the 5 diamonds stayed in the player's hotbar and
+  nothing dropped or duplicated.
+- **Close by player:** `sunrise-ctl close` closed the first crate menu through
+  `player_container_close` (`mountedprobe:crate_menu window=Some(1)`); one close hook was logged per
+  close and no panics or probe errors appeared.
+
+Not tested in game: hearing the opening and closing sounds (the harness has no audio output device;
+the sound ids, volumes, pitches and one-shot close are covered by the glue tests), a menu type
+declaring fewer container slots than the block's storage (covered by the extended glue test, not
+the in-game probe), a mismatched `MenuSpec::data` count, a missing menu type key, resync while
+another player or an actor changes the carried stacks (the glue test changes carried storage and
+checks a second `back_slots`), extra slots past the storage count and their `MenuPart` hooks,
+a dedicated server or second player, and a 54-slot custom menu override (the same path as the
+27-slot cabinet). `./run.sh fuzz check` was not run.
+
+## Addon mounted menus: sounds, log lines and leftovers (branch `fix/mounted-menus`), in game on Dev `814d486`
+
+What the review of #1384 found:
+
+| | Before | Now |
+|---|---|---|
+| The structure lands, or its bearing breaks, with the menu open | No closing sound, for Create's chest too: the block's pose was gone | Played once, where the block last was |
+| A menu that closes at once (too few slots, `owned_slots`) | Its opening sound was heard | Silent, as in Create, where the sound follows `openMenu` |
+| A wrong registration | Nothing in the log | One warning for each mistake, with the block, the menu and the reason |
+| A menu registered without `register_simple_storage` | The client didn't send the click | It does, and the server logs it |
+| An opening another mod refused | Kept until the player's next one; a later menu of its type could take it | Dropped at the end of the server tick; a menu with a block position never takes it |
+
+New tests, each of which fails without its fix (tried by switching the fixes off one at a time):
+`landing_plays_an_addon_menus_closing_sound_where_the_block_was`,
+`landing_plays_a_chests_closing_sound_where_the_block_was`, `an_opening_no_menu_came_for_backs_no_later_menu`,
+`a_menu_without_its_storage_is_told_once`, `a_menu_type_nobody_declares_is_told_once` and
+`a_refused_menu_is_told_once_and_plays_nothing`. The two older custom menu tests now look for the opening sound after
+the slots are backed.
+
+Played in survival, 20 health, no effects, in single player and on a dedicated server with a joined client, with a
+throwaway addon (not committed). Sounds were read from the game's sound hook, items counted by id before and after.
+"Before" is the review's play of #1384, whose code here is the same as main's.
+
+| Played, both sides unless noted | Result |
+|---|---|
+| Addon crate, chest and double chest on a bearing, a stack on the cursor: closed by hand, landed, bearing broken, player out of reach | One opening and one closing sound each, at the block; counts exact |
+| Crate and chest on a train: closed by hand, train taken apart under the open menu | The same |
+| Crate on a train that drives off with the menu open | One closing sound, 7 blocks along, where the crate was by then; counts exact |
+| The five mistakes, each clicked three times | One line each in `logs/latest.log`, no sound, no menu left open, no item moved |
+| 12, 15 and 27 slot addon menus, one with slot rules, chest, barrel, shulker box, dispenser, double chest: put in, take out, close, open again | Contents kept, counts exact |
+| Train at a station and riding it: crate, chest and a 15 slot menu | Contents kept, counts exact |
+| The addon's own standing crate with the same menu type, after the moving one | Shows its own items |
+| Number keys, offhand key, throw, drags and double-click on the slots of the crate and the chest | Nothing moves and nothing is lost: a gap in the mod API, now in `API_GAPS.md` |
+
+Checks, all passing (Linux x86_64, Rust 1.99.1): `sunrise-mod check`, fmt and clippy with `-D warnings` for the mod,
+the engine and the fuzzer; tests: mod 1721 and 4 doctests, engine 2119 + 1, `create-data` 77, fuzzer 173 + 1.
+
+Not played: hearing the sounds (no audio device), an open that another mod refuses (tests only), a cart, a landing after
+the structure has moved (tests only), two players in one menu.
