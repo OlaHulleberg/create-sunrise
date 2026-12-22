@@ -1630,7 +1630,8 @@ impl ejector::World for EjectorWorld<'_, '_> {
         taken.extend(incoming.into_iter().map(|i| (i.item, i.count)));
         taken.extend(slots[depot::OUTPUTS].iter().flatten().map(key));
         if !taken.is_empty() {
-            let clear: Vec<_> = (0..depot::SLOTS).map(|i| (i, None)).collect();
+            let held = (0..depot::SLOTS).filter(|&i| slots[i].is_some());
+            let clear: Vec<_> = held.map(|i| (i, None)).collect();
             if !self.lv.set_slots(pos, &clear) {
                 return Vec::new();
             }

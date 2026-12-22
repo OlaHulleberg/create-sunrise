@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
+
+- **A deployer's overflow with a gap was doubled.** Hoppers and arms took from the list with its gaps closed and wrote back by position. Both now take from the slot the stack stands in, by one rule (`take_overflow`).
+- **An item the game doesn't know** (its mod was removed) can't be read (`StackRejected`), and a write erases it. Many readers took its slot for empty. Now nothing of ours writes over one (`ServerLevel::set_slots`, the
+  shared item handler, crafters, toolboxes, depots, ejectors, a spout's output), a deployer's overflow works around it, and a broken deployer drops it.
+- **Sand paper in a hand wears by the game's rule** (`LivingRef::hurt_and_break`), for polishing and for scraping copper; a deployer using a paper that holds an item wears it as on a recipe.
+
+Played (`/root/orch/rig-gap`: `gap.py`, `mine.py`, `more.py`, `hop.py`) in single player and on a server with a joined client, items counted by id. Both modes gave the same results.
+
+| Scene | Before | This branch |
+| --- | --- | --- |
+| Overflow: 3 unknown items, 7 coal; a hopper below | 14 coal, the unknown items gone | 7 coal, the unknown items stay |
+| The same, an arm behind (also with 2 apples) | nothing taken | everything known taken, the unknown items stay |
+| A deployer digging three stones with an unknown item in its overflow, an arm behind | the drops lie in the world, the arm takes none | all out by the arm |
+| A deployer with an unknown item, 7 coal and 5 iron broken | the unknown items gone; within 4 blocks no iron, and the coal in one run of two | everything drops |
+| Hopper onto a depot or crafter holding an unknown item | the unknown item gone | it stays, the hopper keeps its coal |
+| Sequenced pressing of five sheets on a depot with an unknown output | four sheets and nothing else gone | it waits, all five there |
+| Spout filling three bottles on such a depot | the unknown item gone | three filled, it stays |
+| Such a depot emptied by hand, or an ejector launching | the unknown item gone | it stays, the rest comes out |
+| Four coal put by hand on a depot holding an unknown item | the unknown item gone | the coal stays in the hand |
+| Hopper into a toolbox compartment with an unknown item and 5 coal | both gone, only the hopper's 6 coal left | nothing lost, the coal goes to the next compartment |
+| Sand paper with one use left, by hand: plain | breaks | breaks |
+| with Unbreaking (level 255) | breaks | 3 uses, not worn |
+| unbreakable | wears | not worn |
+| in Creative | not worn | not worn |
+| Scraping copper: plain, Unbreaking, Creative | Unbreaking breaks | as by hand above |
+| A deployer using a paper that holds a rose quartz, one use left | breaks, with Unbreaking too | only the plain one breaks |
+
+A hopper, a hopper minecart and an arm on one deployer's overflow of four stacks lose and double nothing, before and after.
+As a paper breaks, its crumbs fly before the player as a breaking wooden axe's do: the game's break effect, which the sound is part of. The test client has no audio and shows no subtitles, even for `/playsound`, so the sound itself wasn't heard.
+A deployer and a barrel with an unknown item, moved by a bearing: the unknown item drops at the start, the rest rides.
+
+Other lists read for the same fault: basin, millstone, depot (press, fan, spout, ejector), saw, crushing wheels and crafters keep each stack in its slot; drains, belts and arms keep theirs in the engine. Only the deployer closed gaps.
+
+Tests: gaps and an unknown item before the stacks, for an arm and a hopper; adding around an unknown item; no write over one; a toolbox compartment; a depot in a sequenced step and emptied by hand; paper by hand plain, enchanted and in Creative. Each fails without its part. The guards in crafters, the shared item handler, ejectors and a spout's output, and the drop of a broken deployer,
+have no test of their own; all were played.
+
+Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1640 mod, 2080 engine, 76 `create-data` and 173 `create-fuzz` tests pass.
+
+**Not run:** `./run.sh fuzz check` against a server.
+**Left:** a basin or millstone with an unknown item in it, and a press or deployer over a depot with one, do nothing until it is taken out, and an overflow with one has ten slots for the rest. The potato cannon never wears, while Create's does without a backtank (seen in the code, not part of this change).
+
 ## What a deployer holds (branch `fix/deployer-hand`, #1329, #1331, #1332), in game on Dev `814d486`
 
 - **An arm takes a deployer's overflow first, then its hand** (`DeployerItemHandler`'s slots: the overflow's, then the hand's, which alone asks the filter). It only took the hand, so a digging deployer whose filter keeps
@@ -44,7 +86,7 @@ Tests: the arm's order, partial takes and the filter; seven kinds of old hand ag
 Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1630 mod, 2079 engine, 76 `create-data` and 173 `create-fuzz` tests pass.
 
 **Not played:** an old hand on a moving structure (the same reader), a full overflow of eleven stacks, Unbreaking over a belt (the same code as over a depot). `./run.sh fuzz check` against a server was not run.
-**Left:** sand paper polishing an item held in the other hand (a player's use, or a deployer using such a paper) still wears by one whatever its enchantments (`sandpaper::finish`).
+**Left:** sand paper polishing an item held in the other hand; done since (#1338, above).
 
 ## Curves printed in 0.2.6 were lost when 0.2.7 opened the world (branch `fix/old-curves`, #1323, #1315), in game on Dev `814d486`
 

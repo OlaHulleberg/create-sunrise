@@ -325,6 +325,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
     /// The block entities whose item slots refuse writes, so a transaction on them aborts.
     pub(in crate::glue) refuse_slots: HashSet<[i32; 3]>,
+    /// Slots holding an item of a mod that is gone: they can't be read, and a write erases it.
+    pub(in crate::glue) unknown_slots: HashSet<([i32; 3], u32)>,
     /// Writes here answer `Unavailable`, as a level that is not ticking does.
     pub(in crate::glue) unavailable: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
@@ -561,6 +563,7 @@ impl TestServer {
             loads: true,
             refuse: HashSet::new(),
             refuse_slots: HashSet::new(),
+            unknown_slots: HashSet::new(),
             unavailable: HashSet::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
@@ -2755,6 +2758,9 @@ impl BlockEntitiesBackend for TestServer {
         if !self.containers.contains(&pos) {
             return Err(BlockEntityItemError::Unavailable);
         }
+        if self.unknown_slots.contains(&(pos, slot)) {
+            return Err(StackWriteError::UnknownItem.into());
+        }
         let slots = &self
             .fake
             .level
@@ -2880,7 +2886,9 @@ impl BlockEntitiesBackendMut for TestServer {
         if self.refuse_slots.contains(&entity.fields().position) {
             return Err(crate::platform::BlockEntityItemError::Unavailable);
         }
-        let changed = self.block_entity_item_slot(entity, slot)? != stack;
+        let pos = entity.fields().position;
+        let erased = self.unknown_slots.remove(&(pos, slot));
+        let changed = erased || self.block_entity_item_slot(entity, slot)? != stack;
         self.put_slot(entity.fields().position, slot as usize, stack);
         Ok(changed)
     }
@@ -3938,6 +3946,35 @@ impl LivingBackendMut for TestServer {
             None => self.chests.remove(&uuid),
         };
         Ok(true)
+    }
+
+    /// Spares the stack in Creative too, as the game does.
+    fn living_hurt_and_break(
+        &mut self,
+        living: crate::platform::LivingRef,
+        slot: crate::platform::EquipmentSlot,
+        amount: i32,
+    ) -> Option<ItemStack> {
+        let (uuid, _) = self.standing(living.entity())?;
+        let hand = match slot {
+            crate::platform::EquipmentSlot::MainHand => Hand::Main,
+            crate::platform::EquipmentSlot::OffHand => Hand::Off,
+            _ => panic!("{slot:?}"),
+        };
+        let at = self.hand_slot(uuid, hand)?;
+        let held = self.fake.players.get(uuid)?.slots.get(&at)?.clone();
+        let creative = self
+            .player(uuid)
+            .is_some_and(|p| crate::glue::items::creative(self, p));
+        if creative {
+            return Some(held);
+        }
+        let level = self.fake.level.level();
+        let left = self
+            .item_stack_hurt_and_break(&held, level, amount, None)
+            .ok()?;
+        self.living_set_hand_item(living, hand, left.clone()).ok()?;
+        left
     }
 
     /// Swinging shows nothing in the fake level.

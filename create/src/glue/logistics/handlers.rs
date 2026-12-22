@@ -161,6 +161,9 @@ fn put(
     amount: u32,
     room: u32,
 ) -> Result<u32, TransactionError<Overanswered>> {
+    if crate::glue::processing::stacks::holds_unknown(&*host, e, slot as u32) {
+        return Ok(0);
+    }
     let held = read(&*host, Some(e), slot);
     let now = held.as_ref().map_or(0, ItemStack::count);
     if held.as_ref().is_some_and(|h| !resource.matches(h)) {

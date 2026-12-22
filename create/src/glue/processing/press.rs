@@ -614,7 +614,9 @@ pub fn sequenced_step_on_depot(
                 }
                 true
             } else {
-                let slots = lv.slots(depot, depot::SLOTS).unwrap_or_default();
+                let Some(slots) = lv.slots(depot, depot::SLOTS) else {
+                    return held;
+                };
                 let rest = slots.first().cloned().flatten().and_then(|s| s.shrink(1));
                 let free = depot::OUTPUTS
                     .into_iter()

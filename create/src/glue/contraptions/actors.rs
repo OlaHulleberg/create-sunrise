@@ -1798,8 +1798,13 @@ fn read_create_entity(
         out.own = (!own.is_empty()).then_some(own);
     }
     let mut slots = Vec::new();
-    while let Ok(s) = e.item_slot(&*lv.host, slots.len() as u32) {
-        slots.push(s);
+    loop {
+        slots.push(match e.item_slot(&*lv.host, slots.len() as u32) {
+            Ok(s) => s,
+            // An item the game doesn't know can't ride, but those after it do.
+            Err(crate::platform::BlockEntityItemError::StackRejected(_)) => None,
+            Err(_) => break,
+        });
     }
     if slots.iter().any(Option::is_some) {
         out.slots = slots;

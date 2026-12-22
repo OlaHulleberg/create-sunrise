@@ -201,7 +201,10 @@ impl ResourceHandler<ItemResource> for CrafterItems {
         if grid_stacks::cell_of(&*host, &one).is_none() {
             return Ok(0);
         }
-        let Some(e) = host.block_entity(self.level, p) else {
+        let Some(e) = host
+            .block_entity(self.level, p)
+            .filter(|e| !super::stacks::holds_unknown(&*host, *e, 0))
+        else {
             return Ok(0);
         };
         match e.set_item_slot(host, tx, 0, Some(one)) {

@@ -7,8 +7,9 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{
-    Compound, EntityRef, Hand, Host, HostTransaction, Identifier, ItemAfterVerticalCollisionEvent,
-    ItemEntityRef, ItemKey, ItemStack, PlayerRef, ServerHost, Tag,
+    BlockEntityItemError, BlockEntityRef, Compound, EntityRef, Hand, Host, HostTransaction,
+    Identifier, ItemAfterVerticalCollisionEvent, ItemEntityRef, ItemKey, ItemStack, PlayerRef,
+    ServerHost, Tag,
 };
 use create_engine::processing::Slot;
 
@@ -319,6 +320,15 @@ pub fn mark_progress(item: &mut Compound, id: &str, step: u32, progress: f32) {
     }
 }
 
+/// Whether slot `slot` of `e` holds an item the game doesn't know (its mod is gone). The game keeps
+/// it, but it can't be read, and a write would erase it.
+pub fn holds_unknown(host: &dyn Host, e: BlockEntityRef, slot: u32) -> bool {
+    matches!(
+        e.item_slot(host, slot),
+        Err(BlockEntityItemError::StackRejected(_))
+    )
+}
+
 impl ServerLevel<'_> {
     /// The first `n` item slots of the block entity at `pos`; None without a block entity with
     /// slots there.
@@ -340,8 +350,9 @@ impl ServerLevel<'_> {
     }
 
     /// Writes `changes` (slot, stack) into the block entity at `pos` in one transaction: whether
-    /// it committed. A refused write (or no block entity there) leaves every slot as it was; a
-    /// write of the stack a slot already holds is no refusal.
+    /// it committed. A refused write (or no block entity there) leaves every slot as it was, and
+    /// one over an unknown item ([`holds_unknown`]) is refused; a write of the stack a slot
+    /// already holds is no refusal.
     #[must_use]
     pub fn set_slots(&mut self, pos: [i32; 3], changes: &[(usize, Option<ItemStack>)]) -> bool {
         let Some(entity) = self.entity_at(pos) else {
@@ -350,6 +361,9 @@ impl ServerLevel<'_> {
         self.host
             .transaction(|host, tx| {
                 for (slot, stack) in changes {
+                    if holds_unknown(&*host, entity, *slot as u32) {
+                        return Err(());
+                    }
                     entity
                         .set_item_slot(host, tx, *slot as u32, stack.clone())
                         .map_err(|_| ())?;

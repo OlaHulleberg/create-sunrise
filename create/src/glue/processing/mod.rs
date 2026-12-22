@@ -281,11 +281,16 @@ pub(crate) fn spill_removed(
         .and_then(super::super::world::level_index_for_key);
     match machine_spill(event.state, dim, pos) {
         Some(Spill::Throw { eyes, stacks }) => {
-            // The overflow's slots drop here, from the fake player, not where the block stood.
-            event.effects.set_keep_contents(true);
-            let overflow = (0..event.entity.item_slots() as u32)
-                .filter_map(|i| event.entity.copy_item_slot(i))
-                .collect::<Vec<_>>();
+            // The overflow's slots drop here, from the fake player, not where the block stood; but
+            // an item the game doesn't know only the game can drop, so it then drops them all.
+            let (entity, slots) = (event.entity, 0..event.entity.item_slots() as u32);
+            let mut overflow: Vec<_> = slots.clone().map(|i| entity.copy_item_slot(i)).collect();
+            let known = |i| overflow[i as usize].is_some() || entity.item_slot(i).is_none();
+            if slots.clone().all(known) {
+                event.effects.set_keep_contents(true);
+            } else {
+                overflow.clear();
+            }
             let mut throw = |stack| {
                 let Some([power, angle]) = level.with_random(|r| [r.next_float(), r.next_float()])
                 else {
@@ -304,7 +309,7 @@ pub(crate) fn spill_removed(
                     throw(stack);
                 }
             }
-            for stack in overflow {
+            for stack in overflow.into_iter().flatten() {
                 throw(stack);
             }
         }

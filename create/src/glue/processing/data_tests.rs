@@ -919,7 +919,7 @@ fn an_arm_takes_a_deployer_s_overflow_then_its_hand() {
             let mut take = |n| take_for_test(&mut s.level(), OVER, n);
             assert_eq!(take(2), Some((mine.clone(), 2)));
             assert_eq!(take(64), Some((mine, 3)));
-            assert_eq!(slots_of(s), over[1..], "the ones after move up");
+            assert_eq!(slots_of(s), over[1..], "it is out of the list");
             let mut take = |n| take_for_test(&mut s.level(), OVER, n);
             assert_eq!(take(64), Some((COAL.to_owned(), 64)));
             assert_eq!(take(64), Some((FLOUR.to_owned(), 1)));
@@ -929,6 +929,145 @@ fn an_arm_takes_a_deployer_s_overflow_then_its_hand() {
             assert_eq!(take(64), None);
         },
     );
+}
+
+/// Takes everything out of the deployer at `OVER` as an arm does, or as a hopper does: what came.
+fn emptied(s: &mut TestServer, arm: bool) -> Vec<(String, u32)> {
+    use crate::platform::HostTransaction as _;
+    let mut out = Vec::new();
+    for _ in 0..20 {
+        if arm {
+            let took = crate::glue::logistics::arms::take_for_test(&mut s.level(), OVER, 64);
+            out.extend(took.map(|(id, n)| (id, u32::from(n))));
+            continue;
+        }
+        let level = s.level().level;
+        let handler = super::deployer::DeployerItems {
+            level,
+            dim: 0,
+            pos: OVER,
+        };
+        let Some(resource) = handler.resource(s, 0) else {
+            continue;
+        };
+        let host: &mut dyn crate::platform::ServerHost = s;
+        let n = host
+            .transaction(|host, tx| handler.extract_at(host, tx, 0, &resource, 5))
+            .unwrap();
+        out.push((stacks::id(s, &resource.to_stack(1).unwrap()), n));
+    }
+    let mut sum = std::collections::BTreeMap::new();
+    for (id, n) in out {
+        *sum.entry(id).or_insert(0) += n;
+    }
+    sum.into_iter().collect()
+}
+
+/// A stack is taken from the slot it stands in, whatever is before it (#1340).
+#[test]
+fn a_deployer_s_overflow_with_gaps_is_taken_once() {
+    over_a_belt(
+        "a_deployer_s_overflow_with_gaps_is_taken_once",
+        DEPLOYER,
+        |s| {
+            s.container(OVER, DEPLOYER, super::deployer::OVERFLOW_SLOTS);
+            with_world(|w| w.dims[0].deployers.insert(OVER, Default::default()));
+            for arm in [true, false] {
+                for unknown in [None, Some(0), Some(1)] {
+                    let stacks = [
+                        (3, s.stack(COAL, 7)),
+                        (5, s.stack(FLOUR, 11)),
+                        (8, s.stack(IRON, 13)),
+                    ];
+                    for (slot, stack) in stacks {
+                        s.put_slot(OVER, slot, Some(stack));
+                    }
+                    s.unknown_slots = unknown.map(|i| (OVER, i)).into_iter().collect();
+                    let expected =
+                        [(FLOUR, 11), (COAL, 7), (IRON, 13)].map(|(id, n)| (id.to_owned(), n));
+                    assert_eq!(emptied(s, arm), expected, "arm {arm}, unknown {unknown:?}");
+                    assert_eq!(emptied(s, arm), [], "arm {arm}, unknown {unknown:?}");
+                    assert_eq!(s.unknown_slots.len(), usize::from(unknown.is_some()));
+                }
+            }
+        },
+    );
+}
+
+/// An item of a mod that is gone stays in its slot when more comes, and what finds no slot drops.
+#[test]
+fn a_deployer_s_overflow_grows_around_an_unknown_item() {
+    over_a_belt(
+        "a_deployer_s_overflow_grows_around_an_unknown_item",
+        DEPLOYER,
+        |s| {
+            s.container(OVER, DEPLOYER, super::deployer::OVERFLOW_SLOTS);
+            with_world(|w| w.dims[0].deployers.insert(OVER, Default::default()));
+            s.unknown_slots.insert((OVER, 1));
+            s.put_slot(OVER, 4, Some(s.stack(COAL, 7)));
+            s.dropped_stacks.clear();
+            let more = vec![s.stack(FLOUR, 2); 10];
+            super::deployer::add_overflow(&mut s.level(), OVER, more);
+            assert!(s.unknown_slots.contains(&(OVER, 1)));
+            assert_eq!(s.dropped_stacks.len(), 1);
+            let expected = [(FLOUR, 18), (COAL, 7)].map(|(id, n)| (id.to_owned(), n));
+            assert_eq!(emptied(s, false), expected);
+        },
+    );
+}
+
+/// No machine writes over an item it can't read.
+#[test]
+fn nothing_is_written_over_an_unknown_item() {
+    machines("nothing_is_written_over_an_unknown_item", |s| {
+        s.unknown_slots.insert((BASIN_AT, 2));
+        let ingots = s.stack(IRON, 3);
+        let changes = [(0, Some(ingots.clone())), (2, None)];
+        assert!(!s.level().set_slots(BASIN_AT, &changes));
+        assert_eq!(s.barrel_slot(BASIN_AT), None, "all or nothing");
+        assert!(s.unknown_slots.contains(&(BASIN_AT, 2)));
+        assert!(s.level().set_slots(BASIN_AT, &changes[..1]));
+        assert_eq!(s.barrel_slot(BASIN_AT), Some(&ingots));
+    });
+}
+
+/// A depot's stack a step on in its assembly, and a depot emptied by hand, beside such an item.
+#[test]
+fn a_depot_with_an_unknown_item_loses_nothing() {
+    machines("a_depot_with_an_unknown_item_loses_nothing", |s| {
+        use create_engine::depot;
+        use create_engine::sequenced::{Assembly, Step};
+        const AT: [i32; 3] = [14, 64, 2];
+        s.container(AT, EJECTOR, depot::SLOTS);
+        let ingots = s.stack(IRON, 5);
+        s.put_slot(AT, 0, Some(ingots.clone()));
+        s.unknown_slots.insert((AT, 1));
+        let step = Step {
+            kind: "create:pressing".into(),
+            with: None,
+            fluid: None,
+            keep_held: false,
+            time: 0,
+        };
+        let assembly = Assembly {
+            id: "test:sheet".into(),
+            ingredient: vec![IRON.into()],
+            transitional: FLOUR.into(),
+            steps: vec![step.clone(), step],
+            loops: 1,
+            results: Vec::new(),
+        };
+        let held = depot::Held::put_by_player(0, false, depot::Side::North);
+        super::sequenced_step_on_depot(&mut s.level(), AT, 5, held, &assembly, None);
+        assert_eq!(s.barrel_slot(AT), Some(&ingots));
+
+        s.join(PLAYER);
+        let up = crate::platform::Direction::Up;
+        crate::glue::logistics::depot::use_depot(&mut s.level(), AT, up, PLAYER, true);
+        assert_eq!(s.barrel_slot(AT), None);
+        assert_eq!(s.carried(PLAYER), [(IRON.to_owned(), 5)]);
+        assert!(s.unknown_slots.contains(&(AT, 1)));
+    });
 }
 
 /// Up to 0.2.6 a hand an arm had filled was saved under the arm's name for the stack.

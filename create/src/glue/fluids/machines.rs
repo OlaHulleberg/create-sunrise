@@ -420,7 +420,10 @@ fn fill_held(
                     .map_err(|_| ())?;
                 let outputs = create_engine::depot::OUTPUTS;
                 let slots: Vec<(u32, Option<ItemStack>)> = outputs
-                    .map(|i| (i as u32, entity.item_slot(&*host, i as u32).ok().flatten()))
+                    .filter_map(|i| {
+                        let i = i as u32;
+                        Some((i, entity.item_slot(&*host, i).ok()?))
+                    })
                     .collect();
                 let stacked = slots.iter().find(|(_, s)| {
                     s.as_ref().is_some_and(|s| {

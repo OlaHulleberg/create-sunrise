@@ -1,6 +1,6 @@
 //! Sand paper (`SandPaperItem`): used with a polishable item in the other hand (a
 //! `create:sandpaper_polishing` recipe's ingredient), it takes one into itself and is held for
-//! 32 ticks, then gives back the recipe's result and wears by one; let go early, it gives the
+//! 32 ticks, then gives back the recipe's result and wears; let go early, it gives the
 //! item back. Used on weathered or waxed copper it scrapes it as an axe would
 //! (`canPerformAction`: `AXE_SCRAPE`, `AXE_WAX_OFF`, which the decor port's copper does for
 //! axes). The item being polished is kept in the stack's custom data
@@ -17,8 +17,8 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::platform::{
-    BlockState, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
-    PlayerRef, ReleaseUsingEvent, ServerHost, Tag, UseAnimation, UseAnimationEvent,
+    BlockState, EquipmentSlot, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
+    ItemStack, PlayerRef, ReleaseUsingEvent, ServerHost, Tag, UseAnimation, UseAnimationEvent,
     UseDurationEvent, UseItemEvent, UseOnEvent,
 };
 
@@ -276,59 +276,55 @@ fn give_back(host: &mut dyn ServerHost, player: PlayerRef, finished: bool) -> Op
             .then_some((h, s))
             .filter(|(_, s)| polishing(&*host, s).is_some())
     })?;
-    let (worn, given) = if finished {
-        let wears = !super::creative(&*host, player);
-        let done = finish(&*host, &paper, wears)?;
-        (Some(done.paper), done.result)
-    } else {
-        (None, polishing(&*host, &paper)?)
-    };
-    let mut paper = paper;
-    set_custom(&mut paper, &[(POLISHING, None)]);
-    if !set_held(host, player, hand, Some(paper.clone())) {
+    let done = finish(&*host, &paper)?;
+    if !set_held(host, player, hand, Some(done.paper)) {
         return None;
     }
     // The item goes back while the paper is still in the hand, so not into the hand of one that
     // breaks now.
-    super::give_back(host, player, given);
-    match worn {
-        Some(worn) if set_held(host, player, hand, worn.clone()) => worn,
-        _ => Some(paper),
+    super::give_back(host, player, if finished { done.result } else { done.item });
+    if finished {
+        wear(host, player, hand);
+    }
+    held(&*host, player, hand)
+}
+
+/// [`give_back`] of a finished polish for the player `uuid`.
+#[cfg(test)]
+pub(crate) fn finish_for_test(host: &mut dyn ServerHost, uuid: u128) -> Option<ItemStack> {
+    let player = host.player(uuid).unwrap();
+    give_back(host, player, true)
+}
+
+/// `hurtAndBreak(1)` on the paper in `player`'s `hand`, as the game wears any item: not in
+/// Creative, Unbreaking may spare it, and one that breaks is heard.
+fn wear(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) {
+    let slot = match hand {
+        Hand::Main => EquipmentSlot::MainHand,
+        Hand::Off => EquipmentSlot::OffHand,
+    };
+    if let Some(living) = host.living(player.entity()) {
+        living.hurt_and_break(host, slot, 1);
     }
 }
 
 /// A polish finished ([`finish`]).
 pub(crate) struct Finished {
-    /// The worn paper, none when it broke.
-    pub paper: Option<ItemStack>,
+    /// The paper without it, not worn yet (`hurtAndBreak(1)` comes once the result is given).
+    pub paper: ItemStack,
     /// What was polished, and what it became.
     pub item: ItemStack,
     pub result: ItemStack,
 }
 
-/// `SandPaperItem.finishUsingItem` on `paper` holding an item, worn by one if it `wears`; None for
-/// any other stack.
-pub(crate) fn finish(
-    host: &dyn crate::platform::Host,
-    paper: &ItemStack,
-    wears: bool,
-) -> Option<Finished> {
+/// `SandPaperItem.finishUsingItem` on `paper` holding an item; None for any other stack.
+pub(crate) fn finish(host: &dyn crate::platform::Host, paper: &ItemStack) -> Option<Finished> {
     if !IDS.contains(&paper.item().name(host).as_str()) {
         return None;
     }
     let item = polishing(host, paper)?;
     let mut paper = paper.clone();
     set_custom(&mut paper, &[(POLISHING, None)]);
-    // `hurtAndBreak(1)`: eight uses.
-    let damage = paper.damage() + 1;
-    let paper = if !wears {
-        Some(paper)
-    } else if damage < 8 {
-        paper.set_damage(damage);
-        Some(paper)
-    } else {
-        None
-    };
     Some(Finished {
         paper,
         result: polished(host, &item).unwrap_or_else(|| item.clone()),
@@ -397,19 +393,7 @@ fn scrape(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     if !lv.set_state(event.pos, next, super::super::server::update_all()) {
         return None;
     }
-    if !super::creative(&*lv.host, player) {
-        let mut paper = event.stack.clone();
-        let damage = paper.damage() + 1;
-        let paper = if damage >= 8 {
-            None
-        } else {
-            paper.set_damage(damage);
-            Some(paper)
-        };
-        if !set_held(lv.host, player, event.hand, paper) {
-            return Some(InteractionResult::Fail);
-        }
-    }
+    wear(&mut *lv.host, player, event.hand);
     let pitch = {
         let r = lv
             .level

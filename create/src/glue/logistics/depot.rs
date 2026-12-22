@@ -113,7 +113,8 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
 
     fn take_contents(&mut self) -> Option<Vec<Self::Stack>> {
         let stacks = items::slots(self.lv, self.pos, depot::SLOTS as u32)?;
-        let clear: Vec<_> = (0..depot::SLOTS).map(|i| (i, None)).collect();
+        let held = (0..depot::SLOTS).filter(|&i| stacks[i].is_some());
+        let clear: Vec<_> = held.map(|i| (i, None)).collect();
         if !self.lv.set_slots(self.pos, &clear) {
             return None;
         }
