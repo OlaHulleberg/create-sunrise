@@ -1453,11 +1453,10 @@ pub(in crate::glue) fn use_observer(
     Some(InteractionResult::Success)
 }
 
-/// `TrackBlockEntity.read`, then `validateConnections`. A track loaded with its chunk draws the
-/// curves its data lists and no others, each kept by both its ends ([`tracks::keeps_curve`]); one
-/// that isn't, or one the railway had and it no longer lists, goes and its column is written
-/// again. A track that was `placed` takes the curves its other end takes
-/// ([`tracks::take_placed_curve`]).
+/// `TrackBlockEntity.read`, then `validateConnections`: the curves its data lists are kept by the
+/// one rule for them ([`tracks::keep_curve`]). A track loaded with its chunk, or changed by
+/// `/data`, draws those and no others; one that isn't kept, or one the railway had and it no
+/// longer lists, goes and its column is written again. A track that was `placed` adds them.
 /// A printed track's copy of a curve drawn from the other end (`Primary` false) joins it there.
 fn load_track(
     lv: &mut ServerLevel<'_>,
@@ -1473,24 +1472,33 @@ fn load_track(
     let listed = tag.get(&CONNECTIONS.into());
     let mut left = Vec::new();
     let mut curves = Vec::new();
-    for c in saved::curves_of(listed).into_iter().map(|c| c.read_at(pos)) {
-        let keep = if placed {
-            tracks::take_placed_curve(lv, &c)
-        } else {
-            tracks::keeps_curve(lv, pos) && tracks::keeps_curve(lv, c.to)
-        };
-        if keep {
+    let mut joined = Vec::new();
+    let lists: Vec<_> = saved::curves_of(listed)
+        .into_iter()
+        .map(|c| c.read_at(pos))
+        .collect();
+    let unsure = if placed {
+        Vec::new()
+    } else {
+        tracks::drawn_unlisted(lv, pos, &lists)
+    };
+    let ends = |c: &create_engine::track_curves::Saved| [(c.from, c.axes[0]), (c.to, c.axes[1])];
+    for c in lists {
+        if tracks::keep_curve(lv, ends(&c), Some(true), placed) {
             curves.push(c);
         } else {
             left.push(c.to);
         }
     }
+    let ask: Vec<_> = unsure.iter().map(|c| (c.from, c.to)).collect();
+    curves.extend(unsure);
     // A curve printed from its other end: that track holds it once both are there.
     for c in saved::secondaries_of(listed)
         .into_iter()
         .map(|c| c.read_at(pos))
     {
-        if tracks::take_placed_curve(lv, &c) {
+        if tracks::keep_curve(lv, ends(&c), Some(true), placed) {
+            joined.push(c.to);
             curves.push(c.secondary());
         }
     }
@@ -1513,6 +1521,10 @@ fn load_track(
             }
         } else {
             left.extend(have.load(pos, curves));
+            have.unsure.extend(ask.iter().copied());
+        }
+        for from in joined {
+            w.mark_unsaved(dim, from);
         }
         if !placed && !left.is_empty() {
             w.mark_unsaved(dim, pos);
@@ -1530,6 +1542,9 @@ fn load_track(
             );
         }
     });
+    if !ask.is_empty() {
+        tracks::validate(lv, vec![pos]);
+    }
 }
 
 #[cfg(test)]

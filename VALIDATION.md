@@ -9,13 +9,73 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Curves printed in 0.2.6 were lost when 0.2.7 opened the world (branch `fix/old-curves`, #1323, #1315), in game on Dev `814d486`
+
+What 0.2.6 writes, dumped from worlds it saved (`/root/orch/rig-fxold`, `mk26.py`, `mkh.py`, `mkc.py`, `dumpw.py`; single player and a server alike):
+
+| Curve | The drawing track's `Connections` | Its `Curves` (what it draws) | `railway.nbt` | Far end |
+| --- | --- | --- | --- | --- |
+| Laid | yes | yes | yes | holds curves |
+| Printed to a plain track outside the print | yes | yes | in one print of two | plain |
+| Printed, its other end later and in another column | **no** | yes | yes | holds curves |
+| Broken by a wrench or pickaxe on the curve, or by its near end | no | no | no | plain |
+| Broken by its far end | no | no | in some | none |
+| The same, a plain track set there at once | no | no | in some | plain |
+| Still in `railway.nbt`, opened and closed again by 0.2.6, which brings it back | no | yes | yes | none, or plain |
+| The same, another curve then laid from its junction | yes | yes | yes | none, or plain |
+
+- **Cause.** #1312's rule dropped every loaded curve with an end that doesn't hold curves; a print's plain far track is one in worlds up to 0.2.6.
+- **Second cause.** The third row: when a print's other end joined a curve to a track in another column, that track's column wasn't written again. 0.2.7 lost those at
+  the next opening too, and a world of 0.2.6 opened with it lost them as "no longer listed". This is the one curve of the x -2..12 print that #1312's plays called "not joined".
+- **Now.** One rule (`curve_fate` in the engine, `tracks::keep_curve`) for a curve from a save, a print, a structure template or `/data`, asked again as each column comes in:
+  a listed curve between a track holding curves and a plain one along it stays and the plain one is made to hold it; one that isn't listed goes; so does one
+  with no track at an end or a track across it. While an end's column or the drawing track's data isn't in, it stays.
+- Two kinds only an older version's world has are kept too, found by the review: a listed curve to a plain diagonal or slope (Create compares the axes with their lengths and drops
+  it as it is printed, and so do we; 0.2.6 kept it), and a listed one between two plain tracks (`/setblock` with its data; both are made to hold it).
+- A curve joined by a later print is written into its track's data. In older worlds it is taken from the track's `Curves`, and stays only if both its ends hold curves.
+- `/data merge` goes by the same rule as a load (#1315): the curves the data no longer lists go.
+- **Kept though it was broken once:** the last row with a plain far end is the same data as a print's, and a curve 0.2.6 brought back between two tracks that both hold
+  other curves is the same data as the third row's. 0.2.6 had both in the world, drawn and usable, when it was saved. Create reads a listed curve without checking it, too.
+  The same goes for a game killed after the far end's column was written without the curve and before the near one's, if a plain track is left at the far end.
+
+Played in survival worlds that the 0.2.6 release build saved, copied and opened three times each; "cut" is the 0.2.7 release build (`8a088bab`):
+
+| Scene | Cut, server | Fix, single player | Fix, server |
+| --- | --- | --- | --- |
+| 22 curves, 8 of them printed, two junctions with a curve broken by its far end (one with a plain track set there) (`px.py SRC=A`): live, items, track data, `railway.nbt`, far ends | 15 of 22 curves left (two openings) | 22 of 22 at every step, 33 of 33 checks | the same |
+| A train built there with the fix, sent over a printed curve and back (`tr.py`) | | arrives both ways | the same |
+| Curves broken in 0.2.6 by a wrench and by a pickaxe on the curve, and by the far end with a plain track set there (`SRC=HA`) | | stay gone, the others kept, 21 of 21 | the same |
+| Two more broken by their far ends, plain tracks set there, all still in `railway.nbt` (`SRC=HC`) | | stay gone | the same |
+| That world opened and closed once more by 0.2.6, which brought them back (`SRC=HD`) | | gone | the same |
+| Opened from far off, the ends' columns coming in apart (`edge.py`, `edge2.py`) | | all 22 kept | the same |
+| `/data merge` of a curve onto a plain far end (`dat.py`) | 1 of 6 on #1312 | 6 of 6 | 6 of 6 |
+| `/data merge` naming one of two curves: the other goes (`dat2.py`) | | 7 of 7 | 7 of 7 |
+| #1312's scenes: `j305.py`, `jp.py` | | 20 of 20, 20 of 20 (the x -2..12 print now has all four) | the same |
+
+In `HC` and `HD` 0.2.6 had saved 10 tracks lying about from the breaks (6 stacks on the server, 7 in single player). They were there at each opening, no more and no fewer stacks; the "no
+items" check counts them as 3 of its 21. No track items lay about in any other world. No panics. The curves and breaks were made in survival; the opened worlds were looked at in creative.
+
+Tests: the rule for every pair of ends, listed, not listed and not read yet; ten kinds of curve in all six orders in which the two columns and the railway's file
+can come in; `/data` replacing a track's curves; a curve joined by a later print, its data as written and as an older version left it, either column first.
+#1312's `a_curve_s_ends_keep_it_whichever_comes_in_first` had a row that expected a listed curve to a plain track along it to go. That was this bug: it now expects it to
+stay, and a new row has a plain track across it. A placed curve to a plain diagonal goes, and one laid
+again where an unsure one went is saved. Each of fifteen parts of the fix taken out alone makes a test fail.
+
+Checks, on the final code (the rebase onto #1319 included): `sunrise-mod check`, fmt and clippy clean; 1611 mod, 2074 engine, 76 `create-data` and 173 `create-fuzz` tests pass. The played build is the same railway code before that rebase.
+
+After the review: four worlds the reviewer made on 0.2.6 opened with the final code. The one with 21 curves (plain diagonals and slopes included) keeps 21 of 21 through three openings, the second one
+killed after a save; the one with a `/setblock` curve between two plain tracks keeps it through two. Both in single player and on a server with a joined client, live and on disk, no track items lie about.
+
+**Not played:** addon track materials, a curve to a portal's track, a print into a column that isn't loaded, a game killed between two column writes. A curve in the third row that is its track's only listed one and isn't in `railway.nbt` is lost, as 0.2.6 loses it
+at its own next opening (by reading).
+
 ## Items with data of their own under a belt's machines (branch `fix/belt-named-items`, #1327), in game on Dev `814d486`
 
 **Cause.** A belt names a stack by its item and its data. `spout_on_belt` looked ordinary filling recipes, bottles and buckets up by that whole name, so a named, worn, enchanted or dyed item passed.
 The same fault was found in:
 
 - **Item drains:** a named bucket or honey bottle went across full (`drain::contents`). Potions were read right.
-- **Deployers given their tool by an arm:** the hand kept the whole name as the item's id, so named or worn sand paper polished nothing, and an arm never took such a tool back.
+- **Deployers given their tool by an arm:** the hand kept the whole name as the item's id, so named or worn sand paper polished nothing.
   Arms go through the same insert and extract rules as the deployer's item handler now.
 - **Blaze burners:** fuel with any component was refused, from an arm or a hand. `tryUpdateFuel` looks at the item alone.
 - **A deployer's filter** was asked about the item without its data, so an attribute filter could not tell a named one.

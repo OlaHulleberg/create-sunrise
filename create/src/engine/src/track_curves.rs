@@ -188,6 +188,49 @@ impl Saved {
     }
 }
 
+/// What stands at an end of a curve that a save, a print or `/data` gives a track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveEnd {
+    /// A track that holds curves (`HAS_BE`, or a portal's).
+    Holds,
+    /// A plain track along the curve's axis there.
+    Plain,
+    /// Its column isn't in yet.
+    Away,
+    /// Anything else.
+    Gone,
+}
+
+/// What becomes of such a curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveFate {
+    /// It stays, for now where an end or the data is still to come.
+    Stays,
+    /// It stays, and its plain ends, the first, the second or both, are made to hold it.
+    Turns([bool; 2]),
+    /// It goes without dropping.
+    Goes,
+}
+
+/// `TrackBlockEntity.validateConnections` for a curve between `ends`, asked again as each end's
+/// column comes in. `listed`: whether the data of the track that draws it lists it, None while
+/// that is still to be read. A curve only the railway's file has was broken in a version that
+/// didn't save the railway after it: Create's repair of a plain end is for a listed one alone.
+/// Older versions also kept a listed curve between two plain tracks (`/setblock` with its data).
+pub fn curve_fate(ends: [CurveEnd; 2], listed: Option<bool>) -> CurveFate {
+    use CurveEnd::{Away, Gone, Plain};
+    if ends.contains(&Gone) {
+        return CurveFate::Goes;
+    }
+    let plain = ends.map(|e| e == Plain);
+    match listed {
+        _ if plain == [false; 2] => CurveFate::Stays,
+        Some(false) => CurveFate::Goes,
+        Some(true) if !ends.contains(&Away) => CurveFate::Turns(plain),
+        _ => CurveFate::Stays,
+    }
+}
+
 /// A dimension's curves by track block, and the blocks whose curves changed since clients were
 /// told.
 #[derive(Debug, Default)]
@@ -205,6 +248,9 @@ pub struct Curves {
     /// Each loaded track block holding a primary curve's `SmartBlockEntity` lazy tick (rate 100,
     /// `TrackBlockEntity`'s `setLazyTickRate`), for `lazyTick`'s fake track.
     pub lazy: HashMap<[i32; 3], SmartBlockEntity>,
+    /// Curves (from, to) the track at `from` drew when it was saved but didn't list, until both
+    /// ends are seen to hold them: not saved with it before.
+    pub unsure: HashSet<([i32; 3], [i32; 3])>,
     /// The tracks of `at` by column, kept with it.
     columns: HashMap<[i32; 2], HashSet<[i32; 3]>>,
 }
@@ -323,6 +369,7 @@ impl Curves {
                     .map(|o| (c.to, pos, o.curve.clone(), o.girder, o.material.clone()))
             };
             if let Some((from, to, curve, girder, material)) = primary {
+                self.unsure.remove(&(from, to));
                 self.fake
                     .extend(fake_track_along(&curve).into_iter().map(|p| (p, false)));
                 self.dropped.push(Saved {
@@ -367,6 +414,7 @@ impl Curves {
         for to in &gone {
             self.remove_curve(pos, *to);
         }
+        self.unsure.retain(|(from, _)| *from != pos);
         for s in listed {
             self.add(s);
         }
@@ -410,6 +458,7 @@ impl Curves {
             self.changed.push(here);
         }
         self.revision += 1;
+        self.unsure.remove(&(pfrom, pto));
         self.lazy
             .retain(|p, _| self.at.get(p).is_some_and(|l| l.iter().any(|c| c.primary)));
         Some(Saved {
@@ -455,6 +504,7 @@ impl Curves {
         let mut out: Vec<Saved> = self
             .tracks_in(cx, cz)
             .flat_map(|p| self.drawn_from(p))
+            .filter(|s| !self.unsure.contains(&(s.from, s.to)))
             .collect();
         out.sort_by_key(|s| (s.from, s.to));
         out
@@ -579,6 +629,41 @@ mod tests {
             girder: false,
             material: STOCK_MATERIAL.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_plain_end_holds_a_curve_only_its_track_s_data_lists() {
+        use CurveEnd::{Away, Gone, Holds, Plain};
+        use CurveFate::{Goes, Stays, Turns};
+        let all = [Some(true), Some(false), None];
+        let fates = |ends: [CurveEnd; 2]| {
+            let back = [ends[1], ends[0]];
+            all.map(|l| (curve_fate(ends, l), curve_fate(back, l)))
+        };
+        let same = |f| [(f, f); 3];
+        for other in [Holds, Plain, Away, Gone] {
+            assert_eq!(fates([Gone, other]), same(Goes));
+        }
+        let both = Turns([true; 2]);
+        assert_eq!(
+            fates([Plain, Plain]),
+            [(both, both), (Goes, Goes), (Stays, Stays)]
+        );
+        for [a, b] in [[Holds, Holds], [Holds, Away], [Away, Away]] {
+            assert_eq!(fates([a, b]), same(Stays));
+        }
+        assert_eq!(
+            fates([Holds, Plain]),
+            [
+                (Turns([false, true]), Turns([true, false])),
+                (Goes, Goes),
+                (Stays, Stays)
+            ]
+        );
+        assert_eq!(
+            fates([Away, Plain]),
+            [(Stays, Stays), (Goes, Goes), (Stays, Stays)]
+        );
     }
 
     #[test]
@@ -805,6 +890,25 @@ mod tests {
         c.remove_at([0, 0, 0]);
         check(&c);
         assert!(c.columns.is_empty() && c.at.is_empty());
+    }
+
+    #[test]
+    fn a_curve_laid_again_after_an_unsure_one_went_is_saved() {
+        let (a, b) = (turn().from, turn().to);
+        let goes: [fn(&mut Curves); 3] = [
+            |c| drop(c.remove_curve(turn().to, turn().from)),
+            |c| drop(c.remove_at(turn().from)),
+            |c| drop(c.remove_at(turn().to)),
+        ];
+        for go in goes {
+            let mut c = Curves::default();
+            c.add(turn());
+            c.unsure.insert((a, b));
+            assert_eq!(c.column(0, 0), vec![]);
+            go(&mut c);
+            c.add(turn());
+            assert_eq!(c.column(0, 0), vec![turn()]);
+        }
     }
 
     #[test]
