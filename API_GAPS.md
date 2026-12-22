@@ -372,8 +372,10 @@ API, and remove it once the API has it and the port uses it.
   data (`contraptions/landed_on.rs`). It does so for every block of the game's and Create's a structure lands on, as a
   second structure landing in the cell in the same tick hides the first one's block from the host too. Still lost: a
   furnace's stored experience, what another mod's block entity without slots would drop, and what one with slots held
-  if two structures landed on it in one tick. A block entity's `set_keep_contents(true)` can't be read back either, so another mod's block
-  that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
+  if two structures landed on it in one tick; and an item whose mod was removed (it can't be read, see "Carrying an item
+  whose mod was removed") where a block lands on one of its own kind: the port leaves it in the old block for the host to
+  drop, which the host only does where another kind of block stands at the tick's end. A block entity's
+  `set_keep_contents(true)` can't be read back either, so another mod's block that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
 - **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
   `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and

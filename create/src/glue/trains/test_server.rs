@@ -3102,6 +3102,10 @@ impl LevelDimensionBackend for TestServer {
         Some((MIN_Y, HEIGHT))
     }
 
+    fn level_in_world_bounds(&self, _: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        Some((MIN_Y..MIN_Y + HEIGHT).contains(&pos[1]))
+    }
+
     fn dimension_key_id(&self, key: DimensionKey) -> Option<&str> {
         match key {
             DimensionKey::OVERWORLD => Some("minecraft:overworld"),

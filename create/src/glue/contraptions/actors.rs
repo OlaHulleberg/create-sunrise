@@ -425,15 +425,24 @@ pub(super) fn take_slots(
     let stored: Slots = (0..slots)
         .map(|i| e.item_slot(&*lv.host, i).map_err(|_| ()))
         .collect::<Result<_, _>>()?;
+    empty_slots(lv, e, &stored)?;
+    Ok(stored)
+}
+
+/// Empties the slots of block entity `e` that `stored` has a stack of: all of them or none.
+pub(super) fn empty_slots(
+    lv: &mut ServerLevel<'_>,
+    e: crate::platform::BlockEntityRef,
+    stored: &[Option<ItemStack>],
+) -> Result<(), ()> {
     lv.host
         .transaction(|host, tx| {
-            for (i, _) in (0..slots).zip(&stored).filter(|(_, s)| s.is_some()) {
-                e.set_item_slot(host, tx, i, None).map_err(|_| ())?;
+            for (i, _) in (0..).zip(stored).filter(|(_, s)| s.is_some()) {
+                write_slot(host, tx, e, i, None)?;
             }
             Ok::<(), ()>(())
         })
-        .map_err(|_| ())?;
-    Ok(stored)
+        .map_err(|_| ())
 }
 
 /// Writes `stored` into up to `size` slots of block entity `e`, each stack to its own slot;

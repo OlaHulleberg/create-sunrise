@@ -274,6 +274,14 @@ pub(super) fn dropping(dim: usize) -> usize {
     })
 }
 
+/// A display or redstone link gone: the panels joined to it let go of it.
+fn link_replaced(dim: usize, pos: [i32; 3], old: Option<Block>, new: Option<Block>) {
+    let link = matches!(old, Some(Block::DisplayLink | Block::RedstoneLink));
+    if link && new != old && present() {
+        with(dim, |n| gauge::link_gone(n, pos));
+    }
+}
+
 impl Net {
     /// `getUnloadedLinkCount`.
     fn unloaded_links(&self, net: Network) -> usize {
@@ -939,6 +947,23 @@ impl Subsystem for Stock {
         LOADED.set(false);
     }
 
+    /// What lay on a cloth, a ticker's payments and categories and a gauge's other panels drop.
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        let Some(was) = block_of(old) else {
+            return true;
+        };
+        if shop::is_cloth(was) {
+            shop::block_moved(lv, pos, None);
+        }
+        link_replaced(lv.dim, pos, Some(was), None);
+        if ours(was) {
+            super::entity_data::gone(lv.dim, pos, was);
+            with(lv.dim, |n| n.removed(pos, was, true));
+            drop_gone(lv);
+        }
+        true
+    }
+
     fn block_changed(
         &self,
         dim: usize,
@@ -953,12 +978,7 @@ impl Subsystem for Stock {
         if block_of(old).is_some_and(shop::is_cloth) && super::keeps_contents(old, new, flags) {
             shop::clear_content(dim, pos);
         }
-        // A display or redstone link gone: the panels joined to it let go of it.
-        for link in [Block::DisplayLink, Block::RedstoneLink] {
-            if block_of(old) == Some(link) && block_of(new) != Some(link) && present() {
-                with(dim, |n| gauge::link_gone(n, pos));
-            }
-        }
+        link_replaced(dim, pos, block_of(old), block_of(new));
         let (o, n) = (
             block_of(old).filter(|b| ours(*b)),
             block_of(new).filter(|b| ours(*b)),
@@ -3457,6 +3477,46 @@ mod deployer_tests {
                     level_tick(&mut s.level());
                     assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), want);
                 }
+            },
+        );
+    }
+
+    /// A structure lands on them: a gauge drops its other panels, and one loses the link joined to
+    /// it, before the host tells of either.
+    #[test]
+    fn a_gauge_and_a_link_landed_on_go_at_once() {
+        use crate::glue::contraptions::{num, put_back_blocks};
+        use crate::glue::deployer_clicks::{place, run};
+        const GAUGE: &str =
+            "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
+        const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+        run(
+            "glue::stock::deployer_tests::a_gauge_and_a_link_landed_on_go_at_once",
+            &[(GAUGE, 0), (LINK, 0), ("minecraft:stone", 0)],
+            &["create:factory_gauge"],
+            |s| {
+                let link = [POS[0] + 2, POS[1], POS[2]];
+                place(s, POS, GAUGE);
+                place(s, link, LINK);
+                let mut panel = Panel::new(5);
+                panel
+                    .links
+                    .push(create_engine::stock::Input::new((link, 0), 1));
+                with(0, |n| n.gauges.insert((POS, 0), panel));
+                for slot in 1..3 {
+                    with(0, |n| n.gauges.insert((POS, slot), Panel::new(5)));
+                }
+                s.dropped.clear();
+                s.held_notices = Some(Vec::new());
+                let stone = num(s.state("minecraft:stone"));
+                assert!(put_back_blocks(&mut s.level(), &[(link, stone)]).contains(&link));
+                assert!(with(0, |n| n.gauges[&(POS, 0)].links.is_empty()));
+                assert!(put_back_blocks(&mut s.level(), &[(POS, stone)]).contains(&POS));
+                let fell = |s: &TestServer| s.dropped.iter().map(|d| d.1).collect::<Vec<_>>();
+                assert_eq!((with(0, |n| n.gauges.len()), fell(s)), (0, vec![2]));
+                s.release_notices();
+                level_tick(&mut s.level());
+                assert_eq!(fell(s), [2]);
             },
         );
     }

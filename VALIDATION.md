@@ -48,6 +48,41 @@ Not played: structures saved while they ride and landed after opening the world 
 
 Checks (Rust 1.99.1): the SDK check, formatting and Clippy pass; tests: mod 1682 and 4 (8 ignored), engine 2091 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
 
+### After review: items of a removed mod, and what two landings in one tick left (branch `fix/landing-2`)
+
+`0035e32c` (this branch before the review) against the fix, in single player and on a dedicated server with a joined client; a player in survival without effects. Script `p9b.py` in `/root/orch/rig-land9b`; items counted by id and
+number, on the ground and in the block that landed.
+
+| Case | `0035e32c` | Fix |
+| --- | --- | --- |
+| Planks land on a chest or barrel holding 3 items of a removed mod and 7 coal, the unknown ones in slot 0 or a later one; in single player also a furnace, brewing stand, campfire and shelf | the unknown items are gone, the rest drops | all drop |
+| Planks on such a depot; in single player also a basin | all drop | all drop |
+| Planks on a standing chest, barrel, depot or basin with an unknown item in slot 0, then stone in the same tick (`0035e32c` in single player only) | the chest's and barrel's unknown items are gone | all drop |
+| The same kind of block on each | the unknown items are gone; with one in slot 0, a depot's and basin's coal too | the unknown items are gone (API_GAPS.md), the rest drops |
+| A packager (3 packages) or repackager lands, then planks in the same tick | the packages are gone, and fall out of the next package block placed there | they drop once |
+| A stock ticker with 7 diamonds, 5 gold and a category filter, then planks | gone | drop once |
+| A chain conveyor with a chain and a package on it, then planks | both stay in the mod's data, the conveyor at the other end stays joined | both drop, the other end lets go |
+| A running schematicannon, then planks | the cannon is kept without a block, and the next one placed there gets its fuel | gone with its block |
+| Frogport, postbox, requester, table cloth with goods, then planks; brass funnel, smart chute, brass tunnel, smart pipe, content and track observer, threshold switch, deployer, depot, arm, basin, fluid tank | drop once | drop once |
+| A filled packager, repackager, frogport, postbox or ticker, then another of them, filled | the first one's drop, the second keeps its own | the same |
+| One landing, planks or its own kind, on each filled block above and on a gauge of three panels and a stock link (planks only) | drop once | drop once |
+| The ground and four landed blocks after a save and reopening, and after a kill | unchanged, but the packages and payments were gone before | unchanged, all there |
+
+A chest, barrel or depot with an item of a removed mod taken by a structure and refused by bedrock: that item drops as the block leaves (a structure can't carry it), the coal rides and drops, on both.
+
+The first row is a fault `0035e32c` brought in: main leaves another kind's landing to the game (by its code, not played here).
+
+In single player only: a furnace, brewing stand, campfire, shelf and basin with an unknown item; of the pairs, a deployer, depot, stopped cannon with items, arm, redstone link, basin and tank; one landing on anything but the package blocks, ticker, gauge and cloth. The rest was played in both modes, with the same results.
+A stock link or gauge isn't taken by a structure, on either build (its push reaction), so neither can land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
+
+By tests only: a block with an unknown item that can't be broken, a gauge losing the link joined to it, a cannon whose block goes in its own tick, stacks a block refuses back. Each part taken out fails its test, but for two that change nothing that shows: the guard
+in `empty_slots` against writing over an unknown item, as only slots that could be read are written, and `packages` answering that it handled the break.
+
+The first build played had one more line in `packages/carried.rs`, dropped as no test or scene needed it. On the final code the packager, repackager, frogport and postbox scenes, the pairs of filled ones and tickers, chains and the cannon,
+the funnel and the two landings on a standing holder were played again in both modes; the rest was not.
+
+Checks (Rust 1.99.1): the SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1691 and 4 (8 ignored), engine 2091 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
+
 ## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
 
 - **A deployer's overflow with a gap was doubled.** Hoppers and arms took from the list with its gaps closed and wrote back by position. Both now take from the slot the stack stands in, by one rule (`take_overflow`).

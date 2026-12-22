@@ -652,6 +652,54 @@ fn a_block_that_cannot_go_back_drops_its_item_once() {
     );
 }
 
+/// The host tells of the last block alone: nothing of the first is left to drop later or to go on
+/// without its block.
+#[test]
+fn a_block_another_lands_on_in_the_same_tick_drops_what_it_brought() {
+    in_world(
+        "a_block_another_lands_on_in_the_same_tick_drops_what_it_brought",
+        |s, case| {
+            for next in ["minecraft:stone", case.name] {
+                stand(s, case, A);
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(s, A, case.name, AIR);
+                tick(s);
+                s.dropped_items.clear();
+
+                s.held_notices = Some(Vec::new());
+                let first = [(B, super::num(s.state(case.name)))];
+                let written = super::put_back_blocks(&mut s.level(), &first);
+                assert!(written.contains(&B), "{}", case.name);
+                actors::release_storage(&mut s.level(), KEY, |o| add(B, o), |_| true);
+                let brought = (case.held)(s, B);
+                assert!(brought.is_some(), "{}", case.name);
+                let then = [(B, super::num(s.state(next)))];
+                let written = super::put_back_blocks(&mut s.level(), &then);
+                assert!(written.contains(&B), "{next} on {}", case.name);
+                s.release_notices();
+                tick(s);
+                filters::drop_gone(&mut s.level());
+                let known = |i: &&str| case.drops.contains(i);
+                let mut fell: Vec<_> = items(s).into_iter().filter(known).collect();
+                fell.sort_unstable();
+                let mut want = case.drops.to_vec();
+                want.sort_unstable();
+                assert_eq!(fell, want, "{next} on {}", case.name);
+                let left = (case.held)(s, B);
+                assert_ne!(left, brought, "{next} on {}", case.name);
+                assert!(
+                    left.is_none() || next == case.name,
+                    "{}: {left:?}",
+                    case.name
+                );
+                clear_at(s, next, B);
+                crate::glue::settle_unheard(&mut s.level());
+            }
+        },
+    );
+}
+
 #[test]
 fn a_cart_brings_back_what_its_blocks_held() {
     in_world("a_cart_brings_back_what_its_blocks_held", |s, case| {
