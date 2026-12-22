@@ -1244,8 +1244,11 @@ pub fn take_along(
         before: stood.left,
         ..*s
     };
-    // What goes up or down a tick at a time carries them as Create has it.
-    let goes = sideways || hopped || length(sub(s.contact_point_motion(from), step)) > STILL;
+    // What goes up or down a tick at a time carries them as Create has it: they fall with it. After a
+    // way of many ticks they stood still instead, and it is gone from under them.
+    let stays = step[1] < -SLOWS && body.moved[1].abs() <= STILL;
+    let goes =
+        sideways || hopped || stays || length(sub(s.contact_point_motion(from), step)) > STILL;
     let was = Structure {
         at: stood.left.0,
         rotation: stood.left.1,
@@ -3576,6 +3579,10 @@ mod tests {
         }
         // A tick at a time Create's rules do.
         assert_eq!(taken(false, 0.0, 50.0, 50.0, 50.49), None);
+        assert_eq!(taken(false, -0.49, 50.0, 50.0, 49.51), None);
+        assert_eq!(taken(false, 0.0, 50.0, 50.0, 49.97), None, "it sets off");
+        // Unless they stood still in theirs, as after a way of many.
+        assert!(taken(false, 0.0, 50.0, 50.0, 49.51).is_some_and(|up| (up - 0.5).abs() < 1.0e-3));
         // Unless their own went to a hop.
         assert!(taken(true, 0.0, 50.0, 50.0, 49.51).is_some_and(|up| (up - 0.5).abs() < 1.0e-3));
         // Who jumps off a slower one does.
