@@ -60,8 +60,11 @@ In every later run, both modes, nothing lay there.
 The branch's columns (35 checks a mode, 34 right), the single-player clicks and the toolbox were played on the final code, rebased on #1298. The server clicks, the broken gantry shaft and the
 screenshots are from builds before the rebase, the screenshots also from before the train change. Main is `10e1b3ee`.
 
-Not played: carts, a real shop order from a landed shop, a landing that is refused, goods put on by hand before a ride (they were set with the block, except the ingot above), other structures than the five (clockwork and windmill bearings, elevators),
-the Nether. A clipboard whose landing is refused drops without its text, as in Create. A named chest or barrel on a cart probably loses its name (read in the code only).
+The independent review also played, in survival (some runs with damage resistance): a minecart with cloths, a toolbox, a ticker and a named chest (landed, reopened, killed riding, killed landed; server); refused landings
+with every item counted by id, each there once (both modes); buying from a shop before and after it landed, its ticker aboard (single player) or on the ground (server); a clock, an elevator and a windmill.
+
+Not played: the Nether, a shop with its ticker in another dimension, a save from the released 0.2.6, a gauge's other panels on a refused landing (the bearing didn't pick the gauge up).
+A clipboard whose landing is refused drops without its text, as in Create. A named chest on a cart loses its name, on main too (#1322). A cloth set down with only air below is lost, its goods drop (#1324).
 
 Tests: each part taken out fails its tests: a cloth's taking (8) and landing (10), its turn (1), its ticker's place (3), what drops when the landing is refused: a cloth's goods, the ticker's and gauge's, the
 placard's, the copycat's (2 each), a toolbox on a structure (1) and on a cart (1), a train's blocks given what they hold as they land (1).

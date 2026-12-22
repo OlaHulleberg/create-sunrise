@@ -348,10 +348,14 @@ fn full_shulker(s: &TestServer) -> ItemStack {
 /// A shop looking west that sells for the ticker at `ticker`, as its block entity saves it.
 fn shop(s: &TestServer, ticker: [i32; 3]) -> Tag {
     let sold = Tag::compound([
-        ("item", nbt(s, &named(s, "create:filter"))),
+        ("item_stack", nbt(s, &named(s, "create:filter"))),
         ("count", Tag::Int(3)),
     ]);
-    let order = Tag::compound([("stacks", Tag::List(vec![sold]))]);
+    let stacks = Tag::compound([("entries", Tag::List(vec![sold]))]);
+    let order = Tag::compound([
+        ("ordered_stacks", stacks),
+        ("ordered_crafts", Tag::List(Vec::new())),
+    ]);
     let shop = [
         ("Order", order),
         ("Address", Tag::String("Depot".into())),
