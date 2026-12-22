@@ -949,9 +949,36 @@ pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
     .unwrap_or_default();
     let any = !dropped.is_empty();
     for s in dropped {
+        take_up_both_ends(lv, &s);
         spawn_curve_items(lv, &s);
     }
     any
+}
+
+/// Curve `s` was taken up: no data of a track at its ends lists it any more. A column that was
+/// away is loaded for that, as `removeInboundConnections` and `removeConnection` load it, and
+/// its curve goes again as it comes in.
+fn take_up_both_ends(lv: &mut ServerLevel<'_>, s: &Saved) {
+    let dim = lv.dim;
+    let laid = |w: &mut create_engine::world::CreateWorld| {
+        w.dims[dim].track_curves.connected(s.from, s.to)
+    };
+    if with_world(laid) != Some(false) {
+        return;
+    }
+    let ends = [s.from, s.to];
+    crate::glue::contraptions::load_columns(lv, &ends.map(|p| (p, 0)));
+    for p in ends {
+        if lv.is_loaded(p) {
+            crate::glue::ensure_column_in(lv, [p[0] >> 4, p[2] >> 4]);
+        }
+    }
+    crate::glue::load_entities(lv);
+    with_world(|w| {
+        w.dims[dim].track_curves.remove_curve(s.from, s.to);
+        w.mark_unsaved(dim, s.from);
+        w.mark_unsaved(dim, s.to);
+    });
 }
 
 /// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing. The
@@ -2003,9 +2030,7 @@ pub fn curve_destroy_message(
     else {
         return;
     };
-    for end in [pos, key] {
-        crate::glue::persist::mark_pos_unsaved(dim, end);
-    }
+    take_up_both_ends(&mut lv, &removed);
     let creative = items::creative(&*lv.host, player);
     let at = sound.map(|v| f64::from(v) + 0.5);
     if wrench {

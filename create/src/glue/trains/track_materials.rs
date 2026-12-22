@@ -1940,6 +1940,70 @@ mod tests {
         );
     }
 
+    /// #1316: a curve goes with its far end while the track that draws it is in a chunk that isn't
+    /// loaded: that chunk is loaded for it, and its data doesn't bring the curve back to a track
+    /// that stands at the far end by then. One laid again meanwhile stays.
+    #[test]
+    fn a_curve_taken_up_from_its_far_end_is_gone_from_the_track_that_draws_it() {
+        use crate::glue::entity_data::{note_loaded, read_keys};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [8, 64, 0];
+        const B: [i32; 3] = [16, 64, 8];
+        material_world(
+            "glue::trains::track_materials::tests::a_curve_taken_up_from_its_far_end_is_gone_from_the_track_that_draws_it",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                s.place(A, &stock("xo", true));
+                s.place(B, &stock("zo", true));
+                s.set_entity_kind(A, id);
+                let laid = curve(STOCK_MATERIAL, false).read_at(A);
+                assert_eq!(laid.to, B);
+                let data = Compound::from([
+                    (
+                        "Connections".into(),
+                        saved::curves_to_nbt(std::slice::from_ref(&laid)),
+                    ),
+                    ("create:fields".into(), Tag::Byte(1)),
+                ]);
+                s.entity_data.insert(A, data.clone());
+                let level = s.level().level;
+                for again in [false, true] {
+                    with_world(|w| w.dims[0] = Default::default());
+                    crate::glue::forget_columns();
+                    s.dropped.clear();
+                    s.unloaded.insert([0, 0]);
+                    with_world(|w| {
+                        let c = &mut w.dims[0].track_curves;
+                        c.add(laid.clone());
+                        c.remove_at(B);
+                        if again {
+                            c.add(laid.clone());
+                        }
+                    });
+                    // What the chunk brings once it is loaded.
+                    note_loaded(level, A, create_engine::Block::Track, data.clone());
+                    tracks::drop_curves(&mut s.level());
+                    assert_eq!(s.unloaded.is_empty(), !again, "again: {again}");
+                    let dropped = s.dropped.len() as u32;
+                    assert_eq!(dropped, (laid.curve().segments as u32).div_ceil(2));
+                    crate::glue::load_entities(&mut s.level());
+                    let connected = with_world(|w| w.dims[0].track_curves.connected(A, B));
+                    assert_eq!(connected, Some(again), "again: {again}");
+                    persist::mark_unsaved(0, [0, 0]);
+                    persist::publish(&mut s.level());
+                    let track = create_engine::Block::Track;
+                    let tag = read_keys(level, A, track, &["Connections"], 1 << 20);
+                    let kept = tag
+                        .map_or_else(Vec::new, |t| saved::curves_of(t.get(&"Connections".into())));
+                    assert_eq!(kept.len(), usize::from(again), "again: {again}");
+                }
+            },
+        );
+    }
+
     /// #1305: a track whose block entity the game has not told of yet saves the curves it has
     /// now, not those it loaded: one taken off since doesn't come back with the next load.
     #[test]

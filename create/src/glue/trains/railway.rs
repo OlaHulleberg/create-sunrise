@@ -14,8 +14,8 @@ use super::{assembly, railway_data, riding, saved, tracks};
 use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockPart, BlockSignalEvent, ClientHost, Compound, Flow, Host, InteractionResult,
-    IsSignalSourceEvent, LevelHost, PlayerRef, Registrar, RegistrationContext,
+    BlockClick, BlockPart, BlockSignalEvent, ClientHost, Compound, EntityRef, Flow, Host,
+    InteractionResult, IsSignalSourceEvent, LevelHost, PlayerRef, Registrar, RegistrationContext,
     ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost, Tag,
     UseItemOnEvent, UseWithoutItemEvent,
@@ -350,7 +350,7 @@ impl Subsystem for Trains {
         if railway_data::loaded() {
             railway_ready();
         }
-        super::changes::save_starts();
+        super::changes::players_save(&*overworld.host, None);
         railway_data::flush(overworld);
     }
 
@@ -362,11 +362,24 @@ impl Subsystem for Trains {
         super::changes::world_saved(overworld, flushed);
     }
 
+    fn player_saved(&self, host: &mut dyn ServerHost, player: u128) {
+        super::changes::player_saved(host, player);
+    }
+
+    fn entities_unloaded(&self, dim: usize, chunk: [i32; 2]) {
+        super::changes::entities_unloaded(dim, chunk);
+    }
+
+    fn item_picked_up(&self, host: &mut dyn ServerHost, player: u128, item: EntityRef) {
+        super::changes::picked_up(host, player, item);
+    }
+
     fn chunk_left_ticking(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         riding::chunk_left_ticking(lv, chunk);
     }
 
     fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        super::changes::idle_tick(lv);
         run_trains(lv);
         riding::idle_tick(lv);
     }

@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Curves, riders and seats after a crash (branch `fix/rail-after-crash`, #1316, #1313, #1346), in game on Dev `814d486`
+
+Causes, each seen in game on main `0709520f` first:
+
+- **#1316.** A curve broken while its other end's chunk was away left that end's half in the world, and the next load laid the curve again. Create loads the other end as it takes a curve up; so do we now. No second record
+  is needed beside #1308's.
+- **#1313.** The railway file kept a rider or schedule a train had let go until the next world save, though a chunk unload or the player's own file had already written it. It was then given a second time.
+- **#1346.** The place of a player on a structure was only written when they left. A world save now writes it for everyone online, but not for who has logged out already: as a game stops, its last save comes after that
+  and would take the place out again (it did in single player, until a scene that closes the game seated showed it).
+
+Played with kills (SIGKILL) and scripts `far.py`, `seat.py`, `hand.py`, `rv/rv.py`, `rv/sk.py` in `/root/orch/rig-rail8`. "Both" is single player and a dedicated server with a joined client:
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| A curve's near end broken with only that end loaded: plain track, a track with other curves, killed after a save (both) | 13 tracks given back, the curve is back, also after another reopening | 13 tracks, the curve stays gone |
+| Two curves taken up by hand, everything loaded (main in single player, fix both) | gone, tracks back once | the same |
+| 4 villagers let off, their chunks unloaded, killed without another save (both) | 8 | 4 |
+| 2 trains' schedules dropped beside 2 on stations, picked up, the player leaves, killed (server) | 6 | 4 |
+| The same in single player, not left (nothing picked up is saved) | 4 | 4 |
+| 4 villagers let off, or 4 schedules with some picked up, then the game closed, or the server stopped with the player on it (fix, both) | | 4, 4 |
+| Seated on a parked train, saved, killed | server: not seated; single player: seated | seated |
+| Seated on a moving train, saved, killed | server: on the ground, some 40 blocks behind; single player: seated | seated |
+| Standing on a moving train, saved, killed (both) | on the ground, some 44 blocks behind | on the train |
+| Seated, parked and moving, the game closed (both); the server stopped under a joined player | seated | seated |
+| Got off after a save, then saved and killed, or closed (fix, both), or left and joined (fix, server) | | stays off |
+| A change settled right before a kill (server) | its columns name it for good | named by none after the next save |
+
+Worlds saved by 0.2.6 and 0.2.7 (closed as usual, and 0.2.7's killed with changes on record) opened on the fix, both modes: trains, villagers and items all there once. No panics.
+
+Tests: each part taken out alone or with others touching different tests fails at least one: loading the other end, the save's places, who has logged out, the chunk unload and its wait, the pick-up, the count of a stack, the player's file, a
+mob that can't be put back, the retry of a failed write, the columns of a settled change.
+
+On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1646 mod, 2081 engine, 76 create-data and 173 fuzz, 0 failed. Played on the final code: the seats, the
+older versions' closed worlds, the schedules, the closes, and the villagers' unload on the server. The curves, that unload in single player and the kill of 0.2.7 with changes on record were played on the build before `rejoin.rs` got
+its last change, the rest of the mod's code being the same.
+
+**Left as it is:** the five seconds after a chunk's unload are a margin, as the API doesn't tell when its entities are written: a write later than that, with a kill in between, would lose what was let go there. a stale curve from an older save that nothing tells from a live one stays. A mob let off straight into an unloaded chunk can still double if the game dies before the next world save. On a server, a world
+killed under 0.2.6 or 0.2.7 has no place for its riders, so they aren't seated that one time; nor are they in a 0.2.6 server world closed as usual (the same on main).
+
+**Not played:** a curve broken by its own block with the far end away, a mob that refuses to be put back, a write that fails (tests only), other dimensions.
+
 ## Named chests on a cart, and blocks that stand over air (branch `fix/carried-names`, #1322, #1324), in game on Dev `814d486`
 
 **#1322.** A cart took only the items of a chest, barrel, trapped chest, shulker box, dispenser or dropper; the rest of its block entity's data was lost. It now takes that data as the other structures do

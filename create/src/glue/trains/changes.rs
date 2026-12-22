@@ -13,7 +13,8 @@ use super::super::world::{level_id, level_index, with_world};
 use super::riding::Rider;
 use super::{assembly, cargo, conductor, railway_data, riding, saved};
 use crate::glue::contraptions::{kept, load_columns, preflight_cells};
-use crate::platform::{Compound, EntityUuid, ServerHost, Tag};
+use crate::glue::owned::OwnedInventory as _;
+use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
 use create_engine::kept::column;
 use create_engine::schedule::Schedule;
 use create_engine::train_changes::{Changes, Off as Thing};
@@ -39,6 +40,10 @@ const COLUMNS: &str = "columns";
 /// Ticks a mob or a schedule let off is looked for before it is put back: the game adds a
 /// chunk's entities a little after the chunk.
 const GRACE_TICKS: u8 = 40;
+
+/// Ticks from when a chunk's entities left the level until they are taken to be on disk: the game
+/// tells of it as it queues them to be written, and one in the file too long is the smaller harm.
+const WRITTEN_TICKS: u8 = 100;
 
 #[derive(Clone)]
 enum What {
@@ -97,6 +102,8 @@ struct Waiting {
     pos: [i32; 3],
     off: Off,
     ticks: u8,
+    /// The game didn't take it: logged once.
+    refused: bool,
 }
 
 thread_local! {
@@ -105,6 +112,21 @@ thread_local! {
     static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
     /// Changes let go of, which their columns name until the file is written without them.
     static SETTLING: RefCell<Vec<(usize, i64)>> = const { RefCell::new(Vec::new()) };
+    /// Where the mobs and schedule items let off were last, until they are on disk.
+    static LOOSE: RefCell<Vec<Loose>> = const { RefCell::new(Vec::new()) };
+    /// Ticks until the file, which couldn't be written, is tried again.
+    static AGAIN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// A mob or a schedule item of a change that is in the level, until it is on disk.
+struct Loose {
+    id: i64,
+    thing: Thing,
+    entity: u128,
+    /// Its level and chunk.
+    at: (usize, [i32; 2]),
+    /// Ticks until it is on disk, once its chunk unloaded with it.
+    unloaded: Option<u8>,
 }
 
 pub(super) fn forget() {
@@ -112,6 +134,8 @@ pub(super) fn forget() {
     LEDGER.with_borrow_mut(|l| *l = Changes::default());
     WAITING.with_borrow_mut(Vec::clear);
     SETTLING.with_borrow_mut(Vec::clear);
+    LOOSE.with_borrow_mut(Vec::clear);
+    AGAIN.set(0);
 }
 
 fn dim_of(id: i64) -> Option<usize> {
@@ -130,7 +154,110 @@ fn happened(lv: &ServerLevel<'_>, columns: Columns, what: What) -> i64 {
 /// The file is written with what changed, before any column can be.
 fn write_now(lv: &mut ServerLevel<'_>) {
     railway_data::mark_unsaved();
-    railway_data::flush_change(lv);
+    let written = railway_data::flush_change(lv);
+    AGAIN.set(if written { 0 } else { GRACE_TICKS });
+}
+
+/// A write that failed is tried again a little later, not only at the next save.
+fn write_again(lv: &mut ServerLevel<'_>) {
+    let left = AGAIN.get();
+    if left == 0 || lv.dimension != "minecraft:overworld" {
+        return;
+    }
+    AGAIN.set(left - 1);
+    if left == 1 {
+        write_now(lv);
+    }
+}
+
+/// `thing` of change `id` is in level `dim` as `entity`, in the chunk of `pos`.
+fn is_out(dim: usize, id: i64, thing: Thing, entity: u128, pos: [i32; 3]) {
+    LEDGER.with_borrow_mut(|l| l.out(id, thing));
+    let at = (dim, column(pos));
+    LOOSE.with_borrow_mut(|l| {
+        l.retain(|o| (o.id, o.thing) != (id, thing));
+        l.push(Loose {
+            id,
+            thing,
+            entity,
+            at,
+            unloaded: None,
+        });
+    });
+}
+
+/// Follows what is loose in level `lv`, and forgets what a chunk took to the disk.
+fn follow(lv: &mut ServerLevel<'_>) {
+    if LOOSE.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let counts = lv.dimension == "minecraft:overworld";
+    let mut written = Vec::new();
+    LOOSE.with_borrow_mut(|l| {
+        l.retain(|o| LEDGER.with_borrow(|c| c.is_out(o.id, o.thing)));
+        for o in l.iter_mut() {
+            let entity = lv.level.entity_by_uuid(&*lv.host, EntityUuid(o.entity));
+            let here = entity.filter(|e| e.level(&*lv.host) == Some(lv.level));
+            if let Some(p) = here.and_then(|e| e.position(&*lv.host)) {
+                o.at = (lv.dim, column(p.map(|v| v.floor() as i32)));
+            }
+            let Some(left) = o.unloaded.as_mut().filter(|_| counts) else {
+                continue;
+            };
+            *left -= 1;
+            if riding::holds(o.entity) || riding::loaded_anywhere(&*lv.host, o.entity) {
+                o.unloaded = None;
+            } else if *left == 0 {
+                written.push((o.id, o.thing));
+            }
+        }
+    });
+    let mut any = false;
+    for (id, thing) in written {
+        any |= LEDGER.with_borrow_mut(|l| l.on_disk(id, thing)) && strip(id, thing);
+    }
+    if any {
+        write_now(lv);
+    }
+}
+
+/// The entities of `chunk` in level `dim` left the world, to be written with it: those let off a
+/// train that were last seen there and aren't in a level any more go with it.
+pub(super) fn entities_unloaded(dim: usize, chunk: [i32; 2]) {
+    LOOSE.with_borrow_mut(|l| {
+        for o in l.iter_mut().filter(|o| o.at == (dim, chunk)) {
+            o.unloaded = Some(WRITTEN_TICKS);
+        }
+    });
+}
+
+/// A tick in which the game doesn't tick level `lv`.
+pub(super) fn idle_tick(lv: &mut ServerLevel<'_>) {
+    follow(lv);
+    write_again(lv);
+}
+
+/// `player` picked up the item entity `item`: a schedule let off a train is written with them.
+pub(super) fn picked_up(host: &mut dyn ServerHost, player: u128, item: EntityRef) {
+    if LOOSE.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let Some(uuid) = item.uuid(host) else { return };
+    let id = LOOSE.with_borrow(|l| {
+        let it = l.iter().find(|o| o.entity == uuid);
+        it.filter(|o| o.thing == Thing::Schedule).map(|o| o.id)
+    });
+    if let Some(id) = id
+        && LEDGER.with_borrow(|l| l.is_out(id, Thing::Schedule))
+    {
+        LEDGER.with_borrow_mut(|l| l.given(id, player));
+    }
+}
+
+fn write_overworld(host: &mut dyn ServerHost) {
+    if let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") {
+        write_now(&mut lv);
+    }
 }
 
 /// A train took the blocks `cells`: on disk before any column without them.
@@ -141,7 +268,7 @@ pub(super) fn took(lv: &mut ServerLevel<'_>, cells: Vec<Cell>) {
 }
 
 /// The train saved as `train` was taken apart at `station` into blocks in `columns`. Its schedule
-/// went to `player`, else lies in the level; of its riders, those `waiting` aren't in the level
+/// went to a player, else lies in the level as an item entity (`schedule`); of its riders, those `waiting` aren't in the level
 /// yet, and are put there where their seats landed once that place ticks.
 pub(super) fn gave_back(
     lv: &mut ServerLevel<'_>,
@@ -149,7 +276,7 @@ pub(super) fn gave_back(
     lands: Vec<Landing>,
     columns: Columns,
     station: [i32; 3],
-    player: Option<u128>,
+    (player, lies): (Option<u128>, Option<u128>),
     waiting: Vec<Rider>,
 ) {
     let riders: Vec<Rider> = saved::riders_from_nbt(&train)
@@ -159,6 +286,10 @@ pub(super) fn gave_back(
     saved::riders_to_nbt(&mut train, &[]);
     let schedule = train.contains_key(&saved::SCHEDULE.into());
     let mobs: Vec<u128> = riders.iter().map(|r| r.2).collect();
+    let seats: Vec<(u128, [i32; 3])> = riders
+        .iter()
+        .filter_map(|r| Some((r.2, lands.get(usize::from(r.0))?.place(r.1))))
+        .collect();
     let what = What::GaveBack(GaveBack {
         train,
         riders,
@@ -183,6 +314,14 @@ pub(super) fn gave_back(
             (true, None) => l.out(id, Thing::Schedule),
         }
     });
+    for (mob, seat) in seats {
+        if LEDGER.with_borrow(|l| l.is_out(id, Thing::Mob(mob))) {
+            is_out(lv.dim, id, Thing::Mob(mob), mob, seat);
+        }
+    }
+    if let Some(item) = lies {
+        is_out(lv.dim, id, Thing::Schedule, item, station);
+    }
     mobs_wait(lv.dim, waits, &lands, Some(id));
     mobs_wait(lv.dim, unrecorded, &lands, None);
     write_now(lv);
@@ -214,26 +353,64 @@ fn resolved(change: Option<i64>, thing: Thing) {
     }
 }
 
-/// `player`'s own data is saved: a schedule they took is in it.
-pub(super) fn player_saved(player: u128) -> bool {
+/// The game is about to write the players, or the `one` who leaves: a schedule each was given goes
+/// with them if they still hold it, else it is in the world by now.
+pub(super) fn players_save(host: &dyn ServerHost, one: Option<u128>) {
+    let mut given = LEDGER.with_borrow(Changes::given_to);
+    given.retain(|(_, p)| one.is_none_or(|one| one == *p));
+    let players: BTreeSet<u128> = given.iter().map(|g| g.1).collect();
+    for uuid in players {
+        let Some(player) = host.player(uuid) else {
+            continue;
+        };
+        let mut held: Vec<Schedule> = player
+            .inventory_slots(host)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(_, stack)| {
+                let schedule = super::schedule_screen::schedule_of(stack)?;
+                Some(std::iter::repeat_n(schedule, stack.count() as usize))
+            })
+            .flatten()
+            .collect();
+        for (id, _) in given.iter().filter(|g| g.1 == uuid) {
+            let kept = schedule_kept(*id);
+            let of = |s: &Schedule| kept.as_ref().is_some_and(|k| same_schedule(k, s));
+            let held = held.iter().position(of).map(|i| held.swap_remove(i));
+            LEDGER.with_borrow_mut(|l| l.player_saves(*id, uuid, held.is_some()));
+        }
+    }
+}
+
+/// `player`'s own data was written: a schedule they held is in it, and the file forgets it.
+pub(super) fn player_saved(host: &mut dyn ServerHost, player: u128) {
     let had = LEDGER.with_borrow_mut(|l| l.player_saved(player));
     let mut any = false;
     for id in had {
         any |= strip(id, Thing::Schedule);
     }
-    any
+    if any {
+        write_overworld(host);
+    }
 }
 
-/// A world save starts, which writes the players first.
-pub(super) fn save_starts() {
-    let players = LEDGER.with_borrow(Changes::players);
-    let mut any = false;
-    for player in players {
-        any |= player_saved(player);
-    }
-    if any {
-        railway_data::mark_unsaved();
-    }
+/// The schedule the train of change `id` had, while the file has it.
+fn schedule_kept(id: i64) -> Option<Schedule> {
+    ALL.with_borrow(|l| {
+        let change = l.iter().find(|c| c.id == id)?;
+        let What::GaveBack(g) = &change.what else {
+            return None;
+        };
+        match g.train.get(&saved::SCHEDULE.into())? {
+            Tag::Compound(s) => Some(saved::schedule_from_nbt(s)),
+            _ => None,
+        }
+    })
+}
+
+/// The same schedule, its progress aside.
+fn same_schedule(a: &Schedule, b: &Schedule) -> bool {
+    a.entries == b.entries && a.cyclic == b.cyclic
 }
 
 /// A world save ended, whether or not `flushed` to the disk: the file forgets what was let off
@@ -261,8 +438,8 @@ pub(super) fn world_saved(lv: &mut ServerLevel<'_>, flushed: bool) {
     }
 }
 
-/// The file was written: the changes it let go of are no longer named by their columns. The
-/// next write has those that still do.
+/// The file was written: the changes it let go of are no longer named by their columns. It has
+/// the columns that still do.
 pub(super) fn file_written(lv: &mut ServerLevel<'_>) {
     let settling = SETTLING.with_borrow_mut(std::mem::take);
     if settling.is_empty() {
@@ -272,7 +449,6 @@ pub(super) fn file_written(lv: &mut ServerLevel<'_>) {
         let columns = with_world(|w| w.dims[dim].on_disk.settled(id)).unwrap_or_default();
         rewrite(lv, dim, &columns);
     }
-    railway_data::mark_unsaved();
 }
 
 /// Has the game write `columns` of level `dim` again.
@@ -328,8 +504,18 @@ pub(super) fn to_nbt(lv: &ServerLevel<'_>, data: &mut Compound) {
     let mut unnamed = Vec::new();
     for dim in 0..dims {
         let Some(level) = level_id(dim) else { continue };
-        let gone = with_world(|w| w.dims[dim].on_disk.gone().to_vec()).unwrap_or_default();
-        for (id, columns) in gone {
+        let settling: Vec<i64> = SETTLING.with_borrow(|s| {
+            let here = s.iter().filter(|(d, _)| *d == dim);
+            here.map(|(_, id)| *id).collect()
+        });
+        let gone = with_world(|w| {
+            let disk = &w.dims[dim].on_disk;
+            let let_go = settling.iter().map(|id| (*id, disk.columns_of(*id)));
+            let gone = disk.gone().iter();
+            let gone = gone.map(|(id, columns)| (*id, columns.iter().copied().collect()));
+            gone.chain(let_go).collect::<Vec<_>>()
+        });
+        for (id, columns) in gone.unwrap_or_default() {
             let columns = columns.into_iter().flatten().collect();
             unnamed.push(Tag::Compound(Compound::from([
                 (ID.into(), Tag::Long(id)),
@@ -421,6 +607,8 @@ pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
 /// before it are brought up to it, in the order they happened.
 pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    follow(lv);
+    write_again(lv);
     let next = || {
         let id = LEDGER.with_borrow_mut(|l| l.next_unread(|id| dim_of(id) == Some(dim)))?;
         ALL.with_borrow(|l| l.iter().find(|c| c.id == id).map(|c| (id, c.what.clone())))
@@ -544,6 +732,7 @@ fn wait(change: Option<i64>, dim: usize, pos: [i32; 3], off: Off) {
             pos,
             off,
             ticks: 0,
+            refused: false,
         })
     });
 }
@@ -577,27 +766,40 @@ fn put_off_again(lv: &mut ServerLevel<'_>) {
     });
     for w in due {
         match w.off {
-            Off::Mob(uuid, mut data) => {
+            Off::Mob(uuid, data) => {
                 let mob = Thing::Mob(uuid);
                 let there = lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid));
                 if there.is_some() || riding::holds(uuid) {
                     resolved(w.change, mob);
                     continue;
                 }
-                let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
+                let mut own = data.clone();
+                let Some(Tag::String(kind)) = own.remove(&"id".into()) else {
                     resolved(w.change, mob);
                     continue;
                 };
                 let [x, y, z] = w.pos.map(f64::from);
                 let at = [x + 0.5, y + 1.0, z + 0.5];
-                let put = lv.level.summon(lv.host, &kind.to_string_lossy(), at, data);
+                let put = lv.level.summon(lv.host, &kind.to_string_lossy(), at, own);
                 if matches!(put, Ok(Some(_))) {
                     if let Some(id) = w.change {
-                        LEDGER.with_borrow_mut(|l| l.out(id, mob));
+                        is_out(dim, id, mob, uuid, w.pos);
                     }
                 } else {
-                    crate::create_log!("[create] a mob let off a train wasn't put back: {put:?}");
-                    resolved(w.change, mob);
+                    // The file has the only copy: it is asked for again.
+                    if !w.refused {
+                        crate::create_log!(
+                            "[create] a mob let off a train can't be put back yet: {put:?}"
+                        );
+                    }
+                    let off = Off::Mob(uuid, data);
+                    let again = Waiting {
+                        off,
+                        ticks: 0,
+                        refused: true,
+                        ..w
+                    };
+                    WAITING.with_borrow_mut(|l| l.push(again));
                 }
             }
             Off::Schedule(s) => {
@@ -605,9 +807,12 @@ fn put_off_again(lv: &mut ServerLevel<'_>) {
                 if schedule_near(lv, w.pos) || assembly::station_takes(dim, [x, y - 1, z], &s) {
                     resolved(w.change, Thing::Schedule);
                 } else {
-                    conductor::drop_schedule(lv, w.pos, &s);
+                    let item = conductor::drop_schedule(lv, w.pos, &s);
                     if let Some(id) = w.change {
                         LEDGER.with_borrow_mut(|l| l.out(id, Thing::Schedule));
+                        if let Some(item) = item {
+                            is_out(dim, id, Thing::Schedule, item, w.pos);
+                        }
                     }
                 }
             }
@@ -618,27 +823,17 @@ fn put_off_again(lv: &mut ServerLevel<'_>) {
 /// The station at `pos` of level `dim` took `schedule` as its auto-schedule: the file, which
 /// holds both, forgets a train's schedule let off there that it is (its progress aside).
 pub(super) fn station_took(dim: usize, pos: [i32; 3], schedule: &Schedule) {
-    let same = |kept: Option<&Tag>| {
-        let Some(Tag::Compound(kept)) = kept else {
-            return false;
-        };
-        let kept = saved::schedule_from_nbt(kept);
-        kept.entries == schedule.entries && kept.cyclic == schedule.cyclic
-    };
     let ids: Vec<i64> = ALL.with_borrow(|l| {
         l.iter()
             .filter(|c| c.dim == dim)
-            .filter_map(|c| match &c.what {
-                What::GaveBack(g)
-                    if g.station == pos && same(g.train.get(&saved::SCHEDULE.into())) =>
-                {
-                    Some(c.id)
-                }
-                _ => None,
-            })
+            .filter(|c| matches!(&c.what, What::GaveBack(g) if g.station == pos))
+            .map(|c| c.id)
             .collect()
     });
-    let out = |id: &i64| LEDGER.with_borrow(|l| l.is_out(*id, Thing::Schedule));
+    let out = |id: &i64| {
+        LEDGER.with_borrow(|l| l.is_out(*id, Thing::Schedule))
+            && schedule_kept(*id).is_some_and(|kept| same_schedule(&kept, schedule))
+    };
     if let Some(id) = ids.into_iter().find(out) {
         resolved(Some(id), Thing::Schedule);
     }
@@ -654,16 +849,6 @@ fn schedule_near(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
         let stack = lv.host.item_entity(e).and_then(|i| i.stack(&*lv.host));
         stack.is_some_and(|s| s.item().name(&*lv.host) == "create:schedule")
     })
-}
-
-/// `player` left, their data saved.
-pub(super) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {
-    if !player_saved(player) {
-        return;
-    }
-    if let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") {
-        write_now(&mut lv);
-    }
 }
 
 #[cfg(test)]
@@ -772,7 +957,7 @@ mod tests {
         }
         // The first save opens the railway as the world opens.
         assert!(railway_data::open(&mut s.level()));
-        save_starts();
+        players_save(&*s, None);
         put_right(&mut s.level());
     }
 
@@ -787,6 +972,13 @@ mod tests {
             change(&mut data);
         }
         data
+    }
+
+    /// The game saves the players, after the railway's file and before the levels.
+    fn saves(s: &mut TestServer) {
+        players_save(&*s, None);
+        railway_data::flush(&mut s.level());
+        player_saved(s, 7);
     }
 
     /// Nothing of it lies about or was made twice.
@@ -1029,7 +1221,7 @@ mod tests {
                 let_off(s, uuid);
                 let disk = [write(FIRST), write(SECOND)];
                 if let Some(flushed) = save {
-                    save_starts();
+                    saves(s);
                     railway_data::flush(&mut s.level());
                     world_saved(&mut s.level(), flushed);
                 }
@@ -1070,7 +1262,7 @@ mod tests {
             let disk = [write(FIRST), write(SECOND)];
             // The stop's save.
             for _ in 0..2 {
-                save_starts();
+                saves(s);
                 railway_data::flush(&mut s.level());
                 world_saved(&mut s.level(), true);
             }
@@ -1087,7 +1279,7 @@ mod tests {
             }
             assert_eq!(s.mobs_of(99), 1);
             for _ in 0..2 {
-                save_starts();
+                saves(s);
                 railway_data::flush(&mut s.level());
                 world_saved(&mut s.level(), true);
             }
@@ -1186,7 +1378,7 @@ mod tests {
                 let player = s.level().host.player(7);
                 assert!(disassemble(&mut s.level(), STATION, player));
                 if saved {
-                    save_starts();
+                    saves(s);
                     railway_data::flush(&mut s.level());
                 }
                 let after = shot(s);
@@ -1234,7 +1426,7 @@ mod tests {
                 let held = || with_world(|w| w.railway.auto_schedules.contains_key(&place));
                 assert_eq!(held(), Some(true));
                 // A save that may still be writing, then the game dies again.
-                save_starts();
+                saves(s);
                 railway_data::flush(&mut s.level());
                 world_saved(&mut s.level(), false);
                 let after = shot(s);
@@ -1268,6 +1460,182 @@ mod tests {
                 assert_eq!(LEDGER.with_borrow_mut(|l| l.next_unread(|_| true)), None);
                 forget();
             });
+        });
+    }
+
+    /// What still waits to be put back once the game died now: mobs and schedules.
+    fn left_waiting(s: &mut TestServer) -> (usize, usize) {
+        let after = shot(s);
+        dies(s, &after, &[]);
+        let all = (waiting() - schedules_waiting(), schedules_waiting());
+        with_world(|w| w.railway.auto_schedules.clear());
+        railway_data::mark_unsaved();
+        railway_data::flush(&mut s.level());
+        forget();
+        all
+    }
+
+    /// #1313: the game writes a chunk's entities as it unloads them, without a world save. Only
+    /// what went with that chunk is on disk: a mob still in a level or gone from another chunk
+    /// isn't known to be.
+    #[test]
+    fn what_a_train_let_off_is_on_disk_once_its_chunk_unloaded_with_it() {
+        let test = "what_a_train_let_off_is_on_disk_once_its_chunk_unloaded_with_it";
+        run(test, |s| {
+            s.item_entities = Some(Vec::new());
+            let there = column([STATION[0], 0, STATION[2]]);
+            let cases = [
+                (97, false, there, (1, 1)),
+                (98, true, [40, 40], (1, 1)),
+                (99, true, there, (0, 0)),
+            ];
+            for (uuid, gone, chunk, left) in cases {
+                let_off(s, uuid);
+                put_right(&mut s.level());
+                if gone {
+                    s.mobs.iter_mut().for_each(|m| m.gone = true);
+                    s.item_entities = Some(Vec::new());
+                }
+                entities_unloaded(0, chunk);
+                for _ in 1..WRITTEN_TICKS {
+                    put_right(&mut s.level());
+                }
+                let id = ALL.with_borrow(|l| l.last().unwrap().id);
+                assert!(schedule_kept(id).is_some(), "it may not be written yet");
+                put_right(&mut s.level());
+                assert_eq!(schedule_kept(id).is_some(), left.1 == 1);
+                assert_eq!(left_waiting(s), left, "{uuid}");
+                s.mobs.iter_mut().for_each(|m| m.gone = true);
+            }
+        });
+    }
+
+    /// #1313: a schedule let off is picked up, and its player's data written as they leave: it is
+    /// on disk with them if they still hold it, and only once their file is written.
+    #[test]
+    fn a_schedule_picked_up_goes_with_its_player_s_file() {
+        run("a_schedule_picked_up_goes_with_its_player_s_file", |s| {
+            s.item_entities = Some(Vec::new());
+            s.join(7);
+            let cases = [
+                (true, false, 1),
+                (true, true, 0),
+                // Thrown away since: it is in the world, not in their file.
+                (false, true, 1),
+            ];
+            for (n, (holds, written, left)) in cases.into_iter().enumerate() {
+                let_off(s, 90 + n as u128);
+                let item = s.item_entities.as_ref().unwrap()[0];
+                let stack = s.dropped_stacks.last().unwrap().clone();
+                picked_up(s, 7, item);
+                s.item_entities = Some(Vec::new());
+                let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
+                slots.clear();
+                if holds {
+                    slots.insert(3, stack);
+                }
+                players_save(&*s, Some(7));
+                if written {
+                    player_saved(s, 7);
+                }
+                assert_eq!(left_waiting(s).1, left, "holds {holds}, written {written}");
+            }
+        });
+    }
+
+    /// A write of the file that fails is made again soon, with no save to ask for it.
+    #[test]
+    fn a_write_that_failed_is_tried_again() {
+        run("a_write_that_failed_is_tried_again", |s| {
+            use crate::platform::prelude::ConfigServerHost as _;
+            let_off(s, 99);
+            let file = s
+                .world_dir()
+                .unwrap()
+                .join("sunrise-mod-data/create/railway.nbt");
+            let good = std::fs::read(&file).unwrap();
+            // A folder in its place refuses the write.
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            std::fs::write(file.join("in the way"), "").unwrap();
+            write_now(&mut s.level());
+            std::fs::remove_dir_all(&file).unwrap();
+            for _ in 1..GRACE_TICKS {
+                put_right(&mut s.level());
+            }
+            assert!(!file.exists(), "not every tick");
+            put_right(&mut s.level());
+            assert_eq!(std::fs::read(&file).unwrap().len(), good.len());
+            assert_eq!(AGAIN.get(), 0);
+        });
+    }
+
+    /// Two trains with the same schedule: its items are one stack, of two.
+    #[test]
+    fn two_like_schedules_in_one_stack_both_go_with_the_player() {
+        let test = "two_like_schedules_in_one_stack_both_go_with_the_player";
+        run(test, |s| {
+            s.item_entities = Some(Vec::new());
+            s.join(7);
+            for (count, left) in [(2, 0), (1, 1)] {
+                let_off(s, 97);
+                let_off(s, 98);
+                let mut stack = s.dropped_stacks.last().unwrap().clone();
+                let _ = stack.set_count(count);
+                for item in s.item_entities.clone().unwrap() {
+                    picked_up(s, 7, item);
+                }
+                s.item_entities = Some(Vec::new());
+                s.fake.players.get_mut(7).unwrap().slots = [(3, stack)].into();
+                players_save(&*s, Some(7));
+                player_saved(s, 7);
+                let ids: Vec<i64> = ALL.with_borrow(|l| l.iter().map(|c| c.id).collect());
+                let kept = ids.into_iter().filter(|id| schedule_kept(*id).is_some());
+                assert_eq!(kept.count(), left, "{count} held");
+                with_world(|w| w.railway.auto_schedules.clear());
+                forget();
+            }
+        });
+    }
+
+    /// #1313: the save that lets a change go is the last before the game dies: the file still
+    /// says which columns name it, so they stop.
+    #[test]
+    fn a_change_let_go_right_before_a_crash_is_named_by_no_column_for_good() {
+        let test = "a_change_let_go_right_before_a_crash_is_named_by_no_column_for_good";
+        run(test, |s| {
+            assert!(assemble(&mut s.level(), STATION));
+            let disk = [write(FIRST), write(SECOND)];
+            world_saved(&mut s.level(), true);
+            assert!(ALL.with_borrow(Vec::is_empty));
+            let after = shot(s);
+            dies(s, &after, &[(FIRST, &disk[0]), (SECOND, &disk[1])]);
+            for chunk in [FIRST, SECOND] {
+                let mut data = disk[0].clone();
+                kept::written(0, chunk).expect("it has its say")(&mut data);
+                assert!(!data.contains_key(&"landed".into()), "{chunk:?}");
+            }
+        });
+    }
+
+    /// A mob the game doesn't take back yet is the file's still, and is asked for again.
+    #[test]
+    fn a_mob_that_can_not_be_put_back_is_not_lost() {
+        run("a_mob_that_can_not_be_put_back_is_not_lost", |s| {
+            let_off(s, 99);
+            let after = shot(s);
+            dies(s, &after, &[]);
+            s.mobs.iter_mut().for_each(|m| m.gone = true);
+            s.refuses_summons = true;
+            for _ in 0..3 * GRACE_TICKS {
+                put_right(&mut s.level());
+            }
+            assert_eq!((s.mobs_of(99), waiting()), (0, 1));
+            s.refuses_summons = false;
+            for _ in 0..GRACE_TICKS {
+                put_right(&mut s.level());
+            }
+            assert_eq!((s.mobs_of(99), waiting()), (1, 0));
         });
     }
 

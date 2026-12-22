@@ -341,7 +341,7 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     }
     // As it is now, for the railway's file to keep until the blocks are on disk.
     let kept = present_train(dim, pos).and_then(|id| super::railway_data::train_to_nbt(lv, id));
-    let mut has_schedule = None;
+    let (mut has_schedule, mut lies) = (None, None);
     // `dropSchedule`: the train's schedule to the player's empty hand, else dropped above the
     // station.
     if let Some(train) = present_train(dim, pos)
@@ -356,7 +356,9 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
                 super::conductor::give_schedule(lv.host, p, &s);
                 has_schedule = Some(p.uuid());
             }
-            _ => super::conductor::drop_schedule(lv, [pos[0], pos[1] + 1, pos[2]], &s),
+            _ => {
+                lies = super::conductor::drop_schedule(lv, [pos[0], pos[1] + 1, pos[2]], &s);
+            }
         }
     }
     let stopped = with_world(|w| {
@@ -409,7 +411,8 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         Some(train) => {
             let cells = landing_cells(&t, &lands);
             let columns = cells.iter().map(|(p, _)| column(*p)).collect();
-            changes::gave_back(lv, train, lands, columns, pos, has_schedule, waiting);
+            let schedule = (has_schedule, lies);
+            changes::gave_back(lv, train, lands, columns, pos, schedule, waiting);
         }
         None => changes::mobs_wait_unrecorded(dim, waiting, &lands),
     }
