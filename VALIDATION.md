@@ -29,7 +29,9 @@ What 0.2.6 writes, dumped from worlds it saved (`/root/orch/rig-fxold`, `mk26.py
   the next opening too, and a world of 0.2.6 opened with it lost them as "no longer listed". This is the one curve of the x -2..12 print that #1312's plays called "not joined".
 - **Now.** One rule (`curve_fate` in the engine, `tracks::keep_curve`) for a curve from a save, a print, a structure template or `/data`, asked again as each column comes in:
   a listed curve between a track holding curves and a plain one along it stays and the plain one is made to hold it; one that isn't listed goes; so does one
-  with no track at an end, a track across it, or two plain ends. While an end's column or the drawing track's data isn't in, it stays.
+  with no track at an end or a track across it. While an end's column or the drawing track's data isn't in, it stays.
+- Two kinds only an older version's world has are kept too, found by the review: a listed curve to a plain diagonal or slope (Create compares the axes with their lengths and drops
+  it as it is printed, and so do we; 0.2.6 kept it), and a listed one between two plain tracks (`/setblock` with its data; both are made to hold it).
 - A curve joined by a later print is written into its track's data. In older worlds it is taken from the track's `Curves`, and stays only if both its ends hold curves.
 - `/data merge` goes by the same rule as a load (#1315): the curves the data no longer lists go.
 - **Kept though it was broken once:** the last row with a plain far end is the same data as a print's, and a curve 0.2.6 brought back between two tracks that both hold
@@ -53,15 +55,18 @@ Played in survival worlds that the 0.2.6 release build saved, copied and opened 
 In `HC` and `HD` 0.2.6 had saved 10 tracks lying about from the breaks (6 stacks on the server, 7 in single player). They were there at each opening, no more and no fewer stacks; the "no
 items" check counts them as 3 of its 21. No track items lay about in any other world. No panics. The curves and breaks were made in survival; the opened worlds were looked at in creative.
 
-Tests: the rule for every pair of ends, listed, not listed and not read yet; seven kinds of curve in all six orders in which the two columns and the railway's file
+Tests: the rule for every pair of ends, listed, not listed and not read yet; ten kinds of curve in all six orders in which the two columns and the railway's file
 can come in; `/data` replacing a track's curves; a curve joined by a later print, its data as written and as an older version left it, either column first.
 #1312's `a_curve_s_ends_keep_it_whichever_comes_in_first` had a row that expected a listed curve to a plain track along it to go. That was this bug: it now expects it to
-stay, and a new row has a plain track across it. Each of ten parts of the fix taken out alone makes a test fail.
+stay, and a new row has a plain track across it. A placed curve to a plain diagonal goes, and one laid
+again where an unsure one went is saved. Each of fifteen parts of the fix taken out alone makes a test fail.
 
-Checks, on the final code (the rebase onto #1319 included): `sunrise-mod check`, fmt and clippy clean; 1607 mod, 2071 engine, 76 `create-data` and 173 `create-fuzz` tests pass. The played build is the same railway code before that rebase.
+Checks, on the final code (the rebase onto #1319 included): `sunrise-mod check`, fmt and clippy clean; 1611 mod, 2074 engine, 76 `create-data` and 173 `create-fuzz` tests pass. The played build is the same railway code before that rebase.
 
-**Not played:** addon track materials, a curve to a portal's track, a print into a column that isn't loaded, a game killed between two column writes, a curve whose far end is a plain
-diagonal or slope (dropped where the axes differ, as Create compares them). A curve in the third row that is its track's only listed one and isn't in `railway.nbt` is lost, as 0.2.6 loses it
+After the review: four worlds the reviewer made on 0.2.6 opened with the final code. The one with 21 curves (plain diagonals and slopes included) keeps 21 of 21 through three openings, the second one
+killed after a save; the one with a `/setblock` curve between two plain tracks keeps it through two. Both in single player and on a server with a joined client, live and on disk, no track items lie about.
+
+**Not played:** addon track materials, a curve to a portal's track, a print into a column that isn't loaded, a game killed between two column writes. A curve in the third row that is its track's only listed one and isn't in `railway.nbt` is lost, as 0.2.6 loses it
 at its own next opening (by reading).
 
 ## What a table cloth holds when a moving structure takes it (branch `fix/cloth-carried`, #1300), in game on Dev `814d486`

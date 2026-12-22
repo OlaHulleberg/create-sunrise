@@ -193,9 +193,7 @@ impl Saved {
 pub enum CurveEnd {
     /// A track that holds curves (`HAS_BE`, or a portal's).
     Holds,
-    /// A plain track along the curve's axis there ([`TrackShape::takes_curve_end`]).
-    ///
-    /// [`TrackShape::takes_curve_end`]: crate::track::TrackShape::takes_curve_end
+    /// A plain track along the curve's axis there.
     Plain,
     /// Its column isn't in yet.
     Away,
@@ -208,8 +206,8 @@ pub enum CurveEnd {
 pub enum CurveFate {
     /// It stays, for now where an end or the data is still to come.
     Stays,
-    /// It stays, and its plain end, the first or the second, is made to hold it.
-    Turns(usize),
+    /// It stays, and its plain ends, the first, the second or both, are made to hold it.
+    Turns([bool; 2]),
     /// It goes without dropping.
     Goes,
 }
@@ -218,17 +216,17 @@ pub enum CurveFate {
 /// column comes in. `listed`: whether the data of the track that draws it lists it, None while
 /// that is still to be read. A curve only the railway's file has was broken in a version that
 /// didn't save the railway after it: Create's repair of a plain end is for a listed one alone.
+/// Older versions also kept a listed curve between two plain tracks (`/setblock` with its data).
 pub fn curve_fate(ends: [CurveEnd; 2], listed: Option<bool>) -> CurveFate {
-    use CurveEnd::{Away, Gone, Holds, Plain};
-    let plain = match ends {
-        [Gone, _] | [_, Gone] | [Plain, Plain] => return CurveFate::Goes,
-        [Holds | Away, Holds | Away] => return CurveFate::Stays,
-        [Plain, _] => 0,
-        [_, Plain] => 1,
-    };
+    use CurveEnd::{Away, Gone, Plain};
+    if ends.contains(&Gone) {
+        return CurveFate::Goes;
+    }
+    let plain = ends.map(|e| e == Plain);
     match listed {
+        _ if plain == [false; 2] => CurveFate::Stays,
         Some(false) => CurveFate::Goes,
-        Some(true) if ends[1 - plain] == Holds => CurveFate::Turns(plain),
+        Some(true) if !ends.contains(&Away) => CurveFate::Turns(plain),
         _ => CurveFate::Stays,
     }
 }
@@ -371,6 +369,7 @@ impl Curves {
                     .map(|o| (c.to, pos, o.curve.clone(), o.girder, o.material.clone()))
             };
             if let Some((from, to, curve, girder, material)) = primary {
+                self.unsure.remove(&(from, to));
                 self.fake
                     .extend(fake_track_along(&curve).into_iter().map(|p| (p, false)));
                 self.dropped.push(Saved {
@@ -459,6 +458,7 @@ impl Curves {
             self.changed.push(here);
         }
         self.revision += 1;
+        self.unsure.remove(&(pfrom, pto));
         self.lazy
             .retain(|p, _| self.at.get(p).is_some_and(|l| l.iter().any(|c| c.primary)));
         Some(Saved {
@@ -644,13 +644,21 @@ mod tests {
         for other in [Holds, Plain, Away, Gone] {
             assert_eq!(fates([Gone, other]), same(Goes));
         }
-        assert_eq!(fates([Plain, Plain]), same(Goes));
+        let both = Turns([true; 2]);
+        assert_eq!(
+            fates([Plain, Plain]),
+            [(both, both), (Goes, Goes), (Stays, Stays)]
+        );
         for [a, b] in [[Holds, Holds], [Holds, Away], [Away, Away]] {
             assert_eq!(fates([a, b]), same(Stays));
         }
         assert_eq!(
             fates([Holds, Plain]),
-            [(Turns(1), Turns(0)), (Goes, Goes), (Stays, Stays)]
+            [
+                (Turns([false, true]), Turns([true, false])),
+                (Goes, Goes),
+                (Stays, Stays)
+            ]
         );
         assert_eq!(
             fates([Away, Plain]),
@@ -882,6 +890,25 @@ mod tests {
         c.remove_at([0, 0, 0]);
         check(&c);
         assert!(c.columns.is_empty() && c.at.is_empty());
+    }
+
+    #[test]
+    fn a_curve_laid_again_after_an_unsure_one_went_is_saved() {
+        let (a, b) = (turn().from, turn().to);
+        let goes: [fn(&mut Curves); 3] = [
+            |c| drop(c.remove_curve(turn().to, turn().from)),
+            |c| drop(c.remove_at(turn().from)),
+            |c| drop(c.remove_at(turn().to)),
+        ];
+        for go in goes {
+            let mut c = Curves::default();
+            c.add(turn());
+            c.unsure.insert((a, b));
+            assert_eq!(c.column(0, 0), vec![]);
+            go(&mut c);
+            c.add(turn());
+            assert_eq!(c.column(0, 0), vec![turn()]);
+        }
     }
 
     #[test]

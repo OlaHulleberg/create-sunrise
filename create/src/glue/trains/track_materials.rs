@@ -497,11 +497,20 @@ mod tests {
             }
         }
         out.push((leak(wet_name(block)), ordinal));
+        out.extend(slanted(block));
         out
+    }
+
+    fn slanted(block: &str) -> Vec<(&'static str, u16)> {
+        let shapes = [("pd", false), ("pd", true), ("nd", false), ("nd", true)];
+        (shapes.iter().zip(13..))
+            .map(|(&(shape, turn), at)| (leak(state_name(block, shape, turn)), at))
+            .collect()
     }
 
     fn extra_states() -> &'static [(&'static str, u16)] {
         let mut states = vec![(leak(wet_name("create:track")), 12u16)];
+        states.extend(slanted("create:track"));
         for block in [
             COPPER_BLOCK,
             OAK_BLOCK,
@@ -2184,13 +2193,18 @@ mod tests {
                     to: FAR,
                     ..curve(STOCK_MATERIAL, false)
                 };
-                let listing = Compound::from([
-                    (
-                        "Connections".into(),
-                        saved::curves_to_nbt(std::slice::from_ref(&laid)),
-                    ),
-                    ("create:fields".into(), Tag::Byte(1)),
-                ]);
+                let listing = |laid: &Saved| {
+                    Compound::from([
+                        (
+                            "Connections".into(),
+                            saved::curves_to_nbt(std::slice::from_ref(laid)),
+                        ),
+                        ("create:fields".into(), Tag::Byte(1)),
+                    ])
+                };
+                let mut slanted = laid.clone();
+                slanted.axes[1] = [0.5_f64.sqrt(), 0.0, 0.5_f64.sqrt()];
+                let (laid, slanted) = (listing(&laid), listing(&slanted));
                 let fresh = || {
                     with_world(|w| {
                         w.railway = Default::default();
@@ -2206,20 +2220,27 @@ mod tests {
                     let state = lv.block_state(FAR).unwrap();
                     super::super::property(&*lv.host, state, "turn").as_deref() == Some("true")
                 };
-                // The curve's far end axis is north-south.
+                // The curve's far end axis is north-south, or for the diagonal along it with length
+                // 1, where the track's is longer: Create compares them as they are.
                 let ends = [
                     ("a plain track along it", stock("zo", false), true),
                     ("a plain track across it", stock("xo", false), false),
                     ("a track holding curves across it", stock("xo", true), true),
+                    ("a plain diagonal along it", stock("pd", false), false),
                     ("nothing", AIR.to_owned(), false),
                 ];
                 for (end, state, kept) in ends {
+                    let listing = if end.contains("diagonal") {
+                        &slanted
+                    } else {
+                        &laid
+                    };
                     fresh();
                     s.place(A, &stock("xo", true));
                     s.set_entity_kind(A, id);
                     s.place(FAR, &state);
                     crate::glue::ensure_column_in(&mut s.level(), FAR_COLUMN);
-                    merged(&s.level(), A, track, &listing);
+                    merged(&s.level(), A, track, listing);
                     crate::glue::load_entities(&mut s.level());
                     let have = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
                     assert_eq!(have, Some(kept), "{end}");
@@ -2282,10 +2303,14 @@ mod tests {
                 let lists_none = Some(listing(&[]));
                 let (on, off) = (stock("xo", true), stock("xo", false));
                 let (far_on, far_off) = (stock("zo", true), stock("zo", false));
+                let (slanted, across) = (stock("pd", false), stock("nd", false));
                 let cases = [
                     ("listed, far end plain", &on, &far_off, &lists, true),
                     ("listed by the plain end", &off, &far_on, &lists, true),
-                    ("listed, both plain", &off, &far_off, &lists, false),
+                    ("listed, both plain", &off, &far_off, &lists, true),
+                    ("not listed, both plain", &off, &far_off, &lists_none, false),
+                    ("listed, far end a diagonal", &on, &slanted, &lists, true),
+                    ("listed, a diagonal across", &on, &across, &lists, false),
                     ("listed, far end across", &on, &off, &lists, false),
                     ("not listed", &on, &far_off, &lists_none, false),
                     ("no data read", &on, &far_off, &None, false),
@@ -2293,6 +2318,15 @@ mod tests {
                 ];
                 let orders = ["raf", "rfa", "arf", "afr", "fra", "far"];
                 for (case, near, far, data, kept) in cases {
+                    let mut laid = laid.clone();
+                    if case.contains("diagonal") {
+                        laid.axes[1] = [0.5_f64.sqrt(), 0.0, 0.5_f64.sqrt()];
+                    }
+                    let data = if data == &lists {
+                        &Some(listing(std::slice::from_ref(&laid)))
+                    } else {
+                        data
+                    };
                     for order in orders {
                         let when = format!("{case}, {order}");
                         with_world(|w| {

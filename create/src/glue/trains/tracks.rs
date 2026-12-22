@@ -1282,12 +1282,13 @@ pub(super) fn keep_curve(
 ) -> bool {
     match curve_fate(ends.map(|e| curve_end(lv, e, placed)), listed) {
         CurveFate::Stays => true,
-        CurveFate::Turns(end) => {
-            let (p, _) = ends[end];
-            lv.block_state(p)
-                .and_then(|state| super::with_props(&*lv.host, state, &[("turn", "true")]))
-                .is_some_and(|state| place_state(lv, p, state))
-        }
+        CurveFate::Turns(plain) => ends.iter().zip(plain).all(|((p, _), plain)| {
+            !plain
+                || lv
+                    .block_state(*p)
+                    .and_then(|state| super::with_props(&*lv.host, state, &[("turn", "true")]))
+                    .is_some_and(|state| place_state(lv, *p, state))
+        }),
         CurveFate::Goes => false,
     }
 }
@@ -1312,7 +1313,11 @@ fn curve_end(lv: &ServerLevel<'_>, (p, axis): CurveAt, placed: bool) -> CurveEnd
         {
             CurveEnd::Holds
         }
-        Some(shape) if shape.takes_curve_end(axis) => CurveEnd::Plain,
+        // Create compares the axes with their lengths as it places a curve, and never has one to a
+        // plain diagonal or slope to load; older versions of the port do.
+        Some(shape) if shape.takes_curve_end(axis) || !placed && shape.runs_along(axis) => {
+            CurveEnd::Plain
+        }
         _ => CurveEnd::Gone,
     }
 }
