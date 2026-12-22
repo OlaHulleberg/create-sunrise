@@ -2829,6 +2829,7 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
                 held.insert("engine".into(), Tag::Compound(engine.clone()));
             }
             if let Some(dp) = &d.deployer {
+                super::lost_hands::mark(&mut held);
                 held.insert(
                     "deployer".into(),
                     crate::glue::processing::deployers_to_nbt(&[([0; 3], dp.clone())]),
@@ -2905,6 +2906,16 @@ pub(crate) fn held_tanks(tag: Option<&Tag>) -> Vec<create_engine::tank::Multi> {
         .collect()
 }
 
+/// The deployer contraption `key` carries at offset `local`.
+#[cfg(test)]
+pub(super) fn riding_deployer(
+    dim: usize,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> Option<create_engine::deployer::Deployer> {
+    with_held(dim, key, local, |data| data.deployer.clone()).flatten()
+}
+
 /// What [`storage_to_nbt`] saved, carried again by contraption `key`.
 pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<&Tag>) {
     let Some(Tag::List(list)) = tag else {
@@ -2968,6 +2979,9 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
                 .into_iter()
                 .next()
                 .map(|e| e.1);
+            if let Some(dp) = &mut d.deployer {
+                super::lost_hands::give_back(&*lv.host, h, d.own.as_ref(), dp);
+            }
         }
         if let Some(Tag::Compound(b)) = h.get(&"breaking".into())
             && let Some(dp) = &mut d.deployer
