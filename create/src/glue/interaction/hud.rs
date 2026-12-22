@@ -13,7 +13,7 @@ enum OverlayLine {
 }
 
 /// The block under the crosshair, when it is Create's, another mod's registered part, or has an
-/// addon goggle tooltip.
+/// addon goggle or hovering tooltip.
 fn aimed(host: &dyn ClientHost) -> Option<([i32; 3], crate::platform::BlockState)> {
     let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() else {
         return None;
@@ -144,7 +144,9 @@ pub(crate) fn tooltip_box(
 /// (`KineticBlockEntity.addToGoggleTooltip`: impact × speed; `GeneratingKineticBlockEntity`:
 /// capacity × speed), what each subsystem adds (`Subsystem::goggle_tooltip`), and any addon
 /// goggle tooltip (`IHaveGoggleInformation.addToGoggleTooltip`), in a tooltip right of the
-/// crosshair; an overstressed network's warning shows with or without them.
+/// crosshair; an overstressed network's warning shows with or without them. Addon hovering
+/// tooltips (`IHaveHoveringInformation.addToTooltip`) show with or without goggles, and an addon
+/// overlay icon (`IHaveCustomOverlayIcon.getIcon`) replaces the corner goggles item.
 pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
     let Some((pos, lines, icon)) = collect_overlay(host, &|s| draw.text_width(s)) else {
         HOVER.set(None);
@@ -261,6 +263,38 @@ fn collect_overlay(
     if kinetic.is_none() && addon_tooltip.is_none() && addon_hovering.is_none() {
         return None;
     }
+    let addon_icon = super::super::goggles::overlay_icon_of(host, state);
+    let has_addon = addon_tooltip.is_some() || addon_hovering.is_some() || addon_icon.is_some();
+    let addon_level = host.level(host.dimension());
+    let state_text = if has_addon {
+        host.block_state_string(state).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let (block_id, properties) = super::super::states::split(&state_text);
+    let addon_data = if has_addon {
+        addon_level
+            .and_then(|level| host.block_entity(level, pos))
+            .and_then(|data| data.data(host))
+            .unwrap_or_default()
+    } else {
+        crate::platform::Compound::new()
+    };
+    let addon_query = if has_addon {
+        addon_level.map(|level| {
+            crate::api::goggles::TooltipQuery::new(
+                host,
+                level,
+                pos,
+                state,
+                &properties,
+                &addon_data,
+                super::super::items::sneaking(host, player),
+            )
+        })
+    } else {
+        None
+    };
     // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
     let (speed, overstressed) = if kinetic.is_some() {
         host.level(host.dimension()).map_or((0.0, false), |l| {
@@ -324,10 +358,13 @@ fn collect_overlay(
             lines.extend(sub_lines.into_iter().map(OverlayLine::Runs));
         }
     }
-    if let Some(callback) = addon_tooltip
-        && let Some(level) = host.level(host.dimension())
-    {
-        let added = super::super::goggles::addon_lines(host, player, level, pos, state, callback);
+    if let (Some(callback), Some(query)) = (addon_tooltip, addon_query.as_ref()) {
+        let added = super::super::goggles::lines(
+            super::super::addon_calls::Role::GoggleTooltip,
+            block_id,
+            callback,
+            query,
+        );
         lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
     }
     if let Some((block, _, _)) = kinetic {
@@ -402,6 +439,22 @@ fn collect_overlay(
                 .map(OverlayLine::Runs),
             );
         }
+    }
+    if let (Some(callback), Some(query)) = (addon_hovering, addon_query.as_ref()) {
+        let added = super::super::goggles::lines(
+            super::super::addon_calls::Role::HoveringTooltip,
+            block_id,
+            callback,
+            query,
+        );
+        if !added.is_empty() {
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
+        }
+    }
+    if let Some((block, _, _)) = kinetic {
         // `IDisplayAssemblyExceptions.addExceptionToTooltip`: why its last assembly failed.
         if block.is_none_or(assembles)
             && let Some(text) = assembly_exception(host, pos)
@@ -432,24 +485,13 @@ fn collect_overlay(
             )]));
         }
     }
-    if let Some(callback) = addon_hovering
-        && let Some(level) = host.level(host.dimension())
-    {
-        let added =
-            super::super::goggles::addon_hovering_lines(host, player, level, pos, state, callback);
-        if !added.is_empty() {
-            if !lines.is_empty() {
-                lines.push(OverlayLine::Runs(Vec::new()));
-            }
-            lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
-        }
-    }
     if lines.is_empty() {
         return None;
     }
-    let icon = host
-        .level(host.dimension())
-        .and_then(|level| super::super::goggles::addon_icon(host, player, level, pos, state));
+    let icon = match (addon_icon, addon_query.as_ref()) {
+        (Some(callback), Some(query)) => super::super::goggles::icon(block_id, callback, query),
+        _ => None,
+    };
     Some((pos, lines, icon))
 }
 
@@ -956,8 +998,9 @@ pub(super) mod tests {
         }
     }
     impl ConfigClientHost for TestClient {
-        fn translate(&self, _: &str) -> Option<String> {
-            None
+        fn translate(&self, key: &str) -> Option<String> {
+            key.starts_with("create.gui.assembly.exception.")
+                .then(|| key.to_owned())
         }
         fn set_setting(
             &mut self,
@@ -1433,6 +1476,16 @@ pub(super) mod tests {
                         .item_key(&Identifier::parse("mymod:cog_coin").unwrap())
                 }
 
+                fn vendor_icon_alt(
+                    q: &crate::api::goggles::TooltipQuery<'_>,
+                ) -> Option<crate::platform::ItemKey> {
+                    if q.property("open") != Some("true") {
+                        return None;
+                    }
+                    q.host()
+                        .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+                }
+
                 let (mut server, _) = TestServer::with_extra_states_and_items(
                     &[(VENDOR, 0), (CLOSED, 1)],
                     &["mymod:cog_coin"],
@@ -1452,6 +1505,9 @@ pub(super) mod tests {
                 let closed_state = server.state(CLOSED);
                 let coin = server
                     .item_key(&Identifier::parse("mymod:cog_coin").unwrap())
+                    .unwrap();
+                let diamond = server
+                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
                     .unwrap();
                 let goggles = ItemStack::of(
                     server
@@ -1480,6 +1536,11 @@ pub(super) mod tests {
                     vec!["    Stock: 4", "", "    Price: 12 Cogs"]
                 );
                 assert_eq!(icon, Some(coin));
+
+                // Re-registering the icon draws the second callback's item.
+                register_overlay_icon("mymod:vendor", vendor_icon_alt).unwrap();
+                let (_, _, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(icon, Some(diamond));
 
                 // When icon callback returns None and hovering returns false, goggle lines still
                 // show with default goggles icon (None).
@@ -1520,6 +1581,128 @@ pub(super) mod tests {
                 }
                 assert_eq!(HOVER_ASKS.load(std::sync::atomic::Ordering::Relaxed), 1);
                 assert_eq!(ICON_ASKS.load(std::sync::atomic::Ordering::Relaxed), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn addon_hovering_tooltip_alone_renders_without_goggles() {
+        use crate::api::goggles::register_hovering_tooltip;
+        isolated_assembly(
+            "glue::interaction::hud::tests::addon_hovering_tooltip_alone_renders_without_goggles",
+            || {
+                const HOVER: &str = "mymod:hover_only[open=true]";
+
+                fn hover(_: &crate::api::goggles::TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+                    lines.push(for_goggles(Text::literal("Hovering only"), 0));
+                    true
+                }
+
+                let (mut server, _) =
+                    TestServer::with_extra_states_and_items(&[(HOVER, 0)], &[], |r| {
+                        r.block_key("mymod:hover_only");
+                        register_hovering_tooltip("mymod:hover_only", hover).unwrap();
+                    });
+                let pos = [1, 64, 1];
+                server.place(pos, HOVER);
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let state = server.state(HOVER);
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: Some(block_target(pos, state)),
+                };
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(text_strings(&lines), vec!["    Hovering only"]);
+                assert!(icon.is_none());
+
+                // With goggles and no goggle or kinetic lines, it is still just the hovering line.
+                let goggles = ItemStack::of(
+                    client
+                        .server
+                        .item_key(&Identifier::parse("create:goggles").unwrap())
+                        .unwrap(),
+                );
+                client.head = Some(goggles);
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(text_strings(&lines), vec!["    Hovering only"]);
+                assert!(icon.is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn addon_hovering_tooltip_comes_before_assembly_exception() {
+        use crate::api::goggles::register_hovering_tooltip;
+        isolated_assembly(
+            "glue::interaction::hud::tests::addon_hovering_tooltip_comes_before_assembly_exception",
+            || {
+                const MOTOR: &str = "mymod:custom_motor[facing=east]";
+                static KIND: std::sync::OnceLock<BlockEntityTypeKey> = std::sync::OnceLock::new();
+                fn hover(_: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+                    lines.push(Text::literal("    Addon hovering line"));
+                    true
+                }
+                let (mut server, _) =
+                    TestServer::with_extra_states_and_items(&[(MOTOR, 0)], &[], |r| {
+                        r.block_key("mymod:custom_motor");
+                        let kind = r
+                            .block_entity_type("mymod:custom_motor")
+                            .blocks(&["mymod:custom_motor"])
+                            .build();
+                        let _ = KIND.set(kind);
+                        register_part(r, "mymod:custom_motor", &kind, |_| {
+                            Some(KineticPart::half(crate::platform::Direction::East))
+                        })
+                        .unwrap();
+                        register_hovering_tooltip("mymod:custom_motor", hover).unwrap();
+                    });
+                let pos = [2, 64, 2];
+                server.with_entity(
+                    pos,
+                    MOTOR,
+                    *KIND.get().unwrap(),
+                    Compound::from([(
+                        crate::glue::contraptions::LAST_EXCEPTION.into(),
+                        Tag::Compound(Compound::from([
+                            ("Key".into(), Tag::String("noPistonPoles".into())),
+                            ("Args".into(), Tag::List(Vec::new())),
+                        ])),
+                    )]),
+                );
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let state = server.state(MOTOR);
+                let client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: Some(block_target(pos, state)),
+                };
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert!(icon.is_none());
+                let rendered = text_strings(&lines);
+                let hovering = rendered
+                    .iter()
+                    .position(|line| line == "    Addon hovering line")
+                    .expect("hovering line");
+                let assembly = rendered
+                    .iter()
+                    .position(|line| line == "    This Contraption was unable to assemble:")
+                    .expect("assembly exception");
+                assert!(
+                    hovering < assembly,
+                    "hovering should precede assembly exception: {rendered:?}"
+                );
+                assert_eq!(
+                    rendered.get(hovering + 1).map(String::as_str),
+                    Some(""),
+                    "blank line after hovering before assembly exception: {rendered:?}"
+                );
             },
         );
     }

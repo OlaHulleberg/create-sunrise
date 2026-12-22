@@ -193,15 +193,20 @@ pub type GoggleTooltipFn = fn(&TooltipQuery<'_>, &mut Vec<Text>) -> bool;
 /// A second call for `block` replaces the first. Blocks in `create:` or `minecraft:`, or
 /// malformed ids, are refused.
 pub fn register_goggle_tooltip(block: &str, tooltip: GoggleTooltipFn) -> Result<(), GogglesError> {
+    claim_goggles_block(block)?;
+    crate::glue::goggles::register_tooltip(block, tooltip);
+    Ok(())
+}
+
+/// Claims `block` for a goggles callback, mapping kinetic part errors to [`GogglesError`].
+fn claim_goggles_block(block: &str) -> Result<(), GogglesError> {
     use super::kinetics::RegisterPartError;
     super::kinetics::claimable(block).map_err(|e| match e {
         RegisterPartError::ReservedNamespace { block } => GogglesError::ReservedNamespace { block },
         _ => GogglesError::InvalidId {
             id: block.to_owned(),
         },
-    })?;
-    crate::glue::goggles::register_tooltip(block, tooltip);
-    Ok(())
+    })
 }
 
 /// Returns an item icon to draw in the overlay's corner for the block under the crosshair
@@ -213,9 +218,11 @@ pub type OverlayIconFn = fn(&TooltipQuery<'_>) -> Option<ItemKey>;
 ///
 /// Works for plain addon blocks (with or without a block entity), kinetic parts registered with
 /// [`kinetics::register_part`](super::kinetics::register_part), and blocks registered with
-/// [`blocks::acts_as`](super::blocks::acts_as). When a player is wearing goggles and the block
-/// also has Create or [`register_goggle_tooltip`] lines, the hovering lines are appended after
-/// them.
+/// [`blocks::acts_as`](super::blocks::acts_as). Hovering lines come before any assembly
+/// exception. **Difference from Java:** when Create's stats or warnings, or
+/// [`register_goggle_tooltip`] lines, are already shown, a blank line separates them from the
+/// hovering lines; Java's block `addToTooltip` adds warnings and hovering lines in one call
+/// without one.
 ///
 /// Returning `false` discards only the lines added by this callback. A second call for `block`
 /// replaces the first. Blocks in `create:` or `minecraft:`, or malformed ids, are refused.
@@ -223,13 +230,7 @@ pub fn register_hovering_tooltip(
     block: &str,
     tooltip: GoggleTooltipFn,
 ) -> Result<(), GogglesError> {
-    use super::kinetics::RegisterPartError;
-    super::kinetics::claimable(block).map_err(|e| match e {
-        RegisterPartError::ReservedNamespace { block } => GogglesError::ReservedNamespace { block },
-        _ => GogglesError::InvalidId {
-            id: block.to_owned(),
-        },
-    })?;
+    claim_goggles_block(block)?;
     crate::glue::goggles::register_hovering_tooltip(block, tooltip);
     Ok(())
 }
@@ -238,16 +239,12 @@ pub fn register_hovering_tooltip(
 /// (`IHaveCustomOverlayIcon.getIcon`), replacing Create's default goggles item when `icon` returns
 /// `Some(item_key)`.
 ///
-/// Returning `None` falls back to Create's default `create:goggles` icon. A second call for
-/// `block` replaces the first. Blocks in `create:` or `minecraft:`, or malformed ids, are refused.
+/// Returning `None` falls back to Create's default `create:goggles` icon. **Difference from
+/// Java:** the callback is asked only when the overlay has lines to show; Java asks `getIcon`
+/// every time. A second call for `block` replaces the first. Blocks in `create:` or `minecraft:`,
+/// or malformed ids, are refused.
 pub fn register_overlay_icon(block: &str, icon: OverlayIconFn) -> Result<(), GogglesError> {
-    use super::kinetics::RegisterPartError;
-    super::kinetics::claimable(block).map_err(|e| match e {
-        RegisterPartError::ReservedNamespace { block } => GogglesError::ReservedNamespace { block },
-        _ => GogglesError::InvalidId {
-            id: block.to_owned(),
-        },
-    })?;
+    claim_goggles_block(block)?;
     crate::glue::goggles::register_overlay_icon(block, icon);
     Ok(())
 }

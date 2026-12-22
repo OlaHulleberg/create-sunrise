@@ -1,7 +1,8 @@
-# Goggles predicates, items and addon tooltips
+# Goggles predicates, items, addon tooltips and overlay icons
 
 Use `create::api::goggles` to let custom items or player predicates count as engineers' goggles, to
-query whether a player is wearing goggles, and to add goggle tooltip lines to addon blocks.
+query whether a player is wearing goggles, and to add goggle or hovering tooltip lines and custom
+overlay icons to addon blocks.
 
 ## Wearing goggles (`GogglesItem.addIsWearingPredicate`, `isWearingGoggles`)
 
@@ -99,9 +100,10 @@ register_hovering_tooltip("example:vendor", vendor_hover)?;
 
 - Uses the same `TooltipQuery` and `GoggleTooltipFn` as `register_goggle_tooltip`, and works on
   the same blocks (with or without a block entity, kinetic parts and `acts_as` blocks).
-- When the player is wearing goggles and the block also produces Create or `register_goggle_tooltip`
-  lines, a blank line and then the hovering lines are appended afterwards. Returning `false`
-  discards only the hovering callback's lines.
+- **Difference from Java:** when the block already shows lines (Create's kinetic stats or warnings
+  such as overstressed/too slow, or `register_goggle_tooltip`), a blank line and then the hovering
+  lines follow, also without goggles. Java's `addToTooltip` for a subclass adds warnings and
+  hovering lines in one call without a blank line.
 - **Difference from Java:** returning `false` discards the lines this callback added, but Create's
   or `register_goggle_tooltip` lines stay and the overlay still shows them. Java's
   `GoggleOverlayRenderer` only returns early when both goggle and hovering information are present
@@ -134,6 +136,8 @@ register_overlay_icon("example:vendor", vendor_icon)?;
   for plain addon blocks too and Create draws the item key's icon.
 - Works on the same blocks as the tooltip callbacks; registering the same block id again replaces
   the previous callback, and malformed ids or blocks in `create:` or `minecraft:` are refused.
+- **Difference from Java:** only asked when the overlay has lines to show; Java calls `getIcon`
+  every time, even when the tooltip is empty.
 - Proxy hovering targets (`IProxyHoveringInformation`) are not exposed yet.
 
 A panic in any of these callbacks drops only that registration, as described under

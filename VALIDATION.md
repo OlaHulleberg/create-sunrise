@@ -478,40 +478,47 @@ change, which only turned two `Option::map` calls into `if let` for clippy.
 
 `create::api::goggles` gains `register_hovering_tooltip(block, callback)` (`IHaveHoveringInformation.addToTooltip`)
 and `register_overlay_icon(block, callback)` (`IHaveCustomOverlayIcon.getIcon`). The overlay (`GoggleOverlayRenderer`
-port) now gathers aimed blocks that have a goggle tooltip, a hovering tooltip or a registered part; it shows hovering
-tooltip lines without engineers' goggles and appends them after a blank line when Create or `register_goggle_tooltip`
-lines are also present. Each callback uses the existing `TooltipQuery` (client host, level, position, state,
-properties, synced client block-entity data and sneaking) and `GoggleTooltipFn`; returning `false` discards only that
-callback's lines. Overlay icons return `Option<ItemKey>`: `Some` draws that item's icon in the corner where Create draws
-`create:goggles`, and `None` falls back to `create:goggles`. Both work for plain addon blocks (with or without a block
-entity), kinetic parts and `acts_as` blocks, replace an earlier registration for the same block, and refuse malformed
-ids and `create:`/`minecraft:` blocks. Callbacks go through new `Role::HoveringTooltip` and `Role::OverlayIcon`
-entries, so a panic is logged once, drops only that registration and falls back to no hovering lines/icon as for other
-addon callbacks.
+port) now gathers aimed blocks that have a goggle tooltip, a hovering tooltip or a registered part, builds one
+`TooltipQuery` per frame for the goggle tooltip, hovering tooltip and icon callbacks, and shows hovering tooltip
+lines without engineers' goggles: after Create's warnings and before any assembly exception, with a blank line after
+other lines when Create, `register_goggle_tooltip` or warnings are present. Each callback uses the existing
+`TooltipQuery` (client host, level, position, state, properties, synced client block-entity data and sneaking) and
+`GoggleTooltipFn`; returning `false` discards only that callback's lines. Overlay icons return `Option<ItemKey>`:
+`Some` draws that item's icon in the corner where Create draws `create:goggles`, and `None` falls back to
+`create:goggles`. Both work for plain addon blocks (with or without a block entity), kinetic parts and `acts_as`
+blocks, replace an earlier registration for the same block, and refuse malformed ids and `create:`/`minecraft:`
+blocks. Callbacks go through new `Role::HoveringTooltip` and `Role::OverlayIcon` entries, so a panic is logged once,
+drops only that registration and falls back to no hovering lines/icon as for other addon callbacks.
 
 Checked against Create's source at pin `b62e837`:
 
 | Upstream (`b62e837`) | Here |
 |---|---|
-| `IHaveHoveringInformation.addToTooltip(tooltip, isPlayerSneaking)` is called for a block entity implementing it whether or not goggles are worn; `GoggleOverlayRenderer` adds `CommonComponents.EMPTY` first when the tooltip is not empty; only when both goggle and hovering information are present and both callbacks return false does it return early | `register_hovering_tooltip(block, callback)` runs per block id (including plain blocks without a block entity); without goggles only its lines show; with goggles/Create lines a blank line precedes its lines; `false` discards its lines while other lines stay (a difference from Java's flags, as for `register_goggle_tooltip`); `TooltipQuery` supplies the whole client read context plus sneaking |
-| `IHaveCustomOverlayIcon.getIcon(isPlayerSneaking)` returns an `ItemStack` (default `AllItems.GOGGLES.asStack()`), drawn at the overlay corner when the tooltip is non-empty; `IHaveHoveringInformation` extends it | `register_overlay_icon(block, callback)` gets `TooltipQuery` and returns `Option<ItemKey>`; `Some` draws that item's icon (no count/components), `None` falls back to `create:goggles`; works on plain addon blocks too; only called when lines are shown |
+| `IHaveHoveringInformation.addToTooltip(tooltip, isPlayerSneaking)` is called for a block entity implementing it whether or not goggles are worn; `GoggleOverlayRenderer` calls `addToTooltip` then `addExceptionToTooltip`, adding `CommonComponents.EMPTY` first when the tooltip is not empty; only when both goggle and hovering information are present and both callbacks return false does it return early | `register_hovering_tooltip(block, callback)` runs per block id (including plain blocks without a block entity); without goggles only its lines show; with goggles/Create lines or warnings a blank line precedes its lines, which come before the assembly exception; `false` discards its lines while other lines stay (a difference from Java's flags, as for `register_goggle_tooltip`); one `TooltipQuery` per frame is shared by all three callbacks. **Difference from Java:** Java's subclass adds warnings and hovering lines in one `addToTooltip` call without a blank line, also without goggles |
+| `IHaveCustomOverlayIcon.getIcon(isPlayerSneaking)` returns an `ItemStack` (default `AllItems.GOGGLES.asStack()`), drawn at the overlay corner when the tooltip is non-empty and asked every time; `IHaveHoveringInformation` extends it | `register_overlay_icon(block, callback)` gets `TooltipQuery` and returns `Option<ItemKey>`; `Some` draws that item's icon (no count/components), `None` falls back to `create:goggles`; works on plain addon blocks too. **Difference from Java:** only called when lines are shown, not when the tooltip is empty |
 | `IProxyHoveringInformation` redirects another block's overlay to a proxy position; `IHaveGoggleInformation`'s `containedFluidTooltip` default remains | Proxy targets and fluid-container helpers are not exposed |
 
-Checks on this worktree at main `8628f17` (Rust 1.99.1; Dev `814d486`), after rebasing the draft onto `8628f17`:
-`create/` fmt, clippy (`--all-targets --locked -- -D warnings`), test `--locked` (1625 passed, 4 doctests passed,
-8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
-(`--locked`, 2076 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked -- -D warnings`)
-and tests (`--release --locked`, 173 + 1 passed); `create-data` and generated data are untouched and were not rerun.
+Checks on this worktree at main `8628f17` (Rust 1.99.1; Dev `814d486`), after rebasing the draft onto `8628f17`
+and applying the review fixes: `create/` fmt (`cargo fmt --all -- --check`), clippy
+(`--all-targets --locked -- -D warnings`), test `--locked` (1627 passed, 4 doctests passed, 8 ignored) and
+`cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests (`--locked`,
+2076 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked -- -D warnings`) and tests
+(`--release --locked`, 173 + 1 passed); `create-data` and generated data are untouched and were not rerun.
 Tests cover API id/namespace validation for the new callbacks (`api::goggles::tests`), hovering tooltip/icon
-replacement (`glue::goggles::tests`), and the HUD overlay with and without goggles: hovering-only lines and custom
-icon, goggle lines then blank line and hovering lines, `None` icon fallback, `false` discarding only hovering lines,
-and panicking hovering/icon callbacks being dropped and no longer asked (`glue::interaction::hud::tests`). Existing
-goggle tooltip, wearing predicate/item and kinetic part overlay tests still pass.
+replacement with distinct items from the second callbacks (`glue::goggles::tests`), and the HUD overlay with and
+without goggles: a plain block with only a hovering tooltip (`addon_hovering_tooltip_alone_renders_without_goggles`),
+a hovering-only kinetic part whose hovering line and blank line come before its assembly exception
+(`addon_hovering_tooltip_comes_before_assembly_exception`), hovering-only lines and custom icon, goggle lines then
+blank line and hovering lines, `None` icon fallback, re-registering the icon drawing the second callback's distinct
+item, `false` discarding only hovering lines, and panicking hovering/icon callbacks being dropped and no longer asked
+(`glue::interaction::hud::tests`). Existing goggle tooltip, wearing predicate/item and kinetic part overlay tests
+still pass.
 
-In game on Dev `814d486` (`native-814d486-43897df9fc24`), single-player creative world `goggles-r2` with the updated
-uncommitted `goggles-extra` probe (`eyeprobe:plate`, a plain addon block without a block entity, at `[-9, 63, -3]`;
-it registered goggle lines "Heat exchanger" / "42 degrees", hovering lines "Hovering info:" / "Price: 12 Cogs", and
-an overlay icon callback returning `minecraft:diamond`):
+In game on Dev `814d486` (`native-814d486-43897df9fc24`) on branch commit `b5336b67` (before the review fixes; the
+order and single-query changes were covered by unit tests and checks and not replayed in game), single-player
+creative world `goggles-r2` with the updated uncommitted `goggles-extra` probe (`eyeprobe:plate`, a plain addon
+block without a block entity, at `[-9, 63, -3]`; it registered goggle lines "Heat exchanger" / "42 degrees",
+hovering lines "Hovering info:" / "Price: 12 Cogs", and an overlay icon callback returning `minecraft:diamond`):
 - Aimed at `eyeprobe:plate` with an empty head slot: the overlay showed only "Hovering info: / Price: 12 Cogs" with
   the diamond icon (not Create's goggles icon): `goggles-no-goggles.png`.
 - Equipped `create:goggles` in the head slot: the overlay showed "Heat exchanger / 42 degrees", a blank line, then
