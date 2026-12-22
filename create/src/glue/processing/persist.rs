@@ -4,7 +4,7 @@
 //! `burners`, `basins`, `crafter_inputs` and `crafter_covers`, read once by [`load`].
 
 use crate::glue::entity_data::Entities;
-use crate::glue::logistics::names;
+use crate::glue::logistics::{items, names};
 use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
 use create_engine::{
@@ -687,6 +687,27 @@ fn inventory_from_nbt(tag: Option<&Tag>) -> Vec<(u32, deployer::Stack)> {
         .collect()
 }
 
+/// The stack `name` names, its item, wear and components apart: up to 0.2.6 a hand an arm had
+/// filled was saved under the arm's name for the stack, its data in it.
+fn apart(name: &str) -> deployer::Stack {
+    let mut nbt = names::to_nbt(name);
+    let mut stack = deployer::Stack {
+        item: items::base(name).to_owned(),
+        ..Default::default()
+    };
+    if let Some(Tag::Compound(mut components)) = nbt.remove(&"components".into()) {
+        if let Some(Tag::Int(damage)) = components.remove(&"minecraft:damage".into()) {
+            stack.damage = damage.max(0) as u32;
+        }
+        if !components.is_empty() {
+            stack.components = Tag::Compound(components)
+                .to_network_bytes()
+                .unwrap_or_default();
+        }
+    }
+    stack
+}
+
 pub(crate) fn deployers_from_nbt(data: &Compound) -> Vec<([i32; 3], deployer::Deployer)> {
     let Some(Tag::List(list)) = data.get(&"deployers".into()) else {
         return Vec::new();
@@ -701,6 +722,7 @@ pub(crate) fn deployers_from_nbt(data: &Compound) -> Vec<([i32; 3], deployer::De
                 Some(Tag::String(s)) => s.to_string_lossy(),
                 _ => String::new(),
             };
+            let hand = apart(&item);
             let n = (*v.get(6)?).clamp(0, 64) as u8;
             Some((
                 [*v.first()?, *v.get(1)?, *v.get(2)?],
@@ -708,15 +730,15 @@ pub(crate) fn deployers_from_nbt(data: &Compound) -> Vec<([i32; 3], deployer::De
                     state: deployer::State::from_index(*v.get(3)? as u8),
                     timer: *v.get(4)?,
                     reach: 0.0,
-                    held: (!item.is_empty() && n > 0).then_some((item, n)),
+                    held: (!hand.item.is_empty() && n > 0).then_some((hand.item, n)),
                     // Saved before modes: using.
                     mode: deployer::Mode::from_index(v.get(7).copied().unwrap_or(0) as u8),
                     breaking: None,
                     locked: v.get(8).is_some_and(|l| *l != 0),
-                    held_damage: v.get(9).map_or(0, |d| (*d).max(0) as u32),
+                    held_damage: v.get(9).map_or(0, |d| (*d).max(0) as u32).max(hand.damage),
                     held_components: match b.get(&"HeldComponents".into()) {
                         Some(Tag::ByteArray(c)) => c.clone(),
-                        _ => Vec::new(),
+                        _ => hand.components,
                     },
                     fist_bump: false,
                     activated: false,

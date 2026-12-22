@@ -1,14 +1,19 @@
-//! Engineers' goggles checks (`GogglesItem.addIsWearingPredicate`, `GogglesItem.isWearingGoggles`)
-//! and custom goggle tooltip lines for addon blocks (`IHaveGoggleInformation.addToGoggleTooltip`).
+//! Engineers' goggles checks (`GogglesItem.addIsWearingPredicate`, `GogglesItem.isWearingGoggles`),
+//! custom goggle tooltip lines (`IHaveGoggleInformation.addToGoggleTooltip`), un-gated hovering
+//! tooltip lines (`IHaveHoveringInformation.addToTooltip`), and custom overlay icons
+//! (`IHaveCustomOverlayIcon.getIcon`) for addon blocks.
 //!
-//! Call [`add_is_wearing_predicate`], [`add_wearing_item`], and [`register_goggle_tooltip`] during
-//! mod registration (`Hooks::register`) on the client (or on both sides).
+//! Call [`add_is_wearing_predicate`], [`add_wearing_item`], [`register_goggle_tooltip`],
+//! [`register_hovering_tooltip`], and [`register_overlay_icon`] during mod registration
+//! (`Hooks::register`) on the client (or on both sides).
 
 use crate::platform::{
-    BlockState, ClientHost, Compound, EquipmentSlot, Host, ItemStack, LevelRef, PlayerRef, Text,
+    BlockState, ClientHost, Compound, EquipmentSlot, Host, ItemKey, ItemStack, LevelRef, PlayerRef,
+    Text,
 };
 
-/// Why registering a wearable goggles item or block goggle tooltip failed.
+/// Why registering a wearable goggles item, goggle tooltip, hovering tooltip or overlay icon
+/// failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GogglesError {
@@ -26,7 +31,7 @@ impl std::fmt::Display for GogglesError {
             Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
             Self::ReservedNamespace { block } => write!(
                 f,
-                "`{block}` is in a namespace another mod can't register goggle tooltips in"
+                "`{block}` is in a namespace another mod can't register goggle overlay data in"
             ),
         }
     }
@@ -101,8 +106,9 @@ pub fn is_wearing_goggles(host: &dyn Host, player: PlayerRef) -> bool {
     crate::glue::goggles::is_wearing_goggles(host, player)
 }
 
-/// What a block's goggle tooltip callback is asked on the client
-/// (`IHaveGoggleInformation.addToGoggleTooltip`).
+/// What a block's goggle or hovering tooltip or overlay icon callback is asked on the client
+/// (`IHaveGoggleInformation.addToGoggleTooltip`, `IHaveHoveringInformation.addToTooltip`,
+/// `IHaveCustomOverlayIcon.getIcon`).
 #[non_exhaustive]
 pub struct TooltipQuery<'a> {
     host: &'a dyn ClientHost,
@@ -164,7 +170,8 @@ impl<'a> TooltipQuery<'a> {
 }
 
 /// Appends goggle tooltip lines for the block under the crosshair and returns `true` when lines
-/// should be shown (`IHaveGoggleInformation.addToGoggleTooltip`).
+/// should be shown (`IHaveGoggleInformation.addToGoggleTooltip`); also the callback shape for
+/// hovering tooltips (`IHaveHoveringInformation.addToTooltip`).
 pub type GoggleTooltipFn = fn(&TooltipQuery<'_>, &mut Vec<Text>) -> bool;
 
 /// Registers custom goggle tooltip lines for `block` (`mymod:capacitor`), shown when a player
@@ -186,14 +193,59 @@ pub type GoggleTooltipFn = fn(&TooltipQuery<'_>, &mut Vec<Text>) -> bool;
 /// A second call for `block` replaces the first. Blocks in `create:` or `minecraft:`, or
 /// malformed ids, are refused.
 pub fn register_goggle_tooltip(block: &str, tooltip: GoggleTooltipFn) -> Result<(), GogglesError> {
+    claim_goggles_block(block)?;
+    crate::glue::goggles::register_tooltip(block, tooltip);
+    Ok(())
+}
+
+/// Claims `block` for a goggles callback, mapping kinetic part errors to [`GogglesError`].
+fn claim_goggles_block(block: &str) -> Result<(), GogglesError> {
     use super::kinetics::RegisterPartError;
     super::kinetics::claimable(block).map_err(|e| match e {
         RegisterPartError::ReservedNamespace { block } => GogglesError::ReservedNamespace { block },
         _ => GogglesError::InvalidId {
             id: block.to_owned(),
         },
-    })?;
-    crate::glue::goggles::register_tooltip(block, tooltip);
+    })
+}
+
+/// Returns an item icon to draw in the overlay's corner for the block under the crosshair
+/// (`IHaveCustomOverlayIcon.getIcon`), or `None` to keep Create's default goggles icon.
+pub type OverlayIconFn = fn(&TooltipQuery<'_>) -> Option<ItemKey>;
+
+/// Registers un-gated hovering tooltip lines for `block` (`mymod:vendor`), shown whenever a player
+/// looks at it even without wearing engineers' goggles (`IHaveHoveringInformation.addToTooltip`).
+///
+/// Works for plain addon blocks (with or without a block entity), kinetic parts registered with
+/// [`kinetics::register_part`](super::kinetics::register_part), and blocks registered with
+/// [`blocks::acts_as`](super::blocks::acts_as). Hovering lines come before any assembly
+/// exception. **Difference from Java:** when Create's stats or warnings, or
+/// [`register_goggle_tooltip`] lines, are already shown, a blank line separates them from the
+/// hovering lines; Java's block `addToTooltip` adds warnings and hovering lines in one call
+/// without one.
+///
+/// Returning `false` discards only the lines added by this callback. A second call for `block`
+/// replaces the first. Blocks in `create:` or `minecraft:`, or malformed ids, are refused.
+pub fn register_hovering_tooltip(
+    block: &str,
+    tooltip: GoggleTooltipFn,
+) -> Result<(), GogglesError> {
+    claim_goggles_block(block)?;
+    crate::glue::goggles::register_hovering_tooltip(block, tooltip);
+    Ok(())
+}
+
+/// Registers a custom item icon for `block`'s goggle/hovering overlay corner
+/// (`IHaveCustomOverlayIcon.getIcon`), replacing Create's default goggles item when `icon` returns
+/// `Some(item_key)`.
+///
+/// Returning `None` falls back to Create's default `create:goggles` icon. **Difference from
+/// Java:** the callback is asked only when the overlay has lines to show; Java asks `getIcon`
+/// every time. A second call for `block` replaces the first. Blocks in `create:` or `minecraft:`,
+/// or malformed ids, are refused.
+pub fn register_overlay_icon(block: &str, icon: OverlayIconFn) -> Result<(), GogglesError> {
+    claim_goggles_block(block)?;
+    crate::glue::goggles::register_overlay_icon(block, icon);
     Ok(())
 }
 
@@ -244,7 +296,34 @@ mod tests {
                 }),
                 "{reserved}"
             );
+            assert_eq!(
+                register_hovering_tooltip(reserved, sample_tooltip),
+                Err(GogglesError::ReservedNamespace {
+                    block: reserved.into()
+                }),
+                "{reserved}"
+            );
+            assert_eq!(
+                register_overlay_icon(reserved, |_| None),
+                Err(GogglesError::ReservedNamespace {
+                    block: reserved.into()
+                }),
+                "{reserved}"
+            );
         }
+        assert_eq!(
+            register_hovering_tooltip("apitest:vendor", sample_tooltip),
+            Ok(())
+        );
+        assert_eq!(register_overlay_icon("apitest:vendor", |_| None), Ok(()));
+        assert_eq!(
+            register_hovering_tooltip("bad", sample_tooltip),
+            Err(GogglesError::InvalidId { id: "bad".into() })
+        );
+        assert_eq!(
+            register_overlay_icon("bad", |_| None),
+            Err(GogglesError::InvalidId { id: "bad".into() })
+        );
     }
 
     #[test]
