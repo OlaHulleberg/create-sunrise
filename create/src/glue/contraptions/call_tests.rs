@@ -33,6 +33,15 @@ const PISTON_SOUTH: &str =
     "create:mechanical_piston[axis_along_first=true,facing=south,state=retracted]";
 const VAULT_X: &str = "create:item_vault[axis=x,facing=north,large=false,open=false]";
 const VAULT_Z: &str = "create:item_vault[axis=z,facing=north,large=false,open=false]";
+const LINK_FLOOR: &str =
+    "create:stock_link[face=floor,facing=north,powered=false,waterlogged=false]";
+const LINK_FLOOR_EAST: &str =
+    "create:stock_link[face=floor,facing=east,powered=false,waterlogged=false]";
+const LINK_SOUTH: &str =
+    "create:stock_link[face=wall,facing=south,powered=false,waterlogged=false]";
+const LINK_EAST: &str = "create:stock_link[face=wall,facing=east,powered=false,waterlogged=false]";
+const LINK_CEILING: &str =
+    "create:stock_link[face=ceiling,facing=north,powered=false,waterlogged=false]";
 const WET_STAIRS: &str = "test:stairs[waterlogged=true]";
 
 fn run(test: &str, body: fn(&mut TestServer)) {
@@ -51,6 +60,11 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             (PISTON_SOUTH, 6),
             (VAULT_X, 0),
             (VAULT_Z, 1),
+            (LINK_FLOOR, 0),
+            (LINK_FLOOR_EAST, 1),
+            (LINK_SOUTH, 2),
+            (LINK_EAST, 3),
+            (LINK_CEILING, 4),
         ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
             r.block_key(WATER);
@@ -209,6 +223,23 @@ fn a_piston_s_shaft_turns_with_it() {
             (PISTON_UP, 180, Axis::Y, PISTON_UP),
             (PISTON_EAST, 90, Axis::X, PISTON_EAST_ACROSS),
             (PISTON_UP, 90, Axis::X, PISTON_SOUTH),
+        ] {
+            let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
+            assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
+        }
+    });
+}
+
+/// `StructureTransform.apply` for a `FaceAttachedHorizontalDirectionalBlock`.
+#[test]
+fn a_link_hangs_on_the_block_that_turned_with_it() {
+    run("a_link_hangs_on_the_block_that_turned_with_it", |s| {
+        for (from, quarter, axis, to) in [
+            (LINK_FLOOR_EAST, 180, Axis::X, LINK_CEILING),
+            (LINK_FLOOR_EAST, 90, Axis::X, LINK_SOUTH),
+            (LINK_EAST, 90, Axis::X, LINK_EAST),
+            (LINK_EAST, 90, Axis::Z, LINK_FLOOR_EAST),
+            (LINK_FLOOR_EAST, 90, Axis::Y, LINK_FLOOR),
         ] {
             let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
             assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");

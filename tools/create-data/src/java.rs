@@ -47,7 +47,7 @@ const TRANSFORMER_IMPACTS: [(&str, f64); 3] = [
 
 /// `BuilderTransformers` helpers that start the chain from base properties
 /// (`initialProperties(SharedProperties::..)`, BuilderTransformers.java).
-const TRANSFORMER_BASES: [(&str, &str); 17] = [
+const TRANSFORMER_BASES: [(&str, &str); 19] = [
     ("BuilderTransformers.encasedShaft(", "stone"),
     ("BuilderTransformers.encasedCogwheel(", "stone"),
     ("BuilderTransformers.encasedLargeCogwheel(", "stone"),
@@ -65,6 +65,8 @@ const TRANSFORMER_BASES: [(&str, &str); 17] = [
     ("BuilderTransformers.palettesIronBlock(", "softMetal"),
     ("BuilderTransformers.cuckooClock(", "wooden"),
     ("BuilderTransformers.slidingDoor(", "iron_door"),
+    ("BuilderTransformers.ladder(", "ladder"),
+    ("BuilderTransformers.scaffold(", "scaffolding"),
 ];
 
 fn number_after(s: &str, prefix: &str) -> Option<f64> {

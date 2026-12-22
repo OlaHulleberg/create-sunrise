@@ -3992,6 +3992,17 @@ fn later_phase(b: &CreateBlock) -> Option<String> {
     (!decorative.contains(&class)).then(|| format!("{class}: ported with its subsystem"))
 }
 
+/// The `PushReaction` of vanilla block `name`, among those Create's blocks take their properties
+/// or their template from (`Blocks.java`).
+fn vanilla_push_reaction(name: &str) -> &'static str {
+    match name {
+        "grindstone" => "IMMOVEABLE",
+        "bell" | "iron_door" | "ladder" | "lever" | "repeater" | "scaffolding"
+        | "structure_void" => "POPPED",
+        _ => "PUSH_PULL",
+    }
+}
+
 /// The declaration file for a declared block.
 pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     let Decision::Declared {
@@ -4013,8 +4024,13 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
         props.insert("requires_tool".into(), json!(r));
     }
     // `getPistonPushReaction` (`PushReaction.BLOCK`, `PUSH_ONLY`) where the block's class or its
-    // chain overrides vanilla's default, as a piston and Create's movement checks read it.
-    if let Some(r) = b.java.push_reaction {
+    // chain overrides vanilla's default, as a piston and Create's movement checks read it; else
+    // that of its base properties, where the template's is another.
+    let base = b.java.base.as_ref().or(b.java.transformer_base.as_ref());
+    let base = vanilla_push_reaction(base.map_or("", |b| b));
+    let differs =
+        (base != vanilla_push_reaction(template.trim_start_matches("minecraft:"))).then_some(base);
+    if let Some(r) = b.java.push_reaction.or(differs) {
         props.insert("push_reaction".into(), json!(r));
     }
     if let Some(s) = sounds {
@@ -5557,6 +5573,17 @@ mod tests {
                 .get("push_reaction")
                 .is_none()
         );
+        // On a template vanilla lets no piston move or has break, Create's own base answers.
+        let on = |name: &str, base: &str| {
+            let mut b = block(name, None);
+            b.java.base = Some(base.into());
+            let props = &declared(&b)["properties"];
+            props.get("push_reaction").cloned().unwrap_or_default()
+        };
+        assert_eq!(on("stock_link", "softMetal"), "PUSH_PULL");
+        assert_eq!(on("factory_gauge", "copperMetal"), "PUSH_PULL");
+        assert_eq!(on("clipboard", "wooden"), "PUSH_PULL");
+        assert_eq!(on("analog_lever", "lever"), Value::Null);
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         if !root.join("src/generated/resources").is_dir() {

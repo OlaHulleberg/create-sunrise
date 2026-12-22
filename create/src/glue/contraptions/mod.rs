@@ -1582,7 +1582,7 @@ fn take_blocks(
 /// or its water with no drops and no neighbour updates (nothing hanging on them breaks off), then their
 /// neighbours hear of it, and a tank over one reads its boiler's heat again. The cells in
 /// `standing` are not touched and count as refused.
-fn remove_cells(
+pub(crate) fn remove_cells(
     lv: &mut ServerLevel<'_>,
     cells: &[Cell],
     air: BlockState,
@@ -1603,6 +1603,21 @@ pub(crate) fn emptied(lv: &ServerLevel<'_>, p: [i32; 3], air: BlockState) -> Blo
         .unwrap_or(air)
 }
 
+/// The flags of `removeBlocksFromWorld`. Create's `UPDATE_IMMEDIATE` has no API flag
+/// (API_GAPS.md).
+fn taking() -> BlockUpdateFlags {
+    BlockUpdateFlags::MOVE_BY_PISTON
+        | BlockUpdateFlags::SUPPRESS_DROPS
+        | BlockUpdateFlags::KNOWN_SHAPE
+        | BlockUpdateFlags::CLIENTS
+}
+
+/// Whether a write with `flags` is a structure taking the block: its block entity left before
+/// (`removeBlockEntity`), so nothing of it is destroyed (`SmartBlockEntity.destroy`).
+pub(crate) fn takes(flags: BlockUpdateFlags) -> bool {
+    flags.contains(taking())
+}
+
 /// [`remove_cells`], each cell left as `left` says of it and the block taken.
 fn remove_cells_leaving(
     lv: &mut ServerLevel<'_>,
@@ -1610,11 +1625,7 @@ fn remove_cells_leaving(
     standing: &HashSet<[i32; 3]>,
     left: impl Fn(&ServerLevel<'_>, [i32; 3], u32) -> BlockState,
 ) -> HashSet<[i32; 3]> {
-    // Create's `UPDATE_IMMEDIATE` has no API flag (API_GAPS.md).
-    let flags = BlockUpdateFlags::MOVE_BY_PISTON
-        | BlockUpdateFlags::SUPPRESS_DROPS
-        | BlockUpdateFlags::KNOWN_SHAPE
-        | BlockUpdateFlags::CLIENTS;
+    let flags = taking();
     let brittle: Vec<bool> = cells
         .iter()
         .map(|&(_, state)| brittle_state(&*lv.host, state))
@@ -1967,7 +1978,7 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str, state: BlockStat
 
 /// A block state turned `quarter`° about `axis` (`StructureTransform.apply`): its `facing` or
 /// `axis` turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times; a
-/// belt by `BeltBlock.transform`);
+/// belt by `BeltBlock.transform`, what hangs on a face by [`create_engine::contraption::turned_face`]);
 /// about the vertical, also what vanilla's `BlockState.rotate` turns (a sign's `rotation`, the
 /// sides of fences, walls and panes, a rail's `shape`); a half turn about a level axis flips
 /// slabs and top or bottom halves; and Create's chassis turn their glued sides
@@ -2006,6 +2017,13 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         changed.push(("facing".into(), dir_name(t.facing).into()));
         changed.push(("slope".into(), t.slope.name().into()));
         changed.push(("part".into(), t.part.name().into()));
+    } else if axis != Axis::Y
+        && let Some(face) = prop(&props, "face").and_then(create_engine::steam::Face::read)
+        && let Some(facing) = prop(&props, "facing").and_then(dir_of)
+    {
+        let (face, facing) = create_engine::contraption::turned_face(face, facing, axis, turns);
+        changed.push(("face".into(), face.name().into()));
+        changed.push(("facing".into(), dir_name(facing).into()));
     } else if let Some(d) = prop(&props, "facing").and_then(dir_of).filter(|_| !vault) {
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
         // `DirectionalAxisKineticBlock.transform`: its shaft turns with it.

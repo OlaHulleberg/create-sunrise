@@ -978,7 +978,9 @@ impl Subsystem for Stock {
         if block_of(old).is_some_and(shop::is_cloth) && super::keeps_contents(old, new, flags) {
             shop::clear_content(dim, pos);
         }
-        link_replaced(dim, pos, block_of(old), block_of(new));
+        if !crate::glue::contraptions::takes(flags) {
+            link_replaced(dim, pos, block_of(old), block_of(new));
+        }
         let (o, n) = (
             block_of(old).filter(|b| ours(*b)),
             block_of(new).filter(|b| ours(*b)),
@@ -3517,6 +3519,57 @@ mod deployer_tests {
                 s.release_notices();
                 level_tick(&mut s.level());
                 assert_eq!(fell(s), [2]);
+            },
+        );
+    }
+
+    /// `removeBlocksFromWorld` destroys no block entity: a gauge keeps the link a structure took,
+    /// paused as it was, and a gauge taken keeps the places it is joined to, wherever it lands.
+    #[test]
+    fn a_gauge_and_its_link_stay_joined_as_either_rides_a_structure() {
+        use crate::glue::contraptions::{actors, num, put_back_blocks, remove_cells};
+        use crate::glue::deployer_clicks::{place, run};
+        const GAUGE: &str =
+            "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
+        const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=true]";
+        run(
+            "glue::stock::deployer_tests::a_gauge_and_its_link_stay_joined_as_either_rides_a_structure",
+            &[(GAUGE, 0), (LINK, 0)],
+            &["create:factory_gauge"],
+            |s| {
+                s.tells_all = true;
+                let link = [POS[0] + 2, POS[1], POS[2]];
+                let far = [POS[0], POS[1] + 3, POS[2]];
+                place(s, POS, GAUGE);
+                place(s, link, LINK);
+                let joined = create_engine::stock::Input::new((link, 0), 1);
+                let mut panel = Panel::new(5);
+                panel.links.push(joined);
+                panel.redstone_powered = true;
+                with(0, |n| n.gauges.insert((POS, 0), panel));
+                let mut ride = |from: [i32; 3], to: [i32; 3], name: &str| {
+                    let block = [([0; 3], num(s.state(name)))];
+                    let air = s.state("minecraft:air");
+                    let (_, failed) = actors::carry_storage(&mut s.level(), from, from, &block);
+                    let cell = [(from, block[0].1)];
+                    let refused = remove_cells(&mut s.level(), &cell, air, &failed);
+                    assert!(refused.is_empty());
+                    level_tick(&mut s.level());
+                    gauge::check_redstone_input(&s.level(), (POS, 0));
+                    let left = with(0, |n| {
+                        n.gauges
+                            .get(&(POS, 0))
+                            .map(|g| (g.links.clone(), g.redstone_powered))
+                    });
+                    let landed = put_back_blocks(&mut s.level(), &[(to, block[0].1)]);
+                    actors::release_storage(&mut s.level(), from, |_| to, |p| landed.contains(&p));
+                    left
+                };
+                let stays = Some((vec![joined], true));
+                assert_eq!(ride(link, link, LINK), stays);
+                assert_eq!(ride(POS, far, GAUGE), None);
+                let links = with(0, |n| n.gauges[&(far, 0)].links.clone());
+                assert_eq!(links, [joined]);
             },
         );
     }

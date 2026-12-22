@@ -131,7 +131,7 @@ fn notify_links(dim: usize, links: &[Input]) {
 
 /// `FactoryPanelBehaviour.checkForRedstoneInput` for the panel `pp`: powered (paused) while a
 /// receiving redstone link joined to it receives a signal (`shouldPanelBePowered`); a link not
-/// loaded leaves it as it is. Changed, the panel redraws and looks again at once (`timer = 1`).
+/// loaded, or away with a structure, leaves it as it is. Changed, the panel redraws and looks again at once (`timer = 1`).
 pub(super) fn check_redstone_input(lv: &ServerLevel<'_>, pp: PanelPos) {
     let dim = lv.dim;
     let Some(links) = with(dim, |n| n.gauges.get(&pp).map(|g| g.links.clone())) else {
@@ -141,6 +141,12 @@ pub(super) fn check_redstone_input(lv: &ServerLevel<'_>, pp: PanelPos) {
     for l in &links {
         let at = l.from.0;
         if !lv.is_loaded(at) {
+            return;
+        }
+        if !matches!(
+            lv.create_block(at),
+            Some(create_engine::Block::DisplayLink | create_engine::Block::RedstoneLink)
+        ) {
             return;
         }
         power |= crate::glue::redstone::link_receiving(lv, at) == Some(true);

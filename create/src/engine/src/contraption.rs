@@ -862,6 +862,39 @@ pub fn clockwise_turns(quarter: i32) -> u8 {
     }
 }
 
+/// `StructureTransform.apply` for a `FaceAttachedHorizontalDirectionalBlock` about the level `axis`:
+/// the face it hangs on and its `facing` after `turns` ([`clockwise_turns`]).
+pub fn turned_face(
+    mut face: crate::steam::Face,
+    mut facing: crate::kinetics::Dir,
+    axis: crate::kinetics::Axis,
+    turns: u8,
+) -> (crate::steam::Face, crate::kinetics::Dir) {
+    use crate::kinetics::{Axis, Dir};
+    use crate::steam::Face;
+    if face == Face::Wall && facing.axis() == axis {
+        return (face, facing);
+    }
+    let (forced, to_floor) = match axis {
+        Axis::Z => (Dir::West, [Dir::West, Dir::North]),
+        _ => (Dir::South, [Dir::East, Dir::South]),
+    };
+    for _ in 0..turns {
+        let was = facing;
+        facing = if face == Face::Ceiling {
+            forced
+        } else {
+            forced.opposite()
+        };
+        face = match face {
+            Face::Wall if to_floor.contains(&was) => Face::Floor,
+            Face::Wall => Face::Ceiling,
+            Face::Floor | Face::Ceiling => Face::Wall,
+        };
+    }
+    (face, facing)
+}
+
 /// `VecHelper.rotate` by a quarter-turn angle about `axis`, exact for whole blocks.
 pub fn rotate(v: [i32; 3], quarter: i32, axis: crate::kinetics::Axis) -> [i32; 3] {
     use crate::kinetics::Axis;
@@ -2132,5 +2165,27 @@ mod tests {
             push([1, 0, 0], Dir::East, &[], airlike),
             Ok(vec![([0, 0, 0], 1)])
         );
+    }
+
+    /// Wherever it turns to, it still hangs on the block it hung on.
+    #[test]
+    fn what_hangs_on_a_face_hangs_on_the_turned_one() {
+        use crate::kinetics::{Axis, Dir};
+        use crate::steam::{Face, connected_direction};
+        for axis in [Axis::X, Axis::Z] {
+            for face in [Face::Floor, Face::Wall, Face::Ceiling] {
+                for facing in [Dir::North, Dir::East, Dir::South, Dir::West] {
+                    for angle in [0, 90, 180, 270] {
+                        let (f, d) = turned_face(face, facing, axis, clockwise_turns(angle));
+                        let away = connected_direction(face, facing).offset();
+                        assert_eq!(
+                            connected_direction(f, d).offset(),
+                            rotate(away, angle, axis),
+                            "{face:?} {facing:?} {axis:?} {angle}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

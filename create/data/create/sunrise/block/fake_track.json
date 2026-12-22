@@ -3,6 +3,7 @@
   "properties": {
     "hardness": 0.0,
     "explosion_resistance": 0.0,
+    "push_reaction": "PUSH_PULL",
     "sounds": "minecraft:stone",
     "render_shape": "INVISIBLE",
     "occludes": false
