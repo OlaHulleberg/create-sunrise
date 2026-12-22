@@ -1500,9 +1500,10 @@ pub(crate) fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> Flow {
         return Flow::Continue;
     };
     // What it holds goes with the item and doesn't spill (`containers`' removal effects).
-    if lv.destroy_block(pos, false) && !crate::glue::items::place_back(&mut *lv.host, player, item)
+    if lv.destroy_block(pos, false)
+        && let Some(rest) = crate::glue::items::place_back(&mut *lv.host, player, item)
     {
-        crate::create_log!("[create] the toolbox was not given");
+        lv.drop_at(pos, rest);
     }
     Flow::Cancel
 }

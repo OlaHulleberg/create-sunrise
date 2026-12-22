@@ -157,6 +157,18 @@ pub(crate) fn admits(slot: usize, stack: &ItemStack) -> bool {
 /// as far as it fits, when it has a milling recipe (`MillstoneInventoryHandler.insertItem`:
 /// `canProcess`). `stack` keeps what is left.
 pub fn millstone_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Option<ItemStack>) {
+    if let Some(held) = lv.slots(pos, 1) {
+        millstone_put(lv, pos, &held, stack);
+    }
+}
+
+/// [`millstone_take`] of a millstone whose input holds `held`.
+pub(super) fn millstone_put(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    held: &[Option<ItemStack>],
+    stack: &mut Option<ItemStack>,
+) {
     let Some(s) = stack.as_ref() else {
         return;
     };
@@ -166,10 +178,7 @@ pub fn millstone_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Optio
         return;
     }
     let max = stacks::limit(host, &item);
-    let Some(held) = lv.slots(pos, 1) else {
-        return;
-    };
-    let mut input = stacks::beside(host, &held, s);
+    let mut input = stacks::beside(host, held, s);
     let count = s.count().min(255) as u8;
     let left = processing::insert_stacked(&mut input, &item, count, max);
     if left < count && lv.put_beside(pos, 0, held[0].as_ref(), s, count - left) {
@@ -203,13 +212,6 @@ pub fn use_millstone(
     } else {
         outputs
     };
-    // Each stack is given first, a slot cleared only once its stack was given.
-    let cleared: Vec<(usize, Option<ItemStack>)> = taken
-        .into_iter()
-        .filter_map(|(i, s)| lv.give(player, s).then_some((i, None)))
-        .collect();
-    if !cleared.is_empty() && !lv.set_slots(pos, &cleared) {
-        crate::create_log!("[create] a millstone's stacks were given but not cleared");
-    }
+    lv.give_slots(pos, player, taken);
     true
 }

@@ -611,7 +611,7 @@ impl Run {
                             .iter()
                             .map(|i| Item {
                                 stack: crate::transport::Stack {
-                                    item: i.item.clone(),
+                                    item: i.item.to_string(),
                                     count: i.count,
                                 },
                                 position: i.position,

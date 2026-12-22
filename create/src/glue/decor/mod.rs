@@ -294,7 +294,7 @@ impl ServerLevel<'_> {
     }
 
     /// `Block.popResource`: `stack` dropped at `pos`.
-    fn drop_at(&mut self, pos: [i32; 3], stack: ItemStack) {
+    pub(crate) fn drop_at(&mut self, pos: [i32; 3], stack: ItemStack) {
         let _ = self.level.pop_resource(&mut *self.host, pos, stack);
     }
 

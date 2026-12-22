@@ -140,7 +140,7 @@ impl Run {
         self.chute_stacks.insert(
             p,
             Stack {
-                item: item.item.clone(),
+                item: item.item.to_string(),
                 count: item.count,
             },
         );

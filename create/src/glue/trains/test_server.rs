@@ -363,6 +363,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
     /// Each stack spawned as an item entity, whole (components and all).
     pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
+    /// A mod cancels every toss: the player has the stack back (`player_drop_stack`).
+    pub(in crate::glue) tosses_cancelled: bool,
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
@@ -377,7 +379,7 @@ pub(in crate::glue) struct TestServer {
     /// A closed menu's cursor is given back later, as in a projectile's tick: it waits here.
     pub(in crate::glue) returned_late: Option<Vec<ItemStack>>,
     /// Where the client's open menu shows its slots.
-    pub(in crate::glue) screen_slots: HashMap<usize, [f32; 2]>,
+    pub(in crate::glue) screen_slots: std::cell::RefCell<HashMap<usize, [f32; 2]>>,
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
@@ -584,13 +586,14 @@ impl TestServer {
             dropped: Vec::new(),
             dropped_items: Vec::new(),
             dropped_stacks: Vec::new(),
+            tosses_cancelled: false,
             item_entities: None,
             loose_items: Vec::new(),
             menu: None,
             menu_kind: "create:filter",
             menu_saves: None,
             returned_late: None,
-            screen_slots: HashMap::new(),
+            screen_slots: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
             mobs: Vec::new(),
@@ -3144,7 +3147,21 @@ impl crate::platform::prelude::MenusClientHost for TestServer {
 /// Its client's screen shows the slots a test put there.
 impl crate::platform::prelude::ScreensClientHost for TestServer {
     fn screen_slot(&self, _: &str, slot: usize) -> Option<[f32; 2]> {
-        self.screen_slots.get(&slot).copied()
+        self.screen_slots.borrow().get(&slot).copied()
+    }
+
+    fn set_screen_slot(
+        &self,
+        _: &str,
+        slot: usize,
+        at: Option<[f32; 2]>,
+    ) -> Result<(), crate::platform::ScreenSlotRefusal> {
+        let mut slots = self.screen_slots.borrow_mut();
+        match at {
+            Some(at) => slots.insert(slot, at),
+            None => slots.remove(&slot),
+        };
+        Ok(())
     }
 
     fn mod_screen(&self) -> Option<&str> {
@@ -4141,6 +4158,9 @@ impl PlayerInventoryBackendMut for TestServer {
         stack: ItemStack,
         _: bool,
     ) -> Result<Option<ItemStack>, crate::platform::StackWriteError> {
+        if self.tosses_cancelled {
+            return Ok(Some(stack));
+        }
         self.dropped.push(([0.0; 3], stack.count()));
         Ok(None)
     }

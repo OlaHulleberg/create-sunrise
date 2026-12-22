@@ -314,7 +314,11 @@ impl Run {
         let Some(mut s) = self.w.dims[0].saws.get(&pos).cloned() else {
             return;
         };
-        let item = s.slots.first().map(|x| x.item.clone()).unwrap_or_default();
+        let item = s
+            .slots
+            .first()
+            .map(|x| x.item.to_string())
+            .unwrap_or_default();
         let step = s.tick(speed);
         // `saw_turn`: a saw whose turn did something has its column written.
         if step != saw::Step::Wait {
@@ -362,7 +366,7 @@ impl Run {
                     }
                     let mut left = Vec::new();
                     for mut stack in std::mem::take(&mut s.slots) {
-                        let one = belt::Item::new(&stack.item, stack.count, 0, false);
+                        let one = belt::Item::new(stack.item.clone(), stack.count, 0, false);
                         if let Some(n) = self.insert_transport(next, facing, &one) {
                             stack.count = n;
                         }
@@ -475,7 +479,7 @@ impl Run {
         let facing = info.facing;
         let count = item.count;
         let stack = Stack {
-            item: item.item.clone(),
+            item: item.item.to_string(),
             count,
         };
         let up = facing == Some(Dir::Up);
@@ -752,7 +756,11 @@ impl Run {
                 } else {
                     s.index
                 };
-                let slots: Vec<_> = s.slots.iter().map(|s| (s.item.clone(), s.count)).collect();
+                let slots: Vec<_> = s
+                    .slots
+                    .iter()
+                    .map(|s| (s.item.to_string(), s.count))
+                    .collect();
                 Some(Observation {
                     kind: "saw".into(),
                     slots: Some(inventory(&slots, s.applied)),

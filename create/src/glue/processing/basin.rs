@@ -359,16 +359,25 @@ fn sound(
 /// `BasinBlock.updateEntityAfterFallOn`: an item landing in a basin goes into its inputs as far
 /// as it fits (`insertItem`). `stack` keeps what is left.
 pub fn basin_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Option<ItemStack>) {
+    if let Some(held) = lv.slots(pos, basin::INPUTS.end) {
+        basin_put(lv, pos, &held, stack);
+    }
+}
+
+/// [`basin_take`] of a basin whose inputs hold `held`.
+pub(super) fn basin_put(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    held: &[Option<ItemStack>],
+    stack: &mut Option<ItemStack>,
+) {
     let Some(s) = stack.as_ref() else {
         return;
     };
     let item = stacks::id(&*lv.host, s);
     let max = stacks::limit(&*lv.host, &item);
     let count = s.count().min(255) as u8;
-    let Some(held) = lv.slots(pos, basin::INPUTS.end) else {
-        return;
-    };
-    let before = stacks::beside(&*lv.host, &held, s);
+    let before = stacks::beside(&*lv.host, held, s);
     let mut inputs = before.clone();
     let left = basin::insert_one_stack(&mut inputs, &item, count, max);
     let Some(at) = (0..inputs.len()).find(|&i| inputs[i] != before[i]) else {
@@ -402,30 +411,17 @@ pub fn use_basin(
         let Some(slots) = lv.slots(pos, basin::SLOTS) else {
             return false;
         };
-        // Each stack is given first (`placeItemBackInInventory`, then `setStackInSlot`); a slot is
-        // cleared only once its stack was given.
-        let mut given: Vec<(usize, Option<ItemStack>)> = Vec::new();
-        for (i, s) in slots.into_iter().enumerate() {
-            if let Some(s) = s
-                && lv.give(player, s)
-            {
-                given.push((i, None));
-            }
-        }
-        if !given.is_empty() {
-            if lv.set_slots(pos, &given) {
-                basin_changed(dim, pos);
-                sound(
-                    lv,
-                    "minecraft:entity.item.pickup",
-                    pos,
-                    crate::platform::SoundSource::Players,
-                    0.2,
-                    1.5,
-                );
-            } else {
-                crate::create_log!("[create] a basin's stacks were given but not cleared");
-            }
+        let held = slots.into_iter().enumerate();
+        if lv.give_slots(pos, player, held.filter_map(|(i, s)| Some((i, s?)))) {
+            basin_changed(dim, pos);
+            sound(
+                lv,
+                "minecraft:entity.item.pickup",
+                pos,
+                crate::platform::SoundSource::Players,
+                0.2,
+                1.5,
+            );
         }
         // `be.onEmptied()`: its operator stops, whether or not anything came out.
         with_world(|w| w.dims[dim].basin_emptied(pos));

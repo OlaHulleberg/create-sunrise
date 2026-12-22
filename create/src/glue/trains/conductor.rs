@@ -423,7 +423,7 @@ fn pickup_sound(host: &mut dyn ServerHost, player: PlayerRef) {
 /// `playItemPickup`'s sound.
 pub fn give_schedule(host: &mut dyn ServerHost, player: PlayerRef, s: &Schedule) {
     if let Some(stack) = schedule_stack(&*host, s) {
-        items::place_back(host, player, stack);
+        items::give_back(host, player, stack);
     }
     pickup_sound(host, player);
 }

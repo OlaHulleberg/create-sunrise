@@ -2814,7 +2814,7 @@ fn pick_up(
     nc: &Cart,
 ) -> Option<InteractionResult> {
     match take_up(lv, nc, |host, stack| {
-        crate::glue::items::place_back(host, player, stack)
+        crate::glue::items::place_back(host, player, stack).is_none()
     }) {
         Ok(blocks) => {
             if mounted::pickup_awards(blocks) {
@@ -5646,13 +5646,16 @@ mod tests {
                 s.fake.join(7, 70);
                 let player = PlayersHost::player(&s, 7).unwrap();
                 let item = s.stack_of(ITEM, 1);
-                assert!(crate::glue::items::place_back(&mut s, player, item.clone()));
+                assert_eq!(
+                    crate::glue::items::place_back(&mut s, player, item.clone()),
+                    None
+                );
                 let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
                 assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 1);
                 let diamond = s.stack_of("minecraft:diamond", 64);
                 let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
                 *slots = (0..36).map(|i| (i, diamond.clone())).collect();
-                assert!(crate::glue::items::place_back(&mut s, player, item));
+                assert_eq!(crate::glue::items::place_back(&mut s, player, item), None);
                 assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), [1]);
                 let slots = &s.fake.players.get_mut(7).unwrap().slots;
                 assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 36 * 64);

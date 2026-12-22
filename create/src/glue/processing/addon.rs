@@ -128,7 +128,7 @@ fn output_angle(lv: &ServerLevel<'_>, at: [i32; 3], id: &str) -> i32 {
 fn belt_copy(lv: &ServerLevel<'_>, base: &belt::Item, stack: &ItemStack) -> belt::Item {
     let (id, progress) = logistics::belt_name(&*lv.host, stack);
     let mut out = base.processing_copy();
-    out.item = id;
+    out.item = id.into();
     out.count = stack.count().min(255) as u8;
     out.progress = progress;
     out.fan.clear();
@@ -702,7 +702,7 @@ mod tests {
                             with_world(|w| w.dims[0].belts[&start].items.to_save().items)
                                 .unwrap()
                                 .into_iter()
-                                .map(|i| (i.item, i.count))
+                                .map(|i| (i.item.to_string(), i.count))
                                 .collect();
                         let mut on = on;
                         on.sort();
@@ -982,7 +982,7 @@ mod tests {
                             with_world(|w| w.dims[0].belts[&start].items.to_save().items)
                                 .unwrap()
                                 .into_iter()
-                                .map(|item| (item.item, item.count, item.locked))
+                                .map(|item| (item.item.to_string(), item.count, item.locked))
                                 .collect();
                         assert_eq!(items, [(COAL.to_owned(), 1, false)]);
                     },
@@ -1097,7 +1097,7 @@ mod tests {
                         let items: Vec<_> = items
                             .unwrap()
                             .into_iter()
-                            .map(|item| (item.item, item.count, item.locked))
+                            .map(|item| (item.item.to_string(), item.count, item.locked))
                             .collect();
                         assert_eq!(items, [(DIAMOND.to_owned(), 2, false)]);
                     },
@@ -1200,7 +1200,7 @@ mod tests {
         let items = with_world(|w| w.dims[0].belts[&start].items.to_save().items).unwrap();
         items
             .into_iter()
-            .map(|i| (i.item, i.count, i.locked))
+            .map(|i| (i.item.to_string(), i.count, i.locked))
             .collect()
     }
 

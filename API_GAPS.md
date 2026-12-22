@@ -19,6 +19,12 @@ API, and remove it once the API has it and the port uses it.
   books (0.8 MB) costs about 2.5 ms a frame, and 3 to 6 ms as it crafts. A borrowed view, as the draw and data-received
   events lend, or a read by key would do. Asked in [sunrise#8369](https://github.com/sunrise-org/sunrise/issues/8369).
 
+- **Reading an item slot without copying the item**: `BlockEntityRef::item_slot` makes the stack anew at each read, all of
+  its components with it: about 3.5 ms for a shulker box of 27 long books (1 MB, measured on a server). The views that
+  lend a slot go only to draw, sync and lifecycle callbacks. So a blocked saw or belt whose basin already holds such a
+  box costs that every tick: ten saws take about 85 ms, where with a basin full of plain items they take 5. A borrowed slot,
+  or stacks that share the slot's components, would do. Drafted for upstream, not asked yet.
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and

@@ -10969,7 +10969,7 @@ mod tests {
             .1
             .items
             .iter()
-            .map(|i| (i.item.clone(), i.count))
+            .map(|i| (i.item.to_string(), i.count))
             .collect();
         out.sort();
         out
@@ -11023,7 +11023,7 @@ mod tests {
             .transported()
             .items
             .into_iter()
-            .map(|i| (i.item, i.count))
+            .map(|i| (i.item.to_string(), i.count))
             .collect();
         out.sort();
         out
@@ -11063,7 +11063,7 @@ mod tests {
             .transported()
             .items
             .into_iter()
-            .map(|i| (i.item, i.count))
+            .map(|i| (i.item.to_string(), i.count))
             .collect();
         kept.sort();
         assert_eq!(kept, [gold(4), gold(7)]);
@@ -11128,7 +11128,7 @@ mod tests {
             .belt_drops
             .iter()
             .filter(|e| e.3.count > 0)
-            .map(|e| (e.3.item.clone(), e.3.count))
+            .map(|e| (e.3.item.to_string(), e.3.count))
             .collect();
         out.sort();
         out

@@ -93,7 +93,7 @@ impl Run {
         let Some(b) = d.brass.get_mut(&p) else {
             return;
         };
-        b.stack = (item.count > 0).then(|| (item.item.clone(), item.count));
+        b.stack = (item.count > 0).then(|| (item.item.to_string(), item.count));
         b.stack_progress = item.progress.clone();
         b.entered_from = from;
         b.progress = -1;

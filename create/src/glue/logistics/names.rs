@@ -351,6 +351,51 @@ fn once_cut(name: &str, most: usize, shorten: fn(&str, usize) -> String) -> Stri
     })
 }
 
+/// Names shorter than this are read anew each time.
+const READ_KEPT: usize = 16 << 10;
+
+/// Long names last read, each with one of its stack: a machine with nowhere to put an item asks
+/// for it every tick.
+#[derive(Default)]
+struct Reads {
+    bytes: usize,
+    known: HashMap<u64, (String, ItemStack)>,
+}
+
+thread_local! {
+    static READS: RefCell<Reads> = RefCell::default();
+}
+
+/// One of the stack `name` names, its components held in the name.
+pub(crate) fn held_stack(host: &dyn Host, name: &str) -> Option<ItemStack> {
+    let read = || ItemStack::from_nbt(host, &held_nbt(name)?);
+    if name.len() < READ_KEPT {
+        return read();
+    }
+    let key = cut_key(name, 0);
+    let known = READS.with_borrow(|r| {
+        let (whole, stack) = r.known.get(&key)?;
+        (whole == name).then(|| stack.clone())
+    });
+    known.or_else(|| {
+        let stack = read()?;
+        READS.with_borrow_mut(|r| {
+            if r.bytes + name.len() > CUT_KEPT {
+                *r = Reads::default();
+            }
+            r.bytes += name.len();
+            let old = r.known.insert(key, (name.to_owned(), stack.clone()));
+            r.bytes -= old.map_or(0, |(whole, _)| whole.len());
+        });
+        Some(stack)
+    })
+}
+
+/// The world closed.
+pub(super) fn forget_read() {
+    READS.take();
+}
+
 /// A fluid's key as clients are sent it: a potion's as its bottle's ([`shown`]). What another
 /// mod's fluid needs of its data isn't known here, so that goes whole, or without its biggest
 /// components where no string holds it.
@@ -411,7 +456,7 @@ pub(crate) fn shown_belt(
     let room = create_engine::belt::name_room(items.items.iter().map(|i| i.item.len()));
     for i in &mut items.items {
         if i.item.len() > room {
-            i.item = shown(&i.item, room).into_owned();
+            i.item = shown(&i.item, room).into_owned().into();
         }
     }
     items
@@ -752,6 +797,11 @@ pub(crate) mod testing {
         assert!(WHOLES.take().known.is_empty(), "a client marked an item");
         WHOLES.set(server);
         out
+    }
+
+    /// How many long names were read into stacks.
+    pub(crate) fn read() -> usize {
+        READS.with_borrow(|r| r.known.len())
     }
 
     /// The server's table.
