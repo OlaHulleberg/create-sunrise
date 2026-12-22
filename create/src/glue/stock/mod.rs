@@ -224,6 +224,43 @@ enum Left {
     Gauges(usize),
 }
 
+impl Left {
+    /// What of `own`'s tickers and gauges drops.
+    fn of(host: &dyn crate::platform::Host, own: &Compound) -> Vec<Left> {
+        let mut left: Vec<Left> = list(own, "tickers")
+            .iter()
+            .map(|c| Left::Ticker(ticker_of(host, c)))
+            .collect();
+        let panels: std::collections::HashSet<u8> =
+            list(own, "gauges").iter().map(gauge::slot_of).collect();
+        if panels.len() > 1 {
+            left.push(Left::Gauges(panels.len() - 1));
+        }
+        left
+    }
+
+    fn stacks(self, host: &dyn crate::platform::Host) -> Vec<ItemStack> {
+        match self {
+            // `StockTickerBlockEntity.destroy`.
+            Left::Ticker(t) => {
+                let mut stacks = t.payments;
+                let filters = t.categories.into_iter().flatten();
+                stacks.extend(filters.filter(|f| categories::is_filter(host, f)));
+                stacks
+            }
+            Left::Gauges(extra) => body::new_stack(host, "create:factory_gauge", extra as u32)
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+/// A cloth at `pos` with `item` on it, as a structure takes it.
+#[cfg(test)]
+pub(super) fn carried_cloth(pos: [i32; 3], item: Tag) -> Compound {
+    shop::carried(pos, item)
+}
+
 /// How many stacks what went in level `dim` still has to drop, taken.
 #[cfg(test)]
 pub(super) fn dropping(dim: usize) -> usize {
@@ -490,22 +527,11 @@ fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
     let left = with(lv.dim, |n| std::mem::take(&mut n.left));
     let any = !left.is_empty();
     for (pos, left) in left {
-        let (at, stacks) = match left {
-            // `StockTickerBlockEntity.destroy`.
-            Left::Ticker(t) => {
-                let mut stacks = t.payments;
-                let filters = t.categories.into_iter().flatten();
-                stacks.extend(filters.filter(|f| categories::is_filter(&*lv.host, f)));
-                (pos.map(f64::from), stacks)
-            }
-            Left::Gauges(extra) => (
-                pos.map(|v| f64::from(v) + 0.5),
-                body::new_stack(&*lv.host, "create:factory_gauge", extra as u32)
-                    .into_iter()
-                    .collect(),
-            ),
+        let at = match left {
+            Left::Ticker(_) => pos.map(f64::from),
+            Left::Gauges(_) => pos.map(|v| f64::from(v) + 0.5),
         };
-        for stack in stacks {
+        for stack in left.stacks(&*lv.host) {
             let _ = lv
                 .level
                 .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
@@ -1056,16 +1082,7 @@ impl Subsystem for Stock {
     ) {
         shop::drop_unread(lv, &super::entity_data::join(tag, pos, "Pos", &CLOTHS));
         let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
-        let host: &dyn crate::platform::Host = &*lv.host;
-        let mut left: Vec<Left> = list(&own, "tickers")
-            .iter()
-            .map(|c| Left::Ticker(ticker_of(host, c)))
-            .collect();
-        let panels: std::collections::HashSet<u8> =
-            list(&own, "gauges").iter().map(gauge::slot_of).collect();
-        if panels.len() > 1 {
-            left.push(Left::Gauges(panels.len() - 1));
-        }
+        let left = Left::of(&*lv.host, &own);
         if !left.is_empty() {
             with(lv.dim, |n| {
                 n.left.extend(left.into_iter().map(|l| (pos, l)))
@@ -1115,6 +1132,9 @@ impl Subsystem for Stock {
     /// `removeBlocksFromWorld`: the block entity goes without `destroy`, so it drops nothing and
     /// a link stays in its network, unloaded (`linkInvalidated`).
     fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
+        if shop::is_cloth(block) {
+            shop::carry_out(lv, pos, out);
+        }
         if !ours(block) || !present() {
             return;
         }
@@ -1142,8 +1162,11 @@ impl Subsystem for Stock {
         pos: [i32; 3],
         block: Block,
         data: &Compound,
-        _turn: create_engine::contraption::Transform,
+        turn: create_engine::contraption::Transform,
     ) {
+        if shop::is_cloth(block) {
+            shop::carry_in(lv, pos, data, turn);
+        }
         if !ours(block) {
             return;
         }
@@ -1165,6 +1188,19 @@ impl Subsystem for Stock {
                 }
             });
         }
+    }
+
+    /// What lay on a cloth that could not go back, a ticker's payments and categories, and a
+    /// gauge's other panels.
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        let host = &*lv.host;
+        let own = super::entity_data::join(data, [0; 3], "Pos", &SAVED);
+        let left = Left::of(host, &own).into_iter();
+        let left = left.flat_map(|l| l.stacks(host));
+        shop::carry_drops(host, data)
+            .into_iter()
+            .chain(left)
+            .collect()
     }
 
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {

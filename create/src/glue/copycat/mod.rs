@@ -262,6 +262,14 @@ impl Subsystem for Copycats {
         });
     }
 
+    /// The item of a copycat that could not go back.
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        match data.get(&CARRIED_ITEM.into()) {
+            Some(Tag::Compound(c)) => ItemStack::from_nbt(&*lv.host, c).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The wrench on a copycat: `CopycatBlock.onWrenched`
     /// takes its material off and it never turns; `onSneakWrenched` takes it off before the
     /// wrench picks the block up.

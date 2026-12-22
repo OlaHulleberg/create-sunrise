@@ -9,6 +9,69 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a table cloth holds when a moving structure takes it (branch `fix/cloth-carried`, #1300), in game on Dev `814d486`
+
+**Cause.** A structure asks each subsystem for what a block holds (`Subsystem::carry_out`). The one for stock answered only for links, tickers, requesters and
+gauges, so a cloth's goods, price and owner stayed behind with the block that went, and dropped there. The cloth landed empty.
+
+**Now:**
+
+- A cloth rides with its goods, facing, price, price count, order, address and owner, and lands with them. The goods turn with the structure about the upright axis only
+  (`TableClothBlockEntity.transform`). The shop's ticker is as far from the cloth as it was, not turned (`AutoRequestData.targetOffset`).
+- A cloth that can't go back drops its goods. *Beyond Create*, whose refused blocks drop without their block entity, so the goods are gone there.
+- A click on a cloth while it moves does nothing, as in Create (it has no `MovingInteractionBehaviour`).
+
+**A train's blocks after a crash, found while playing.** A train taken apart outside the level's tick (the station's screen, a command) had its blocks back in the world, but
+what they hold was only given to their block entities at the end of the next tick. The game can write a column before that, already naming the train as landed there, and killed then,
+the blocks came back empty. That happened to the cloths in all three runs of the script's last case, on disk too; the test shows the same for a placard. They have it as the train lands now
+(`persist::publish` in `trains/assembly.rs`).
+
+**The other blocks.** `contraptions/carried_tests.rs` has a row for every key a block of Create saves (it walks `Block::ALL`), or names the test that has it or why it isn't kept (progress,
+kinetics, unmovable blocks). New rows: cloths with goods and as a shop, stock ticker, placard, copycat step, and the settings of 27 kinds of block. What they found:
+
+- A toolbox lost its id, its name and its compartments' filters on every structure, so the players bound to it lost it. Fixed, on carts too.
+- When the landing is refused: a ticker's payments and categories, a gauge's other panels, a placard's item and a copycat's item were gone. They drop now.
+
+Played in survival at 20 health, single player and a dedicated server with a joined client (`/root/orch/rig-1300`, `play6.py`). On each of a piston, a bearing, a gantry, a rope pulley and a train:
+four cloths with one to four goods (a named, damaged sword, a named shulker box with 27 stacks, 16 apples, a gold ingot) and a shop with a named price of 3, an owner and a ticker. "Right" is all
+five cloths there with exactly that, and no item but a train's schedule on the ground (counted with `execute if entity`).
+
+| Case | Main, both | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Moved and landed | none of 5 structures right: all 10 goods of each on the ground, five empty cloths | 5 of 5 | 5 of 5 |
+| Saved while moving, closed, opened, landed | not played | 5 of 5 | 5 of 5 |
+| Saved while moving, killed, opened, landed | not played | 5 of 5 | 5 of 5 |
+| Landed, saved, killed, opened | none (single player) | 5 of 5 | 5 of 5 |
+| Saved while moving, landed, killed at once, opened, landed | none (single player) | 4 of 5, the gantry below | 4 of 5, the same |
+
+On the bearing the goods faced as the deck had turned in every case (90, 180 and 270 degrees). Main counted 9 or 10 goods, as one could fall out of the counted box.
+In one single-player run three items lay by the track after the train's first landing, while its five cloths had all they should. What they were wasn't read, and they were there before it landed.
+In every later run, both modes, nothing lay there.
+
+- **The gantry** in the last case stayed in the air, its cloths aboard. The game had written its shafts' column while they turned and the motor's column later, without the motor; opened again,
+  the shafts keep their old speed with nothing driving them. Main does the same. Turning a motor on and off didn't land it. Breaking a shaft under it did, with all five cloths there
+  (looked at by hand for their places; their goods weren't compared). Not fixed here.
+- **Clicks** (`click.py`, both modes): riding the moving deck, a gold ingot and an empty hand on a cloth with goods and on the shop did nothing to pack or cloths. The same clicks once landed put the
+  ingot on the first cloth and took it back.
+- **Drawn** (screenshots, single player): the goods and the shop's price tag on the moving deck and after landing.
+- **A toolbox** (`box.py`, single player, a bearing), placed by hand from a named item and given two stacks: main gave it another id and no name, the branch keeps both. Who placed it (`Owner`, which only the
+  port writes on a toolbox and nothing reads there) is lost on both.
+
+The branch's columns (35 checks a mode, 34 right), the single-player clicks and the toolbox were played on the final code, rebased on #1298. The server clicks, the broken gantry shaft and the
+screenshots are from builds before the rebase, the screenshots also from before the train change. Main is `10e1b3ee`.
+
+The independent review also played, in survival (some runs with damage resistance): a minecart with cloths, a toolbox, a ticker and a named chest (landed, reopened, killed riding, killed landed; server); refused landings
+with every item counted by id, each there once (both modes); buying from a shop before and after it landed, its ticker aboard (single player) or on the ground (server); a clock, an elevator and a windmill.
+
+Not played: the Nether, a shop with its ticker in another dimension, a save from the released 0.2.6, a gauge's other panels on a refused landing (the bearing didn't pick the gauge up).
+A clipboard whose landing is refused drops without its text, as in Create. A named chest on a cart loses its name, on main too (#1322). A cloth set down with only air below is lost, its goods drop (#1324).
+
+Tests: each part taken out fails its tests: a cloth's taking (8) and landing (10), its turn (1), its ticker's place (3), what drops when the landing is refused: a cloth's goods, the ticker's and gauge's, the
+placard's, the copycat's (2 each), a toolbox on a structure (1) and on a cart (1), a train's blocks given what they hold as they land (1).
+
+Run on the final commit, `/root/orch/check-par.sh`: the SDK check, fmt and clippy with `-D warnings` clean; tests 1600 (mod), 2070 (engine), 76 (create-data), 173 (fuzzer) and three small sets of 4, 1 and 1, all
+passed (8 documentation examples are marked `ignore`, as on main). `./run.sh fuzz check` against a running server was not run.
+
 ## Items partway through a sequenced assembly, and an empty hand on a saw (branch `fix/saw-items`, #1304, #1302), in game on Dev `814d486`
 
 - **Progress lost (#1304).** The port names an item in two ways: whole, with everything it carries, or with its place in a sequenced assembly beside the name.
