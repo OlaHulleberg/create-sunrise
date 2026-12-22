@@ -817,6 +817,7 @@ fn slots(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<Option<ItemStack>> {
 }
 
 /// `ServerLevel::set_slots` as the cannon's or the table's own write (`OWN_WRITE`).
+#[must_use]
 fn write_own(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -990,16 +991,17 @@ impl CannonWorld for World<'_, '_> {
         }
     }
     fn output_empty(&mut self) -> bool {
-        self.item(1).is_none()
+        self.lv.slot_free(self.pos, 1)
     }
     fn finish_blueprint(&mut self) {
         let n = self.item(1).map_or(0, |s| s.count());
         let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, n.saturating_add(1));
-        write_own(self.lv, self.pos, &[(0, None), (1, out)]);
+        // Refused, the schematic stays where it is.
+        let _ = write_own(self.lv, self.pos, &[(0, None), (1, out)]);
     }
     fn expire_blueprint(&mut self) {
         let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, 1);
-        write_own(self.lv, self.pos, &[(0, None), (1, out)]);
+        let _ = write_own(self.lv, self.pos, &[(0, None), (1, out)]);
     }
     fn own_gunpowder(&mut self) -> bool {
         // Create's slot 4 takes only gunpowder (`isItemValid`); the hopper menu takes anything,
@@ -1118,8 +1120,10 @@ impl CannonWorld for World<'_, '_> {
     /// clipboard's 1), which the game won't let the slot pass.
     fn book_output_full(&mut self) -> bool {
         let host = &*self.lv.host;
-        self.item(3)
-            .is_some_and(|s| s.count() >= host.max_stack_size(s.item()).unwrap_or(64).min(64))
+        match self.item(3) {
+            Some(s) => s.count() >= host.max_stack_size(s.item()).unwrap_or(64).min(64),
+            None => !self.lv.slot_free(self.pos, 3),
+        }
     }
 
     /// `updateChecklist`'s gathering: every stack an inventory beside the cannon would give.
@@ -1157,7 +1161,8 @@ impl CannonWorld for World<'_, '_> {
         if out.set_count(n).is_err() {
             return;
         }
-        write_own(self.lv, self.pos, &[(2, input.shrink(1)), (3, Some(out))]);
+        // Refused, the book stays where it is.
+        let _ = write_own(self.lv, self.pos, &[(2, input.shrink(1)), (3, Some(out))]);
     }
 
     /// `ForEntity.place` (`StructureTemplate.placeEntities`' entity): its data without its
@@ -2292,7 +2297,12 @@ impl BlockEntityPart for SchematicEntity {
             if v.item_slots() <= to {
                 return None;
             }
-            let held = v.item_slot(to as u32).and_then(|s| s.to_owned());
+            let slot = v.item_slot(to as u32);
+            let held = slot.as_ref().and_then(|s| s.to_owned());
+            // An item the game doesn't know: a write would erase it.
+            if slot.is_some() && held.is_none() {
+                return None;
+            }
             let there = held.as_ref().map_or(0, ItemStack::count);
             quick_move_slot(
                 stack.count(),

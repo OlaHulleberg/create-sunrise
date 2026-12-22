@@ -8,6 +8,7 @@ use super::super::states;
 use super::super::world::{level_index, with_world};
 use crate::glue::items::filters;
 use crate::glue::journal::StoreJournal;
+use crate::glue::processing::stacks;
 use crate::platform::{
     BlockEntityItemError, BlockEntityRef, BlockSide, ItemResource, ItemStack, LevelRef,
     Overanswered, ResourceHandler, RootCommitJournal, ServerHost, SnapshotJournal,
@@ -161,7 +162,7 @@ fn put(
     amount: u32,
     room: u32,
 ) -> Result<u32, TransactionError<Overanswered>> {
-    if crate::glue::processing::stacks::holds_unknown(&*host, e, slot as u32) {
+    if stacks::holds_unknown(&*host, e, slot as u32) {
         return Ok(0);
     }
     let held = read(&*host, Some(e), slot);
@@ -319,13 +320,10 @@ impl ResourceHandler<ItemResource> for DepotItems {
         let Some(e) = self.0.entity(&*host, self.0.pos) else {
             return Ok(0);
         };
-        let slots: Vec<Option<ItemStack>> = (0..create_engine::depot::SLOTS)
-            .map(|i| read(&*host, Some(e), i))
-            .collect();
         if with_world(|w| w.dims[self.0.dim].ejectors.contains_key(&self.0.pos)) == Some(true) {
             return self.merge(host, tx, e, resource, amount);
         }
-        if slots.iter().any(Option::is_some) {
+        if !(0..create_engine::depot::SLOTS as u32).all(|i| stacks::is_free(&*host, e, i)) {
             return Ok(0);
         }
         let max = limit(&*host, resource);
@@ -676,7 +674,7 @@ impl ResourceHandler<ItemResource> for ChuteItems {
         let Some(e) = self.0.entity(&*host, self.0.pos) else {
             return Ok(0);
         };
-        if read(&*host, Some(e), 0).is_some() {
+        if !stacks::is_free(&*host, e, 0) {
             return Ok(0);
         }
         let room = limit(&*host, resource);
@@ -758,9 +756,7 @@ impl TunnelItems {
         let lv = super::super::server::ServerLevel::new(host, &dimension)?;
         let pos = self.0.pos;
         let target = super::tunnel::handler_target(&lv, pos)?;
-        if target == create_engine::tunnel::HandlerTarget::Distribute
-            && read(&*lv.host, lv.host.block_entity(lv.level, pos), 0).is_some()
-        {
+        if target == create_engine::tunnel::HandlerTarget::Distribute && !lv.slot_free(pos, 0) {
             return Some(create_engine::tunnel::HandlerTarget::Busy);
         }
         Some(target)
@@ -1443,7 +1439,9 @@ mod arrival_tests {
                 for (simulate, heard) in [(true, 0), (false, 1), (false, 1)] {
                     let iron = s.stack(IRON, 1);
                     let mut lv = s.level();
-                    crate::glue::processing::crafter_handler_insert(&mut lv, AT, iron, simulate);
+                    let _ = crate::glue::processing::crafter_handler_insert(
+                        &mut lv, AT, iron, simulate,
+                    );
                     assert_eq!(s.sounds.len(), heard);
                 }
             },

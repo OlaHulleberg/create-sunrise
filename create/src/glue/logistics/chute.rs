@@ -66,15 +66,57 @@ pub fn chute_stack(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ItemStack> {
     items::slot(lv, pos, 0)
 }
 
+/// Whether the chute at `pos` holds nothing (an item the game doesn't know is something).
+pub fn chute_is_empty(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.slot_free(pos, 0)
+}
+
 /// Sets the chute's stack; false when the block entity refused the write.
+#[must_use]
 pub fn set_chute_stack(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: Option<ItemStack>) -> bool {
-    if !items::set_slot(lv, pos, 0, stack) {
-        return false;
+    let set = items::set_slot(lv, pos, 0, stack);
+    if set {
+        chute_changed(lv, pos);
     }
+    set
+}
+
+fn chute_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // Arms using the chute look again.
     mark_touched(lv.dim, pos);
     crate::glue::advancements::award_placer(lv, pos, "chute");
-    true
+}
+
+/// The stack of the chute at `pos` into the chute at `to`; false when either refused.
+#[must_use]
+fn hand_on(lv: &mut ServerLevel<'_>, pos: [i32; 3], to: [i32; 3], stack: ItemStack) -> bool {
+    let moved = lv.set_slots_at(&[(to, 0, Some(stack)), (pos, 0, None)]);
+    if moved {
+        chute_changed(lv, to);
+        chute_changed(lv, pos);
+    }
+    moved
+}
+
+/// What the container at `to` takes through `side` of the stack of the chute at `pos`, and what
+/// is left stays in the chute. Whether that emptied it; None when nothing went.
+#[must_use]
+fn hand_into(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    to: [i32; 3],
+    side: Direction,
+    stack: ItemStack,
+) -> Option<bool> {
+    let count = stack.count();
+    let emptied = lv.atomically(|lv| {
+        let left = items::insert_item(lv, to, side, stack);
+        let went = left.as_ref().is_none_or(|l| l.count() < count);
+        let emptied = left.is_none();
+        (went && items::set_slot(lv, pos, 0, left)).then_some(emptied)
+    })?;
+    chute_changed(lv, pos);
+    Some(emptied)
 }
 
 /// `ChuteBlockEntity` taking an item that landed on it (`canAcceptItem`: only while empty; a
@@ -83,7 +125,7 @@ pub fn chute_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) ->
     let Some((block, powered)) = chute_at(lv, pos) else {
         return false;
     };
-    if !chute_accepts(lv, pos, block, powered, stack) || chute_stack(lv, pos).is_some() {
+    if !chute_accepts(lv, pos, block, powered, stack) || !chute_is_empty(lv, pos) {
         return false;
     }
     if !items::set_slot(lv, pos, 0, Some(stack.clone())) {
@@ -127,7 +169,9 @@ pub fn use_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>
             let Some(stack) = chute_stack(lv, pos) else {
                 return false;
             };
-            set_chute_stack(lv, pos, None);
+            if !set_chute_stack(lv, pos, None) {
+                return true;
+            }
             let dim = lv.dim;
             with_world(|w| w.dims[dim].chutes.remove(&pos));
             crate::glue::items::give_back(&mut *lv.host, p, stack);
@@ -399,7 +443,7 @@ fn rise(
     let can = if !active {
         false
     } else if let Some((b, powered)) = above_chute {
-        chute_stack(lv, above).is_none()
+        chute_is_empty(lv, above)
             && chute_accepts(lv, above, b, powered, &stack)
             && chute_motion(lv, above) >= 0.0
     } else if container {
@@ -411,21 +455,15 @@ fn rise(
     match step(position, motion, can) {
         Fall::At(p) => Some(p),
         Fall::Out if above_chute.is_some() => {
-            set_chute_stack(lv, above, Some(stack));
-            set_chute_stack(lv, pos, None);
+            if !hand_on(lv, pos, above, stack) {
+                return Some(0.5);
+            }
             with_world(|w| w.set_chute_position(dim, above, 0.0));
             None
         }
         Fall::Out if container => {
-            let count = stack.count();
-            let left = items::insert_item(lv, above, Direction::Down, stack);
-            if left.as_ref().is_some_and(|l| l.count() == count) {
-                Some(0.5)
-            } else {
-                let done = left.is_none();
-                set_chute_stack(lv, pos, left);
-                (!done).then_some(0.5)
-            }
+            let emptied = hand_into(lv, pos, above, Direction::Down, stack);
+            (emptied != Some(true)).then_some(0.5)
         }
         Fall::Out => {
             // Out of the top, half a block over the centre, at twice the chute's speed.
@@ -434,11 +472,37 @@ fn rise(
                 f64::from(pos[1]) + 1.0,
                 f64::from(pos[2]) + 0.5,
             ];
-            set_chute_stack(lv, pos, None);
+            if !set_chute_stack(lv, pos, None) {
+                return Some(0.5);
+            }
             items::drop_stack(lv, at, [0.0, f64::from(motion) * 2.0, 0.0], stack, 10);
             None
         }
     }
+}
+
+/// The stack of the chute at `pos`, up to its largest size, onto the belt segment `belt` as one
+/// belt item at the segment's middle, if it has room. Answers as [`hand_into`].
+fn onto_belt(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    belt: [i32; 3],
+    stack: &ItemStack,
+) -> Option<bool> {
+    let (id, progress) = super::belt::belt_name(&*lv.host, stack);
+    let n = stack.count().min(u32::from(u8::MAX)) as u8;
+    let put = |lv: &mut ServerLevel<'_>, simulate| {
+        super::belt::put_on_from_above(lv, belt, &id, n, progress.clone(), simulate)
+            .map(|left| n - left)
+            .filter(|&went| went > 0)
+    };
+    // The belt is the engine's: asked first, it takes the same once the chute let go.
+    let left = stack.clone().shrink(u32::from(put(lv, true)?));
+    let emptied = left.is_none();
+    if !set_chute_stack(lv, pos, left) {
+        return None;
+    }
+    put(lv, false).map(|_| emptied)
 }
 
 /// Chutes holding a stack (`ChuteBlockEntity.tick` falling, `handleDownwardOutput`): into the
@@ -511,7 +575,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
             && (belt_below || items::items_at(lv, below, Some(Direction::Up)).is_some());
         let target_takes = |lv: &ServerLevel<'_>| {
             target_chute.is_some_and(|(b, powered)| {
-                chute_stack(lv, target).is_none() && chute_accepts(lv, target, b, powered, &stack)
+                chute_is_empty(lv, target) && chute_accepts(lv, target, b, powered, &stack)
             })
         };
         // `handleDownwardOutput(true)`: past the middle the chute asks, by a simulated
@@ -540,47 +604,28 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
             );
         // Into the chute it leads into: at the top, or past the middle from a diagonal one.
         let into_target = |lv: &mut ServerLevel<'_>, stack: ItemStack| {
-            set_chute_stack(lv, target, Some(stack));
-            set_chute_stack(lv, pos, None);
+            if !hand_on(lv, pos, target, stack) {
+                return Some(0.5);
+            }
             let at = if diagonal { 0.51 } else { 1.0 };
             with_world(|w| w.set_chute_position(dim, target, at));
+            None
         };
         let next = match step(position, motion, can) {
             Fall::At(p) => Some(p),
             Fall::Out if container => {
-                let count = stack.count();
-                let left = if belt_below {
-                    // The whole stack (to its largest size) as one belt item, at the segment's
-                    // middle, if the segment has room.
-                    let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
-                    let n = count.min(u32::from(u8::MAX)) as u8;
-                    let left = super::belt::put_on_from_above(lv, below, &id, n, progress, false)
-                        .map_or(count, |l| count - u32::from(n - l));
-                    if left == 0 {
-                        None
-                    } else {
-                        items::with_count(&stack, left)
-                    }
+                let emptied = if belt_below {
+                    onto_belt(lv, pos, below, &stack)
                 } else {
-                    items::insert_item(lv, below, Direction::Up, stack.clone())
+                    hand_into(lv, pos, below, Direction::Up, stack.clone())
                 };
-                if left.as_ref().is_some_and(|l| l.count() == count) {
-                    if diagonal && target_takes(lv) {
-                        into_target(lv, stack);
-                        None
-                    } else {
-                        Some(0.5)
-                    }
-                } else {
-                    let done = left.is_none();
-                    set_chute_stack(lv, pos, left);
-                    (!done).then_some(0.5)
+                match emptied {
+                    Some(true) => None,
+                    None if diagonal && target_takes(lv) => into_target(lv, stack),
+                    _ => Some(0.5),
                 }
             }
-            Fall::Out if target_chute.is_some() => {
-                into_target(lv, stack);
-                None
-            }
+            Fall::Out if target_chute.is_some() => into_target(lv, stack),
             Fall::Out => {
                 // An item 12/16 below the centre, falling at a quarter block a tick.
                 let at = [
@@ -588,9 +633,12 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
                     f64::from(pos[1]) + 0.5 - 0.75,
                     f64::from(pos[2]) + 0.5,
                 ];
-                set_chute_stack(lv, pos, None);
-                items::drop_stack(lv, at, [0.0, -0.25, 0.0], stack, 10);
-                None
+                if set_chute_stack(lv, pos, None) {
+                    items::drop_stack(lv, at, [0.0, -0.25, 0.0], stack, 10);
+                    None
+                } else {
+                    Some(0.5)
+                }
             }
         };
         with_world(|w| match next {
@@ -747,7 +795,7 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
         let Some((block, powered)) = chute_at(lv, pos) else {
             continue;
         };
-        if powered || chute_stack(lv, pos).is_some() {
+        if powered || !chute_is_empty(lv, pos) {
             // Powered: it looks again when that changes; holding a stack: when it is empty.
             continue;
         }
@@ -796,16 +844,19 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
         } else {
             (create_engine::chute::CHUTE_AMOUNT, false)
         };
-        let taken = items::extract_matching(
-            lv,
-            &from,
-            |host, r| filters::passes(&*host, filter.as_ref(), r.as_stack()),
-            amount,
-            exact,
-        );
+        let taken = lv.atomically(|lv| {
+            let stack = items::extract_matching(
+                lv,
+                &from,
+                |host, r| filters::passes(&*host, filter.as_ref(), r.as_stack()),
+                amount,
+                exact,
+            )?;
+            items::set_slot(lv, pos, 0, Some(stack)).then_some(())
+        });
         match taken {
-            Some(stack) => {
-                set_chute_stack(lv, pos, Some(stack));
+            Some(()) => {
+                chute_changed(lv, pos);
                 with_world(|w| w.set_chute_position(dim, pos, start));
             }
             None => {
@@ -883,7 +934,9 @@ fn lift_from_below(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, powere
             let y = e
                 .position(&*lv.host)
                 .map_or(-1.0, |p| (p[1] - f64::from(pos[1])) as f32);
-            set_chute_stack(lv, pos, Some(stack));
+            if !set_chute_stack(lv, pos, Some(stack)) {
+                return false;
+            }
             with_world(|w| w.set_chute_position(dim, pos, y));
             let _ = e.discard(&mut *lv.host);
             return true;
@@ -918,12 +971,15 @@ fn lift_from_below(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, powere
                 if !chute_accepts(lv, pos, block, powered, &stack) {
                     continue;
                 }
-                let removed = with_world(|w| w.take_belt_item_at(dim, c, n, &it, part.count))
-                    .unwrap_or(false);
-                if !removed {
+                let lifted = lv.atomically(|lv| {
+                    let set = items::set_slot(lv, pos, 0, Some(stack));
+                    let take = || with_world(|w| w.take_belt_item_at(dim, c, n, &it, part.count));
+                    (set && take() == Some(true)).then_some(())
+                });
+                if lifted.is_none() {
                     continue;
                 }
-                set_chute_stack(lv, pos, Some(stack));
+                chute_changed(lv, pos);
                 let start = -((i - 1) as f32);
                 with_world(|w| w.set_chute_position(dim, pos, start));
                 return true;

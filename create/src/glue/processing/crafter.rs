@@ -69,6 +69,7 @@ pub fn crafter_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
 /// The crafter's item handler (`CombinedInvWrapper` over its group's `Inventory`s): one item
 /// into each crafter of the group in turn that is idle with an empty slot; what is left of
 /// `stack`. Nothing changes when `simulate`.
+#[must_use]
 pub fn crafter_handler_insert(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -92,7 +93,7 @@ pub fn crafter_handler_insert(
         let idle = with_world(|w| w.dims[dim].crafters.get(&p).map(|c| c.phase))
             .flatten()
             .is_none_or(|ph| ph == Phase::Idle);
-        if !idle || crafter_slot(lv, p).is_some() {
+        if !idle || !lv.slot_free(p, 0) {
             continue;
         }
         if !simulate {
@@ -190,8 +191,7 @@ impl ResourceHandler<ItemResource> for CrafterItems {
         let idle = with_world(|w| w.dims[self.dim].crafters.get(&p).map(|c| c.phase))
             .flatten()
             .is_none_or(|ph| ph == Phase::Idle);
-        if amount == 0 || !idle || crafter_covered(self.dim, p) || self.held(host, index).is_some()
-        {
+        if amount == 0 || !idle || crafter_covered(self.dim, p) {
             return Ok(0);
         }
         // The grid keeps each stack whole; one it can't keep whole stays out.
@@ -203,7 +203,7 @@ impl ResourceHandler<ItemResource> for CrafterItems {
         }
         let Some(e) = host
             .block_entity(self.level, p)
-            .filter(|e| !super::stacks::holds_unknown(&*host, *e, 0))
+            .filter(|e| super::stacks::is_free(&*host, *e, 0))
         else {
             return Ok(0);
         };
@@ -330,7 +330,7 @@ pub fn use_crafter(
             return true;
         };
         if held_id.as_deref() == Some("create:crafter_slot_cover") {
-            if covered || slot.is_some() {
+            if covered || !lv.slot_free(pos, 0) {
                 return false;
             }
             if !lv.creative(player)
@@ -350,7 +350,11 @@ pub fn use_crafter(
             if !crate::glue::items::shrink_held(lv.host, player, click.hand, count - left) {
                 return false;
             }
-            let _ = crafter_handler_insert(lv, pos, h, false);
+            // What a crafter refused after all goes back to the player.
+            let refused = crafter_handler_insert(lv, pos, h, false);
+            if let Some(back) = refused.and_then(|r| r.shrink(left)) {
+                lv.give(player, back);
+            }
         }
         return true;
     }
@@ -921,15 +925,10 @@ fn crafter_check(lv: &mut ServerLevel<'_>, pos: [i32; 3], powered_start: bool) {
         };
         cells.push((p, stack, cell));
     }
-    let mut taken: Vec<([i32; 3], Option<ItemStack>)> = Vec::new();
-    for (p, stack, _) in &cells {
-        if stack.is_some() && !lv.set_slots(*p, &[(0, None)]) {
-            for (q, s) in taken {
-                let _ = lv.set_slots(q, &[(0, s)]);
-            }
-            return;
-        }
-        taken.push((*p, stack.clone()));
+    let holding = cells.iter().filter(|(_, stack, _)| stack.is_some());
+    let clear: Vec<_> = holding.map(|(p, ..)| (*p, 0, None)).collect();
+    if !lv.set_slots_at(&clear) {
+        return;
     }
     for (p, _, cell) in cells {
         let first = crafters_preceding(lv, p).is_empty();
@@ -1252,6 +1251,23 @@ mod tests {
         s.join(PLAYER);
         s.act(PLAYER, held);
         click_with(s, crate::platform::Hand::Main, held)
+    }
+
+    /// A crafter whose slot holds an item of a mod that is gone, or that refuses the write.
+    #[test]
+    fn a_hand_keeps_what_a_crafter_refuses() {
+        run("a_hand_keeps_what_a_crafter_refuses", |s| {
+            let held = s.stack(STICK, 5);
+            let kept = [(STICK.to_owned(), 5)];
+            s.unknown_slots.insert((POS, 0));
+            assert!(click(s, Some(&held)));
+            assert_eq!(s.carried(PLAYER), kept);
+            assert_eq!(s.unknown_slots.len(), 1);
+            s.unknown_slots.clear();
+            s.refuse_slots.insert(POS);
+            assert!(click(s, Some(&held)));
+            assert_eq!(s.carried(PLAYER), kept);
+        });
     }
 
     fn click_with(

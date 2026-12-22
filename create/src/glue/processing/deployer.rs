@@ -232,7 +232,7 @@ pub fn deployer_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             let Some(r) = recipe else {
                 return;
             };
-            held = match &sequenced {
+            let done = match &sequenced {
                 Some((a, progress, _)) => {
                     press::sequenced_step_on_depot(lv, depot, count, held, a, progress.as_ref())
                 }
@@ -241,9 +241,12 @@ pub fn deployer_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
                     press::results_on_depot(lv, depot, count, held, results)
                 }
             };
+            if let Some(next) = done {
+                held = next;
+                deployer_used(lv, &mut d, &r, above);
+                with_world(|w| w.set_deployer(dim, above, d.clone()));
+            }
             held.locked = true;
-            deployer_used(lv, &mut d, &r, above);
-            with_world(|w| w.set_deployer(dim, above, d.clone()));
         }
     }
     with_world(|w| {

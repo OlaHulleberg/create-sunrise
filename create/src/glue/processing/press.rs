@@ -220,6 +220,7 @@ pub(crate) fn depot_turn(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
                 Some((a, progress, _)) => {
                     held.fan.clear();
                     sequenced_step_on_depot(lv, depot, count, held, a, progress.as_ref())
+                        .unwrap_or(held)
                 }
                 None => press_on_depot(lv, depot, &item, count, held),
             };
@@ -399,7 +400,7 @@ pub fn press_on_depot(
     };
     let mut held = held;
     held.fan.clear();
-    results_on_depot(lv, depot, count, held, results)
+    results_on_depot(lv, depot, count, held, results).unwrap_or(held)
 }
 
 /// `BeltPressingCallbacks` for a stack on the belt segment at `at` under the press two above
@@ -569,7 +570,9 @@ pub fn sequenced_on_belt(
 }
 
 /// A sequenced step done on the depot's held stack (one of it, `advance`): the transitional item
-/// a step on (its progress kept with it), or a result rolled from the pool.
+/// a step on (its progress kept with it), or a result rolled from the pool. The held stack's
+/// motion after; None, and nothing done, when the depot refused it.
+#[must_use]
 pub fn sequenced_step_on_depot(
     lv: &mut ServerLevel<'_>,
     depot: [i32; 3],
@@ -577,7 +580,7 @@ pub fn sequenced_step_on_depot(
     held: depot::Held,
     assembly: &sequenced::Assembly,
     progress: Option<&sequenced::Progress>,
-) -> depot::Held {
+) -> Option<depot::Held> {
     use sequenced::Advanced;
     let dim = lv.dim;
     let seed = lv.game_time() as u64 ^ (depot[0] as u64).wrapping_mul(0x9E37_79B9);
@@ -592,10 +595,7 @@ pub fn sequenced_step_on_depot(
             progress,
             fraction,
         } => {
-            crate::glue::advancements::pressed_on_depot(lv, depot, Some((&item, 1)));
-            let Some(mut stack) = stacks::stack(&*lv.host, &item, 1) else {
-                return held;
-            };
+            let mut stack = stacks::stack(&*lv.host, &item, 1)?;
             stacks::set_sequenced_progress(&mut stack, &progress.id, progress.step, fraction);
             // One held: it becomes the transitional item, centred; more: one goes to the first
             // free output, or drops above the depot.
@@ -610,32 +610,19 @@ pub fn sequenced_step_on_depot(
                 }
                 .centred();
                 if !lv.set_slots(depot, &[(0, Some(stack.clone()))]) {
-                    return held;
+                    return None;
                 }
                 true
             } else {
-                let Some(slots) = lv.slots(depot, depot::SLOTS) else {
-                    return held;
-                };
-                let rest = slots.first().cloned().flatten().and_then(|s| s.shrink(1));
-                let free = depot::OUTPUTS
-                    .into_iter()
-                    .find(|&i| slots.get(i).is_some_and(Option::is_none));
-                match free {
-                    Some(i) => {
-                        if !lv.set_slots(depot, &[(0, rest), (i, Some(stack.clone()))]) {
-                            return held;
-                        }
-                        true
-                    }
-                    None => {
-                        if !lv.set_slots(depot, &[(0, rest)]) {
-                            return held;
-                        }
-                        false
-                    }
+                let mut changes = vec![(0, lv.slot(depot, 0)?.shrink(1))];
+                let free = depot::OUTPUTS.into_iter().find(|&i| lv.slot_free(depot, i));
+                changes.extend(free.map(|i| (i, Some(stack.clone()))));
+                if !lv.set_slots(depot, &changes) {
+                    return None;
                 }
+                free.is_some()
             };
+            crate::glue::advancements::pressed_on_depot(lv, depot, Some((&item, 1)));
             if !placed {
                 let at = [
                     f64::from(depot[0]) + 0.5,
@@ -645,7 +632,7 @@ pub fn sequenced_step_on_depot(
                 lv.spawn_stack(at, stack, [0.0; 3]);
             }
             with_world(|w| w.depot_changed(dim, depot));
-            next
+            Some(next)
         }
     }
 }
@@ -661,28 +648,25 @@ fn left_on_depot(held: depot::Held) -> depot::Held {
 /// (all of it when it is one) becomes `results`: a single item is replaced by them (the first
 /// held; the rest in the outputs); otherwise the rest stays held and the results go to the
 /// outputs. What stays held is centred (`applyToAllItems`, `setCenteredHeldItem`); what finds
-/// no room drops above the depot. The held stack's motion after.
+/// no room drops above the depot. The held stack's motion after; None, and nothing done, when the
+/// depot refused it.
+#[must_use]
 pub fn results_on_depot(
     lv: &mut ServerLevel<'_>,
     depot: [i32; 3],
     count: u8,
     held: depot::Held,
     results: Vec<(String, u8)>,
-) -> depot::Held {
-    crate::glue::advancements::pressed_on_depot(
-        lv,
-        depot,
-        results.first().map(|(i, n)| (&**i, *n)),
-    );
+) -> Option<depot::Held> {
     let dim = lv.dim;
     let single = count == 1;
     let angle = random_angle(lv, depot);
     // Java's deployer copies its results before `clearFanProcessingData`, the press after: a
     // single item's first result keeps what the caller left on `held`.
     let mut next = left_on_depot(held);
-    let Some(slots) = lv.slots(depot, depot::SLOTS) else {
-        return held;
-    };
+    let mut outputs = lv.room_slots(depot, depot::OUTPUTS)?;
+    let before = outputs.clone();
+    let stack = lv.slot(depot, 0);
     let host = &*lv.host;
     let mut rest = results.iter();
     let first = if single {
@@ -699,12 +683,8 @@ pub fn results_on_depot(
             None => None,
         }
     } else {
-        slots[0].clone().and_then(|s| s.shrink(1))
+        stack.and_then(|s| s.shrink(1))
     };
-    let mut outputs: Vec<processing::Slot> = slots[depot::OUTPUTS]
-        .iter()
-        .map(|s| stacks::slot_of(host, s))
-        .collect();
     let mut dropped = Vec::new();
     for (i, n) in rest {
         let limit = stacks::limit(host, i);
@@ -715,14 +695,18 @@ pub fn results_on_depot(
     }
     let mut changes = vec![(0, first)];
     for (k, s) in outputs.iter().enumerate() {
-        let i = depot::OUTPUTS.start + k;
-        if stacks::slot_of(host, &slots[i]) != *s {
-            changes.push((i, stacks::from_slot(host, s)));
+        if before[k] != *s {
+            changes.push((depot::OUTPUTS.start + k, stacks::from_slot(host, s)));
         }
     }
     if !lv.set_slots(depot, &changes) {
-        return held;
+        return None;
     }
+    crate::glue::advancements::pressed_on_depot(
+        lv,
+        depot,
+        results.first().map(|(i, n)| (&**i, *n)),
+    );
     for (i, n) in dropped {
         // Containers.dropItemStack at the depot's centre, half a block up.
         let at = [
@@ -736,7 +720,7 @@ pub fn results_on_depot(
         with_world(|w| w.depot_put(dim, depot, None));
     }
     with_world(|w| w.depot_changed(dim, depot));
-    next
+    Some(next)
 }
 
 /// A belt's results as items on it: the angle each comes to rest at (upright items face the

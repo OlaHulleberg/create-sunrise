@@ -331,17 +331,16 @@ fn push_onto_depot(
         crate::glue::redstone::detectors::funnel_transfer(lv, pos, &moved);
         return Some(Some(true));
     }
-    if !super::depot::depot_items(lv, below).is_empty() {
+    if !super::depot::depot_is_empty(lv, below) {
         return Some(Some(false));
     }
-    let Some(stack) = take_filtered(lv, pos, behind, side, max) else {
+    let Some(moved) = lv.atomically(|lv| {
+        let stack = take_filtered(lv, pos, behind, side, max)?;
+        items::set_slot(lv, below, 0, Some(stack.clone())).then_some(stack)
+    }) else {
         return Some(None);
     };
-    let id = items::id_of(&*lv.host, &stack);
-    let moved = stack.clone();
-    if !items::set_slot(lv, below, 0, Some(stack)) {
-        return Some(None);
-    }
+    let id = items::id_of(&*lv.host, &moved);
     // `handleInsertion(stack, facing)`: it comes in from the funnel's side.
     let held = create_engine::depot::Held {
         position: 0.0,
@@ -415,14 +414,14 @@ fn pull_from_depot(
         }
         let count = stack.count();
         let moved = stack.clone();
-        let left = items::insert_item(lv, behind, side, stack);
-        if left.as_ref().is_some_and(|l| l.count() == count) {
+        let Some(emptied) = lv.atomically(|lv| {
+            let left = items::insert_item(lv, behind, side, stack);
+            let went = left.as_ref().is_none_or(|l| l.count() < count);
+            let emptied = left.is_none();
+            (went && items::set_slot(lv, below, slot, left)).then_some(emptied)
+        }) else {
             continue;
-        }
-        let emptied = left.is_none();
-        if !items::set_slot(lv, below, slot, left) {
-            return Some(None);
-        }
+        };
         if slot == 0 && emptied {
             with_world(|w| w.depot_put(dim, below, None));
         }

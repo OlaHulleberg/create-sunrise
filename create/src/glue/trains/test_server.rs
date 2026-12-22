@@ -3582,6 +3582,11 @@ impl LevelEntitiesBackend for TestServer {
                 return Ok(ControlFlow::Break(()));
             }
         }
+        for (e, at, _) in &self.loose_items {
+            if (0..3).all(|i| (min[i]..max[i]).contains(&at[i])) && visit(*e).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         for &e in &self.in_reach {
             let at = self.standing_at(e).unwrap();
             let filed = self.left.iter().find(|(l, _)| *l == e).map_or(at, |l| l.1);

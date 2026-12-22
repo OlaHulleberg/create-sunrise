@@ -76,6 +76,9 @@ pub fn has_distribution(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 /// tunnel's own filter and (when distributing) its held slot.
 pub fn can_insert(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir, item: &str) -> bool {
     let distributing = has_distribution(lv, pos);
+    if distributing && holds_unknown(lv, pos) {
+        return false;
+    }
     let filter_passes = own_filter_passes(lv, pos, side, item);
     let dim = lv.dim;
     with_world(|w| {
@@ -85,6 +88,12 @@ pub fn can_insert(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir, item: &str) ->
             .is_some_and(|b| b.can_insert(distributing, filter_passes))
     })
     .unwrap_or(false)
+}
+
+/// Whether the slot of the brass tunnel at `pos` holds an item the game doesn't know (its mod is
+/// gone): the tunnel holds it, and hands out nothing until it is known again.
+fn holds_unknown(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.unknown_in(pos, 0..1)
 }
 
 /// `canTakeItems`: the brass tunnel at `pos` holds no stack and does not hand out with its
@@ -98,6 +107,7 @@ pub fn can_take(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
             .is_some_and(create_engine::tunnel::Brass::can_take)
     })
     .unwrap_or(false)
+        && !holds_unknown(lv, pos)
 }
 
 /// `getStackToDistribute().isEmpty()` of the brass tunnel at `pos`.
@@ -110,6 +120,7 @@ pub fn holds_nothing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
             .is_some_and(create_engine::tunnel::Brass::holds_nothing)
     })
     .unwrap_or(false)
+        && !holds_unknown(lv, pos)
 }
 
 /// `BrassTunnelItemHandler.insertItem`: whether the brass tunnel at `pos` passes inserts to its
@@ -127,15 +138,20 @@ pub fn handler_target(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<tunnel::Han
 }
 
 /// `setStackToDistribute`: the brass tunnel at `pos` holds `item` (come in by side `from`) to
-/// hand out, in its block entity's slot (for hoppers and funnels) and its state.
+/// hand out, in its block entity's slot (for hoppers and funnels) and its state. False, and
+/// neither changed, when the slot refused it.
+#[must_use]
 pub fn set_stack(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     item: &create_engine::belt::Item,
     from: Option<Dir>,
-) {
+) -> bool {
     let dim = lv.dim;
     let stack = super::belt::belt_stack(lv, item);
+    if !super::items::set_slot(lv, pos, 0, stack) {
+        return false;
+    }
     with_world(|w| {
         let d = &mut w.dims[dim];
         let Some(b) = d.brass.get_mut(&pos) else {
@@ -148,12 +164,12 @@ pub fn set_stack(
         b.new_item = item.count > 0;
         w.mark_unsaved(dim, pos);
     });
-    // The slot only mirrors the tunnel's own state.
-    let _ = super::items::set_slot(lv, pos, 0, stack);
+    true
 }
 
 /// The brass tunnel at `pos` takes `item`, come in by side `from`, of more than a full stack as
 /// much as its slot holds. The count left.
+#[must_use]
 pub fn take_stack(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -161,14 +177,20 @@ pub fn take_stack(
     from: Dir,
 ) -> u8 {
     let part = super::belt::slot_part(&*lv.host, item);
-    set_stack(lv, pos, &part, Some(from));
-    item.count - part.count
+    if set_stack(lv, pos, &part, Some(from)) {
+        item.count - part.count
+    } else {
+        item.count
+    }
 }
 
 /// The stack a brass tunnel's slot holds changed by a hopper, a funnel or another mod (its
 /// `BrassTunnelItemHandler`): its state takes it as `setStackToDistribute(stack, null)`; a
-/// write of the tunnel's own is no change.
+/// write of the tunnel's own is no change, nor is a slot that can't be read ([`holds_unknown`]).
 pub fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    if holds_unknown(lv, pos) {
+        return;
+    }
     let dim = lv.dim;
     let now = super::items::slot(lv, pos, 0).map(|s| {
         let (name, progress) = super::belt::belt_name(&*lv.host, &s);
@@ -201,7 +223,7 @@ pub fn grab_stacks(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> boo
     let mut taken = Vec::new();
     for t in brass_group(lv, pos, axis) {
         let held = with_world(|w| w.dims[dim].brass.get(&t).is_some_and(|b| b.stack.is_some()));
-        if held != Some(true) {
+        if held != Some(true) || holds_unknown(lv, t) {
             continue;
         }
         let held = with_world(|w| {
@@ -213,11 +235,13 @@ pub fn grab_stacks(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> boo
             one.progress = progress;
             super::belt::belt_stack(lv, &one)
         });
-        if let Some(stack) = super::items::slot(lv, t, 0).or(kept) {
+        let Some(stack) = super::items::slot(lv, t, 0).or(kept) else {
+            continue;
+        };
+        let empty = create_engine::belt::Item::new("minecraft:air", 0, 0, false);
+        if set_stack(lv, t, &empty, None) {
             taken.push(stack);
         }
-        let empty = create_engine::belt::Item::new("minecraft:air", 0, 0, false);
-        set_stack(lv, t, &empty, None);
     }
     if taken.is_empty() {
         return false;
@@ -809,6 +833,9 @@ pub(super) fn tick_brass(lv: &mut ServerLevel<'_>, t: [i32; 3]) {
     let Some(mut b) = with_world(|w| w.dims[dim].brass.get(&t).cloned()).flatten() else {
         return;
     };
+    if b.stack.is_some() && holds_unknown(lv, t) {
+        return;
+    }
     let below = [t[0], t[1] - 1, t[2]];
     let rpm = belt_segment(lv, below)
         .and_then(|(c, ..)| with_world(|w| w.speed(dim, c)).flatten())
@@ -944,6 +971,7 @@ pub(super) fn tick_brass(lv: &mut ServerLevel<'_>, t: [i32; 3]) {
                 .and_then(|s| super::items::with_count(&s, u32::from(left)))
                 .or_else(|| super::belt::belt_stack(lv, &part))
         };
+        // What was handed out is out, and the tunnel's own state says so: the slot mirrors it.
         let _ = super::items::set_slot(lv, t, 0, rest);
     }
 }

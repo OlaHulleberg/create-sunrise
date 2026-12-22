@@ -931,11 +931,18 @@ fn deposit_all(event: &mut crate::platform::MenuButtonEvent<'_>) {
     // Every write on both sides is accepted or none stays: a refusal aborts the transaction, which
     // restores the player's slots and the toolbox's.
     let moved = event.subject.transaction(|scope, _| {
-        let mut items = scope
+        // An item the game doesn't know shows in its slot but can't be read, and a write would
+        // erase it: its compartment is left alone, as the toolbox's own handler leaves it.
+        let (mut items, unknown): (Vec<_>, Vec<bool>) = scope
             .with_view(|v| {
                 (0..STORED as u32)
-                    .map(|i| v.item_slot(i).and_then(|s| s.to_owned()))
-                    .collect::<Vec<_>>()
+                    .map(|i| {
+                        let slot = v.item_slot(i);
+                        let stack = slot.as_ref().and_then(|s| s.to_owned());
+                        let unknown = slot.is_some() && stack.is_none();
+                        (stack, unknown)
+                    })
+                    .unzip()
             })
             .ok_or(())?;
         let host = scope.host();
@@ -954,6 +961,9 @@ fn deposit_all(event: &mut crate::platform::MenuButtonEvent<'_>) {
             let max = host.max_stack_size(stack.item()).unwrap_or(64);
             for c in 0..STORED / STACKS_PER_COMPARTMENT {
                 let range = c * STACKS_PER_COMPARTMENT..(c + 1) * STACKS_PER_COMPARTMENT;
+                if range.clone().any(|i| unknown.get(i) == Some(&true)) {
+                    continue;
+                }
                 // The compartment's kind: its first stack that holds anything.
                 let kind = range.clone().find_map(|i| items.get(i).cloned().flatten());
                 if !kind.is_some_and(|k| k.item() == stack.item() && k.same_components(&stack)) {

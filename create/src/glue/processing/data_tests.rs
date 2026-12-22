@@ -641,7 +641,7 @@ fn a_brass_tunnel_gives_its_stack_with_its_progress() {
         let part = partway(s, IRON, "Ingot", 1);
         let (name, stack_progress) = stacks::name_of(s, &part);
         let at = [26, 64, 2];
-        s.place(at, TUNNEL);
+        s.container(at, TUNNEL, 1);
         let brass = create_engine::tunnel::Brass {
             stack: Some((name, 1)),
             stack_progress,
@@ -1058,16 +1058,104 @@ fn a_depot_with_an_unknown_item_loses_nothing() {
             results: Vec::new(),
         };
         let held = depot::Held::put_by_player(0, false, depot::Side::North);
-        super::sequenced_step_on_depot(&mut s.level(), AT, 5, held, &assembly, None);
-        assert_eq!(s.barrel_slot(AT), Some(&ingots));
+        let done = super::sequenced_step_on_depot(&mut s.level(), AT, 5, held, &assembly, None);
+        assert!(done.is_some());
+        let four = s.stack(IRON, 4);
+        assert_eq!(s.barrel_slot(AT), Some(&four));
+        let made = s.level().slot(AT, 2).unwrap();
+        assert_eq!((stacks::id(s, &made).as_str(), made.count()), (FLOUR, 1));
 
         s.join(PLAYER);
         let up = crate::platform::Direction::Up;
         crate::glue::logistics::depot::use_depot(&mut s.level(), AT, up, PLAYER, true);
         assert_eq!(s.barrel_slot(AT), None);
-        assert_eq!(s.carried(PLAYER), [(IRON.to_owned(), 5)]);
+        let mut carried = s.carried(PLAYER);
+        carried.sort_unstable();
+        assert_eq!(carried, [(FLOUR.to_owned(), 1), (IRON.to_owned(), 4)]);
         assert!(s.unknown_slots.contains(&(AT, 1)));
     });
+}
+
+/// A deployer's step on a depot, of a deploying recipe and of a sequenced assembly: it goes past an
+/// unknown item in an output, and one the depot refuses uses nothing up.
+#[test]
+fn a_deployer_uses_its_item_up_only_for_a_step_done() {
+    over_a_belt(
+        "a_deployer_uses_its_item_up_only_for_a_step_done",
+        DEPLOYER,
+        |s| {
+            use create_engine::deployer::{Deployer, Recipe, State};
+            use create_engine::processing::Output;
+            use create_engine::sequenced::{Assembly, Step};
+            let deploying = Recipe {
+                id: "test:deploying".into(),
+                target: vec![IRON.into()],
+                tool: vec![COAL.into()],
+                results: vec![Output {
+                    item: FLOUR.into(),
+                    count: 1,
+                    chance: 1.0,
+                }],
+                keep_held: false,
+            };
+            let step = Step {
+                kind: "create:deploying".into(),
+                with: Some(vec![COAL.into()]),
+                fluid: None,
+                keep_held: false,
+                time: 0,
+            };
+            let assembly = Assembly {
+                id: "test:assembly".into(),
+                ingredient: vec![IRON.into()],
+                transitional: FLOUR.into(),
+                steps: vec![step.clone(), step],
+                loops: 1,
+                results: Vec::new(),
+            };
+            for sequenced in [false, true] {
+                super::recipes::set_test_recipes(super::recipes::Recipes {
+                    deploying: vec![deploying.clone()],
+                    sequenced: sequenced.then(|| assembly.clone()).into_iter().collect(),
+                    ..Default::default()
+                });
+                for refused in [false, true] {
+                    let case = format!("sequenced {sequenced}, refused {refused}");
+                    s.container(BELT_AT, "minecraft:barrel", create_engine::depot::SLOTS);
+                    s.put_slot(BELT_AT, 0, Some(s.stack(IRON, 5)));
+                    s.unknown_slots = [(BELT_AT, 1)].into();
+                    s.refuse_slots = refused.then_some(BELT_AT).into_iter().collect();
+                    let at_top = Deployer {
+                        state: State::Retracting,
+                        timer: 1000,
+                        held: Some((COAL.into(), 5)),
+                        initialized: true,
+                        ..Default::default()
+                    };
+                    let mut held = create_engine::depot::Held::new(0, false);
+                    held.locked = true;
+                    with_world(|w| {
+                        w.dims[0].deployers.insert(OVER, at_top);
+                        w.dims[0].depots.insert(BELT_AT, Some(held));
+                    });
+                    super::deployer::deployer_on_depot(&mut s.level(), BELT_AT);
+                    let tools =
+                        with_world(|w| w.dims[0].deployers[&OVER].held.clone().map(|h| h.1));
+                    let count = |s: &mut TestServer, slot| {
+                        s.level().slot(BELT_AT, slot).map_or(0, |i| i.count())
+                    };
+                    let left = (tools.flatten(), count(s, 0), count(s, 2));
+                    let done = if refused {
+                        (Some(5), 5, 0)
+                    } else {
+                        (Some(4), 4, 1)
+                    };
+                    assert_eq!(left, done, "{case}");
+                    assert!(s.unknown_slots.contains(&(BELT_AT, 1)), "{case}");
+                }
+            }
+        },
+    );
 }
 
 /// Up to 0.2.6 a hand an arm had filled was saved under the arm's name for the stack.

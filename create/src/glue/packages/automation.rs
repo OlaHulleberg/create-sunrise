@@ -14,6 +14,7 @@
 //! in them.
 
 use super::{Block, ServerLevel, body, center, drop_stack, unwrap, with};
+use crate::glue::processing::stacks::{holds_unknown, is_free, write_slot};
 use crate::glue::world::{level_id, with_world};
 use crate::platform::{
     BlockEntityItemError, BlockSide, HostTransaction as _, ItemResource, ItemStack, LevelRef,
@@ -71,8 +72,8 @@ pub(super) fn reconcile(lv: &mut ServerLevel<'_>) {
         let cleared = lv
             .host
             .transaction(|h, tx| {
-                for i in 0..2 {
-                    e.set_item_slot(h, tx, i, None).map_err(|_| ())?;
+                for (i, _) in (0..2).zip(&slots).filter(|(_, s)| s.is_some()) {
+                    write_slot(h, tx, e, i, None)?;
                 }
                 Ok::<(), ()>(())
             })
@@ -197,9 +198,12 @@ pub(super) fn port_unmirrored(dim: usize, pos: [i32; 3], items: Vec<ItemStack>) 
 pub(super) fn port_taken(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     PORTS.with_borrow_mut(|m| m.remove(&(lv.dim, pos)));
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
+        let own = (0..PORT_SLOTS as u32).filter(|&i| !holds_unknown(&*lv.host, e, i));
+        let own: Vec<u32> = own.collect();
+        // The structure has the packages already: a refusal leaves nothing to take back.
         let _ = lv.host.transaction(|h, tx| {
-            for i in 0..PORT_SLOTS {
-                e.set_item_slot(h, tx, i as u32, None).map_err(|_| ())?;
+            for i in own {
+                write_slot(h, tx, e, i, None)?;
             }
             Ok::<(), ()>(())
         });
@@ -232,7 +236,8 @@ fn same(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
     }
 }
 
-/// Writes each port's packages into its slots, where they changed since last written.
+/// Writes each port's packages into its slots, where they changed since last written. One whose
+/// slot holds an item the game doesn't know stays the engine's alone until that is gone.
 pub(super) fn sync(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let ports: Vec<([i32; 3], Vec<Option<ItemStack>>)> = with(dim, |pk| {
@@ -262,12 +267,15 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
         let Some(e) = lv.host.block_entity(lv.level, pos) else {
             continue;
         };
+        let (shut, changed): (Vec<usize>, Vec<usize>) = changed
+            .into_iter()
+            .partition(|&i| holds_unknown(&*lv.host, e, i as u32));
         let written = lv
             .host
             .transaction(|h, tx| {
                 for &i in &changed {
                     let s = items.get(i).cloned().flatten();
-                    e.set_item_slot(h, tx, i as u32, s).map_err(|_| ())?;
+                    write_slot(h, tx, e, i as u32, s)?;
                 }
                 Ok::<(), ()>(())
             })
@@ -275,6 +283,9 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
         if written {
             let mut all = items;
             all.resize(PORT_SLOTS, None);
+            for i in shut {
+                all[i] = None;
+            }
             PORTS.with_borrow_mut(|m| m.insert((dim, pos), all));
         }
     }
@@ -426,12 +437,12 @@ impl ResourceHandler<ItemResource> for PortItems {
                 .get(&self.pos)
                 .is_some_and(|p| p.automation_takes(&address))
         });
-        if !takes || self.slot(&*host, index).is_some() {
-            return Ok(0);
-        }
         let Some(e) = host.block_entity(self.level, self.pos) else {
             return Ok(0);
         };
+        if !takes || !is_free(&*host, e, index as u32) {
+            return Ok(0);
+        }
         match e.set_item_slot(host, tx, index as u32, Some(stack)) {
             Ok(_) => {
                 self.committed(host, tx)?;
