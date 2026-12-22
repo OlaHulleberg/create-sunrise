@@ -9,6 +9,18 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: press cycles, after the review of #1379 (branch `fix/press-api`)
+
+The review played #1379 with an addon block of its own in single player and on a dedicated server with a joined client (`/root/orch/rig-rv1379`): the bottom of the cycle is seen exactly once at 1, 16, 64, 256 and -32 rpm, and the
+press stops after a break by hand, `/setblock` and TNT with the pattern the guide now shows. It found, and this mends:
+
+- Under `/tick freeze`, `press_state` gave the full speed. It is 0 now, as `kinetics::speed` says.
+- At the bottom of an addon's cycle the press threw crumbs of whatever lay in the first slots of the block below. Create does so only over a real basin (`getBasin`), and so does the port now. Found by reading the code.
+- `start_press_basin` and `clear_press_basin` take `&mut dyn ServerHost`: a recipe predicate, which only reads, can't start a press.
+- What the guide said of `finished`, of the end of a cycle and of saving is corrected.
+
+`the_press_api_reads_starts_and_clears_an_addon_basins_cycle` covers the frozen speed and the crumbs; it fails without the change for the crumbs.
+
 ## Tracks and curves in printed schematics (branch `fix/printed-tracks`, #1365, #1372, #1148), in game on Dev `814d486`
 
 Causes, each seen in game on main `2eca2754` first:
