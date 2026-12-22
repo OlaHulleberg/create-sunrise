@@ -729,6 +729,23 @@ impl TestServer {
         Self::with_extra_states(cart_positions, &[], attachments)
     }
 
+    /// [`Self::with_carts`], in a game with the items `items` too.
+    pub(in crate::glue) fn with_carts_and_items(
+        cart_positions: &[[f64; 3]],
+        items: &[&str],
+        attachments: fn(&mut dyn Registrar),
+    ) -> (Self, CreateWorld) {
+        Self::with_mods(
+            cart_positions,
+            &[],
+            items,
+            vec![ModEntry::new(
+                "create",
+                Box::new(CartRegistration { attachments }),
+            )],
+        )
+    }
+
     /// [`Self::with_carts`] whose game has the states `extra` too: each a name and its ordinal
     /// in its block, a block's listed in ordinal order from 0.
     pub(in crate::glue) fn with_extra_states(

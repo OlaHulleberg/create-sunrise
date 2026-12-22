@@ -15907,3 +15907,114 @@ the engine and the fuzzer; tests: mod 1721 and 4 doctests, engine 2119 + 1, `cre
 
 Not played: hearing the sounds (no audio device), an open that another mod refuses (tests only), a cart, a landing after
 the structure has moved (tests only), two players in one menu.
+
+## Addon API: contraption item use, actors and deployer filters (branch `feat/api-pattern-schematics`), in game on Dev `814d486`
+
+`create::api::contraptions` exposes what a Pattern Schematics port needs to bulk-apply an item
+to connected deployers on a moving structure:
+
+- `register_contraption_use(r, item, callback)` registers a `ContraptionUseFn` for an addon item
+  (rejecting invalid ids and `create:`/`minecraft:` namespaces), replacing any earlier callback
+  for the item and going through `Role::ContraptionUse` (`glue/addon_calls.rs`). A callback
+  that panics is caught by `Role::call`, logged once, and dropped until restart/re-registration.
+- `ContraptionUse` carries `level`, `player`, `hand`, the held `stack` (components included),
+  the clicked block's `state` and `local` offset, and a `ContraptionRef` for the two calls
+  below. It fires on the server after Create's reach and spectator checks and before seats,
+  addon interactions, Create's block uses and mounted menus. A registered item's non-empty
+  hand in the clicked hand triggers it; returning `true` consumes the click and swings the
+  hand, while `false` (and a panic) lets the click continue as if unregistered. The item and
+  hand are not changed by Create.
+- `ContraptionRef` is a copyable, callback-scoped handle. `actors(host, contraption)` reads
+  the structure's actors (Create's actors and addon `register_movement_behaviour` blocks) in
+  the structure's order as `local`/`state`, omitting blocks without a movement behaviour;
+  `set_deployer_filters(host, contraption, locals, filter)` batch-sets the filter of every
+  carried deployer actor at an offset in `locals` (`Some(stack)` from its components, or
+  `None` to clear), writing the carried `Filter` block-entity data and the movement filter,
+  marking the save and reshowing the structure once, and returning how many offsets named a
+  carried deployer; a stack whose NBT can't be saved changes nothing and returns `0`.
+  `FilterAmount` and `UpTo` stay as they were. Both return `None`/`0` outside the callback
+  that issued the reference, when the structure is gone, or inside Create's own writes.
+- `api/contraptions.rs` holds the registry, validation, reset (`reset_controlled` also clears
+  it) and unit test; `glue/contraptions/addon.rs::use_item` builds the query and runs the
+  callback; `glue/contraptions/actors.rs` wires the click, `Clicked`, `UseCall` scoping,
+  `api_actors`, `api_set_deployer_filters`, `take_one` filter and save/landing paths.
+  `glue/trains/carts.rs` exercises the cart branch through `with_cart_held`/`save_rider`.
+  `docs/addon-contraptions.md`, `docs/addon-api.md` §19 and `docs/addon-schematics.md`
+  document the API and its limits (pattern printing from moving deployers, blueprints,
+  schematicannon/table, clone tool and quill upload stay out of scope).
+  New tests: `api::contraptions::tests::registration_validates_ids_replaces_and_resets`,
+  `glue::contraptions::actors::tests::contraption_item_use_hook_lists_actors_sets_deployer_filters_and_lands`
+  and `glue::trains::carts::tests::a_cart_items_use_hook_sets_and_clears_its_deployers_filter`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `AbstractContraptionEntity.handlePlayerInteraction` takes seats and the block's interactor/storage; Pattern Schematics' `AbstractContraptionEntityMixin` injects at the head for shift-click with its pattern item, checks the clicked deployer actor and applies to its surface | `click_moving` runs the item hook after reach/spectator and before seats, addon interactions, Create block uses and mounted menus; `ContraptionUse` supplies the clicked state, local offset, hand/stack and player, and `Role::ContraptionUse` supplies panic isolation; sneaking, the item component and the connected-deployer search are the addon's over `actors` |
+| `Contraption.getActors` / `getActorAt` list the movement-behaviour actors, ignoring plain blocks | `actors` lists structure blocks that have a Create or addon movement behaviour (and Create's vanilla actors), omitting plain blocks, on anchored structures and carts; `actors` is `None` outside the callback or for a gone structure |
+| `performBulkSchematicApply` writes `context.blockEntityData.put("Filter", item.saveOptional(...))` and sets `context.filter` per connected deployer, then the mixin returns true (click consumed) | `set_deployer_filters` writes the carried `Filter` block-entity data and engine filter the movement's `take_one` reads, keeps components (`filter_to_nbt`), updates `FilterShown` and carries/saves the changes once; `Some(stack)`/`None` is the batch API, `true` consumes/swings in `click_moving` |
+| `DeployerMovementBehaviour.disableBlockEntityRendering` draws only the pole/hand while moving; a landed deployer's block entity keeps `Filter` in its data and slot | The carried filter is sent in `shown_entities` with `FilterShown`; landing restores `chute_filters` from the engine `Filter`, merges `Filter`/`FilterShown` into block entity data and shows the slot item; the hopper handler's `isItemValid` then enforces it |
+
+Checks on this worktree off `origin/main` `f239df95` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1724 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (with `.sunrise` copied because the symlink is refused) | Pass; 6387 API items, made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2119 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; 3674 data overlays, 726 verified item definitions and 451 visual assets; registry check clean |
+
+Single player creative, world `PatternSP`, client on the ports profile with a throwaway
+`patternprobe` mod (not committed: three items `patternprobe:pattern_schematic`,
+`clear_schematic` and `panic_schematic`, a `register_contraption_use` callback for each and a
+stale-reference probe on `level_tick_post`; `/work/.tmp/opencode/pattern-probe`, logs and
+screenshots in `/work/.tmp/opencode/pattern-probe-run/`: `applied.png`, `landed-filter.png`,
+`game-latest-before-rebase.log`). A stone ledge at x 8..9, y 203, z 18..26; rig 1 was a
+creative motor `facing=up` with `ScrollValue:1` at (12,201,22), a mechanical bearing `facing=up`
+at (12,202,22), three `create:deployer[facing=east]` at (12,203,22), (13,203,22) and
+(12,203,21), and stone at (13,203,21), glued with `/create_debug glue 12 203 21 13 203 22`;
+player at (9.5, 204, 22.5), crosshair on the top face (12.5, 204, 22.5).
+
+- **Registration:** the probe logged
+  `register first=Ok(()) replaced=Ok(()) clear=Ok(()) panic=Ok(()) bad=Err(InvalidId { item: "bad" }) create=Err(ReservedNamespace { item: "create:deployer" }) minecraft=Err(ReservedNamespace { item: "minecraft:stick" })`.
+- **Non-sneaking fall-through:** clicking the turning deployer with the pattern item logged
+  `use item=patternprobe:pattern_schematic count=1 hand=Main sneaking=false state=create:deployer[axis_along_first=true,facing=east] local=[0, 1, 0]`
+  and `not sneaking: false, let the click continue`; the hand was emptied into the deployer's
+  hand (normal `click_deployer`), and an empty-hand click took it back with no callback line.
+- **Sneaking apply:** a shift-click (client sneaking true) logged `sneaking=true`, the actor
+  list of the three deployers (the stone omitted), `applied=3` and
+  `locals=[[0, 1, 0], [0, 1, -1], [1, 1, 0]]`; the action bar read
+  `Pattern probe applied to 3 deployers`; the item stayed in hand with count 1. `create_debug
+  carried 12 202 22` showed for all three deployers
+  `Filter: {count: Int(1), id: "patternprobe:pattern_schematic"}`,
+  `FilterShown: "patternprobe:pattern_schematic"` in `own` and `Filter: {…}` in `engine`;
+  `/data get block 12 202 22 Contraption.Entities` showed the same filter and shown id in
+  `Carried` and the block entity data. The next server tick logged
+  `outside callback stale actors_none=true set_returned=0`.
+- **Clear:** clicking with `clear_schematic` logged `cleared=3` and action bar
+  `Pattern probe cleared 3 deployers`; `create_debug carried` showed empty `own`/`engine`
+  compounds with no `Filter` or `FilterShown`, the hand kept the clear item, and the stale
+  reference again returned `None`/`0`.
+- **Panic:** clicking with `panic_schematic` logged the callback line and Create logged
+  `create: the mod \`patternprobe\` panicked in \`use\` of its contraption item use \`patternprobe:panic_schematic\`: patternprobe deliberate panic. That registration is dropped until the game restarts; Create goes on without it.`
+  The click fell through to the deployer swap; a second shift-click with a fresh panic
+  schematic produced no second callback or panic line (the registration stayed dropped).
+- **Landing and hopper:** a fresh rig at (20,202,30) with three glued deployers at (20,203,30),
+  (21,203,30), (20,203,29) and stone at (21,203,29), motor at (20,201,30) with `ScrollValue:1`,
+  was clicked sneaking at (20.5, 204, 30.5) from (17.5, 204, 30.5): `applied=3`, action bar
+  `Pattern probe applied to 3 deployers`. Removing the motor landed the blocks at the same
+  cells; `/data get block` on the main deployer and the other two showed
+  `Filter: {count: 1, id: "patternprobe:pattern_schematic"}` and
+  `FilterShown: "patternprobe:pattern_schematic"` in the standing block entity data. A hopper
+  above (20,203,30) received 2 sticks and held them through 40 ticks with the deployer's
+  `HeldItem` empty; inserting one `patternprobe:pattern_schematic` moved it into the deployer's
+  hand (`HeldItem: "patternprobe:pattern_schematic"`) while the sticks stayed in the hopper.
+- **Screenshots and logs:** `/work/.tmp/opencode/pattern-probe-run/applied.png` shows the turning deployer rig with the applied filter shown, `landed-filter.png` the landed hopper/deployer check, and `game-latest-before-rebase.log` the probe run. The in-game probe ran on the same API and glue code before this branch was rebased onto `f239df95`; the rebase touched only upstream mounted-menu files and docs/tests, and all gates below were re-run after the rebase.
+
+Not tested in game: the cart path (covered by the glue test, which checks `with_cart_held`
+persistence and set/clear), a dedicated server or second player, a filter stack whose NBT
+cannot be saved, `FilterAmount`/`UpTo` preserved on a live deployer (the write does not touch
+those keys), and pattern printing/blueprints, the schematicannon/table, clone tool or quill
+upload (left out of the API as documented).

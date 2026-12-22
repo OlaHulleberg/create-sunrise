@@ -2,7 +2,10 @@
 
 use crate::glue::addon_calls::Role;
 use crate::glue::contraptions::addon;
-use crate::platform::{BlockState, Direction, Hand, LevelRef, PlayerRef, Registrar, ServerHost};
+use crate::platform::{
+    BlockState, Direction, Hand, ItemStack, LevelRef, PlayerRef, Registrar, ServerHost,
+};
+use std::sync::RwLock;
 
 /// A server-side `MovementBehaviour` call. A run starts on the first active tick and ends
 /// when stopped or disabled. Unloading a level need not deliver a stop.
@@ -40,6 +43,170 @@ pub struct MovingInteraction {
     pub hand: Hand,
     pub state: BlockState,
     pub local: [i32; 3],
+}
+
+/// A moving structure a player clicked, for [`actors`] and [`set_deployer_filters`] while a
+/// [`register_contraption_use`] callback runs. Best-effort only: a copy kept after the callback
+/// names no structure.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ContraptionRef {
+    pub(crate) level: LevelRef,
+    pub(crate) dim: usize,
+    pub(crate) clicked: crate::glue::contraptions::actors::Clicked,
+    /// The [`register_contraption_use`] callback that handed this reference out.
+    pub(crate) call: u64,
+}
+
+impl std::fmt::Debug for ContraptionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContraptionRef").finish_non_exhaustive()
+    }
+}
+
+/// An item's use on a block of a moving structure, before the block's own interaction
+/// (`AbstractContraptionEntity.handlePlayerInteraction` and `ContraptionInteractionPacket`).
+#[non_exhaustive]
+pub struct ContraptionUse<'a> {
+    pub level: LevelRef,
+    pub player: PlayerRef,
+    pub hand: Hand,
+    /// The stack in `hand`: the item this callback was registered for, with its components.
+    pub stack: &'a ItemStack,
+    /// The clicked block's state and offset on the structure (`MovementContext.state` and
+    /// `localPos`).
+    pub state: BlockState,
+    pub local: [i32; 3],
+    /// The clicked structure, for [`actors`] and [`set_deployer_filters`].
+    pub contraption: ContraptionRef,
+}
+
+/// Return true to consume the click (no later handling runs; the player swings `hand`).
+pub type ContraptionUseFn = fn(&mut dyn ServerHost, &ContraptionUse<'_>) -> bool;
+
+/// One actor on a moving structure (`Contraption.getActors`): a block with a movement behaviour
+/// (Create's actors and addon blocks registered with [`register_movement_behaviour`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContraptionActor {
+    /// Its offset from the structure's anchor (`MovementContext.localPos`).
+    pub local: [i32; 3],
+    /// Its block state (`Contraption.getActorAt(...).getLeft().state()`).
+    pub state: BlockState,
+}
+
+/// Why [`register_contraption_use`] refused an item id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContraptionUseError {
+    /// The item id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in its
+    /// path), as `mymod:pattern_schematic`.
+    InvalidId { item: String },
+    /// The item id is in a namespace another mod cannot register (`create:`, `minecraft:`).
+    ReservedNamespace { item: String },
+}
+
+impl std::fmt::Display for ContraptionUseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { item } => write!(f, "`{item}` is not a namespaced item id"),
+            Self::ReservedNamespace { item } => {
+                write!(f, "`{item}` is in a namespace another mod can't register")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ContraptionUseError {}
+
+static USES: RwLock<Vec<(String, ContraptionUseFn)>> = RwLock::new(Vec::new());
+
+/// Registers `callback` for uses of `item` on blocks of any moving structure
+/// (`AbstractContraptionEntity.handlePlayerInteraction`): a player's click on a moving block
+/// while `item` is in `hand` asks `callback` first, before seats and the block's own
+/// `MovingInteractionBehaviour` ([`register_moving_interaction`]). Called on the server only.
+///
+/// `callback` receives the clicked block's state and offset, the player and hand, the held
+/// stack (the item registered here), and a [`ContraptionRef`] for [`actors`] and
+/// [`set_deployer_filters`]. Return true to consume the click; false lets the click continue
+/// as if this registration were absent. A callback that panics is dropped until the game
+/// restarts, and the click continues.
+///
+/// Call from `Hooks::register` on both sides (or on the server), once per item; registering the
+/// same item again replaces its callback. Item ids outside `create:` and `minecraft:` are
+/// required. Only items in hand trigger it (an empty hand does not).
+pub fn register_contraption_use(
+    _: &mut dyn Registrar,
+    item: &str,
+    callback: ContraptionUseFn,
+) -> Result<(), ContraptionUseError> {
+    register_use(item, callback)
+}
+
+fn register_use(item: &str, callback: ContraptionUseFn) -> Result<(), ContraptionUseError> {
+    validate(item)?;
+    let mut uses = USES.write().unwrap_or_else(|e| e.into_inner());
+    uses.retain(|(id, _)| id != item);
+    uses.push((item.to_owned(), callback));
+    Role::ContraptionUse.registered(item);
+    Ok(())
+}
+
+fn validate(item: &str) -> Result<(), ContraptionUseError> {
+    if !super::is_id(item) {
+        return Err(ContraptionUseError::InvalidId {
+            item: item.to_owned(),
+        });
+    }
+    if matches!(item.split_once(':'), Some(("create" | "minecraft", _))) {
+        return Err(ContraptionUseError::ReservedNamespace {
+            item: item.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The game's registrations start anew: no addon item use is registered yet.
+pub(crate) fn reset() {
+    USES.write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+pub(crate) fn use_callback(item: &str) -> Option<ContraptionUseFn> {
+    USES.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(id, _)| id == item)
+        .map(|(_, callback)| *callback)
+}
+
+/// The actors of `contraption` (`Contraption.getActors`), in the structure's order: each actor's
+/// offset and block state. A block without a movement behaviour is not an actor (Create's
+/// actors and addon blocks with [`register_movement_behaviour`] are listed). Server thread only;
+/// `None` once the [`register_contraption_use`] callback returned, when the structure is gone,
+/// or when called inside one of Create's own writes.
+pub fn actors(
+    host: &mut dyn ServerHost,
+    contraption: ContraptionRef,
+) -> Option<Vec<ContraptionActor>> {
+    crate::glue::contraptions::actors::api_actors(host, contraption)
+}
+
+/// Sets the filter of every deployer actor at an offset in `locals` on `contraption`, as
+/// `FilteringBehaviour.setFilter` does through `MovementContext.blockEntityData["Filter"]`: the
+/// deployer's carried `Filter` NBT and the filter its movement reads while riding, and its slot
+/// once the structure lands. `None` clears it; `Some(stack)` sets it to `stack`'s item and
+/// components without consuming anything or changing the hand. Offsets that are not a carried
+/// deployer are ignored. The structure's save and clients are updated once for the call.
+///
+/// Returns how many offsets named a deployer actor on the structure. Server thread only; 0 once
+/// the [`register_contraption_use`] callback returned, when the structure is gone, or when
+/// called inside one of Create's own writes.
+pub fn set_deployer_filters(
+    host: &mut dyn ServerHost,
+    contraption: ContraptionRef,
+    locals: &[[i32; 3]],
+    filter: Option<&ItemStack>,
+) -> usize {
+    crate::glue::contraptions::actors::api_set_deployer_filters(host, contraption, locals, filter)
 }
 
 pub type MovementFn = fn(&mut dyn ServerHost, &MovementContext, MovementEvent);
@@ -156,4 +323,46 @@ pub fn controlled(r: &mut dyn Registrar, item: &str) -> Result<(), ControlledErr
     }
     crate::glue::contraptions::actors::add_controlled(item);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(_: &mut dyn ServerHost, _: &ContraptionUse<'_>) -> bool {
+        false
+    }
+
+    fn second(_: &mut dyn ServerHost, _: &ContraptionUse<'_>) -> bool {
+        true
+    }
+
+    #[test]
+    fn registration_validates_ids_replaces_and_resets() {
+        for bad in ["box", ":box", "mymod:", "MyMod:box", "a b:box"] {
+            assert_eq!(
+                register_use(bad, first),
+                Err(ContraptionUseError::InvalidId { item: bad.into() }),
+                "{bad}"
+            );
+        }
+        for reserved in ["create:filter", "minecraft:stick"] {
+            assert_eq!(
+                register_use(reserved, first),
+                Err(ContraptionUseError::ReservedNamespace {
+                    item: reserved.into()
+                }),
+                "{reserved}"
+            );
+        }
+        assert!(use_callback("mymod:pattern_schematic").is_none());
+        assert_eq!(register_use("mymod:pattern_schematic", first), Ok(()));
+        let probe = use_callback("mymod:pattern_schematic").unwrap();
+        assert!(std::ptr::fn_addr_eq(probe, first as ContraptionUseFn));
+        assert_eq!(register_use("mymod:pattern_schematic", second), Ok(()));
+        let probe = use_callback("mymod:pattern_schematic").unwrap();
+        assert!(std::ptr::fn_addr_eq(probe, second as ContraptionUseFn));
+        reset();
+        assert!(use_callback("mymod:pattern_schematic").is_none());
+    }
 }

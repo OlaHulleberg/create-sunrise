@@ -35,6 +35,7 @@ moving::register_moving_interaction(r, "example:panel", use_panel).unwrap();
 moving::register_attachment(r, "example:panel", |_, face| face == Direction::Down).unwrap();
 moving::register_seat(r, "example:bench").unwrap();
 moving::register_simple_storage(r, "example:crate").unwrap();
+moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
 ```
 
 - `StartMoving` comes on the first active tick, again after a reload, and again after
@@ -68,6 +69,74 @@ moving::register_simple_storage(r, "example:crate").unwrap();
   Without one, another count opens nothing and the click is used up. Any slot count still works
   for actor storage and restoration. On landing, a stack goes back to its own slot first, then
   to any other slot of the block; only what fits none drops, rather than disappearing.
+
+## Item use, actors and deployer filters
+
+`register_contraption_use(r, item, callback)` registers an item's use on any moving
+structure, on the server (or both sides), beside blocks' own click handlers. On a player's
+click on a moving block, before seats, addon interactions, Create's block uses and mounted
+menus open, Create asks the callback registered for the item in the clicked hand. The click
+has already passed Create's reach and spectator checks.
+
+```rust
+use create::api::contraptions::{self as moving, ContraptionUse};
+
+fn use_pattern(host: &mut dyn ServerHost, q: &ContraptionUse<'_>) -> bool {
+    if q.player.entity().is_shift_key_down(host) != Some(true) {
+        return false;
+    }
+    let Some(actors) = moving::actors(host, q.contraption) else {
+        return false;
+    };
+    // Flood-fill the connected same-facing deployers from the clicked actor (at most 512).
+    let connected = connected_deployers(host, q, &actors);
+    let applied = moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack));
+    // Show `applied` in the action bar.
+    let _ = applied;
+    true
+}
+
+// In Hooks::register:
+moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
+```
+
+- The callback receives `ContraptionUse`: level, player, hand, the held `stack` (the item
+  registered for, with its components), the clicked block's `state` and `local` offset on the
+  structure, and a `ContraptionRef` for `actors` and `set_deployer_filters`. Return `true` to
+  consume the click and swing the hand; return `false` to let the click continue as if the
+  registration were absent. Only an item whose id is registered triggers it; an empty hand
+  does not. Sneaking and item components are read from the query and host (`EntityRef`'s
+  shift-key read, `ItemStack` components); the item is not consumed or changed.
+- `actors(host, contraption)` lists the structure's actors in the structure's order, each
+  with its `local` offset and block `state`: Create's actors and addon blocks registered with
+  `register_movement_behaviour`. A block without a movement behaviour (stone, a shaft, a
+  mounted storage block...) is not an actor. It works on anchored structures (pistons,
+  bearings, gantries, pulleys, elevators, clocks...) and carts alike. `actors` returns `None`
+  when the structure is gone, outside the callback that handed out the reference, or inside
+  one of Create's own writes.
+- `set_deployer_filters(host, contraption, locals, filter)` sets the filter slot of every
+  carried deployer actor at an offset in `locals`, in one batch: `Some(stack)` sets the filter
+  to that item with its components without consuming anything or changing the hand, and
+  `None` clears it. Other offsets and blocks are ignored; it returns how many offsets named a
+  carried deployer. A stack whose NBT can't be saved changes nothing and returns `0`. The
+  filter becomes the carried `Filter` block-entity data and the filter its movement reads
+  while riding (what an empty hand takes from moving storage must pass it); when the structure
+  lands the standing deployer gets the filter in its block data and filter slot, with
+  `FilterShown` for its renderer. `FilterAmount` and `UpTo` are untouched. The structure's save
+  is marked and its clients told once for the batch.
+- A `ContraptionRef` is a copyable handle for the callback that handed it out only: a copy
+  kept after the callback names no structure (`actors` returns `None`,
+  `set_deployer_filters` returns `0`). `register_contraption_use` accepts item ids outside
+  `create:` and `minecraft:`, replaces an earlier callback for the same item, and drops a
+  callback that panics until the game restarts or the item is registered again, like the
+  other hooks in [the API guide](addon-api.md).
+
+Not exposed: Create's deployer movement behaviour as a blueprint/schematic printer (a moving
+deployer repeating a pattern), the schematicannon's printer and blueprint, the schematic
+table's pattern slot and source tracking, the clone tool and quill upload handler. The
+connected-deployer search is the addon's (using `actors`); this API only supplies the click
+hook, actor list and filter write bulk-applying a pattern schematic needs, as an addon doing
+the same in Java through `AbstractContraptionEntity` and `MovementContext` does.
 
 This is a server behaviour subset, not a virtual level, a saved per-actor data API,
 custom rendering, arbitrary active offsets, stalling or mounted kinetic networks.

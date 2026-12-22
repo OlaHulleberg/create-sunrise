@@ -1,6 +1,6 @@
 use crate::api::contraptions::{
-    AttachmentFn, InteractionFn, MovementContext, MovementEvent, MovementFn, MovingInteraction,
-    RegisterError,
+    AttachmentFn, ContraptionRef, ContraptionUse, InteractionFn, MovementContext, MovementEvent,
+    MovementFn, MovingInteraction, RegisterError,
 };
 use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
@@ -112,6 +112,42 @@ pub(crate) fn interact(
         let _ = living.swing(lv.host, hand, true);
     }
     true
+}
+
+/// `AbstractContraptionEntity.handlePlayerInteraction`: an item's use on a block of a moving
+/// structure, before seats and before the block's own `MovingInteractionBehaviour`; true when
+/// the item's callback consumed the click.
+pub(super) fn use_item(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    hand: Hand,
+    clicked: super::actors::Clicked,
+    state: BlockState,
+    local: [i32; 3],
+) -> bool {
+    let Some(stack) = crate::glue::items::held(&*lv.host, player, hand) else {
+        return false;
+    };
+    let item = crate::glue::processing::stacks::id(&*lv.host, &stack);
+    let Some(callback) = crate::api::contraptions::use_callback(&item) else {
+        return false;
+    };
+    let call = super::actors::UseCall::begin();
+    let query = ContraptionUse {
+        level: lv.level,
+        player,
+        hand,
+        stack: &stack,
+        state,
+        local,
+        contraption: ContraptionRef {
+            level: lv.level,
+            dim: lv.dim,
+            clicked,
+            call: call.id(),
+        },
+    };
+    Role::ContraptionUse.call(&*item, "use", || callback(lv.host, &query)) == Some(true)
 }
 
 /// An addon actor's movement callback, with its block's id for [`Role::Movement`].

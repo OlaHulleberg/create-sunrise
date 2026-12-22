@@ -4598,6 +4598,7 @@ pub(crate) fn add_controlled(item: &str) {
 /// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
 pub(crate) fn reset_controlled() {
     super::addon::reset();
+    crate::api::contraptions::reset();
     CONTROLLED
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -5073,8 +5074,8 @@ fn key_at(dim: usize, pos: [i32; 3]) -> [i32; 3] {
 /// bearing, windmill, clock or elevator, or the shaft a gantry carriage started on), by the
 /// anchor and the key its contraption is kept under, or a cart's, by its contraption entity
 /// (and the block the cart is in).
-#[derive(Clone, Copy, Debug)]
-enum Clicked {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Clicked {
     Anchored {
         anchor: [i32; 3],
         key: [i32; 3],
@@ -5089,6 +5090,184 @@ impl Clicked {
     fn key(self) -> [i32; 3] {
         match self {
             Clicked::Anchored { key, .. } | Clicked::Cart { key, .. } => key,
+        }
+    }
+}
+
+thread_local! {
+    /// The id of the [`crate::api::contraptions::register_contraption_use`] callback running,
+    /// 0 outside one.
+    static USE_CALL: Cell<u64> = const { Cell::new(0) };
+    static NEXT_USE_CALL: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A `register_contraption_use` callback running: the id its
+/// [`crate::api::contraptions::ContraptionRef`] carries, restored when it returns.
+pub(super) struct UseCall {
+    id: u64,
+    previous: u64,
+}
+
+impl UseCall {
+    pub(super) fn begin() -> Self {
+        let id = NEXT_USE_CALL.with(|next| {
+            let id = next.get().wrapping_add(1);
+            let id = if id == 0 { 1 } else { id };
+            next.set(id);
+            id
+        });
+        let previous = USE_CALL.with(|call| call.replace(id));
+        Self { id, previous }
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Drop for UseCall {
+    fn drop(&mut self) {
+        USE_CALL.with(|call| call.set(self.previous));
+    }
+}
+
+fn use_call_active(id: u64) -> bool {
+    id != 0 && USE_CALL.with(|call| call.get() == id)
+}
+
+/// `create::api::contraptions::actors`: the actors of `contraption`, from the same blocks a
+/// click on it reads.
+pub(crate) fn api_actors(
+    host: &mut dyn ServerHost,
+    contraption: crate::api::contraptions::ContraptionRef,
+) -> Option<Vec<crate::api::contraptions::ContraptionActor>> {
+    if !use_call_active(contraption.call) {
+        return None;
+    }
+    let (dim, level, clicked) = (contraption.dim, contraption.level, contraption.clicked);
+    let dimension = crate::glue::world::level_id(dim)?;
+    if host.level(&dimension) != Some(level) || crate::glue::world::try_with_world(|_| ()).is_none()
+    {
+        return None;
+    }
+    let mut lv = ServerLevel {
+        host,
+        level,
+        dim,
+        dimension: &dimension,
+    };
+    let blocks = clicked_blocks(&mut lv, clicked)?;
+    let host = &*lv.host;
+    Some(
+        blocks
+            .into_iter()
+            .filter_map(|(local, state)| {
+                actor_of(host, local, state)
+                    .map(|_| crate::api::contraptions::ContraptionActor { local, state })
+            })
+            .collect(),
+    )
+}
+
+/// `create::api::contraptions::set_deployer_filters`: sets the filter slot of each deployer
+/// actor at one of `locals` in `contraption`'s carried block entities, saving and telling its
+/// clients once.
+pub(crate) fn api_set_deployer_filters(
+    host: &mut dyn ServerHost,
+    contraption: crate::api::contraptions::ContraptionRef,
+    locals: &[[i32; 3]],
+    filter: Option<&ItemStack>,
+) -> usize {
+    if !use_call_active(contraption.call) {
+        return 0;
+    }
+    let (dim, level, clicked) = (contraption.dim, contraption.level, contraption.clicked);
+    let Some(dimension) = crate::glue::world::level_id(dim) else {
+        return 0;
+    };
+    if locals.is_empty()
+        || host.level(&dimension) != Some(level)
+        || crate::glue::world::try_with_world(|_| ()).is_none()
+    {
+        return 0;
+    }
+    let filter = filter.map(|stack| filters::filter_of(&*host, stack));
+    let tag = match &filter {
+        None => None,
+        Some(f) => match filters::filter_to_nbt(&*host, f) {
+            Some(tag) => Some(tag),
+            // A stack the game can't save as a filter changes nothing.
+            None => return 0,
+        },
+    };
+    let shown = filter
+        .as_ref()
+        .and_then(|f| filters::filter_stack(&*host, f))
+        .map(|s| crate::glue::logistics::items::id_of(&*host, &s));
+    let mut lv = ServerLevel {
+        host,
+        level,
+        dim,
+        dimension: &dimension,
+    };
+    let apply = |key: [i32; 3]| -> usize {
+        HELD.with_borrow_mut(|m| {
+            let Some(list) = m.get_mut(&home(dim, key)) else {
+                return 0;
+            };
+            let mut count = 0;
+            for &local in locals {
+                let Some((_, data)) = list.iter_mut().find(|(o, _)| *o == local) else {
+                    continue;
+                };
+                if data.block != Some(Block::Deployer) {
+                    continue;
+                }
+                match &tag {
+                    Some(tag) => {
+                        data.engine
+                            .get_or_insert_with(Compound::new)
+                            .insert(crate::glue::logistics::carried::FILTER.into(), tag.clone());
+                        let own = data.own.get_or_insert_with(Compound::new);
+                        own.insert(crate::glue::logistics::carried::FILTER.into(), tag.clone());
+                        match &shown {
+                            Some(id) => {
+                                own.insert(
+                                    crate::glue::logistics::FILTER_SHOWN.into(),
+                                    Tag::String(id.as_str().into()),
+                                );
+                            }
+                            None => {
+                                own.remove(&crate::glue::logistics::FILTER_SHOWN.into());
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(engine) = &mut data.engine {
+                            engine.remove(&crate::glue::logistics::carried::FILTER.into());
+                        }
+                        if let Some(own) = &mut data.own {
+                            own.remove(&crate::glue::logistics::carried::FILTER.into());
+                            own.remove(&crate::glue::logistics::FILTER_SHOWN.into());
+                        }
+                    }
+                }
+                count += 1;
+            }
+            count
+        })
+    };
+    match clicked {
+        Clicked::Anchored { anchor, key } => {
+            let count = apply(key);
+            if count > 0 {
+                mark_pos_unsaved(dim, key);
+                super::draw::reshow_entities(&mut lv, Anchor { at: anchor, key });
+            }
+            count
+        }
+        Clicked::Cart { rider, .. } => {
+            crate::glue::trains::with_cart_held(&mut lv, rider, |_, key| apply(key)).unwrap_or(0)
         }
     }
 }
@@ -5160,6 +5339,12 @@ fn click_moving(
     let Some(&(_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
         return;
     };
+    if super::addon::use_item(lv, player, hand, clicked, state, local) {
+        if let Some(l) = lv.host.living(player.entity()) {
+            let _ = l.swing(&mut *lv.host, hand, true);
+        }
+        return;
+    }
     let Some(text) = lv.host.block_state_string(state) else {
         return;
     };
@@ -8916,6 +9101,466 @@ mod tests {
                     )
                     .unwrap();
                     assert_eq!(storage[0].1.len(), 27);
+                });
+            },
+        );
+    }
+
+    mod use_probe {
+        use super::super::*;
+        use crate::api::contraptions as api;
+        use crate::glue::processing::stacks;
+        use std::cell::{Cell, RefCell};
+
+        pub(super) const ITEM: &str = "example:pattern_schematic";
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Mode {
+            Apply,
+            Clear,
+            FallThrough,
+            Panic,
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        pub(super) struct Seen {
+            pub sneaking: bool,
+            pub stack: String,
+            pub state: String,
+            pub local: [i32; 3],
+            pub actors: Vec<([i32; 3], String)>,
+            pub count: usize,
+        }
+
+        thread_local! {
+            static MODE: Cell<Mode> = const { Cell::new(Mode::Apply) };
+            static LOG: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+            static LAST: Cell<Option<api::ContraptionRef>> = const { Cell::new(None) };
+        }
+
+        pub(super) fn set_mode(mode: Mode) {
+            MODE.with(|m| m.set(mode));
+        }
+
+        pub(super) fn take_log() -> Vec<Seen> {
+            LOG.with_borrow_mut(std::mem::take)
+        }
+
+        pub(super) fn last_ref() -> Option<api::ContraptionRef> {
+            LAST.with(Cell::get)
+        }
+
+        fn callback(host: &mut dyn ServerHost, q: &api::ContraptionUse<'_>) -> bool {
+            let mode = MODE.with(Cell::get);
+            let sneaking = q.player.entity().is_shift_key_down(host) == Some(true);
+            LAST.with(|last| last.set(Some(q.contraption)));
+            if mode == Mode::Panic {
+                LOG.with_borrow_mut(|log| {
+                    log.push(Seen {
+                        sneaking,
+                        stack: stacks::id(host, q.stack),
+                        state: host.block_state_string(q.state).unwrap_or_default(),
+                        local: q.local,
+                        actors: Vec::new(),
+                        count: usize::MAX,
+                    })
+                });
+                panic!("probe callback panicked");
+            }
+            let stack = stacks::id(host, q.stack);
+            let state = host.block_state_string(q.state).unwrap_or_default();
+            let mut actors = Vec::new();
+            let mut locals = vec![[2, 1, 0], [9, 9, 9]];
+            let mut count = 0;
+            if mode != Mode::FallThrough {
+                for a in api::actors(host, q.contraption).unwrap_or_default() {
+                    locals.push(a.local);
+                    actors.push((
+                        a.local,
+                        host.block_state_string(a.state).unwrap_or_default(),
+                    ));
+                }
+                match mode {
+                    Mode::Apply => {
+                        count =
+                            api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack));
+                    }
+                    Mode::Clear => {
+                        count = api::set_deployer_filters(host, q.contraption, &locals, None);
+                    }
+                    Mode::FallThrough | Mode::Panic => {}
+                }
+            }
+            LOG.with_borrow_mut(|log| {
+                log.push(Seen {
+                    sneaking,
+                    stack,
+                    state,
+                    local: q.local,
+                    actors,
+                    count,
+                })
+            });
+            mode != Mode::FallThrough
+        }
+
+        pub(super) struct Addon;
+
+        #[crate::platform::__subscriptions]
+        impl crate::platform::Hooks for Addon {
+            fn register(
+                &self,
+                r: &mut dyn crate::platform::Registrar,
+                _: &crate::platform::RegistrationContext,
+            ) {
+                api::register_contraption_use(r, ITEM, callback).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn contraption_item_use_hook_lists_actors_sets_deployer_filters_and_lands() {
+        use crate::api::contraptions as api;
+        use crate::glue::items::filters;
+        use crate::glue::logistics::FILTER_SHOWN;
+        use crate::glue::logistics::carried::FILTER;
+        use crate::glue::persist;
+        use crate::glue::processing::stacks;
+        use crate::glue::trains::test_server::{DEPLOYER, STONE, TestServer, isolated_assembly};
+        use crate::glue::world::{note_level, with_test_world};
+        use crate::platform::{ModEntry, Tag};
+        use create_engine::Block;
+        use create_engine::deployer::Deployer;
+        use use_probe::{Mode, Seen};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::contraption_item_use_hook_lists_actors_sets_deployer_filters_and_lands",
+            || {
+                let (mut s, world) = TestServer::with_create_and_addon(
+                    &[],
+                    &[use_probe::ITEM],
+                    Some(ModEntry::new("example", Box::new(use_probe::Addon))),
+                );
+                const PLAYER: u128 = 0x43;
+                let deployer = s.state(DEPLOYER);
+                let stone = s.state(STONE);
+                let probe = s.stack(use_probe::ITEM, 1);
+                let coal = s.stack("minecraft:coal", 1);
+                let diamond = s.stack("minecraft:diamond", 1);
+                s.join(PLAYER);
+                let player = (&s as &dyn ServerHost).players().server_players()[0];
+                with_test_world(world, || {
+                    note_level(s.level().level, 0);
+                    let key = [5, 63, 5];
+                    let (a, b, rock) = ([0, 1, 0], [1, 1, 0], [2, 1, 0]);
+                    let blocks = vec![
+                        (a, super::super::num(deployer)),
+                        (b, super::super::num(deployer)),
+                        (rock, super::super::num(stone)),
+                    ];
+                    with_world(|w| {
+                        w.dims[0].pistons.insert(
+                            key,
+                            create_engine::world::Moving {
+                                anchor: key,
+                                blocks: blocks.clone(),
+                                offset: 0.0,
+                                range: 2,
+                                carried: Default::default(),
+                                initial: 0,
+                                facing: Some(Dir::East),
+                                waiting: false,
+                                limit: None,
+                            },
+                        )
+                    });
+                    let old_filter = filters::filter_of(&s, &diamond);
+                    let old_tag = filters::filter_to_nbt(&s, &old_filter).unwrap();
+                    let old_shown = Tag::String("minecraft:diamond".into());
+                    HELD.with_borrow_mut(|m| {
+                        m.insert(
+                            home(0, key),
+                            vec![
+                                (
+                                    a,
+                                    BlockData {
+                                        block: Some(Block::Deployer),
+                                        deployer: Some(Deployer::default()),
+                                        engine: Some(Compound::from([(
+                                            FILTER.into(),
+                                            old_tag.clone(),
+                                        )])),
+                                        own: Some(Compound::from([
+                                            (FILTER.into(), old_tag.clone()),
+                                            (FILTER_SHOWN.into(), old_shown.clone()),
+                                        ])),
+                                        ..BlockData::default()
+                                    },
+                                ),
+                                (
+                                    b,
+                                    BlockData {
+                                        block: Some(Block::Deployer),
+                                        deployer: Some(Deployer::default()),
+                                        ..BlockData::default()
+                                    },
+                                ),
+                            ],
+                        );
+                    });
+                    let new_filter = filters::filter_of(&s, &probe);
+                    let new_tag = filters::filter_to_nbt(&s, &new_filter).unwrap();
+                    s.standing = vec![(PLAYER, [5.0, 64.0, 7.0])];
+                    s.sneaking = true;
+                    s.act(PLAYER, Some(&probe));
+
+                    // A callback returning false falls through to the deployer's own click.
+                    use_probe::set_mode(Mode::FallThrough);
+                    {
+                        let mut lv = s.level();
+                        click_moving_controls(&mut lv, player, Hand::Main, key, a, None);
+                    }
+                    let seen = use_probe::take_log();
+                    assert_eq!(
+                        seen,
+                        [Seen {
+                            sneaking: true,
+                            stack: use_probe::ITEM.into(),
+                            state: DEPLOYER.into(),
+                            local: a,
+                            actors: Vec::new(),
+                            count: 0,
+                        }]
+                    );
+                    assert!(crate::glue::items::held(&s, player, Hand::Main).is_none());
+                    assert_eq!(
+                        with_held(0, key, a, |d| d
+                            .deployer
+                            .as_ref()
+                            .and_then(|d| d.held.clone()))
+                        .flatten(),
+                        Some((use_probe::ITEM.to_owned(), 1))
+                    );
+                    let data = HELD.with_borrow(|m| m.get(&home(0, key)).unwrap()[0].1.clone());
+                    assert_eq!(
+                        data.engine.as_ref().unwrap().get(&FILTER.into()),
+                        Some(&old_tag)
+                    );
+                    assert_eq!(
+                        HELD.with_borrow(|m| m.get(&home(0, key)).unwrap()[1].1.engine.clone()),
+                        None
+                    );
+
+                    for local in [a, b] {
+                        with_held(0, key, local, |d| d.deployer = Some(Deployer::default()));
+                    }
+                    s.act(PLAYER, Some(&probe));
+                    s.swings.clear();
+                    persist::clear();
+                    use_probe::set_mode(Mode::Apply);
+                    {
+                        let mut lv = s.level();
+                        click_moving_controls(&mut lv, player, Hand::Main, key, a, None);
+                    }
+                    let seen = use_probe::take_log();
+                    assert_eq!(
+                        seen,
+                        [Seen {
+                            sneaking: true,
+                            stack: use_probe::ITEM.into(),
+                            state: DEPLOYER.into(),
+                            local: a,
+                            actors: vec![(a, DEPLOYER.into()), (b, DEPLOYER.into())],
+                            count: 2,
+                        }]
+                    );
+                    assert_eq!(s.swings, [(Hand::Main, true)]);
+                    let hand = crate::glue::items::held(&s, player, Hand::Main).unwrap();
+                    assert_eq!(stacks::id(&s, &hand), use_probe::ITEM);
+                    assert_eq!(hand.count(), 1);
+                    for local in [a, b] {
+                        assert_eq!(
+                            with_held(0, key, local, |d| d
+                                .deployer
+                                .as_ref()
+                                .and_then(|d| d.held.clone()))
+                            .flatten(),
+                            None
+                        );
+                    }
+                    let data = HELD.with_borrow(|m| m.get(&home(0, key)).unwrap().clone());
+                    let at =
+                        |local: [i32; 3]| data.iter().find(|(o, _)| *o == local).unwrap().1.clone();
+                    for local in [a, b] {
+                        let d = at(local);
+                        assert_eq!(
+                            d.engine.as_ref().unwrap().get(&FILTER.into()),
+                            Some(&new_tag),
+                            "{local:?}"
+                        );
+                        let own = d.own.as_ref().unwrap();
+                        assert_eq!(own.get(&FILTER.into()), Some(&new_tag), "{local:?}");
+                        assert_eq!(
+                            own.get(&FILTER_SHOWN.into()),
+                            Some(&Tag::String(use_probe::ITEM.into())),
+                            "{local:?}"
+                        );
+                    }
+                    assert!(persist::marked(0, key));
+                    {
+                        let lv = s.level();
+                        let shown = shown_entities(&lv, key);
+                        assert_eq!(
+                            shown[&a].get(&FILTER_SHOWN.into()),
+                            Some(&Tag::String(use_probe::ITEM.into()))
+                        );
+                    }
+                    // A reference only works during its callback.
+                    let stored = use_probe::last_ref().unwrap();
+                    assert!(api::actors(&mut s, stored).is_none());
+                    assert_eq!(
+                        api::set_deployer_filters(&mut s, stored, &[a], Some(&probe)),
+                        0
+                    );
+
+                    set_carried_storage(
+                        0,
+                        key,
+                        vec![([0; 3], vec![Some(coal.clone()), Some(probe.clone())].into())],
+                    );
+                    {
+                        let lv = s.level();
+                        let taken = take_one(&lv, key, a).unwrap();
+                        assert_eq!(stacks::id(&*lv.host, &taken), use_probe::ITEM);
+                    }
+
+                    // Clearing removes the old filter from both the engine and the block data.
+                    s.act(PLAYER, Some(&probe));
+                    use_probe::set_mode(Mode::Clear);
+                    {
+                        let mut lv = s.level();
+                        click_moving_controls(&mut lv, player, Hand::Main, key, a, None);
+                    }
+                    let seen = use_probe::take_log();
+                    assert_eq!(seen.len(), 1);
+                    assert_eq!(seen[0].count, 2);
+                    let data = HELD.with_borrow(|m| m.get(&home(0, key)).unwrap().clone());
+                    for local in [a, b] {
+                        let d = data.iter().find(|(o, _)| *o == local).unwrap().1.clone();
+                        assert_eq!(
+                            d.engine.as_ref().and_then(|e| e.get(&FILTER.into())),
+                            None,
+                            "{local:?}"
+                        );
+                        assert_eq!(
+                            d.own.as_ref().and_then(|o| o.get(&FILTER.into())),
+                            None,
+                            "{local:?}"
+                        );
+                        assert_eq!(
+                            d.own.as_ref().and_then(|o| o.get(&FILTER_SHOWN.into())),
+                            None,
+                            "{local:?}"
+                        );
+                    }
+                    {
+                        let lv = s.level();
+                        let taken = take_one(&lv, key, a).unwrap();
+                        assert_eq!(stacks::id(&*lv.host, &taken), "minecraft:coal");
+                    }
+                    // Put the filter back for a save/load and landing.
+                    s.act(PLAYER, Some(&probe));
+                    use_probe::set_mode(Mode::Apply);
+                    {
+                        let mut lv = s.level();
+                        click_moving_controls(&mut lv, player, Hand::Main, key, a, None);
+                    }
+                    use_probe::take_log();
+                    STORAGE.with_borrow_mut(|m| m.remove(&home(0, key)));
+
+                    // The moving structure's save keeps the filter and shown id.
+                    let saved = {
+                        let lv = s.level();
+                        storage_to_nbt(&lv, key)
+                    }
+                    .unwrap();
+                    let other = [9, 63, 9];
+                    {
+                        let lv = s.level();
+                        storage_from_nbt(&lv, other, Some(&saved));
+                    }
+                    let reloaded = HELD.with_borrow(|m| m.get(&home(0, other)).unwrap().clone());
+                    for local in [a, b] {
+                        let d = reloaded
+                            .iter()
+                            .find(|(o, _)| *o == local)
+                            .unwrap()
+                            .1
+                            .clone();
+                        assert_eq!(
+                            d.engine.as_ref().unwrap().get(&FILTER.into()),
+                            Some(&new_tag),
+                            "{local:?}"
+                        );
+                        let own = d.own.as_ref().unwrap();
+                        assert_eq!(own.get(&FILTER.into()), Some(&new_tag), "{local:?}");
+                        assert_eq!(
+                            own.get(&FILTER_SHOWN.into()),
+                            Some(&Tag::String(use_probe::ITEM.into())),
+                            "{local:?}"
+                        );
+                    }
+                    HELD.with_borrow_mut(|m| m.remove(&home(0, other)));
+
+                    // Landing puts it back into the deployers' filter slots and block data.
+                    let dest = [20, 64, 20];
+                    let place = |o: [i32; 3]| add(dest, o);
+                    s.entity_block(DEPLOYER, crate::glue::kinetics::kind().unwrap());
+                    {
+                        let mut lv = s.level();
+                        expect_back(&mut lv, key, place, |_| true);
+                        let land = [
+                            (place(a), super::super::num(deployer)),
+                            (place(b), super::super::num(deployer)),
+                            (place(rock), super::super::num(stone)),
+                        ];
+                        let written = super::super::put_back_blocks(&mut lv, &land);
+                        assert!(written.contains(&place(a)));
+                        assert!(written.contains(&place(b)));
+                        release_storage(&mut lv, key, place, |p| written.contains(&p));
+                    }
+                    for local in [a, b] {
+                        let at = place(local);
+                        let filter = with_world(|w| w.dims[0].chute_filters.get(&at).cloned())
+                            .flatten()
+                            .unwrap();
+                        assert_eq!(
+                            filters::filter_to_nbt(&s, &filter),
+                            Some(new_tag.clone()),
+                            "{local:?}"
+                        );
+                        let data = s.entity_data.get(&at).unwrap();
+                        assert_eq!(data.get(&FILTER.into()), Some(&new_tag), "{local:?}");
+                        assert_eq!(
+                            data.get(&FILTER_SHOWN.into()),
+                            Some(&Tag::String(use_probe::ITEM.into())),
+                            "{local:?}"
+                        );
+                    }
+
+                    // A panicking callback is dropped: the first click falls through, the next
+                    // does not ask it again.
+                    s.act(PLAYER, Some(&probe));
+                    s.swings.clear();
+                    use_probe::set_mode(Mode::Panic);
+                    for _ in 0..2 {
+                        let mut lv = s.level();
+                        click_moving_controls(&mut lv, player, Hand::Main, key, a, None);
+                    }
+                    let seen = use_probe::take_log();
+                    assert_eq!(seen.len(), 1);
+                    assert_eq!(seen[0].count, usize::MAX);
+                    assert!(s.swings.is_empty());
                 });
             },
         );
