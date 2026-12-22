@@ -4,6 +4,7 @@
 //! items.
 
 use crate::kinetics::{Axis, Dir};
+use crate::name::Name;
 
 /// World operations used by `BeltBlock.onRemove`'s synchronous chain destruction.
 /// Replacing a segment must report its block change to the engine before returning.
@@ -628,7 +629,7 @@ pub struct Item {
     pub position: f32,
     pub side_offset: f32,
     pub angle: i32,
-    pub item: String,
+    pub item: Name,
     pub count: u8,
     pub locked: bool,
     pub inserted_at: i32,
@@ -682,7 +683,7 @@ impl Item {
     }
 
     /// `new TransportedItemStack(stack)`.
-    pub fn new(item: impl Into<String>, count: u8, angle: i32, upright: bool) -> Item {
+    pub fn new(item: impl Into<Name>, count: u8, angle: i32, upright: bool) -> Item {
         let angle = if upright { 180 } else { angle };
         let mut i = Item {
             position: 0.0,
@@ -1612,7 +1613,7 @@ impl Inventory {
                 continue;
             }
             taken.push(s.clone());
-            s.item = "minecraft:air".to_owned();
+            s.item = "minecraft:air".into();
             s.count = 0;
             s.removing = true;
         }
@@ -1642,15 +1643,15 @@ impl Inventory {
         let name = self.items[i].item.clone();
         let taken = amount.min(self.items[i].count);
         if simulate {
-            return Some((name, taken));
+            return Some((name.into(), taken));
         }
         let s = &mut self.items[i];
         s.count -= taken;
         if s.count == 0 {
-            s.item = "minecraft:air".to_owned();
+            s.item = "minecraft:air".into();
             s.removing = true;
         }
-        Some((name, taken))
+        Some((name.into(), taken))
     }
 
     /// `applyToEachWithin`: `f` processes each item within `max` of `position`; one it converts
@@ -2032,7 +2033,7 @@ impl Inventory {
                 // item stays until the next tick's movement loop drops empty stacks
                 // (`BeltInventory.java:109-113`), still blocking inserts for that tick.
                 if left == 0 {
-                    item.item = "minecraft:air".to_owned();
+                    item.item = "minecraft:air".into();
                 }
                 item.count = left;
                 out.changed = true;
@@ -2430,7 +2431,7 @@ pub fn decode(mut d: &[u8]) -> Vec<Contents> {
                 angle,
                 count,
                 locked: still & 1 != 0,
-                item: std::str::from_utf8(name).ok()?.to_owned(),
+                item: std::str::from_utf8(name).ok()?.into(),
                 inserted_at: 0,
                 inserted_from: None,
                 fan: Default::default(),
@@ -2709,7 +2710,10 @@ mod tests {
 
         inv.add(item.clone());
         assert!(inv.tick(4, -0.25, true, &mut world).saved_changed);
-        assert_eq!(inv.extract_at(0, 1, false), Some((item.item.clone(), 1)));
+        assert_eq!(
+            inv.extract_at(0, 1, false),
+            Some((item.item.to_string(), 1))
+        );
         assert!(!inv.tick(4, 0.0, true, &mut world).saved_changed);
         assert!(inv.is_empty());
 
@@ -3305,7 +3309,7 @@ mod tests {
                 if segment != 1 {
                     return None;
                 }
-                self.0.push((item.item.clone(), item.count, locked));
+                self.0.push((item.item.to_string(), item.count, locked));
                 if item.item != "ingot" {
                     return Some(Process::Pass);
                 }
@@ -3371,7 +3375,7 @@ mod tests {
                 let mut seen: Vec<_> = inv
                     .items
                     .iter()
-                    .map(|i| (i.item.clone(), i.position))
+                    .map(|i| (i.item.to_string(), i.position))
                     .collect();
                 seen.sort_by(|a, b| a.1.total_cmp(&b.1));
                 self.0.push((seen, inv.positive));
@@ -3705,7 +3709,7 @@ mod tests {
         assert_eq!(saved.items[0].count, 0);
 
         let reloaded_item = Item::from_saved(
-            &saved.items[0].item,
+            saved.items[0].item.as_str(),
             i32::from(saved.items[0].count),
             saved.items[0].angle,
             false,

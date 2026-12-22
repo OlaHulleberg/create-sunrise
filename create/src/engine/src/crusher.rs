@@ -219,7 +219,7 @@ pub fn apply(
         }
     }
     list.truncate(31);
-    c.slots = list.into_iter().map(|s| (s.item, s.count)).collect();
+    c.slots = list.into_iter().map(|s| (s.item.into(), s.count)).collect();
 }
 
 /// The results thrown out as items (`inventory.clear()`): nothing held, no time, not applied.

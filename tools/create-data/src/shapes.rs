@@ -159,6 +159,18 @@ pub fn by_horizontal(boxes: &[Px]) -> Value {
     json!({ "property": "facing", "values": values })
 }
 
+/// A `shapes` object selecting by `face` and `facing`, from each face's box written facing north.
+pub fn by_face(floor: Px, ceiling: Px, wall: Px) -> Value {
+    let mut values = serde_json::Map::new();
+    for (face, b) in [("floor", floor), ("ceiling", ceiling), ("wall", wall)] {
+        let turned = by_horizontal(&[b]);
+        for (facing, boxes) in turned["values"].as_object().expect("by facing") {
+            values.insert(format!("{face},{facing}"), boxes.clone());
+        }
+    }
+    json!({ "properties": ["face", "facing"], "values": values })
+}
+
 /// The intersection of two boxes (in one unit), if they overlap in a volume.
 fn and(a: Px, b: Px) -> Option<Px> {
     let r = [

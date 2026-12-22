@@ -366,7 +366,7 @@ fn refuse(lv: &mut ServerLevel<'_>, pos: [i32; 3], placer: Option<PlayerRef>, st
     if !creative(&*lv.host, player) {
         let mut one = stack.clone();
         let _ = one.set_count(1);
-        let _ = player.give_stack(&mut *lv.host, one);
+        crate::glue::items::give_back(&mut *lv.host, player, one);
     }
 }
 

@@ -337,7 +337,7 @@ mod tests {
         let d = &mut r.w.dims[0];
         d.plumbing.hose_saved.insert(
             [1, 8, 0],
-            (
+            create_engine::plumbing::SavedHose::new(
                 2.1259,
                 Tank {
                     fluid: Some(Fluid::Water),
@@ -401,7 +401,7 @@ mod tests {
             saved::load(&mut r.w, pos, block, &tag);
         }
         let d = &r.w.dims[0];
-        assert_eq!(d.plumbing.hose_saved[&[1, 8, 0]].0, 2.1259);
+        assert_eq!(d.plumbing.hose_saved[&[1, 8, 0]].offset, 2.1259);
         assert_eq!(
             d.plumbing.filters[&[2, 8, 0]],
             create_engine::filter::Filter::item("minecraft:water_bucket")

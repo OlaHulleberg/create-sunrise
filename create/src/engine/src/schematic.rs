@@ -938,6 +938,11 @@ fn is_radial(props: &BTreeMap<String, String>) -> bool {
     props.contains_key("sticky_north") && props.contains_key("axis")
 }
 
+/// Whether it is an item vault: Create's has no `facing`, it is the template's, which points nowhere.
+fn is_vault(props: &BTreeMap<String, String>) -> bool {
+    props.contains_key("large") && props.contains_key("axis")
+}
+
 fn is_stairs(props: &BTreeMap<String, String>) -> bool {
     props.contains_key("facing")
         && props.contains_key("half")
@@ -950,7 +955,7 @@ fn is_stairs(props: &BTreeMap<String, String>) -> bool {
 }
 
 /// The properties of Create's blocks that [`rotate_state`] and [`mirror_state`] read or change.
-pub const TURNED: [&str; 26] = [
+pub const TURNED: [&str; 27] = [
     "axis",
     "axis_along_first",
     "backwards",
@@ -960,6 +965,7 @@ pub const TURNED: [&str; 26] = [
     "flipped",
     "half",
     "hinge",
+    "large",
     "north",
     "part",
     "rail_type",
@@ -1028,7 +1034,8 @@ fn rotate_properties(
         let turned = TANK_WINDOWS[(i + r.quarters()) % 4];
         props.insert("shape".into(), turned.into());
     }
-    if let Some(f) = props.get_mut("facing") {
+    let vault = is_vault(props);
+    if let Some(f) = props.get_mut("facing").filter(|_| !vault) {
         let positive = |d: &str| matches!(d, "south" | "east" | "up");
         let turned = rotate_dir(f, r);
         let reversed = positive(f) != positive(&turned);
@@ -1142,7 +1149,7 @@ fn mirror_properties(
         });
         return;
     }
-    if let Some(facing) = props.get("facing").cloned() {
+    if let Some(facing) = props.get("facing").filter(|_| !is_vault(props)).cloned() {
         let turn = mirror_rotation(m, &facing);
         rotate_properties(name, props, turn, segment);
         if let Some(h) = props.get_mut("hinge") {
@@ -1872,6 +1879,18 @@ mod tests {
                     "axis=z,axis_along_first=false,part=start",
                     "axis=x,axis_along_first=true,part=start",
                     "axis=x,axis_along_first=true,part=start",
+                ],
+            ),
+            // `ItemVaultBlock`, whose `facing` is the template's.
+            (
+                "item_vault",
+                [
+                    "axis=x,facing=north,large=true,open=false",
+                    "axis=z,facing=north,large=true,open=false",
+                    "axis=x,facing=north,large=true,open=false",
+                    "axis=z,facing=north,large=true,open=false",
+                    "axis=x,facing=north,large=true,open=false",
+                    "axis=x,facing=north,large=true,open=false",
                 ],
             ),
             // `SawBlock`.

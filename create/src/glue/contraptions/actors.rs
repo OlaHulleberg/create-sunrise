@@ -425,15 +425,24 @@ pub(super) fn take_slots(
     let stored: Slots = (0..slots)
         .map(|i| e.item_slot(&*lv.host, i).map_err(|_| ()))
         .collect::<Result<_, _>>()?;
+    empty_slots(lv, e, &stored)?;
+    Ok(stored)
+}
+
+/// Empties the slots of block entity `e` that `stored` has a stack of: all of them or none.
+pub(super) fn empty_slots(
+    lv: &mut ServerLevel<'_>,
+    e: crate::platform::BlockEntityRef,
+    stored: &[Option<ItemStack>],
+) -> Result<(), ()> {
     lv.host
         .transaction(|host, tx| {
-            for (i, _) in (0..slots).zip(&stored).filter(|(_, s)| s.is_some()) {
-                e.set_item_slot(host, tx, i, None).map_err(|_| ())?;
+            for (i, _) in (0..).zip(stored).filter(|(_, s)| s.is_some()) {
+                write_slot(host, tx, e, i, None)?;
             }
             Ok::<(), ()>(())
         })
-        .map_err(|_| ())?;
-    Ok(stored)
+        .map_err(|_| ())
 }
 
 /// Writes `stored` into up to `size` slots of block entity `e`, each stack to its own slot;
@@ -2114,8 +2123,11 @@ trait HeldRelease<T> {
         p: [i32; 3],
         tank_cells: &[[i32; 3]],
     ) -> Option<create_engine::deployer::Deployer>;
-    /// The stack in the hand of `deployer`, with its wear and components.
-    fn held_stack(&self, deployer: &create_engine::deployer::Deployer) -> Option<T>;
+    /// A stack a deployer held, with its wear and components.
+    fn deployer_stack(&self, stack: &create_engine::deployer::Stack) -> Option<T>;
+    /// The stacks in the saved data `own` of one of Create's block entities that are in no slot
+    /// of it.
+    fn own_stacks(&self, own: &Compound) -> Vec<T>;
     /// The block entity at `p`.
     fn block_entity(&self, p: [i32; 3]) -> Option<Self::Entity>;
     /// Whether `entity` is one of Create's.
@@ -2170,10 +2182,14 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         .flatten()
     }
 
-    fn held_stack(&self, deployer: &create_engine::deployer::Deployer) -> Option<ItemStack> {
-        crate::glue::processing::deployer_held_stack(deployer, |id, n| {
+    fn deployer_stack(&self, stack: &create_engine::deployer::Stack) -> Option<ItemStack> {
+        crate::glue::processing::deployer_item_stack(stack, |id, n| {
             crate::glue::processing::stacks::stack(&*self.0.host, id, n)
         })
+    }
+
+    fn own_stacks(&self, own: &Compound) -> Vec<ItemStack> {
+        crate::glue::processing::waiting_at_spout(&*self.0.host, own)
     }
 
     fn block_entity(&self, p: [i32; 3]) -> Option<crate::platform::BlockEntityRef> {
@@ -2352,8 +2368,12 @@ fn release_held_data<T>(
         } else {
             data.deployer
         };
-        if let Some(stack) = held.and_then(|d| world.held_stack(&d)) {
-            drops.push((p, stack));
+        if let Some(d) = held {
+            let all = create_engine::deployer::discarded(&d, Vec::new());
+            drops.extend(
+                all.iter()
+                    .filter_map(|s| Some((p, world.deployer_stack(s)?))),
+            );
         }
         let was_placed = placed(p);
         // The one lookup of this entry's block entity, only where a block was written.
@@ -2380,6 +2400,8 @@ fn release_held_data<T>(
             .filter(|&b| world.create_block(p) == Some(b));
         if let (Some(own), Some(block), Some(e)) = (&data.own, back, entity) {
             world.merge_own(p, e, block, own);
+        } else if let Some(own) = &data.own {
+            drops.extend(world.own_stacks(own).into_iter().map(|stack| (p, stack)));
         }
         if data.slots.is_empty() {
             continue;
@@ -6140,7 +6162,7 @@ mod tests {
         restored_slots: Vec<([i32; 3], Vec<Option<Stack>>)>,
         merged_at: Vec<[i32; 3]>,
         unstaged: Vec<[i32; 3]>,
-        held_seen: RefCell<Vec<create_engine::deployer::Deployer>>,
+        held_seen: RefCell<Vec<create_engine::deployer::Stack>>,
         reject_storage: Option<Stack>,
         drops: Vec<([i32; 3], Stack)>,
     }
@@ -6184,9 +6206,14 @@ mod tests {
             None
         }
 
-        fn held_stack(&self, deployer: &create_engine::deployer::Deployer) -> Option<Stack> {
-            self.held_seen.borrow_mut().push(deployer.clone());
-            Some(("held", u32::from(deployer.held.as_ref()?.1)))
+        fn deployer_stack(&self, stack: &create_engine::deployer::Stack) -> Option<Stack> {
+            self.held_seen.borrow_mut().push(stack.clone());
+            Some(("held", u32::from(stack.count)))
+        }
+
+        fn own_stacks(&self, own: &Compound) -> Vec<Stack> {
+            let n = own.len() as u32;
+            (n > 0).then_some(("own", n)).into_iter().collect()
         }
 
         fn block_entity(&self, p: [i32; 3]) -> Option<Self::Entity> {
@@ -7030,8 +7057,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unplaced_deployers_hand_drops_with_its_wear_and_components() {
+    fn an_unplaced_deployers_items_drop_with_their_wear_and_components() {
+        let drop = create_engine::deployer::Stack {
+            count: 5,
+            ..create_engine::deployer::Stack::default()
+        };
         let deployer = create_engine::deployer::Deployer {
+            inventory: vec![(3, drop.clone())],
             held: Some(("minecraft:iron_pickaxe".into(), 1)),
             held_damage: 7,
             held_components: vec![10, 0],
@@ -7044,8 +7076,37 @@ mod tests {
         };
         let mut world = Fake::default();
         let drops = release_held_data(&mut world, vec![([1, 2, 3], data)], moved, |_| false);
-        assert_eq!(*world.held_seen.borrow(), [deployer]);
-        assert_eq!(drops, [([11, 2, 3], ("held", 1))]);
+        let hand = deployer.held_stack().unwrap();
+        assert_eq!(hand.count, 1);
+        assert_eq!(*world.held_seen.borrow(), [hand, drop]);
+        assert_eq!(
+            drops,
+            [([11, 2, 3], ("held", 1)), ([11, 2, 3], ("held", 5))]
+        );
+    }
+
+    #[test]
+    fn what_an_unplaced_block_kept_outside_its_slots_drops() {
+        let data = || BlockData::<Stack> {
+            own: Some(Compound::from([("a".into(), Tag::Byte(1))])),
+            block: Some(Block::Basin),
+            ..BlockData::default()
+        };
+        for placed in [true, false] {
+            let mut world = Fake {
+                now: Some(Block::Basin),
+                entity: Some(true),
+                ..Fake::default()
+            };
+            let held = vec![([1, 2, 3], data())];
+            let drops = release_held_data(&mut world, held, moved, |_| placed);
+            let want = if placed {
+                vec![]
+            } else {
+                vec![([11, 2, 3], ("own", 1))]
+            };
+            assert_eq!(drops, want);
+        }
     }
 
     #[test]

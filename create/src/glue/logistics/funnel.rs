@@ -343,10 +343,14 @@ fn push_what_fits(
         refused.set(refused.get() || passes && other);
         passes && !other
     });
+    // What there are too few of is not worth asking for.
+    if exact && create_engine::chute::leave_out_short(&mut offers, amount) {
+        refused.set(true);
+    }
     // One pass over the slots, as Create's: each is asked for once, and what is refused is
     // passed over.
     let mut at = 0;
-    let mut last: Option<(ItemResource, u32)> = None;
+    let mut last: Option<(items::Kind, u32)> = None;
     let moved = loop {
         let Some(offer) = offers.get(at) else {
             return Some(refused.get().then_some(false));
@@ -359,14 +363,14 @@ fn push_what_fits(
         let again = last.as_ref().is_some_and(|(k, n)| *n <= ask && *k == kind);
         let one = match again || ask > max && exact {
             true => 0,
-            false => fits(lv, &kind, ask.min(max)),
+            false => fits(lv, &kind.0, ask.min(max)),
         };
         let mut plan = Vec::new();
         if one > 0 && (!exact || one == ask) {
             plan = create_engine::chute::extract(&offers, |k| *k == kind, exact, amount);
             let all: u32 = plan.iter().map(|(_, n)| n).sum();
             if !exact && all > one {
-                let most = fits(lv, &kind, all).max(one);
+                let most = fits(lv, &kind.0, all).max(one);
                 plan = create_engine::chute::extract(&offers, |k| *k == kind, false, most);
             }
         }

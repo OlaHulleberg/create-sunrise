@@ -888,7 +888,7 @@ mod tests {
         let mut out: Vec<_> = with_world(|w| w.dims[0].belts[&C].items.to_save().items)
             .unwrap()
             .into_iter()
-            .map(|i| (i.item, i.count))
+            .map(|i| (i.item.to_string(), i.count))
             .collect();
         out.sort();
         out
@@ -898,7 +898,7 @@ mod tests {
         let mut out: Vec<_> = with_world(|w| w.column_belts(0, 0, 0)[0].1.items.clone())
             .unwrap()
             .into_iter()
-            .map(|i| (i.item, i.count))
+            .map(|i| (i.item.to_string(), i.count))
             .collect();
         out.sort();
         out

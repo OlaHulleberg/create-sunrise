@@ -164,8 +164,8 @@ impl Dim {
 
 /// Something that happened to a cannon outside its tick, handled at its level's tick.
 enum Event {
-    /// A cannon placed (true) or removed (false) at a position.
-    Changed(usize, [i32; 3], bool),
+    /// A cannon placed at a position.
+    Arrived(usize, [i32; 3]),
     /// Placed by a player looking at this yaw (`setPlacedBy`), from an item with these options.
     Placed(usize, [i32; 3], f32, Options),
     /// Its slots (true) or neighbours changed.
@@ -175,12 +175,13 @@ enum Event {
 impl Event {
     fn dim(&self) -> usize {
         match self {
-            Event::Changed(d, ..) | Event::Placed(d, ..) | Event::Wake(d, ..) => *d,
+            Event::Arrived(d, ..) | Event::Placed(d, ..) | Event::Wake(d, ..) => *d,
         }
     }
 
-    fn changed_at(&self, dim: usize, pos: [i32; 3]) -> bool {
-        matches!(self, Event::Changed(d, p, _) if (*d, *p) == (dim, pos))
+    fn at(&self, dim: usize, pos: [i32; 3]) -> bool {
+        let (Event::Arrived(d, p) | Event::Placed(d, p, ..) | Event::Wake(d, p, _)) = self;
+        (*d, *p) == (dim, pos)
     }
 }
 
@@ -519,24 +520,31 @@ impl Subsystem for Schematics {
         settings::clear();
     }
 
-    /// A cannon placed or gone.
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        if block_of(old) == Some(Block::Schematicannon) {
+            cannon_gone(lv.dim, pos);
+        }
+        true
+    }
+
+    /// A cannon placed or gone. One that went is forgotten here and not in the level's tick: a
+    /// structure that lands another there loads what it brought before that.
     fn block_changed(
         &self,
         dim: usize,
         pos: [i32; 3],
         old: u32,
         new: u32,
-        flags: crate::platform::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let (was, is) = (
             block_of(old) == Some(Block::Schematicannon),
             block_of(new) == Some(Block::Schematicannon),
         );
-        if was && !is && super::keeps_contents(old, new, flags) {
-            EVENTS.with_borrow_mut(|e| e.retain(|e| !e.changed_at(dim, pos)));
-            with(dim, |d| d.forget(pos));
-        } else if was != is {
-            EVENTS.with_borrow_mut(|e| e.push(Event::Changed(dim, pos, is)));
+        if was && !is {
+            cannon_gone(dim, pos);
+        } else if is && !was {
+            EVENTS.with_borrow_mut(|e| e.push(Event::Arrived(dim, pos)));
         }
     }
 
@@ -2124,7 +2132,12 @@ fn cannon_button(
     });
 }
 
-/// The cannons placed, removed and woken since the level's last tick.
+fn cannon_gone(dim: usize, pos: [i32; 3]) {
+    EVENTS.with_borrow_mut(|e| e.retain(|e| !e.at(dim, pos)));
+    with(dim, |d| d.forget(pos));
+}
+
+/// The cannons placed and woken since the level's last tick.
 pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
     let dim = lv.dim;
     let events: Vec<Event> = EVENTS.with_borrow_mut(|e| {
@@ -2136,7 +2149,7 @@ pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
     });
     for ev in events {
         match ev {
-            Event::Changed(_, pos, true) => {
+            Event::Arrived(_, pos) => {
                 let added = with(dim, |d| {
                     if d.cannons.contains_key(&pos) {
                         return false;
@@ -2151,7 +2164,6 @@ pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
                     persist::mark_pos_unsaved(dim, pos);
                 }
             }
-            Event::Changed(_, pos, false) => with(dim, |d| d.forget(pos)),
             Event::Placed(_, pos, yaw, options) => with(dim, |d| {
                 if let Some(c) = d.cannons.get_mut(&pos) {
                     c.default_yaw = yaw;
@@ -2174,7 +2186,7 @@ pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
     }
 }
 
-/// The level's tick: cannons placed, removed and woken, then those whose tick is due; clients
+/// The level's tick: cannons placed and woken, then those whose tick is due; clients
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     upload::level_tick(lv);
@@ -2215,6 +2227,11 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         if let Some(owner) = w.turn {
             let refused = c.status == cn::Status::SchematicExpired;
             TURNS.with_borrow_mut(|t| t.done(&owner, now, start.elapsed(), refused));
+        }
+        // One removed in its own tick is not put back.
+        if block_of(lv.block(pos)) != Some(Block::Schematicannon) {
+            cannon_gone(dim, pos);
+            continue;
         }
         let next = c.next_wake(now);
         let shown = (c.target(), c.missing.clone(), screens::cannon_data(&c));
@@ -3618,6 +3635,14 @@ pub(super) fn fill_cannon(pos: [i32; 3]) {
     with(0, |d| d.cannons.insert(pos, c));
 }
 
+/// A paused cannon with `n` options of its own, for tests.
+#[cfg(test)]
+pub(super) fn load_cannon(pos: [i32; 3], n: i32) {
+    let mut c = cannon_from_nums(pos, &[70 + n, 1, 1, 1, 0, 0, 0]);
+    c.state = cn::State::Paused;
+    with(0, |d| d.cannons.insert(pos, c));
+}
+
 #[cfg(test)]
 pub(super) fn cannon_text(
     s: &mut crate::glue::trains::test_server::TestServer,
@@ -3852,6 +3877,32 @@ mod hardening_tests {
         assert!(!present());
         assert!(EVENTS.with_borrow(Vec::is_empty));
         assert_eq!(interned(1), None);
+    }
+
+    #[test]
+    fn a_cannon_whose_block_went_in_its_own_tick_is_not_put_back() {
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_whose_block_went_in_its_own_tick_is_not_put_back",
+            || {
+                const CANNON: &str = "create:schematicannon";
+                let pos = [3, 64, 5];
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(CANNON, 0)], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    for (block, stays) in [(CANNON, true), (AIR, false)] {
+                        s.place(pos, block);
+                        load_cannon(pos, 1);
+                        with(0, |d| d.wake(pos, 0));
+                        level_tick(&mut s.level());
+                        with(0, |d| {
+                            assert_eq!(d.cannons.contains_key(&pos), stays, "{block}");
+                            assert_eq!(d.sent.contains_key(&pos), stays, "{block}");
+                            assert!(stays || !d.wake_of.contains_key(&pos));
+                        });
+                    }
+                });
+            },
+        );
     }
 
     #[test]

@@ -386,7 +386,7 @@ impl Run {
                     .into_iter()
                     .map(|(name, n)| {
                         let mut out = item.processing_copy();
-                        out.item = name;
+                        out.item = name.into();
                         out.count = n;
                         out.progress = None;
                         out

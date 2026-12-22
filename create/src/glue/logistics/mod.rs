@@ -831,6 +831,7 @@ fn show_filter_id(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
 impl Subsystem for Entities {
     fn world_closed(&self) {
         chute::forget();
+        names::forget_read();
     }
 
     fn block_changed(

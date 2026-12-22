@@ -851,6 +851,8 @@ pub struct Hose {
     pub offset: f32,
     pub moving: bool,
     pub speed: f32,
+    /// Put here by a structure and not turned since: it keeps its exact length while still.
+    pub landed: bool,
     pub tank: Tank,
     pub drainer: Drainer,
     pub filler: Filler,
@@ -859,6 +861,14 @@ pub struct Hose {
 }
 
 impl Hose {
+    pub fn saved(&self) -> crate::plumbing::SavedHose {
+        crate::plumbing::SavedHose {
+            offset: self.offset,
+            tank: self.tank,
+            landed: self.landed,
+        }
+    }
+
     /// `getMovementSpeed`: `convertToLinear`, a 512th of the speed a tick.
     pub fn movement(&self) -> f32 {
         self.speed / 512.0
@@ -876,13 +886,21 @@ impl Hose {
     }
 
     /// `onSpeedChanged`: it moves unless still, at the top going up, or blocked below;
-    /// starting to move forgets what was found. A still hose ends on a whole block.
+    /// starting to move forgets what was found. One that stops ends on a whole block, as does
+    /// one first told it is still, whose length may have been saved before it was rounded. One a
+    /// structure put here hears nothing in Java until it turns.
     pub fn speed_changed(&mut self, level: &impl Level, pos: [i32; 3], speed: f32, now: i64) {
         self.speed = speed;
         self.moving = true;
         if speed == 0.0 {
-            self.offset = self.offset.round();
+            if !self.landed {
+                self.offset = self.offset.round();
+            } else if !level.passable(below(pos, self.offset.ceil() as i32)) {
+                self.offset = self.offset.trunc();
+            }
             self.moving = false;
+        } else {
+            self.landed = false;
         }
         if self.moving {
             let next = self.offset + self.movement();
@@ -1252,6 +1270,31 @@ mod tests {
         }
         h.speed_changed(&w, [0, 0, 0], 0.0, 9);
         assert_eq!((h.offset, h.moving), (2.0, false));
+    }
+
+    #[test]
+    fn a_landed_hose_keeps_its_exact_length_until_it_turns() {
+        let w = pool(1);
+        let mut h = Hose {
+            offset: 1.75,
+            landed: true,
+            ..Default::default()
+        };
+        h.speed_changed(&w, [0, 0, 0], 0.0, 0);
+        assert_eq!((h.offset, h.moving), (1.75, false));
+        let mut blocked = h.clone();
+        blocked.speed_changed(&World::default(), [0, 0, 0], 0.0, 0);
+        assert_eq!(blocked.offset, 1.0);
+        h.speed_changed(&w, [0, 0, 0], 16.0, 1);
+        assert_eq!(h.offset, 1.75);
+        h.speed_changed(&w, [0, 0, 0], 0.0, 2);
+        assert_eq!(h.offset, 2.0);
+        let mut old = Hose {
+            offset: 1.75,
+            ..Default::default()
+        };
+        old.speed_changed(&w, [0, 0, 0], 0.0, 0);
+        assert_eq!(old.offset, 2.0);
     }
 
     #[test]

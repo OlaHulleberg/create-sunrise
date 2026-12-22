@@ -43,6 +43,8 @@ const DRIVE_X: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,
 const DRIVE_X_BACK: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=end]";
 const TRACK_ND: &str = "create:track[shape=nd,turn=true,waterlogged=false]";
 const TRACK_PD: &str = "create:track[shape=pd,turn=true,waterlogged=false]";
+const VAULT_X: &str = "create:item_vault[axis=x,facing=north,large=false,open=false]";
+const VAULT_Z: &str = "create:item_vault[axis=z,facing=north,large=false,open=false]";
 const WET_STAIRS: &str = "test:stairs[waterlogged=true]";
 
 fn run(test: &str, body: fn(&mut TestServer)) {
@@ -69,6 +71,8 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             (DRIVE_X_BACK, 3),
             (TRACK_ND, 60),
             (TRACK_PD, 61),
+            (VAULT_X, 0),
+            (VAULT_Z, 1),
         ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
             r.block_key(WATER);
@@ -321,6 +325,22 @@ fn the_games_structures_turn_creates_blocks() {
             mirror_state(n, p, Mirror::FrontBack);
         });
         assert_eq!(mirrored, Some(s.state(TRACK_PD)));
+    });
+}
+
+/// `ItemVaultBlock.rotate`: its `facing` is the template's and stays.
+#[test]
+fn a_vault_s_axis_turns_with_it() {
+    run("a_vault_s_axis_turns_with_it", |s| {
+        for (from, quarter, axis, to) in [
+            (VAULT_X, 90, Axis::Y, VAULT_Z),
+            (VAULT_Z, 270, Axis::Y, VAULT_X),
+            (VAULT_X, 180, Axis::Y, VAULT_X),
+            (VAULT_X, 90, Axis::X, VAULT_X),
+        ] {
+            let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
+            assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
+        }
     });
 }
 

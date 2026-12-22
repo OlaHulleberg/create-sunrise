@@ -17,6 +17,25 @@ pub struct Whistle {
     pub replay_in: u32,
 }
 
+/// What a hose pulley saves: how far down its hose is and what its tank holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SavedHose {
+    pub offset: f32,
+    pub tank: Tank,
+    /// [`Hose::landed`].
+    pub landed: bool,
+}
+
+impl SavedHose {
+    pub fn new(offset: f32, tank: Tank) -> SavedHose {
+        SavedHose {
+            offset,
+            tank,
+            landed: false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Plumbing {
     /// FluidValveBlockEntity pointers: every valve ticks, including stationary ones.
@@ -32,8 +51,8 @@ pub struct Plumbing {
     pub hoses: HashMap<[i32; 3], Hose>,
     pub hose_busy: Vec<[i32; 3]>,
     pub hose_speeds: Vec<([i32; 3], f32)>,
-    /// What was saved for hoses not loaded yet: offset and tank.
-    pub hose_saved: HashMap<[i32; 3], (f32, Tank)>,
+    /// What was saved for hoses not loaded yet.
+    pub hose_saved: HashMap<[i32; 3], SavedHose>,
     /// Hoses whose hose clients must draw again.
     pub hose_changes: Vec<[i32; 3]>,
     /// Creative fluid tanks and the fluid each gives without end (saved), and those clients must

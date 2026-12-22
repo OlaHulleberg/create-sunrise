@@ -382,12 +382,9 @@ pub fn use_crafter(
     {
         return false;
     }
-    if let Some(taken) = lv.slot(pos, 0)
-        && lv.set_slots(pos, &[(0, None)])
-    {
-        let mut one = taken;
+    if let Some(mut one) = lv.slot(pos, 0) {
         let _ = one.set_count(1);
-        lv.give(player, one);
+        lv.give_slots(pos, player, [(0, one)]);
     }
     true
 }
