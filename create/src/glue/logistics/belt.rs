@@ -439,7 +439,7 @@ fn apart(item: &belt::Item) -> belt::Item {
     if item.progress.is_none()
         && let Some((name, progress)) = stacks::split_name(&item.item)
     {
-        item.item = name;
+        item.item = name.into();
         item.progress = Some(progress);
     }
     item
@@ -2394,7 +2394,7 @@ mod tests {
             let whole = belt::Item::new(items::key_of(&s, &stack), 3, 0, false);
             let item = apart(&whole);
             assert_eq!(
-                (item.item.clone(), item.progress.clone()),
+                (item.item.to_string(), item.progress.clone()),
                 belt_name(&s, &stack)
             );
             assert!(item.progress.is_some());

@@ -486,6 +486,13 @@ impl Subsystem for Packages {
         CHAINS_SENT.with_borrow_mut(HashMap::clear);
     }
 
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _old: u32) -> bool {
+        if present() || CHANGES.with_borrow(|c| !c.is_empty()) {
+            carried::broken(lv, pos);
+        }
+        true
+    }
+
     /// Ours placed or gone are handled at the level's tick.
     fn block_changed(
         &self,
@@ -2086,7 +2093,7 @@ fn use_packager(
         return Some(InteractionResult::Success);
     };
     // `placeItemBackInInventory`: into the inventory, else dropped.
-    let _ = player.give_stack(&mut *lv.host, b.stack);
+    crate::glue::items::give_back(&mut *lv.host, player, b.stack);
     with(dim, |pk| pk.wake([pos[0], pos[1] + 1, pos[2]]));
     automation::sync(&mut lv);
     Some(InteractionResult::Success)

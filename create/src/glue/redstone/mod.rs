@@ -309,6 +309,14 @@ impl Subsystem for Redstone {
         carried::carry_in(lv, pos, block, data);
     }
 
+    fn carry_drops(
+        &self,
+        lv: &ServerLevel<'_>,
+        data: &Compound,
+    ) -> Vec<crate::platform::ItemStack> {
+        carried::carry_drops(lv, data)
+    }
+
     fn block_changed(
         &self,
         dim: usize,

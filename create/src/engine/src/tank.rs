@@ -1071,6 +1071,13 @@ impl Tanks {
         }
         if let Some(a) = self.arriving.remove(&p) {
             self.load(p, a.saved);
+            // `onPositionChanged` of a tank of one block: a bigger one lands as it was
+            // (`Contraption.captureMultiblock` drops its `LastKnownPos`).
+            if a.saved.is_some_and(|m| m.blocks() == 1)
+                && let Some(part) = self.parts.get_mut(&p)
+            {
+                part.update_connectivity = true;
+            }
             self.touched.push(p);
             return;
         }
@@ -1771,6 +1778,52 @@ mod tests {
         let (c, m) = t.get([2, 1, 0]).map(|(c, m)| (c, *m)).unwrap();
         assert_eq!(c, [2, 0, 0]);
         assert_eq!((m.height, m.tank.amount), (2, 5000));
+    }
+
+    /// `FluidTankBlockEntity.onPositionChanged`.
+    #[test]
+    fn a_landed_tank_of_one_block_joins_the_tanks_it_meets() {
+        let held = |height: u8, fluid, amount| {
+            let mut m = Multi {
+                height,
+                ..Multi::default()
+            };
+            m.tank.fill_amount(fluid, amount, m.capacity());
+            m
+        };
+        let standing = |fluid| {
+            let mut t = placed(&[[0, 5, 0], [0, 6, 0]]);
+            let (_, m) = t.get_mut([0, 5, 0]).unwrap();
+            m.tank.fill_amount(fluid, 9000, 16000);
+            t
+        };
+        for (at, corner) in [([0, 4, 0], [0, 4, 0]), ([0, 7, 0], [0, 5, 0])] {
+            let mut t = standing(Fluid::Water);
+            t.expect(vec![(at, Some(held(1, Fluid::Water, 3000)))], 0);
+            t.place(at);
+            assert_eq!(size(&t, at), (at, 1, 1));
+            tick_all(&mut t);
+            assert_eq!(size(&t, at), (corner, 1, 3));
+            assert_eq!(t.get(at).unwrap().1.tank.amount, 12000);
+        }
+        let mut t = standing(Fluid::Lava);
+        t.expect(vec![([0, 4, 0], Some(held(1, Fluid::Water, 3000)))], 0);
+        t.place([0, 4, 0]);
+        tick_all(&mut t);
+        assert_eq!(size(&t, [0, 4, 0]), ([0, 4, 0], 1, 1));
+        assert_eq!(t.get([0, 4, 0]).unwrap().1.tank.amount, 3000);
+        let mut t = standing(Fluid::Water);
+        t.expect(
+            vec![
+                ([0, 3, 0], Some(held(2, Fluid::Water, 3000))),
+                ([0, 4, 0], None),
+            ],
+            0,
+        );
+        t.place([0, 3, 0]);
+        t.place([0, 4, 0]);
+        tick_all(&mut t);
+        assert_eq!(size(&t, [0, 4, 0]), ([0, 3, 0], 1, 2));
     }
 
     #[test]

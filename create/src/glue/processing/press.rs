@@ -472,7 +472,7 @@ pub fn press_on_belt(
                 .into_iter()
                 .map(|(name, n)| {
                     let mut out = item.processing_copy();
-                    out.item = name;
+                    out.item = name.into();
                     out.count = n;
                     out.progress = None;
                     out
@@ -563,7 +563,7 @@ pub fn sequenced_on_belt(
         Advanced::Nothing => return Vec::new(),
     };
     let mut out = item.processing_copy();
-    out.item = name;
+    out.item = name.into();
     out.count = count;
     out.progress = progress;
     vec![out]

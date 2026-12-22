@@ -367,6 +367,18 @@ impl ServerLevel<'_> {
         Some(out)
     }
 
+    /// The first `n` slots of the block entity at `pos` when they may take some of the stack
+    /// `name` names, before its components are read ([`create_engine::processing::may_take`]).
+    pub fn slots_for(&self, pos: [i32; 3], n: usize, name: &str) -> Option<Vec<Option<ItemStack>>> {
+        let slots = self.slots(pos, n)?;
+        let item = key(&*self.host, items::base(name))?;
+        let held = slots
+            .iter()
+            .map(|s| s.as_ref().map(|s| (s.item(), s.count())));
+        let max = u32::from(limit(&*self.host, name));
+        create_engine::processing::may_take(held, &item, max).then_some(slots)
+    }
+
     /// Slot `slot` of the block entity at `pos`.
     pub fn slot(&self, pos: [i32; 3], slot: usize) -> Option<ItemStack> {
         self.entity_at(pos)?
@@ -492,15 +504,34 @@ impl ServerLevel<'_> {
         }
     }
 
-    /// Gives `stack` to `player` (`Inventory.placeItemBackInInventory`: what doesn't fit drops);
-    /// a refused give is logged. False when refused: a caller that took the stack from a block
-    /// clears it only once this is true.
-    pub fn give(&mut self, player: PlayerRef, stack: ItemStack) -> bool {
-        let given = crate::glue::items::place_back(&mut *self.host, player, stack);
-        if !given {
-            crate::create_log!("[create] a player was refused a stack given back to them");
+    /// Gives `stack` to `player` (`Inventory.placeItemBackInInventory`: what doesn't fit drops).
+    pub fn give(&mut self, player: PlayerRef, stack: ItemStack) {
+        crate::glue::items::give_back(&mut *self.host, player, stack);
+    }
+
+    /// Gives `player` what `slots` of the block at `pos` hold, each slot emptied first; what they
+    /// neither got nor threw goes back into it. Whether any of it left.
+    pub fn give_slots(
+        &mut self,
+        pos: [i32; 3],
+        player: PlayerRef,
+        slots: impl IntoIterator<Item = (usize, ItemStack)>,
+    ) -> bool {
+        let mut any = false;
+        for (slot, stack) in slots {
+            let count = stack.count();
+            if !self.set_slots(pos, &[(slot, None)]) {
+                continue;
+            }
+            let rest = crate::glue::items::place_back(&mut *self.host, player, stack);
+            any |= rest.as_ref().is_none_or(|r| r.count() < count);
+            if let Some(rest) = rest
+                && !self.set_slots(pos, &[(slot, Some(rest.clone()))])
+            {
+                self.drop_at(pos, rest);
+            }
         }
-        given
+        any
     }
 
     /// The stack in `player`'s main hand.

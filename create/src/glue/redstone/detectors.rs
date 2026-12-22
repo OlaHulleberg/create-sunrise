@@ -322,8 +322,8 @@ fn seen_at(
                         .items
                         .iter()
                         .filter(|i| (index + 0.5 - i.position).abs() < CENTRE_REACH)
-                        .map(|i| i.item.clone())
-                        .collect::<Vec<String>>(),
+                        .map(|i| i.item.to_string())
+                        .collect::<Vec<_>>(),
                 )
             })
             .flatten()
@@ -483,7 +483,7 @@ pub(crate) fn switch_seen(lv: &mut ServerLevel<'_>, target: [i32; 3]) -> (Seen, 
                     .items
                     .iter()
                     .find(|i| i.position <= offset + 1.0 && i.position > offset)
-                    .map(|i| (i.item.clone(), u32::from(i.count)))
+                    .map(|i| (i.item.to_string(), u32::from(i.count)))
             })
             .flatten();
             let slot = match stack {

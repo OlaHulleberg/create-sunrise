@@ -7,7 +7,7 @@
 //! link's two frequencies) and the player's inventory, clicked on the server as
 //! `create_engine::ghost_menu` rules (`items::filters`). As `ScheduleMenu.InactiveSlot.isActive`
 //! does, the screen hides every slot while no part is edited and shows the player's inventory, and
-//! as many ghost slots as the part offers, while one is (`set_screen_slot`, each frame).
+//! as many ghost slots as the part offers, while one is (`set_screen_slot`).
 //!
 //! The ghost slots start empty on the server: the screen sends the edited part's stacks when it
 //! starts editing it (`startEditing`). Java's screen has the slots itself and reads them when the
@@ -1802,6 +1802,8 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
             let number = EDITS.get().wrapping_add(1);
             EDITS.set(number);
             let stacks = ghosts.map(|g| held_bytes(host, g.as_ref()));
+            // At once: a click may come before the next frame.
+            place_slots(host, Some(slots_of(&field)));
             o.editing = Some(Editing {
                 field,
                 target,
@@ -2477,7 +2479,7 @@ fn draw_editor(
 }
 
 /// A step of the editor's input under `mouse`; true when one took it.
-fn step_editor(o: &mut Open, mouse: [f32; 2], up: bool) -> bool {
+fn step_editor(host: &dyn ClientHost, o: &mut Open, mouse: [f32; 2], up: bool) -> bool {
     let (left, top) = corner(o.size);
     let Some(ed) = o.editing.as_mut() else {
         return false;
@@ -2493,6 +2495,7 @@ fn step_editor(o: &mut Open, mouse: [f32; 2], up: bool) -> bool {
         if next != i {
             ed.field = with_type(&ed.field, next);
             ed.typing = false;
+            place_slots(host, Some(slots_of(&ed.field)));
         }
         return true;
     }
@@ -2535,7 +2538,7 @@ pub fn screen_mouse_scrolled(
             return false;
         };
         if o.editing.is_some() {
-            return step_editor(o, mouse, up);
+            return step_editor(host, o, mouse, up);
         }
         // Shift scrolls the columns of the card under the cursor.
         if host.modifiers().shift() {
@@ -2639,7 +2642,7 @@ pub fn screen_mouse_pressed(
                 .find(|(_, _, i)| matches!(i, Input::Text | Input::Digits))
                 .map(|(x, w, _)| at(input_rect(x, w), left, top));
             ed.typing = text_at.is_some_and(|r| inside(r, mouse));
-            if !ed.typing && step_editor(o, mouse, false) {
+            if !ed.typing && step_editor(host, o, mouse, false) {
                 click_sound(host);
             }
             return;
@@ -3641,7 +3644,7 @@ mod tests {
                     let operator = middle(input_rect(0.0, 24.0));
                     let [x, y] = ghost_slot(0.0, 0.0, 0);
                     let slot = middle([x, y, 16.0, 16.0]);
-                    s.screen_slots.insert(0, [x, y]);
+                    s.screen_slots.get_mut().insert(0, [x, y]);
                     let start = || {
                         OPEN.with_borrow_mut(|o| *o = Some(opened(cargo(Stack::new()))));
                         with_open(|o| open_editor(o, FIRST));
@@ -3692,6 +3695,51 @@ mod tests {
                         assert!(LATER.take().0.is_empty());
                         assert!(!key(s, "key.keyboard.escape"));
                     }
+                });
+            },
+        );
+    }
+
+    /// A frame can take long while a big filter comes: the slots are there from the click that
+    /// opens the editor, or turns its part to one with slots, and not from the next frame.
+    #[test]
+    fn an_opened_editor_s_slots_take_the_next_click() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::schedule_screen::tests::an_opened_editor_s_slots_take_the_next_click",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let s = &mut s;
+                    let shown = |s: &TestServer| s.screen_slots.borrow().len();
+                    let edit = |s: &TestServer, schedule, target| {
+                        OPEN.with_borrow_mut(|o| *o = Some(opened(schedule)));
+                        with_open(|o| apply(s, o, Change::Edit(target)));
+                    };
+                    let player = create_engine::ghost_menu::PLAYER_SLOTS;
+                    edit(s, cargo(Stack::new()), FIRST);
+                    let c = cargo(Stack::new()).entries[0].conditions[0][0].slots();
+                    assert!(c > 0);
+                    assert_eq!(shown(s), player + c);
+                    let [x, y] = inventory_slot(0.0, 0.0, 0);
+                    assert!(!click(s, middle([x, y, 16.0, 16.0])));
+
+                    // A new condition is a delay, without slots, until the wheel turns it.
+                    let new = Target::NewGroup { entry: 0 };
+                    edit(s, cargo(Stack::new()), new);
+                    assert_eq!(shown(s), player);
+                    let slots = || {
+                        OPEN.with_borrow(|o| {
+                            let editing = o.as_ref().unwrap().editing.as_ref();
+                            slots_of(&editing.unwrap().field)
+                        })
+                    };
+                    let turns = (0..20).find(|_| {
+                        wheel(s, middle(TYPE_INPUT));
+                        slots() > 0
+                    });
+                    assert!(turns.is_some());
+                    assert_eq!(shown(s), player + slots());
                 });
             },
         );

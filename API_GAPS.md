@@ -19,6 +19,12 @@ API, and remove it once the API has it and the port uses it.
   books (0.8 MB) costs about 2.5 ms a frame, and 3 to 6 ms as it crafts. A borrowed view, as the draw and data-received
   events lend, or a read by key would do. Asked in [sunrise#8369](https://github.com/sunrise-org/sunrise/issues/8369).
 
+- **Reading an item slot without copying the item**: `BlockEntityRef::item_slot` makes the stack anew at each read, all of
+  its components with it: about 3.5 ms for a shulker box of 27 long books (1 MB, measured on a server). The views that
+  lend a slot go only to draw, sync and lifecycle callbacks. So a blocked saw or belt whose basin already holds such a
+  box costs that every tick: ten saws take about 85 ms, where with a basin full of plain items they take 5. A borrowed slot,
+  or stacks that share the slot's components, would do. Asked in [sunrise#1006](https://github.com/sunrise-org/sunrise/issues/1006).
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and
@@ -375,9 +381,13 @@ API, and remove it once the API has it and the port uses it.
   and where a block was broken and the same block placed (in any state, with a new block entity) the host runs no
   `pre_remove_side_effects` (Dev `814d486`: a chest broken and set again lost its
   items, and so did one copper chest where another is set). A structure landing on a block of its own kind does that. The port drops what is in the old one's slots or, for the game's own blocks, its saved
-  data (`contraptions/landed_on.rs`). Still lost: a furnace's stored experience, and what another mod's block entity
-  without slots would drop. A block entity's `set_keep_contents(true)` can't be read back either, so another mod's block
-  that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
+  data (`contraptions/landed_on.rs`). It does so for every block of the game's and Create's a structure lands on, as a
+  second structure landing in the cell in the same tick hides the first one's block from the host too. Still lost: a
+  furnace's stored experience, what another mod's block entity without slots would drop, and what one with slots held
+  if two structures landed on it in one tick; and an item whose mod was removed (it can't be read, see "Carrying an item
+  whose mod was removed") where a block lands on one of its own kind: the port leaves it in the old block for the host to
+  drop, which the host only does where another kind of block stands at the tick's end. A block entity's
+  `set_keep_contents(true)` can't be read back either, so another mod's block that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
 - **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
   `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and

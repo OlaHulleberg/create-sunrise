@@ -9,6 +9,7 @@ use super::{
     put_back_blocks, put_back_over, state_of_text, state_with, take_blocks, turned_state,
 };
 use crate::glue::names::Named as _;
+use crate::glue::processing::stacks::item_tagged;
 use crate::platform::{
     BlockClick, BlockPart, BlockUpdateFlags, ClientHost, Compound, InteractionResult,
     OnDestroyedByPlayerEvent, Registrar, ServerHost, Tag, UseItemOnEvent,
@@ -20,6 +21,7 @@ use create_engine::block_use::{self, Answer};
 use create_engine::collider::Pose;
 use create_engine::contraption;
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::piston::Held;
 use create_engine::pos::saturating_sub;
 use create_engine::world::BearingKind;
 use std::cell::RefCell;
@@ -95,6 +97,21 @@ impl BlockPart for ChassisPart {
     }
 }
 
+fn held_kind(host: &dyn crate::platform::Host, held: Option<&str>) -> Held {
+    match held {
+        None => Held::Nothing,
+        Some(id) if item_tagged(host, id, "c:slimeballs") => Held::Slime,
+        Some(_) => Held::Other,
+    }
+}
+
+fn chassis_held(host: &dyn crate::platform::Host, held: Option<&str>) -> Held {
+    match held {
+        Some("create:super_glue") => Held::Slime,
+        _ => held_kind(host, held),
+    }
+}
+
 /// `AbstractChassisBlock.useItemOn` on the client: the click is taken where the server would
 /// change the chassis.
 fn predict_chassis(
@@ -112,7 +129,7 @@ fn predict_chassis(
         props,
         click.hit.face,
         (
-            held.as_deref(),
+            chassis_held(&*host, held.as_deref()),
             crate::glue::items::sneaking(&*host, player),
         ),
         |f| {
@@ -138,7 +155,7 @@ fn use_chassis(
         &name,
         props,
         face,
-        (c.held.as_deref(), c.sneaking),
+        (chassis_held(&*lv.host, c.held.as_deref()), c.sneaking),
         |f| lv.name_props(add(pos, f)),
     )?;
     let p: Vec<(&str, &str)> = props
@@ -174,13 +191,13 @@ fn glued_props(
     name: &str,
     mut props: Vec<(String, String)>,
     face: [i32; 3],
-    (held, sneaking): (Option<&str>, bool),
+    (held, sneaking): (Held, bool),
     beside: impl Fn([i32; 3]) -> Option<(String, Vec<(String, String)>)>,
 ) -> Option<(Vec<(String, String)>, u32)> {
     if !may_build {
         return None;
     }
-    let slime = matches!(held, Some("minecraft:slime_ball" | "create:super_glue"));
+    let slime = held == Held::Slime;
     let axis = prop(&props, "axis").unwrap_or_default().to_owned();
     let radial = name == "create:radial_chassis";
     // getGlueableSide: a linear chassis' end on its axis, sticky_top toward the positive end;
@@ -225,7 +242,7 @@ fn glued_props(
             }
         }
         Some((props, changed))
-    } else if (slime || (sneaking && held.is_none())) && glued != slime && allowed(face) {
+    } else if (slime || (sneaking && held == Held::Nothing)) && glued != slime && allowed(face) {
         set(&mut props, side, if slime { "true" } else { "false" });
         Some((props, 1))
     } else {
@@ -306,7 +323,7 @@ fn use_piston(
     match create_engine::piston::click(
         may_build,
         c.sneaking,
-        c.held.as_deref(),
+        held_kind(&*lv.host, c.held.as_deref()),
         retracted,
         on_front,
         sticky,
@@ -365,7 +382,7 @@ fn predict_piston(
     let answer = create_engine::piston::click(
         player.may_build(&*host) == Some(true),
         crate::glue::items::sneaking(&*host, player),
-        held.as_deref(),
+        held_kind(&*host, held.as_deref()),
         prop(&props, "state") == Some("retracted"),
         Dir::from_offset(click.hit.face) == Some(facing),
         sticky,
@@ -2939,6 +2956,7 @@ mod click_tests {
                     s.join(PLAYER);
                     s.standing = vec![(PLAYER, [0.5, 64.0, 0.5])];
                     s.place(AT, PISTON_EAST);
+                    s.tag_item("c:slimeballs", "minecraft:slime_ball");
                     let player = s.player(PLAYER).unwrap();
 
                     let empty = click_at(AT, None, Dir::East);
@@ -2989,6 +3007,15 @@ mod click_tests {
                     assert_eq!(use_piston(&mut s.level(), &c, &top), None);
                     let (name, _) = s.level().name_props(AT).unwrap();
                     assert_eq!(name, "create:mechanical_piston");
+
+                    // Another mod's ball, by the tag.
+                    let c = clicker_with(player, Some("minecraft:stone"));
+                    assert_eq!(use_piston(&mut s.level(), &c, &slime), None);
+                    s.tag_item("c:slimeballs", "minecraft:stone");
+                    let made = use_piston(&mut s.level(), &c, &slime);
+                    assert_eq!(made, Some(InteractionResult::Success));
+                    let (name, _) = s.level().name_props(AT).unwrap();
+                    assert_eq!(name, "create:sticky_mechanical_piston");
                 });
             },
         );
@@ -3012,6 +3039,7 @@ mod click_tests {
                     s.join(PLAYER);
                     s.standing = vec![(PLAYER, [0.5, 64.0, 0.5])];
                     s.place(AT, LINEAR_CHASSIS_X);
+                    s.tag_item("c:slimeballs", "minecraft:slime_ball");
                     let player = s.player(PLAYER).unwrap();
                     let slime = |s: &TestServer| {
                         s.sounds

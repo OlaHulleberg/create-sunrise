@@ -363,6 +363,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
     /// Each stack spawned as an item entity, whole (components and all).
     pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
+    /// A mod cancels every toss: the player has the stack back (`player_drop_stack`).
+    pub(in crate::glue) tosses_cancelled: bool,
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
@@ -377,7 +379,7 @@ pub(in crate::glue) struct TestServer {
     /// A closed menu's cursor is given back later, as in a projectile's tick: it waits here.
     pub(in crate::glue) returned_late: Option<Vec<ItemStack>>,
     /// Where the client's open menu shows its slots.
-    pub(in crate::glue) screen_slots: HashMap<usize, [f32; 2]>,
+    pub(in crate::glue) screen_slots: std::cell::RefCell<HashMap<usize, [f32; 2]>>,
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
@@ -424,6 +426,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// What a block entity waiting for its loot table (`LootTable`) is given.
+    pub(in crate::glue) loot: Compound,
     /// Where block entity data was replaced and sent to clients, in order.
     pub(in crate::glue) data_sent: Vec<[i32; 3]>,
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
@@ -586,13 +590,14 @@ impl TestServer {
             dropped: Vec::new(),
             dropped_items: Vec::new(),
             dropped_stacks: Vec::new(),
+            tosses_cancelled: false,
             item_entities: None,
             loose_items: Vec::new(),
             menu: None,
             menu_kind: "create:filter",
             menu_saves: None,
             returned_late: None,
-            screen_slots: HashMap::new(),
+            screen_slots: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
             mobs: Vec::new(),
@@ -619,6 +624,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            loot: Compound::new(),
             data_sent: Vec::new(),
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
@@ -2936,12 +2942,19 @@ impl BlockEntitiesBackendMut for TestServer {
         self.block_entity_merge_data(entity, data)
     }
 
-    /// No block entity of the fake level waits for a loot table.
+    /// Whatever the table, it gives [`Self::loot`].
     fn block_entity_unpack_loot_table(
         &mut self,
-        _: BlockEntityRef,
+        entity: BlockEntityRef,
     ) -> Result<bool, crate::platform::BlockEntityError> {
-        Ok(false)
+        let Some(data) = self.entity_data.get_mut(&entity.fields().position) else {
+            return Ok(false);
+        };
+        if data.remove(&"LootTable".into()).is_none() {
+            return Ok(false);
+        }
+        data.extend(self.loot.clone());
+        Ok(true)
     }
 
     fn block_entity_sync(
@@ -3095,6 +3108,10 @@ impl LevelDimensionBackend for TestServer {
         Some((MIN_Y, HEIGHT))
     }
 
+    fn level_in_world_bounds(&self, _: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        Some((MIN_Y..MIN_Y + HEIGHT).contains(&pos[1]))
+    }
+
     fn dimension_key_id(&self, key: DimensionKey) -> Option<&str> {
         match key {
             DimensionKey::OVERWORLD => Some("minecraft:overworld"),
@@ -3147,7 +3164,21 @@ impl crate::platform::prelude::MenusClientHost for TestServer {
 /// Its client's screen shows the slots a test put there.
 impl crate::platform::prelude::ScreensClientHost for TestServer {
     fn screen_slot(&self, _: &str, slot: usize) -> Option<[f32; 2]> {
-        self.screen_slots.get(&slot).copied()
+        self.screen_slots.borrow().get(&slot).copied()
+    }
+
+    fn set_screen_slot(
+        &self,
+        _: &str,
+        slot: usize,
+        at: Option<[f32; 2]>,
+    ) -> Result<(), crate::platform::ScreenSlotRefusal> {
+        let mut slots = self.screen_slots.borrow_mut();
+        match at {
+            Some(at) => slots.insert(slot, at),
+            None => slots.remove(&slot),
+        };
+        Ok(())
     }
 
     fn mod_screen(&self) -> Option<&str> {
@@ -4145,6 +4176,9 @@ impl PlayerInventoryBackendMut for TestServer {
         stack: ItemStack,
         _: bool,
     ) -> Result<Option<ItemStack>, crate::platform::StackWriteError> {
+        if self.tosses_cancelled {
+            return Ok(Some(stack));
+        }
         self.dropped.push(([0.0; 3], stack.count()));
         Ok(None)
     }

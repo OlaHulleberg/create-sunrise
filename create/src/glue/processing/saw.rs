@@ -292,7 +292,7 @@ fn take_in(
     // `recipeIndex` stays with the saw between items.
     s.index = SAW_INDEX.with_borrow(|m| m.get(&(dim, pos)).copied().unwrap_or(0));
     let stack = Stack {
-        item: item.to_owned(),
+        item: item.into(),
         count: 1,
         progress,
     };
@@ -344,7 +344,7 @@ pub struct SawItems {
 }
 
 /// `s` as the game's stack.
-fn game_stack(host: &dyn crate::platform::Host, s: &Stack) -> Option<ItemStack> {
+pub(super) fn game_stack(host: &dyn crate::platform::Host, s: &Stack) -> Option<ItemStack> {
     stacks::whole(s, |id, n| stacks::stack(host, id, n))
 }
 
@@ -513,8 +513,7 @@ fn tick_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Step> {
         return Some(Step::Wait);
     }
     let speed = lv.speed(pos);
-    // Copied only when it does something (an item's name can be long), and full to others until
-    // it is done.
+    // Copied, so it is full to others until it is done; copies share the items' names.
     let (mut step, saw) = with_world(|w| {
         let saw = w.dims[dim].saws.get_mut(&pos)?;
         let step = saw.tick(speed);
@@ -572,7 +571,7 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
         let contents = contents.iter().flatten().map(|s| {
             let (item, progress) = stacks::name_of(host, s);
             Stack {
-                item,
+                item: item.into(),
                 count: s.count().min(255) as u8,
                 progress,
             }
@@ -646,18 +645,19 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
         if !crate::glue::logistics::direct_input_accepts(lv, next, facing) {
             return false;
         }
+        let mut moved = false;
         let mut left = Vec::new();
-        let held = saw.slots.clone();
         for stack in std::mem::take(&mut saw.slots) {
             let up = upright(&*lv.host, &stack.item);
-            let mut one = belt::Item::new(&stack.item, stack.count, random_angle(lv, pos), up);
+            let angle = random_angle(lv, pos);
+            let mut one = belt::Item::new(stack.item.clone(), stack.count, angle, up);
             one.progress = stack.progress.clone();
             let count = insert_into_from(lv, next, facing, &one, false).unwrap_or(stack.count);
+            moved |= count != stack.count;
             if count > 0 {
                 left.push(Stack { count, ..stack });
             }
         }
-        let moved = left != held;
         if left.is_empty() {
             saw.clear();
         } else {
@@ -965,6 +965,11 @@ pub(super) fn saw_from(slots: Vec<Stack>, remaining: f32, applied: bool, index: 
     }
 }
 
+/// The stacks in a saw's saved fields `tag`.
+pub(super) fn stacks_of(tag: &Compound) -> Vec<Stack> {
+    saw_of(tag).0.map(|s| s.slots).unwrap_or_default()
+}
+
 /// `SawBlockEntity.read` of saved fields `tag`: the saw, when it holds stacks, its
 /// `recipeIndex` and its `recipeDuration`.
 fn saw_of(tag: &Compound) -> (Option<saw::Saw>, usize, f32) {
@@ -1002,7 +1007,7 @@ pub(super) fn saw_of_inventory(inventory: &Compound, index: i32) -> (Option<saw:
                 };
                 let progress = stacks::take_progress(&mut item);
                 let stack = Stack {
-                    item: names::from_nbt(&item),
+                    item: names::from_nbt(&item).into(),
                     count: n,
                     progress,
                 };

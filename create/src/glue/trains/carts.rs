@@ -1395,11 +1395,8 @@ pub(in crate::glue) fn swap_rail(
         lv.set_state(click.pos, state, update_all());
         return Some(InteractionResult::Fail);
     }
-    if !creative
-        && let Some(back) = item_stack(&*lv.host, previous.item(), 1)
-        && let Err(e) = player.give_stack(lv.host, back)
-    {
-        crate::create_log!("[create] giving back the assembler's rail: {e:?}");
+    if !creative && let Some(back) = item_stack(&*lv.host, previous.item(), 1) {
+        crate::glue::items::give_back(lv.host, player, back);
     }
     let at = click.pos.map(|v| f64::from(v) + 0.5);
     lv.level.play_sound(
@@ -2814,7 +2811,7 @@ fn pick_up(
     nc: &Cart,
 ) -> Option<InteractionResult> {
     match take_up(lv, nc, |host, stack| {
-        crate::glue::items::place_back(host, player, stack)
+        crate::glue::items::place_back(host, player, stack).is_none()
     }) {
         Ok(blocks) => {
             if mounted::pickup_awards(blocks) {
@@ -2935,7 +2932,7 @@ fn interact_entity(
         && player.is_creative(&*lv.host) != Some(true)
         && let Some(stack) = item_stack(&*lv.host, "create:minecart_coupling", items)
     {
-        let _ = player.give_stack(lv.host, stack);
+        crate::glue::items::give_back(lv.host, player, stack);
     }
     Some(InteractionResult::SuccessServer)
 }
@@ -5646,13 +5643,16 @@ mod tests {
                 s.fake.join(7, 70);
                 let player = PlayersHost::player(&s, 7).unwrap();
                 let item = s.stack_of(ITEM, 1);
-                assert!(crate::glue::items::place_back(&mut s, player, item.clone()));
+                assert_eq!(
+                    crate::glue::items::place_back(&mut s, player, item.clone()),
+                    None
+                );
                 let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
                 assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 1);
                 let diamond = s.stack_of("minecraft:diamond", 64);
                 let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
                 *slots = (0..36).map(|i| (i, diamond.clone())).collect();
-                assert!(crate::glue::items::place_back(&mut s, player, item));
+                assert_eq!(crate::glue::items::place_back(&mut s, player, item), None);
                 assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), [1]);
                 let slots = &s.fake.players.get_mut(7).unwrap().slots;
                 assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 36 * 64);

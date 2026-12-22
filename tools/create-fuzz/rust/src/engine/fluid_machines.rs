@@ -227,7 +227,7 @@ impl Run {
             spout::OnBelt::Fill(out) => {
                 item.fan.clear();
                 let mut filled = item.processing_copy();
-                filled.item = out;
+                filled.item = out.into();
                 filled.count = 1;
                 filled.progress = None;
                 belt::Process::Convert {

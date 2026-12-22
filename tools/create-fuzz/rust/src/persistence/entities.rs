@@ -241,7 +241,7 @@ pub fn save_saws(
             .map(|(i, stack)| {
                 Tag::Compound(Compound::from([
                     ("Slot".into(), Tag::Int((first + i) as i32)),
-                    ("id".into(), Tag::String(stack.item.clone())),
+                    ("id".into(), Tag::String(stack.item.to_string())),
                     ("count".into(), Tag::Int(i32::from(stack.count))),
                 ]))
             })

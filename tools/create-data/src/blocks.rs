@@ -2105,14 +2105,18 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
     }
     // PlacardBlock (FaceAttachedHorizontalDirectionalBlock, `SharedProperties::copperMetal`):
     // the lever's template gives its placement, survival and signal (15 while `powered`, strong
-    // into the block it hangs on: Create's `getSignal` / `getDirectSignal`); the lever's shapes.
-    // FLOOR, NORTH by default.
+    // into the block it hangs on: Create's `getSignal` / `getDirectSignal`); AllShapes.PLACARD,
+    // which is solid. FLOOR, NORTH by default.
     if n == "placard" {
         return Some(declared(
             "minecraft:lever",
             "minecraft:copper_block",
             true,
-            None,
+            Some(by_face(
+                [2., 0., 2., 14., 3., 14.],
+                [2., 13., 2., 14., 16., 14.],
+                [2., 2., 13., 14., 14., 16.],
+            )),
             own(&[
                 ("face", &["floor", "wall", "ceiling"]),
                 ("facing", horizontal),
@@ -2123,13 +2127,18 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
         ));
     }
     // ClipboardBlock (FaceAttachedHorizontalDirectionalBlock, `SharedProperties::wooden`): the
-    // lever's placement and survival; `written` from the item's pages.
+    // lever's placement and survival; `written` from the item's pages. AllShapes.CLIPBOARD_FLOOR,
+    // CLIPBOARD_CEILING and CLIPBOARD_WALL, which are solid.
     if n == "clipboard" {
         return Some(declared(
             "minecraft:lever",
             "minecraft:stripped_spruce_wood",
             false,
-            None,
+            Some(by_face(
+                [3., 0., 1., 13., 1., 15.],
+                [3., 15., 1., 13., 16., 15.],
+                [3., 1., 15., 13., 15., 16.],
+            )),
             own(&[
                 ("face", &["floor", "wall", "ceiling"]),
                 ("facing", horizontal),
@@ -4792,6 +4801,34 @@ mod tests {
                 json!(false),
                 "{name}"
             );
+        }
+    }
+
+    /// `AllShapes.PLACARD` and `CLIPBOARD_*`: their blocks are solid, unlike the lever they are
+    /// placed as, so a structure can set them down where a block stands.
+    #[test]
+    fn placards_and_clipboards_are_solid_on_every_face() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../create/data/create/sunrise/block");
+        for (name, floor, east_wall) in [
+            (
+                "placard",
+                [0.125, 0.0, 0.125, 0.875, 0.1875, 0.875],
+                [0.0, 0.125, 0.125, 0.1875, 0.875, 0.875],
+            ),
+            (
+                "clipboard",
+                [0.1875, 0.0, 0.0625, 0.8125, 0.0625, 0.9375],
+                [0.0, 0.0625, 0.1875, 0.0625, 0.9375, 0.8125],
+            ),
+        ] {
+            let path = dir.join(format!("{name}.json"));
+            let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert!(doc.get("collision_shapes").is_none(), "{name}");
+            let shapes = doc["shapes"]["values"].as_object().unwrap();
+            assert_eq!(shapes.len(), 12, "{name}");
+            assert_eq!(shapes["floor,north"], json!([floor]), "{name}");
+            assert_eq!(shapes["wall,east"], json!([east_wall]), "{name}");
         }
     }
 

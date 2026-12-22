@@ -16,6 +16,7 @@ use create_engine::Block;
 use create_engine::fluids::{Cell, Gate};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
+use create_engine::plumbing::SavedHose;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Potion, Tank};
 
 /// What a valve, a smart, glass or encased pipe, a hose pulley or a creative tank is to the
@@ -531,7 +532,11 @@ fn tick_hoses(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let level = HoseLevel(lv, None);
+        let offset = hose.offset;
         hose.speed_changed(&level, pos, speed, now);
+        if hose.offset != offset {
+            with_world(|w| w.mark_unsaved(dim, pos));
+        }
         settle_hose(dim, pos, hose, true);
     }
     for pos in busy {
@@ -1041,8 +1046,8 @@ pub(super) fn chunk_load(host: &dyn Host, dim: usize, data: &Compound) {
                 fluid: fluid(c[4]),
                 amount: c[5].clamp(0, create_engine::hose::MOST as i32) as u32,
             };
-            p.hose_saved
-                .insert([c[0], c[1], c[2]], ((c[3].max(0) as f32) / 1000.0, tank));
+            let saved = SavedHose::new((c[3].max(0) as f32) / 1000.0, tank);
+            p.hose_saved.insert([c[0], c[1], c[2]], saved);
         }
         for c in creative.as_chunks::<4>().0 {
             p.creative_saved.insert([c[0], c[1], c[2]], fluid(c[3]));
