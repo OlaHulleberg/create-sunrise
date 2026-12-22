@@ -36,15 +36,17 @@ callbacks. Registering the same block again replaces both callbacks. A malformed
 ## Conducting
 
 `is_valid` is `ConductorBlockInteractionBehavior.isValidConductor`: it is asked when a carriage
-is assembled and when a saved train is loaded, to count the block beside train controls on the
-carriage (`CarriageContraption.blockConductors`), and on each main-hand click on the block on a
-carriage. When it returns `true` beside controls, the block drives the train as a lit blaze burner
+is assembled, to count the block beside train controls on the carriage
+(`CarriageContraption.blockConductors`), and on each main-hand click on the block on a carriage.
+The count is saved with the train, as in Java: if the block later takes a state `is_valid` refuses,
+it goes on conducting, also after a reopen, but takes no clicks, so nobody can take the schedule off
+there. Trains saved before 0.2.8 are counted once as they load. When it returns `true` beside controls, the block drives the train as a lit blaze burner
 does, on the side it stands: the conductor flags, schedule driving and save/load are the same as
 Create's own block conductors. A state for which it returns `false` does not conduct; the block
 is not counted, and a click takes the ordinary carriage path (for example a moving interaction
 registered with `create::api::contraptions::register_moving_interaction`, or carried storage).
 
-`is_valid` is asked while Create assembles or reads a train, so it must be pure and quick: do not
+`is_valid` is asked while Create assembles or reads a train, when the railway may not be there yet, so it must be pure and quick: do not
 change the world or call `create::api` writes. If it panics, the whole conductor registration is
 dropped until the game restarts, as for other API callbacks ([the callback contract](addon-api.md#a-callback-that-panics)), and the block
 conducts none.
@@ -63,9 +65,9 @@ burner:
 - A train its driver paused with a schedule runs on, with the confirm sound and "continued"
   message; on an entry that cannot run, the schedule is handed back with the "cannot run" message
   and pickup sound.
-- A click elsewhere on a valid conductor not beside controls gets the deny sound and
+- A click on a valid conductor not beside controls gets the deny sound and
   "non-controlling seat" message.
-- A non-schedule item with a schedule on the train is refused with the deny sound and "remove
+- Any held item with a schedule on the train, another schedule too, is refused with the deny sound and "remove
   with empty hand" message.
 
 These clicks are on carriages only; a conductor block standing in the world or on a non-train
@@ -87,8 +89,8 @@ its `blockStateSetter` consumer represented by the returned state:
 
 Return `Some(state)` to set that state on the block at the clicked carriage position, or `None`
 to leave it. Only a state of the same block is applied; any other state is ignored. The change
-goes into the carriage's carried blocks, is saved with the train, and reaches clients with the
-carriage's next block sync. `ScheduleUpdate::state` is the block's state before the change,
+goes into the carriage's carried blocks, is saved with the train, and reaches clients in the
+train's next tick. `ScheduleUpdate::state` is the block's state before the change,
 `ScheduleUpdate::has_schedule` says which way it changed, `ScheduleUpdate::with_property(name,
 value)` builds a state with one property changed, and `ScheduleUpdate::host()` reads the host.
 The callback runs on the server and must change nothing else; if it panics, the whole conductor

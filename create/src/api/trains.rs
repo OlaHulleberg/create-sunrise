@@ -1152,9 +1152,10 @@ pub mod conductors {
     /// Whether a block state acts as a train conductor
     /// (`ConductorBlockInteractionBehavior.isValidConductor`).
     ///
-    /// Asked on the server when a carriage is assembled or loaded, and on each main-hand click
-    /// on the block on a carriage. It is asked while Create assembles or reads a train, so it
-    /// must be pure and quick: change nothing and call no `create::api` write. If it panics, the
+    /// Asked on the server when a carriage is assembled, and on each main-hand click on the block
+    /// on a carriage. The count from assembly is saved with the train: a state it refuses later
+    /// takes no clicks, but the block goes on conducting. It is asked while Create assembles a
+    /// train, or reads one from before this was saved, so it must be pure and quick: change nothing and call no `create::api` write. If it panics, the
     /// whole conductor registration is dropped ([`crate::api`]) and the block conducts none.
     pub type ConductorCheckFn = fn(&dyn Host, BlockState) -> bool;
 
@@ -1163,8 +1164,8 @@ pub mod conductors {
     #[non_exhaustive]
     pub struct ScheduleUpdate<'a> {
         host: &'a dyn ServerHost,
-        /// `true` when a clicked schedule item was just handed to the train, `false` when the
-        /// train's schedule was taken back.
+        /// `true` when a clicked schedule item is about to be handed to the train, which has none
+        /// yet, `false` when the train's schedule was taken back.
         pub has_schedule: bool,
         /// The block's state on the carriage before any change.
         pub state: BlockState,
@@ -1212,7 +1213,7 @@ pub mod conductors {
     /// [`register_moving_interaction`](crate::api::contraptions::register_moving_interaction)
     /// registered for the block).
     ///
-    /// The optional `on_schedule_update` is called after a carriage click handed the train a
+    /// The optional `on_schedule_update` is called when a carriage click hands the train a
     /// schedule (`has_schedule = true`, before the schedule is set) or took one back
     /// (`has_schedule = false`, including an auto-schedule); its returned state is set on the
     /// carriage block when it is of the same block, as the `blockStateSetter` argument's

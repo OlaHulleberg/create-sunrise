@@ -11,8 +11,8 @@ registration replaces only that callback. Block ids must be outside `minecraft:`
 The engine moves the actor's centre with the structure, computes motion and visits,
 and applies controls. The server calls the addon without holding the registry lock.
 A train conductor block is registered separately with
-[`create::api::trains::conductors`](addon-conductor-interactions.md); its valid states beside
-train controls take Create's conductor clicks on carriages instead of a moving interaction.
+[`create::api::trains::conductors`](addon-conductor-interactions.md); its valid states
+take Create's conductor clicks on carriages instead of a moving interaction.
 It rebuilds actors from the structure's blocks, not saved callback numbers. Bearings,
 linear structures, minecart contraptions and carriages share this actor path. Create ticks
 actors on clockwork bearings too; this port does not yet (#1062).
