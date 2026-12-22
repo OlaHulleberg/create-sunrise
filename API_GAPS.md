@@ -409,7 +409,7 @@ API, and remove it once the API has it and the port uses it.
 - **Carrying an item whose mod was removed**: `BlockEntityRef::item_slot` answers `StackRejected` for one, and there is
   no way to move it as it is, while a write erases it. The port leaves it in its slot, so a basin, millstone, or a press
   over a depot that holds one waits until it is taken out, and a moving structure can't take it along. An opaque stack
-  that can only be moved, stored and dropped would do.
+  that can only be moved, stored and dropped would do. sunrise-org/sunrise#8473.
 
 ## Client
 
