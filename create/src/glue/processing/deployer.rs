@@ -313,9 +313,10 @@ pub fn deployer_on_belt(
     }
 }
 
-/// The deployer at `pos` after applying `recipe` (`activate`): its tool wears, other items are
-/// used up (`Deployer::use_for`); a crafting remainder that finds no room in the hand goes into
-/// the fake player's inventory (`getInventory().add`).
+/// The deployer at `pos` after applying `recipe` (`activate`): its tool wears as the game wears
+/// any (Unbreaking may spare it), other items are used up (`Deployer::use_for`); a crafting
+/// remainder that finds no room in the hand goes into the fake player's inventory
+/// (`getInventory().add`).
 fn deployer_used(
     lv: &mut ServerLevel<'_>,
     d: &mut Deployer,
@@ -333,7 +334,19 @@ fn deployer_used(
         .as_ref()
         .and_then(|s| host.item_crafting_remainder(s))
         .map(|s| stacks::id(host, &s));
-    if let Some(rest) = d.use_for(recipe, max_damage, remainder.as_deref())
+    let rest = d.use_for(recipe, max_damage, remainder.as_deref(), |tool| {
+        let Some(worn) = held.map(|h| h.hurt_and_break(&mut *lv.host, lv.level, 1, None)) else {
+            return Some(tool);
+        };
+        match worn {
+            Ok(worn) => worn.map(|s| engine_stack(&*lv.host, &s)),
+            Err(e) => {
+                log::warn!("create: a deployer's {} can't wear: {e:?}", tool.item);
+                Some(tool)
+            }
+        }
+    });
+    if let Some(rest) = rest
         && let Some(s) = stacks::stack(&*lv.host, &rest, 1)
     {
         place_back(lv, pos, d, vec![s]);
@@ -478,14 +491,48 @@ pub(crate) fn hand_insert(
     took
 }
 
-/// `DeployerItemHandler.extractItem` from the hand of the deployer at `pos`: up to `amount` of
-/// what it holds, unless its filter names it.
-pub(crate) fn hand_extract(
+/// `DeployerItemHandler.getSlots` of the deployer at `pos`: its overflow's, then the hand.
+pub(crate) fn handler_slots(lv: &ServerLevel<'_>, pos: [i32; 3]) -> usize {
+    overflow(lv, pos).len() + 1
+}
+
+/// `n` of the overflow's stack at `index` leave `list`; one it empties goes, and the ones after
+/// move up (`overflowItems.remove(slot)`).
+fn take_overflow(list: &mut Vec<ItemStack>, index: usize, n: u32) {
+    match list[index].clone().shrink(n) {
+        Some(left) => list[index] = left,
+        None => {
+            list.remove(index);
+        }
+    }
+}
+
+/// `DeployerItemHandler.extractItem` from the deployer at `pos`: up to `amount` of its overflow's
+/// stack at `slot`, or, in the slot after those, of what it holds, unless its filter names that.
+pub(crate) fn handler_extract(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
+    slot: usize,
     amount: u8,
     simulate: bool,
 ) -> Option<ItemStack> {
+    let mut list = overflow(lv, pos);
+    if slot < list.len() {
+        let before = list.len();
+        let n = list[slot].count().min(u32::from(amount));
+        let taken = crate::glue::logistics::items::with_count(&list[slot], n)?;
+        if !simulate {
+            take_overflow(&mut list, slot, n);
+            let changes: Vec<_> = (slot..before).map(|i| (i, list.get(i).cloned())).collect();
+            if !lv.set_slots(pos, &changes) {
+                return None;
+            }
+        }
+        return Some(taken);
+    }
+    if slot > list.len() {
+        return None;
+    }
     let dim = lv.dim;
     let mut d = with_world(|w| w.dims[dim].deployers.get(&pos).cloned()).flatten()?;
     let held = held_of(lv, &d)?;
@@ -637,14 +684,8 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
             let Some(e) = self.entity(&*host) else {
                 return Ok(0);
             };
-            // `overflowItems.remove(slot)` when it is emptied: the ones after move up.
             let mut list = overflow.clone();
-            match list[index].clone().shrink(n) {
-                Some(left) => list[index] = left,
-                None => {
-                    list.remove(index);
-                }
-            }
+            take_overflow(&mut list, index, n);
             for i in index..overflow.len() {
                 let write = e.set_item_slot(host, tx, i as u32, list.get(i).cloned());
                 if let Err(crate::platform::BlockEntityItemError::InvalidContext) = write {

@@ -884,6 +884,135 @@ fn a_deployer_s_hand_tells_named_items_apart() {
     });
 }
 
+/// `DeployerItemHandler`'s slots: the overflow's, whatever the filter, then the hand.
+#[test]
+fn an_arm_takes_a_deployer_s_overflow_then_its_hand() {
+    over_a_belt(
+        "an_arm_takes_a_deployer_s_overflow_then_its_hand",
+        DEPLOYER,
+        |s| {
+            use crate::glue::logistics::arms::{offers_for_test, put_for_test, take_for_test};
+            use create_engine::filter::{Filter, Spec};
+            s.container(OVER, DEPLOYER, super::deployer::OVERFLOW_SLOTS);
+            with_world(|w| w.dims[0].deployers.insert(OVER, Default::default()));
+            let mine = named(s, IRON, "Mine", 5);
+            let over = [mine.clone(), s.stack(COAL, 64), s.stack(FLOUR, 1)];
+            let changes: Vec<_> = over.iter().cloned().map(Some).enumerate().collect();
+            assert!(s.level().set_slots(OVER, &changes));
+            assert_eq!(put_for_test(&mut s.level(), OVER, IRON, 7), 0);
+            let slots_of = |s: &mut TestServer| slots(s, OVER, super::deployer::OVERFLOW_SLOTS);
+            assert_eq!(slots_of(s), over, "an arm puts into the hand");
+            // An arm with no room for the first looks at the others.
+            let offers = [
+                Some((key_of(s, &mine), 5)),
+                Some((COAL.to_owned(), 64)),
+                Some((FLOUR.to_owned(), 1)),
+                Some((IRON.to_owned(), 7)),
+                None,
+            ];
+            assert_eq!(offers_for_test(&mut s.level(), OVER), offers);
+            assert_eq!(slots_of(s), over, "simulated");
+            let filter = Filter::compile(&Spec::item(IRON));
+            with_world(|w| w.dims[0].chute_filters.insert(OVER, filter));
+
+            let mine = key_of(s, &mine);
+            let mut take = |n| take_for_test(&mut s.level(), OVER, n);
+            assert_eq!(take(2), Some((mine.clone(), 2)));
+            assert_eq!(take(64), Some((mine, 3)));
+            assert_eq!(slots_of(s), over[1..], "the ones after move up");
+            let mut take = |n| take_for_test(&mut s.level(), OVER, n);
+            assert_eq!(take(64), Some((COAL.to_owned(), 64)));
+            assert_eq!(take(64), Some((FLOUR.to_owned(), 1)));
+            assert_eq!(take(64), None, "its filter keeps the hand");
+            with_world(|w| w.dims[0].chute_filters.remove(&OVER));
+            assert_eq!(take(64), Some((IRON.to_owned(), 7)));
+            assert_eq!(take(64), None);
+        },
+    );
+}
+
+/// Up to 0.2.6 a hand an arm had filled was saved under the arm's name for the stack.
+#[test]
+fn a_hand_saved_with_its_data_in_the_name_reads_as_the_stack() {
+    over_a_belt(
+        "a_hand_saved_with_its_data_in_the_name_reads_as_the_stack",
+        DEPLOYER,
+        |s| {
+            use crate::glue::logistics::arms::{put_for_test, take_for_test};
+            let named_paper = named(s, PAPER, "Mine", 1);
+            let mut worn = s.stack(PAPER, 1);
+            worn.set_damage(3);
+            let mut both = named_paper.clone();
+            both.set_damage(5);
+            let [ingots, potion] = for_a_belt(s);
+            let named_potion = named(s, POTION, "Mine", 1);
+            let plain = s.stack(IRON, 3);
+            for stack in [named_paper, worn, both, ingots, potion, named_potion, plain] {
+                let hand = || with_world(|w| w.dims[0].deployers[&OVER].held_stack()).unwrap();
+                let (key, count) = (key_of(s, &stack), stack.count() as u8);
+                with_world(|w| w.dims[0].deployers.insert(OVER, Default::default()));
+                assert_eq!(put_for_test(&mut s.level(), OVER, &key, count), 0);
+                let given = hand();
+                let state = Compound::from([
+                    ("HeldItem".into(), Tag::String(key.as_str().into())),
+                    (
+                        "Values".into(),
+                        Tag::IntArray(vec![0, 0, 0, i32::from(count), 0, 0, 0]),
+                    ),
+                ]);
+                let saved = Compound::from([("DeployerState".into(), Tag::Compound(state))]);
+                with_world(|w| w.dims[0].deployers.insert(OVER, Default::default()));
+                persist::load_entity(0, OVER, Block::Deployer, &saved);
+                assert_eq!(hand(), given, "{key}");
+                assert_eq!(take_for_test(&mut s.level(), OVER, 64), Some((key, count)));
+            }
+        },
+    );
+}
+
+/// `BeltDeployerCallbacks.activate`'s `hurtAndBreak(1)`: the game's wear, which an enchantment can
+/// spare the tool.
+#[test]
+fn a_deployer_s_tool_wears_as_the_game_wears_it() {
+    over_a_belt(
+        "a_deployer_s_tool_wears_as_the_game_wears_it",
+        DEPLOYER,
+        |s| {
+            let mut spared = named(s, PAPER, "Mine", 1);
+            let levels = Compound::from([("minecraft:unbreaking".into(), Tag::Int(3))]);
+            let patch = Compound::from([("minecraft:enchantments".into(), Tag::Compound(levels))]);
+            spared.set_components(patch).unwrap();
+            for (tool, uses) in [(s.stack(PAPER, 1), Some(8)), (spared, None)] {
+                let mut d = create_engine::deployer::Deployer {
+                    initialized: true,
+                    ..Default::default()
+                };
+                super::deployer::set_held_stack(s, &mut d, Some(&tool));
+                let before = d.held_stack();
+                let mut broke = None;
+                for n in 1..=20 {
+                    d.state = create_engine::deployer::State::Retracting;
+                    d.timer = 1000;
+                    with_world(|w| w.dims[0].deployers.insert(OVER, d));
+                    let ingot = s.stack(IRON, 1);
+                    let mut item = belt_item(s, &ingot);
+                    let done = Processing.belt_process(&mut s.level(), BELT_AT, &mut item, true);
+                    made(s, &ingot, done);
+                    d = with_world(|w| w.dims[0].deployers[&OVER].clone()).unwrap();
+                    if d.held.is_none() {
+                        broke = Some(n);
+                        break;
+                    }
+                }
+                assert_eq!(broke, uses);
+                if uses.is_none() {
+                    assert_eq!(d.held_stack(), before);
+                }
+            }
+        },
+    );
+}
+
 /// `BlazeBurnerBlockEntity.tryUpdateFuel` reads the item's burn time alone.
 #[test]
 fn a_burner_takes_named_coal() {

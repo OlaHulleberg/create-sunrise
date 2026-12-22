@@ -27,6 +27,20 @@ fn centre(p: Pos) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
 
+/// The game's `hurtAndBreak(1)` on a tool without enchantments: None when it breaks.
+fn worn(mut tool: deployer::Stack, max_damage: u32) -> Option<deployer::Stack> {
+    if max_damage > 0 {
+        tool.damage += 1;
+    }
+    (max_damage == 0 || tool.damage < max_damage).then_some(tool)
+}
+
+/// What `d` holds, worn.
+fn wear(d: &mut Deployer, max_damage: u32) {
+    let tool = d.held_stack().and_then(|t| worn(t, max_damage));
+    d.set_held(tool);
+}
+
 /// The state's block, without its properties.
 fn block_of(state: &str) -> String {
     crate::scenario::parse_state(state).0
@@ -296,7 +310,7 @@ impl Run {
         let remainder = held
             .as_ref()
             .and_then(|h| deployers::item(&h.item).and_then(|i| i.remainder.as_deref()));
-        if let Some(rest) = d.use_for(recipe, max_damage, remainder) {
+        if let Some(rest) = d.use_for(recipe, max_damage, remainder, |t| worn(t, max_damage)) {
             self.place_back(pos, d, vec![Held::new(&rest, 1)]);
         }
     }
@@ -563,7 +577,7 @@ impl Run {
             && let Some(next) = deployers::turned(&state, to)
         {
             self.set(reached, self.id(&next));
-            d.wear(1, deployers::item(&held.item).map_or(0, |i| i.max_damage));
+            wear(d, deployers::item(&held.item).map_or(0, |i| i.max_damage));
         }
     }
 
@@ -608,7 +622,7 @@ impl Run {
         };
         let item = deployers::item(&held.item);
         if item.is_some_and(|i| i.max_damage > 0) {
-            d.wear(1, item.map_or(0, |i| i.max_damage));
+            wear(d, item.map_or(0, |i| i.max_damage));
             return;
         }
         held.count -= 1;
@@ -714,7 +728,7 @@ impl Run {
         self.set(at, AIR);
         let max = deployers::item(held).map_or(0, |i| i.max_damage);
         if max > 0 {
-            d.wear(1, max);
+            wear(d, max);
         }
         if dig.harvest {
             let drops = dig
