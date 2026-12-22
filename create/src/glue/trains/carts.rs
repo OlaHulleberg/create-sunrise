@@ -1395,11 +1395,8 @@ pub(in crate::glue) fn swap_rail(
         lv.set_state(click.pos, state, update_all());
         return Some(InteractionResult::Fail);
     }
-    if !creative
-        && let Some(back) = item_stack(&*lv.host, previous.item(), 1)
-        && let Err(e) = player.give_stack(lv.host, back)
-    {
-        crate::create_log!("[create] giving back the assembler's rail: {e:?}");
+    if !creative && let Some(back) = item_stack(&*lv.host, previous.item(), 1) {
+        crate::glue::items::give_back(lv.host, player, back);
     }
     let at = click.pos.map(|v| f64::from(v) + 0.5);
     lv.level.play_sound(
@@ -2935,7 +2932,7 @@ fn interact_entity(
         && player.is_creative(&*lv.host) != Some(true)
         && let Some(stack) = item_stack(&*lv.host, "create:minecart_coupling", items)
     {
-        let _ = player.give_stack(lv.host, stack);
+        crate::glue::items::give_back(lv.host, player, stack);
     }
     Some(InteractionResult::SuccessServer)
 }

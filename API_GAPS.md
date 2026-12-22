@@ -23,7 +23,7 @@ API, and remove it once the API has it and the port uses it.
   its components with it: about 3.5 ms for a shulker box of 27 long books (1 MB, measured on a server). The views that
   lend a slot go only to draw, sync and lifecycle callbacks. So a blocked saw or belt whose basin already holds such a
   box costs that every tick: ten saws take about 85 ms, where with a basin full of plain items they take 5. A borrowed slot,
-  or stacks that share the slot's components, would do. Drafted for upstream, not asked yet.
+  or stacks that share the slot's components, would do. Asked in [sunrise#1006](https://github.com/sunrise-org/sunrise/issues/1006).
 
 ## Entities and movement
 
