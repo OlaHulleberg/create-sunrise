@@ -1,8 +1,9 @@
 //! Players who leave on a moving structure and come back (`create_engine::rejoin`): their structure
-//! and place on it, standing or on a seat, are kept in their own data as they log out. Back in the
-//! world, their client holds them where they are until it has the structure and puts them on it as
-//! it is drawn; the server takes them along if it went on, and seats them once the client says they
-//! are there. Create forgets both. A cart's structure is not kept: the game sends the cart itself.
+//! and place on it, standing or on a seat, are kept in their own data as they log out and as the
+//! world is saved. Back in the world, their client holds them where they are until it has the
+//! structure and puts them on it as it is drawn; the server takes them along if it went on, and
+//! seats them once the client says they are there. Create forgets both. A cart's structure is not
+//! kept: the game sends the cart itself.
 
 use super::super::server::ServerLevel;
 use super::super::world::{known_level_index, level_id, with_world};
@@ -20,7 +21,7 @@ use create_engine::rejoin::{
 };
 use create_engine::train_controls::Target;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The server to a client: its player's place on a structure they come back to
 /// ([`super::contacts::comes_back`]).
@@ -87,6 +88,9 @@ thread_local! {
     /// The players' entities who are back, and for how many ticks more no fall counts: the one
     /// they left in, or the way to where their client has the structure by now.
     static SPARED: RefCell<HashMap<u32, u8>> = RefCell::new(HashMap::new());
+    /// The players between their login and their logout. As the game stops they log out before the
+    /// last save, which still lists them: what they left with stays.
+    static HERE: RefCell<HashSet<u128>> = RefCell::new(HashSet::new());
 }
 
 const SPARES: u8 = 40;
@@ -111,6 +115,7 @@ pub fn world_closed() {
     ON.with_borrow_mut(HashMap::clear);
     BACK.with_borrow_mut(HashMap::clear);
     SPARED.with_borrow_mut(HashMap::clear);
+    HERE.with_borrow_mut(HashSet::clear);
 }
 
 impl On {
@@ -416,45 +421,65 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     }
 }
 
+/// Where `player` is on a structure as the game writes them, or was to come back to.
+fn to_keep(host: &dyn ServerHost, player: PlayerRef) -> Option<Place> {
+    let uuid = player.uuid();
+    let back = BACK.with_borrow(|b| b.get(&uuid).map(|b| (b.put, b.place)));
+    if let Some((left, place)) = back {
+        return Some(Place { left, ..place });
+    }
+    let e = player.entity();
+    let dim = dim_of(host, e)?;
+    let (on, _, _) = ON.with_borrow(|on| on.get(&uuid).copied().filter(|on| on.2 == dim))?;
+    let Some(now) = e.position(host) else {
+        return Some(on);
+    };
+    // Their last moves may have come since the level's last tick.
+    Some(stands(uuid, dim, now).unwrap_or(Place {
+        left: if rejoin::came_back_there(on.left, now) {
+            now
+        } else {
+            on.left
+        },
+        ..on
+    }))
+}
+
+/// Puts the place of `player` in the data the game is about to write of them, or takes out the
+/// one an earlier save left there.
+fn keep(host: &mut dyn ServerHost, player: PlayerRef) {
+    let place = to_keep(&*host, player).map(|p| save(&p));
+    let _ = player.set_persistent_data_key(host, &KEY.into(), place.as_ref());
+}
+
+/// The world is about to be saved, its players with it: each one's place is saved too, as nobody
+/// logs out of a game that is killed.
+pub fn save_starts(host: &mut dyn ServerHost) {
+    for player in host.players().server_players() {
+        if HERE.with_borrow(|h| h.contains(&player.uuid())) {
+            keep(host, player);
+        }
+    }
+}
+
 /// A player logs out: their place on a structure goes with them.
 pub fn logged_out(host: &mut dyn ServerHost, player: u128) {
-    let e = host.player(player).map(PlayerRef::entity);
-    let dim = e.and_then(|e| dim_of(&*host, e));
-    let on = ON.with_borrow_mut(|on| on.remove(&player));
-    let on = on.filter(|on| Some(on.2) == dim).map(|on| on.0);
-    // Their last moves may have come since the level's last tick.
-    let now = e.and_then(|e| e.position(&*host));
-    let on = on.map(|on| match (now, dim) {
-        (Some(now), Some(dim)) => stands(player, dim, now).unwrap_or(Place {
-            left: if rejoin::came_back_there(on.left, now) {
-                now
-            } else {
-                on.left
-            },
-            ..on
-        }),
-        _ => on,
-    });
-    forget(player);
-    HEARD.with_borrow_mut(|h| h.remove(&player));
     if let Some(p) = host.player(player) {
+        keep(host, p);
         SPARED.with_borrow_mut(|s| s.remove(&p.entity().id()));
     }
+    forget(player);
+    HERE.with_borrow_mut(|h| h.remove(&player));
+    HEARD.with_borrow_mut(|h| h.remove(&player));
     let back = BACK.with_borrow_mut(|b| b.remove(&player));
-    if let Some(footing) = back.as_ref().and_then(|b| b.footing) {
+    if let Some(footing) = back.and_then(|b| b.footing) {
         footing::remove(host, footing);
-    }
-    let back = back.map(|b| Place {
-        left: b.put,
-        ..b.place
-    });
-    if let (Some(place), Some(player)) = (back.or(on), host.player(player)) {
-        let _ = player.set_persistent_data_key(host, &KEY.into(), Some(&save(&place)));
     }
 }
 
 /// A player is back: they wait for the structure they left on.
 pub fn logged_in(host: &mut dyn ServerHost, player: PlayerRef) {
+    HERE.with_borrow_mut(|h| h.insert(player.uuid()));
     let kept = player
         .persistent_data(&*host)
         .and_then(|d| d.get(&KEY.into()).cloned());
@@ -1146,6 +1171,50 @@ mod tests {
                 world_closed();
                 crate::glue::Subsystem::world_closed(&colliders::Colliders);
                 riding::forget();
+            },
+        );
+    }
+
+    /// Nobody logs out of a game that is killed: the save before it kept their place, as leaving
+    /// does, and the next one takes it back if they got off.
+    #[test]
+    fn a_save_keeps_the_place_of_who_is_on_a_structure() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::a_save_keeps_the_place_of_who_is_on_a_structure",
+            || {
+                riding(|r| {
+                    // The fake keeps one player's data.
+                    r.s.everyone_leaves();
+                    r.s.fake.join(1, 101);
+                    let saved = |r: &mut Ride| {
+                        save_starts(&mut r.s);
+                        r.s.player_data.get(&KEY.into()).and_then(load)
+                    };
+                    let player = r.s.player(1).unwrap();
+                    logged_in(&mut r.s, player);
+                    assert_eq!(saved(r), None);
+                    r.says([0.5, 1.0, 0.5]);
+                    r.tick();
+                    let place = saved(r).expect("kept");
+                    assert_eq!((place.on, place.seat), (On::Carriage(TRAIN, 0), None));
+                    assert_eq!(saved(r), Some(place), "they are on it still");
+                    // The game is killed and they come back; saved again while they wait.
+                    forget(1);
+                    logged_in(&mut r.s, player);
+                    let waits = saved(r).expect("kept while they wait");
+                    assert_eq!((waits.on, waits.at), (place.on, place.at));
+                    assert!(BACK.with_borrow(|b| b.contains_key(&1)), "they wait on");
+                    BACK.with_borrow_mut(HashMap::clear);
+                    forget(1);
+                    assert_eq!(saved(r), None, "they got off");
+                    // The game stops: they log out, and its last save still lists them.
+                    r.says([0.5, 1.0, 0.5]);
+                    r.tick();
+                    logged_out(&mut r.s, 1);
+                    let left = r.s.player_data.get(&KEY.into()).and_then(load);
+                    assert!(left.is_some());
+                    assert_eq!(saved(r), left, "what they left with stays");
+                });
             },
         );
     }

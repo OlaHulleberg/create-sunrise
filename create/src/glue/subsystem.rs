@@ -14,7 +14,7 @@
 use super::server::ServerLevel;
 use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
-    EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, InputKeyEvent,
+    EntityJoinLevelEvent, EntityMountEvent, EntityRef, Flow, HostSide, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, LeftClickBlockEvent, LevelSaveEvent,
     ModContainerViewersEvent, MouseScrollingEvent, PlayerRef, PlayerTickPostEvent, Registrar,
     RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
@@ -193,6 +193,17 @@ pub trait Subsystem: Sync {
     /// Column `chunk` of level `lv` stopped ticking entities (`Hooks::chunk_ticket_level_updated`
     /// to a level above 31), before the game unloads its entities.
     fn chunk_left_ticking(&self, _lv: &mut ServerLevel<'_>, _chunk: [i32; 2]) {}
+
+    /// The entities of `chunk` in level `dim` left the world and are queued to be written, outside
+    /// a world save (`Hooks::entities_unload`).
+    fn entities_unloaded(&self, _dim: usize, _chunk: [i32; 2]) {}
+
+    /// The file of `player`'s own data was written (`Hooks::player_save_to_file`).
+    fn player_saved(&self, _host: &mut dyn ServerHost, _player: u128) {}
+
+    /// `player` picked up the item entity `item`, all of it or a part
+    /// (`Hooks::item_picked_up_post`).
+    fn item_picked_up(&self, _host: &mut dyn ServerHost, _player: u128, _item: EntityRef) {}
 
     /// `SmartBlockEntity.write`: the fields of this subsystem's block entities in column `chunk`,
     /// each under its own position in `out` (see `entity_data`).
