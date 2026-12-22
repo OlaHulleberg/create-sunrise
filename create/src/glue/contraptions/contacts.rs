@@ -1396,6 +1396,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let held = HELD.take();
     let held = held.and_then(|id| near.iter().position(|(c, _)| c.id() == id));
     let mut taker = None;
+    let mut left_at = None;
     if let Some(i) = held {
         let (carrier, source) = near[i];
         let drawn = stood.get(&carrier.id()).filter(|l| l.drawn).and_then(|l| {
@@ -1418,6 +1419,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 && level
                     .block_state(&*host, feet)
                     .is_some_and(|st| super::in_tag(&*host, st, "minecraft:climbable"));
+            left_at = Some((carrier.id(), on.left));
             let surface = |_| None;
             let s = p.standing(&surface);
             let went = contact::take_along(&s, &mut b, &on, hopped, &mut |bounds, delta| {
@@ -1601,15 +1603,27 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     if stood.values().any(|s| s.touching.contains_key(&me.id())) {
         TRAIL.take();
     }
-    // The end of the next carriage may have lifted them a little off the one that took them along.
-    if let Some((id, _)) = taker
+    // The end of the next carriage may have lifted them a little off the one that took them along,
+    // or they walked off its edge.
+    if let Some((id, left)) = left_at
         && let Some(s) = seen.get_mut(&id)
-        && let Some(b) = body(&*host, own, &kinds, true, own == me)
+        && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
     {
+        b.walks = own == me && walks;
         let here = (s.at, s.rotation);
         let surface = |_| None;
         let structure = s.shape.structure(s.at, s.rotation, here, &surface);
-        if structure.keeps(b.bounds) {
+        let mut on = taker.is_some() && structure.keeps(b.bounds);
+        if !on && HELD.get().is_none() {
+            let took = taker.is_some();
+            on = contact::take_over(&structure, &mut b, left, took, &mut |bounds, delta| {
+                sweep(&*host, level, bounds, delta)
+            });
+            if on && !took {
+                let _ = own.set_pos(&mut *host, b.position);
+            }
+        }
+        if on {
             let spot = structure.spot_of(b.position);
             s.touching.insert(own.id(), 0);
             HELD.set(Some(id));
@@ -1970,6 +1984,93 @@ mod tests {
         ]);
         let sent = encode_carriers(&carriers, &ctx, true).unwrap().unwrap();
         assert_eq!(decode_carriers(&sent, &ctx).unwrap(), carriers);
+    }
+
+    /// A client's player over the rear end of a carriage going along x, beside another one's, after
+    /// they stood on it: whether it has them still a tick later, and whether the other one touches them.
+    fn leaves_the_rear(back: f64, gap: f64, keys: [f32; 2]) -> (bool, bool) {
+        use crate::glue::trains::client_tests::{goes_on, knows};
+        use crate::glue::trains::test_server::TestServer;
+        use crate::platform::prelude::PlayersHost as _;
+
+        const TRAIN: u32 = 0x00C0_FFE1;
+        let (mut s, _) = TestServer::with_carts(&[], register);
+        for (uuid, id) in [(1, 101), (2, 102), (3, 103)] {
+            s.fake.join(uuid, id);
+        }
+        s.me = Some(1);
+        let me = s.player(1).unwrap().entity();
+        s.in_reach = vec![me];
+        let player = me.kind(&s);
+        KINDS.set(Some(Rc::new(Kinds {
+            player,
+            ..Default::default()
+        })));
+        // The carriages face along x: their own z.
+        let floor = vec![[-1.5, -0.5, -3.0, 1.5, 0.5, 3.0]];
+        let shape = Arc::new(Shape::new(floor, [0.0; 3], HashMap::new(), HashMap::new()));
+        let (shapes, _, carriers, ..) = super::keys().unwrap();
+        let ids = [2, 3].map(|uuid| s.player(uuid).unwrap().entity().id());
+        for id in ids {
+            let holder = Holder::Entity(id);
+            shapes.set(&mut s, holder, Some(shape.clone())).unwrap();
+        }
+        let list = vec![
+            (ids[0], Source::Carriage(TRAIN, 0)),
+            (ids[1], Source::Carriage(TRAIN, 1)),
+        ];
+        carriers.set(&mut s, Holder::Level, Carriers(list)).unwrap();
+        let at = [100.0, 64.0, 0.0];
+        knows(
+            TRAIN,
+            &[at, [at[0] - 6.0 - gap, at[1], at[2]]],
+            [0.5, 0.0, 0.0],
+        );
+        goes_on(TRAIN);
+        let front = || Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
+        let on = |x: f64| {
+            let c = front();
+            [c[0] + x, c[1] + 0.5, c[2]]
+        };
+        crate::glue::equipment::sample_movement(&Default::default());
+        s.standing = vec![(1, on(0.0))];
+        s.standing.extend([(2, front()), (3, front())]);
+        s.velocity = [0.0, -0.0784, 0.0];
+        client_pass(&mut s);
+        assert_eq!(HELD.get(), Some(ids[0]), "stands on it");
+        s.standing[0].1 = on(-back);
+        goes_on(TRAIN);
+        crate::glue::equipment::sample_movement(&crate::platform::MovementInput {
+            move_vector: keys,
+            ..Default::default()
+        });
+        client_pass(&mut s);
+        let other = STOOD.with_borrow(|s| s[&ids[1]].touching.get(&me.id()) == Some(&0));
+        (HELD.get() == Some(ids[0]), other)
+    }
+
+    #[test]
+    fn a_player_who_walks_off_a_carriage_by_the_keys_is_taken_on_over_the_gap() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_player_who_walks_off_a_carriage_by_the_keys_is_taken_on_over_the_gap",
+            || {
+                assert!(leaves_the_rear(3.4, 3.0, [0.0, 1.0]).0, "walks");
+                assert!(leaves_the_rear(3.4, 3.0, [1.0, 0.0]).0, "sideways");
+                assert!(!leaves_the_rear(3.4, 3.0, [0.0, 0.0]).0, "stands");
+            },
+        );
+    }
+
+    #[test]
+    fn only_who_walks_by_the_keys_goes_on_to_the_next_carriage() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::only_who_walks_by_the_keys_goes_on_to_the_next_carriage",
+            || {
+                assert!(leaves_the_rear(3.1, 0.1, [0.0, 1.0]).1, "walks");
+                assert!(leaves_the_rear(3.1, 0.1, [1.0, 0.0]).1, "sideways");
+                assert!(!leaves_the_rear(3.1, 0.1, [0.0, 0.0]).1, "stands");
+            },
+        );
     }
 
     #[test]

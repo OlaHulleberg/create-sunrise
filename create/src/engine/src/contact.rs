@@ -1280,6 +1280,39 @@ pub fn take_along(
     Some(sub(body.position, from))
 }
 
+/// Whether `s`, which held them a tick ago where it was `left`, goes on taking who walked off its
+/// edge and whom nothing holds now, as long as its floor is beside them. It takes them its way since,
+/// if it hasn't yet (`took`). They cross the gap to the next carriage so while a train stands. One
+/// that goes would keep the gap under them.
+pub fn take_over(
+    s: &Structure<'_>,
+    body: &mut Body,
+    left: (V, [f64; 4]),
+    took: bool,
+    sweep: &mut dyn FnMut(Aabb, V) -> V,
+) -> bool {
+    let (at, rotation) = if took { (s.at, s.rotation) } else { left };
+    let from = Structure {
+        at,
+        rotation,
+        before: (at, rotation),
+        ..*s
+    };
+    let [x, y, z, to_x, _, to_z] = body.bounds;
+    let near = [x - GAP, y, z - GAP, to_x + GAP, y, to_z + GAP];
+    if !body.walks || body.moved[1] > 0.0 || !from.carries(near) {
+        return false;
+    }
+    let way = Structure { before: left, ..*s }.contact_point_motion(body.position);
+    if way[0].hypot(way[2]) <= STILL {
+        return false;
+    }
+    if !took {
+        body.shift(sweep(body.bounds, way));
+    }
+    true
+}
+
 /// Where a client's player was while a structure carried them, as its server was told.
 ///
 /// The server refuses moves that come in too fast, as all those a slow connection held up do, and
@@ -1494,6 +1527,10 @@ const SLOWS: f64 = 0.05;
 
 /// What goes by less in a tick stands still: the rounding on a level track comes to about 1.0e-10.
 const STILL: f64 = 1.0e-5;
+
+/// The widest gap a walker is taken along over: a block, as far as they get before they are deeper
+/// than a step.
+const GAP: f64 = 1.0;
 
 /// How far off the floor the collider puts a body (`withSignedEpsilon`). On a slope, one that touches
 /// it to the last digit is pushed up a step instead.
@@ -3705,6 +3742,131 @@ mod tests {
         let met = |walks| goes(walks, [0.5, -0.3, 0.0], false).unwrap();
         assert!((met(false) + 0.3).abs() < 1.0e-9, "{}", met(false));
         assert!(met(true).abs() < 1.0e-9, "{}", met(true));
+    }
+    /// The lowest a player gets above the floor of two carriages, a block apart, as they walk from one
+    /// to the other, `ahead` or back, from `x` on it, while the train goes `speed` a tick on the level.
+    fn crosses(speed: f64, x: f64, ahead: bool) -> f64 {
+        let floor = [[-3.0, -0.5, -1.5, 3.0, 0.5, 1.5]];
+        let turn = [0.0, 0.0, 0.0, 1.0];
+        let way = if ahead { 1.0 } else { -1.0 };
+        let at = |t: u32, car: usize| {
+            (
+                [f64::from(t) * speed + 7.0 * way * car as f64, 0.0, 0.0],
+                turn,
+            )
+        };
+        let carriage = |t: u32, car: usize| Structure {
+            boxes: &floor,
+            at: at(t + 1, car).0,
+            rotation: turn,
+            before: at(t, car),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let mut b = Walker::at([x * way, 0.5, 0.0]).body;
+        b.walks = true;
+        let (mut touching, mut held, mut lowest) = ([true, false], Some(0), f64::MAX);
+        for t in 0..60 {
+            b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+            let air = held.is_none();
+            b.velocity[0] += 0.98 * way * if air { 0.02 } else { 0.1 };
+            b.moved = b.velocity;
+            b.shift(b.moved);
+            b.velocity[0] *= if air { 0.91 } else { 0.546 };
+            let on = |car: usize, touching: bool, taker| Stood {
+                left: at(t, car),
+                touching,
+                height: None,
+                taken: [0.0; 3],
+                taker,
+            };
+            let was = held.take();
+            let takes = was.filter(|&car| {
+                let stood = on(car, true, Taker::None);
+                take_along(&carriage(t, car), &mut b, &stood, false, &mut |_, d| d).is_some()
+            });
+            for car in [0, 1] {
+                let taker = match takes {
+                    None => Taker::None,
+                    Some(c) if c == car => Taker::This,
+                    Some(_) => Taker::Another { fellow: true },
+                };
+                let mut stood = on(car, touching[car], taker);
+                let r = carry(&carriage(t, car), &mut b, &mut stood, &mut |_, d| d);
+                touching[car] = r.is_some_and(|r| r.surface);
+                if let Some(r) = r {
+                    b.shift(sub(r.position, b.position));
+                    b.velocity = r.velocity;
+                }
+                if touching[car] {
+                    held = Some(car);
+                }
+            }
+            if let Some(car) = was
+                && held.is_none()
+                && take_over(
+                    &carriage(t, car),
+                    &mut b,
+                    at(t, car),
+                    takes.is_some(),
+                    &mut |_, d| d,
+                )
+            {
+                touching[car] = true;
+                held = Some(car);
+            }
+            lowest = lowest.min(b.position[1]);
+            if (b.position[0] - at(t + 1, 1).0[0]).abs() < 1.0 {
+                return lowest;
+            }
+        }
+        f64::MIN
+    }
+
+    #[test]
+    fn a_player_walks_over_the_gap_between_two_carriages_however_fast_the_train_is() {
+        for ahead in [true, false] {
+            for speed in [0.1, 0.2, 0.35, 0.5, 0.7, 1.0] {
+                for x in [0.0, 0.05, 0.1, 0.15, 0.2] {
+                    let lowest = crosses(speed, x, ahead);
+                    assert!(lowest > -0.1, "{speed} {x} {ahead}: {lowest}");
+                }
+            }
+        }
+    }
+
+    /// Who jumps off, or fell under it, or stands, is let go as Create does.
+    #[test]
+    fn a_carriage_takes_only_who_walked_off_its_edge() {
+        let (from, turn) = ([0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let s = Structure {
+            boxes: &WIDE,
+            at: [0.7, 0.0, 0.0],
+            rotation: turn,
+            before: (from, turn),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let taken = |x: f64, y: f64, walks: bool, up: f64, at: V| {
+            let mut b = Walker::at([x, y, 0.0]).body;
+            (b.walks, b.moved) = (walks, [0.0, up, 0.0]);
+            let on = take_over(
+                &Structure { at, ..s },
+                &mut b,
+                (from, turn),
+                false,
+                &mut |_, d| d,
+            );
+            assert_eq!(on, b.position != [x, y, 0.0]);
+            on
+        };
+        let goes = s.at;
+        assert!(taken(-7.0, 0.4, true, -0.08, goes));
+        assert!(!taken(-7.0, 0.4, false, -0.08, goes), "stands");
+        assert!(!taken(-7.0, 0.4, true, 0.4, goes), "jumps");
+        assert!(!taken(-7.0, -0.6, true, -0.08, goes), "is under it");
+        assert!(!taken(-7.9, 0.4, true, -0.08, goes), "is too far");
+        assert!(!taken(-7.0, 0.4, true, -0.08, [0.0, 0.7, 0.0]), "a lift");
     }
 
     /// Where two carriages of a train meet, both touch who stands there.

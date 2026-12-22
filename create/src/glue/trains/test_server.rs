@@ -467,6 +467,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) reshaped: usize,
     /// The players a test placed, by UUID, and where they stand: living entities with hands.
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
+    /// Whose client it is, by UUID.
+    pub(in crate::glue) me: Option<u128>,
     /// Placed players the level's entity searches find too, with a player's box.
     pub(in crate::glue) in_reach: Vec<EntityRef>,
     /// Where `entity_set_pos` took these from: the level goes on looking for them in that section.
@@ -642,6 +644,7 @@ impl TestServer {
             held_shapes: Vec::new(),
             reshaped: 0,
             standing: Vec::new(),
+            me: None,
             in_reach: Vec::new(),
             left: Vec::new(),
             velocity: [0.0; 3],
@@ -1471,6 +1474,7 @@ crate::platform::__mod_api_impl_server_host_areas!(
 crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
     except(
+        entity_air_fluids,
         block_entities,
         block_states,
         entity_identity,
@@ -1925,6 +1929,16 @@ impl ServicesServerHost for TestServer {
     }
 }
 
+impl crate::platform::prelude::EntityAirFluidsBackend for TestServer {
+    fn entity_is_in_water(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
+    }
+
+    fn entity_is_in_lava(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
+    }
+}
+
 impl EntityStanceBackend for TestServer {
     fn entity_spectator(&self, entity: EntityRef) -> Option<bool> {
         Some(self.spectators.contains(&entity))
@@ -1932,6 +1946,14 @@ impl EntityStanceBackend for TestServer {
 
     fn entity_is_shift_key_down(&self, _: EntityRef) -> Option<bool> {
         Some(self.sneaking)
+    }
+
+    fn entity_is_crouching(&self, _: EntityRef) -> Option<bool> {
+        Some(self.sneaking)
+    }
+
+    fn entity_is_sprinting(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -3154,10 +3176,28 @@ impl LevelChunksBackend for TestServer {
     }
 }
 
-/// Its client has no player.
+/// Its client's player is `me`.
 impl crate::platform::prelude::MenusClientHost for TestServer {
     fn local_player(&self) -> Option<PlayerRef> {
-        None
+        PlayersHost::player(self, self.me?)
+    }
+}
+
+/// Its client runs.
+impl crate::platform::prelude::ClientViewClientHost for TestServer {
+    fn is_paused(&self) -> bool {
+        false
+    }
+}
+
+/// Its client is on no server.
+impl crate::platform::prelude::PayloadsClientHost for TestServer {
+    fn send_payload_to_server(
+        &mut self,
+        _: &crate::platform::PayloadId,
+        _: crate::platform::PayloadBytes,
+    ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
+        Err(crate::platform::PayloadSendError::Disconnected)
     }
 }
 

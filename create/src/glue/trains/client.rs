@@ -599,7 +599,7 @@ pub fn carriage_view(at: Target) -> Option<(f32, [i32; 2], BlockState)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use super::*;
     use create_engine::trains::{BogeyPose, CarPose, MOTION_UPDATE_TICKS, Pose, Step};
 
@@ -622,6 +622,46 @@ mod tests {
             way_new: false,
             course: None,
         }
+    }
+
+    /// A train the client knows, a carriage at each of `at`, going `by` a tick.
+    pub(in crate::glue) fn knows(id: u32, at: &[[f64; 3]], by: [f32; 3]) {
+        let pose = |at| Pose {
+            at,
+            steps: along(by),
+            yaw: 90.0,
+            ..Pose::default()
+        };
+        let mut t = train(100);
+        t.take(Motion {
+            id,
+            tick: 100,
+            heading: [1, 0],
+            cars: at
+                .iter()
+                .map(|&at| {
+                    Some(CarPose {
+                        pose: pose(at),
+                        range: LocalRange::WHOLE,
+                        stalled: false,
+                    })
+                })
+                .collect(),
+            bogeys: Vec::new(),
+            shapes: vec![(0, false); at.len()],
+            blocks: None,
+            spacing: Vec::new(),
+            kinds: Vec::new(),
+            scheduled: false,
+        });
+        trains().insert(id, t);
+    }
+
+    pub(in crate::glue) fn goes_on(id: u32) {
+        let mut trains = trains();
+        let t = trains.get_mut(&id).unwrap();
+        t.clock.tick();
+        t.step();
     }
 
     fn along(by: [f32; 3]) -> [Step; MOTION_UPDATE_TICKS as usize] {
