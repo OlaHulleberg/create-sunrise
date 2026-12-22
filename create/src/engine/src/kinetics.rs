@@ -624,6 +624,12 @@ pub fn network_id(pos: [i32; 3]) -> i64 {
         | (pos[1] as i64 & 0xfff)
 }
 
+/// The position of [`network_id`] (`BlockPos.of`).
+fn network_pos(id: i64) -> [i32; 3] {
+    let (x, z, y) = (id >> 38, id << 26 >> 38, id << 52 >> 52);
+    [x as i32, y as i32, z as i32]
+}
+
 /// The networks a solve looked at, for tests and benchmarks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SolveStats {
@@ -704,6 +710,7 @@ impl Kinetics {
         };
         // read deliberately leaves the constructor's updateSpeed=true, as Create does.
         n.state.update_speed = true;
+        n.state.saved_waiting = saved.needs_speed_update;
         let stamp = n.stamp;
         if self.legacy_loading {
             self.legacy_loads.push((id, stamp));
@@ -1861,6 +1868,9 @@ impl Kinetics {
             }
             self.nodes[id as usize].addon_unsaved = false;
         }
+        if self.nodes[id as usize].state.lifecycle.is_new() {
+            self.leave_stopped_source(id, events);
+        }
         if self.nodes[id as usize].state.update_speed {
             self.attach_kinetics(id, events);
         }
@@ -2520,6 +2530,166 @@ mod tests {
         // removeSource left the shaft at rest, so detachKinetics had nothing to detach; the
         // shaft it drove clears its own source when its turn comes right after.
         assert_eq!(k.speed([17, 0, 0]), Some(0.0));
+    }
+
+    /// Shafts at x 14..18 on motor 13, each saved in its column's own moment: `turning` says
+    /// which of the two columns was written before the motor stopped.
+    fn torn(turning: [bool; 2], motor_there: bool) -> Kinetics {
+        torn_in(turning, motor_there, [14, 15, 16, 17])
+    }
+
+    /// [`torn`], the shafts loaded in the order `xs`.
+    fn torn_in(turning: [bool; 2], motor_there: bool, xs: [i32; 4]) -> Kinetics {
+        let mut k = Kinetics::new();
+        if motor_there {
+            k.set([13, 0, 0], motor(Dir::East, 0.0));
+            assert!(k.restore_state([13, 0, 0], SavedKineticState::default()));
+        }
+        for x in xs {
+            k.set([x, 0, 0], Part::shaft(Axis::X));
+            let on = turning[usize::from(x > 15)];
+            let net = on.then(|| SavedNetwork {
+                id: network_id([13, 0, 0]),
+                stress: 0.0,
+                capacity: 4096.0,
+                size: 5,
+                added_stress: 0.0,
+                added_capacity: 0.0,
+            });
+            let saved = SavedKineticState {
+                speed: if on { -4.0 } else { 0.0 },
+                sequence: None,
+                source: on.then_some([x - 1, 0, 0]),
+                network: net,
+                needs_speed_update: false,
+            };
+            assert!(k.restore_state([x, 0, 0], saved));
+        }
+        k
+    }
+
+    fn speeds(k: &Kinetics) -> Vec<f32> {
+        (14..18).map(|x| k.speed([x, 0, 0]).unwrap()).collect()
+    }
+
+    /// The speeds once `k` ran long enough for the shafts to stop one after the other: each looks at
+    /// its source every 61 ticks.
+    fn settled(mut k: Kinetics) -> Vec<f32> {
+        k.column_loaded(0, 0);
+        k.column_loaded(1, 0);
+        for _ in 0..310 {
+            solve(&mut k);
+            k.advance();
+        }
+        speeds(&k)
+    }
+
+    #[test]
+    fn a_line_saved_before_its_source_stopped_stops() {
+        for turning in [[false, true], [true, false], [true, true]] {
+            for motor_there in [false, true] {
+                for xs in [[14, 15, 16, 17], [17, 16, 15, 14]] {
+                    let k = torn_in(turning, motor_there, xs);
+                    assert_eq!(settled(k), [0.0; 4], "{turning:?} {motor_there} {xs:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_shafts_saved_turning_each_other_stop() {
+        let mut k = torn([true, true], false);
+        k.nodes[k.at[&[15, 0, 0]] as usize].state.source = Some([16, 0, 0]);
+        k.nodes[k.at[&[14, 0, 0]] as usize].state.source = Some([15, 0, 0]);
+        assert_eq!(settled(k), [0.0; 4]);
+    }
+
+    /// What turns them may be in a column that isn't loaded.
+    #[test]
+    fn two_shafts_saved_turning_each_other_wait_for_their_motor_s_column() {
+        let mut k = torn([true, true], false);
+        k.nodes[k.at[&[15, 0, 0]] as usize].state.source = Some([16, 0, 0]);
+        for n in &mut k.nodes {
+            n.state.net = Some(network_id([40, 0, 0]));
+        }
+        for x in [14, 17] {
+            k.remove([x, 0, 0]);
+        }
+        k.column_loaded(1, 0);
+        solve(&mut k);
+        assert_eq!(k.speed([15, 0, 0]), Some(-4.0));
+        assert_eq!(k.speed([16, 0, 0]), Some(-4.0));
+    }
+
+    /// Saved as it was to attach again, a shaft keeps what it turns: that doesn't stop meanwhile.
+    #[test]
+    fn a_shaft_saved_before_it_attaches_keeps_what_it_turns() {
+        let mut k = torn_in([true, true], false, [15, 14, 16, 17]);
+        k.set([13, 0, 0], motor(Dir::East, -4.0));
+        let net = k.saved_state([16, 0, 0]).unwrap().network;
+        let turning = SavedKineticState {
+            speed: -4.0,
+            network: net,
+            ..SavedKineticState::default()
+        };
+        assert!(k.restore_state([13, 0, 0], turning));
+        let waiting = &mut k.nodes[k.at[&[15, 0, 0]] as usize].state;
+        (waiting.source, waiting.net) = (None, None);
+        (waiting.speed, waiting.theoretical) = (0.0, 0.0);
+        waiting.saved_waiting = true;
+        solve(&mut k);
+        assert_eq!(speeds(&k), [-4.0; 4]);
+        assert_eq!(k.flicker_score([16, 0, 0]), 0);
+    }
+
+    #[test]
+    fn a_network_id_says_where_its_generator_is() {
+        for p in [[0, 0, 0], [-1, -64, 1], [29_999_999, 319, -30_000_000]] {
+            assert_eq!(network_pos(network_id(p)), p);
+        }
+    }
+
+    /// The line's column comes in after its source's, and the other way round.
+    #[test]
+    fn a_stopped_line_is_seen_whichever_column_comes_first() {
+        for late in [0, 1] {
+            let all = torn([false, true], false);
+            let saved = |p| SavedKineticState {
+                needs_speed_update: false,
+                ..all.saved_state(p).unwrap()
+            };
+            let mut k = Kinetics::new();
+            for column in [1 - late, late] {
+                for x in (14..18).filter(|x| x >> 4 == column) {
+                    k.set([x, 0, 0], Part::shaft(Axis::X));
+                    assert!(k.restore_state([x, 0, 0], saved([x, 0, 0])));
+                }
+                k.column_loaded(column, 0);
+                for _ in 0..70 {
+                    solve(&mut k);
+                    k.advance();
+                }
+                if column == 1 && late == 0 {
+                    assert_eq!(k.speed([16, 0, 0]), Some(-4.0), "its source isn't here yet");
+                }
+            }
+            assert_eq!(speeds(&k), [0.0; 4], "{late}");
+        }
+    }
+
+    /// Saved at rest beside a line that turns, a shaft whose motor runs turns with it again.
+    #[test]
+    fn a_line_saved_at_rest_turns_again_with_its_motor() {
+        let mut k = torn([false, true], false);
+        k.set([13, 0, 0], motor(Dir::East, -4.0));
+        let net = k.saved_state([16, 0, 0]).unwrap().network;
+        let saved = SavedKineticState {
+            speed: -4.0,
+            network: net,
+            ..SavedKineticState::default()
+        };
+        assert!(k.restore_state([13, 0, 0], saved));
+        assert_eq!(settled(k), [-4.0; 4]);
     }
 
     #[test]
