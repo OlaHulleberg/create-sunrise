@@ -612,7 +612,7 @@ pub(crate) fn put_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, 
     left.map_or(0, |l| l.1)
 }
 
-/// Up to `amount` of what the point at `pos` gives from its first slot.
+/// Up to `amount` of what the point at `pos` gives from the first of its slots that gives any.
 #[cfg(test)]
 pub(crate) fn take_for_test(
     lv: &mut ServerLevel<'_>,
@@ -621,7 +621,22 @@ pub(crate) fn take_for_test(
 ) -> Option<(String, u8)> {
     use arm::World as _;
     let point = arm_point(lv, pos)?;
-    ArmWorld { lv }.extract(&point, 0, amount, false)
+    let mut world = ArmWorld { lv };
+    (0..world.slots(&point)).find_map(|slot| world.extract(&point, slot, amount, false))
+}
+
+/// What each slot of the point at `pos` would give an arm, and one past them.
+#[cfg(test)]
+pub(crate) fn offers_for_test(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+) -> Vec<Option<(String, u8)>> {
+    use arm::World as _;
+    let point = arm_point(lv, pos).unwrap();
+    let mut world = ArmWorld { lv };
+    (0..=world.slots(&point))
+        .map(|slot| world.extract(&point, slot, 64, true))
+        .collect()
 }
 
 /// What `block`'s point answers its arm.
@@ -697,7 +712,8 @@ impl arm::World for ArmWorld<'_, '_> {
         match p.kind {
             // DepotItemHandler: the held stack and eight outputs.
             Kind::Depot => create_engine::depot::SLOTS,
-            Kind::Belt | Kind::Chute | Kind::Deployer | Kind::Crafter => 1,
+            Kind::Belt | Kind::Chute | Kind::Crafter => 1,
+            Kind::Deployer => crate::glue::processing::handler_slots(self.lv, p.pos),
             // PackagerItemHandler: its box; the jukebox's record; the composter's bone meal
             // (Create's two slots, of which only the bottom's gives).
             Kind::Packager | Kind::Jukebox | Kind::Composter => 1,
@@ -818,9 +834,9 @@ impl arm::World for ArmWorld<'_, '_> {
                 };
                 Some((items::key_of(&*lv.host, &s), s.count().min(n) as u8))
             }
-            // DeployerItemHandler: its held stack.
+            // DeployerItemHandler: its overflow, then its held stack.
             Kind::Deployer => {
-                let s = crate::glue::processing::hand_extract(lv, pos, amount, simulate)?;
+                let s = crate::glue::processing::handler_extract(lv, pos, slot, amount, simulate)?;
                 Some((items::key_of(&*lv.host, &s), s.count().min(255) as u8))
             }
             _ => None,

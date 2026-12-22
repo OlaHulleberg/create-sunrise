@@ -516,8 +516,7 @@ pub fn should_activate(
     !places_what_is_there && !bucket_fluid_there && !(holding && down_over_transport)
 }
 
-/// The held stack after a recipe used it (`keepHeldItem`, else one less; damage is not
-/// tracked yet).
+/// The held stack after a recipe used it (`keepHeldItem`, else one less).
 pub fn use_held(held: &mut Option<(String, u8)>, recipe: &Recipe) {
     if recipe.keep_held {
         return;
@@ -532,20 +531,22 @@ pub fn use_held(held: &mut Option<(String, u8)>, recipe: &Recipe) {
 
 impl Deployer {
     /// `BeltDeployerCallbacks.activate` after a recipe: unless it keeps its item, a tool
-    /// (`max_damage` > 0) wears by one (`hurtAndBreak`), anything else is used up, leaving its
-    /// crafting remainder in the hand when it was the last. What else is left over (a
-    /// remainder with more of the stack in hand) for the world.
+    /// (`max_damage` > 0) is left as `wear` returns it (`hurtAndBreak(1)`, the game's), anything
+    /// else is used up, leaving its crafting remainder in the hand when it was the last. What else
+    /// is left over (a remainder with more of the stack in hand) for the world.
     pub fn use_for(
         &mut self,
         recipe: &Recipe,
         max_damage: u32,
         remainder: Option<&str>,
+        wear: impl FnOnce(Stack) -> Option<Stack>,
     ) -> Option<String> {
         if recipe.keep_held {
             return None;
         }
         if max_damage > 0 {
-            self.wear(1, max_damage);
+            let worn = self.held_stack().and_then(wear);
+            self.set_held(worn);
             return None;
         }
         use_held(&mut self.held, recipe);
@@ -559,21 +560,6 @@ impl Deployer {
             return None;
         }
         Some(rest)
-    }
-
-    /// `hurtAndBreak(amount)` on the held tool: it breaks at its `max_damage`. Whether it broke.
-    pub fn wear(&mut self, amount: u32, max_damage: u32) -> bool {
-        if max_damage == 0 || self.held.is_none() {
-            return false;
-        }
-        self.held_damage += amount;
-        if self.held_damage >= max_damage {
-            self.held = None;
-            self.held_damage = 0;
-            self.held_components.clear();
-            return true;
-        }
-        false
     }
 }
 
@@ -1400,25 +1386,35 @@ mod tests {
         let mut d = Deployer {
             held: Some(("minecraft:iron_axe".into(), 1)),
             held_damage: 248,
+            held_components: vec![10, 0],
             ..Deployer::default()
         };
-        assert_eq!(d.use_for(&r, 250, None), None);
+        let worn = |mut s: Stack| {
+            s.damage += 1;
+            (s.damage < 250).then_some(s)
+        };
+        assert_eq!(d.use_for(&r, 250, None, worn), None);
         assert_eq!((d.held.is_some(), d.held_damage), (true, 249));
-        d.use_for(&r, 250, None);
+        assert_eq!(d.use_for(&r, 250, None, Some), None);
+        assert_eq!((d.held.is_some(), d.held_damage), (true, 249), "spared");
+        d.use_for(&r, 250, None, worn);
         assert_eq!(d.held, None, "worn through, it breaks");
+        assert!(d.held_components.is_empty());
+        let not_worn = |_| panic!("not a tool");
         // A water bucket leaves its bucket in the hand; with more held, out in the world.
         let mut d = Deployer {
             held: Some(("minecraft:milk_bucket".into(), 1)),
             ..Deployer::default()
         };
-        assert_eq!(d.use_for(&r, 0, Some("minecraft:bucket")), None);
+        assert_eq!(d.use_for(&r, 0, Some("minecraft:bucket"), not_worn), None);
         assert_eq!(d.held, Some(("minecraft:bucket".into(), 1)));
         let mut d = Deployer {
             held: Some(("minecraft:honey_bottle".into(), 3)),
             ..Deployer::default()
         };
         assert_eq!(
-            d.use_for(&r, 0, Some("minecraft:glass_bottle")).as_deref(),
+            d.use_for(&r, 0, Some("minecraft:glass_bottle"), not_worn)
+                .as_deref(),
             Some("minecraft:glass_bottle")
         );
         assert_eq!(d.held, Some(("minecraft:honey_bottle".into(), 2)));

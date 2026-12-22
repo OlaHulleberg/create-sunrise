@@ -9,6 +9,43 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a deployer holds (branch `fix/deployer-hand`, #1329, #1331, #1332), in game on Dev `814d486`
+
+- **An arm takes a deployer's overflow first, then its hand** (`DeployerItemHandler`'s slots: the overflow's, then the hand's, which alone asks the filter). It only took the hand, so a digging deployer whose filter keeps
+  its tool stopped after its first drops.
+- **Hands saved by 0.2.6 and older.** An arm's stack was saved under the arm's name for it, its data in the name (`create:sand_paper#…`, `minecraft:potion|…`). It is split into item, wear and components as it is read
+  (`deployers_from_nbt`, which reads blocks, the older column data and deployers riding a structure).
+- **A deployer's tool wears by the game's own rule on recipes** (`ItemStack::hurt_and_break`): Unbreaking can spare it, and an unbreakable one doesn't wear.
+
+Other saves of such names, read in the code: arms' hands, belts, depots, ejectors, item drains, saws, crushing wheels and what structures carry of them keep a stack under its whole name now too, so they read right.
+A deployer's hand and inventory are the only ones kept in parts, and the inventory was always saved in parts.
+
+Played in survival at 20 health, in a world saved by the 0.2.6 release build and then opened by each build (`/root/orch/rig-dep`, `play.py`), in single player and on a server with a joined client. Both modes gave the same results
+but for Unbreaking's chance:
+
+| Scene | 0.2.7 | This branch |
+| --- | --- | --- |
+| Named, worn, named and worn, and enchanted sand paper an arm gave in 0.2.6: two rose quartz each | none polished | all polished, the wear going on from where it was |
+| Plain sand paper from 0.2.6 | polishes | polishes |
+| An arm brings 30 more of the named stone a hand holds 20 of | refused | 50 |
+| All eight old hands broken out, two potions among them | whole | whole |
+| Arm on a deployer with three overflow stacks (one named) and five gold ingots in hand | the ingots only | overflow in order, then the ingots |
+| The same, the filter naming the ingots | nothing | the overflow; the ingots stay |
+| Digging deployer with a pickaxe its filter keeps, an arm behind it, four stones | stops after the first drops | four broken, four cobblestone out |
+| Plain sand paper on 64 rose quartz | 8 | 8 |
+| Four sand papers with Unbreaking III, 64 rose quartz each | 32 in all | 177 in all in single player, 148 on the server (128 on average; earlier runs 110 to 140) |
+| Unbreakable sand paper | 8 | 64, not worn |
+
+No panics. One single player run counted one sand paper too few at the end, most likely because the script read the depots that catch drops too early. With that put right the count was whole, and 168 more deployers
+with an old named, worn sand paper gave all 168 back when broken out (`loss.py`).
+
+Tests: the arm's order, partial takes and the filter; seven kinds of old hand against what an arm gives now; wear, spared and not. Taking each part out fails a test.
+
+Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1630 mod, 2079 engine, 76 `create-data` and 173 `create-fuzz` tests pass.
+
+**Not played:** an old hand on a moving structure (the same reader), a full overflow of eleven stacks, Unbreaking over a belt (the same code as over a depot). `./run.sh fuzz check` against a server was not run.
+**Left:** sand paper polishing an item held in the other hand (a player's use, or a deployer using such a paper) still wears by one whatever its enchantments (`sandpaper::finish`).
+
 ## Curves printed in 0.2.6 were lost when 0.2.7 opened the world (branch `fix/old-curves`, #1323, #1315), in game on Dev `814d486`
 
 What 0.2.6 writes, dumped from worlds it saved (`/root/orch/rig-fxold`, `mk26.py`, `mkh.py`, `mkc.py`, `dumpw.py`; single player and a server alike):

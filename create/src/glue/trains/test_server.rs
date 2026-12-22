@@ -87,6 +87,7 @@ pub(in crate::glue) type BlockUse = fn(
 const FAKE_PLAYERS_FROM: u32 = 5000;
 const DIAMOND: &str = "minecraft:diamond";
 pub(super) const COAL: &str = "minecraft:coal";
+const SAND_PAPER: &str = "create:sand_paper";
 const PACKAGE: &str = "create:cardboard_package_12x12";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
@@ -1495,6 +1496,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         player_world,
         block_entities,
         item_entities,
+        items,
         level_chunks,
         level_datapacks,
         entity_damage,
@@ -2556,8 +2558,8 @@ impl ItemsHost for TestServer {
         self.fake.item_key(id)
     }
 
-    fn max_damage(&self, _: ItemKey) -> Option<u32> {
-        None
+    fn max_damage(&self, item: ItemKey) -> Option<u32> {
+        (self.item_key_id(item) == Some(SAND_PAPER)).then_some(8)
     }
 
     fn item_default_component(&self, _: ItemKey, _: &str) -> Option<crate::platform::Tag> {
@@ -3010,6 +3012,28 @@ impl ItemsBackend for TestServer {
 
     fn entity_equipment_size(&self, entity: u32) -> Option<usize> {
         ItemsBackend::entity_equipment_size(&self.fake, entity)
+    }
+}
+
+/// An enchanted stack is spared, as if by Unbreaking every time.
+impl ItemsBackendMut for TestServer {
+    fn item_stack_hurt_and_break(
+        &mut self,
+        stack: &ItemStack,
+        level: LevelRef,
+        amount: i32,
+        _: Option<PlayerRef>,
+    ) -> Result<Option<ItemStack>, StackWriteError> {
+        assert_eq!(level, self.fake.level.level());
+        let enchanted = stack
+            .components()
+            .is_some_and(|c| c.as_nbt().get(&"minecraft:enchantments".into()).is_some());
+        let Some(most) = self.max_damage(stack.item()).filter(|_| !enchanted) else {
+            return Ok(Some(stack.clone()));
+        };
+        let mut worn = stack.clone();
+        worn.set_damage(stack.damage() + amount as u32);
+        Ok((worn.damage() < most).then_some(worn))
     }
 }
 
