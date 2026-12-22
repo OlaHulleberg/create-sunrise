@@ -16,6 +16,7 @@ use super::tunnel::tunnel_state;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::glue::processing::stacks;
 use crate::platform::{
     BlockFace, Compound, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType, Tag,
 };
@@ -426,14 +427,22 @@ pub fn belt_name(
 /// A belt item as a stack, its sequenced assembly progress with it.
 pub fn belt_stack(lv: &ServerLevel<'_>, item: &belt::Item) -> Option<ItemStack> {
     let mut stack = items::stack_of(&*lv.host, &item.item, u32::from(item.count))?;
-    if let Some((_, p, fraction)) = item
-        .progress
-        .as_ref()
-        .and_then(crate::glue::processing::transitional_of)
-    {
-        crate::glue::processing::set_sequenced_progress(&mut stack, &p.id, p.step, fraction);
+    if let Some(p) = &item.progress {
+        stacks::mark(&mut stack, p);
     }
     Some(stack)
+}
+
+/// `item` as a belt keeps it: a sequenced assembly's progress its name holds beside it.
+fn apart(item: &belt::Item) -> belt::Item {
+    let mut item = item.clone();
+    if item.progress.is_none()
+        && let Some((name, progress)) = stacks::split_name(&item.item)
+    {
+        item.item = name;
+        item.progress = Some(progress);
+    }
+    item
 }
 
 /// As much of `item` as one of the game's slots holds, for a depot, chute or brass tunnel to
@@ -523,7 +532,7 @@ pub fn from_above(
             controller: c,
             index,
             movement: belt::movement_facing(rpm, b.segment.facing),
-            item: i,
+            item: apart(&i),
         })
     })
     .flatten()
@@ -563,11 +572,13 @@ pub fn handle_insertion(
     from_belt: bool,
     simulate: bool,
 ) -> Option<u8> {
+    let dim = lv.dim;
     // An item drain takes it as a depot would (the fluids subsystem's).
-    if let Some(left) = super::super::fluids::insert_into_drain_sim(
-        lv, next, side, &item.item, item.count, simulate,
-    ) {
-        return Some(left);
+    if with_world(|w| w.dims[dim].drains.contains_key(&next)) == Some(true) {
+        let name = stacks::whole_name(&*lv.host, &item.item, item.progress.as_ref());
+        return super::super::fluids::insert_into_drain_sim(
+            lv, next, side, &name, item.count, simulate,
+        );
     }
     // So do upward saws, basins, millstones and crushing wheels (processing's).
     if let Some(left) = super::super::processing::belt_input_sim(lv, next, side, item, simulate) {
@@ -579,7 +590,6 @@ pub fn handle_insertion(
     if let Some((block, powered)) = super::chute::chute_at(lv, next) {
         return Some(chute_direct_input(lv, next, block, powered, item, simulate));
     }
-    let dim = lv.dim;
     let is_depot = with_world(|w| w.dims[dim].depots.contains_key(&next)) == Some(true);
     if is_depot {
         // DepotBehaviour.tryInsertingFromSide: the stack comes in at the edge it crossed (at
@@ -599,13 +609,14 @@ pub fn handle_insertion(
         let empty = depot_is_empty(lv, next);
         let ejector = super::arms::is_ejector(dim, next);
         if ejector {
-            let left = super::arms::depot_insert(lv, next, &item.item, item.count, held, true);
+            let name = stacks::whole_name(&*lv.host, &item.item, item.progress.as_ref());
+            let left = super::arms::depot_insert(lv, next, &name, item.count, held, true);
             if left == item.count || simulate {
                 return Some(left);
             }
             if !empty {
                 return Some(super::arms::depot_insert(
-                    lv, next, &item.item, item.count, held, false,
+                    lv, next, &name, item.count, held, false,
                 ));
             }
             item.count -= left;
@@ -658,7 +669,7 @@ pub fn handle_insertion(
             return Some(item.count - slot_part(&*lv.host, item).count);
         }
         super::flaps::tunnel(lv, next, from, true);
-        return Some(super::tunnel::take_stack(lv, above, item, from));
+        return Some(super::tunnel::take_stack(lv, above, &apart(item), from));
     }
     let rpm2 = with_world(|w| w.speed(dim, c2)).flatten().unwrap_or(0.0);
     let speed2 = belt::direction_aware_speed(rpm2, seg2.facing);
@@ -674,7 +685,7 @@ pub fn handle_insertion(
         if simulate {
             return Some(0);
         }
-        let mut moved = item.clone();
+        let mut moved = apart(item);
         moved.locked = false;
         moved.position = index as f32 + 0.5 - speed2.signum() / 16.0;
         // From above or below: in the segment's middle.
@@ -2369,6 +2380,27 @@ mod tests {
                     passengers: Default::default(),
                 },
             );
+        });
+    }
+
+    /// What a drain, an ejector or an arm hands a belt has its progress on the item: the belt keeps
+    /// it beside the name, where the machines over it look.
+    #[test]
+    fn a_belt_takes_the_progress_off_an_item_s_name() {
+        let (s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            let mut stack = s.stack(DIAMOND, 3);
+            stacks::set_sequenced_progress(&mut stack, "test:assembly", 2, 0.0);
+            let whole = belt::Item::new(items::key_of(&s, &stack), 3, 0, false);
+            let item = apart(&whole);
+            assert_eq!(
+                (item.item.clone(), item.progress.clone()),
+                belt_name(&s, &stack)
+            );
+            assert!(item.progress.is_some());
+            assert_eq!(apart(&item), item);
+            let plain = belt::Item::new(DIAMOND, 3, 0, false);
+            assert_eq!(apart(&plain), plain);
         });
     }
 

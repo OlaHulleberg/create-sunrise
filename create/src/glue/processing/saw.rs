@@ -10,7 +10,7 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use crate::platform::{Compound, HostBlockStates, ItemStack, JavaString, Tag};
 use create_engine::kinetics::{Axis, Dir};
-use create_engine::processing::{Recipe, Rng};
+use create_engine::processing::{Recipe, Rng, Stack};
 use create_engine::saw::{self, Step};
 use create_engine::{Block, belt, drill, sequenced, tree};
 use std::cell::RefCell;
@@ -291,14 +291,18 @@ fn take_in(
     }
     // `recipeIndex` stays with the saw between items.
     s.index = SAW_INDEX.with_borrow(|m| m.get(&(dim, pos)).copied().unwrap_or(0));
-    s.progress = progress;
+    let stack = Stack {
+        item: item.to_owned(),
+        count: 1,
+        progress,
+    };
     let up = lv.info(pos).and_then(|(_, i)| i.facing) == Some(Dir::Up);
     let list = if up {
-        cuts(lv, pos, &s, item)
+        cuts(lv, pos, &stack)
     } else {
         Vec::new()
     };
-    s.insert(0, item, &list.iter().collect::<Vec<_>>(), up);
+    s.insert(0, stack, &list.iter().collect::<Vec<_>>(), up);
     if up {
         SAW_DURATION.with_borrow_mut(|m| m.insert((dim, pos), s.remaining));
     }
@@ -339,30 +343,37 @@ pub struct SawItems {
     pub pos: [i32; 3],
 }
 
-/// The stack in slot `i` of `s`, a sequenced assembly's progress on the one that carries it: the
-/// input before its step, the transitional item after.
-fn stack_in(host: &dyn crate::platform::Host, s: &saw::Saw, i: usize) -> Option<ItemStack> {
-    let (name, n) = s.slots.get(i)?;
-    let mut stack = stacks::stack(host, name, u32::from(*n))?;
-    if let Some(p) = s.progress.as_ref().filter(|_| carries_progress(s, i)) {
-        let fraction = super::transitional_of(p).map_or(0.0, |t| t.2);
-        stacks::set_sequenced_progress(&mut stack, &p.id, p.step, fraction);
-    }
-    Some(stack)
+/// `s` as the game's stack.
+fn game_stack(host: &dyn crate::platform::Host, s: &Stack) -> Option<ItemStack> {
+    stacks::whole(s, |id, n| stacks::stack(host, id, n))
 }
 
-/// Whether slot `i` of `s` carries its sequenced assembly's progress: the transitional item, or
-/// the input when it is another.
-fn carries_progress(s: &saw::Saw, i: usize) -> bool {
-    let Some(p) = &s.progress else {
+/// `SawBlock.useItemOn`: an empty hand on a saw facing up gets all its stacks
+/// (`placeItemBackInInventory`), and its inventory is cleared. True when the click was the saw's.
+pub fn use_saw(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Option<Dir>,
+    player: crate::platform::PlayerRef,
+    held: Option<&ItemStack>,
+) -> bool {
+    if create_engine::block_use::saw(facing == Some(Dir::Up), held.is_none()).is_none() {
         return false;
+    }
+    let dim = lv.dim;
+    let Some(saw) = with_world(|w| w.dims[dim].saws.remove(&pos)).flatten() else {
+        return true;
     };
-    let transitional = super::transitional_of(p).map(|t| t.0);
-    let carrier = s
-        .slots
-        .iter()
-        .position(|(name, _)| Some(items::base(name)) == transitional.as_deref());
-    i == carrier.unwrap_or(0)
+    SAW_INDEX.with_borrow_mut(|m| m.insert((dim, pos), saw.index));
+    SAW_DURATION.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    with_world(|w| w.mark_unsaved(dim, pos));
+    show_saw(lv, pos);
+    for s in &saw.slots {
+        if let Some(stack) = game_stack(&*lv.host, s) {
+            crate::glue::items::give_back(&mut *lv.host, player, stack);
+        }
+    }
+    true
 }
 
 impl SawItems {
@@ -401,11 +412,12 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for SawItem
         host: &mut dyn crate::platform::ServerHost,
         index: usize,
     ) -> Option<crate::platform::ItemResource> {
-        let stack = self.slot(index, |s, i| stack_in(&*host, s, i)).flatten()?;
+        let stack = self.slot(index, |s, i| s.slots[i].clone())?;
+        let stack = game_stack(&*host, &stack)?;
         Some(crate::platform::ItemResource::of(&stack))
     }
     fn amount(&self, _host: &mut dyn crate::platform::ServerHost, index: usize) -> u32 {
-        self.slot(index, |s, i| u32::from(s.slots[i].1))
+        self.slot(index, |s, i| u32::from(s.slots[i].count))
             .unwrap_or(0)
     }
     /// `withSlotLimit(!bulkCutting)`: one item a slot.
@@ -519,7 +531,7 @@ fn tick_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Step> {
     match step {
         Step::Wait => {}
         Step::Start => {
-            let list = cuts(lv, pos, &saw, &saw.slots[0].0);
+            let list = cuts(lv, pos, &saw.slots[0]);
             saw.start(&list.iter().collect::<Vec<_>>());
             // `recipeDuration`: what it starts with.
             SAW_DURATION.with_borrow_mut(|m| m.insert((dim, pos), saw.remaining));
@@ -544,7 +556,12 @@ fn tick_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Step> {
 fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
     let host = &*lv.host;
     let limit = |i: &str| stacks::limit(host, i);
-    let Some((name, _)) = saw.slots.first().cloned() else {
+    let Some(Stack {
+        item: name,
+        progress,
+        ..
+    }) = saw.slots.first().cloned()
+    else {
         return;
     };
     let item = items::base(&name);
@@ -552,7 +569,14 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
         let contents = stacks::stack(host, &name, 1)
             .map(|s| crate::glue::packages::body::contents(host, &s))
             .unwrap_or_default();
-        let contents = contents.iter().filter_map(|s| stacks::slot_of(host, s));
+        let contents = contents.iter().flatten().map(|s| {
+            let (item, progress) = stacks::name_of(host, s);
+            Stack {
+                item,
+                count: s.count().min(255) as u8,
+                progress,
+            }
+        });
         saw.unpack(contents.collect(), limit);
         return;
     }
@@ -560,7 +584,7 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
     let filter = super::filtering::filter_at(lv.dim, pos);
     let applied = recipes::with(|r| {
         if let Some((a, _)) =
-            sequenced::step_for(&r.sequenced, item, saw.progress.as_ref(), "create:cutting")
+            sequenced::step_for(&r.sequenced, item, progress.as_ref(), "create:cutting")
         {
             saw.apply_assembly(a, &mut rng);
             return true;
@@ -591,8 +615,8 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
     let funnel = |m: &Dir| crate::glue::logistics::exports_up(lv, pos, m.opposite());
     if let Some(moving) = moving.filter(funnel) {
         for i in 0..saw.slots.len() {
-            let count = saw.slots[i].1;
-            let Some(stack) = stack_in(&*lv.host, saw, i) else {
+            let count = saw.slots[i].count;
+            let Some(stack) = game_stack(&*lv.host, &saw.slots[i]) else {
                 continue;
             };
             let Some(left) = crate::glue::logistics::export_up(lv, pos, moving.opposite(), &stack)
@@ -605,7 +629,7 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
             if left == 0 {
                 saw.slots.remove(i);
             } else {
-                saw.slots[i].1 = left.min(255) as u8;
+                saw.slots[i].count = left.min(255) as u8;
             }
             if saw.slots.is_empty() {
                 saw.clear();
@@ -622,22 +646,15 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
         if !crate::glue::logistics::direct_input_accepts(lv, next, facing) {
             return false;
         }
-        let progress = (0..saw.slots.len())
-            .map(|i| {
-                carries_progress(saw, i)
-                    .then(|| saw.progress.clone())
-                    .flatten()
-            })
-            .collect::<Vec<_>>();
         let mut left = Vec::new();
         let held = saw.slots.clone();
-        for ((item, count), progress) in std::mem::take(&mut saw.slots).into_iter().zip(progress) {
-            let up = upright(&*lv.host, &item);
-            let mut one = belt::Item::new(&item, count, random_angle(lv, pos), up);
-            one.progress = progress;
-            let n = insert_into_from(lv, next, facing, &one, false).unwrap_or(count);
-            if n > 0 {
-                left.push((item, n));
+        for stack in std::mem::take(&mut saw.slots) {
+            let up = upright(&*lv.host, &stack.item);
+            let mut one = belt::Item::new(&stack.item, stack.count, random_angle(lv, pos), up);
+            one.progress = stack.progress.clone();
+            let count = insert_into_from(lv, next, facing, &one, false).unwrap_or(stack.count);
+            if count > 0 {
+                left.push(Stack { count, ..stack });
             }
         }
         let moved = left != held;
@@ -654,8 +671,8 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
         f64::from(pos[2]) + 0.5 + f64::from(m[2]) * 0.5,
     ];
     let v = [f64::from(m[0]) * 0.0625, 0.125, f64::from(m[2]) * 0.0625];
-    for i in 0..saw.slots.len() {
-        if let Some(stack) = stack_in(&*lv.host, saw, i) {
+    for s in &saw.slots {
+        if let Some(stack) = game_stack(&*lv.host, s) {
             lv.spawn_stack(at, stack, v);
         }
     }
@@ -663,17 +680,20 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
     true
 }
 
-/// `getRecipes` for `item` in the saw at `pos`: a sequenced assembly's cutting step alone, when
+/// `getRecipes` for `stack` in the saw at `pos`: a sequenced assembly's cutting step alone, when
 /// the item is at one, for its processing time; else its cutting recipes whose first result
 /// passes the saw's filter (`outputMatchesFilter`).
-fn cuts(lv: &ServerLevel<'_>, pos: [i32; 3], saw: &saw::Saw, item: &str) -> Vec<Recipe> {
+fn cuts(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &Stack) -> Vec<Recipe> {
     let filter = super::filtering::filter_at(lv.dim, pos);
     let host = &*lv.host;
-    let item = items::base(item);
+    let item = items::base(&stack.item);
     recipes::with(|r| {
-        if let Some((_, step)) =
-            sequenced::step_for(&r.sequenced, item, saw.progress.as_ref(), "create:cutting")
-        {
+        if let Some((_, step)) = sequenced::step_for(
+            &r.sequenced,
+            item,
+            stack.progress.as_ref(),
+            "create:cutting",
+        ) {
             return vec![Recipe {
                 id: String::new(),
                 ingredients: Vec::new(),
@@ -735,13 +755,13 @@ fn show_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         let items = s
             .slots
             .iter()
-            .map(|(id, n)| {
+            .map(|stack| {
                 Tag::Compound(Compound::from([
                     (
                         "id".into(),
-                        Tag::String(super::basin::shown(id).as_ref().into()),
+                        Tag::String(super::basin::shown(&stack.item).as_ref().into()),
                     ),
-                    ("count".into(), Tag::Int(i32::from(*n))),
+                    ("count".into(), Tag::Int(i32::from(stack.count))),
                 ]))
             })
             .collect();
@@ -842,17 +862,16 @@ pub(super) fn load_breaker(dim: usize, pos: [i32; 3], tag: &Compound) {
 /// from 1 once cut), the time left and its duration, and whether it has cut them.
 fn inventory_tag(s: &saw::Saw, duration: f32) -> Compound {
     let first = usize::from(s.applied);
-    let fraction = s.progress.as_ref().and_then(super::transitional_of);
-    let fraction = fraction.map_or(0.0, |t| t.2);
     let items = s
         .slots
         .iter()
         .enumerate()
-        .map(|(i, (id, n))| {
-            let mut c = names::to_nbt(id);
+        .map(|(i, stack)| {
+            let mut c = names::to_nbt(&stack.item);
             c.insert("Slot".into(), Tag::Int((first + i) as i32));
-            c.insert("count".into(), Tag::Int(i32::from(*n)));
-            if let Some(p) = s.progress.as_ref().filter(|_| carries_progress(s, i)) {
+            c.insert("count".into(), Tag::Int(i32::from(stack.count)));
+            if let Some(p) = &stack.progress {
+                let fraction = super::transitional_of(p).map_or(0.0, |t| t.2);
                 stacks::mark_progress(&mut c, &p.id, p.step, fraction);
             }
             Tag::Compound(c)
@@ -935,21 +954,13 @@ fn recipe_index(i: i32) -> usize {
 
 /// The saw every path reads (the save loader and the carry path): its `slots`, the time it has
 /// `remaining` (negative only as `-1`, waiting; never NaN or infinite, which is `0`, as a
-/// missing one), whether it has cut them, its recipe `index` and the assembly it is `progress`
-/// of.
-pub(super) fn saw_from(
-    slots: Vec<(String, u8)>,
-    remaining: f32,
-    applied: bool,
-    index: i32,
-    progress: Option<sequenced::Progress>,
-) -> saw::Saw {
+/// missing one), whether it has cut them and its recipe `index`.
+pub(super) fn saw_from(slots: Vec<Stack>, remaining: f32, applied: bool, index: i32) -> saw::Saw {
     saw::Saw {
         slots,
         remaining: finite_f32(remaining),
         applied,
         index: recipe_index(index),
-        progress,
         cut: None,
     }
 }
@@ -975,40 +986,41 @@ pub(super) fn saw_of_inventory(inventory: &Compound, index: i32) -> (Option<saw:
         Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
     };
-    let mut items: Vec<(i32, String, u8, Option<sequenced::Progress>)> =
-        match inventory.get(&"Items".into()) {
-            Some(Tag::List(l)) => l
-                .iter()
-                .filter_map(|t| {
-                    let Tag::Compound(c) = t else { return None };
-                    let Some(Tag::Int(n)) = c.get(&"count".into()) else {
-                        return None;
-                    };
-                    let n = super::persist::slot_count(*n);
-                    let mut item = c.clone();
-                    let slot = match item.remove(&"Slot".into()) {
-                        Some(Tag::Int(s)) => s,
-                        _ => 0,
-                    };
-                    let progress = stacks::take_progress(&mut item);
-                    let name = names::from_nbt(&item);
-                    (!name.is_empty()).then_some((slot, name, n, progress))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+    let mut items: Vec<(i32, Stack)> = match inventory.get(&"Items".into()) {
+        Some(Tag::List(l)) => l
+            .iter()
+            .filter_map(|t| {
+                let Tag::Compound(c) = t else { return None };
+                let Some(Tag::Int(n)) = c.get(&"count".into()) else {
+                    return None;
+                };
+                let n = super::persist::slot_count(*n);
+                let mut item = c.clone();
+                let slot = match item.remove(&"Slot".into()) {
+                    Some(Tag::Int(s)) => s,
+                    _ => 0,
+                };
+                let progress = stacks::take_progress(&mut item);
+                let stack = Stack {
+                    item: names::from_nbt(&item),
+                    count: n,
+                    progress,
+                };
+                (!stack.item.is_empty()).then_some((slot, stack))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     items.sort_by_key(|i| i.0);
     let duration = float("RecipeTime");
     if items.is_empty() {
         return (None, duration);
     }
-    let progress = items.iter().find_map(|i| i.3.clone());
     let s = saw_from(
-        items.into_iter().map(|(_, id, n, _)| (id, n)).collect(),
+        items.into_iter().map(|i| i.1).collect(),
         float("ProcessingTime"),
         matches!(inventory.get(&"AppliedRecipe".into()), Some(Tag::Byte(b)) if *b != 0),
         index,
-        progress,
     );
     (Some(s), duration)
 }
@@ -1116,7 +1128,7 @@ mod tests {
                     s.with_entity(pos, SAW, kind, Compound::new());
                     with_world(|w| {
                         let saw = saw::Saw {
-                            slots: vec![(LOG.into(), 1)],
+                            slots: vec![Stack::new(LOG, 1)],
                             remaining: 200.0,
                             ..Default::default()
                         };
@@ -1172,25 +1184,26 @@ mod tests {
     #[test]
     fn a_saved_saw_reads_back_as_it_was() {
         let cutting = saw::Saw {
-            slots: vec![("minecraft:oak_log".into(), 1)],
+            slots: vec![Stack {
+                progress: Some(sequenced::Progress {
+                    id: "create:precision_mechanism".into(),
+                    step: 3,
+                }),
+                ..Stack::new("minecraft:oak_log", 1)
+            }],
             remaining: 37.0,
             applied: false,
             index: 2,
-            progress: Some(sequenced::Progress {
-                id: "create:precision_mechanism".into(),
-                step: 3,
-            }),
             cut: None,
         };
         let cut = saw::Saw {
             slots: vec![
-                ("minecraft:oak_planks".into(), 6),
-                ("minecraft:stick".into(), 2),
+                Stack::new("minecraft:oak_planks", 6),
+                Stack::new("minecraft:stick", 2),
             ],
             remaining: 12.0,
             applied: true,
             index: 1,
-            progress: None,
             cut: None,
         };
         for (s, duration) in [(cutting, 50.0), (cut, 20.0)] {
@@ -1213,10 +1226,10 @@ mod tests {
         }
         // A saw carried, and the same saw saved, read back under the same bounds.
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(saw_from(Vec::new(), bad, false, 0, None).remaining, 0.0);
+            assert_eq!(saw_from(Vec::new(), bad, false, 0).remaining, 0.0);
         }
-        assert_eq!(saw_from(Vec::new(), -1.0, false, 0, None).remaining, -1.0);
-        assert_eq!(saw_from(Vec::new(), 42.5, true, i32::MIN, None).index, 0);
+        assert_eq!(saw_from(Vec::new(), -1.0, false, 0).remaining, -1.0);
+        assert_eq!(saw_from(Vec::new(), 42.5, true, i32::MIN).index, 0);
         let saved = |remaining: f32, index: i32| {
             let tag = Compound::from([
                 (
@@ -1240,10 +1253,7 @@ mod tests {
             assert_eq!(saved(bad, -3).remaining, 0.0);
         }
         assert_eq!(saved(-1.0, -3).index, 0);
-        assert_eq!(
-            saved(5.0, 7).slots,
-            vec![("minecraft:stick".to_string(), 255)]
-        );
+        assert_eq!(saved(5.0, 7).slots, [Stack::new("minecraft:stick", 255)]);
         // An empty saw keeps only its recipe index.
         let index = Compound::from([(RECIPE_INDEX.into(), Tag::Int(4))]);
         assert_eq!(saw_of(&index), (None, 4, 0.0));

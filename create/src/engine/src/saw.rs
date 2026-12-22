@@ -1,8 +1,8 @@
 //! Create's mechanical saw facing up (`SawBlockEntity` processing): an item dropped on it is
 //! cut by its cutting recipes (taking turns when several fit), then thrown off the way it turns.
 
-use crate::processing::{Recipe, Rng, roll};
-use crate::sequenced::{Advanced, Assembly, Progress};
+use crate::processing::{Recipe, Rng, Stack, add_to_list, roll};
+use crate::sequenced::{Advanced, Assembly};
 use crate::sound::Played;
 
 /// `AllSoundEvents.SAW_ACTIVATE_WOOD`'s event, at the play's volume 3 and pitch 1.
@@ -26,13 +26,10 @@ pub fn cut_started(applied: bool, seen_applied: bool, speed: f32) -> bool {
 /// The saw's inventory (`ProcessingInventory`): the input, then up to 9 results.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Saw {
-    pub slots: Vec<(String, u8)>,
+    pub slots: Vec<Stack>,
     pub remaining: f32,
     pub applied: bool,
     pub index: usize,
-    /// The sequenced assembly progress its items carry (`SequencedAssembly`), the input's
-    /// before its step, the results' after.
-    pub progress: Option<Progress>,
     /// `playEvent`: the item of the cut made this tick, for its sound.
     pub cut: Option<String>,
 }
@@ -44,7 +41,6 @@ impl Default for Saw {
             remaining: -1.0,
             applied: false,
             index: 0,
-            progress: None,
             cut: None,
         }
     }
@@ -66,7 +62,7 @@ impl Saw {
     /// `start`: with recipes, the next of them in turn, its time (`processing_time`) per 5 items;
     /// without, 10 ticks before the input goes on unchanged.
     pub fn start(&mut self, recipes: &[&Recipe]) {
-        let count = self.slots.first().map_or(1, |s| i32::from(s.1));
+        let count = self.slots.first().map_or(1, |s| i32::from(s.count));
         self.applied = false;
         if recipes.is_empty() {
             self.remaining = 10.0;
@@ -82,13 +78,12 @@ impl Saw {
 
     /// `ProcessingInventory.insertItem` into slot 0 of a saw holding nothing (`isItemValid`; a
     /// slot limit of one without `bulkCutting`), then its callback `start` on the `recipes` that
-    /// fit, when the saw faces up (`canProcess`). How many it took. The item's sequenced
-    /// progress is the caller's to set.
-    pub fn insert(&mut self, slot: usize, item: &str, recipes: &[&Recipe], up: bool) -> u8 {
+    /// fit, when the saw faces up (`canProcess`). How many of `stack` it took.
+    pub fn insert(&mut self, slot: usize, stack: Stack, recipes: &[&Recipe], up: bool) -> u8 {
         if slot != 0 || !self.slots.is_empty() {
             return 0;
         }
-        self.slots = vec![(item.to_owned(), 1)];
+        self.slots = vec![Stack { count: 1, ..stack }];
         self.applied = false;
         if up {
             self.start(recipes);
@@ -113,7 +108,7 @@ impl Saw {
         if self.remaining < 5.0 && !self.applied {
             self.applied = true;
             self.remaining = 20.0;
-            self.cut = self.slots.first().map(|s| s.0.clone());
+            self.cut = self.slots.first().map(|s| s.item.clone());
             return Step::Apply;
         }
         if self.remaining > 0.0 {
@@ -133,28 +128,27 @@ impl Saw {
         rng: &mut Rng,
         remainder: Option<&str>,
     ) {
-        let (Some(recipe), Some((_, count))) = (recipe, self.slots.first().cloned()) else {
+        let (Some(recipe), Some(count)) = (recipe, self.slots.first().map(|s| s.count)) else {
             return;
         };
-        let mut list: Vec<(String, u8)> = Vec::new();
+        let mut list = Vec::new();
         for _ in 0..count {
             for (item, n) in roll(recipe, rng) {
-                crate::processing::add_to_list(&mut list, item, n, &max);
+                add_to_list(&mut list, Stack::new(item, n), &max);
             }
             if let Some(r) = remainder {
-                crate::processing::add_to_list(&mut list, r.to_owned(), 1, &max);
+                add_to_list(&mut list, Stack::new(r, 1), &max);
             }
         }
         list.truncate(9);
         self.slots = list;
-        self.progress = None;
     }
 
     /// `applyRecipe` with a package: cut open, what was in it are the results.
-    pub fn unpack(&mut self, contents: Vec<(String, u8)>, max: impl Fn(&str) -> u8) {
+    pub fn unpack(&mut self, contents: Vec<Stack>, max: impl Fn(&str) -> u8) {
         self.slots.clear();
-        for (item, n) in contents {
-            crate::processing::add_to_list(&mut self.slots, item, n, &max);
+        for stack in contents {
+            add_to_list(&mut self.slots, stack, &max);
         }
     }
 
@@ -162,29 +156,29 @@ impl Saw {
     pub fn clear(&mut self) {
         self.slots.clear();
         self.remaining = -1.0;
-        self.progress = None;
     }
 
     /// `applyRecipe` with a sequenced assembly's cutting step (`enforceNextResult`): each of the
     /// input `advance`s, to the transitional item a step on or a result of the pool.
     pub fn apply_assembly(&mut self, a: &Assembly, rng: &mut Rng) {
-        let Some((_, count)) = self.slots.first().cloned() else {
+        let Some(input) = self.slots.first().cloned() else {
             return;
         };
-        let before = self.progress.take();
-        let mut list: Vec<(String, u8)> = Vec::new();
-        for _ in 0..count {
-            let (item, n) = match a.advance(before.as_ref(), rng.next_float()) {
-                Advanced::Next { item, progress, .. } => {
-                    self.progress = Some(progress);
-                    (item, 1)
-                }
-                Advanced::Done { item, count } => (item, count),
+        let mut list: Vec<Stack> = Vec::new();
+        for _ in 0..input.count {
+            let stack = match a.advance(input.progress.as_ref(), rng.next_float()) {
+                Advanced::Next { item, progress, .. } => Stack {
+                    item,
+                    count: 1,
+                    progress: Some(progress),
+                },
+                Advanced::Done { item, count } => Stack::new(item, count),
                 Advanced::Nothing => continue,
             };
-            match list.iter_mut().find(|(i, _)| *i == item) {
-                Some((_, m)) => *m = m.saturating_add(n),
-                None => list.push((item, n)),
+            let like = |s: &&mut Stack| s.item == stack.item && s.progress == stack.progress;
+            match list.iter_mut().find(like) {
+                Some(s) => s.count = s.count.saturating_add(stack.count),
+                None => list.push(stack),
             }
         }
         self.slots = list;
@@ -216,7 +210,7 @@ mod tests {
             time: 50,
         };
         let mut s = Saw {
-            slots: vec![("minecraft:oak_log".into(), 2)],
+            slots: vec![Stack::new("minecraft:oak_log", 2)],
             ..Saw::default()
         };
         assert_eq!(s.tick(32.0), Step::Start);
@@ -231,7 +225,7 @@ mod tests {
         // `playEvent`: the input, once, whatever it is cut into.
         assert_eq!(s.cut.as_deref(), Some("minecraft:oak_log"));
         s.apply(Some(&log), |_| 64, &mut Rng::new(1), None);
-        assert_eq!(s.slots, vec![("minecraft:stripped_oak_log".to_owned(), 2)]);
+        assert_eq!(s.slots, [Stack::new("minecraft:stripped_oak_log", 2)]);
         let mut out = 0;
         while s.tick(32.0) != Step::Out {
             out += 1;
@@ -241,7 +235,7 @@ mod tests {
         assert_eq!(movement(false, -8.0), [-1, 0, 0]);
         // An input with a crafting remainder gives it back with each roll.
         let mut s = Saw {
-            slots: vec![("minecraft:oak_log".into(), 2)],
+            slots: vec![Stack::new("minecraft:oak_log", 2)],
             ..Saw::default()
         };
         s.apply(
@@ -252,9 +246,9 @@ mod tests {
         );
         assert_eq!(
             s.slots,
-            vec![
-                ("minecraft:stripped_oak_log".to_owned(), 2),
-                ("minecraft:bucket".to_owned(), 2)
+            [
+                Stack::new("minecraft:stripped_oak_log", 2),
+                Stack::new("minecraft:bucket", 2)
             ]
         );
     }
@@ -276,11 +270,16 @@ mod tests {
         };
         let mut s = Saw::default();
         assert_eq!(
-            s.insert(0, "minecraft:stripped_oak_log", &[&planks], true),
+            s.insert(
+                0,
+                Stack::new("minecraft:stripped_oak_log", 1),
+                &[&planks],
+                true
+            ),
             1
         );
         assert_eq!((s.remaining, s.index), (50.0, 0));
-        assert_eq!(s.insert(0, "minecraft:dirt", &[], true), 0);
+        assert_eq!(s.insert(0, Stack::new("minecraft:dirt", 1), &[], true), 0);
         let mut ticks = 1;
         while s.tick(48.0) != Step::Apply {
             ticks += 1;
@@ -293,11 +292,17 @@ mod tests {
         assert_eq!(ticks + 1, 33);
         // Not facing up, it holds the item without a cut; no recipe, 10 ticks.
         let mut side = Saw::default();
-        assert_eq!(side.insert(0, "minecraft:oak_log", &[&planks], false), 1);
+        assert_eq!(
+            side.insert(0, Stack::new("minecraft:oak_log", 1), &[&planks], false),
+            1
+        );
         assert_eq!(side.remaining, -1.0);
         let mut none = Saw::default();
-        assert_eq!(none.insert(2, "minecraft:dirt", &[], true), 0);
-        none.insert(0, "minecraft:dirt", &[], true);
+        assert_eq!(
+            none.insert(2, Stack::new("minecraft:dirt", 1), &[], true),
+            0
+        );
+        none.insert(0, Stack::new("minecraft:dirt", 1), &[], true);
         assert_eq!(none.remaining, 10.0);
     }
 
@@ -325,15 +330,20 @@ mod tests {
         };
         let mut rng = Rng::new(1);
         let mut saw = Saw {
-            slots: vec![("minecraft:oak_planks".into(), 1)],
+            slots: vec![Stack::new("minecraft:oak_planks", 1)],
             ..Saw::default()
         };
         saw.apply_assembly(&a, &mut rng);
-        assert_eq!(saw.slots, vec![("x:incomplete".to_string(), 1)]);
-        assert_eq!(saw.progress.as_ref().map(|p| p.step), Some(1));
+        let partway = Stack {
+            progress: Some(crate::sequenced::Progress {
+                id: "x:cut".into(),
+                step: 1,
+            }),
+            ..Stack::new("x:incomplete", 1)
+        };
+        assert_eq!(saw.slots, [partway]);
         saw.apply_assembly(&a, &mut rng);
-        assert_eq!(saw.slots, vec![("x:done".to_string(), 2)]);
-        assert_eq!(saw.progress, None);
+        assert_eq!(saw.slots, [Stack::new("x:done", 2)]);
     }
 
     /// A cut sounds once, as the saw applies its recipe, at volume 3: the wood event or the

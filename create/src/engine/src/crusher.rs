@@ -4,7 +4,7 @@
 //! it in and crushes it (Create's crushing recipes, else milling), then lets the results out.
 
 use crate::kinetics::{Axis, Dir};
-use crate::processing::{Book, Rng, roll};
+use crate::processing::{Book, Rng, Stack, add_to_list, roll};
 
 /// `AllDamageTypes.CRUSH`'s id. A kill by it stills the drops' motion
 /// (`CrushingWheelBlockEntity.handleCrushedMobDrops`) and reads two extra looting levels
@@ -207,19 +207,19 @@ pub fn apply(
         return;
     };
     c.remaining = 0.0;
-    let mut list: Vec<(String, u8)> = Vec::new();
+    let mut list = Vec::new();
     if let Some(r) = recipe {
         for _ in 0..count {
             for (item, n) in roll(r, rng) {
-                crate::processing::add_to_list(&mut list, item, n, &max);
+                add_to_list(&mut list, Stack::new(item, n), &max);
             }
         }
         if let Some(r) = remainder {
-            crate::processing::add_to_list(&mut list, r.to_owned(), 1, &max);
+            add_to_list(&mut list, Stack::new(r, 1), &max);
         }
     }
     list.truncate(31);
-    c.slots = list;
+    c.slots = list.into_iter().map(|s| (s.item, s.count)).collect();
 }
 
 /// The results thrown out as items (`inventory.clear()`): nothing held, no time, not applied.
