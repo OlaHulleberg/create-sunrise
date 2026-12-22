@@ -245,6 +245,9 @@ pub struct Curves {
     /// Curves taken up with a track (`removeInboundConnections(dropAndDiscard)`), for the glue
     /// to drop their items (`spawnItems`).
     pub dropped: Vec<Saved>,
+    /// Curves taken up without drops (`cancelDrops`), for the glue to take out of the data of the
+    /// tracks at their ends.
+    pub taken: Vec<Saved>,
     /// Each loaded track block holding a primary curve's `SmartBlockEntity` lazy tick (rate 100,
     /// `TrackBlockEntity`'s `setLazyTickRate`), for `lazyTick`'s fake track.
     pub lazy: HashMap<[i32; 3], SmartBlockEntity>,
@@ -399,6 +402,14 @@ impl Curves {
         others
     }
 
+    /// [`Self::remove_at`] for a plain track put over the one at `pos`: nothing drops.
+    pub fn take_at(&mut self, pos: [i32; 3]) -> Vec<[i32; 3]> {
+        let before = self.dropped.len();
+        let others = self.remove_at(pos);
+        self.taken.extend(self.dropped.drain(before..));
+        others
+    }
+
     /// `TrackBlockEntity.read`: the track at `pos` draws the curves its saved data lists and no
     /// others (`connections.clear()` first). One it no longer lists goes without dropping, its
     /// fake track taken up. The far ends of those that went.
@@ -533,6 +544,15 @@ impl Curves {
                 })
                 .collect()
         })
+    }
+
+    /// The curves another track draws to the one at `pos`.
+    pub fn drawn_to(&self, pos: [i32; 3]) -> Vec<Saved> {
+        let from = self.at.get(&pos).into_iter().flatten();
+        from.filter(|c| !c.primary)
+            .flat_map(|c| self.drawn_from(c.to))
+            .filter(|c| c.to == pos)
+            .collect()
     }
 }
 

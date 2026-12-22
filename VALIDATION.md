@@ -9,6 +9,44 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Curves under plain tracks, in schematics and far away (branch `fix/curve-leftovers`, #1330, #1354, #1314, #1275, #1195), in game on Dev `814d486`
+
+Causes, each seen in game on main `6a94ac50` first:
+
+- **#1330.** Setting a plain track over the end of a curve left the curve, and the next load turned the track back to hold it. `TrackBlock.onRemove` takes the curve without drops; so do we now, also where the track that draws it is in a
+  chunk that isn't loaded, or its data isn't read yet.
+- **#1354.** A track whose only curve was joined by a later print in 0.2.6 lists none, so its data was never looked at, and the curve it still drew was lost at the first opening. It is now taken from what the track drew, if both ends hold
+  curves. A track that goes in the tick it was given its data dropped a curve that leads to a track across it; it now goes by the same rule as a load.
+- **#1314.** A schematic had a curve only at the end that draws it, so an area with only the other end lost it. Saved schematics now have it at both ends, as Create's do. Files saved before can't be mended: the curve isn't in them.
+- **#1275.** The API does let a mod say how far a block entity is drawn. Tracks use it: 192 blocks, as Create.
+
+Played with scripts `sb.py`, `far.py`, `oldw.py`, `legs.py`, `cut.py`, `mig.py`, `view.py`, `perf.py` in `/root/orch/rig-curve8`, checks passed in single player / on a dedicated server with a joined client:
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| A plain track over a curve's far end, then over the end that draws it; saved, killed, opened, closed, opened | 11 / 11 of 22 | 22 / 22 |
+| The same with only the far end's chunk loaded, then killed | 1 / 1 of 2 | 2 / 2 |
+| Three curves joined late in 0.2.6, `railway.nbt` taken away; opened, one ended, killed, opened, closed, opened | 9 / 9 of 19 | 19 / 19 |
+| The quill (by its clicks) on a curve's far end, printed beside a plain track, broken, killed, opened; and a track gone in the tick it was placed, its far end across, holding, plain, and a plain track over it | 4 / 4 of 10 | 10 / 10 |
+| A junction's four curves in eight layouts by eight cannons, counted live, on disk and after a reopening | 34 / 34 of 36 | 36 / 36 |
+| Curves laid by hand in 0.2.6 and in 0.2.7, one broken; opened, killed, opened, a plain track over an end, closed, opened | 21 / 21 of 24, each | 24 / 24, each |
+| Curves 40, 80, 120 and 180 blocks away (screenshots) | only the one at 40 | all four |
+
+**Frame time** with 256 curves 70 to 190 blocks away, all in view, single player, two runs of three each, other programs running: 1.1 to 1.6 ms of CPU a frame on main, which draws almost none of them, 6.8 to 9.1 ms on the fix: about 0.025 ms a
+curve drawn. With 5,000 plain tracks added: 1.8 to 3.0 and 9.1 to 10.2 ms.
+
+**#1195 doesn't happen on main any more:** 7 returns to a parked train (2 reopenings in each mode, 3 joins of a running server) all came back seated with the train drawn. On a join the very first picture can lack the train; a second later it
+is there.
+
+All fix numbers are from the final build, in both modes; only tests changed after it.
+The server's own save (`/create_debug schematic save`) holds both ends too: read from its files with `be.py`, as no test reaches that call. The three late curves were made in 0.2.6 with `/setblock` and a print's data written by hand, not by a cannon.
+
+Tests: each part taken out fails at least one, but for that call and the drawing distance's hook, which only the game shows. On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1658 mod, 2089 engine, 76 create-data and 173 fuzz, 0 failed.
+
+**Seen, not changed:** a schematic printed turned or mirrored joins its curves, but its track blocks keep the direction they were saved with, so the ends lie across the curve (the same on main; `TrackBlock.rotate` and `mirror` turn them).
+
+**Not played:** addon track materials (a test covers their plain tracks), other dimensions, the quill's settings answer with very many curves on one track.
+
 ## Curves, riders and seats after a crash (branch `fix/rail-after-crash`, #1316, #1313, #1346), in game on Dev `814d486`
 
 Causes, each seen in game on main `0709520f` first:

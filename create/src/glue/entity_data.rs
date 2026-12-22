@@ -352,7 +352,7 @@ pub fn read_keys(
 }
 
 /// Takes the least bytes `tag` can encode to from `left`, stopping once they don't fit.
-fn fits(tag: &Tag, left: &mut usize) -> bool {
+pub(super) fn fits(tag: &Tag, left: &mut usize) -> bool {
     let own = match tag {
         Tag::String(s) => 1 + s.modified_utf8_len(),
         Tag::ByteArray(v) => 4 + v.len(),

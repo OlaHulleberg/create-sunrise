@@ -3,7 +3,9 @@
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
-use crate::glue::trains::saved::{curves_of, curves_to_nbt};
+use crate::glue::trains::saved::{
+    curves_of, curves_to_nbt, list_far_copies, secondaries_of, secondary_to_nbt,
+};
 use crate::glue::{
     block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer, states,
 };
@@ -262,6 +264,13 @@ pub(super) fn client_settings(
         data.extend(sequencer::written(lv.dim, pos));
     }
     trim(block, &mut data);
+    if block == Block::Track {
+        list_far_copies(lv.dim, pos, &mut data);
+        let mut left = limit;
+        if !data.values().all(|tag| entity_data::fits(tag, &mut left)) {
+            return None;
+        }
+    }
     Some(data)
 }
 
@@ -338,21 +347,23 @@ fn open_sides(state: BlockState, data: &mut Nbt) {
     }
 }
 
-/// `TrackBlockEntity.transform` as a print loads: the curves a track printed at `pos` draws,
-/// there and turned with the template.
+/// `TrackBlockEntity.transform` as a print loads: the curves a track printed at `pos` holds, drawn
+/// from it or from their other end, there and turned with the template.
 fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut Nbt) {
     let Nbt::Compound(c) = data else { return };
     let Some(list) = c.get(CONNECTIONS) else {
         return;
     };
-    let curves: Vec<_> = curves_of(Some(&super::body::to_game(list)))
-        .into_iter()
-        .map(|s| s.read_at(pos).transformed(mirror, rotation))
-        .collect();
-    c.insert(
-        CONNECTIONS.into(),
-        super::body::to_engine(&curves_to_nbt(&curves)),
-    );
+    let list = super::body::to_game(list);
+    let turned =
+        |s: create_engine::track_curves::Saved| s.read_at(pos).transformed(mirror, rotation);
+    let curves: Vec<_> = curves_of(Some(&list)).into_iter().map(turned).collect();
+    let Tag::List(mut out) = curves_to_nbt(&curves) else {
+        return;
+    };
+    let copies = secondaries_of(Some(&list)).into_iter().map(turned);
+    out.extend(copies.map(|s| secondary_to_nbt(&s.secondary())));
+    c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }
 
 /// Leaves in `data` what a print gives a Create block; one of another mod's acting as it that the
