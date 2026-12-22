@@ -359,13 +359,14 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     let turned =
         |s: create_engine::track_curves::Saved| s.read_at(pos).transformed(mirror, rotation);
     let laid = |s: &create_engine::track_curves::Saved| s.can_be_laid();
-    let curves = curves_of(Some(&list)).into_iter().filter(laid);
-    let curves: Vec<_> = curves.map(turned).collect();
+    // Asked of the curve on the print's grid, which can part two lines that met nearby.
+    let curves = curves_of(Some(&list)).into_iter().map(turned);
+    let curves: Vec<_> = curves.filter(laid).collect();
     let Tag::List(mut out) = curves_to_nbt(&curves) else {
         return;
     };
-    let copies = secondaries_of(Some(&list)).into_iter().filter(laid);
-    let copies = copies.map(turned);
+    let copies = secondaries_of(Some(&list)).into_iter().map(turned);
+    let copies = copies.filter(laid);
     out.extend(copies.map(|s| secondary_to_nbt(&s.secondary())));
     c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }

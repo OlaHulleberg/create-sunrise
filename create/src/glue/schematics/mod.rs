@@ -1916,12 +1916,11 @@ fn track_curves(printer: &mut Printer, entries: &[Entry]) {
                 Some(sch::Nbt::List(l)) => l,
                 _ => Vec::new(),
             };
-            let has = crate::glue::trains::saved::secondaries_of(Some(&body::to_game(
-                &sch::Nbt::List(list.clone()),
-            )));
-            if has.iter().any(|s| s.to == c.from) {
-                continue;
-            }
+            // The copy is of the curve that is charged, whatever the file's own copy says.
+            list.retain(|k| {
+                let k = body::to_game(&sch::Nbt::List(vec![k.clone()]));
+                !secondaries_of(Some(&k)).iter().any(|s| s.to == c.from)
+            });
             let copy = crate::glue::trains::saved::secondary_to_nbt(&c);
             list.push(body::to_engine(&copy));
             data.insert("Connections".to_owned(), sch::Nbt::List(list));
@@ -3962,14 +3961,39 @@ mod hardening_tests {
                 twice.0.blocks[1].nbt = Some(copy);
                 let mut alone = (twice.0.clone(), "the far end alone");
                 alone.0.blocks.remove(0);
-                let files = [(once, 0), (twice.clone(), 0), (twice, 1), (alone, 1)];
+                // A file whose copy isn't the curve its first end draws, which is the one charged.
+                let mut other = (twice.0.clone(), "another copy");
+                let girder = Saved {
+                    girder: true,
+                    ..laid.clone()
+                };
+                let copy = body::to_engine(&Tag::List(vec![secondary_to_nbt(&girder)]));
+                other.0.blocks[1].nbt = Some(sch::Nbt::compound([("Connections", copy)]));
+                let files = [
+                    (once, 0),
+                    (twice.clone(), 0),
+                    (twice, 1),
+                    (alone, 1),
+                    (other.clone(), 0),
+                    (other, 1),
+                ];
                 with_test_world(world, || {
                     // A curve too long to lay is left out, drawn or held as a copy.
                     let state = s.state("create:track[shape=xo,turn=true,waterlogged=false]");
                     let mut long = laid.clone();
                     long.to[0] += 2000;
                     long.starts[1][0] += 2000.0;
-                    let Tag::List(mut list) = curves_to_nbt(&[laid.clone(), long.clone()]) else {
+                    // Two lines that meet nearby, but not once they lie on the grid.
+                    let near = Saved {
+                        from: [40, 64, 40],
+                        to: [40, 64, 60],
+                        starts: [[40.2499, 64.0, 40.5], [40.2501, 64.0, 60.5]],
+                        axes: [[1.0, 0.0, 0.0], [1.0, 0.0, 1.1e-5]],
+                        ..laid.clone()
+                    };
+                    assert!(near.can_be_laid());
+                    let drawn = [laid.clone(), long.clone(), near];
+                    let Tag::List(mut list) = curves_to_nbt(&drawn) else {
                         unreachable!()
                     };
                     list.push(secondary_to_nbt(&long.secondary()));
@@ -4051,7 +4075,9 @@ mod hardening_tests {
                                 let far = &entries[printer.at(rels[1]).unwrap() as usize];
                                 let far = printer.block_data(rels[1], far).unwrap().unpack();
                                 let far = far.get("Connections").map(body::to_game);
-                                assert_eq!(secondaries_of(far.as_ref()).len(), 1, "{case}");
+                                let far = secondaries_of(far.as_ref());
+                                assert_eq!(far.len(), 1, "{case}");
+                                assert!(!far[0].girder, "{case}");
                                 let joined = || {
                                     with_world(|w| {
                                         let c = &w.dims[0].track_curves;

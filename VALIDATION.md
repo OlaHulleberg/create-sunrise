@@ -19,7 +19,8 @@ Causes, each seen in game on main `6a94ac50` first:
   curves. A track that goes in the tick it was given its data dropped a curve that leads to a track across it; it now goes by the same rule as a load.
 - **#1314.** A schematic had a curve only at the end that draws it, so an area with only the other end lost it. Saved schematics now have it at both ends, as Create's do. Files saved before can't be mended: the curve isn't in them.
   A curve is charged at the end that draws it or, where that isn't printed with it, at the far end: Create gives that one for nothing (the review printed a far end for 1 track and broke 14 out of it). A curve no player could lay is left
-  out of a print (`Saved::can_be_laid`): one of 100,000 blocks in a handmade file froze the server when it was broken.
+  out of a print (`Saved::can_be_laid`): one of 100,000 blocks in a handmade file froze the server when it was broken. It is asked once the curve lies on the print's grid, which can part two lines that met nearby.
+  Where a file's two ends disagree, the curve charged is the one laid. Both were played by the review (single player; the payment table on a server too), and 14,983,200 curves the placement rules accept at 32 and 128 blocks all pass the check.
 - **#1275.** The API does let a mod say how far a block entity is drawn. Tracks use it: 192 blocks, as Create.
 
 Played with scripts `sb.py`, `far.py`, `oldw.py`, `legs.py`, `cut.py`, `mig.py`, `view.py`, `perf.py` in `/root/orch/rig-curve8`, checks passed in single player / on a dedicated server with a joined client:
