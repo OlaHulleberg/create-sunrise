@@ -47,9 +47,14 @@ logged `insert commit pos=[11, 201, 13] item=Some("minecraft:iron_ingot") count=
 deliveries reached total 35. The screenshot `arm-offset-probe.png` showed the claw aimed down at the board's
 1/16-high top surface. No panic or error beyond the usual narrator warning; the client quit cleanly.
 
-Not tested in game: a ceiling-mounted arm with an offset, an arm carried on a moving structure with an offset,
-invalid-offset rejection in game (unit-tested), and a dedicated server (client-side aim only). `./run.sh fuzz
-check` was not run.
+Played in the review with another probe, in single player and on a dedicated server with a joined client: 13 arms on
+floor and ceiling (the low board, no offset, a corner, aims at the limits and on the arm's own axis), 20 of 20 ingots
+delivered in each, saved, reopened and killed; arms turned on a bearing, driven on a train and copied with `/clone`;
+four bad offsets refused and logged. The server works out the angles and sends them. After a kill an arm and a target
+across a chunk border can disagree by what it carried, as the game writes the two chunks at different moments.
+
+Not played: a schematic's print, a save from before an offset changed, a hanging arm on a moving structure.
+`./run.sh fuzz check` was not run.
 
 ## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
 
