@@ -117,6 +117,13 @@ impl Press {
         self.start(Mode::Basin);
     }
 
+    /// `BasinOperatingBlockEntity.basinRemoved = true` set by a basin-like block
+    /// (`SqueezeBasinBlockEntity.onEmptied`): at its next turn the press finds it and clears
+    /// its basin link (`onBasinRemoved`), stopping the cycle and telling clients.
+    pub fn clear_basin_link(&mut self) {
+        self.operator.removed = true;
+    }
+
     /// `MechanicalPressBlockEntity.onPressingCompleted`, after the tick that ended the cycle:
     /// `fits` says whether the recipe it pressed (`currentRecipe`) still fits its basin with
     /// nothing waiting at the spout; it is asked only over a basin.
@@ -412,6 +419,19 @@ mod tests {
         assert_eq!(press.operator.recipe, Some(3));
         assert_eq!((press.running, press.mode), (true, Mode::Basin));
         assert_eq!(Press::default().operator.recipe, None);
+    }
+
+    /// A basin-like addon block setting `basinRemoved`: the press keeps going until its next
+    /// turn takes the flag (`BasinOperatingBlockEntity.tick`).
+    #[test]
+    fn clearing_the_basin_link_waits_for_the_next_turn() {
+        let mut press = Press::default();
+        press.start(Mode::Basin);
+        press.clear_basin_link();
+        assert!(press.operator.removed);
+        assert!(press.running);
+        assert!(press.operator.take_removed());
+        assert!(!press.operator.removed);
     }
 
     /// `PressingBehaviour.tick`: the clang at the head's lowest point, its pitch rising with

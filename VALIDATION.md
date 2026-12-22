@@ -15528,3 +15528,64 @@ remaining pending. Spout, turntable and frogport shapes are constant as their Ja
   hz_launch t17b` reached `screen=playing`, joined the local world and advanced to tick 19.
   No new crash report appeared during launch or after `hz_quit`. The tested declarations
   match the final generated declarations exactly.
+
+## Addon API: press cycles over addon basin-like blocks (branch `feat/api-basin-press`), in game on Dev `814d486`
+
+`create::api::basin` exposes Create's mechanical press cycle to an addon block under it:
+
+- `press_state(host, level, pos)` returns `Option<PressState>` for the loaded press at `pos`:
+  `running`, `ticks`, `mode` (`PressMode::{World, Belt, Basin}`), `finished`, `speed` (signed RPM)
+  and `tick_speed` (`PressingBehaviour.getRunningTickSpeed`). `PRESS_CYCLE` is 240.
+- `start_press_basin(host, level, pos)` runs `PressingBehaviour.start(PressingBehaviour.Mode.BASIN)`:
+  it sets `running`, `mode = Basin`, `ticks = 0` and `finished = false`, and tells the press's
+  clients through its normal cycle sync. It leaves `currentRecipe` untouched and does not check
+  speed or restart; the addon calls it from its own tick as Java's Squeeze Basin does.
+- `clear_press_basin(host, level, pos)` sets `BasinOperatingBlockEntity.basinRemoved` for the
+  press. At the press's next turn it stops the cycle, resets `ticks` to `0` and tells clients.
+- All three take `&dyn ServerHost` and return
+  `None`/`false` when `pos` is not a loaded mechanical press, the world is not open, or they are
+  called inside one of Create's writes. `PressState`/`PressMode` are read-only server values.
+
+`create/src/engine/src/press.rs` adds `Press::clear_basin_link` for the `basinRemoved` flag.
+`create/src/glue/processing/basin.rs` resolves the loaded press and maps its state; its glue test
+`addon_basin_tests::the_press_api_reads_starts_and_clears_an_addon_basins_cycle` drives the API
+over a non-Create block state `mymod:vat` beside a motor-turned press: non-press positions read
+`None`/`false`; idle state is `World` with `speed` and `tick_speed`; start gives `Basin` at
+`ticks = 0` and queues the client change; press turns reach `ticks = 120`; clearing is pending
+until the press turn, then gives `running = false`, `ticks = 0`; a second start runs to
+`finished = true` at the end without automatic restart; starting while running resets to 0; calls
+made inside `with_world`/`with_world_mut` return `None`/`false`. The engine test
+`press::tests::clearing_the_basin_link_waits_for_the_next_turn` covers the flag.
+
+Checks on this worktree off `origin/main` `dafb95cb` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` | Pass; 1704 unit tests + 4 doctests (8 ignored) passed |
+| `create/src/engine` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` | Pass; 2098 unit tests + `state_range` 1 passed |
+| `tools/create-fuzz/rust` | `cargo fmt --all -- --check`, `cargo clippy --locked --release --all-targets -- -D warnings`, `cargo test --release --locked` | Pass; 173 + `loot` 1 passed |
+| `tools/create-data` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` | Pass; 77 passed |
+| `create/` | `cargo sunrise-mod check` (with copied `.sunrise`, targets cleared) | Pass; 6363 API items, usual generated-data and field-by-field warnings only |
+
+In single player on Dev `814d486` (world `BasinPressSP`, native image
+`native-814d486-92f084b7f643`, temporary `basinpressprobe` mod, not committed) a server tick hook
+ran commands placing a creative motor at `[10, 200, 10]` facing east, a mechanical press at
+`[11, 200, 10]` facing east, and a non-Create barrel at `[11, 198, 10]` two blocks below it. The
+probe then called the API every server tick:
+
+- **No press:** `press_state([5, 64, 5])` was `None`, and start/clear both returned `false`.
+- **Idle:** at t=80 `press_state` was `running=false ticks=0 mode=World finished=false speed=16
+  tick_speed=2`; `start_press_basin` returned `true` and the next read was `running=true ticks=0
+  mode=Basin finished=false`.
+- **Bottom and clear:** at t=140 the press reached `ticks=120`, `mode=Basin`, `speed=16`,
+  `tick_speed=2`; `clear_press_basin` returned `true` and the immediate read still showed
+  `running=true ticks=120` (pending the press turn). At t=141 it read `running=false ticks=0
+  mode=Basin`, and a second `start_press_basin` returned `true` with `ticks=0`.
+- **End of cycle:** at t=201 the second cycle reached `ticks=120`; at t=263 it read `running=false
+  ticks=242 mode=Basin finished=true`, and stayed idle through t=380 (no automatic restart).
+
+Not tested in game: an actual block-entity removal hook calling `clear_press_basin`, save/load
+mid-cycle, a dedicated server, or a client renderer reading the moving head (covered only by the
+engine/glue tests and Create's existing press cycle sync). `cargo sunrise-mod check` was run with
+the standard local copy/symlink workaround rather than the shared `.sunrise` link.
