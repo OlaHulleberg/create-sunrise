@@ -1001,6 +1001,16 @@ impl Moving {
             None => v,
         }
     }
+
+    /// The offsets it can get to: on the client too it stops at the ends of its range, before the
+    /// server tells it to (`LinearActuatorBlockEntity.tick`).
+    pub fn reach(&self) -> (f32, f32) {
+        let most = self.range as f32;
+        match self.limit {
+            Some(l) => ((self.offset - l).max(0.0), (self.offset + l).min(most)),
+            None => (0.0, most),
+        }
+    }
 }
 
 /// The bearing an assembled structure turns on (`MechanicalBearingBlockEntity.isWindmill`).
@@ -8511,6 +8521,18 @@ impl CreateWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_piston_s_client_stops_it_at_the_ends_of_its_range() {
+        let mut m = Moving {
+            offset: 60.0,
+            range: 61,
+            ..Moving::default()
+        };
+        assert_eq!(m.reach(), (0.0, 61.0));
+        m.limit = Some(4.0);
+        assert_eq!(m.reach(), (56.0, 61.0));
+    }
 
     /// A host showing the states sequencers set: the same block with that `state`, written with
     /// `UPDATE_ALL`.

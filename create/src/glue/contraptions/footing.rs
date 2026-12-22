@@ -132,6 +132,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
             if on.afloat.needs_footing(at, takes) && kicks {
                 let others = bodies.iter().filter(|b| b.0 != key.1);
                 let others: Vec<_> = others.map(|b| b.1).collect();
+                on.afloat.meets(&others);
                 on.footing = put(lv, placed, at, &on.afloat.footing(&others));
             } else if let Some(e) = placed {
                 e.remove(&mut *lv.host, RemovalReason::Discarded);
@@ -220,26 +221,20 @@ pub(super) fn remove(host: &mut dyn ServerHost, footing: EntityRef) {
     footing.remove(host, RemovalReason::Discarded);
 }
 
-/// The footing `boxes` under a player `at`, `last` if there was one. Its collider is set anew where
-/// it goes: the game carries a body by a collider's move.
+/// The footing `boxes` under a player `at`, in place of `last` if there was one. It is a new one: the
+/// game carries a body by a collider's move, and this one would go on carrying who it goes after.
 fn put(
     lv: &mut ServerLevel<'_>,
     last: Option<EntityRef>,
     at: [f64; 3],
     boxes: &[Aabb],
 ) -> Option<EntityRef> {
+    if let Some(last) = last {
+        last.remove(&mut *lv.host, RemovalReason::Discarded);
+    }
     let at = [at[0], boxes.first()?[1], at[2]];
-    let footing = match last.filter(|e| lv.host.entity(e.id()).is_some()) {
-        Some(e) => {
-            let _ = e.set_collider(&mut *lv.host, None);
-            e.teleport_to(&mut *lv.host, at, None);
-            e
-        }
-        None => {
-            let spawn = EntitySpawn::new(SpawnBody::General);
-            lv.level.spawn_entity(&mut *lv.host, FOOTING, at, &spawn)?
-        }
-    };
+    let spawn = EntitySpawn::new(SpawnBody::General);
+    let footing = lv.level.spawn_entity(&mut *lv.host, FOOTING, at, &spawn)?;
     let boxes = boxes.iter().map(|b| ColliderBox {
         min: [b[0] - at[0], b[1] - at[1], b[2] - at[2]],
         max: [b[3] - at[0], b[4] - at[1], b[5] - at[2]],
@@ -294,6 +289,22 @@ mod tests {
             || {
                 assert!(still_rides(0.0), "on it");
                 assert!(!still_rides(1.83), "beside it, within its reach");
+            },
+        );
+    }
+
+    /// One that went after its player would carry them each time, ever farther.
+    #[test]
+    fn a_footing_is_never_the_last_one_put_elsewhere() {
+        isolated_assembly(
+            "glue::contraptions::footing::tests::a_footing_is_never_the_last_one_put_elsewhere",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                let first = hold(&mut s.level(), None, [0.5, 64.0, 0.5]);
+                assert!(first.is_some());
+                hold(&mut s.level(), first, [0.5, 65.0, 0.5]).unwrap();
+                assert_eq!(s.spawned, [FOOTING; 2]);
+                assert!(s.teleports.is_empty());
             },
         );
     }

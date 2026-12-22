@@ -353,6 +353,64 @@ Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1661 mod, 
 **Not run:** `./run.sh fuzz check` against a server.
 **Left:** a basin, millstone or chute with an unknown item in it does nothing until it is taken out, and an overflow with one has ten slots for the rest. The potato cannon never wears, while Create's does without a backtank (seen in the code, not part of this change).
 
+## Riders through stutters and on fast lifts (branch `fix/riders-hold`, #1345, #1175, #1194, #1317), in game on Dev `814d486`
+
+The causes, each logged on both sides first:
+
+- After a stutter a structure goes several ticks at once, or back. The carriage next to a rider was met first and threw or dragged them. Now the structure that held them takes them its whole way since its last tick, before any other meets them
+  (`contact::take_along`), sideways, up and down. On a lift going down it also takes them for as long as they stand still while its floor goes from under them, unless they hold a ladder.
+- A client drew pistons and gantries past their end until the server's word came, and a platform that became blocks again left a rider whose client was behind inside or under them. The client now stops them at their end, as Create's does, and the
+  server puts a rider on the blocks where they stood on the platform, beside a wall the platform stopped at.
+- **The kicks for floating:** at 256 rpm the collider under a rider's feet was out of reach of their next move, or of two that came at once. It now reaches higher and goes on inside them. It is a new entity each tick: one that moved carried who
+  walked on the lift away. While another player is close it leaves the inside free for up to 40 ticks, so they can walk through.
+- **The falls to death going down:** the server counted the whole way down as one fall. Create's client ends it each tick they stand; now the server does once they have stood for five ticks. After docking it counts falls again from the first tick
+  they stand on the blocks.
+- **Coming back under load (#1317):** a client that loads makes up for many ticks at once. It put its player on the structure for 10 ticks, which were over before the server had let go of them, forgot where they had been, and gave up on moves the
+  server refused after 40 ticks even as they got nearer. Now it goes on until the server lets go, keeps their way, and gives up only when they get no nearer.
+
+Freezes are SIGSTOP of the game or the server for 0.15 to 1.2 s, 0.5 to 1.6 s apart, drawn anew for each ride. The "stuttering client" runs of #1159 seem to have stopped the script around the game and not the game itself. My own first lift rides with a frozen
+server stopped its wrapper too and are not counted here. Survival, 20 health; "server" is a dedicated server with a joined client. Rides that kept their place, without damage unless said:
+
+| Ride | Main | Fix |
+| --- | --- | --- |
+| Lifts, pistons, gantries, elevators at 256 rpm, standing, server or server and client frozen; **the review's numbers**, on `dab23584` | 6 of 16; 6 dead, 2 kicked | 16 of 16 |
+| The same, final build, 50 ms of delay | | 20 of 20 |
+| Only the pulley, both frozen: 12 rides down and 12 up | | 24 of 24. Before the last commit 45 of 48, 3 hurt by falls, and 1 dead in a round of 16 rides on all of them |
+| Lifts, pistons, gantries, elevators at 256 rpm, standing, client frozen, single player | 5 of 16, 1 of them hurt; 5 dead, 6 off | 60 of 60 |
+| Lifts at 256 rpm, standing, no freezes, server | 2 of 16; 6 kicked, 4 dead, 4 off | not played |
+| Lifts at 128 rpm, standing, no freezes, both | | 16 of 16 |
+| At 256 rpm walking, server | 3 of 12 | 12 of 12 |
+| At 256 rpm walking, single player | 1 of 2 | 10 of 10 |
+| At 256 rpm jumping, server | 2 of 8; 3 kicked, 2 dead, 1 off | 6 of 6, 1 hurt by 3 on the elevator going down |
+| At 64 rpm jumping, server | 6 ways | the same in all 6, also the damage |
+| Train on slopes and bends, standing, also at carriage ends, freezes, server | 28 of 38, 2 off, 8 slid | 39 of 39 |
+| The same, single player | 8 of 12, 1 off, 3 slid | 8 of 8 |
+| Left a moving train and joined again, 100 ms of delay, client and server frozen five times each right after | 7 of 16; 3 off, 6 slid | 20 of 24; 1 off, 3 slid 2 to 13 blocks |
+| Left a lift at 64 and 128 rpm and joined again, 100 to 400 ms of delay or freezes, and rode on to its end | 32 of 56 | 56 of 56 |
+| Walked off a platform 12 blocks up right after it docked, single player and server at 100 ms | 9 damage, 7 of 7 (review) | 9 damage, 9 of 9 |
+| Docking 0.15 over the edge, against a wall, 150 ms | unhurt 7 of 7 (review) | unhurt 4 of 4; `dab23584` hurt 7 of 7 |
+| Walked through a rider at 256 rpm | stopped 0 of 2 (review) | 0 of 3; `dab23584` 2 of 2 |
+
+After a catch-up on the pulley going down, the client let go of its rider 54 of 58 times before the last commit, and 1 of 63 after it.
+
+Walking, sprinting and jumping along the train, and jumping off it, without freezes: as on main, with falls in the same places (up a slope most walkers fall, #1228). The recorded clocks replayed through the engine: standing riders lost 422 to 1 and
+31 to 0 of the two recordings.
+
+**As in Create:** jumping on a platform that goes down fast costs health each time, on main too. `ClientMotionPacket` deals that damage, and the fall counts the platform's way down.
+
+`sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1706 mod, 2110 engine, 77 create-data and 173 fuzz, 0 failed, with main merged. Each part of the rules taken out fails at least one test. The glue's client side (when it calls `take_along`,
+when it puts who comes back, and what it forgets) is only covered by playing.
+
+Not every row is from the final build. The lifts and trains with a frozen server, six of the walks at 256 rpm in each mode, the jumps at 64 rpm and 2 of the 9 walks off after docking were played with everything in. Coming back was
+played before the last two commits, the rest partly on `dab23584`.
+
+**After the second review** (on `10df63e5`, main beside it: 40 of 40 rides at 256 rpm with freezes in place, 2 hurt by falls of 8 on the elevator, cause unknown; trains 8 of 8, main 3 of 8; a lift that turns from up to down in mid way loses its
+rider 2 of 20 times, main 12 of 15): two of the rules did harm where main is right. Who docked 0.1 or more over the platform's edge against the thin side of a closed door or an open trapdoor was put behind it, 7 of 10; they now stay over their
+own structure (`collider::beside`). Who held a ladder of the world with sneak beside a lift was taken down with it, 9 of 9; they now stay (`contact::take_along`). Each has a test that fails without it.
+
+**Not played:** two riders who stand close together on a fast lift for longer than 40 ticks (a test covers their footing), hangs over 1.2 s (#1263), a horse or boat with freezes, who comes back while they hold a walking key. Holding a ladder on a train
+going down a slope still loses the player, on main too (#1228).
+
 ## Curves, riders and seats after a crash (branch `fix/rail-after-crash`, #1316, #1313, #1346), in game on Dev `814d486`
 
 Causes, each seen in game on main `0709520f` first:

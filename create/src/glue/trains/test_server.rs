@@ -413,6 +413,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     /// The motion each entity was given, in order.
     pub(super) motions: Vec<(EntityRef, [f64; 3])>,
+    /// The entities whose fall was reset.
+    pub landed: Vec<EntityRef>,
     pub(in crate::glue) teleports: Vec<EntityRef>,
     /// The entities sent to another level: which, the level's id, where and the look they were given.
     pub(in crate::glue) level_teleports: Vec<Teleport>,
@@ -615,6 +617,7 @@ impl TestServer {
             mounted: None,
             removed: Vec::new(),
             motions: Vec::new(),
+            landed: Vec::new(),
             teleports: Vec::new(),
             level_teleports: Vec::new(),
             respawn: None,
@@ -3755,7 +3758,8 @@ impl LevelSpawningBackendMut for TestServer {
         assert_eq!(spawn.body, SpawnBody::General);
         self.spawned.push(kind.to_owned());
         let rider = EntityRef::new(level.epoch(), 10);
-        assert_eq!(self.rider.replace(rider), None);
+        let last = self.rider.replace(rider);
+        assert!(last.is_none_or(|last| self.removed.iter().any(|(e, _)| *e == last)));
         Some(rider)
     }
 }
@@ -4324,7 +4328,8 @@ impl EntityPhysicsBackendMut for TestServer {
         Ok(())
     }
 
-    fn entity_reset_fall_distance(&mut self, _: EntityRef) -> Result<(), MoveWriteError> {
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError> {
+        self.landed.push(entity);
         Ok(())
     }
 }

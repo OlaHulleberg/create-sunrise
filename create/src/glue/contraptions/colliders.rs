@@ -88,6 +88,15 @@ impl Source {
         }
     }
 
+    /// Whether it is another carriage of the train `other` is one of.
+    pub fn is_fellow(self, other: Source) -> bool {
+        let train = |s| match s {
+            Source::Carriage(train, _) => Some(train),
+            Source::Carrier | Source::Anchor(..) => None,
+        };
+        self != other && train(self).is_some() && train(self) == train(other)
+    }
+
     /// The tick it set off, and where from, as far as the server last told of its motion.
     pub fn set_off(self) -> Option<(i64, Pose)> {
         let Source::Anchor(p, hand) = self else {
@@ -516,8 +525,27 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
     let hi = frames[0].at.map(|v| v + reach);
     let around = lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default();
     let carriers: Vec<u32> = CARRIERS.with_borrow(|c| c.keys().copied().collect());
+    let mut moved = Vec::new();
+    let platform: Vec<_> = boxes
+        .iter()
+        .map(|b| collider::placed_box(b, frames[0].shift, &placed))
+        .collect();
+    // Where the server has a player is where a slow client or connection last had them.
+    for player in lv.players() {
+        let e = player.entity();
+        if let Some(at) = super::rejoin::stands_on(lv, player, carrier.id()) {
+            let to = super::rejoin::beside_blocks(lv, &platform, collider::on_placed(at, &placed));
+            e.teleport_to(&mut *lv.host, to, None);
+            super::rejoin::docks(&mut *lv.host, player, to);
+            moved.push(e);
+        }
+    }
     for e in around {
-        if e == carrier || carriers.contains(&e.id()) || e.is_passenger(&*lv.host) == Some(true) {
+        if e == carrier
+            || moved.contains(&e)
+            || carriers.contains(&e.id())
+            || e.is_passenger(&*lv.host) == Some(true)
+        {
             continue;
         }
         let Some([min, max]) = e.bounding_box(&*lv.host) else {
