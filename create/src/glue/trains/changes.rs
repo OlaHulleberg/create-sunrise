@@ -127,6 +127,8 @@ struct Loose {
     at: (usize, [i32; 2]),
     /// Ticks until it is on disk, once its chunk unloaded with it.
     unloaded: Option<u16>,
+    /// It left the world some other way than with its chunk.
+    gone: bool,
 }
 
 pub(super) fn forget() {
@@ -182,6 +184,7 @@ fn is_out(dim: usize, id: i64, thing: Thing, entity: u128, pos: [i32; 3]) {
             entity,
             at,
             unloaded: None,
+            gone: false,
         });
     });
 }
@@ -199,7 +202,17 @@ fn follow(lv: &mut ServerLevel<'_>) {
             let entity = lv.level.entity_by_uuid(&*lv.host, EntityUuid(o.entity));
             let here = entity.filter(|e| e.level(&*lv.host) == Some(lv.level));
             if let Some(p) = here.and_then(|e| e.position(&*lv.host)) {
+                o.gone = false;
                 o.at = (lv.dim, column(p.map(|v| v.floor() as i32)));
+            }
+            let [x, z] = o.at.1.map(|v| v * 16);
+            if o.unloaded.is_none()
+                && o.at.0 == lv.dim
+                && lv.level.entity_ticking(&*lv.host, [x, 0, z]) == Some(true)
+                && !riding::loaded_anywhere(&*lv.host, o.entity)
+            {
+                // It went while its chunk stayed: that chunk's unload says nothing of it.
+                o.gone = true;
             }
             let Some(left) = o.unloaded.as_mut().filter(|_| counts) else {
                 continue;
@@ -225,7 +238,7 @@ fn follow(lv: &mut ServerLevel<'_>) {
 /// train that were last seen there and aren't in a level any more go with it.
 pub(super) fn entities_unloaded(dim: usize, chunk: [i32; 2]) {
     LOOSE.with_borrow_mut(|l| {
-        for o in l.iter_mut().filter(|o| o.at == (dim, chunk)) {
+        for o in l.iter_mut().filter(|o| o.at == (dim, chunk) && !o.gone) {
             o.unloaded = Some(WRITTEN_TICKS);
         }
     });
@@ -1484,18 +1497,25 @@ mod tests {
         run(test, |s| {
             s.item_entities = Some(Vec::new());
             let there = column([STATION[0], 0, STATION[2]]);
+            // The mob and the item go: with their chunk, or from it, as by a teleport into one
+            // that isn't loaded or into another item's stack.
             let cases = [
-                (97, false, there, (1, 1)),
-                (98, true, [40, 40], (1, 1)),
-                (99, true, there, (0, 0)),
+                (96, true, true, there, (1, 1)),
+                (97, false, false, there, (1, 1)),
+                (98, true, false, [40, 40], (1, 1)),
+                (99, true, false, there, (0, 0)),
             ];
-            for (uuid, gone, chunk, left) in cases {
+            for (uuid, gone, ticks, chunk, left) in cases {
                 let_off(s, uuid);
                 put_right(&mut s.level());
+                if !ticks {
+                    s.not_ticking.insert(there);
+                }
                 if gone {
                     s.mobs.iter_mut().for_each(|m| m.gone = true);
                     s.item_entities = Some(Vec::new());
                 }
+                follow(&mut s.level());
                 entities_unloaded(0, chunk);
                 for _ in 1..WRITTEN_TICKS {
                     put_right(&mut s.level());
@@ -1504,6 +1524,7 @@ mod tests {
                 assert!(schedule_kept(id).is_some(), "it may not be written yet");
                 put_right(&mut s.level());
                 assert_eq!(schedule_kept(id).is_some(), left.1 == 1);
+                s.not_ticking.clear();
                 assert_eq!(left_waiting(s), left, "{uuid}");
                 s.mobs.iter_mut().for_each(|m| m.gone = true);
             }
