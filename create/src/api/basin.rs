@@ -410,12 +410,14 @@ pub enum PressMode {
 pub struct PressState {
     /// `PressingBehaviour.running`: a cycle is under way.
     pub running: bool,
-    /// `PressingBehaviour.runningTicks`: progress through the cycle in ticks, `0` at the top and
-    /// up to [`PRESS_CYCLE`]. At [`PRESS_CYCLE`]` / 2` (`120`) the head is at its lowest.
+    /// `PressingBehaviour.runningTicks`: progress through the cycle in ticks, `0` at the top. At
+    /// [`PRESS_CYCLE`]` / 2` (`120`) the head is at its lowest. A cycle that has ended rests a
+    /// little above [`PRESS_CYCLE`], by up to one step of `tick_speed`.
     pub ticks: i32,
     /// `PressingBehaviour.mode`: what the cycle works on.
     pub mode: PressMode,
-    /// `PressingBehaviour.finished`: the last cycle reached its end.
+    /// `PressingBehaviour.finished`: the last cycle reached its end. Here a new cycle clears it;
+    /// in Java it stays set.
     pub finished: bool,
     /// `MechanicalPressBlockEntity.getKineticSpeed()`: signed RPM, `0.0` when stopped,
     /// overstressed or the game's tick rate is frozen.
@@ -438,17 +440,20 @@ pub fn press_state(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Opt
 /// own block: the head goes down over the block two blocks below the press, which need not be a
 /// Create basin, and the press's own turns move it. Starting a press already running restarts
 /// its cycle from `0` and leaves its basin recipe (`currentRecipe`) as it was; over a block
-/// that is not a `create:basin` the press applies no Create basin recipe and does not stop
-/// itself when it reaches the end.
+/// that is not a `create:basin` the press applies no Create basin recipe, and it stops by itself
+/// at the end of the cycle.
 ///
 /// Call it from the addon block's own tick, with the press's position (two blocks above the
 /// block), after [`press_state`] reports a speed above zero and while it is not running. At the
 /// bottom (`ticks == PRESS_CYCLE / 2`) do the block's processing, and call
-/// [`clear_press_basin`] when the block empties, is removed or survives no other basin.
+/// [`clear_press_basin`] when the block empties or is removed.
+///
+/// As in Java this does not mark the chunk as changed: the cycle is saved with whatever else
+/// changes there, such as the addon block's own contents.
 ///
 /// Server thread only; returns `false` when `pos` is not a loaded mechanical press, the world
 /// isn't open, or called re-entrantly from inside one of Create's callbacks.
-pub fn start_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+pub fn start_press_basin(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
     crate::glue::processing::basin::api_start_press_basin(host, level, pos)
 }
 
@@ -459,11 +464,14 @@ pub fn start_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) 
 ///
 /// Call it with the press's position (two blocks above the block) when an addon basin-like
 /// block under the press empties or is removed. As in Java, the press changes at its next turn,
-/// not during this call.
+/// not during this call, and a cycle started in between is stopped with it.
+///
+/// `block_changed` has no [`ServerHost`]: remember the position there and call this from
+/// `level_tick_post`, as `docs/addon-basin-press.md` shows.
 ///
 /// Server thread only; returns `false` when `pos` is not a loaded mechanical press, the world
 /// isn't open, or called re-entrantly from inside one of Create's callbacks.
-pub fn clear_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+pub fn clear_press_basin(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
     crate::glue::processing::basin::api_clear_press_basin(host, level, pos)
 }
 

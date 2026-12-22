@@ -78,7 +78,7 @@ mod carriage_draw;
 pub(super) mod carts;
 mod changes;
 mod client;
-mod conductor;
+pub(crate) mod conductor;
 pub(super) mod controls;
 mod coupling_draw;
 pub mod curve_pick;

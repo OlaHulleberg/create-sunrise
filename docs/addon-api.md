@@ -12,6 +12,7 @@ See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contrapti
 [fan processing types and air current sources](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
+[train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [settings widgets](addon-settings.md) and [wrench
 items](addon-wrench.md).
@@ -721,6 +722,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
 | `schedule::entries(train_id)` | `Option<Vec<EntryView>>` | `Schedule.entries` (`ScheduleEntry`, `ScheduleInstruction`, `ScheduleWaitCondition`) — owned copies of definition data only |
 | `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
+| `conductors::register_conductor(r, block, ConductorCheckFn, Option<ScheduleUpdateFn>)` | `Result<(), RegisterError>` | `ConductorBlockInteractionBehavior` — an addon block that conducts a train beside controls, takes Create's conductor clicks (hand over, continue, take back a schedule) and may update its own state on the carriage when a click gives or takes one (`ScheduleUpdate`) |
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
@@ -786,6 +788,20 @@ Create, which charges only for stations, signals and other trains. A new cost is
 their way keep their path. A point that switches often should answer cost 0 rather than `None`: only a point coming or
 going builds the graph again. Points stay on the graph while unloaded, are saved with the railway, keep their place
 from points placed later and turn with structures. See [Railway edge points](addon-edge-points.md).
+
+`conductors::register_conductor` makes an addon block a train conductor where its
+`ConductorCheckFn` accepts the state: it counts beside train controls on a carriage and drives it
+as a lit blaze burner does, and its carriage clicks run Create's conductor interactions (hand a
+held `create:schedule` over, continue a paused train, take the schedule back with an empty hand,
+with the messages, sounds and advancement). Its optional `ScheduleUpdateFn` is
+`ConductorBlockInteractionBehavior.onScheduleUpdate`: called with `has_schedule` true before a
+click hands a schedule over and false after a click takes one back, returning a state of the same
+block to put on the carriage (synced to clients with the carriage's blocks, saved with the train)
+or `None` to leave it. `is_valid` runs on the server when a carriage is assembled (the count is saved with the train) and on
+each click, and must be pure; a panic in either callback drops the whole conductor registration
+until restart, as elsewhere in this API. A state its predicate refuses takes the ordinary
+movement-interaction or storage click path on a carriage. See
+[Train conductors](addon-conductor-interactions.md).
 
 `bogeys::register_bogey` makes an addon block a bogey of its own wheel radius and wheel point spacing (finite, from
 1/16 up to 4 and 8 blocks), and `bogeys::register_style` a style naming its block for each `Size`. A station assembles

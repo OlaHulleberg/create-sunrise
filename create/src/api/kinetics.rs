@@ -715,7 +715,7 @@ fn read_dim<R>(dim: usize, f: impl FnOnce(&Kinetics) -> Option<R>) -> Option<R> 
 
 /// `speed`, or 0 while the game's ticking is frozen, as `KineticBlockEntity.getSpeed` reads
 /// `level.tickRateManager().isFrozen()` (still frozen during `/tick step`).
-fn unless_frozen(host: &dyn ServerHost, speed: f32) -> f32 {
+pub(crate) fn unless_frozen(host: &dyn ServerHost, speed: f32) -> f32 {
     if host.tick_rate_is_frozen().unwrap_or(false) {
         0.0
     } else {
