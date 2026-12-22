@@ -15678,6 +15678,45 @@ mod tests {
         assert!(w.dims[0].running_fans.contains(&fan));
     }
 
+    #[test]
+    fn an_addon_answer_for_a_create_block_removes_the_stale_addon_entry() {
+        use crate::kinetics::Dir;
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:creative_motor", vec![("facing", "north")]),
+            ("create:encased_fan", vec![("facing", "north")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (motor, fan) = ([0, 8, 1], [0, 8, 0]);
+        w.block_changed(0, fan, 0, 11);
+        w.block_changed(0, motor, 0, 10);
+        w.set_motor(0, motor, 64.0);
+        w.tick(0, &mut Vec::new());
+        assert!(w.dims[0].running_fans.contains(&fan));
+        w.dims[0].addon_fans.insert(fan);
+        w.set_addon_air_source(0, fan, Some((Dir::East, 128.0, None)));
+        assert!(!w.dims[0].addon_fans.contains(&fan));
+        // The Create fan there still follows its motor.
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -32.0,
+                ..old
+            },
+        );
+        let before = w.dims[0].fans[&fan].speed;
+        w.flush_kinetic_callbacks(0);
+        let f = &w.dims[0].fans[&fan];
+        assert_eq!(f.speed, w.dims[0].kinetics.speed(fan).unwrap());
+        assert_ne!(f.speed, before);
+        assert!(w.dims[0].running_fans.contains(&fan));
+    }
+
     /// The level's walk of one tick, the host looking at a wheel's flow (`flow`) and recording
     /// the turns it was given.
     fn walk_with_flow(w: &mut CreateWorld, flow: i32) -> Vec<EntityTurn> {

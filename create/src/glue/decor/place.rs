@@ -9,8 +9,9 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, creative, dir, flag, girders, prop, with, with_props};
 use crate::platform::{
-    BlockFace, BlockState, HostBlockStates, ItemPart, ItemStack, LevelHost, OnBlockPlacedByEvent,
-    PlayerRef, Registrar, ServerHost, StateForPlacementEvent, Text,
+    BlockFace, BlockState, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
+    LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar, ServerHost, StateForPlacementEvent,
+    Text, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::decor;
@@ -39,6 +40,41 @@ pub(super) fn register(r: &mut dyn Registrar) {
         let item = r.item_key(&format!("create:{}", block.name()));
         r.item_part(item, Placed);
     }
+    register_nozzle_item(r);
+}
+
+/// Registers the nozzle item's server-side ask of the source behind its placement.
+pub(crate) fn register_nozzle_item(r: &mut dyn Registrar) {
+    let item = r.item_key("create:nozzle");
+    r.item_part(item, NozzleItem);
+}
+
+/// A nozzle item used on a block: on the server, asks the addon source behind the placement
+/// for its current before [`Placement`] decides, as its placement hook only has a `LevelHost`.
+struct NozzleItem;
+
+#[crate::platform::sunrise_part]
+impl ItemPart for NozzleItem {
+    fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(host) = host else {
+            return None;
+        };
+        let player = crate::glue::player_of(&*host, event.player)?;
+        let dimension = super::player_dimension(&*host, player)?;
+        let lv = ServerLevel::new(host, &dimension)?;
+        let face = event.face;
+        let behind = [
+            event.pos[0] - face[0],
+            event.pos[1] - face[1],
+            event.pos[2] - face[2],
+        ];
+        // Placing against the clicked block puts the nozzle's back on it; replacing the
+        // clicked block puts the nozzle's back on the block before it.
+        for pos in [event.pos, behind] {
+            crate::glue::processing::ask_registered_air_source(&lv, pos);
+        }
+        None
+    }
 }
 
 fn axis_name(a: Axis) -> &'static str {
@@ -63,8 +99,9 @@ struct Placement;
 
 impl Placement {
     /// The nozzle `state` placed on `clicked` face: only on the front of an air current source
-    /// facing the same way. `dimension` and `p` locate the block behind. `None` leaves the answer
-    /// to the server (an addon source whose callback a client cannot ask).
+    /// facing the same way. `dimension` and `p` locate the block behind. A client predicts
+    /// refusal for an addon source (whose callback it cannot ask); the server decides and places
+    /// it.
     fn nozzle(
         &self,
         level: &dyn LevelHost,
@@ -86,7 +123,7 @@ impl Placement {
                 .and_then(|state| level.state_block(state))
                 .is_some_and(|block| crate::api::fan::air_source_of(block).is_some());
             if addon_source && !server {
-                return None;
+                return Some(None);
             }
             if addon_source {
                 crate::glue::world::known_level_index(dimension)
@@ -152,8 +189,8 @@ impl crate::platform::BlockPart for Placement {
             // `NozzleBlock.getStateForPlacement`: facing the clicked face; `canSurvive`: only on
             // the front of an air current source facing the same way: an encased fan's state,
             // or another mod's registered source, whose facing the engine last asked its
-            // callback for (`None` is no source there). A client cannot ask that callback: it
-            // leaves the answer to the server.
+            // callback for (`None` is no source there). A client cannot ask that callback, so
+            // it predicts refusal and leaves the answer to the server.
             Block::Nozzle => {
                 let o = clicked.offset();
                 let p = [c.pos.x - o[0], c.pos.y - o[1], c.pos.z - o[2]];
@@ -366,11 +403,84 @@ mod tests {
                     assert_eq!(place(Dir::East, true), Some(Some(nozzle_east)));
                     // Anywhere else is refused.
                     assert_eq!(place(Dir::North, true), Some(None));
-                    // On a client the callback cannot be asked: the server decides.
-                    assert_eq!(place(Dir::East, false), None);
+                    // On a client the callback cannot be asked: it predicts refusal and the
+                    // server decides.
+                    assert_eq!(place(Dir::East, false), Some(None));
                     // No source now: refused.
                     with_world(|w| w.set_addon_air_source(0, SOURCE, None));
                     assert_eq!(place(Dir::East, true), Some(None));
+                });
+            },
+        );
+    }
+
+    /// A nozzle placed by hand on an addon source that has not been asked yet: the item's
+    /// server-side use asks the source before the placement hook decides.
+    #[test]
+    fn a_nozzle_placed_by_hand_on_an_unasked_source_asks_it_first() {
+        isolated_assembly(
+            "glue::decor::place::tests::a_nozzle_placed_by_hand_on_an_unasked_source_asks_it_first",
+            || {
+                use crate::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
+                use crate::glue::trains::test_server::TestServer;
+                use crate::platform::{BlockHit, Hand};
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static ASKS: AtomicU32 = AtomicU32::new(0);
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    ASKS.fetch_add(1, Ordering::Relaxed);
+                    Some(AirCurrentSource::new(Direction::East, 64.0))
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                let (mut server, world) =
+                    TestServer::with_extra_states_and_items(&extra, &["create:nozzle"], |r| {
+                        r.block_key("mymod:electric_fan");
+                        register_nozzle_item(r);
+                    });
+                const PLAYER: u128 = 1;
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                server.join(PLAYER);
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                let stack = server.stack("create:nozzle", 1);
+                let nozzle = server.state("create:nozzle[facing=north]");
+                let nozzle_east = server.state("create:nozzle[facing=east]");
+                with_test_world(world, || {
+                    let face = [1, 0, 0];
+                    let mut result = None;
+                    crate::platform::dispatch_use_on(
+                        HostSide::Server(&mut server),
+                        crate::platform::__private::UseOnCall {
+                            stack: &stack,
+                            pos: SOURCE,
+                            face,
+                            hand: Hand::Main,
+                            hit: BlockHit::new([0.5, 64.5, 0.5], face, false),
+                            player: PLAYER,
+                            player_entity_id: 0,
+                            result: &mut result,
+                        },
+                    );
+                    assert_eq!(result, None);
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 1);
+                    let view = server.level_view();
+                    let place = |facing: Dir, server_side: bool| {
+                        Placement.nozzle(
+                            &view,
+                            server_side,
+                            "minecraft:overworld",
+                            SOURCE,
+                            nozzle,
+                            facing,
+                        )
+                    };
+                    assert_eq!(place(Dir::East, true), Some(Some(nozzle_east)));
+                    assert_eq!(place(Dir::North, true), Some(None));
+                    assert_eq!(place(Dir::East, false), Some(None));
                 });
             },
         );

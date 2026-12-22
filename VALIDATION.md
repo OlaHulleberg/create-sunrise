@@ -339,42 +339,54 @@ their column, cannot replace a Create block (including an `acts_as` alias), igno
 and share Create's current processing, item processing on loose items/depots/belts, entity pushing and
 client `create:air` sync. Nozzles on their front work with the source's speed, pushing direction and own
 `getMaxDistance` (or the fan distance without one, through `fan::reach`): `NozzleBlock.canSurvive` accepts a
-registered source facing the nozzle's way, placement on a client defers a registered source behind it to
-the server, and `NozzleBlockEntity.calcRange` uses the source's reach. A source answered as speed 0 is off:
-it keeps its place and facing, stays out of `running_fans`, holds its nozzle and blows nothing; it takes one
-final turn to clear its current and let its nozzle go once. `None` is no source there and holds no nozzle.
-Addon sources earn no fan advancements (including loose items and depot/belt handlers). Block
-placement/state changes and breaks are noticed in the top-level `block_changed` hook (removal stops the
-current at once, placement/change queues a check); `chunk_load` scans the chunk's block entities for
-registered air sources so a source with a block entity resumes after unload/reload; blocks without a block
-entity need `refresh_air_source` on load, as documented in `docs/addon-fan.md` and `docs/addon-api.md`.
-`AIR_SOURCE_CHECKS` is a set, avoiding quadratic `/fill` checks, and `set_addon_air_source` clears a stale
-`addon_fans` entry before its Create-block early return.
+registered source facing the nozzle's way, client placement predicts refusal (`Some(None)`, keeping the
+stack in hand) while the server decides, and `NozzleBlockEntity.calcRange` uses the source's reach. A source
+answered as speed 0 is off: it keeps its place and facing, stays out of `running_fans`, holds its nozzle and
+blows nothing; it takes one final turn to clear its current and let its nozzle go once. `None` is no source
+there and holds no nozzle. A server-side nozzle item use (`use_on`) asks the registered source behind
+the placement before the placement hook decides, and `check_nozzles` asks an unasked registered source
+before deciding; a source's facing change queues a nozzle check on its old face. Addon sources earn no
+fan advancements (including loose items and depot/belt handlers). Block placement/state changes and
+breaks are noticed in the top-level `block_changed` hook (removal stops the current at once,
+placement/change queues a check); `chunk_load` scans the chunk's block entities for registered air
+sources so a source with a block entity resumes after unload/reload; a block without a block entity
+needs `refresh_air_source` on load (a nozzle placed on it or checked after a neighbour change asks it),
+as documented in `docs/addon-fan.md` and `docs/addon-api.md`. `AIR_SOURCE_CHECKS` is a set, avoiding
+quadratic `/fill` checks, and `set_addon_air_source` clears a stale `addon_fans` entry before its
+Create-block early return.
 
-Checks on this worktree at main `0be01410` (Rust 1.99.1; Dev `814d486`), after review fixes: `create/` fmt,
-clippy (`--all-targets --locked -- -D warnings`), test --locked (1602 passed, 4 doctests passed, 8 ignored)
-and `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
-(`--locked`, 2073 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked
--- -D warnings`) and tests (`--release --locked`, 173 + 1 passed); `create-data` and generated data are
-untouched and were not rerun. Tests cover API id/namespace validation and the builder (`api::fan::tests`),
-reach/flow-direction/signed-speed for every face and non-finite/zero values (`engine::fan::tests`),
-`addon_fans` turns, stopping/off semantics, created-block protection, chunk unload, rebuild timing and
-kinetic-speed exclusion (`engine::world::tests`), nozzle reach from a source's own `getMaxDistance`
-(`engine::nozzle::tests`), and glue tests for current reach and client encoding, catalyst direction East
-when pushing and West when pulling, state-change and break stopping, unload/reload through the block
-entity, a stray refresh, a panicking callback being dropped and registering again, off/removal nozzle
-behavior including its reach and letting go once (`glue::processing::fan::tests`), and nozzle placement on
-an off addon source, wrong sides, client deferral and removal (`glue::decor::place::tests`); another checks
-block changes and refreshes do nothing with no registered sources. For the review, each of the three
-advancement guards (fan turn, depot/belt handler, loose item) and both kinetic-speed guards
+Checks on this worktree at main `0be01410` (Rust 1.99.1; Dev `814d486`), after second review fixes:
+`create/` fmt, clippy (`--all-targets --locked -- -D warnings`), test --locked (1605 passed, 4 doctests
+passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D
+warnings`) and tests (`--locked`, 2074 + 1 passed); `tools/create-fuzz/rust` fmt, clippy
+(`--release --all-targets --locked -- -D warnings`) and tests (`--release --locked`, 173 + 1 passed);
+`create-data` and generated data are untouched and were not rerun. Tests cover API id/namespace validation
+and the builder (`api::fan::tests`), reach/flow-direction/signed-speed for every face and non-finite/zero
+values (`engine::fan::tests`), `addon_fans` turns, stopping/off semantics, created-block protection, stale
+addon-entry removal on a Create block, chunk unload, rebuild timing and kinetic-speed exclusion
+(`engine::world::tests`), nozzle reach from a source's own `getMaxDistance` (`engine::nozzle::tests`), and
+glue tests for current reach and client encoding, catalyst direction East when pushing and West when
+pulling, state-change and break stopping, unload/reload through a block entity, a stray refresh, a
+panicking callback being dropped and registering again, off/removal nozzle behavior including its reach
+and letting go once, an unasked source asked before a nozzle check (on, off and `None`), and a source
+turning to drop the nozzle on its old face (`glue::processing::fan::tests`), and nozzle placement on an
+off addon source, wrong sides, client refusal keeping the stack, removal, and server-side hand placement
+on an unasked source asking it first (`glue::decor::place::tests`); another checks block changes and
+refreshes do nothing with no registered sources. For the first review, each of the three advancement
+guards (fan turn, depot/belt handler, loose item) and both kinetic-speed guards
 (`restore_kinetic_state`, `flush_kinetic_callbacks`) was removed in turn; each removal fails its named
-test. The `TestServer` gained a no-fluid `LevelFluidsBackend` and a `level_block_entities` read for these
-tests.
+test. For the second review, removing the old-face queue check, the early `addon_fans` removal, the
+`check_nozzles` ask, the nozzle item's `use_on` ask, or the client `Some(None)` each fails its named
+test. The `TestServer` gained a no-fluid `LevelFluidsBackend` and a `level_block_entities` read for
+these tests.
 
 The in-game build predates the rebase onto main `0be01410`; every branch hunk is unchanged by the
 rebase, which only brought in three upstream train and contraption commits. The in-game probe below also
-predates the review fixes: the new nozzle, off-source, advancement and kinetic-speed behavior was verified
-by the unit tests above and was not played again in game.
+predates the review fixes. On head `025154b6`, the second review played the first review's fixes in
+survival, single player and a server with a joined client: nozzles on sources on and off, by state and
+block-entity data, with custom reach 35 and default reach, staying or dropping on source replacement or
+removal, and no advancements. That play found the two faults fixed here (a refused nozzle's client stack
+and a nozzle on an unasked source); both are unit-tested and were not replayed in game by us.
 
 In game on build `native-814d486-a969d6d2f074`, single-player creative world `FanProbeSP` (temporary
 uncommitted `fanprobe` mod declaring three `minecraft:stone`-templated blocks with `facing` and
@@ -401,12 +413,11 @@ away to `[900, 71, 900]` let the `[500, 71, 500]` chunk unload (no callbacks whi
 of its air current source `fanprobe:broken`, and the callback count stayed at one over the next 3 s.
 The client ran without errors and quit with no crash report.
 
-Not tested in game: a direct `refresh_air_source` call after block-entity data changes (unit-tested),
-an addon block without a block entity reloading its column (documented to need refresh), an addon block
-`acts_as` a Create fan (engine-tested), nozzle reach/off/hold/release behavior and advancement exclusion
-on an addon source (unit-tested after review; not replayed), evidence of air particles/wind sound on the
-client beyond the current being received and pushing the player, a dedicated server with a joined client,
-and `./run.sh fuzz check` against a running server.
+Not tested in game: the second review's two fixes (client refused-nozzle stack and unasked-source
+placement/check; unit-tested), a direct `refresh_air_source` call after block-entity data changes
+(unit-tested), an addon block `acts_as` a Create fan (engine-tested), evidence of air particles/wind sound
+on the client beyond the current being received and pushing the player, and `./run.sh fuzz check` against
+a running server.
 
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
 

@@ -351,6 +351,18 @@ fn ask_air_source(lv: &ServerLevel<'_>, pos: [i32; 3]) {
     with_world(|w| w.set_addon_air_source(lv.dim, pos, answer));
 }
 
+/// Asks the registered air source at `pos` for its current now, when the block there is one.
+/// A placement or nozzle check calls this when the source has not been asked yet.
+pub(crate) fn ask_registered_air_source(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let registered = lv
+        .block_state(pos)
+        .and_then(|state| lv.host.block_state_string(state))
+        .is_some_and(|text| addon::air_source_of(states::split(&text).0).is_some());
+    if registered {
+        ask_air_source(lv, pos);
+    }
+}
+
 /// The source facing of another mod's air source at `pos` in `dim`, as the engine last asked
 /// it: `None` when it answered no source there (or has not been asked yet).
 pub(crate) fn addon_source_facing(dim: usize, pos: [i32; 3]) -> Option<Dir> {
@@ -493,7 +505,12 @@ fn check_nozzles(lv: &mut ServerLevel<'_>) {
             let text = lv.host.block_state_string(state)?;
             let (block, _) = states::split(&text);
             addon::air_source_of(block)?;
-            addon_source_facing(dim, behind)
+            addon_source_facing(dim, behind).or_else(|| {
+                // A source without a block entity may not have been asked since its column
+                // loaded, or its mod has not refreshed it: ask it now, then decide.
+                ask_air_source(lv, behind);
+                addon_source_facing(dim, behind)
+            })
         });
         if !nozzle::survives(facing, fan) {
             lv.destroy_block(pos, true);
@@ -2928,6 +2945,167 @@ mod tests {
                         Some(server.state(AIR)),
                         "no source does not hold a nozzle"
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_nozzle_on_an_unasked_source_asks_it_before_deciding() {
+        isolated_assembly(
+            "glue::processing::fan::tests::a_nozzle_on_an_unasked_source_asks_it_before_deciding",
+            || {
+                use crate::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
+                use crate::glue::trains::test_server::{AIR, TestServer};
+                use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+                static MODE: AtomicU8 = AtomicU8::new(0);
+                static ASKS: AtomicU32 = AtomicU32::new(0);
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    ASKS.fetch_add(1, Ordering::Relaxed);
+                    match MODE.load(Ordering::Relaxed) {
+                        0 => Some(AirCurrentSource::new(Direction::East, 64.0)),
+                        1 => Some(AirCurrentSource::new(Direction::East, 0.0)),
+                        _ => None,
+                    }
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                });
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                const NOZZLE: [i32; 3] = [1, 64, 0];
+                const NOZZLE_EAST: &str = "create:nozzle[facing=east]";
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                server.place(NOZZLE, NOZZLE_EAST);
+                let nozzle_state = server.state(NOZZLE_EAST);
+                let air = server.state(AIR);
+                with_test_world(world, || {
+                    let nozzle_id = states::id(nozzle_state).unwrap();
+                    with_world(|w| {
+                        w.apply_block_change(0, NOZZLE, 0, nozzle_id, false);
+                        w.dims[0]
+                            .nozzles
+                            .insert(NOZZLE, nozzle::Nozzle::new(Dir::East));
+                        w.dims[0].nozzle_checks.clear();
+                    });
+                    let queue_check = || {
+                        with_world(|w| w.dims[0].nozzle_checks.push(NOZZLE));
+                    };
+                    let unask = || {
+                        with_world(|w| {
+                            w.dims[0].fans.remove(&SOURCE);
+                            w.dims[0].addon_fans.remove(&SOURCE);
+                            w.dims[0].running_fans.remove(&SOURCE);
+                        });
+                    };
+
+                    // The source has never answered: a neighbour check must ask it, not
+                    // break a nozzle on a working (on) source.
+                    queue_check();
+                    begin_tick(&mut server.level());
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 1);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].fans[&SOURCE].facing),
+                        Some(Some(Dir::East))
+                    );
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+
+                    // An off source also holds its nozzle once asked.
+                    unask();
+                    MODE.store(1, Ordering::Relaxed);
+                    queue_check();
+                    begin_tick(&mut server.level());
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 2);
+                    assert_eq!(
+                        with_world(|w| {
+                            let f = &w.dims[0].fans[&SOURCE];
+                            Some((f.facing, f.speed))
+                        }),
+                        Some(Some((Some(Dir::East), 0.0)))
+                    );
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+
+                    // No source there now: once asked, the nozzle goes.
+                    unask();
+                    MODE.store(2, Ordering::Relaxed);
+                    queue_check();
+                    begin_tick(&mut server.level());
+                    assert_eq!(ASKS.load(Ordering::Relaxed), 3);
+                    assert!(with_world(|w| !w.dims[0].fans.contains_key(&SOURCE)).unwrap_or(false));
+                    assert_eq!(server.blocks.get(&NOZZLE).copied(), Some(air));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_nozzle_on_the_old_face_goes_when_a_source_turns() {
+        isolated_assembly(
+            "glue::processing::fan::tests::a_nozzle_on_the_old_face_goes_when_a_source_turns",
+            || {
+                use crate::api::fan::{
+                    AirCurrentSource, AirSourceQuery, refresh_air_source, register_air_source,
+                };
+                use crate::glue::trains::test_server::{AIR, TestServer};
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static NORTH: AtomicBool = AtomicBool::new(false);
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    let facing = if NORTH.load(Ordering::Relaxed) {
+                        Direction::North
+                    } else {
+                        Direction::East
+                    };
+                    Some(AirCurrentSource::new(facing, 64.0))
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push(("mymod:electric_fan[powered=true]", 0));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                });
+                const SOURCE: [i32; 3] = [0, 64, 0];
+                const NOZZLE: [i32; 3] = [1, 64, 0];
+                const NOZZLE_EAST: &str = "create:nozzle[facing=east]";
+                server.place(SOURCE, "mymod:electric_fan[powered=true]");
+                server.place(NOZZLE, NOZZLE_EAST);
+                let nozzle_state = server.state(NOZZLE_EAST);
+                let air = server.state(AIR);
+                with_test_world(world, || {
+                    let nozzle_id = states::id(nozzle_state).unwrap();
+                    with_world(|w| {
+                        w.apply_block_change(0, NOZZLE, 0, nozzle_id, false);
+                        w.dims[0]
+                            .nozzles
+                            .insert(NOZZLE, nozzle::Nozzle::new(Dir::East));
+                    });
+                    let level = server.level().level;
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert_eq!(server.blocks[&NOZZLE], nozzle_state);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].fans[&SOURCE].facing),
+                        Some(Some(Dir::East))
+                    );
+
+                    // Turning the source makes the old front a neighbour check: its nozzle goes.
+                    NORTH.store(true, Ordering::Relaxed);
+                    refresh_air_source(&server, level, SOURCE);
+                    begin_tick(&mut server.level());
+                    assert_eq!(
+                        with_world(|w| w.dims[0].fans[&SOURCE].facing),
+                        Some(Some(Dir::North))
+                    );
+                    assert_eq!(server.blocks.get(&NOZZLE).copied(), Some(air));
                 });
             },
         );

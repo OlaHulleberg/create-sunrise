@@ -293,7 +293,8 @@ static ANY_SOURCE: AtomicBool = AtomicBool::new(false);
 /// fine). Registering a block again replaces its callback.
 ///
 /// `source` is asked when the block is placed or its state changes, when its block entity's
-/// column loads, on [`refresh_air_source`], and each time the current is looked at again (every
+/// column loads, on [`refresh_air_source`], when a nozzle is placed against it or checked in
+/// front of it before it has been asked, and each time the current is looked at again (every
 /// `fanBlockCheckRate`, 31 ticks while it blows). A block that acts as one of Create's blocks is
 /// that block, not an air source.
 pub fn register_air_source(

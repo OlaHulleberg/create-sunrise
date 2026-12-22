@@ -141,7 +141,7 @@ register_air_source("example:electric_fan", electric_fan).unwrap();
   its column unloading takes it too. After a change Create can't see, such as power or speed kept
   in your block entity, call `refresh_air_source(host, level, pos)`: the block is asked again
   before its level's next tick. A block without a block entity also needs that call when its
-  column loads.
+  column loads; placing a nozzle on it or a nozzle neighbour change asks it first.
 - The query has the server, level, position, state, its properties (`property`) and the block
   entity's saved data (`data`, empty without one). The callback runs on the server and must not
   write to the world.
