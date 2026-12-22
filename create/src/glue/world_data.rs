@@ -98,18 +98,23 @@ impl WorldData {
     /// Writes it from whichever level the server is in. False when it was not written: what the
     /// file held stays, and the caller saves again.
     pub(super) fn save(&self, host: &dyn ServerHost, data: Compound) -> bool {
-        let Some(dir) = folder(host) else {
-            return false;
-        };
-        write(&dir, self.file, data)
-            .inspect_err(|e| {
-                log::error!(
-                    "create: {} can't be saved: {e}",
-                    dir.join(self.file).display()
-                );
-            })
-            .is_ok()
+        write_file(host, self.file, data)
     }
+}
+
+/// What `file` of the world's folder holds. None when no world is open.
+pub(super) fn read_file(host: &dyn ServerHost, file: &str) -> Option<io::Result<Option<Compound>>> {
+    Some(read(&folder(host)?, file))
+}
+
+/// Writes `file` of the world's folder; whether it was written.
+pub(super) fn write_file(host: &dyn ServerHost, file: &str, data: Compound) -> bool {
+    let Some(dir) = folder(host) else {
+        return false;
+    };
+    write(&dir, file, data)
+        .inspect_err(|e| log::error!("create: {} can't be saved: {e}", dir.join(file).display()))
+        .is_ok()
 }
 
 fn folder(host: &dyn ServerHost) -> Option<PathBuf> {

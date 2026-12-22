@@ -19,6 +19,7 @@ mod board;
 mod commands;
 mod crank;
 mod ghost;
+mod hover;
 mod hud;
 mod item_use_overrides;
 mod placement;
@@ -64,6 +65,7 @@ impl Subsystem for Interaction {
     fn client_reset(&self) {
         board::reset();
         placement::reset();
+        hover::reset();
     }
 
     fn world_closed(&self) {
@@ -111,6 +113,7 @@ impl Subsystem for Interaction {
     ) -> bool {
         match channel {
             values::VALUE_SETTINGS => values::value_settings_from_client(host, player, data),
+            hover::CHANNEL => hover::from_client(host, player, data),
             _ => return false,
         }
         true
@@ -120,6 +123,7 @@ impl Subsystem for Interaction {
         match channel {
             VALUE => board::values_from_server(data),
             placement::CHANNEL => placement::from_server(data),
+            hover::CHANNEL => hover::from_server(data),
             _ => return false,
         }
         true
@@ -129,6 +133,7 @@ impl Subsystem for Interaction {
         board::tick(host);
         value_text::tick(host);
         placement::tick();
+        hover::tick(host);
     }
 
     /// The block looked at is drawn each frame while it shows its value box's number.

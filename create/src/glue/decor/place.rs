@@ -9,7 +9,7 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, creative, dir, flag, girders, prop, with, with_props};
 use crate::platform::{
-    BlockFace, BlockState, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
+    BlockFace, BlockState, Hand, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
     LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar, ServerHost, SoundSource,
     StateForPlacementEvent, Text, UseOnEvent,
 };
@@ -54,12 +54,19 @@ pub(crate) fn register_nozzle_item(r: &mut dyn Registrar) {
 /// for its current before [`Placement`] decides, as its placement hook only has a `LevelHost`.
 struct NozzleItem;
 
+thread_local! {
+    /// The player who last used a nozzle on a block, and the hand it was in: the notice of the
+    /// placement that follows names only the player.
+    static USED: std::cell::Cell<Option<(u128, Hand)>> = const { std::cell::Cell::new(None) };
+}
+
 #[crate::platform::sunrise_part]
 impl ItemPart for NozzleItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
             return None;
         };
+        USED.set(Some((event.player, event.hand)));
         let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = super::player_dimension(&*host, player)?;
         let lv = ServerLevel::new(host, &dimension)?;
@@ -77,9 +84,10 @@ impl ItemPart for NozzleItem {
         None
     }
 
-    /// The placer's client predicted a refusal on an addon source, so it hasn't played the place
-    /// sound, and the game leaves the placer out of its own.
+    /// The placer's client predicted a refusal on an addon source, so it has neither swung the
+    /// hand nor played the place sound, and the game leaves the placer out of its own.
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let used = USED.take();
         let o = dir_of(event.face).offset();
         let behind = [0, 1, 2].map(|i| event.pos[i] - o[i]);
         let on_addon_source = event
@@ -90,9 +98,15 @@ impl ItemPart for NozzleItem {
         let Some(player) = event.placer.filter(|_| on_addon_source) else {
             return;
         };
-        if !crate::glue::is_fake(&*host, player)
-            && let Some(sound) = host.block_states().sound(event.state)
+        if crate::glue::is_fake(&*host, player) {
+            return;
+        }
+        if let Some((_, hand)) = used.filter(|(user, _)| *user == player.uuid())
+            && let Some(living) = host.living(player.entity())
         {
+            living.swing(host, hand, true);
+        }
+        if let Some(sound) = host.block_states().sound(event.state) {
             let _ = player.play_sound(
                 host,
                 sound.place.as_str(),
@@ -497,14 +511,16 @@ mod tests {
     /// The game leaves the placer out of the place sound, which their client plays itself, but
     /// not on an addon source, where it predicted a refusal: the server plays it to them.
     #[test]
-    fn the_placer_hears_a_nozzle_placed_on_an_addon_source() {
+    fn the_placer_hears_a_nozzle_placed_on_an_addon_source_and_swings() {
         isolated_assembly(
-            "glue::decor::place::tests::the_placer_hears_a_nozzle_placed_on_an_addon_source",
+            "glue::decor::place::tests::the_placer_hears_a_nozzle_placed_on_an_addon_source_and_swings",
             || {
                 use crate::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
                 use crate::glue::trains::test_server::TestServer;
-                use crate::platform::__private::OnBlockPlacedByCall;
-                use crate::platform::{BlockSoundType, BlockSoundTypeIdentity, SoundEventKey};
+                use crate::platform::__private::{OnBlockPlacedByCall, UseOnCall};
+                use crate::platform::{
+                    BlockHit, BlockSoundType, BlockSoundTypeIdentity, SoundEventKey,
+                };
                 fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
                     Some(AirCurrentSource::new(Direction::East, 64.0))
                 }
@@ -537,19 +553,40 @@ mod tests {
                     fall: event("fall"),
                 });
                 let stack = server.stack("create:nozzle", 1);
+                server.act(PLAYER, Some(&stack));
                 let nozzle = "create:nozzle[facing=east]";
                 let state = server.state(nozzle);
                 server.place(NOZZLE, nozzle);
                 let level = server.level().level;
                 let placer = crate::glue::player_of(&server, PLAYER);
                 with_test_world(world, || {
-                    for (behind, by, heard) in [
-                        ("mymod:electric_fan[powered=true]", placer, true),
-                        ("mymod:electric_fan[powered=true]", None, false),
-                        (fan, placer, false),
+                    let source = "mymod:electric_fan[powered=true]";
+                    for (behind, by, used, heard) in [
+                        (source, placer, Some(Hand::Main), true),
+                        (source, placer, Some(Hand::Off), true),
+                        // Placed again with no use of it: nobody swings.
+                        (source, placer, None, true),
+                        (source, None, Some(Hand::Main), false),
+                        (fan, placer, Some(Hand::Main), false),
                     ] {
                         server.place([0, 64, 0], behind);
                         server.player_sounds.clear();
+                        server.swings.clear();
+                        if let Some(hand) = used {
+                            crate::platform::dispatch_use_on(
+                                HostSide::Server(&mut server),
+                                UseOnCall {
+                                    stack: &stack,
+                                    pos: [0, 64, 0],
+                                    face: [1, 0, 0],
+                                    hand,
+                                    hit: BlockHit::new([1.0, 64.5, 0.5], [1, 0, 0], false),
+                                    player: PLAYER,
+                                    player_entity_id: 0,
+                                    result: &mut None,
+                                },
+                            );
+                        }
                         crate::platform::dispatch_on_block_placed_by(
                             &mut server,
                             OnBlockPlacedByCall {
@@ -565,6 +602,8 @@ mod tests {
                         let expected = heard.then(|| (PLAYER, "mymod:place".to_owned()));
                         let expected: Vec<_> = expected.into_iter().collect();
                         assert_eq!(server.player_sounds, expected, "{behind}");
+                        let swung = used.filter(|_| heard).map(|hand| (hand, true));
+                        assert_eq!(server.swings, Vec::from_iter(swung), "{behind}");
                     }
                 });
             },
