@@ -66,8 +66,15 @@ fn is_toolbox(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 }
 
 fn stored(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<Option<ItemStack>> {
-    lv.slots(pos, tb::STORED)
+    crate::glue::logistics::items::slots(lv, pos, tb::STORED as u32)
         .unwrap_or_else(|| vec![None; tb::STORED])
+}
+
+/// Whether a compartment, its first slot `first`, holds an item the game doesn't know: packing it
+/// would erase that one.
+fn holds_unknown(host: &dyn Host, entity: BlockEntityRef, first: usize) -> bool {
+    (first..first + STACKS_PER_COMPARTMENT)
+        .any(|i| super::stacks::holds_unknown(host, entity, i as u32))
 }
 
 /// What the compartment rule reads of an item: its id, default stack size and durability.
@@ -355,6 +362,9 @@ fn settle(
     let stacks = packed(lv, stacks);
     let sample = stacks.iter().flatten().next().cloned();
     let first = c * STACKS_PER_COMPARTMENT;
+    if holds_unknown(&*lv.host, entity, first) {
+        return false;
+    }
     let mut kinds = saved_kinds(&*lv.host, entity);
     let seed = kinds[c].is_none()
         && sample
@@ -445,6 +455,9 @@ impl ToolboxItems {
         };
         let stacks = packed(lv, stacks);
         let first = c * STACKS_PER_COMPARTMENT;
+        if holds_unknown(&*lv.host, entity, first) {
+            return false;
+        }
         let mut kinds = saved_kinds(&*lv.host, entity);
         let seed = kinds[c].is_none()
             && kind_of(&*lv.host, moved).is_some_and(|kind| {
@@ -2577,6 +2590,34 @@ mod tests {
                     distribute(lv, BOX, 3, s, false)
                 });
                 assert_eq!((held(s, 1), boxed(s)), (32, 28));
+            },
+        );
+    }
+
+    #[test]
+    fn a_compartment_with_an_unknown_item_is_left_alone() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::a_compartment_with_an_unknown_item_is_left_alone",
+            20,
+            &[],
+            |s, one| {
+                use crate::platform::HostTransaction as _;
+                let before = boxed(s);
+                let unknown = (BOX, 1);
+                s.unknown_slots.insert(unknown);
+                let five = with_count(&one, 5).unwrap();
+                let items = ToolboxItems {
+                    dimension: "minecraft:overworld".into(),
+                    pos: BOX,
+                };
+                let resource = ItemResource::of(&five);
+                let host: &mut dyn ServerHost = s;
+                let put = host.transaction(|host, tx| items.insert_at(host, tx, 0, &resource, 5));
+                assert_eq!(put.unwrap(), 0);
+                assert!(s.unknown_slots.contains(&unknown));
+                assert_eq!(stored(&s.level(), BOX)[0].as_ref().unwrap().count(), before);
+                s.unknown_slots.clear();
+                assert_eq!(boxed(s), before);
             },
         );
     }

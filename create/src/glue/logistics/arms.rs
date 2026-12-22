@@ -24,7 +24,7 @@ use super::super::subsystem::Subsystem;
 use super::super::unit_f32;
 use super::super::world::with_world;
 use super::belt::{belt_segment, put_on_from_above};
-use super::chute::{chute_accepts, chute_at, chute_stack, set_chute_stack};
+use super::chute::{chute_accepts, chute_at, chute_is_empty, chute_stack, set_chute_stack};
 use super::depot::depot_items;
 use super::funnel::funnel_at;
 use super::info_at;
@@ -578,8 +578,9 @@ fn put_slots(
     simulate: bool,
 ) -> u8 {
     let max = stack_limit(&*lv.host, item);
-    let mut current: Vec<create_engine::processing::Slot> =
-        slots.clone().map(|i| slot_at(lv, pos, i)).collect();
+    let mut current = lv
+        .room_slots(pos, slots.clone())
+        .unwrap_or_else(|| vec![None; slots.len()]);
     let before = current.clone();
     let left = create_engine::processing::insert_stacked(&mut current, item, count, max);
     if !simulate && left != count {
@@ -610,6 +611,22 @@ pub(crate) fn put_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, 
     let point = arm_point(lv, pos).unwrap();
     let left = ArmWorld { lv }.insert(&point, item, count, false);
     left.map_or(0, |l| l.1)
+}
+
+/// What the point at `pos` says it would leave of `count` of `item`.
+#[cfg(test)]
+pub(crate) fn ask_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, count: u8) -> u8 {
+    use arm::World as _;
+    let point = arm_point(lv, pos).unwrap();
+    let left = ArmWorld { lv }.insert(&point, item, count, true);
+    left.map_or(0, |l| l.1)
+}
+
+/// What the ejector at `pos` takes off itself to launch.
+#[cfg(test)]
+pub(crate) fn launch_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Vec<(String, u8)> {
+    use ejector::World as _;
+    EjectorWorld { lv, pos }.take_all()
 }
 
 /// Up to `amount` of what the point at `pos` gives from the first of its slots that gives any.
@@ -969,7 +986,7 @@ impl ArmWorld<'_, '_> {
                 let Some(one) = items::stack_of(&*lv.host, item, 1) else {
                     return count;
                 };
-                if chute_stack(lv, pos).is_some() || !chute_accepts(lv, pos, block, powered, &one) {
+                if !chute_is_empty(lv, pos) || !chute_accepts(lv, pos, block, powered, &one) {
                     return count;
                 }
                 let n = count.min(max);
@@ -1168,8 +1185,9 @@ impl ArmWorld<'_, '_> {
             // the first empty one.
             Kind::Basin => {
                 let inputs = create_engine::basin::INPUTS;
-                let held: Vec<create_engine::processing::Slot> =
-                    inputs.clone().map(|i| slot_at(lv, pos, i)).collect();
+                let held = lv
+                    .room_slots(pos, inputs.clone())
+                    .unwrap_or_else(|| vec![None; inputs.len()]);
                 let at = held
                     .iter()
                     .position(|s| s.as_ref().is_some_and(|(id, _)| id == item))
@@ -1220,7 +1238,7 @@ pub(super) fn depot_insert(
     if is_ejector(dim, pos) {
         return super::depot::merge_insert(lv, pos, item, count, motion, simulate);
     }
-    if !depot_items(lv, pos).is_empty() {
+    if !super::depot::depot_is_empty(lv, pos) {
         return count;
     }
     let n = count.min(stack_limit(&*lv.host, item));
@@ -1471,6 +1489,21 @@ pub(super) fn export_to_belt_funnel(
     stack: &crate::platform::ItemStack,
     simulate: bool,
 ) -> Option<u32> {
+    let left = into_belt_funnel(lv, pos, f, stack, simulate)?;
+    if !simulate && left != stack.count() {
+        exported(lv, pos, stack);
+    }
+    Some(left)
+}
+
+/// [`export_to_belt_funnel`] without what is seen and heard of it.
+fn into_belt_funnel(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    f: super::funnel::FunnelState,
+    stack: &crate::platform::ItemStack,
+    simulate: bool,
+) -> Option<u32> {
     if f.belt != Some(create_engine::funnel::BeltShape::Pulling) {
         return None;
     }
@@ -1488,10 +1521,31 @@ pub(super) fn export_to_belt_funnel(
         return Some(count.saturating_sub(room));
     }
     let left = items::insert_item(lv, behind, side, stack.clone()).map_or(0, |l| l.count());
-    if left != count {
-        super::flaps::funnel(lv, pos, true);
-        crate::glue::redstone::detectors::funnel_transfer(lv, pos, stack);
-    }
+    Some(left)
+}
+
+/// The belt funnel at `pos` let `stack` through: its flap swings, and observers hear of it.
+fn exported(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::ItemStack) {
+    super::flaps::funnel(lv, pos, true);
+    crate::glue::redstone::detectors::funnel_transfer(lv, pos, stack);
+}
+
+/// [`export_to_belt_funnel`] of `stack`, what slot `slot` of `pos` holds, and what is left of it
+/// stays there. The count left; None when nothing went.
+fn export_slot(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    slot: u32,
+    above: [i32; 3],
+    f: super::funnel::FunnelState,
+    stack: &crate::platform::ItemStack,
+) -> Option<u32> {
+    let left = lv.atomically(|lv| {
+        let left = into_belt_funnel(lv, above, f, stack, false)?;
+        let rest = stack.clone().shrink(stack.count() - left);
+        (left < stack.count() && items::set_slot(lv, pos, slot, rest)).then_some(left)
+    })?;
+    exported(lv, above, stack);
     Some(left)
 }
 
@@ -1515,7 +1569,7 @@ fn land(
     }
     let is_depot = with_world(|w| w.dims[dim].depots.contains_key(&target)) == Some(true);
     if is_depot {
-        if !depot_items(lv, target).is_empty() {
+        if !super::depot::depot_is_empty(lv, target) {
             return Some(count);
         }
         let n = count.min(stack_limit(&*lv.host, item));
@@ -1577,20 +1631,10 @@ impl ejector::World for EjectorWorld<'_, '_> {
         // `launchItems`: a pulling belt funnel on top facing its back takes what it can of the
         // held stack, the incoming ones and the outputs, and nothing is launched.
         if let Some((above, f)) = self.funnel_on_top() {
-            if let Some(held) = items::slot(self.lv, pos, 0) {
-                let count = held.count();
-                if let Some(left) = export_to_belt_funnel(self.lv, above, f, &held, false)
-                    && left != count
-                {
-                    // The funnel has the items already: a refused write leaves nothing to undo.
-                    if left == 0 {
-                        if items::set_slot(self.lv, pos, 0, None) {
-                            with_world(|w| w.depot_put(dim, pos, None));
-                        }
-                    } else {
-                        let _ = items::set_slot(self.lv, pos, 0, items::with_count(&held, left));
-                    }
-                }
+            if let Some(held) = items::slot(self.lv, pos, 0)
+                && export_slot(self.lv, pos, 0, above, f, &held) == Some(0)
+            {
+                with_world(|w| w.depot_put(dim, pos, None));
             }
             let mut incoming =
                 with_world(|w| w.depot_incoming(dim, pos).to_vec()).unwrap_or_default();
@@ -1608,13 +1652,7 @@ impl ejector::World for EjectorWorld<'_, '_> {
                 let Some(stack) = items::slot(self.lv, pos, slot as u32) else {
                     continue;
                 };
-                let count = stack.count();
-                if let Some(left) = export_to_belt_funnel(self.lv, above, f, &stack, false)
-                    && left != count
-                {
-                    let rest = items::with_count(&stack, left).filter(|_| left > 0);
-                    let _ = items::set_slot(self.lv, pos, slot as u32, rest);
-                }
+                export_slot(self.lv, pos, slot as u32, above, f, &stack);
             }
             return Vec::new();
         }
@@ -1630,7 +1668,8 @@ impl ejector::World for EjectorWorld<'_, '_> {
         taken.extend(incoming.into_iter().map(|i| (i.item, i.count)));
         taken.extend(slots[depot::OUTPUTS].iter().flatten().map(key));
         if !taken.is_empty() {
-            let clear: Vec<_> = (0..depot::SLOTS).map(|i| (i, None)).collect();
+            let held = (0..depot::SLOTS).filter(|&i| slots[i].is_some());
+            let clear: Vec<_> = held.map(|i| (i, None)).collect();
             if !self.lv.set_slots(pos, &clear) {
                 return Vec::new();
             }

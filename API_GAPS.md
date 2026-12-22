@@ -414,6 +414,11 @@ API, and remove it once the API has it and the port uses it.
   Create uses: vanilla's `getBlockSupportShape`, the collision shape unless overridden
   ([`TrackBlock.java:178-183`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackBlock.java#L178-L183)). sunrise-org/sunrise#5518.
 
+- **Carrying an item whose mod was removed**: `BlockEntityRef::item_slot` answers `StackRejected` for one, and there is
+  no way to move it as it is, while a write erases it. The port leaves it in its slot, so a basin, a millstone, or a chute
+  that holds one waits until it is taken out, and a moving structure can't take it along. An opaque stack
+  that can only be moved, stored and dropped would do. sunrise-org/sunrise#8473.
+
 ## Client
 
 - **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API

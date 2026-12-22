@@ -47,6 +47,73 @@ Tests: each part taken out fails at least one, but for that call and the drawing
 
 **Not played:** addon track materials (a test covers their plain tracks), other dimensions, the quill's settings answer with very many curves on one track.
 
+## Overflow with a gap, items of a removed mod, sand paper by hand (branch `fix/overflow-gap`, #1340, #1338), in game on Dev `814d486`
+
+- **A deployer's overflow with a gap was doubled.** Hoppers and arms took from the list with its gaps closed and wrote back by position. Both now take from the slot the stack stands in, by one rule (`take_overflow`).
+- **An item the game doesn't know** (its mod was removed) can't be read (`StackRejected`), and a write erases it. Many readers took its slot for empty. Such a slot now counts as occupied everywhere (`stacks::is_free`, `room_slots`), and the writes to
+  slots go through a guard that refuses one over it (`stacks::write_slot`). A deployer's overflow works around it, and a broken deployer drops it.
+- **A refused write costs the source nothing.** Slot writes are `#[must_use]`; a stack leaves its source only when the target took it, mostly in one transaction for both (`ServerLevel::atomically`). A deployer's item and a spout's fluid are used up only for a step that was done. A belt funnel asks the ejector, drain or saw under it first, as Create's does: from a millstone, which takes nothing back, all it pulled fell on the floor. It passes over an item that is refused and takes the next, and of a stack that fits only in part that part goes, where Create moves nothing. It reads what is behind it once a turn, and not at all under an ejector that takes nothing now: an earlier version of this read it again for each kind, and a vault of 160 kinds held the server at 6 ticks a second. An exact amount ("exactly 10") that doesn't fit whole moves nothing, as in Create. A slot that shows an item and gives none, such as a millstone's input, no longer holds up what draws from it.
+- **Sand paper in a hand wears by the game's rule** (`LivingRef::hurt_and_break`), for polishing and for scraping copper; a deployer using a paper that holds an item wears it as on a recipe.
+
+Played (`/root/orch/rig-gap`: `gap.py`, `mine.py`, `more.py`, `hop.py`) in single player and on a server with a joined client, items counted by id. Both modes gave the same results.
+
+| Scene | Before | This branch |
+| --- | --- | --- |
+| Overflow: 3 unknown items, 7 coal; a hopper below | 14 coal, the unknown items gone | 7 coal, the unknown items stay |
+| The same, an arm behind (also with 2 apples) | nothing taken | everything known taken, the unknown items stay |
+| A deployer digging three stones with an unknown item in its overflow, an arm behind | the drops lie in the world, the arm takes none | all out by the arm |
+| A deployer with an unknown item, 7 coal and 5 iron broken | the unknown items gone; within 4 blocks no iron, and the coal in one run of two | everything drops |
+| Hopper onto a depot or crafter holding an unknown item | the unknown item gone | it stays, the hopper keeps its coal |
+| Sequenced pressing of five sheets on a depot with an unknown output | four sheets gone | all five stay (a depot slot holds one such sheet, so five aren't pressed without an unknown item either); a single one is pressed |
+| Spout filling three bottles on such a depot | the unknown item gone | three filled, it stays |
+| Such a depot emptied by hand, or an ejector launching | the unknown item gone | it stays, the rest comes out |
+| Four coal put by hand on a depot holding an unknown item | the unknown item gone | the coal stays in the hand |
+| Hopper into a toolbox compartment with an unknown item and 5 coal | both gone, only the hopper's 6 coal left | nothing lost, the coal goes to the next compartment |
+| Sand paper with one use left, by hand: plain | breaks | breaks |
+| with Unbreaking (level 255) | breaks | 3 uses, not worn |
+| unbreakable | wears | not worn |
+| in Creative | not worn | not worn |
+| Scraping copper: plain, Unbreaking, Creative | Unbreaking breaks | as by hand above |
+| A deployer using a paper that holds a rose quartz, one use left | breaks, with Unbreaking too | only the plain one breaks |
+
+A hopper, a hopper minecart and an arm on one deployer's overflow of four stacks lose and double nothing, before and after.
+As a paper breaks, its crumbs fly before the player as a breaking wooden axe's do: the game's break effect, which the sound is part of. The test client has no audio and shows no subtitles, even for `/playsound`, so the sound itself wasn't heard.
+A deployer and a barrel with an unknown item, moved by a bearing: the unknown item drops at the start, the rest rides.
+
+Other lists read for the same fault: basin, millstone, depot (press, fan, spout, ejector), saw, crushing wheels and crafters keep each stack in its slot; drains, belts and arms keep theirs in the engine. Only the deployer closed gaps.
+
+Tests: gaps and an unknown item before the stacks, for an arm and a hopper; adding around an unknown item; no write over one; a toolbox compartment; a depot in a sequenced step and emptied by hand; paper by hand plain, enchanted and in Creative. Each fails without its part. The drop of a broken deployer has no test of its own; it was played.
+
+Checks, on the first round's code: `sunrise-mod check`, fmt and clippy clean; 1640 mod, 2080 engine, 76 `create-data` and 173 `create-fuzz` tests pass.
+
+**Second round.** The review found that the refusals of the first one cost known items: callers still took the slot for free, emptied their source and ignored the refusal. Played (`/root/orch/rig-gap2`: `loss.py`, `paths.py`, `menus.py`, `book.py`) on main, on the first round and now;
+single player and a server with a joined client (`menus.py` and `book.py`: this branch in both, main only the book in single player):
+
+| Target holds an unknown item | Main | First round | Now |
+| --- | --- | --- | --- |
+| Belt funnel onto a depot, 128 coal; barrel over a chute, 128; chute into a chute, 16 | known items kept, the unknown one gone | all coal gone | all kept |
+| Coal by hand into a crafter | kept, the unknown one gone | lost | stays in the hand |
+| Rising chute into a chute, 16 coal; an item lying, or one on a belt, under a rising chute, 9 | the unknown one gone | the coal gone | all kept |
+| Arm at a chute, 40 coal | the unknown one gone | waits with its hand full | leaves the coal where it is |
+| Hopper with two packages over a postbox | the unknown one gone | the same | all kept |
+| 20 cogwheels on 20 golden sheets, unknown output | one used, 19 sheets lost | 20 used, nothing made | 20 used, 20 made |
+| 1000 mB lava on 3 powdered obsidian, unknown output | 500 used, 2 obsidian lost | all used, nothing made | all used, 2 made |
+| 20 alloy on logs, unknown output | all used, nothing made | the same | 20 casings |
+| Cannon with its blank and checklist outputs shut | both unknown ones gone | not played | prints, then keeps schematic and books |
+| Book shift-clicked into a cannon; a toolbox's deposit all | not played | not played | what has no room stays with the player |
+
+The same scenes without an unknown item go through on all three. A brass tunnel holding an unknown item keeps it, and coal passes under it, over a save and reopening too, on all three.
+
+Ordinary machines (press, spout, deployer, sequenced belt line, toolbox, vault, funnel, ejector, millstone, digging deployer; hopper, chute, cart and arm on a deployer's overflow), saved and reopened, and killed right after a save, in both modes: whole. Two counts of moving items read one coal short and were whole after reopening. Four crafters, 36 logs: all 144 planks' worth there once no craft is under way, on main (single player) too.
+
+The 1195 of 1200 iron the reviewer once read: 240 loaded deployers broken at a save and reopened, counted 1, 5 and 11 s after, player out of reach, a margin of loaded chunks around: whole at every count in 10 of 10 on main and 10 of 10 here in single player, and 9 of 9 here on a server. Not explained, but not seen again.
+
+Tests: `refused_tests.rs` and one each for the crafter, deployer, spout and ports, with an unknown item in the target and with a target that refuses. 23 parts taken out: each fails its test. Only played: the cannon and the toolbox's deposit all.
+Checks, on the final code: `sunrise-mod check`, fmt and clippy clean; 1661 mod, 2081 engine, 76 `create-data` and 173 `create-fuzz` tests pass.
+
+**Not run:** `./run.sh fuzz check` against a server.
+**Left:** a basin, millstone or chute with an unknown item in it does nothing until it is taken out, and an overflow with one has ten slots for the rest. The potato cannon never wears, while Create's does without a backtank (seen in the code, not part of this change).
+
 ## Curves, riders and seats after a crash (branch `fix/rail-after-crash`, #1316, #1313, #1346), in game on Dev `814d486`
 
 Causes, each seen in game on main `0709520f` first:

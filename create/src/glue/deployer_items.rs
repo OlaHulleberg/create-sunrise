@@ -226,6 +226,52 @@ fn a_display_link_keeps_its_target_when_the_next_is_refused() {
     );
 }
 
+/// `stack` with Unbreaking, which the test server lets spare it every time.
+fn enchanted(stack: &crate::platform::ItemStack) -> crate::platform::ItemStack {
+    use crate::platform::{Compound, Tag};
+    let mut patch = stack
+        .components()
+        .map_or_else(Compound::new, |c| c.as_nbt().clone());
+    let levels = Compound::from([("minecraft:unbreaking".into(), Tag::Int(3))]);
+    patch.insert("minecraft:enchantments".into(), Tag::Compound(levels));
+    let mut stack = stack.clone();
+    stack.set_components(patch).unwrap();
+    stack
+}
+
+/// `SandPaperItem.finishUsingItem` and `useOn` in a player's hand: the game's wear.
+#[test]
+fn a_player_s_sand_paper_wears_as_the_game_wears_it() {
+    run(
+        "glue::deployer_items::a_player_s_sand_paper_wears_as_the_game_wears_it",
+        &[],
+        &[],
+        |s| {
+            use crate::platform::{GameMode, Tag};
+            let coal = s.stack("minecraft:coal", 1);
+            let nbt = coal.to_nbt(s).unwrap();
+            let mut plain = s.stack("create:sand_paper", 1);
+            plain.set_damage(7);
+            for (mode, paper, breaks) in [
+                (GameMode::Survival, plain.clone(), true),
+                (GameMode::Survival, enchanted(&plain), false),
+                (GameMode::Creative, plain.clone(), false),
+            ] {
+                s.set_game_mode(PLAYER, mode);
+                let mut full = paper.clone();
+                let holds = Some(Tag::Compound(nbt.clone()));
+                let key = "create:sand_paper_polishing";
+                crate::glue::items::set_custom(&mut full, &[(key, holds)]);
+                s.act(PLAYER, Some(&full));
+                let left = crate::glue::items::sandpaper::finish_for_test(s, PLAYER);
+                assert_eq!(left.is_none(), breaks, "{mode:?} {paper:?}");
+                assert_eq!(left.map_or(7, |p| p.damage()), 7);
+                assert_eq!(in_hand(s, PLAYER).is_none(), breaks);
+            }
+        },
+    );
+}
+
 #[test]
 fn a_sand_paper_that_breaks_leaves_the_hand_empty() {
     run(
@@ -239,10 +285,17 @@ fn a_sand_paper_that_breaks_leaves_the_hand_empty() {
             let mut paper = s.stack("create:sand_paper", 1);
             let key = "create:sand_paper_polishing";
             crate::glue::items::set_custom(&mut paper, &[(key, Some(Tag::Compound(nbt)))]);
-            for (damage, left) in [(6, Some(("create:sand_paper".to_owned(), 1))), (7, None)] {
+            let one = ("create:sand_paper".to_owned(), 1);
+            let mut spared = enchanted(&paper);
+            for (damage, left, enchanted) in [
+                (6, Some(one.clone()), false),
+                (7, None, false),
+                (7, Some(one), true),
+            ] {
+                let paper = if enchanted { &mut spared } else { &mut paper };
                 paper.set_damage(damage);
                 let mut d = Deployer::default();
-                crate::glue::processing::set_deployer_held(s, &mut d, Some(&paper));
+                crate::glue::processing::set_deployer_held(s, &mut d, Some(&*paper));
                 let at = [POS[0], POS[1] + 2, POS[2]];
                 let activate = crate::glue::processing::activate_deployer;
                 let other = activate(&mut s.level(), at, Dir::Down, &mut d, 1);
@@ -268,18 +321,16 @@ fn a_sand_paper_is_done_at_once() {
             let quartz = s.stack("minecraft:coal", 1);
             let mut paper = s.stack("create:sand_paper", 1);
             let finish = crate::glue::items::sandpaper::finish;
-            assert!(finish(s, &paper, true).is_none());
+            assert!(finish(s, &paper).is_none());
             let nbt = quartz.to_nbt(s).unwrap();
             let key = "create:sand_paper_polishing";
             crate::glue::items::set_custom(&mut paper, &[(key, Some(Tag::Compound(nbt)))]);
-            let done = finish(s, &paper, true).unwrap();
-            let left = done.paper.unwrap();
-            assert_eq!(left.damage(), 1);
-            assert!(finish(s, &left, true).is_none());
-            // With no recipe it comes back as it was.
-            assert_eq!(done.result, quartz);
             paper.set_damage(7);
-            assert_eq!(finish(s, &paper, true).unwrap().paper, None);
+            let done = finish(s, &paper).unwrap();
+            assert_eq!(done.paper.damage(), 7, "it wears once the result is given");
+            assert!(finish(s, &done.paper).is_none());
+            // With no recipe it comes back as it was.
+            assert_eq!([done.item, done.result], [quartz.clone(), quartz]);
         },
     );
 }

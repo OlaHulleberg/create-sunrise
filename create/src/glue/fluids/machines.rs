@@ -3,7 +3,7 @@
 //! step comes first (`SequencedAssemblyRecipe.getRecipe`): the assemblies and the progress on a
 //! stack are processing's.
 
-use super::super::processing::{self, recipes};
+use super::super::processing::{self, recipes, stacks};
 use super::super::redstone::analog_touched;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -126,36 +126,28 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         Some(spout::OnBelt::Fill(out)) => Some(out.clone()),
         _ => None,
     };
-    if let (Some(out), Some(_)) = (&filled_key, &held_stack) {
-        crate::glue::advancements::spouted(lv, pos, out);
-        tell_splash(lv, pos, before.fluid.map(|f| f.0));
-    }
-    match (filled_key, &sequenced, held_stack, entity) {
+    let spouted = filled_key.clone().filter(|_| held_stack.is_some());
+    let done = match (filled_key, &sequenced, held_stack, entity) {
         (Some(_), Some((a, progress, _, _)), Some(held), _) => {
             let state = with_world(|w| w.dims[dim].depots.get(&depot).copied().flatten()).flatten();
-            if let Some(mut state) = state {
+            let next = state.and_then(|mut state| {
                 state.fan.clear();
                 let count = held.count().min(255) as u8;
-                let next = processing::sequenced_step_on_depot(
-                    lv,
-                    depot,
-                    count,
-                    state,
-                    a,
-                    progress.as_ref(),
-                );
+                processing::sequenced_step_on_depot(lv, depot, count, state, a, progress.as_ref())
+            });
+            if let Some(next) = next {
                 with_world(|w| {
                     if let Some(h) = w.dims[dim].depots.get_mut(&depot) {
                         *h = Some(next);
                     }
                 });
             }
+            next.is_some()
         }
         (Some(out), None, Some(held), Some(entity)) => {
             let out_stack = dynamic_output.or_else(|| stack_of(&*lv.host, &out, 1));
-            if let Some(out_stack) = out_stack
-                && let Some(over) = fill_held(lv.host, entity, &held, &out_stack)
-            {
+            let filled = out_stack.and_then(|out| fill_held(lv.host, entity, &held, &out));
+            if let Some(Some(over)) = filled.clone() {
                 // `applyToAllItems`: what the outputs can't take is dropped on the depot.
                 let c = depot.map(f64::from);
                 let _ = lv.level.spawn_item(
@@ -168,14 +160,26 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
                 );
             }
             // `applyToAllItems`: the held output back at the centre (`spout::on_depot`).
-            with_world(|w| {
-                if let Some(h) = w.dims[dim].depots.get_mut(&depot) {
-                    *h = Some(held_state);
-                }
-                w.depot_changed(dim, depot);
-            });
+            if filled.is_some() {
+                with_world(|w| {
+                    if let Some(h) = w.dims[dim].depots.get_mut(&depot) {
+                        *h = Some(held_state);
+                    }
+                    w.depot_changed(dim, depot);
+                });
+            }
+            filled.is_some()
         }
-        _ => {}
+        _ => false,
+    };
+    if let Some(out) = spouted {
+        if done {
+            crate::glue::advancements::spouted(lv, pos, &out);
+            tell_splash(lv, pos, before.fluid.map(|f| f.0));
+        } else {
+            // The depot refused what the fill makes: the fluid stays in the spout.
+            s.fluid = before.fluid;
+        }
     }
     with_world(|w| {
         if let Some(Some(h)) = w.dims[dim].depots.get_mut(&depot) {
@@ -392,13 +396,15 @@ fn addon_item_fill(
 
 /// `convertToAndLeaveHeld`: one of the `count` held `item`s becomes `out`; the rest stays held,
 /// the filled one goes to the outputs as the depot stacks them (`insertItemStacked`). The filled
-/// stack when the outputs are full, for the caller to drop.
+/// stack when the outputs are full, for the caller to drop. None, and nothing done, when the depot
+/// refused it.
+#[must_use]
 fn fill_held(
     host: &mut dyn ServerHost,
     entity: crate::platform::BlockEntityRef,
     held: &ItemStack,
     filled: &ItemStack,
-) -> Option<ItemStack> {
+) -> Option<Option<ItemStack>> {
     let count = held.count();
     let filled = filled.clone();
     let rest = if count > 1 {
@@ -406,21 +412,18 @@ fn fill_held(
     } else {
         None
     };
-    let mut over = None;
-    let _ = host.transaction(|host, tx| {
+    let filling = host.transaction(|host, tx| {
+        let mut over = None;
         match rest {
-            None => {
-                entity
-                    .set_item_slot(host, tx, 0, Some(filled.clone()))
-                    .map_err(|_| ())?;
-            }
+            None => stacks::write_slot(host, tx, entity, 0, Some(filled.clone()))?,
             Some(rest) => {
-                entity
-                    .set_item_slot(host, tx, 0, Some(rest))
-                    .map_err(|_| ())?;
+                stacks::write_slot(host, tx, entity, 0, Some(rest))?;
                 let outputs = create_engine::depot::OUTPUTS;
                 let slots: Vec<(u32, Option<ItemStack>)> = outputs
-                    .map(|i| (i as u32, entity.item_slot(&*host, i as u32).ok().flatten()))
+                    .filter_map(|i| {
+                        let i = i as u32;
+                        Some((i, entity.item_slot(&*host, i).ok()?))
+                    })
                     .collect();
                 let stacked = slots.iter().find(|(_, s)| {
                     s.as_ref().is_some_and(|s| {
@@ -431,21 +434,17 @@ fn fill_held(
                 if let Some((i, Some(s))) = stacked {
                     let mut s = s.clone();
                     s.grow(1).map_err(|_| ())?;
-                    entity
-                        .set_item_slot(host, tx, *i, Some(s))
-                        .map_err(|_| ())?;
+                    stacks::write_slot(host, tx, entity, *i, Some(s))?;
                 } else if let Some((i, _)) = slots.iter().find(|(_, s)| s.is_none()) {
-                    entity
-                        .set_item_slot(host, tx, *i, Some(filled.clone()))
-                        .map_err(|_| ())?;
+                    stacks::write_slot(host, tx, entity, *i, Some(filled.clone()))?;
                 } else {
                     over = Some(filled.clone());
                 }
             }
         }
-        Ok::<(), ()>(())
+        Ok::<_, ()>(over)
     });
-    over
+    filling.ok()
 }
 
 /// Item drains holding a stack (`ItemDrainBlockEntity.tick`): it moves across, is emptied in
@@ -1868,6 +1867,7 @@ mod data_tests {
     const POTION: &str = "minecraft:potion";
     const DIRT: &str = "minecraft:dirt";
     const GRASS: &str = "minecraft:grass_block";
+    const HONEY: &str = "minecraft:honey_bottle";
 
     fn fluids(name: &str, run: fn(&mut TestServer)) {
         isolated_assembly(
@@ -2020,6 +2020,54 @@ mod data_tests {
             let named_dirt = named(s, DIRT, 1);
             assert_eq!(over_a_belt(s, &named_dirt), None);
             assert_eq!(left(), 1000);
+        });
+    }
+
+    /// A fill of a recipe and of a sequenced assembly: past an unknown item in an output, and one
+    /// the depot refuses leaves the fluid in the spout.
+    #[test]
+    fn a_spout_spends_its_fluid_only_for_a_fill_done() {
+        fluids("a_spout_spends_its_fluid_only_for_a_fill_done", |s| {
+            use create_engine::sequenced::{Assembly, Step};
+            let step = Step {
+                kind: "create:filling".into(),
+                with: None,
+                fluid: Some((Fluid::Lava.key().to_string(), 100)),
+                keep_held: false,
+                time: 0,
+            };
+            let assembly = Assembly {
+                id: "test:assembly".into(),
+                ingredient: vec![HONEY.into()],
+                transitional: GRASS.into(),
+                steps: vec![step.clone(), step],
+                loops: 1,
+                results: Vec::new(),
+            };
+            recipes::add_test_sequenced(assembly);
+            s.unknown_slots.insert((DEPOT, 1));
+            for (id, refused) in [(DIRT, true), (DIRT, false), (HONEY, true), (HONEY, false)] {
+                set_spout(Fluid::Lava);
+                s.put_slot(DEPOT, 0, Some(s.stack(id, 3)));
+                s.put_slot(DEPOT, 2, None);
+                s.refuse_slots = refused.then_some(DEPOT).into_iter().collect();
+                let held = create_engine::depot::Held::new(0, false);
+                with_world(|w| w.dims[0].depots.insert(DEPOT, Some(held)));
+                for _ in 0..17 {
+                    spout_on_depot(&mut s.level(), DEPOT);
+                    with_world(|w| w.tick_spout(0, SPOUT));
+                }
+                let count = |s: &mut TestServer, i| s.level().slot(DEPOT, i).map(|s| s.count());
+                let now = (left(), count(s, 0), count(s, 2));
+                let done = if refused {
+                    (1000, Some(3), None)
+                } else {
+                    (900, Some(2), Some(1))
+                };
+                assert_eq!(now, done, "{id}, refused {refused}");
+                assert!(s.unknown_slots.contains(&(DEPOT, 1)), "{id}");
+                assert!(s.dropped_stacks.is_empty(), "{id}");
+            }
         });
     }
 

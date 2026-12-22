@@ -10,7 +10,7 @@ use super::info_at;
 use super::items::{self, face, random_angle, upright};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use crate::platform::{Direction, HostBlockStates, StateConstraint};
+use crate::platform::{Direction, HostBlockStates, ItemResource, StateConstraint};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::{Axis, Dir};
@@ -143,7 +143,7 @@ fn take_filtered(
     let from = items::items_at(lv, behind, Some(side))?;
     items::extract_matching(
         lv,
-        &from,
+        &*from,
         |host, r| crate::glue::items::filters::passes(&*host, Some(&filter), r.as_stack()),
         amount,
         exact,
@@ -242,8 +242,7 @@ pub(crate) fn export_up(
 }
 
 /// `activateExtractingBeltFunnel` over an item drain or upward saw: up to `max` of the inventory
-/// behind into it from the funnel's side (`handleInsertion(stack, facing)`), only what it takes
-/// whole (Create extracts only an amount its simulated insertion takes in full). Answers as
+/// behind into it from the funnel's side (`handleInsertion(stack, facing)`). Answers as
 /// `extract_in_front`.
 fn push_into_machine(
     lv: &mut ServerLevel<'_>,
@@ -267,27 +266,135 @@ fn push_into_machine(
     if busy || exact && amount > most {
         return Some(Some(false));
     }
-    let Some(stack) = take_filtered(lv, pos, behind, side, (amount.min(most), exact)) else {
+    push_what_fits(
+        lv,
+        pos,
+        facing,
+        side,
+        behind,
+        (amount.min(most), exact),
+        |lv, id| (random_angle(lv, pos), upright(&*lv.host, id)),
+    )
+}
+
+/// Up to `max` of the inventory behind through `handleInsertion(stack, facing)` of the block
+/// below. As Create's extraction it asks before anything leaves the inventory, and passes over
+/// a slot that is refused. Of a stack that fits only in part Create moves nothing; here that
+/// part goes. `lies` is the angle of an item there and whether it stands. Answers as
+/// `extract_in_front`.
+fn push_what_fits(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    side: Direction,
+    behind: [i32; 3],
+    (amount, exact): (u32, bool),
+    lies: impl Fn(&ServerLevel<'_>, &str) -> (i32, bool),
+) -> Option<Option<bool>> {
+    let below = [pos[0], pos[1] - 1, pos[2]];
+    let dim = lv.dim;
+    let ejector = super::arms::is_ejector(dim, below);
+    // An ejector that takes nothing now is not worth a look behind the funnel, and one that
+    // holds something takes only that.
+    let mut holds = None;
+    if ejector {
+        if !super::arms::ejector_accepts(dim, below)
+            || lv.unknown_in(below, 0..create_engine::depot::SLOTS)
+        {
+            return Some(Some(false));
+        }
+        if let Some(held) = items::slot(lv, below, 0) {
+            let room = items::max_stack(&*lv.host, &held).saturating_sub(held.count());
+            if room == 0 {
+                return Some(Some(false));
+            }
+            holds = Some((ItemResource::of(&held), room));
+        }
+    }
+    let amount = match &holds {
+        Some((_, room)) if !exact => amount.min(*room),
+        _ => amount,
+    };
+    // What the block below leaves of `stack`.
+    let insert = |lv: &mut ServerLevel<'_>, stack: &crate::platform::ItemStack, simulate| {
+        let Ok(count) = u8::try_from(stack.count()) else {
+            return stack.count();
+        };
+        let (id, progress) = super::belt::belt_name(&*lv.host, stack);
+        let (angle, stands) = lies(lv, &id);
+        let mut item = create_engine::belt::Item::new(&id, count, angle, stands);
+        item.progress = progress;
+        let left = super::belt::handle_insertion(lv, below, facing, &item, false, simulate);
+        u32::from(left.unwrap_or(count))
+    };
+    // How many of `n` of `kind` it would take.
+    let fits = |lv: &mut ServerLevel<'_>, kind: &ItemResource, n| {
+        kind.to_stack(n).map_or(0, |s| n - insert(lv, &s, true))
+    };
+    let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
+    let Some(from) = items::items_at(lv, behind, Some(side)) else {
         return Some(None);
     };
-    let count = stack.count().min(64) as u8;
-    let moved = stack.clone();
-    let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
-    let mut item =
-        create_engine::belt::Item::new(&id, count, random_angle(lv, pos), upright(&*lv.host, &id));
-    item.progress = progress;
-    let left =
-        super::belt::handle_insertion(lv, below, facing, &item, false, false).unwrap_or(count);
-    if left > 0
-        && let Some(back) = items::with_count(&stack, u32::from(left))
-        && let Some(rest) = items::insert_item(lv, behind, side, back)
-    {
-        let at = pos.map(|v| f64::from(v) + 0.5);
-        items::drop_stack(lv, at, [0.0; 3], rest, 0);
-    }
-    if left == count {
-        return Some(Some(false));
-    }
+    let refused = std::cell::Cell::new(false);
+    let mut offers = items::offers(lv.host, &*from, |host, r| {
+        let passes = filter.is_none()
+            || crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack());
+        let other = holds.as_ref().is_some_and(|(held, _)| held != r);
+        refused.set(refused.get() || passes && other);
+        passes && !other
+    });
+    // One pass over the slots, as Create's: each is asked for once, and what is refused is
+    // passed over.
+    let mut at = 0;
+    let mut last: Option<(ItemResource, u32)> = None;
+    let moved = loop {
+        let Some(offer) = offers.get(at) else {
+            return Some(refused.get().then_some(false));
+        };
+        let Some((kind, n, max)) = offer.clone() else {
+            at += 1;
+            continue;
+        };
+        let ask = if exact { amount } else { n.min(amount) };
+        let again = last.as_ref().is_some_and(|(k, n)| *n <= ask && *k == kind);
+        let one = match again || ask > max && exact {
+            true => 0,
+            false => fits(lv, &kind, ask.min(max)),
+        };
+        let mut plan = Vec::new();
+        if one > 0 && (!exact || one == ask) {
+            plan = create_engine::chute::extract(&offers, |k| *k == kind, exact, amount);
+            let all: u32 = plan.iter().map(|(_, n)| n).sum();
+            if !exact && all > one {
+                let most = fits(lv, &kind, all).max(one);
+                plan = create_engine::chute::extract(&offers, |k| *k == kind, false, most);
+            }
+        }
+        if plan.is_empty() {
+            refused.set(true);
+            last = Some((kind, ask));
+            offers[at] = None;
+            continue;
+        }
+        let mut less = false;
+        let moved =
+            lv.atomically(
+                |lv| match items::take_planned(lv.host, &*from, &mut offers, &plan)? {
+                    items::Taken::All(stack) => (insert(lv, &stack, false) == 0).then_some(stack),
+                    items::Taken::Less => {
+                        less = true;
+                        None
+                    }
+                },
+            );
+        if let Some(moved) = moved {
+            break moved;
+        }
+        if !less {
+            refused.set(true);
+            offers[at] = None;
+        }
+    };
     super::flaps::funnel(lv, pos, false);
     crate::glue::redstone::detectors::funnel_transfer(lv, pos, &moved);
     Some(Some(true))
@@ -307,41 +414,20 @@ fn push_onto_depot(
     let below = [pos[0], pos[1] - 1, pos[2]];
     if super::arms::is_ejector(lv.dim, below) {
         // An ejector: its own insertion (charged only, merging up to its stack size).
-        let Some(stack) = take_filtered(lv, pos, behind, side, max) else {
-            return Some(None);
-        };
-        let moved = stack.clone();
-        let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
-        let count = stack.count().min(64) as u8;
-        let mut item = create_engine::belt::Item::new(&id, count, random_angle(lv, below), false);
-        item.progress = progress;
-        let left =
-            super::belt::handle_insertion(lv, below, facing, &item, false, false).unwrap_or(count);
-        if left > 0
-            && let Some(back) = items::with_count(&stack, u32::from(left))
-            && let Some(rest) = items::insert_item(lv, behind, side, back)
-        {
-            let at = pos.map(|v| f64::from(v) + 0.5);
-            items::drop_stack(lv, at, [0.0; 3], rest, 0);
-        }
-        if left == count {
-            return Some(Some(false));
-        }
-        super::flaps::funnel(lv, pos, false);
-        crate::glue::redstone::detectors::funnel_transfer(lv, pos, &moved);
-        return Some(Some(true));
+        return push_what_fits(lv, pos, facing, side, behind, max, |lv, _| {
+            (random_angle(lv, below), false)
+        });
     }
-    if !super::depot::depot_items(lv, below).is_empty() {
+    if !super::depot::depot_is_empty(lv, below) {
         return Some(Some(false));
     }
-    let Some(stack) = take_filtered(lv, pos, behind, side, max) else {
+    let Some(moved) = lv.atomically(|lv| {
+        let stack = take_filtered(lv, pos, behind, side, max)?;
+        items::set_slot(lv, below, 0, Some(stack.clone())).then_some(stack)
+    }) else {
         return Some(None);
     };
-    let id = items::id_of(&*lv.host, &stack);
-    let moved = stack.clone();
-    if !items::set_slot(lv, below, 0, Some(stack)) {
-        return Some(None);
-    }
+    let id = items::id_of(&*lv.host, &moved);
     // `handleInsertion(stack, facing)`: it comes in from the funnel's side.
     let held = create_engine::depot::Held {
         position: 0.0,
@@ -415,14 +501,14 @@ fn pull_from_depot(
         }
         let count = stack.count();
         let moved = stack.clone();
-        let left = items::insert_item(lv, behind, side, stack);
-        if left.as_ref().is_some_and(|l| l.count() == count) {
+        let Some(emptied) = lv.atomically(|lv| {
+            let left = items::insert_item(lv, behind, side, stack);
+            let went = left.as_ref().is_none_or(|l| l.count() < count);
+            let emptied = left.is_none();
+            (went && items::set_slot(lv, below, slot, left)).then_some(emptied)
+        }) else {
             continue;
-        }
-        let emptied = left.is_none();
-        if !items::set_slot(lv, below, slot, left) {
-            return Some(None);
-        }
+        };
         if slot == 0 && emptied {
             with_world(|w| w.depot_put(dim, below, None));
         }

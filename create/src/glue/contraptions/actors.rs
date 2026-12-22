@@ -11,6 +11,7 @@
 
 use super::super::items::filters;
 use super::super::persist::{mark_pos_unsaved, mark_unsaved};
+use super::super::processing::stacks::write_slot;
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states;
 use super::super::world::with_world;
@@ -446,7 +447,7 @@ pub(super) fn put_slots(
     lv.host
         .transaction(|host, tx| {
             Ok::<_, ()>(rejected_slots(&stored, size, |i, stack| {
-                e.set_item_slot(host, tx, i as u32, Some(stack.clone()))
+                write_slot(host, tx, e, i as u32, Some(stack.clone())).map(|()| true)
             }))
         })
         .unwrap_or_else(|_| stored.into_iter().flatten().collect())
@@ -1803,8 +1804,13 @@ fn read_create_entity(
         out.own = (!own.is_empty()).then_some(own);
     }
     let mut slots = Vec::new();
-    while let Ok(s) = e.item_slot(&*lv.host, slots.len() as u32) {
-        slots.push(s);
+    loop {
+        slots.push(match e.item_slot(&*lv.host, slots.len() as u32) {
+            Ok(s) => s,
+            // An item the game doesn't know can't ride, but those after it do.
+            Err(crate::platform::BlockEntityItemError::StackRejected(_)) => None,
+            Err(_) => break,
+        });
     }
     if slots.iter().any(Option::is_some) {
         out.slots = slots;

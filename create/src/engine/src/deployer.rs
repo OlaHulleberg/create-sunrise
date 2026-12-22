@@ -259,6 +259,24 @@ impl Deployer {
     }
 }
 
+/// `overflowItems.add` for each of `added`, the list kept in `slots`, each with its index (those
+/// that can't be written left out): what they hold moves together to the front, none merged, and
+/// `added` goes after it. The slots that change, and what finds none.
+#[allow(clippy::type_complexity)]
+pub fn append_overflow<T: Clone + PartialEq>(
+    slots: &[(usize, Option<T>)],
+    added: Vec<T>,
+) -> (Vec<(usize, Option<T>)>, Vec<T>) {
+    let mut list = slots.iter().filter_map(|(_, s)| s.clone()).chain(added);
+    let changes = slots
+        .iter()
+        .map(|(i, was)| (*i, was, list.next()))
+        .filter(|(_, was, now)| *was != now)
+        .map(|(i, _, now)| (i, now))
+        .collect();
+    (changes, list.collect())
+}
+
 /// `getTimerSpeed`: twice the speed, held between 8 and 512 (0 when still).
 pub fn timer_speed(rpm: f32) -> i32 {
     if rpm == 0.0 {
@@ -974,6 +992,29 @@ fn take<'a>(data: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_goes_after_what_the_slots_hold() {
+        let slots = [(0, None), (2, Some('a')), (5, Some('b')), (6, None)];
+        let (changes, left) = append_overflow(&slots, vec!['c', 'd', 'e']);
+        assert_eq!(
+            changes,
+            [
+                (0, Some('a')),
+                (2, Some('b')),
+                (5, Some('c')),
+                (6, Some('d'))
+            ]
+        );
+        assert_eq!(left, ['e']);
+        // Slots 0 and 1 can't be written, and the ones that stay as they are aren't.
+        let slots = [(2, Some('a')), (3, None), (4, None)];
+        assert_eq!(
+            append_overflow(&slots, vec!['a']),
+            (vec![(3, Some('a'))], vec![])
+        );
+        assert_eq!(append_overflow(&[], vec!['a']), (vec![], vec!['a']));
+    }
 
     #[test]
     fn a_thrown_drop_starts_below_the_eyes_and_flies_along_the_drawn_angle() {
