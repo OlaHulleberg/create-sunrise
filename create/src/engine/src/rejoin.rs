@@ -103,6 +103,36 @@ pub struct Said {
     pub dim: usize,
 }
 
+/// How long a player must have stood on a structure for their fall to be over. The game takes a
+/// landing for one only as their next move is on the ground.
+const LANDED: u32 = 5;
+
+/// How long they may be off it and have no fall yet: after a stutter their client has them off it for
+/// a tick or two.
+const OFF: u32 = 5;
+
+/// How long the server has had a player stand on a structure, as their client says too. On a lift
+/// going down fast few of their moves are on the ground, and the server would count its whole way
+/// down as one fall. Create zeroes `fallDistance` with each `ClientMotionPacket`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rest(u32);
+
+impl Rest {
+    /// A tick on, in which they stood on one or not.
+    pub fn tick(&mut self, stands: bool) {
+        self.0 = if stands {
+            (self.0 + 1).min(LANDED + OFF)
+        } else {
+            self.0.saturating_sub(1)
+        };
+    }
+
+    /// Whether they have no fall.
+    pub fn no_fall(self) -> bool {
+        self.0 >= LANDED
+    }
+}
+
 /// The server's own record of a player on a structure: its carrier and level, how many ticks ago
 /// one of its poses last had a floor under their feet, and the place there in its blocks' space.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -548,6 +578,26 @@ mod tests {
     use super::*;
 
     const BODY: [f64; 2] = [0.3, 1.8];
+
+    #[test]
+    fn who_stands_on_a_structure_has_no_fall_once_they_landed() {
+        let mut rest = Rest::default();
+        let mut run = |stands: bool, ticks: u32| {
+            let mut had = Vec::new();
+            for _ in 0..ticks {
+                rest.tick(stands);
+                had.push(rest.no_fall());
+            }
+            had
+        };
+        assert_eq!(run(true, 5), [false, false, false, false, true]);
+        assert!(run(true, 100).iter().all(|r| *r));
+        assert_eq!(run(false, 3), [true; 3], "a stutter");
+        assert!(run(true, 100).iter().all(|r| *r));
+        let off = run(false, 20);
+        assert_eq!(off.iter().filter(|r| **r).count(), 5, "off it");
+        assert_eq!(run(true, 5), [false, false, false, false, true]);
+    }
 
     #[test]
     fn who_jumps_on_a_structure_is_on_it_and_who_steps_off_is_not() {

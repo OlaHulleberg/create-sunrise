@@ -54,7 +54,9 @@ API, and remove it once the API has it and the port uses it.
   A player on a moving structure floats to the server as well. They are not kicked, because a dedicated server puts a
   small collider in the structure under their feet (`contraptions/footing.rs`), also where their client sees the
   structure up to half a second late and, once they ride it, for 2 seconds in which it hears nothing of them, or 10 if
-  they hang in the air where it left them. The server counts on from the last move it took, so a footing that wasn't in
+  they hang in the air where it left them. A lift at 256 rpm takes its rider out of that collider's reach with two
+  moves that come in one tick, so part of it stands inside them, and it is a new entity each tick, as one that moves
+  would carry them. The server counts on from the last move it took, so a footing that wasn't in
   reach of that one is no help: a connection that is dead for over 4 seconds from just after a slope still gets its
   player kicked. Nor does it reach far ahead where another player stands lower in that line, as it would stop them. Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).

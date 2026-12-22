@@ -149,9 +149,14 @@ pub fn placed_rider(boxes: &[Aabb], frame: Frame, body: Aabb, placed: &Pose) -> 
         .reduce(f64::max)?;
     local[1] = local[1].max(top);
     let structure = [0, 1, 2].map(|i| local[i] - frame.shift[i] + 0.5);
-    let mut to = placed.to_world(structure);
+    Some(on_placed(structure, placed))
+}
+
+/// Where who stands at the point `at` of a structure goes as its blocks are placed.
+pub fn on_placed(at: [f64; 3], placed: &Pose) -> [f64; 3] {
+    let mut to = placed.to_world(at);
     to[1] += 1.0 / 16.0;
-    Some(to)
+    to
 }
 
 /// `v` turned by the unit quaternion `q`.

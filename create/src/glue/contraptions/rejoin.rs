@@ -17,7 +17,7 @@ use crate::platform::{
 };
 use create_engine::collider::Aabb;
 use create_engine::rejoin::{
-    self, Budget, Cell, Found, Lanes, Said, Stands, Step, Touched, Waiting,
+    self, Budget, Cell, Found, Lanes, Rest, Said, Stands, Step, Touched, Waiting,
 };
 use create_engine::train_controls::Target;
 use std::cell::RefCell;
@@ -88,6 +88,8 @@ thread_local! {
     /// The players' entities who are back, and for how many ticks more no fall counts: the one
     /// they left in, or the way to where their client has the structure by now.
     static SPARED: RefCell<HashMap<u32, u8>> = RefCell::new(HashMap::new());
+    /// How long each player has stood on a structure, and their entity.
+    static RESTS: RefCell<HashMap<u128, (u32, Rest)>> = RefCell::new(HashMap::new());
     /// The players between their login and their logout. As the game stops they log out before the
     /// last save, which still lists them: what they left with stays.
     static HERE: RefCell<HashSet<u128>> = RefCell::new(HashSet::new());
@@ -95,9 +97,11 @@ thread_local! {
 
 const SPARES: u8 = 40;
 
-/// Whether the player `entity` comes back to a structure, or did just now.
+/// Whether the player `entity` comes back to a structure, or did just now, or stands on one. After
+/// a stutter their moves come at once, and take them as far down as it went meanwhile.
 pub fn spares_fall(entity: u32) -> bool {
     SPARED.with_borrow(|s| s.contains_key(&entity))
+        || RESTS.with_borrow(|r| r.values().any(|(e, r)| *e == entity && r.no_fall()))
 }
 
 struct Stood {
@@ -115,6 +119,7 @@ pub fn world_closed() {
     ON.with_borrow_mut(HashMap::clear);
     BACK.with_borrow_mut(HashMap::clear);
     SPARED.with_borrow_mut(HashMap::clear);
+    RESTS.with_borrow_mut(HashMap::clear);
     HERE.with_borrow_mut(HashSet::clear);
 }
 
@@ -269,6 +274,18 @@ fn stands(player: u128, dim: usize, left: [f64; 3]) -> Option<Place> {
     })
 }
 
+/// Where `player` stands on the structure of `carrier`, for all their client says.
+pub fn stands_on(lv: &ServerLevel<'_>, player: PlayerRef, carrier: u32) -> Option<[f64; 3]> {
+    let (host, e, uuid) = (&*lv.host, player.entity(), player.uuid());
+    let on = SAID.with_borrow(|s| s.get(&uuid).is_some_and(|s| s.carrier == carrier))
+        && TOUCHED.with_borrow(|t| t.get(&uuid).is_some_and(|t| t.carrier == carrier))
+        && e.is_alive(host) == Some(true)
+        && e.is_passenger(host) != Some(true)
+        && player.is_spectator(host) != Some(true);
+    let at = e.position(host).filter(|_| on)?;
+    stands(uuid, lv.dim, at).map(|p| p.at)
+}
+
 /// The server's own look at whether a player at `feet` in level `lv` stood on one of the
 /// structures `placed` in the last ticks (`said` first), and where.
 fn touches(dim: usize, placed: &[Placing], feet: [f64; 3], said: Option<u32>) -> Option<Touched> {
@@ -298,6 +315,7 @@ fn forget(uuid: u128) {
     SAID.with_borrow_mut(|s| s.remove(&uuid));
     TOUCHED.with_borrow_mut(|t| t.remove(&uuid));
     ON.with_borrow_mut(|o| o.remove(&uuid));
+    RESTS.with_borrow_mut(|r| r.remove(&uuid));
 }
 
 /// Where `player` is on a structure, if one carries or seats them.
@@ -347,6 +365,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         && SAID.with_borrow(HashMap::is_empty)
         && TOUCHED.with_borrow(HashMap::is_empty)
         && HEARD.with_borrow(HashMap::is_empty)
+        && RESTS.with_borrow(HashMap::is_empty)
     {
         return;
     }
@@ -400,6 +419,20 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                 }
             }
         });
+        // After a stutter their client is ahead of the structure here, or behind it.
+        let touched = TOUCHED.with_borrow(|t| t.get(&uuid).map(|t| t.carrier));
+        let stands = touched.is_some() && touched == said;
+        let no_fall = RESTS.with_borrow_mut(|r| {
+            let mut rest = r.remove(&uuid).unwrap_or_default().1;
+            rest.tick(stands);
+            if rest != Rest::default() {
+                r.insert(uuid, (e.id(), rest));
+            }
+            rest.no_fall()
+        });
+        if no_fall {
+            let _ = e.reset_fall_distance(&mut *lv.host);
+        }
         let now = place(lv, player);
         let in_air = || {
             e.on_ground(&*lv.host) != Some(true)
@@ -524,9 +557,14 @@ fn waits(host: &mut dyn ServerHost, player: PlayerRef, place: Place, put: [f64; 
         refused: false,
     };
     BACK.with_borrow_mut(|b| b.insert(player.uuid(), back));
-    let e = player.entity();
-    let _ = e.reset_fall_distance(host);
-    SPARED.with_borrow_mut(|s| s.insert(e.id(), SPARES));
+    spare(host, player.entity());
+}
+
+/// No fall counts for a player the server put on a structure or on its blocks, nor for a while: the
+/// last moves of their client are still on their way.
+pub fn spare(host: &mut dyn ServerHost, player: EntityRef) {
+    let _ = player.reset_fall_distance(host);
+    SPARED.with_borrow_mut(|s| s.insert(player.id(), SPARES));
 }
 
 /// A client's player is on the structure they come back to.
@@ -980,6 +1018,48 @@ mod tests {
     }
 
     #[test]
+    fn who_rides_a_structure_goes_onto_its_blocks_however_late_their_client_is() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_rides_a_structure_goes_onto_its_blocks_however_late_their_client_is",
+            || {
+                riding(|r| {
+                    let feet = r.at();
+                    let down = |by: f64| [feet[0] - 0.5, feet[1] - 1.0 - by, feet[2] - 0.5];
+                    let falls = || {
+                        let mut fell = 9.0;
+                        contacts::fall(crate::platform::LoopSide::Server, 101, &mut fell);
+                        fell > 0.0
+                    };
+                    for (says, late, lands) in [(true, 0, true), (true, 8, true), (false, 8, false)]
+                    {
+                        forget(1);
+                        for tick in 0..12 {
+                            r.stands(down(f64::from(tick) / 2.0));
+                            if says {
+                                r.says([0.9, 1.0, 0.5]);
+                            }
+                            let sees = f64::from((tick - late).max(0)) / 2.0;
+                            r.s.standing[0].1 = [feet[0] + 0.4, feet[1] - sees, feet[2]];
+                            r.tick();
+                        }
+                        r.s.teleports.clear();
+                        let owner = Owner::Carriage(r.train, 0);
+                        let placed = Pose::translated(down(6.0));
+                        colliders::lift_riders(&mut r.s.level(), owner, placed);
+                        let to = [feet[0] + 0.4, feet[1] - 6.0 + 1.0 / 16.0, feet[2]];
+                        assert_eq!(!r.s.teleports.is_empty(), lands, "{late}");
+                        assert_eq!(r.at() == to, lands, "{late}: {:?} {to:?}", r.at());
+                        r.tells(&[]);
+                        (0..10).for_each(|_| tick(&mut r.s.level(), &[]));
+                        assert_eq!(falls(), !lands, "{late}: their last moves");
+                        SPARED.with_borrow_mut(HashMap::clear);
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
     fn the_place_kept_is_the_one_their_client_shows_them_at() {
         isolated_assembly(
             "glue::contraptions::rejoin::tests::the_place_kept_is_the_one_their_client_shows_them_at",
@@ -1062,6 +1142,41 @@ mod tests {
                     said(&r.s, player, &[]);
                     let last = SAID.with_borrow(|s| s.get(&1).map(|s| s.at));
                     assert_eq!(last, Some([1.5, 1.0, 0.5]), "the last word heard");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn who_stands_on_a_structure_has_no_fall_once_a_landing_was_counted() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_stands_on_a_structure_has_no_fall_once_a_landing_was_counted",
+            || {
+                riding(|r| {
+                    let on = r.at();
+                    let falls = |r: &mut Ride| {
+                        r.tick();
+                        // What comes next after a stutter, as far as it went.
+                        let mut fell = 9.0;
+                        contacts::fall(crate::platform::LoopSide::Server, 101, &mut fell);
+                        let reset = std::mem::take(&mut r.s.landed);
+                        assert_eq!(reset.is_empty(), fell == 9.0);
+                        fell == 9.0
+                    };
+                    assert!((0..8).all(|_| falls(r)), "their client says nothing");
+                    r.says([0.5, 1.0, 0.5]);
+                    let first = (0..8).position(|_| !falls(r));
+                    assert_eq!(first, Some(4), "their landing comes first");
+                    assert!((0..20).all(|_| !falls(r)));
+                    r.tells(&[]);
+                    let spared = (0..20).take_while(|_| !falls(r)).count();
+                    assert!((1..=5).contains(&spared), "they jump: {spared}");
+                    assert!((0..20).all(|_| falls(r)));
+                    r.says([0.5, 1.0, 0.5]);
+                    r.s.standing[0].1 = [on[0], on[1] - 1.0, on[2] + 1.0];
+                    assert!((0..4).all(|_| falls(r)), "beside it: a landing");
+                    let ahead = (0..100).take_while(|_| !falls(r)).count();
+                    assert!((20..50).contains(&ahead), "their word alone: {ahead}");
                 });
             },
         );
