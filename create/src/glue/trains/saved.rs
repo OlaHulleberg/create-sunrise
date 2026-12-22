@@ -4,7 +4,7 @@
 
 use crate::api::trains::bogeys::BOGEY_DATA_KEY;
 use crate::glue::logistics::names;
-use crate::glue::world::{level_id, level_index};
+use crate::glue::world::{level_id, level_index, with_world};
 use crate::platform::{Compound, Host, Tag};
 use create_engine::graph::NodeAt;
 use create_engine::network::{NodeKey, Place, PointPenalty, SignalType, Target};
@@ -1240,6 +1240,21 @@ pub fn secondary_to_nbt(s: &Saved) -> Tag {
     let mut c = curve_tag(&s.clone().secondary());
     c.insert(PRIMARY.into(), Tag::Byte(0));
     Tag::Compound(c)
+}
+
+/// Adds to a track's `data` its copies of the curves drawn from other tracks, as a schematic's file
+/// holds them (`writeTurns`): `Connections` has the ones it draws itself.
+pub fn list_far_copies(dim: usize, pos: [i32; 3], data: &mut Compound) {
+    let far = with_world(|w| w.dims[dim].track_curves.drawn_to(pos)).unwrap_or_default();
+    if far.is_empty() {
+        return;
+    }
+    let mut list = match data.remove(&"Connections".into()) {
+        Some(Tag::List(list)) => list,
+        _ => Vec::new(),
+    };
+    list.extend(far.iter().map(secondary_to_nbt));
+    data.insert("Connections".into(), Tag::List(list));
 }
 
 /// The copies in `tag` of curves drawn from another track ([`secondary_to_nbt`]).

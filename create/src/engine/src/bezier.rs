@@ -144,6 +144,12 @@ impl Curve {
         }
     }
 
+    /// The handles' length of the curve [`Curve::new`] would make, for a look at one that may be
+    /// too long to make.
+    pub fn handle_between(starts: [Vec3; 2], axes: [Vec3; 2]) -> f64 {
+        handles(starts[0], starts[1], normalize(axes[0]), normalize(axes[1])).0
+    }
+
     /// `getPosition(t)`.
     pub fn position(&self, t: f64) -> Vec3 {
         bezier(

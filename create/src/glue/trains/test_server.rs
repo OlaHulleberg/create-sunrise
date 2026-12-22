@@ -424,6 +424,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// What a block entity waiting for its loot table (`LootTable`) is given.
+    pub(in crate::glue) loot: Compound,
     /// Where block entity data was replaced and sent to clients, in order.
     pub(in crate::glue) data_sent: Vec<[i32; 3]>,
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
@@ -619,6 +621,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            loot: Compound::new(),
             data_sent: Vec::new(),
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
@@ -2936,12 +2939,19 @@ impl BlockEntitiesBackendMut for TestServer {
         self.block_entity_merge_data(entity, data)
     }
 
-    /// No block entity of the fake level waits for a loot table.
+    /// Whatever the table, it gives [`Self::loot`].
     fn block_entity_unpack_loot_table(
         &mut self,
-        _: BlockEntityRef,
+        entity: BlockEntityRef,
     ) -> Result<bool, crate::platform::BlockEntityError> {
-        Ok(false)
+        let Some(data) = self.entity_data.get_mut(&entity.fields().position) else {
+            return Ok(false);
+        };
+        if data.remove(&"LootTable".into()).is_none() {
+            return Ok(false);
+        }
+        data.extend(self.loot.clone());
+        Ok(true)
     }
 
     fn block_entity_sync(
@@ -3093,6 +3103,10 @@ impl crate::platform::prelude::LevelTickingBackendMut for TestServer {
 impl LevelDimensionBackend for TestServer {
     fn level_height(&self, _: LevelRef) -> Option<(i32, i32)> {
         Some((MIN_Y, HEIGHT))
+    }
+
+    fn level_in_world_bounds(&self, _: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        Some((MIN_Y..MIN_Y + HEIGHT).contains(&pos[1]))
     }
 
     fn dimension_key_id(&self, key: DimensionKey) -> Option<&str> {

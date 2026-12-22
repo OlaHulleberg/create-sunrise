@@ -46,6 +46,122 @@ In single player: filter clicks 0 of 6 before, 6 of 6 now, without any delay on 
 Tests: each part taken out fails its test, but for the funnel's own call of `leave_out_short`: without it nothing is wrong, only slow.
 Checks: `sunrise-mod check`, fmt and clippy clean; 1684 mod, 2093 engine, 76 `create-data` and 173 `create-fuzz` tests pass. `./run.sh fuzz check` against a server was not run.
 
+## What a structure sets down (branch `fix/landing`, #1351, #1043, #957, #1056, #1014, #863), in game on Dev `814d486`
+
+Played on main `6101b1ac` and on the fix, at the end again in full on the fix over `186ad63d`, on a dedicated server with a joined client and in single player. Scripts `land.py` (bearings) and `movers.py` in `/root/orch/rig-land9`; items counted by id and
+number, blocks and their data read back.
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| Set down where bedrock stands: a saw with 9 logs | the logs are gone | they drop |
+| The same: a crafter in mid-craft with a slot cover, a content observer's and a threshold switch's filter, a shaft's bracket | gone | drop |
+| The same: a deployer's hand, a basin's waiting items, a depot, millstone, basin, schematicannon and placard with items | drop | drop |
+| Placards and clipboards on stone, on a floor, wall and ceiling | drop as items | land |
+| Links, the three pulse diodes, smart pipes, valve handles, repeaters on stone and on their own kind | land | land |
+| Two structures landing in one cell in one tick, six pairs | in some rounds a chest's 12 diamonds, a pot's 21 bricks or a depot's 9 gold are gone | what stood or landed first drops |
+| A tank landing under, or in line with, another one | separate tanks | one tank, fluids added up (3000 + 2000 mB) |
+| A vault three long turned a quarter by a bearing, 33 diamonds | three vaults | one, 33 diamonds |
+| A hose taken while it moves, landed, then turned and stopped | lands at its length; after it stops 2.92, 3.92 and 3.01 blocks in its data | lands at its length (2.48, 3.40, 2.11); after it stops 3, 4 and 3, the same on disk |
+| A basin placed by hand under a press or mixer; under a spout | placed; placed | refused, the item kept; placed |
+| A train landing a paused schematicannon on another | stopped, its options gone | paused, 5 gunpowder and its options kept |
+| A train taken apart with an ingot under its press's head | that ingot arrives unpressed (2 of 2) | all pressed (4 of 4, watched until the belt was empty) |
+| A saw, crafter, placard, chest on a chest, creative crate on another, cannon and tank by piston, gantry, pulley, cart and train | 14 of 35 | 35 of 35 |
+
+The bearing script's 56 cases all pass on the server with the fix, 37 on main. In single player the fix passed every case too, but not all in one run: in the full runs a bearing on the busy machine had
+turned past 45 degrees before it was taken away, so a depot or a crate landed in another cell, its own gold in it; run alone, those pass.
+
+Right on both builds: a filter on a refused saw, basin, deployer, smart chute, roller, track observer, contraption controls and brass tunnel drops; a lone vault joins the one it lands beside, on either side,
+items kept; a toolbox keeps its id, name and items; a creative crate, placard or clipboard broken just before another lands, frozen, leaves the landed one its own; a basin a structure sets under a press
+or mixer stands. The press scene fails when it runs in the same world after the train scene, on main too: both use one track.
+
+#863: `/clone ... replace move` of a packager, a repackager, two joined chain conveyors, a frogport and a postbox with 11 packages (held, queued, riding round and along the chain, in the ports): all
+11 in the copy and none lying about, on main (single player 4 times, server 2) and with the fix (4 and 2).
+
+By tests only: a deployer's spare items and a basin's items waiting at its spout where the landing is refused, a chest whose loot was never rolled and that can't be broken, hoses saved by older versions, a
+piston made sticky with another item tagged `c:slimeballs`. Each part taken out fails a test, but for two seen only in game: marking a stopped hose unsaved, and what
+a decorated pot held.
+
+Not played: structures saved while they ride and landed after opening the world again, another mod's blocks, portals.
+
+Checks (Rust 1.99.1): the SDK check, formatting and Clippy pass; tests: mod 1682 and 4 (8 ignored), engine 2091 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
+
+### After review: items of a removed mod, and what two landings in one tick left (branch `fix/landing-2`)
+
+`0035e32c` (this branch before the review) against the fix, in single player and on a dedicated server with a joined client; a player in survival without effects. Script `p9b.py` in `/root/orch/rig-land9b`; items counted by id and
+number, on the ground and in the block that landed.
+
+| Case | `0035e32c` | Fix |
+| --- | --- | --- |
+| Planks land on a chest or barrel holding 3 items of a removed mod and 7 coal, the unknown ones in slot 0 or a later one; in single player also a furnace, brewing stand, campfire and shelf | the unknown items are gone, the rest drops | all drop |
+| Planks on such a depot; in single player also a basin | all drop | all drop |
+| Planks on a standing chest, barrel, depot or basin with an unknown item in slot 0, then stone in the same tick (`0035e32c` in single player only) | the chest's and barrel's unknown items are gone | all drop |
+| The same kind of block on each | the unknown items are gone; with one in slot 0, a depot's and basin's coal too | the unknown items are gone (API_GAPS.md), the rest drops |
+| A packager (3 packages) or repackager lands, then planks in the same tick | the packages are gone, and fall out of the next package block placed there | they drop once |
+| A stock ticker with 7 diamonds, 5 gold and a category filter, then planks | gone | drop once |
+| A chain conveyor with a chain and a package on it, then planks | both stay in the mod's data, the conveyor at the other end stays joined | both drop, the other end lets go |
+| A running schematicannon, then planks | the cannon is kept without a block, and the next one placed there gets its fuel | gone with its block |
+| Frogport, postbox, requester, table cloth with goods, then planks; brass funnel, smart chute, brass tunnel, smart pipe, content and track observer, threshold switch, deployer, depot, arm, basin, fluid tank | drop once | drop once |
+| A filled packager, repackager, frogport, postbox or ticker, then another of them, filled | the first one's drop, the second keeps its own | the same |
+| One landing, planks or its own kind, on each filled block above and on a gauge of three panels and a stock link (planks only) | drop once | drop once |
+| The ground and four landed blocks after a save and reopening, and after a kill | unchanged, but the packages and payments were gone before | unchanged, all there |
+
+A chest, barrel or depot with an item of a removed mod taken by a structure and refused by bedrock: that item drops as the block leaves (a structure can't carry it), the coal rides and drops, on both.
+
+The first row is a fault `0035e32c` brought in: main leaves another kind's landing to the game (by its code, not played here).
+
+In single player only: a furnace, brewing stand, campfire, shelf and basin with an unknown item; of the pairs, a deployer, depot, stopped cannon with items, arm, redstone link, basin and tank; one landing on anything but the package blocks, ticker, gauge and cloth. The rest was played in both modes, with the same results.
+A stock link or gauge isn't taken by a structure, on either build (its push reaction), so neither can land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
+
+By tests only: a block with an unknown item that can't be broken, a gauge losing the link joined to it, a cannon whose block goes in its own tick, stacks a block refuses back. Each part taken out fails its test, but for two that change nothing that shows: the guard
+in `empty_slots` against writing over an unknown item, as only slots that could be read are written, and `packages` answering that it handled the break.
+
+The first build played had one more line in `packages/carried.rs`, dropped as no test or scene needed it. On the final code the packager, repackager, frogport and postbox scenes, the pairs of filled ones and tickers, chains and the cannon,
+the funnel and the two landings on a standing holder were played again in both modes; the rest was not.
+
+Checks (Rust 1.99.1): the SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1691 and 4 (8 ignored), engine 2091 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
+
+## Curves under plain tracks, in schematics and far away (branch `fix/curve-leftovers`, #1330, #1354, #1314, #1275, #1195), in game on Dev `814d486`
+
+Causes, each seen in game on main `6a94ac50` first:
+
+- **#1330.** Setting a plain track over the end of a curve left the curve, and the next load turned the track back to hold it. `TrackBlock.onRemove` takes the curve without drops; so do we now, also where the track that draws it is in a
+  chunk that isn't loaded, or its data isn't read yet.
+- **#1354.** A track whose only curve was joined by a later print in 0.2.6 lists none, so its data was never looked at, and the curve it still drew was lost at the first opening. It is now taken from what the track drew, if both ends hold
+  curves. A track that goes in the tick it was given its data dropped a curve that leads to a track across it; it now goes by the same rule as a load.
+- **#1314.** A schematic had a curve only at the end that draws it, so an area with only the other end lost it. Saved schematics now have it at both ends, as Create's do. Files saved before can't be mended: the curve isn't in them.
+  A curve is charged at the end that draws it or, where that isn't printed with it, at the far end: Create gives that one for nothing (the review printed a far end for 1 track and broke 14 out of it). A curve no player could lay is left
+  out of a print (`Saved::can_be_laid`): one of 100,000 blocks in a handmade file froze the server when it was broken. It is asked once the curve lies on the print's grid, which can part two lines that met nearby.
+  Where a file's two ends disagree, the curve charged is the one laid. Both were played by the review (single player; the payment table on a server too), and 14,983,200 curves the placement rules accept at 32 and 128 blocks all pass the check.
+- **#1275.** The API does let a mod say how far a block entity is drawn. Tracks use it: 192 blocks, as Create.
+
+Played with scripts `sb.py`, `far.py`, `oldw.py`, `legs.py`, `cut.py`, `mig.py`, `view.py`, `perf.py` in `/root/orch/rig-curve8`, checks passed in single player / on a dedicated server with a joined client:
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| A plain track over a curve's far end, then over the end that draws it; saved, killed, opened, closed, opened | 11 / 11 of 22 | 22 / 22 |
+| The same with only the far end's chunk loaded, then killed | 1 / 1 of 2 | 2 / 2 |
+| Three curves joined late in 0.2.6, `railway.nbt` taken away; opened, one ended, killed, opened, closed, opened | 9 / 9 of 19 | 19 / 19 |
+| The quill (by its clicks) on a curve's far end, printed beside a plain track, broken, killed, opened; and a track gone in the tick it was placed, its far end across, holding, plain, and a plain track over it | 4 / 4 of 10 | 10 / 10 |
+| A junction's four curves in eight layouts by eight cannons, counted live, on disk and after a reopening | 34 / 34 of 36 | 36 / 36 |
+| Curves laid by hand in 0.2.6 and in 0.2.7, one broken; opened, killed, opened, a plain track over an end, closed, opened | 21 / 21 of 24, each | 24 / 24, each |
+| Curves 40, 80, 120 and 180 blocks away (screenshots) | only the one at 40 | all four |
+
+**Frame time** with 256 curves 70 to 190 blocks away, all in view, single player, two runs of three each, other programs running: 1.1 to 1.6 ms of CPU a frame on main, which draws almost none of them, 6.8 to 9.1 ms on the fix: about 0.025 ms a
+curve drawn. With 5,000 plain tracks added: 1.8 to 3.0 and 9.1 to 10.2 ms.
+Those curves are 4 by 4 blocks. The review measured 16 by 16 ones at about 0.09 ms each: 24 to 27 ms a frame for 256 in view, 3 to 5 on 0.2.7, on a busy machine. The port builds each curve once; the rest is the game drawing the kept pieces.
+
+**#1195 doesn't happen on main any more:** 7 returns to a parked train (2 reopenings in each mode, 3 joins of a running server) all came back seated with the train drawn. On a join the very first picture can lack the train; a second later it
+is there.
+
+All fix numbers are from the final build, in both modes; only tests changed after it.
+The server's own save (`/create_debug schematic save`) holds both ends too: read from its files with `be.py`, as no test reaches that call. The three late curves were made in 0.2.6 with `/setblock` and a print's data written by hand, not by a cannon.
+
+Tests: each part taken out fails at least one, but for that call and the drawing distance's hook, which only the game shows. On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1658 mod, 2089 engine, 76 create-data and 173 fuzz, 0 failed.
+
+**Seen, not changed:** a schematic printed turned or mirrored joins its curves, but its track blocks keep the direction they were saved with, so the ends lie across the curve (the same on main; `TrackBlock.rotate` and `mirror` turn them).
+
+**Not played:** addon track materials (a test covers their plain tracks), other dimensions, the quill's settings answer with very many curves on one track.
+
 ## Addon API: arm interaction point offset (branch `feat/api-arm-point-offset`, cs-bes.5), in game on Dev `814d486`
 
 `create::api::arms::InteractionPoint` gains `.with_offset([x, y, z])` and a public `offset: Option<[f32; 3]>`:
@@ -7167,7 +7283,7 @@ a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emeral
 
 Not right yet, seen here and the same before:
 
-- Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
+- (Since fixed, see `fix/landing` at the top.) Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
   timer, smart pipe, clipboard and valve handle; on their own kind at least the lever, placard and repeater. Create's
   `addBlocksToWorld` drops a block only where it has no collision shape and what stands there has one, so of these only the
   lever on stone should.

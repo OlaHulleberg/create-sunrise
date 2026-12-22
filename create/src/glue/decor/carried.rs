@@ -67,7 +67,24 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
-/// The item of a placard and the filter item of a crate or a hatch that could not go back.
+fn carried_bracket(data: &Compound) -> Option<Bracket> {
+    let Some(Tag::IntArray(v)) = data.get(&BRACKET.into()) else {
+        return None;
+    };
+    let &[wooden, facing, along_first, kind] = v.as_slice() else {
+        return None;
+    };
+    let block = super::saved::saved_block(wooden != 0, data.get(&BRACKET_BLOCK.into()))?;
+    Some(super::saved::bracket_of(
+        block,
+        facing,
+        along_first != 0,
+        kind,
+    ))
+}
+
+/// The bracket, the item of a placard and the filter item of a crate or a hatch that could not
+/// go back.
 pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
     let host = &*lv.host;
     let placard = match data.get(&PLACARD.into()) {
@@ -79,7 +96,10 @@ pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStac
         .filter_map(|k| filter_from_nbt(host, data.get(&k.into())?))
         .filter(Filter::is_filter_item)
         .filter_map(|f| filter_stack(host, &f));
-    placard.into_iter().chain(filters).collect()
+    let bracket = carried_bracket(data)
+        .and_then(|b| super::brackets::bracket_id(b.block))
+        .and_then(|id| crate::glue::processing::stacks::stack(host, &id, 1));
+    placard.into_iter().chain(filters).chain(bracket).collect()
 }
 
 pub(super) fn carry_in(
@@ -90,18 +110,10 @@ pub(super) fn carry_in(
     turn: Transform,
 ) {
     let host = &*lv.host;
-    let bracket = match data.get(&BRACKET.into()) {
-        Some(Tag::IntArray(v)) if v.len() == 4 => {
-            super::saved::saved_block(v[0] != 0, data.get(&BRACKET_BLOCK.into())).map(|block| {
-                let b = super::saved::bracket_of(block, v[1], v[2] != 0, v[3]);
-                Bracket {
-                    facing: turn.dir(b.facing),
-                    ..b
-                }
-            })
-        }
-        _ => None,
-    };
+    let bracket = carried_bracket(data).map(|b| Bracket {
+        facing: turn.dir(b.facing),
+        ..b
+    });
     let stack = |k: &str| match data.get(&k.into()) {
         Some(Tag::Compound(c)) => ItemStack::from_nbt(host, c),
         _ => None,

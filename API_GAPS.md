@@ -227,6 +227,10 @@ API, and remove it once the API has it and the port uses it.
 
 ## Rendering
 
+- **Which block entity a drawing distance is asked for**: `BlockEntityViewDistanceEvent` names the block alone, not its
+  state, place or data. Create's plain tracks have no block entity, but here they do, so to draw curves 192 blocks away
+  (`TrackRenderer.getViewDistance`) every plain track within that is looked at each frame as well: about 1.5 ms of CPU
+  a frame for 5,000 of them. The block's state would do. Filed: [sunrise#8481](https://github.com/sunrise-org/sunrise/issues/8481).
 - **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
   sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
   `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
@@ -375,9 +379,13 @@ API, and remove it once the API has it and the port uses it.
   and where a block was broken and the same block placed (in any state, with a new block entity) the host runs no
   `pre_remove_side_effects` (Dev `814d486`: a chest broken and set again lost its
   items, and so did one copper chest where another is set). A structure landing on a block of its own kind does that. The port drops what is in the old one's slots or, for the game's own blocks, its saved
-  data (`contraptions/landed_on.rs`). Still lost: a furnace's stored experience, and what another mod's block entity
-  without slots would drop. A block entity's `set_keep_contents(true)` can't be read back either, so another mod's block
-  that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
+  data (`contraptions/landed_on.rs`). It does so for every block of the game's and Create's a structure lands on, as a
+  second structure landing in the cell in the same tick hides the first one's block from the host too. Still lost: a
+  furnace's stored experience, what another mod's block entity without slots would drop, and what one with slots held
+  if two structures landed on it in one tick; and an item whose mod was removed (it can't be read, see "Carrying an item
+  whose mod was removed") where a block lands on one of its own kind: the port leaves it in the old block for the host to
+  drop, which the host only does where another kind of block stands at the tick's end. A block entity's
+  `set_keep_contents(true)` can't be read back either, so another mod's block that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
 - **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
   `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and

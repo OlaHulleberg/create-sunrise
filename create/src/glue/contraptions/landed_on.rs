@@ -1,14 +1,16 @@
-//! What a block of the same kind holds where a structure's block lands on it
-//! (`Contraption.addBlocksToWorld`'s `world.destroyBlock`, whose `onRemove` drops it). The host
-//! runs a removal's effects once the tick's writes are done and only where another block stands
-//! then, so these stacks drop here and nothing is left for it to drop.
+//! What a block holds where a structure's block lands on it (`Contraption.addBlocksToWorld`'s
+//! `world.destroyBlock`, whose `onRemove` drops it). The host runs a removal's effects once the
+//! tick's writes are done and only where another block stands then, which a second landing in the
+//! cell can undo, so these stacks drop here and nothing is left for it to drop.
 
-use super::actors::{put_slots, take_slots};
+use super::actors::{empty_slots, put_slots};
 use super::{center, in_tag};
 use crate::glue::names::Named as _;
 use crate::glue::processing::{put_spout, stacks, take_spout};
 use crate::glue::server::ServerLevel;
-use crate::platform::{BlockEntityRef, BlockState, Compound, Host, ItemStack, Tag};
+use crate::platform::{
+    BlockEntityItemError, BlockEntityRef, BlockState, Compound, Host, ItemStack, Tag,
+};
 
 /// The copper chests, which vanilla keeps the block entity of as one turns into another
 /// (`BlockState.shouldChangedStateKeepBlockEntity`).
@@ -25,12 +27,15 @@ const IN_LOOT: [&str; 2] = [
     crate::glue::processing::TOOLBOX_TYPE,
 ];
 
+const POT: &str = "minecraft:decorated_pot";
+
 /// Where vanilla block entities keep the stacks they drop: a container's, campfire's or
 /// bookshelf's, a jukebox's record and a lectern's book.
 const STACKS: [&str; 3] = ["Items", "RecordItem", "Book"];
 
 enum Source {
-    /// A mod's block entity with declared slots, as they were.
+    /// One with item slots, as they were. One holding an item the game doesn't know counts as
+    /// empty: the item stays in it.
     Slots(Vec<Option<ItemStack>>),
     /// One of the game's, its data as it was and the stacks in it.
     Data(Compound, Vec<ItemStack>),
@@ -42,45 +47,73 @@ pub(super) struct Held {
     from: Source,
     /// A basin's items waiting at its spout.
     spout: Vec<(String, u8)>,
+    /// The data it had before its loot was rolled, when it wasn't yet.
+    unrolled: Option<Compound>,
 }
 
-/// Takes what the block at `pos` drops of its block entity as it goes.
-pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Held> {
+/// Takes what the block at `pos` drops of its block entity as it goes. Another mod's that
+/// another kind of block lands on (`again` false) is left to the host, which knows whether its
+/// slots drop.
+pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], again: bool) -> Option<Held> {
     let e = lv.host.block_entity(lv.level, pos)?;
-    let kind = e.kind(&*lv.host)?.name(&*lv.host);
-    if IN_LOOT.contains(&kind.as_str()) {
+    let id = e.kind(&*lv.host)?;
+    let kind = id.name(&*lv.host);
+    let known = kind.starts_with("minecraft:") || kind.starts_with("create:");
+    if IN_LOOT.contains(&kind.as_str()) || !(again || known) {
         return None;
     }
+    let unrolled = e
+        .data(&*lv.host)
+        .filter(|data| data.contains_key(&"LootTable".into()));
     let _ = e.unpack_loot_table(&mut *lv.host);
-    let mut size = 0;
-    while e.item_slot(&*lv.host, size as u32).is_ok() {
-        size += 1;
-    }
-    let from = if size > 0 {
-        take_slots(lv, e, size).map_or(Source::Nothing, Source::Slots)
+    let slots = readable_slots(&*lv.host, e);
+    let from = if !slots.is_empty() {
+        empty_slots(lv, e, &slots).map_or(Source::Nothing, |()| Source::Slots(slots))
     } else if kind.starts_with("minecraft:") {
-        take_data(lv, e)
+        take_data(lv, e, kind.as_str() == POT)
     } else {
         Source::Nothing
     };
     let spout = take_spout(lv, pos);
-    Some(Held { from, spout })
+    Some(Held {
+        from,
+        spout,
+        unrolled,
+    })
 }
 
-fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef) -> Source {
+fn readable_slots(host: &dyn Host, e: BlockEntityRef) -> Vec<Option<ItemStack>> {
+    let slot = |i| match e.item_slot(host, i) {
+        Err(BlockEntityItemError::StackRejected(_)) => Some(None),
+        held => held.ok(),
+    };
+    (0..).map_while(slot).collect()
+}
+
+/// Takes the stacks the game can read out of the data of `e`. The others stay in it, for the host
+/// to drop.
+fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef, pot: bool) -> Source {
     let Some(data) = e.data(&*lv.host) else {
         return Source::Nothing;
     };
     let mut stacks = Vec::new();
     let mut left = data.clone();
-    for key in STACKS {
-        let one = |t: &Tag| match t {
-            Tag::Compound(c) => ItemStack::from_nbt(&*lv.host, c),
-            _ => None,
-        };
-        match left.remove(&key.into()) {
-            Some(Tag::List(list)) => stacks.extend(list.iter().filter_map(one)),
-            Some(t) => stacks.extend(one(&t)),
+    for key in STACKS.into_iter().chain(pot.then_some("item")) {
+        let key = key.into();
+        match left.get_mut(&key) {
+            Some(Tag::List(list)) => list.retain(|t| match readable(&*lv.host, t) {
+                Some(stack) => {
+                    stacks.push(stack);
+                    false
+                }
+                None => true,
+            }),
+            Some(t) => {
+                if let Some(stack) = readable(&*lv.host, t) {
+                    stacks.push(stack);
+                    left.remove(&key);
+                }
+            }
             None => {}
         }
     }
@@ -88,6 +121,13 @@ fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef) -> Source {
         return Source::Nothing;
     }
     Source::Data(data, stacks)
+}
+
+fn readable(host: &dyn Host, t: &Tag) -> Option<ItemStack> {
+    match t {
+        Tag::Compound(c) => ItemStack::from_nbt(host, c),
+        _ => None,
+    }
 }
 
 impl Held {
@@ -110,9 +150,15 @@ impl Held {
         let Some(e) = lv.host.block_entity(lv.level, pos) else {
             return;
         };
+        if let Some(data) = self.unrolled {
+            let _ = e.replace_data(&mut *lv.host, data);
+            return;
+        }
         match self.from {
             Source::Slots(slots) => {
-                put_slots(lv, e, slots.len(), slots);
+                for refused in put_slots(lv, e, slots.len(), slots) {
+                    lv.drop_stack(center(pos), [0.0; 3], refused, 10);
+                }
             }
             Source::Data(data, _) => {
                 let _ = e.replace_data(&mut *lv.host, data);
@@ -229,10 +275,9 @@ mod tests {
                         s.game_entity(AT, name, kind, data(s, key));
                         assert_eq!(land(s, landing), (true, vec![3]), "{landing} on {name}");
                     }
-                    // The host drops what a block another kind replaces held.
                     let another = if name == BARREL { DEPOT } else { BARREL };
                     s.game_entity(AT, name, kind, data(s, key));
-                    assert_eq!(land(s, another), (true, vec![]), "{another} on {name}");
+                    assert_eq!(land(s, another), (true, vec![3]), "{another} on {name}");
                 }
                 // A shulker box's loot carries its items.
                 for landing in SHULKER {
@@ -252,6 +297,15 @@ mod tests {
                 assert_eq!(land(s, other), (false, vec![]), "{name}");
                 assert_eq!(s.entity_data[&AT], data(s, key), "{name}");
             }
+            // A chest nobody opened yet keeps its table.
+            let (name, other, kind, key) = GAMES[0];
+            let table = Compound::from([("LootTable".into(), Tag::String("a:b".into()))]);
+            s.loot = data(s, key);
+            s.game_entity(AT, name, kind, table.clone());
+            assert_eq!(land(s, other), (false, vec![]));
+            assert_eq!(s.entity_data[&AT], table);
+            s.refuse.clear();
+            assert_eq!(land(s, other), (true, vec![3]));
         });
     }
 
@@ -275,12 +329,121 @@ mod tests {
                     stand(s, name);
                     assert_eq!(land(s, name), (true, vec![5, 7]), "{name}");
                     stand(s, name);
-                    assert_eq!(land(s, another), (true, vec![]), "{another} on {name}");
+                    assert_eq!(land(s, another), (true, vec![5, 7]), "{another} on {name}");
                 }
                 stand(s, BASIN);
                 put_spout(&mut s.level(), AT, vec![(DIRT.into(), 2)]);
                 assert_eq!(land(s, BASIN), (true, vec![5, 7, 2]));
             },
         );
+    }
+
+    const GEAR: &str = "nosuchmod:gear";
+
+    fn gear() -> Tag {
+        Tag::compound([
+            ("id", Tag::String(GEAR.into())),
+            ("count", Tag::Int(3)),
+            ("Slot", Tag::Byte(0)),
+        ])
+    }
+
+    /// The host keeps a stack of a removed mod's item as it is, and drops it if it is still there.
+    #[test]
+    fn an_item_of_a_removed_mod_stays_in_the_data_beside_those_taken() {
+        in_level(
+            "an_item_of_a_removed_mod_stays_in_the_data_beside_those_taken",
+            |s| {
+                let (name, other, kind, key) = GAMES[2];
+                let mut full = data(s, key);
+                let Some(Tag::List(list)) = full.get_mut(&key.into()) else {
+                    panic!("no list");
+                };
+                let known = list[0].clone();
+                for order in [[gear(), known.clone()], [known, gear()]] {
+                    full.insert(key.into(), Tag::List(order.to_vec()));
+                    s.game_entity(AT, name, kind, full.clone());
+                    let e = s.level().entity_at(AT).unwrap();
+                    let left = |s: &TestServer| s.entity_data[&AT].get(&key.into()).cloned();
+                    let held = take(&mut s.level(), AT, false).unwrap();
+                    assert_eq!(left(s), Some(Tag::List(vec![gear()])));
+                    held.put_back(&mut s.level(), AT);
+                    assert_eq!(e.data(s), Some(full.clone()));
+
+                    for landing in [other, DEPOT] {
+                        s.game_entity(AT, name, kind, full.clone());
+                        assert_eq!(land(s, landing), (true, vec![3]), "{landing}");
+                    }
+                    s.game_entity(AT, name, kind, full.clone());
+                    s.refuse.insert(AT);
+                    assert_eq!(land(s, other), (false, vec![]));
+                    assert_eq!(s.entity_data[&AT], full);
+                    s.refuse.clear();
+                }
+                // Alone under its key.
+                let (name, _, kind, key) = GAMES[4];
+                let full = Compound::from([
+                    (key.into(), gear()),
+                    ("CustomName".into(), Tag::String("kept".into())),
+                ]);
+                s.game_entity(AT, name, kind, full.clone());
+                let _ = take(&mut s.level(), AT, false);
+                assert_eq!(s.entity_data[&AT], full);
+            },
+        );
+    }
+
+    #[test]
+    fn an_item_of_a_removed_mod_stays_in_its_slot_beside_those_taken() {
+        in_level(
+            "an_item_of_a_removed_mod_stays_in_its_slot_beside_those_taken",
+            |s| {
+                s.whole_transactions = true;
+                let stand = |s: &mut TestServer, unknown: u32| {
+                    s.container(AT, DEPOT, 9);
+                    s.set_entity_kind(AT, kinetics::kind().unwrap());
+                    s.entity_data.insert(AT, Compound::new());
+                    s.unknown_slots = [(AT, unknown)].into();
+                    for (slot, n) in [(1, 5), (8, 7)] {
+                        let stack = s.stack(DIRT, n);
+                        s.put_slot(AT, slot, Some(stack));
+                    }
+                };
+                for unknown in [0, 4] {
+                    stand(s, unknown);
+                    let _ = take(&mut s.level(), AT, false);
+                    assert!(s.unknown_slots.contains(&(AT, unknown)));
+                    assert_eq!([1, 8].map(|i| s.level().slot(AT, i)), [None, None]);
+                    for landing in [DEPOT, BASIN] {
+                        stand(s, unknown);
+                        assert_eq!(land(s, landing), (true, vec![5, 7]), "{landing}");
+                    }
+                    stand(s, unknown);
+                    s.refuse.insert(AT);
+                    assert_eq!(land(s, DEPOT), (false, vec![]));
+                    s.refuse.clear();
+                    assert!(s.unknown_slots.contains(&(AT, unknown)));
+                    let back = [1, 8].map(|i| s.level().slot(AT, i).map(|s| s.count()));
+                    assert_eq!(back, [Some(5), Some(7)]);
+                }
+            },
+        );
+    }
+
+    /// A slot that takes its stack back no longer.
+    #[test]
+    fn what_a_block_that_stays_refuses_drops() {
+        in_level("what_a_block_that_stays_refuses_drops", |s| {
+            s.whole_transactions = true;
+            s.container(AT, DEPOT, 9);
+            s.set_entity_kind(AT, kinetics::kind().unwrap());
+            let stack = s.stack(DIRT, 5);
+            s.put_slot(AT, 0, Some(stack));
+            let held = take(&mut s.level(), AT, true).unwrap();
+            s.refuse_slots.insert(AT);
+            s.dropped.clear();
+            held.put_back(&mut s.level(), AT);
+            assert_eq!(s.dropped.len(), 1);
+        });
     }
 }

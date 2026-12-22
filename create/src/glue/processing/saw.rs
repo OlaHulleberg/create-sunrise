@@ -344,7 +344,7 @@ pub struct SawItems {
 }
 
 /// `s` as the game's stack.
-fn game_stack(host: &dyn crate::platform::Host, s: &Stack) -> Option<ItemStack> {
+pub(super) fn game_stack(host: &dyn crate::platform::Host, s: &Stack) -> Option<ItemStack> {
     stacks::whole(s, |id, n| stacks::stack(host, id, n))
 }
 
@@ -963,6 +963,11 @@ pub(super) fn saw_from(slots: Vec<Stack>, remaining: f32, applied: bool, index: 
         index: recipe_index(index),
         cut: None,
     }
+}
+
+/// The stacks in a saw's saved fields `tag`.
+pub(super) fn stacks_of(tag: &Compound) -> Vec<Stack> {
+    saw_of(tag).0.map(|s| s.slots).unwrap_or_default()
 }
 
 /// `SawBlockEntity.read` of saved fields `tag`: the saw, when it holds stacks, its

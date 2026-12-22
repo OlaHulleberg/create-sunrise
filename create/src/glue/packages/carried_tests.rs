@@ -504,3 +504,98 @@ fn a_copied_port_aims_as_far_from_itself() {
     carried::from_places(&mut old, B);
     assert_eq!(target(&mut old), Some(Tag::IntArray(vec![8, 66, 5, 7])));
 }
+
+fn lands(s: &mut TestServer, pos: [i32; 3], name: &str) {
+    let state = crate::glue::contraptions::num(s.state(name));
+    let written = crate::glue::contraptions::put_back_blocks(&mut s.level(), &[(pos, state)]);
+    assert!(written.contains(&pos), "{name}");
+}
+
+const STONE: &str = "minecraft:stone";
+
+/// A structure lands its block at B and another lands `next` there before the host tells of
+/// either.
+#[test]
+fn a_block_another_lands_on_in_the_same_tick_drops_its_packages_once() {
+    in_world(
+        "a_block_another_lands_on_in_the_same_tick_drops_its_packages_once",
+        |s| {
+            for ((name, block), next) in BLOCKS.into_iter().flat_map(|b| [(b, STONE), (b, b.0)]) {
+                let n = placed_full(s, A, name, block);
+                take(s, A);
+                notice(s, A, name, AIR);
+                tick(s);
+                s.held_notices = Some(Vec::new());
+                lands(s, B, name);
+                land(s, B, true);
+                assert_eq!((held(B), s.dropped.len()), (n, 0), "{name}");
+                lands(s, B, next);
+                assert_eq!((held(B), s.dropped.len()), (0, n), "{next} on {name}");
+                s.release_notices();
+                tick(s);
+                tick(s);
+                assert_eq!((held(B), s.dropped.len()), (0, n), "{next} on {name}");
+                // Nothing waits for the next block there.
+                write(s, B, next, AIR);
+                tick(s);
+                let n = placed_full(s, B, name, block);
+                write(s, B, name, AIR);
+                tick(s);
+                assert_eq!((held(B), s.dropped.len()), (0, n), "{name} after {next}");
+                s.dropped.clear();
+            }
+        },
+    );
+}
+
+#[test]
+fn a_standing_block_landed_on_drops_its_packages_once() {
+    in_world("a_standing_block_landed_on_drops_its_packages_once", |s| {
+        s.whole_transactions = true;
+        for ((name, block), next) in BLOCKS.into_iter().flat_map(|b| [(b, STONE), (b, b.0)]) {
+            for synced in [false, true] {
+                s.container(B, name, 18);
+                s.set_entity_kind(B, crate::glue::kinetics::kind().unwrap());
+                notice(s, B, AIR, name);
+                carried::settle(&mut s.level(), None);
+                let n = fill(s, B, block);
+                if synced {
+                    automation::sync(&mut s.level());
+                }
+                s.dropped.clear();
+                s.held_notices = Some(Vec::new());
+                lands(s, B, next);
+                s.release_notices();
+                tick(s);
+                let what = format!("{next} on {name}, in its slots: {synced}");
+                assert_eq!((held(B), s.dropped.len()), (0, n), "{what}");
+                write(s, B, next, AIR);
+                tick(s);
+                assert_eq!(s.dropped.len(), n, "{what}");
+            }
+        }
+    });
+}
+
+/// Its chains drop with it, and the conveyor at their other end lets go.
+#[test]
+fn a_conveyor_landed_on_drops_its_chains_once() {
+    in_world("a_conveyor_landed_on_drops_its_chains_once", |s| {
+        let far = [B[0], B[1], B[2] + 8];
+        for pos in [B, far] {
+            write(s, pos, AIR, CONVEYOR);
+        }
+        tick(s);
+        let joined = chain_command(&mut s.level(), B, far, true);
+        assert_eq!(connections(0, far).len(), 1, "{joined}");
+        let chains = with(0, |pk| pk.chains.chain_drops(B).len());
+        assert!(chains > 0);
+        s.dropped.clear();
+        s.held_notices = Some(Vec::new());
+        lands(s, B, STONE);
+        assert_eq!((s.dropped.len(), connections(0, far).len()), (chains, 0));
+        s.release_notices();
+        tick(s);
+        assert_eq!(s.dropped.len(), chains);
+    });
+}

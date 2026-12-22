@@ -360,12 +360,14 @@ fn tell_change(
 ) {
     // One broken for a landing was told of as it broke; what landed may have been shown since.
     let block = |id| states::state(id).map(crate::platform::BlockState::block);
-    let entity_gone = took.is_none() && old != 0 && block(old) != block(new);
+    // `TrackBlock.onRemove`: a plain track has none of the curves of the one it replaces.
+    let plain = world::with_world(|w| w.loses_curves(old, new)) == Some(true);
+    let entity_gone = took.is_none() && old != 0 && (block(old) != block(new) || plain);
     if entity_gone {
         let info = |id| world::with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten();
         let (was, is) = (info(old), info(new));
         if let Some(was) = was
-            && !is.is_some_and(|b| create_engine::world::keeps_block_entity(was, b))
+            && (plain || !is.is_some_and(|b| create_engine::world::keeps_block_entity(was, b)))
         {
             entity_data::untold(dim, pos);
             entity_data::saved_gone(dim, pos, was);

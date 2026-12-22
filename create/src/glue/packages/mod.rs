@@ -486,6 +486,13 @@ impl Subsystem for Packages {
         CHAINS_SENT.with_borrow_mut(HashMap::clear);
     }
 
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _old: u32) -> bool {
+        if present() || CHANGES.with_borrow(|c| !c.is_empty()) {
+            carried::broken(lv, pos);
+        }
+        true
+    }
+
     /// Ours placed or gone are handled at the level's tick.
     fn block_changed(
         &self,

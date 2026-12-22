@@ -176,6 +176,17 @@ pub(crate) fn take_spout(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Vec<(String
     waiting
 }
 
+/// The items waiting at the spout of a basin in its saved `data`.
+pub(crate) fn waiting_at_spout(
+    host: &dyn crate::platform::Host,
+    data: &Compound,
+) -> Vec<crate::platform::ItemStack> {
+    overflow(data)
+        .iter()
+        .filter_map(|(id, n)| super::stacks::stack(host, id, u32::from(*n)))
+        .collect()
+}
+
 fn overflow(data: &Compound) -> Vec<(String, u8)> {
     let Some(Tag::List(list)) = data.get(&OVERFLOW_KEY.into()) else {
         return Vec::new();

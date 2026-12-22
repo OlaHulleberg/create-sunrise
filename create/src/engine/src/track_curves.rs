@@ -88,6 +88,18 @@ impl Saved {
         Curve::new(self.starts, self.axes, self.normals)
     }
 
+    /// Whether tracks can be laid along it: a schematic's file may hold any numbers. It starts at
+    /// its own tracks, and neither they nor its handles are further apart than a curve can be laid.
+    pub fn can_be_laid(&self) -> bool {
+        let longest = f64::from(crate::track::LONGEST_PLACEMENT);
+        let at = |p: [i32; 3], v: Vec3| (0..3).all(|i| (v[i] - f64::from(p[i])).abs() <= 2.0);
+        let apart = (0..3).map(|i| f64::from(self.to[i]) - f64::from(self.from[i]));
+        at(self.from, self.starts[0])
+            && at(self.to, self.starts[1])
+            && apart.map(|d| d * d).sum::<f64>() <= longest * longest
+            && Curve::handle_between(self.starts, self.axes) <= longest
+    }
+
     /// The curve as a track at `pos` reads it: `TrackBlockEntity` saves it from its own place.
     pub fn read_at(mut self, pos: [i32; 3]) -> Self {
         let by: [i32; 3] = std::array::from_fn(|i| pos[i].wrapping_sub(self.from[i]));
@@ -245,6 +257,9 @@ pub struct Curves {
     /// Curves taken up with a track (`removeInboundConnections(dropAndDiscard)`), for the glue
     /// to drop their items (`spawnItems`).
     pub dropped: Vec<Saved>,
+    /// Curves taken up without drops (`cancelDrops`), for the glue to take out of the data of the
+    /// tracks at their ends.
+    pub taken: Vec<Saved>,
     /// Each loaded track block holding a primary curve's `SmartBlockEntity` lazy tick (rate 100,
     /// `TrackBlockEntity`'s `setLazyTickRate`), for `lazyTick`'s fake track.
     pub lazy: HashMap<[i32; 3], SmartBlockEntity>,
@@ -399,6 +414,14 @@ impl Curves {
         others
     }
 
+    /// [`Self::remove_at`] for a plain track put over the one at `pos`: nothing drops.
+    pub fn take_at(&mut self, pos: [i32; 3]) -> Vec<[i32; 3]> {
+        let before = self.dropped.len();
+        let others = self.remove_at(pos);
+        self.taken.extend(self.dropped.drain(before..));
+        others
+    }
+
     /// `TrackBlockEntity.read`: the track at `pos` draws the curves its saved data lists and no
     /// others (`connections.clear()` first). One it no longer lists goes without dropping, its
     /// fake track taken up. The far ends of those that went.
@@ -533,6 +556,15 @@ impl Curves {
                 })
                 .collect()
         })
+    }
+
+    /// The curves another track draws to the one at `pos`.
+    pub fn drawn_to(&self, pos: [i32; 3]) -> Vec<Saved> {
+        let from = self.at.get(&pos).into_iter().flatten();
+        from.filter(|c| !c.primary)
+            .flat_map(|c| self.drawn_from(c.to))
+            .filter(|c| c.to == pos)
+            .collect()
     }
 }
 
@@ -699,6 +731,36 @@ mod tests {
             }
         }
         assert_eq!(c.clone().transformed(Mirror::None, Rotation::None), c);
+    }
+
+    #[test]
+    fn a_curve_no_player_could_lay_is_told_from_the_others() {
+        let up = [0.0, 1.0, 0.0];
+        let quarter = |n: i32| Saved {
+            from: [0, 64, 0],
+            to: [n, 64, n],
+            starts: [[1.0, 64.0, 0.5], [f64::from(n) + 0.5, 64.0, f64::from(n)]],
+            axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            normals: [up; 2],
+            girder: false,
+            material: STOCK_MATERIAL.to_owned(),
+        };
+        assert!(quarter(4).can_be_laid() && quarter(90).can_be_laid());
+        assert!(quarter(90).secondary().can_be_laid());
+        assert!(!quarter(2000).can_be_laid() && !quarter(i32::MAX).can_be_laid());
+        let mut away = quarter(8);
+        away.starts[1][0] += 2000.0;
+        assert!(!away.can_be_laid());
+        for (axis, laid) in [
+            ([-1.0, 0.0, 0.0], true),
+            // The two ends' lines meet a very long way off.
+            ([1.0, 0.0, 1.0e-4], false),
+            ([f64::NAN, 0.0, 0.0], false),
+        ] {
+            let mut c = quarter(8);
+            c.axes[1] = axis;
+            assert_eq!(c.can_be_laid(), laid, "{axis:?}");
+        }
     }
 
     #[test]

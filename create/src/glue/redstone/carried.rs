@@ -7,7 +7,7 @@
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::observe::Observer;
@@ -102,6 +102,18 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
         }
         _ => {}
     }
+}
+
+/// The filter item of an observer or a threshold switch that could not go back, as a broken one
+/// drops it (`FilteringBehaviour.destroy`); Create loses it there.
+pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+    let host = &*lv.host;
+    [OBSERVER, SWITCH_FILTER]
+        .into_iter()
+        .filter_map(|k| filters::filter_from_nbt(host, data.get(&k.into())?))
+        .filter(Filter::is_filter_item)
+        .filter_map(|f| filters::filter_stack(host, &f))
+        .collect()
 }
 
 /// `BrassDiodeBlockEntity.getProgress` of a diode riding a structure.
