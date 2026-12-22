@@ -39,6 +39,99 @@ script had asked the second link's empty network, as the first had landed on a w
 
 Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1708 and 4 (8 ignored), engine 2106 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
 
+## Tracks and curves in printed schematics (branch `fix/printed-tracks`, #1365, #1372, #1148), in game on Dev `814d486`
+
+Causes, each seen in game on main `2eca2754` first:
+
+- **#1365.** The cannon and the creative print turned a file's blocks by vanilla's properties alone, so tracks kept the shape they were saved with. `rotate_state` and `mirror_state` (`create_engine::schematic`) now also turn what Create's
+  own `rotate` and `mirror` do: tracks, controller rails and cart assemblers (`backwards`), a tank's corner window, girders, vertical belts, chain drives, encased cogwheels' shafts and chassis glue. Moving structures use the same
+  function about the vertical; they landed an encased cogwheel with its shaft at the wrong end and a controller rail pointing back. Create never moves tracks. `GirderBlock.rotate` sets both arms from `Z`, losing the ones along x: not copied.
+  Placing a structure itself (`/place template`, a structure block), the game turned only `axis` and put a Create block's other properties at their defaults: a turned track became `zo`, a motor faced north. `BlockPart::rotate` and `mirror`
+  let the block answer, and now it does.
+- **#1372.** A curve's price was fixed when the file was loaded, at the end that draws it. A skipped near end laid it for one track, and a far end that couldn't be joined was charged for a curve that never came. It is now decided at the
+  shot: whichever of its two tracks is shot last lays the curve and pays for it, unless the world holds it already. Nothing is remembered, so a stop, a reload or a restart can't lose it or charge it twice. The checklist asks the same.
+  A track whose curve's other end was printed but isn't loaded any more waits for it.
+- **#1148.** Java Create saves a curve in its own form (`BezierConnection.write`: `Positions`, `Starts`, `Axes`, `Normals`, `Smoothing`). It is read as the port's entry, and then goes through the same checks and price. The test data was
+  written by hand after the Java code.
+
+Played with `turns.py`, `crea.py`, `creaall.py`, `pays.py`, `templ.py` and `move.py` in `/root/orch/rig-print8`, in survival with full health and no effects (the creative print in creative). Checks passed in single player / on a dedicated server with a joined client:
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| 56 tracks (straight, sloped, diagonal, crossing, curve ends) printed in all four turns and three mirrorings by twelve cannons, every shape and the curve read back, the cost, a train driven over each | not run / 20 of 37 | 37 of 37 / 49 of 49, killed and opened too |
+| The same from a file as Java Create writes it, with a kill | not run | 49 of 49 / not run |
+| The creative print tool, ten tracks and a curve, twelve ways, then killed and opened (single player from a Java file, server from ours) | 1 of 3 (one way) / not run | 24 of 24 / 24 of 24 |
+| What 28 prints cost, by the chest: an end that stands, turned or not, is kept, lies across, is bedrock or replaced; too few tracks; a cannon stopped at once, halfway and after; girders; a Java file. Then killed, opened, broken and counted | 34 of 56 / 37 of 56 | 56 of 56 / 56 of 56 |
+| `/place template` of every track shape, a cogwheel with one shaft and a motor, twelve ways, then killed and opened | 2 of 24 / not run | 24 of 24 / 24 of 24 |
+| Twelve blocks and a pair of chain drives on a bearing's arm, landed one, two and three quarters round, then killed and opened | 70 of 78 / not run | 78 of 78 / 78 of 78 |
+
+On main a curve cost 1 track instead of 13 where its near end stood, and 13 with no curve where its far end couldn't take it. 11 of 12 prints had wrong tracks, 4 to 54 of the 56.
+The cannon prints and trains in single player, the Java Create file and the payment table on the server were played on the build before Create's blocks turned in the game's own structures; everything else on the final one.
+Some of main's failures in the single player payment table come from the test player picking up dropped tracks, since mended in the script.
+
+Tests: 34 parts of it were taken out one at a time, and each time at least one test failed.
+On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1688 mod, 2098 engine, 76 create-data and 173 fuzz, 0 failed.
+
+**After review** (its scripts are in `/root/orch/rig-rvprint8`). Two faults of this branch, both seen in game by the reviewer and mended:
+
+| Case | Main | Before | Now |
+| --- | --- | --- | --- |
+| A track holding its curve is printed over in another state, and broken while the shot is in the air: tracks paid a round, for 13 picked up | 14, 14, 13 | 2, 2, 2 | 14, 14, 14 |
+| Gauges, a deployer, a piston, a vault and a chain drive landing off a bearing that turns about x or z | 12 of 12 | 8 of 12 | 12 of 12 |
+
+The "Now" column was played on the reviewer's patch, which does the same as the final code. The reviewer also compared every state of all 910 Create blocks, turned and mirrored, with a second version written from Create's Java, and played
+curves of 100 blocks, two cannons on one file, odd files, quill prints and a 0.2.7 print killed halfway. Each fix has a test that fails without it.
+
+**As designed:** a track whose curve's other end is nowhere costs 1 and lays no curve. A track refused as it lands has been paid for with its curve, as any refused block has. With "skip missing", a track that can't be paid with its curve is
+skipped. A print half done in 0.2.7 can charge a curve once more. Create charges a curve of another material as one item.
+Create flattens the sloped ends of curves in every print; the port keeps them, unless the file carries `Smoothing`.
+
+**Seen, not changed:**
+
+- A structure the game places came without its curve on main and here, turned or not (24 of 24 each, the same after a kill), from a file in the schematics' form. One saved by a structure block wasn't tried.
+- About a level axis, a moving structure doesn't turn a sequenced gearshift's `vertical` or a bell hung between two walls.
+- Crafters' joined inputs and some other settings Create's `writeSafe` keeps aren't printed.
+- Arms, frogports and postboxes in a turned print keep their old targets (#1067). An arm's points need turning in both saved forms, and the frogport's and postbox's targets are saved as absolute places, which needs a new save format.
+
+**Not played:** a file made by Java Create itself, addon track materials, a print whose first end unloads halfway (a test covers it), a structure turned about a level axis (a test covers it), a structure block's own screen, other dimensions.
+
+## Exact amounts, blocked saws and belts, late filter clicks, refused hand-backs (branch `fix/slow-and-handed-back`, #1364, #1306, #1272, #1352), in game on Dev `814d486`
+
+- **An exact amount over many kinds was slow.** A brass belt funnel set to "exactly 10" looked through the whole vault once for each kind. Each kind is now counted once, for a belt funnel and for all that uses `chute::extract`. The order of the slots and all-or-nothing stay: 3,000,000 random cases gave the same as the old rule.
+- **A blocked saw or belt read its item anew each tick.** Its components are read from its name, about 2 MB of text for a shulker box of written books. A target without room is now told by the item alone, before any components are read, and a big name's stack is read once and kept. Copies of a name share its text.
+- **A click on a condition's filter just after the editor opened was never sent.** The game sends clicks only on slots already placed, and the editor placed its slots while it was drawn, a frame or more later. They are now placed as the editor opens and as the kind of condition changes.
+- **What a player is handed back and doesn't get** (no room, and another mod cancels the throw) was dropped from the game. It now stays where it was; where nothing can hold it any more, it falls at the player.
+
+Played (`/root/orch/rig-slow8`: `saw6.py`, `t5.py`, `g/late.py`, `hb.py`), survival, full health, single player and a server with a joined client, items counted by id. Average ms a tick on the server, main and this branch run at the same time; other builds ran on the machine, so read them as sizes, not exact times.
+
+| Scene (server) | Main | This branch |
+| --- | --- | --- |
+| "Exactly 10" onto a drain, vault of 400 kinds of 5 | 18 to 37 | 9 to 19 |
+| The same, 1620 kinds of 5 | 114 to 137, 7 ticks a second | 14 to 16, 20 ticks a second |
+| Ten saws, each with a 1 MB shulker box between full basins | 108 to 111, 9.5 ticks a second | 4 to 6, 20 ticks a second |
+| The same with an apple in each | 4 | 4 |
+| Five belts, each with such a box before a full basin | 73 to 78, 13 ticks a second | 8 to 9, 20 ticks a second |
+| Five belts, the basin already holding the same box | 64 to 67, 15 ticks a second | 29 to 37, 20 ticks a second |
+| Ten saws, the basins already holding the same box | 164 to 201, 5 ticks a second | 85 to 87, 11 ticks a second |
+| Filter clicked 0.2 s and 1 s after opening, 300 ms each way, first filter a shulker box of books | 0 of 6 replaced | 6 of 6 replaced |
+
+8100 coal in 1620 kinds of 5 stay whole under "exactly 10", and of a kind of 30 among them just those 30 go, in tens, before and after. Three saws and three belts blocked with a box each hand it on once their basin has room: all six there, none lying about, in both modes.
+A basin, a millstone, a placard, a crafter, a toolbox and a clipboard taken by a player with a full inventory: nothing lost or doubled, before and after, in both modes.
+
+**Left:** a basin that already holds the same big box is still slow, as each read of its slot makes the item anew in the mod API, about 3.5 ms for this box. It is read once a tick now, not twice. In `API_GAPS.md`.
+**A cancelled throw** was played with a throwaway listener on `item_toss` that cancels every one, built into both sides (`hbc.py`), same results in both modes; the inventory full but for ten ingots:
+
+| Taken by the player | Main | This branch |
+| --- | --- | --- |
+| 30 iron from a basin, from a millstone | 10 got, 20 gone | 10 got, 20 stay in it |
+| A toolbox | gone | falls where it stood |
+| A placard's item; stacks with no room at all | stay | stay |
+
+In single player: filter clicks 0 of 6 before, 6 of 6 now, without any delay on the line; belts with a box were timed on this branch only (2 ms a tick). Ten saws with a box: 125 to 153 before, 5 to 6 now; 1620 kinds: 122 to 146 before, 15 to 19 now.
+
+Tests: each part taken out fails its test, but for the funnel's own call of `leave_out_short`: without it nothing is wrong, only slow.
+Checks: `sunrise-mod check`, fmt and clippy clean; 1684 mod, 2093 engine, 76 `create-data` and 173 `create-fuzz` tests pass. `./run.sh fuzz check` against a server was not run.
+
 ## What a structure sets down (branch `fix/landing`, #1351, #1043, #957, #1056, #1014, #863), in game on Dev `814d486`
 
 Played on main `6101b1ac` and on the fix, at the end again in full on the fix over `186ad63d`, on a dedicated server with a joined client and in single player. Scripts `land.py` (bearings) and `movers.py` in `/root/orch/rig-land9`; items counted by id and
@@ -15465,3 +15558,64 @@ remaining pending. Spout, turntable and frogport shapes are constant as their Ja
   hz_launch t17b` reached `screen=playing`, joined the local world and advanced to tick 19.
   No new crash report appeared during launch or after `hz_quit`. The tested declarations
   match the final generated declarations exactly.
+
+## Addon API: press cycles over addon basin-like blocks (branch `feat/api-basin-press`), in game on Dev `814d486`
+
+`create::api::basin` exposes Create's mechanical press cycle to an addon block under it:
+
+- `press_state(host, level, pos)` returns `Option<PressState>` for the loaded press at `pos`:
+  `running`, `ticks`, `mode` (`PressMode::{World, Belt, Basin}`), `finished`, `speed` (signed RPM)
+  and `tick_speed` (`PressingBehaviour.getRunningTickSpeed`). `PRESS_CYCLE` is 240.
+- `start_press_basin(host, level, pos)` runs `PressingBehaviour.start(PressingBehaviour.Mode.BASIN)`:
+  it sets `running`, `mode = Basin`, `ticks = 0` and `finished = false`, and tells the press's
+  clients through its normal cycle sync. It leaves `currentRecipe` untouched and does not check
+  speed or restart; the addon calls it from its own tick as Java's Squeeze Basin does.
+- `clear_press_basin(host, level, pos)` sets `BasinOperatingBlockEntity.basinRemoved` for the
+  press. At the press's next turn it stops the cycle, resets `ticks` to `0` and tells clients.
+- All three take `&dyn ServerHost` and return
+  `None`/`false` when `pos` is not a loaded mechanical press, the world is not open, or they are
+  called inside one of Create's writes. `PressState`/`PressMode` are read-only server values.
+
+`create/src/engine/src/press.rs` adds `Press::clear_basin_link` for the `basinRemoved` flag.
+`create/src/glue/processing/basin.rs` resolves the loaded press and maps its state; its glue test
+`addon_basin_tests::the_press_api_reads_starts_and_clears_an_addon_basins_cycle` drives the API
+over a non-Create block state `mymod:vat` beside a motor-turned press: non-press positions read
+`None`/`false`; idle state is `World` with `speed` and `tick_speed`; start gives `Basin` at
+`ticks = 0` and queues the client change; press turns reach `ticks = 120`; clearing is pending
+until the press turn, then gives `running = false`, `ticks = 0`; a second start runs to
+`finished = true` at the end without automatic restart; starting while running resets to 0; calls
+made inside `with_world`/`with_world_mut` return `None`/`false`. The engine test
+`press::tests::clearing_the_basin_link_waits_for_the_next_turn` covers the flag.
+
+Checks on this worktree off `origin/main` `dafb95cb` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` | Pass; 1704 unit tests + 4 doctests (8 ignored) passed |
+| `create/src/engine` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` | Pass; 2098 unit tests + `state_range` 1 passed |
+| `tools/create-fuzz/rust` | `cargo fmt --all -- --check`, `cargo clippy --locked --release --all-targets -- -D warnings`, `cargo test --release --locked` | Pass; 173 + `loot` 1 passed |
+| `tools/create-data` | `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` | Pass; 77 passed |
+| `create/` | `cargo sunrise-mod check` (with copied `.sunrise`, targets cleared) | Pass; 6363 API items, usual generated-data and field-by-field warnings only |
+
+In single player on Dev `814d486` (world `BasinPressSP`, native image
+`native-814d486-92f084b7f643`, temporary `basinpressprobe` mod, not committed) a server tick hook
+ran commands placing a creative motor at `[10, 200, 10]` facing east, a mechanical press at
+`[11, 200, 10]` facing east, and a non-Create barrel at `[11, 198, 10]` two blocks below it. The
+probe then called the API every server tick:
+
+- **No press:** `press_state([5, 64, 5])` was `None`, and start/clear both returned `false`.
+- **Idle:** at t=80 `press_state` was `running=false ticks=0 mode=World finished=false speed=16
+  tick_speed=2`; `start_press_basin` returned `true` and the next read was `running=true ticks=0
+  mode=Basin finished=false`.
+- **Bottom and clear:** at t=140 the press reached `ticks=120`, `mode=Basin`, `speed=16`,
+  `tick_speed=2`; `clear_press_basin` returned `true` and the immediate read still showed
+  `running=true ticks=120` (pending the press turn). At t=141 it read `running=false ticks=0
+  mode=Basin`, and a second `start_press_basin` returned `true` with `ticks=0`.
+- **End of cycle:** at t=201 the second cycle reached `ticks=120`; at t=263 it read `running=false
+  ticks=242 mode=Basin finished=true`, and stayed idle through t=380 (no automatic restart).
+
+Not tested in game: an actual block-entity removal hook calling `clear_press_basin`, save/load
+mid-cycle, a dedicated server, or a client renderer reading the moving head (covered only by the
+engine/glue tests and Create's existing press cycle sync). `cargo sunrise-mod check` was run with
+the standard local copy/symlink workaround rather than the shared `.sunrise` link.

@@ -127,7 +127,7 @@ impl Run {
                             .take_within(index as f32 + 0.5, 0.55)
                             .into_iter()
                             .map(|i| Stack {
-                                item: i.item,
+                                item: i.item.to_string(),
                                 count: i.count,
                             })
                             .collect();
@@ -208,7 +208,7 @@ impl Run {
         }
         let behind = create_engine::funnel::behind(p, Dir::Up);
         let stack = Stack {
-            item: item.item.clone(),
+            item: item.item.to_string(),
             count: item.count,
         };
         match self.w.table.get(self.at(behind)).map(|(b, _)| b) {
@@ -751,7 +751,7 @@ impl Run {
             let mut rest = 0;
             if self.is_ejector(p) {
                 let s = Stack {
-                    item: item.item.clone(),
+                    item: item.item.to_string(),
                     count: item.count,
                 };
                 let left = self.ejector_insert(p, &s, motion, true);
@@ -779,7 +779,7 @@ impl Run {
             self.depot_stacks.insert(
                 p,
                 Stack {
-                    item: item.item.clone(),
+                    item: item.item.to_string(),
                     count: item.count,
                 },
             );
@@ -931,7 +931,7 @@ impl Run {
                     item: if i.count == 0 {
                         "minecraft:air".into()
                     } else {
-                        i.item
+                        i.item.to_string()
                     },
                     count: i.count,
                 },
@@ -1090,7 +1090,7 @@ impl belt::Surroundings for Side<'_> {
         }
         let behind = create_engine::funnel::behind(pos, facing);
         let mut stack = Stack {
-            item: item.item.clone(),
+            item: item.item.to_string(),
             count: item.count,
         };
         match self.run.w.table.get(self.run.at(behind)).map(|(b, _)| b) {

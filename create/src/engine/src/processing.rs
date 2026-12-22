@@ -2,6 +2,7 @@
 //! machines that run them. Recipes are read once per world load or `/reload` into a `Book`
 //! indexed by input item; nothing reads recipe JSON during a tick.
 
+use crate::name::Name;
 use std::collections::HashMap;
 
 /// `ProcessingOutput`: an item, a count, and the chance each of the count is made.
@@ -122,13 +123,13 @@ pub const INVENTORY_SLOTS: usize = 32;
 /// name doesn't hold it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stack {
-    pub item: String,
+    pub item: Name,
     pub count: u8,
     pub progress: Option<crate::sequenced::Progress>,
 }
 
 impl Stack {
-    pub fn new(item: impl Into<String>, count: u8) -> Stack {
+    pub fn new(item: impl Into<Name>, count: u8) -> Stack {
         Stack {
             item: item.into(),
             count,
@@ -154,6 +155,18 @@ pub fn inventory_slots(
         *slot = Some(stack.into());
     }
     out
+}
+
+/// Whether `slots` may take some of `item`, by the item alone: one is empty, or holds the item with
+/// less than `max` of it. A no is sure, whatever the stacks' components, and needs none of them.
+pub fn may_take<K: PartialEq>(
+    slots: impl IntoIterator<Item = Option<(K, u32)>>,
+    item: &K,
+    max: u32,
+) -> bool {
+    slots
+        .into_iter()
+        .any(|s| s.is_none_or(|(held, n)| held == *item && n < max))
 }
 
 /// `ItemHandlerHelper.insertItemStacked`: onto stacks of the same item first, then into empty
@@ -380,5 +393,17 @@ mod tests {
             vec![Some(("a".into(), 6)), Some(("a".into(), 64)), None]
         );
         assert_eq!(insert_stacked(&mut slots, "b", 200, 64), 200 - 64);
+    }
+
+    #[test]
+    fn slots_may_take_an_item_onto_its_like_or_into_a_free_one() {
+        let full = |held: &str, n| vec![Some((held.to_owned(), n)); 3];
+        let coal = "coal".to_owned();
+        assert!(!may_take(full("stone", 1), &coal, 64));
+        assert!(!may_take(full("coal", 64), &coal, 64));
+        assert!(may_take(full("coal", 63), &coal, 64));
+        let mut free = full("stone", 1);
+        free[2] = None;
+        assert!(may_take(free, &coal, 64));
     }
 }

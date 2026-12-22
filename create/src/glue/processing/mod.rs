@@ -1597,19 +1597,26 @@ pub(crate) fn belt_input_sim(
             )
         }
         Block::Basin => {
+            let Some(held) = lv.slots_for(next, create_engine::basin::INPUTS.end, &item.item)
+            else {
+                return Some(count);
+            };
             let mut s = belt_stack(lv, item);
             if s.is_none() {
                 return Some(count);
             }
-            basin::basin_take(lv, next, &mut s);
+            basin::basin_put(lv, next, &held, &mut s);
             Some(left(&s))
         }
         Block::Millstone => {
+            let Some(held) = lv.slots_for(next, 1, &item.item) else {
+                return Some(count);
+            };
             let mut s = belt_stack(lv, item);
             if s.is_none() {
                 return Some(count);
             }
-            millstone::millstone_take(lv, next, &mut s);
+            millstone::millstone_put(lv, next, &held, &mut s);
             Some(left(&s))
         }
         // `supportsDirectBeltInput`: a controller between wheels side by side takes from any
@@ -1644,8 +1651,11 @@ fn belt_input_room(
     let id = crate::glue::logistics::items::base(&item.item);
     type Insert = fn(&mut [create_engine::processing::Slot], &str, u8, u8) -> u8;
     let stacked = |lv: &ServerLevel<'_>, inputs: usize, insert: Insert| {
+        let Some(held) = lv.slots_for(pos, inputs, &item.item) else {
+            return count;
+        };
         let host = &*lv.host;
-        let (Some(stack), Some(held)) = (belt_stack(lv, item), lv.slots(pos, inputs)) else {
+        let Some(stack) = belt_stack(lv, item) else {
             return count;
         };
         let mut slots = stacks::beside(host, &held, &stack);

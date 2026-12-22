@@ -11,6 +11,10 @@
 //! [`matching_recipes`], re-check a chosen recipe with [`recipe_matches`], and run it with
 //! [`apply_recipe`]. An addon reads its recipes' own JSON fields with [`recipe_json`] and adds a
 //! condition of its own to its recipe type with [`register_recipe_predicate`].
+//!
+//! An addon basin-like block under Create's mechanical press can read the press's cycle with
+//! [`press_state`], start one in basin mode with [`start_press_basin`], and stop it by clearing
+//! its basin link with [`clear_press_basin`].
 
 use crate::glue::addon_calls::Role;
 use crate::platform::{FluidStack, ItemStack, LevelRef, Registrar, ServerHost};
@@ -380,6 +384,87 @@ pub fn apply_recipe(
     recipe_id: &str,
 ) -> Option<bool> {
     crate::glue::processing::basin::api_apply_recipe(host, level, pos, recipe_type, recipe_id)
+}
+
+/// `PressingBehaviour.CYCLE`: game ticks in one mechanical press cycle. The press processes at
+/// the head's lowest point, half way through (`PRESS_CYCLE / 2`, `120`).
+pub const PRESS_CYCLE: i32 = create_engine::press::CYCLE;
+
+/// What a mechanical press cycle works on (`PressingBehaviour.Mode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PressMode {
+    /// The ground under the press (`Mode.WORLD`, one block deep).
+    #[default]
+    World,
+    /// A belt or depot under the press (`Mode.BELT`, 19/16 blocks deep).
+    Belt,
+    /// A basin under the press (`Mode.BASIN`, 22/16 blocks deep).
+    Basin,
+}
+
+/// A mechanical press's cycle as [`press_state`] reads it (`MechanicalPressBlockEntity` and its
+/// `PressingBehaviour`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PressState {
+    /// `PressingBehaviour.running`: a cycle is under way.
+    pub running: bool,
+    /// `PressingBehaviour.runningTicks`: progress through the cycle in ticks, `0` at the top and
+    /// up to [`PRESS_CYCLE`]. At [`PRESS_CYCLE`]` / 2` (`120`) the head is at its lowest.
+    pub ticks: i32,
+    /// `PressingBehaviour.mode`: what the cycle works on.
+    pub mode: PressMode,
+    /// `PressingBehaviour.finished`: the last cycle reached its end.
+    pub finished: bool,
+    /// `MechanicalPressBlockEntity.getKineticSpeed()`: signed RPM, `0.0` when stopped,
+    /// overstressed or the game's tick rate is frozen.
+    pub speed: f32,
+    /// `PressingBehaviour.getRunningTickSpeed()`: cycle ticks per game tick at `speed`, `0`
+    /// when stopped.
+    pub tick_speed: i32,
+}
+
+/// The state of the mechanical press at `pos` (`MechanicalPressBlockEntity`).
+///
+/// Server thread only; returns `None` when `pos` is not a loaded mechanical press, the world
+/// isn't open, or called re-entrantly from inside one of Create's callbacks.
+pub fn press_state(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<PressState> {
+    crate::glue::processing::basin::api_press_state(host, level, pos)
+}
+
+/// Starts a 240-tick basin cycle on the mechanical press at `pos` (`PressingBehaviour.start`
+/// with `Mode.BASIN`), as a basin-like block such as Ratatouille's Squeeze Basin does over its
+/// own block: the head goes down over the block two blocks below the press, which need not be a
+/// Create basin, and the press's own turns move it. Starting a press already running restarts
+/// its cycle from `0` and leaves its basin recipe (`currentRecipe`) as it was; over a block
+/// that is not a `create:basin` the press applies no Create basin recipe and does not stop
+/// itself when it reaches the end.
+///
+/// Call it from the addon block's own tick, with the press's position (two blocks above the
+/// block), after [`press_state`] reports a speed above zero and while it is not running. At the
+/// bottom (`ticks == PRESS_CYCLE / 2`) do the block's processing, and call
+/// [`clear_press_basin`] when the block empties, is removed or survives no other basin.
+///
+/// Server thread only; returns `false` when `pos` is not a loaded mechanical press, the world
+/// isn't open, or called re-entrantly from inside one of Create's callbacks.
+pub fn start_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    crate::glue::processing::basin::api_start_press_basin(host, level, pos)
+}
+
+/// Clears the basin link of the mechanical press at `pos`
+/// (`BasinOperatingBlockEntity.basinRemoved = true`, as `SqueezeBasinBlockEntity.onEmptied`
+/// sets it): at the press's next turn it stops its cycle, resets its ticks to `0`, tells its
+/// clients and ends that turn.
+///
+/// Call it with the press's position (two blocks above the block) when an addon basin-like
+/// block under the press empties or is removed. As in Java, the press changes at its next turn,
+/// not during this call.
+///
+/// Server thread only; returns `false` when `pos` is not a loaded mechanical press, the world
+/// isn't open, or called re-entrantly from inside one of Create's callbacks.
+pub fn clear_press_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    crate::glue::processing::basin::api_clear_press_basin(host, level, pos)
 }
 
 #[cfg(test)]

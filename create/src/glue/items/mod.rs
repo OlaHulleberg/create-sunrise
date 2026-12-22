@@ -192,10 +192,20 @@ pub(crate) fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) 
 }
 
 /// `Inventory.placeItemBackInInventory`: into the inventory, the rest dropped at the player, in
-/// creative too, where `give_stack` (as `/give`) would delete it.
+/// creative too, where `give_stack` (as `/give`) would delete it. The stack has no other place to
+/// be, so what the player can't throw, as when a mod cancels the toss, falls where they stand.
 pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
     for stack in crate::glue::logistics::items::full_stacks(host, &stack) {
-        let _ = place_back(host, player, stack);
+        let Some(rest) = place_back(host, player, stack) else {
+            continue;
+        };
+        let place = player.level(&*host).zip(player.entity().position(&*host));
+        let fell = place.is_some_and(|(level, [x, y, z])| {
+            matches!(level.spawn_item(host, x, y, z, rest, 10), Ok(Some(_)))
+        });
+        if !fell {
+            crate::create_log!("[create] a stack given back to a player found no place");
+        }
     }
 }
 
@@ -247,19 +257,28 @@ pub(crate) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32;
     false
 }
 
-/// [`give_back`] of at most a full stack, checked: false when they got nothing.
-pub(crate) fn place_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) -> bool {
+/// [`give_back`] of at most a full stack: what was neither put in the inventory nor thrown, for the
+/// caller to leave where it came from.
+#[must_use]
+pub(crate) fn place_back(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    let part = crate::glue::logistics::items::with_count;
     let Some(room) = room_for(&*host, player, &stack) else {
-        return false;
+        return Some(stack);
     };
-    let split = stack.split(room);
-    let given = split
-        .taken
-        .is_some_and(|s| player.give_stack(host, s).ok() == Some(None));
-    let thrown = split
-        .remainder
-        .is_some_and(|s| player.drop_stack(host, s, false).ok() == Some(None));
-    given || thrown
+    let fits = room.min(stack.count());
+    let refused = part(&stack, fits).map_or(0, |s| match player.give_stack(host, s) {
+        Ok(rest) => rest.map_or(0, |r| r.count()),
+        Err(_) => fits,
+    });
+    let rest = part(&stack, stack.count() - fits + refused)?;
+    match player.drop_stack(host, rest.clone(), false) {
+        Ok(back) => back,
+        Err(_) => Some(rest),
+    }
 }
 
 /// `Player.isShiftKeyDown`.

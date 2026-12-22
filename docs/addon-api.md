@@ -1024,6 +1024,13 @@ under its own type. `register_recipe_predicate` gives an addon recipe type one p
 replaces the first), asked wherever the type's recipes are found: by Create's press over a basin when it looks, applies
 and restarts, and by `matching_recipes`, `recipe_matches` and `apply_recipe` whether asked for by the recipe's own type
 or `create:compacting`. It is asked last, only about a recipe whose ingredients, heat and outputs fit.
+Another mod's basin-like block under a mechanical press can read that press's cycle with
+`press_state(host, level, pos)`, start one with `start_press_basin(host, level, pos)`
+(`PressingBehaviour.start(Mode.BASIN)`) and clear its basin link with
+`clear_press_basin(host, level, pos)` (`basinRemoved = true`), all with the press's position;
+`PressState` gives `running`, `ticks`, `mode`, `finished`, `speed` and `tick_speed`, and
+`PRESS_CYCLE` is the 240-tick cycle (processing at `120`). See
+[Press cycles over addon basin-like blocks](addon-basin-press.md).
 
 ---
 

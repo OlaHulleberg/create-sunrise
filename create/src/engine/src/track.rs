@@ -10,6 +10,7 @@
 
 use crate::bezier::{self, Curve, Vec3};
 use crate::kinetics::Dir;
+use crate::schematic::{Mirror, Rotation};
 
 pub type BlockPos = [i32; 3];
 
@@ -96,23 +97,6 @@ fn intersect(p1: Vec3, p2: Vec3, r: Vec3, s: Vec3, plane: Plane) -> Option<(f64,
         Plane::Z => [v[0], 0.0, v[1]],
     };
     bezier::intersect(flat(p1), flat(p2), flat(r), flat(s))
-}
-
-/// Minecraft's `Mirror`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mirror {
-    None,
-    LeftRight,
-    FrontBack,
-}
-
-/// Minecraft's `Rotation`, clockwise quarter turns in its ordinal order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rotation {
-    None,
-    Clockwise90,
-    Clockwise180,
-    Counterclockwise90,
 }
 
 /// `TrackShape`: a track block's `shape` property. Orthogonal (`Zo`, `Xo`), diagonal (`Pd`,
@@ -382,13 +366,7 @@ impl TrackShape {
 
     /// `rotate`: `clockwise` once per quarter turn. Portal ends keep their shape, as in Create.
     pub fn rotate(self, rotation: Rotation) -> TrackShape {
-        let turns = match rotation {
-            Rotation::None => 0,
-            Rotation::Clockwise90 => 1,
-            Rotation::Clockwise180 => 2,
-            Rotation::Counterclockwise90 => 3,
-        };
-        (0..turns).fold(self, |s, _| s.clockwise())
+        (0..rotation.quarters()).fold(self, |s, _| s.clockwise())
     }
 
     /// `TrackBlock.getStateForPlacement`: the straight, diagonal or ascending shape nearest the

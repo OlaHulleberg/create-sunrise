@@ -1374,13 +1374,22 @@ fn curve_end(lv: &ServerLevel<'_>, (p, axis): CurveAt, placed: bool) -> CurveEnd
     let Some(state) = lv.block_state(p) else {
         return CurveEnd::Away;
     };
+    standing_end(&*lv.host, state, axis, placed)
+}
+
+fn standing_end(
+    host: &dyn Host,
+    state: BlockState,
+    axis: create_engine::bezier::Vec3,
+    placed: bool,
+) -> CurveEnd {
     if super::track_materials::is_inactive_block(state) {
         return CurveEnd::Holds;
     }
-    match shape_of(&*lv.host, state) {
+    match shape_of(host, state) {
         Some(shape)
             if shape.is_portal()
-                || super::property(&*lv.host, state, "turn").as_deref() == Some("true") =>
+                || super::property(host, state, "turn").as_deref() == Some("true") =>
         {
             CurveEnd::Holds
         }
@@ -1391,6 +1400,15 @@ fn curve_end(lv: &ServerLevel<'_>, (p, axis): CurveAt, placed: bool) -> CurveEnd
         }
         _ => CurveEnd::Gone,
     }
+}
+
+/// Whether [`keep_curve`] keeps a curve printed to a track of `state` that runs along `axis` there.
+pub(in crate::glue) fn takes_curve(
+    host: &dyn Host,
+    state: BlockState,
+    axis: create_engine::bezier::Vec3,
+) -> bool {
+    standing_end(host, state, axis, true) != CurveEnd::Gone
 }
 
 /// The curves drawn from the track at `pos` and the tracks it is connected to, into its block

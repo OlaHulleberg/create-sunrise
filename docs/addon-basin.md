@@ -162,6 +162,10 @@ fn right_mold(check: &RecipeCheck<'_>) -> bool {
 basin::register_recipe_predicate("mymod:compression_molding", right_mold).expect("valid id");
 ```
 
+Addon basin machines can also drive Create's mechanical press over their own basin-like block
+with `press_state`, `start_press_basin` and `clear_press_basin`; see
+[Press cycles over addon basin-like blocks](addon-basin-press.md).
+
 ## Limits compared with Create (`b62e837`)
 
 - **Standard `BasinRecipe` JSON only:** Create's `read_basin` parses `ingredients`, `results`,

@@ -1047,7 +1047,7 @@ impl Run {
         self.basin_take(
             pos,
             &Stack {
-                item: item.item.clone(),
+                item: item.item.to_string(),
                 count: item.count,
             },
         )

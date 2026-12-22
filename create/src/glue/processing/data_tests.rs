@@ -1,8 +1,9 @@
 //! Items with data of their own (a name, wear, enchantments, a container's contents) in and out
 //! of the machines, whole.
 
+use super::basin::use_basin;
 use super::crusher::{CrusherItems, crusher_put, crusher_turn};
-use super::millstone::millstone_turn;
+use super::millstone::{millstone_turn, use_millstone};
 use super::saw::{SawItems, load_saw, save_saws, saw_turn};
 use super::{Processing, belt_input_sim, landing_take, persist, stacks};
 use crate::glue::entity_data::Entities;
@@ -13,7 +14,7 @@ use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 use crate::glue::world::{with_test_world, with_world};
 use crate::platform::serde_json::json;
 use crate::platform::{Compound, Hand, HostTransaction as _, ItemResource, ItemStack, Tag};
-use crate::platform::{ResourceHandler as _, TransactionError};
+use crate::platform::{ResourceHandler as _, TransactionError, prelude::ServicesServerHost as _};
 use create_engine::kinetics::Dir;
 use create_engine::{Block, belt};
 
@@ -187,6 +188,81 @@ fn a_millstone_takes_named_wheat_and_mills_it() {
             [named(s, WHEAT, "Mine", 2), s.stack(FLOUR, 1)]
         );
     });
+}
+
+/// `Inventory.placeItemBackInInventory`: what a player neither got nor threw, as when a mod
+/// cancels the toss, stays in the basin and the millstone.
+#[test]
+fn a_cancelled_toss_leaves_the_rest_where_it_was() {
+    machines("a_cancelled_toss_leaves_the_rest_where_it_was", |s| {
+        s.join(PLAYER);
+        s.act(PLAYER, None);
+        let player = s.players().acting_player().unwrap();
+        let logs = |s: &TestServer, n| s.stack(LOG, n);
+        for cancelled in [true, false] {
+            // Room for ten ingots.
+            for slot in 0..36 {
+                let full = if slot == 5 {
+                    s.stack(IRON, 54)
+                } else {
+                    logs(s, 64)
+                };
+                player.set_inventory_slot(s, slot, Some(full)).unwrap();
+            }
+            let (iron, wheat) = (s.stack(IRON, 30), s.stack(WHEAT, 7));
+            assert_eq!(land(s, BASIN_AT, &iron), None);
+            assert_eq!(land(s, BASIN_AT, &wheat), None);
+            assert_eq!(land(s, MILL_AT, &wheat), None);
+            s.tosses_cancelled = cancelled;
+            s.dropped.clear();
+            assert!(use_basin(
+                &mut s.level(),
+                BASIN_AT,
+                player,
+                Hand::Main,
+                None
+            ));
+            assert!(use_millstone(&mut s.level(), MILL_AT, player, None));
+            let tossed: Vec<u32> = s.dropped.iter().map(|d| d.1).collect();
+            if cancelled {
+                assert_eq!(slots(s, BASIN_AT, 9), [s.stack(IRON, 20), wheat.clone()]);
+                assert_eq!(slots(s, MILL_AT, 10), [wheat]);
+                assert!(tossed.is_empty());
+                for (pos, n) in [(BASIN_AT, 9), (MILL_AT, 10)] {
+                    let none: Vec<_> = (0..n).map(|i| (i, None)).collect();
+                    assert!(s.level().set_slots(pos, &none));
+                }
+            } else {
+                assert!(slots(s, BASIN_AT, 9).is_empty() && slots(s, MILL_AT, 10).is_empty());
+                assert_eq!(tossed, [20, 7, 7]);
+            }
+            let held = s.carried(PLAYER);
+            let iron = held.iter().filter(|(id, _)| id == IRON).map(|(_, n)| n);
+            assert_eq!(iron.sum::<u32>(), 64);
+        }
+    });
+}
+
+/// A stack with nowhere to go back to falls where the player stands when they can't throw it.
+#[test]
+fn a_cancelled_toss_of_a_taken_stack_falls_at_the_player() {
+    machines(
+        "a_cancelled_toss_of_a_taken_stack_falls_at_the_player",
+        |s| {
+            s.join(PLAYER);
+            s.act(PLAYER, None);
+            let player = s.players().acting_player().unwrap();
+            for slot in 0..36 {
+                let full = s.stack(LOG, 64);
+                player.set_inventory_slot(s, slot, Some(full)).unwrap();
+            }
+            s.tosses_cancelled = true;
+            s.item_entities = Some(Vec::new());
+            let iron = s.stack(IRON, 30);
+            crate::glue::items::give_back(s, player, iron.clone());
+            assert_eq!(s.dropped_stacks, [iron]);
+        },
+    );
 }
 
 /// `SawBlockEntity.insertItem`: one item, thrown out as it was when nothing cuts it.
@@ -388,7 +464,7 @@ fn fill_saw(s: &TestServer, slots: &[ItemStack]) {
     let slots = slots.iter().map(|stack| {
         let (item, progress) = stacks::name_of(s, stack);
         create_engine::processing::Stack {
-            item,
+            item: item.into(),
             count: stack.count() as u8,
             progress,
         }
@@ -401,6 +477,44 @@ fn fill_saw(s: &TestServer, slots: &[ItemStack]) {
         ..Default::default()
     };
     with_world(|w| w.dims[0].saws.insert(SAW_AT, saw));
+}
+
+/// A saw that can't let its item out asks for its room each tick: that neither copies nor reads the
+/// item's components, megabytes of them for a box of books.
+#[test]
+fn a_blocked_saw_leaves_a_big_item_alone() {
+    machines("a_blocked_saw_leaves_a_big_item_alone", |s| {
+        let next = [SAW_AT[0] + 1, SAW_AT[1], SAW_AT[2]];
+        let basin = crate::glue::states::id(s.state(BASIN)).unwrap();
+        with_world(|w| w.block_loaded(0, next, basin));
+        let kind = crate::glue::kinetics::kind().unwrap();
+        s.with_entity(next, BASIN, kind, Compound::new());
+        s.container(next, BASIN, create_engine::basin::SLOTS);
+        let big = testing::stack(s, &testing::shulker());
+        let full: Vec<_> = (0..9).map(|i| (i, Some(s.stack(LOG, 64)))).collect();
+        assert!(s.level().set_slots(next, &full));
+        fill_saw(s, std::slice::from_ref(&big));
+        let name = || with_world(|w| w.dims[0].saws.get(&SAW_AT).map(|s| s.slots[0].item.clone()));
+        let held = name().flatten().unwrap();
+        let same = || held.shares(&name().flatten().unwrap());
+        assert_eq!(sawn(s), []);
+        assert!(same());
+        assert_eq!(testing::read(), 0);
+
+        // Beside boxes like it, which take no more: read once, whatever the ticks.
+        let mut alike: Vec<_> = (0..9).map(|i| (i, None)).collect();
+        alike[0].1 = with_count(&big, 64);
+        assert!(s.level().set_slots(next, &alike));
+        assert_eq!(sawn(s), []);
+        assert!(same());
+        assert_eq!(testing::read(), 1);
+
+        let logs = s.stack(LOG, 64);
+        assert!(s.level().set_slots(next, &[(0, Some(logs))]));
+        assert_eq!(sawn(s), []);
+        assert!(name().flatten().is_none());
+        assert_eq!(slots(s, next, 9), [s.stack(LOG, 64), big]);
+    });
 }
 
 /// `SawBlockEntity.destroy`, by the game's side effects of the removal and when a moving

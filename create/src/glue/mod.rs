@@ -54,6 +54,7 @@ pub mod sources;
 pub mod states;
 pub mod stock;
 pub mod subsystem;
+mod templates;
 pub(crate) mod told;
 pub mod trains;
 pub mod transmission;

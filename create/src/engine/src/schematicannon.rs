@@ -7,11 +7,13 @@
 //! a neighbour), or it waits for items, fuel or a loaded target (then at its shot rate). The
 //! ticks it sleeps through are the ones where Create only counts its cooldown down (`settle`).
 
+use crate::bezier::Vec3;
 use crate::glue::Glue;
 use crate::pos::checked_add;
 use crate::schematic::{
     Mirror, Nbt, Need, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
 };
+use crate::track_curves::Saved;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
@@ -336,8 +338,11 @@ pub struct Printer {
     pub data: std::collections::HashMap<[i32; 3], Packed>,
     /// What the printed blocks hold, by where they are placed.
     pub held: std::collections::HashMap<[i32; 3], Vec<Held>>,
-    /// What a printed block costs where its data changes that (`ItemRequirement.of(state, be)`:
-    /// a track's curves), by where it is placed.
+    /// The curves of the printed tracks, by where the track that holds each is placed: at both its
+    /// ends where both are printed.
+    pub curves: std::collections::HashMap<[i32; 3], Vec<PrintedCurve>>,
+    /// What a printed block costs where its data changes that (`ItemRequirement.of(state, be)`),
+    /// by where it is placed: of a track, without its curves.
     pub required: std::collections::HashMap<[i32; 3], Requirement>,
     /// `shouldIgnoreBlockState` of a block priced on its own whose price decides it (an addon's,
     /// [`ignored`]), by where it is placed.
@@ -346,6 +351,64 @@ pub struct Printer {
     pub data_version: Option<i32>,
     /// A hash of which blocks and entities the template places where.
     pub print: u64,
+}
+
+/// A curve one printed track holds. Create charges it with the track that draws it, whether or not
+/// it is laid; here it is charged, and laid, with whichever of its tracks is shot last.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintedCurve {
+    /// The curve from this track.
+    pub curve: Saved,
+    /// What it costs besides its tracks.
+    pub cost: Vec<(String, u32)>,
+    /// Its entry in this track's data, and in its other end's.
+    pub entry: Packed,
+    pub other: Packed,
+}
+
+/// The key of a track's curves in its data.
+const CONNECTIONS: &str = "Connections";
+
+/// A track's `data` with `curves` in it.
+fn with_curves<'a>(
+    data: Option<Packed>,
+    curves: impl IntoIterator<Item = &'a Packed>,
+) -> Option<Packed> {
+    let mut curves = curves.into_iter().peekable();
+    if curves.peek().is_none() {
+        return data;
+    }
+    let mut all = match data.map(|d| d.unpack()) {
+        Some(Nbt::Compound(c)) => c,
+        _ => BTreeMap::new(),
+    };
+    let mut list = match all.remove(CONNECTIONS) {
+        Some(Nbt::List(l)) => l,
+        _ => Vec::new(),
+    };
+    list.extend(curves.map(Packed::unpack));
+    all.insert(CONNECTIONS.to_owned(), Nbt::List(list));
+    Some(Packed::new(&Nbt::Compound(all)))
+}
+
+/// Whether a track's `data` has the curve `entry`.
+fn lists(data: Option<&Packed>, entry: &Packed) -> bool {
+    let Some(data) = data.map(Packed::unpack) else {
+        return false;
+    };
+    matches!(data.get(CONNECTIONS), Some(Nbt::List(l)) if l.contains(&entry.unpack()))
+}
+
+/// `items` and then `more`, each item once.
+fn together(items: &[(String, u32)], more: &[(String, u32)]) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for (item, n) in items.iter().chain(more) {
+        match out.iter_mut().find(|(i, _)| i == item) {
+            Some((_, have)) => *have = have.saturating_add(*n),
+            None => out.push((item.clone(), *n)),
+        }
+    }
+    out
 }
 
 /// An item the data of a printed block or entity puts in it, which the print takes besides its own.
@@ -574,8 +637,14 @@ impl Printer {
     }
 
     /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
-    /// keeps it (`Entry::safe_nbt`).
+    /// keeps it (`Entry::safe_nbt`), with all its curves.
     pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
+        let curves = self.curves.get(&rel).into_iter().flatten();
+        with_curves(self.own_data(rel, entry), curves.map(|c| &c.entry))
+    }
+
+    /// [`Printer::block_data`] without its curves.
+    fn own_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
         entry
             .safe_nbt
             .then(|| self.data.get(&rel).cloned())
@@ -583,7 +652,8 @@ impl Printer {
     }
 
     /// The template's block entity data at `rel`, whether or not its state keeps it for printing,
-    /// for requirement callbacks that read the schematic's data.
+    /// for requirement callbacks that read the schematic's data. A track's curves, charged on
+    /// their own, aren't in it.
     pub fn schematic_data(&self, rel: [i32; 3]) -> Option<Packed> {
         self.data.get(&rel).cloned()
     }
@@ -608,6 +678,7 @@ impl Printer {
             casings: Default::default(),
             data: Default::default(),
             held: Default::default(),
+            curves: Default::default(),
             required: Default::default(),
             ignored: Default::default(),
             data_version: s.data_version,
@@ -876,6 +947,18 @@ impl Flying {
     }
 }
 
+/// A curve that a track lays as it is shot ([`Cannon::lays`]).
+struct Lays {
+    index: usize,
+    charged: bool,
+    flying: Option<usize>,
+}
+
+/// The order cells are printed in.
+fn key([x, y, z]: [i32; 3]) -> [i32; 3] {
+    [y, z, x]
+}
+
 /// What the cannon's slot 0 holds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Blueprint {
@@ -1080,6 +1163,16 @@ pub trait CannonWorld {
     fn spot(&mut self, pos: [i32; 3]) -> Spot;
     /// Whether two states are of one block.
     fn same_block(&mut self, a: u32, b: u32) -> bool;
+    /// Whether `state` is a track that a printed curve can end at along `axis`.
+    fn takes_curve(&mut self, state: u32, axis: Vec3) -> bool {
+        let _ = (state, axis);
+        false
+    }
+    /// Whether the tracks at the ends of `curve` hold it already.
+    fn has_curve(&mut self, curve: &Saved) -> bool {
+        let _ = curve;
+        false
+    }
     /// `grabItemsFromAttachedInventories` of a consumed item.
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool;
     /// `grabItemsFromAttachedInventories` of what a block holds: whether all of it was there (or
@@ -1550,6 +1643,11 @@ impl Cannon {
                     continue;
                 }
                 let requirement = l.printer.requirement(rel, e);
+                for curve in l.printer.curves.get(&rel).into_iter().flatten() {
+                    if self.will_lay(w, l, rel, e, curve) {
+                        c.require(&Requirement::Items(curve.cost.clone()));
+                    }
+                }
                 if !matches!(requirement, Requirement::Empty | Requirement::Invalid) {
                     c.require(requirement);
                     for h in l.printer.held.get(&rel).into_iter().flatten() {
@@ -1570,6 +1668,96 @@ impl Cannon {
             c.collect(&item, n);
         }
         self.checklist = c;
+    }
+
+    /// Whether the print still places the block at `rel`.
+    fn will_place(&self, w: &mut impl CannonWorld, l: &Loaded, rel: [i32; 3]) -> bool {
+        let Some(entry) = l.printer.at(rel).map(|i| &l.entries[i as usize]) else {
+            return false;
+        };
+        checked_add(l.printer.anchor, rel)
+            .is_some_and(|pos| self.should_place_at(w, pos, entry, l.printer.ignores(rel, entry)))
+    }
+
+    /// Whether the track `entry`, once shot, joins the track at the other end of `curve` by it. Not
+    /// where the world holds it already: a shot that brought it would lay it again for nothing if
+    /// it is broken meanwhile.
+    fn joins(&self, w: &mut impl CannonWorld, entry: &Entry, curve: &PrintedCurve) -> bool {
+        let Saved { from, to, axes, .. } = curve.curve;
+        let there = w.spot(to).state;
+        if !w.takes_curve(there, axes[1]) || !w.takes_curve(entry.state, axes[0]) {
+            return false;
+        }
+        // Of another block, the track that stands here takes its curves with it.
+        let here = w.spot(from).state;
+        !(w.same_block(here, entry.state) && w.has_curve(&curve.curve))
+    }
+
+    /// Whether the print will lay `curve` with its track at `rel`, for the checklist: once, at the
+    /// later of its tracks where both are still to be placed.
+    fn will_lay(
+        &self,
+        w: &mut impl CannonWorld,
+        l: &Loaded,
+        rel: [i32; 3],
+        entry: &Entry,
+        curve: &PrintedCurve,
+    ) -> bool {
+        let other = [0, 1, 2].map(|i| curve.curve.to[i].wrapping_sub(l.printer.anchor[i]));
+        if self.will_place(w, l, other) {
+            return key(other) < key(rel);
+        }
+        w.loaded(curve.curve.to) && self.joins(w, entry, curve)
+    }
+
+    /// The curves that the track `entry` at `rel` lays when it is shot now: their places in its
+    /// `curves`, whether each is still to be charged and, where the other end is on its way, the
+    /// place in `flying` of what is to hold it too. A track that is still to be shot at the other
+    /// end lays the curve itself. None while the track printed there isn't loaded.
+    fn lays(
+        &self,
+        w: &mut impl CannonWorld,
+        l: &Loaded,
+        rel: [i32; 3],
+        entry: &Entry,
+    ) -> Option<Vec<Lays>> {
+        let mut out = Vec::new();
+        for (index, curve) in l.printer.curves.get(&rel).into_iter().flatten().enumerate() {
+            let (to, axis) = (curve.curve.to, curve.curve.axes[1]);
+            let coming = (self.flying.iter())
+                .position(|f| f.target == to && f.entity.is_none() && f.belt_to.is_none());
+            if let Some(at) = coming {
+                let f = &self.flying[at];
+                if w.takes_curve(f.state, axis) {
+                    let paid = lists(f.data.as_ref(), &curve.other);
+                    out.push(Lays {
+                        index,
+                        charged: !paid,
+                        flying: (!paid).then_some(at),
+                    });
+                }
+                continue;
+            }
+            let other = [0, 1, 2].map(|i| to[i].wrapping_sub(l.printer.anchor[i]));
+            let later = key(other) > key(rel);
+            if !w.loaded(to) {
+                if l.printer.at(other).is_some() && !later {
+                    return None;
+                }
+                continue;
+            }
+            if later && self.will_place(w, l, other) {
+                continue;
+            }
+            if self.joins(w, entry, curve) {
+                out.push(Lays {
+                    index,
+                    charged: true,
+                    flying: None,
+                });
+            }
+        }
+        Some(out)
     }
 
     fn should_place_at(
@@ -1770,6 +1958,29 @@ impl Cannon {
         if entity.is_none() && self.underway(w, l, target, entry) {
             return self.pass();
         }
+        let lays = if entity.is_none() {
+            self.lays(w, l, rel, entry)
+        } else {
+            Some(Vec::new())
+        };
+        let Some(lays) = lays else {
+            self.position_not_loaded = true;
+            self.status = Status::TargetNotLoaded;
+            self.state = State::Paused;
+            return false;
+        };
+        let curves = l.printer.curves.get(&rel).map_or(&[][..], Vec::as_slice);
+        let tracks = (lays.iter().filter(|c| c.charged))
+            .fold(Vec::new(), |all, c| together(&all, &curves[c.index].cost));
+        // Its tracks and its curves' are asked for together.
+        let (whole, tracks) = match requirement {
+            Requirement::Items(items) if !tracks.is_empty() => {
+                (Some(Requirement::Items(together(items, &tracks))), vec![])
+            }
+            _ => (None, tracks),
+        };
+        let own = requirement;
+        let requirement = whole.as_ref().unwrap_or(own);
         let held = match l.printer.held.get(&rel) {
             Some(held) if entity.is_none() => held.as_slice(),
             _ => &[],
@@ -1783,7 +1994,7 @@ impl Cannon {
                 Requirement::Items(items) => items
                     .iter()
                     .find(|(item, count)| !self.present(w, item, *count))
-                    .map(|(item, count)| Held::any(item, *count)),
+                    .map(|(item, count)| Held::any(item, (*count).min(64))),
                 Requirement::Stacks(stacks) => {
                     stacks.iter().find(|h| !w.grab_held(h, true)).cloned()
                 }
@@ -1792,6 +2003,10 @@ impl Cannon {
                 }
                 Requirement::Empty | Requirement::Invalid => None,
             }
+            .or_else(|| {
+                let (item, count) = tracks.iter().find(|(i, n)| !self.present(w, i, *n))?;
+                Some(Held::any(item, (*count).min(64)))
+            })
             .map(|missing| (missing, true))
             .or_else(|| Some((held.iter().find(|h| !w.grab_held(h, true))?.clone(), false)));
             if let Some((missing, next)) = absent {
@@ -1826,6 +2041,9 @@ impl Cannon {
                     w.grab_damage(item, false);
                 }
                 Requirement::Empty | Requirement::Invalid => {}
+            }
+            for (item, count) in &tracks {
+                w.grab(item, *count, false);
             }
             paid = held.iter().all(|h| w.grab_held(h, false));
         }
@@ -1862,14 +2080,22 @@ impl Cannon {
         let (state, belt_to, casings) = l.launch(rel, target, entry);
         let (stack, data) = if belt_to.is_none() {
             (
-                requirement
-                    .first_stack()
+                own.first_stack()
                     .map(|(item, count)| (item.to_owned(), count)),
-                l.printer.block_data(rel, entry).filter(|_| paid),
+                with_curves(
+                    l.printer.own_data(rel, entry).filter(|_| paid),
+                    lays.iter().map(|c| &curves[c.index].entry),
+                ),
             )
         } else {
             (None, None)
         };
+        // The last to land joins them, so the one on its way holds the curve too.
+        for c in &lays {
+            if let Some(f) = c.flying.and_then(|i| self.flying.get_mut(i)) {
+                f.data = with_curves(f.data.take(), [&curves[c.index].other]);
+            }
+        }
         let total = flight_ticks(self.pos, target);
         self.flying.push(Flying {
             target,
@@ -2213,7 +2439,7 @@ mod tests {
         assert_eq!(vertical.next([0, 0, 0], true), Some([0, -1, 0]));
     }
     use crate::schematic::{BlockInfo, PaletteState};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     fn structure(size: [i32; 3], blocks: &[([i32; 3], usize)], palette: usize) -> Structure {
         Structure {
@@ -2608,6 +2834,92 @@ mod tests {
         solid: bool,
         /// A position that isn't loaded.
         far: Option<[i32; 3]>,
+        curves: HashMap<[i32; 3], Vec<PrintedCurve>>,
+        /// The states curves end at, the tracks that landed, and the curves laid and dropped.
+        tracks: Vec<u32>,
+        landed: Vec<[i32; 3]>,
+        laid: HashSet<[[i32; 3]; 2]>,
+        dropped: u32,
+    }
+
+    /// Another block's track, and the printed one's turned so that no curve ends at it.
+    const OTHER_TRACK: u32 = 8;
+    const TURNED_AWAY: u32 = 2 * TURNED + 5;
+
+    /// Three tracks in a row, with a curve from the first to each of the others and `n` tracks in
+    /// the chest: the one to the last is drawn from there.
+    fn fake_curves(n: u32) -> Fake {
+        let mut f = fake(3);
+        f.items = HashMap::from([("item5".to_owned(), n)]);
+        f.tracks = vec![5, TURNED + 5, OTHER_TRACK];
+        f.entries[0].safe_nbt = true;
+        for (to, cost) in [([11, 0, 0], 7), ([12, 0, 0], 12)] {
+            let from = [10, 0, 0];
+            let curve = Saved {
+                from,
+                to,
+                starts: [from, to].map(|p| p.map(f64::from)),
+                axes: [[0.0, 0.0, 1.0]; 2],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+                material: String::new(),
+            };
+            let entry = |to: [i32; 3]| Packed::new(&Nbt::IntArray(to.to_vec()));
+            for (from, to, curve) in [(from, to, curve.clone()), (to, from, curve.secondary())] {
+                let at = f.curves.entry([from[0] - 10, 0, 0]).or_default();
+                at.push(PrintedCurve {
+                    curve,
+                    cost: vec![("item5".to_owned(), cost)],
+                    entry: entry(to),
+                    other: entry(from),
+                });
+            }
+        }
+        f
+    }
+
+    impl Fake {
+        /// `load_track` for a track placed at `pos` with `data`.
+        fn join(&mut self, pos: [i32; 3], data: Option<&Packed>) {
+            let data = data.map(Packed::unpack);
+            let Some(Nbt::List(list)) = data.as_ref().and_then(|d| d.get(CONNECTIONS)) else {
+                return;
+            };
+            for to in list {
+                let Nbt::IntArray(to) = to else {
+                    panic!("{to:?}")
+                };
+                let to = [to[0], to[1], to[2]];
+                if self
+                    .blocks
+                    .get(&to)
+                    .is_some_and(|b| self.tracks.contains(b))
+                {
+                    self.laid.insert([pos.min(to), pos.max(to)]);
+                }
+            }
+        }
+        /// That each curve between two tracks that take it is laid once one of them was printed,
+        /// and that the chest that had `had` tracks paid for those and the tracks alone.
+        fn check_curves(&self, had: u32, case: &str) {
+            let mut spent = self.landed.len() as u32;
+            for (to, cost) in [([11, 0, 0], 7), ([12, 0, 0], 12)] {
+                let ends = [[10, 0, 0], to];
+                let takes = |p| self.blocks.get(p).is_some_and(|b| self.tracks.contains(b));
+                let printed = ends.iter().any(|p| self.landed.contains(p));
+                let laid = self.laid.contains(&ends);
+                let due = ends.iter().all(takes) && printed;
+                // Too few tracks left for it, and its end was skipped.
+                let lacks = self.items["item5"] < cost + 1;
+                assert!(laid == due || due && lacks, "{case}: to {to:?} {laid}");
+                spent += if laid { cost } else { 0 };
+            }
+            assert_eq!(
+                (had - self.items["item5"], self.dropped),
+                (spent, 0),
+                "{case}"
+            );
+        }
     }
 
     impl CannonWorld for Fake {
@@ -2650,9 +2962,12 @@ mod tests {
         }
         fn load(&mut self, d: &SchematicData) -> Loaded {
             self.loads += 1;
+            let mut printer =
+                Printer::load(&self.structure, d.anchor.unwrap(), d.rotation, d.mirror);
+            printer.curves = self.curves.clone();
             Loaded {
                 entities: self.entities.clone(),
-                printer: Printer::load(&self.structure, d.anchor.unwrap(), d.rotation, d.mirror),
+                printer,
                 entries: self.entries.clone(),
                 air: air(),
             }
@@ -2676,6 +2991,12 @@ mod tests {
         }
         fn same_block(&mut self, a: u32, b: u32) -> bool {
             a % TURNED == b % TURNED
+        }
+        fn takes_curve(&mut self, state: u32, _: Vec3) -> bool {
+            self.tracks.contains(&state)
+        }
+        fn has_curve(&mut self, c: &Saved) -> bool {
+            self.laid.contains(&[c.from.min(c.to), c.from.max(c.to)])
         }
         fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
             self.asked += 1;
@@ -2702,10 +3023,18 @@ mod tests {
             pos: [i32; 3],
             state: u32,
             stack: Option<(&str, u32)>,
-            _data: Option<&Packed>,
+            data: Option<&Packed>,
         ) {
             self.landed_stack = stack.map(|(item, count)| (item.to_owned(), count));
+            let old = self.blocks.get(&pos).copied().unwrap_or(0);
+            if !self.same_block(old, state) {
+                let had = self.laid.len();
+                self.laid.retain(|ends| !ends.contains(&pos));
+                self.dropped += (had - self.laid.len()) as u32;
+            }
             self.place(pos, state);
+            self.landed.push(pos);
+            self.join(pos, data);
         }
         fn fired(&mut self, now: u64) {
             self.fired.push(now);
@@ -2753,6 +3082,11 @@ mod tests {
             crate_beside: false,
             solid: false,
             far: None,
+            curves: HashMap::new(),
+            tracks: Vec::new(),
+            landed: Vec::new(),
+            laid: HashSet::new(),
+            dropped: 0,
         }
     }
 
@@ -3623,6 +3957,140 @@ mod tests {
         run(&mut c, &mut f, 6, 100);
         assert_eq!((f.blocks.len(), f.fired.len()), (3, 3));
         assert_eq!(f.items["item5"], 61);
+    }
+
+    /// Whatever stands at a curve's ends, however little the chest holds, and stopped or saved at
+    /// any tick: every curve that is laid was paid for once, and none that isn't.
+    #[test]
+    fn a_printed_curve_is_paid_for_once_where_it_is_laid() {
+        let standing = [0, 5, TURNED + 5, TURNED_AWAY, OTHER_TRACK, 9];
+        for (near, far) in standing.iter().flat_map(|a| standing.map(|b| (*a, b))) {
+            for replace_mode in 0..=REPLACE_EMPTY {
+                for (skip_missing, had) in [(false, 90), (true, 10), (true, 14)] {
+                    for (breaks, reload) in (0..45).flat_map(|t| [(t, false), (t, true)]) {
+                        let case = format!(
+                            "{near} and {far} standing, mode {replace_mode}, {had} tracks, \
+                             broken off at {breaks}, saved {reload}"
+                        );
+                        let mut f = fake_curves(had);
+                        for (x, state) in [(10, near), (12, far)] {
+                            if state != 0 {
+                                f.blocks.insert([x, 0, 0], state);
+                            }
+                        }
+                        let options = Options {
+                            skip_missing,
+                            ..mode(replace_mode)
+                        };
+                        let mut c = Cannon::new([0, 0, 0], options);
+                        c.tick(1, &mut f);
+                        c.configure(2, Configure::Play);
+                        run(&mut c, &mut f, 2, 2 + breaks);
+                        if c.status != Status::Finished {
+                            let now = 3 + breaks;
+                            if reload {
+                                c = reloaded(&c, now);
+                            } else {
+                                c.configure(now, Configure::Stop);
+                                c.tick(now, &mut f);
+                            }
+                            c.tick(now + 1, &mut f);
+                            c.configure(now + 1, Configure::Play);
+                        }
+                        run(&mut c, &mut f, 4 + breaks, 300);
+                        assert!(c.flying.is_empty(), "{case}");
+                        assert_eq!(c.status, Status::Finished, "{case}");
+                        f.check_curves(had, &case);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A curve waits for its other end's place to be loaded, unless that is printed after it, and
+    /// isn't laid to a track outside the print that isn't.
+    #[test]
+    fn a_printed_curve_waits_for_its_first_end_to_be_loaded() {
+        let mut f = fake_curves(90);
+        let mut c = played(&mut f, mode(REPLACE_ANY), 14);
+        f.far = Some([10, 0, 0]);
+        run(&mut c, &mut f, 14, 80);
+        assert_eq!(c.status, Status::TargetNotLoaded);
+        // The second was shot, and paid the shorter curve, while the first was on its way.
+        assert_eq!((f.landed.len(), f.items["item5"]), (2, 81));
+        f.far = None;
+        run(&mut c, &mut f, 81, 300);
+        assert_eq!(c.status, Status::Finished);
+        f.check_curves(90, "loaded again");
+
+        let mut f = fake_curves(90);
+        let curves = f.curves.get_mut(&[2, 0, 0]).unwrap();
+        curves[0].curve.to = [9, 0, 0];
+        curves[0].entry = Packed::new(&Nbt::IntArray(vec![9, 0, 0]));
+        f.curves.retain(|at, _| *at == [2, 0, 0]);
+        f.blocks.insert([9, 0, 0], 5);
+        f.far = Some([9, 0, 0]);
+        let c = played(&mut f, mode(REPLACE_ANY), 200);
+        assert_eq!((c.status, f.items["item5"]), (Status::Finished, 87));
+        assert!(f.laid.is_empty());
+    }
+
+    /// A curve the world holds, or one on its way with its other track, isn't paid for again.
+    #[test]
+    fn a_printed_curve_that_is_held_or_coming_is_free() {
+        let (near, far) = ([10, 0, 0], [11, 0, 0]);
+        // The first track is printed again, in another state, over the curve it holds.
+        let mut f = fake_curves(90);
+        f.blocks.extend([(near, TURNED + 5), (far, 5)]);
+        f.laid.insert([near, far]);
+        let c = played(&mut f, mode(REPLACE_ANY), 300);
+        assert_eq!(c.status, Status::Finished);
+        assert_eq!(f.landed, [near, [12, 0, 0]]);
+        assert_eq!((f.items["item5"], f.dropped), (90 - 2 - 12, 0));
+
+        // That track goes while the new one is on its way, and its curve with it.
+        let mut f = fake_curves(90);
+        f.blocks.extend([(near, TURNED + 5), (far, 5)]);
+        f.laid.insert([near, far]);
+        let mut c = played(&mut f, mode(REPLACE_ANY), 2);
+        assert_eq!((f.items["item5"], c.flying.len()), (90 - 1, 1));
+        f.blocks.remove(&near);
+        f.laid.clear();
+        run(&mut c, &mut f, 3, 300);
+        assert_eq!(c.status, Status::Finished);
+        assert_eq!(f.laid, HashSet::from([[near, [12, 0, 0]]]));
+        assert_eq!(f.items["item5"], 90 - 2 - 12);
+
+        // The first was shot with the curve to a standing track, which is gone before it lands.
+        let mut f = fake_curves(90);
+        f.blocks.insert(far, 5);
+        let mut c = played(&mut f, mode(REPLACE_ANY), 2);
+        assert_eq!((f.items["item5"], c.flying.len()), (90 - 1 - 7, 1));
+        f.blocks.remove(&far);
+        run(&mut c, &mut f, 3, 300);
+        assert_eq!(c.status, Status::Finished);
+        f.check_curves(90, "gone on the way");
+    }
+
+    /// The checklist asks for each curve the print will lay, once.
+    #[test]
+    fn a_checklist_counts_a_printed_curve_once() {
+        for (standing, want) in [
+            (None, 3 + 7 + 12),
+            // Its near end stands as printed: the others lay both.
+            (Some(([10, 0, 0], 5)), 2 + 7 + 12),
+            (Some(([12, 0, 0], 5)), 2 + 7 + 12),
+            // One that takes no curve stays.
+            (Some(([12, 0, 0], TURNED_AWAY)), 2 + 7),
+        ] {
+            let mut f = fake_curves(90);
+            f.solid = true;
+            f.blocks.extend(standing);
+            let mut c = Cannon::new([0, 0, 0], mode(DONT_REPLACE));
+            c.tick(1, &mut f);
+            c.update_checklist(&mut f);
+            assert_eq!(c.checklist.required["item5"], want, "{standing:?}");
+        }
     }
 
     /// The cannon as a save at `now` gives it back.
