@@ -301,7 +301,7 @@ pub fn use_crafter(
     let Some((facing, _)) = crafter_at(lv, pos) else {
         return false;
     };
-    if click.hit.face != facing.offset() || !main {
+    if click.hit.face != facing.offset() {
         return false;
     }
     // Its slot or cover may change: its clients are told.
@@ -312,7 +312,7 @@ pub fn use_crafter(
         return false;
     }
     let wrenched = crate::glue::items::is_wrench_opt(held_id.as_deref());
-    let is_hand = held.is_none();
+    let is_hand = held.is_none() && main;
     let idle = with_world(|w| w.dims[dim].crafters.get(&pos).map(|c| c.phase))
         .flatten()
         .is_none_or(|ph| ph == Phase::Idle);
@@ -324,13 +324,15 @@ pub fn use_crafter(
     let slot = crafter_slot(lv, pos);
     if idle && !is_hand && !wrenched {
         let Some(h) = held else {
-            return false;
+            return true;
         };
         if held_id.as_deref() == Some("create:crafter_slot_cover") {
             if covered || slot.is_some() {
                 return false;
             }
-            if !lv.creative(player) && !lv.take_held(player, 1) {
+            if !lv.creative(player)
+                && !crate::glue::items::shrink_held(lv.host, player, click.hand, 1)
+            {
                 return false;
             }
             with_world(|w| {
@@ -342,7 +344,7 @@ pub fn use_crafter(
         let count = h.count();
         let left = crafter_handler_insert(lv, pos, h.clone(), true).map_or(0, |l| l.count());
         if count != left {
-            if !lv.take_held(player, count - left) {
+            if !crate::glue::items::shrink_held(lv.host, player, click.hand, count - left) {
                 return false;
             }
             let _ = crafter_handler_insert(lv, pos, h, false);
@@ -1246,17 +1248,45 @@ mod tests {
     fn click(s: &mut TestServer, held: Option<&ItemStack>) -> bool {
         s.join(PLAYER);
         s.act(PLAYER, held);
+        click_with(s, crate::platform::Hand::Main, held)
+    }
+
+    fn click_with(
+        s: &mut TestServer,
+        hand: crate::platform::Hand,
+        held: Option<&ItemStack>,
+    ) -> bool {
         let player = s.player(PLAYER).unwrap();
         let click = crate::platform::__private::parts_installation::block_click(
             crate::platform::LogicalSide::Server,
             crate::platform::LevelDimension::Overworld,
             POS,
             crate::platform::BlockHit::new([0.5, 64.5, 1.0], [0, 0, 1], false),
-            crate::platform::Hand::Main,
+            hand,
             held,
             (PLAYER, 0),
         );
-        use_crafter(&mut s.level(), POS, &click, player, true)
+        let main = hand == crate::platform::Hand::Main;
+        use_crafter(&mut s.level(), POS, &click, player, main)
+    }
+
+    /// `MechanicalCrafterBlock.useItemOn`: a stack in the off hand goes in, an empty off hand
+    /// takes nothing out.
+    #[test]
+    fn the_off_hand_fills_a_crafter_but_does_not_empty_it() {
+        run("the_off_hand_fills_a_crafter_but_does_not_empty_it", |s| {
+            use crate::platform::Hand;
+            let t = tank(s, "Tank", 900);
+            s.join(PLAYER);
+            s.act(PLAYER, None);
+            let slots = &mut s.fake.players.get_mut(PLAYER).unwrap().slots;
+            slots.insert(-106, t.clone());
+            assert!(click_with(s, Hand::Off, Some(&t)));
+            assert!(same(&s.level().slot(POS, 0).unwrap(), &t));
+            assert!(s.carried(PLAYER).is_empty());
+            assert!(click_with(s, Hand::Off, None));
+            assert!(s.level().slot(POS, 0).is_some());
+        });
     }
 
     #[test]

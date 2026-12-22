@@ -89,7 +89,7 @@ pub(crate) use spoutput::{route as put_spout, take_spout};
 // or depot runs a sequenced assembly's filling step, pumps reach basins' tanks), logistics (a
 // stack's sequenced progress onto and off a belt).
 pub use press::{sequenced_for, sequenced_on_belt, sequenced_on_depot, sequenced_step_on_depot};
-pub use stacks::{name_of, set_sequenced_progress};
+pub use stacks::name_of;
 
 use super::logistics::belt_stack;
 use super::server::ServerLevel;
@@ -188,7 +188,7 @@ fn removed_deployer(
 fn removed_inventory(
     dim: Option<usize>,
     pos: [i32; 3],
-) -> Option<Vec<create_engine::processing::Slot>> {
+) -> Option<Vec<Option<create_engine::processing::Stack>>> {
     let dim = dim?;
     with_world(|w| w.dims.get_mut(dim)?.removed_inventories.remove(&pos))?
 }
@@ -225,7 +225,7 @@ enum Spill {
         eyes: [f64; 3],
         stacks: Vec<create_engine::deployer::Stack>,
     },
-    Slots(Vec<create_engine::processing::Slot>),
+    Slots(Vec<Option<create_engine::processing::Stack>>),
     Basin,
 }
 
@@ -318,9 +318,8 @@ pub(crate) fn spill_removed(
         }
         Some(Spill::Slots(slots)) => {
             for slot in slots {
-                let _ = event
-                    .effects
-                    .drop_slot(slot.and_then(|(item, n)| stacks::known_stack(&item, u32::from(n))));
+                let stack = slot.and_then(|s| stacks::whole(&s, stacks::known_stack));
+                let _ = event.effects.drop_slot(stack);
             }
         }
         None => {}
@@ -646,8 +645,9 @@ impl Subsystem for Processing {
                 }
             }
             Some(Spill::Slots(slots)) => {
-                for slot in slots {
-                    if let Some(stack) = stacks::from_slot(&*lv.host, &slot) {
+                for slot in slots.iter().flatten() {
+                    let stack = stacks::whole(slot, |id, n| stacks::stack(&*lv.host, id, n));
+                    if let Some(stack) = stack {
                         lv.drop_stack(pos.map(|v| f64::from(v) + 0.5), [0.0; 3], stack, 10);
                     }
                 }
@@ -1008,8 +1008,8 @@ impl Subsystem for Processing {
     }
 }
 
-/// `useItemOn` of the deployer and the blaze burners on the client: a click on a deployer's front
-/// half is its own, a burner answers from what it shows.
+/// `useItemOn` of the deployer, the saw and the blaze burners on the client: a click on a
+/// deployer's front half is its own, a burner answers from what it shows.
 fn predict_machine(
     host: &dyn ClientHost,
     block: Block,
@@ -1026,6 +1026,9 @@ fn predict_machine(
             let wrench = crate::glue::items::is_wrench_stack(host, click.stack);
             let point = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]) - 0.5);
             create_engine::block_use::deployer(wrench, info.facing?, point)
+        }
+        Block::MechanicalSaw => {
+            create_engine::block_use::saw(info.facing == Some(Dir::Up), click.stack.is_none())
         }
         Block::BlazeBurner | Block::LitBlazeBurner => basin::predict_burner(
             host,
@@ -1327,7 +1330,7 @@ impl BlockPart for CrafterUse {
 }
 
 /// `useItemOn` of the machines a player clicks in `right_click_block`: the millstone, the
-/// deployer, the blaze burner and the basin. Cancelled as used when it took the click.
+/// deployer, the blaze burner, the saw and the basin. Cancelled as used when it took the click.
 fn use_block(
     host: &mut dyn ServerHost,
     event: &mut RightClickBlockEvent<'_>,
@@ -1392,15 +1395,12 @@ pub(super) fn clicked(
         }
     }
     // The hook runs before the game skips a block's use for a sneaking player with a full hand.
-    if matches!(
-        block,
-        Block::BlazeBurner | Block::LitBlazeBurner | Block::Deployer
-    ) && passes_sneaking(&*lv.host, player)
-    {
+    if passes_sneaking(&*lv.host, player) {
         return Some((block, false));
     }
     let used = match block {
         Block::Millstone => millstone::use_millstone(lv, pos, player, click.stack),
+        Block::MechanicalSaw => saw::use_saw(lv, pos, info.facing, player, click.stack),
         Block::Deployer => info
             .facing
             .is_some_and(|f| deployer::use_deployer(lv, pos, f, click, player, main)),
@@ -1409,7 +1409,7 @@ pub(super) fn clicked(
                 || basin::use_burner(lv, pos, player, click.hand, click.stack)
         }
         Block::LitBlazeBurner => basin::use_lit_burner(lv, pos, player, click.hand, click.stack),
-        Block::Basin if main => basin::use_basin(lv, pos, player, click.hand, click.stack),
+        Block::Basin => basin::use_basin(lv, pos, player, click.hand, click.stack),
         _ => false,
     };
     Some((block, used))
@@ -1579,13 +1579,8 @@ pub(crate) fn belt_input_sim(
                 return Some(count);
             }
             // A sequenced assembly's progress stays in the name here.
-            let name = item
-                .progress
-                .as_ref()
-                .and_then(|_| belt_stack(lv, item))
-                .map(|s| crate::glue::logistics::items::key_of(&*lv.host, &s));
-            let name = name.as_deref().unwrap_or(&item.item);
-            Some(if crusher::crusher_put(lv, next, name, count) {
+            let name = stacks::whole_name(&*lv.host, &item.item, item.progress.as_ref());
+            Some(if crusher::crusher_put(lv, next, &name, count) {
                 0
             } else {
                 count
@@ -1689,6 +1684,7 @@ pub(crate) fn step(pos: [i32; 3], d: Dir, n: i32) -> [i32; 3] {
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use create_engine::processing::Stack;
     use create_engine::world::{CreateWorld, StateTable};
 
     fn empty_world() -> CreateWorld {
@@ -1718,21 +1714,21 @@ mod tests {
         world.dims[1].removed_deployers.insert(pos, nether.clone());
         world.dims[0]
             .removed_inventories
-            .insert(pos, vec![Some(("minecraft:iron_ore".to_owned(), 2))]);
+            .insert(pos, vec![Some(Stack::new("minecraft:iron_ore", 2))]);
         world.dims[1]
             .removed_inventories
-            .insert(pos, vec![Some(("minecraft:gold_ore".to_owned(), 1))]);
+            .insert(pos, vec![Some(Stack::new("minecraft:gold_ore", 1))]);
         crate::glue::world::with_test_world(world, || {
             assert_eq!(removed_deployer(Some(1), pos), Some(nether));
             assert_eq!(
                 removed_inventory(Some(1), pos),
-                Some(vec![Some(("minecraft:gold_ore".to_owned(), 1))])
+                Some(vec![Some(Stack::new("minecraft:gold_ore", 1))])
             );
             // The overworld's own record is untouched.
             assert_eq!(removed_deployer(Some(0), pos), Some(overworld));
             assert_eq!(
                 removed_inventory(Some(0), pos),
-                Some(vec![Some(("minecraft:iron_ore".to_owned(), 2))])
+                Some(vec![Some(Stack::new("minecraft:iron_ore", 2))])
             );
             // With no level named nothing is taken.
             assert_eq!(removed_deployer(None, pos), None);
@@ -1838,7 +1834,10 @@ mod tests {
                     with_world(|world| {
                         let dim = &mut world.dims[0];
                         let saw = dim.saws.entry(POS).or_default();
-                        assert_eq!(saw.insert(0, "minecraft:oak_log", &[], true), 1);
+                        assert_eq!(
+                            saw.insert(0, Stack::new("minecraft:oak_log", 1), &[], true),
+                            1
+                        );
                         dim.deployers.get_mut(&hand).unwrap().held =
                             Some(("minecraft:coal".to_owned(), 3));
                     })
@@ -1849,7 +1848,7 @@ mod tests {
                     else {
                         panic!("missing saw drops");
                     };
-                    assert_eq!(slots[0], Some(("minecraft:oak_log".to_owned(), 1)));
+                    assert_eq!(slots[0], Some(Stack::new("minecraft:oak_log", 1)));
                     let Some(Spill::Throw { stacks, .. }) =
                         machine_spill(server.state(ADDON_DEPLOYER), Some(0), hand)
                     else {
@@ -2100,17 +2099,26 @@ mod click_prediction_tests {
     const BURNER: &str = "create:blaze_burner[blaze=smouldering,facing=north]";
     const SEETHING: &str = "create:blaze_burner[blaze=seething,facing=north]";
     const CRATE: &str = "create:creative_crate[facing=north]";
+    const SAW: &str = "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]";
+    const SAW_ASIDE: &str =
+        "create:mechanical_saw[axis_along_first=false,facing=north,flipped=false]";
 
     /// A click of `held` at `at` in `block` is the block's on the client too, so neither the
     /// stack nor the other hand is used.
     #[test]
-    fn the_client_takes_clicks_on_burners_deployers_and_crates() {
+    fn the_client_takes_clicks_on_burners_deployers_saws_and_crates() {
         isolated_assembly(
-            "glue::processing::click_prediction_tests::the_client_takes_clicks_on_burners_deployers_and_crates",
+            "glue::processing::click_prediction_tests::the_client_takes_clicks_on_burners_deployers_saws_and_crates",
             || {
                 let (coal, stone) = ("minecraft:coal", "minecraft:stone");
                 let (mut server, _) = TestServer::with_create(
-                    &[(BURNER, 0), (SEETHING, 1), (CRATE, 0)],
+                    &[
+                        (BURNER, 0),
+                        (SEETHING, 1),
+                        (CRATE, 0),
+                        (SAW, 0),
+                        (SAW_ASIDE, 1),
+                    ],
                     &[coal, stone, "create:wrench"],
                 );
                 server.fake.join(1, 1);
@@ -2135,16 +2143,19 @@ mod click_prediction_tests {
                     (CRATE, stone, top, true),
                     (CRATE, "create:wrench", top, false),
                     (CRATE, stone, front, false),
+                    (SAW, stone, top, false),
+                    (SAW, "", top, true),
+                    (SAW_ASIDE, "", top, false),
                 ] {
                     client.server.place(pos, block);
-                    let stack = client.server.stack_of(held, 2);
+                    let stack = (!held.is_empty()).then(|| client.server.stack_of(held, 2));
                     let click = crate::platform::__private::parts_installation::block_click(
                         LogicalSide::Client,
                         LevelDimension::Overworld,
                         pos,
                         BlockHit::new([1.0 + at[0], 64.0 + at[1], 1.0 + at[2]], [0, 1, 0], false),
                         Hand::Main,
-                        Some(&stack),
+                        stack.as_ref(),
                         (1, 0),
                     );
                     let state = client.server.state(block);

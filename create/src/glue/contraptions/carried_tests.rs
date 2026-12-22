@@ -183,7 +183,7 @@ const CASES: &[Case] = &[
         fill: |_, pos| {
             with_world(|w| {
                 let s = w.dims[0].saws.entry(pos).or_default();
-                s.slots = vec![("minecraft:stone".into(), 9)];
+                s.slots = vec![create_engine::processing::Stack::new("minecraft:stone", 9)];
                 s.remaining = 20.0;
             });
         },

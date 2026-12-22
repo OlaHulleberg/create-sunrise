@@ -12,12 +12,13 @@ use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 use crate::glue::world::{with_test_world, with_world};
 use crate::platform::serde_json::json;
-use crate::platform::{Compound, HostTransaction as _, ItemResource, ItemStack, Tag};
+use crate::platform::{Compound, Hand, HostTransaction as _, ItemResource, ItemStack, Tag};
 use crate::platform::{ResourceHandler as _, TransactionError};
 use create_engine::kinetics::Dir;
 use create_engine::{Block, belt};
 
 const SAW: &str = "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]";
+const SAW_ASIDE: &str = "create:mechanical_saw[axis_along_first=false,facing=north,flipped=false]";
 const BASIN: &str = "create:basin[facing=down]";
 const MILL: &str = "create:millstone";
 const CRUSHER: &str = "create:crushing_wheel_controller[facing=down,valid=true]";
@@ -32,12 +33,17 @@ const FLOUR: &str = "create:wheat_flour";
 const LOG: &str = "minecraft:oak_log";
 const PLANKS: &str = "minecraft:oak_planks";
 const PACKAGE: &str = "create:cardboard_package_12x12";
+const EJECTOR: &str = "create:weighted_ejector[facing=north]";
+const TUNNEL: &str = "create:brass_tunnel[axis=x,shape=straight]";
+const PLAYER: u128 = 7;
 
 /// A turning saw, a basin, a turning millstone and a running crushing wheel controller, with a
 /// recipe for the wheat (Create makes the log's).
 fn machines(name: &str, run: fn(&mut TestServer)) {
     isolated_assembly(&format!("glue::processing::data_tests::{name}"), || {
         let blocks = [(SAW, 0), (BASIN, 0), (MILL, 0), (CRUSHER, 0)];
+        let more = [(SAW_ASIDE, 1), (EJECTOR, 0), (TUNNEL, 0)];
+        let all: Vec<_> = blocks.iter().chain(&more).copied().collect();
         let items = [
             IRON,
             WHEAT,
@@ -49,7 +55,7 @@ fn machines(name: &str, run: fn(&mut TestServer)) {
             "minecraft:leather_chestplate",
             "create:cardboard_package_12x12",
         ];
-        let (mut s, mut world) = TestServer::with_create(&blocks, &items);
+        let (mut s, mut world) = TestServer::with_create(&all, &items);
         let at = [SAW_AT, BASIN_AT, MILL_AT, CRUSHER_AT];
         for ((name, _), pos) in blocks.iter().zip(at) {
             let state = crate::glue::states::id(s.state(name)).unwrap();
@@ -367,6 +373,287 @@ fn a_saw_keeps_a_named_item_s_progress() {
             super::carried::carry_in(&s.level(), SAW_AT, Block::MechanicalSaw, &carried, turn);
             assert_eq!(sawn(s), [stack]);
         }
+    });
+}
+
+/// `count` of `id`, named, partway through a sequenced assembly.
+fn partway(s: &TestServer, id: &str, name: &str, count: u32) -> ItemStack {
+    let mut stack = named(s, id, name, count);
+    stacks::set_sequenced_progress(&mut stack, "test:assembly", 2, 0.0);
+    stack
+}
+
+/// `slots` as the saw at `SAW_AT` holds its results.
+fn fill_saw(s: &TestServer, slots: &[ItemStack]) {
+    let slots = slots.iter().map(|stack| {
+        let (item, progress) = stacks::name_of(s, stack);
+        create_engine::processing::Stack {
+            item,
+            count: stack.count() as u8,
+            progress,
+        }
+    });
+    let saw = create_engine::saw::Saw {
+        slots: slots.collect(),
+        applied: true,
+        remaining: 5.0,
+        index: 3,
+        ..Default::default()
+    };
+    with_world(|w| w.dims[0].saws.insert(SAW_AT, saw));
+}
+
+/// `SawBlockEntity.destroy`, by the game's side effects of the removal and when a moving
+/// structure lands on the saw: each stack as it was, its progress on it.
+#[test]
+fn a_removed_saw_drops_its_items_with_their_progress() {
+    machines("a_removed_saw_drops_its_items_with_their_progress", |s| {
+        let held = [
+            partway(s, IRON, "Ingot", 1),
+            partway(s, IRON, "Ingot", 2),
+            s.stack(IRON, 3),
+        ];
+        let old = s.level().block(SAW_AT);
+        let remove = |s: &mut TestServer| {
+            fill_saw(s, &held);
+            with_world(|w| w.apply_block_change(0, SAW_AT, old, 0, false));
+        };
+        remove(s);
+        let state = s.state(SAW);
+        let Some(super::Spill::Slots(slots)) = super::machine_spill(state, Some(0), SAW_AT) else {
+            panic!("no drops");
+        };
+        let fell: Vec<_> = slots
+            .iter()
+            .flatten()
+            .map(|s| stacks::whole(s, stacks::known_stack))
+            .collect();
+        assert_eq!(fell, held.clone().map(Some));
+
+        with_world(|w| w.apply_block_change(0, SAW_AT, 0, old, false));
+        remove(s);
+        s.dropped_stacks.clear();
+        Processing.broken_for_landing(&mut s.level(), SAW_AT, old);
+        assert_eq!(s.dropped_stacks, held);
+    });
+}
+
+/// What player `PLAYER` answers for a click with `hand` on the block at `pos`.
+fn click(s: &mut TestServer, pos: [i32; 3], hand: Hand, stack: Option<&ItemStack>) -> Option<bool> {
+    let click = crate::platform::__private::parts_installation::block_click(
+        crate::platform::LogicalSide::Server,
+        crate::platform::LevelDimension::Overworld,
+        pos,
+        crate::platform::BlockHit::new(
+            [0, 1, 2].map(|i| f64::from(pos[i]) + [0.5, 1.0, 0.5][i]),
+            [0, 1, 0],
+            false,
+        ),
+        hand,
+        stack,
+        (PLAYER, 0),
+    );
+    super::clicked(&mut s.level(), &click).map(|(_, used)| used)
+}
+
+fn has(s: &TestServer) -> Vec<ItemStack> {
+    let slots = &s.fake.players.get(PLAYER).unwrap().slots;
+    let mut slots: Vec<_> = slots.iter().collect();
+    slots.sort_by_key(|(slot, _)| **slot);
+    slots.into_iter().map(|(_, stack)| stack.clone()).collect()
+}
+
+/// `SawBlock.useItemOn`: an empty hand takes all a saw facing up holds.
+#[test]
+fn an_empty_hand_empties_a_saw() {
+    machines("an_empty_hand_empties_a_saw", |s| {
+        s.join(PLAYER);
+        let held = [
+            partway(s, IRON, "Ingot", 2),
+            named(s, LOG, "Mine", 64),
+            s.stack(PLANKS, 6),
+        ];
+        let kept = || with_world(|w| w.dims[0].saws.get(&SAW_AT).map(|s| s.slots.len())).flatten();
+        fill_saw(s, &held);
+        // A full hand, and a saw on its side, keep it.
+        let log = s.stack(LOG, 1);
+        s.act(PLAYER, Some(&log));
+        assert_eq!(click(s, SAW_AT, Hand::Main, Some(&log)), Some(false));
+        s.act(PLAYER, None);
+        s.place(SAW_AT, SAW_ASIDE);
+        assert_eq!(click(s, SAW_AT, Hand::Main, None), Some(false));
+        s.place(SAW_AT, SAW);
+        assert_eq!(kept(), Some(3));
+
+        assert_eq!(click(s, SAW_AT, Hand::Main, None), Some(true));
+        assert_eq!(kept(), None);
+        assert_eq!(has(s), held);
+        // Its next cut goes on from the recipe it was at.
+        let mut saved = Entities::default();
+        save_saws(0, [0, 0], &mut saved);
+        assert_eq!(
+            saved[&SAW_AT].get(&"RecipeIndex".into()),
+            Some(&Tag::Int(3))
+        );
+        // An empty saw takes the click as well, and gives nothing twice.
+        assert_eq!(click(s, SAW_AT, Hand::Main, None), Some(true));
+        assert_eq!(has(s), held);
+
+        // A sword in the main hand passes; the empty off hand after it takes the stacks.
+        s.empty(PLAYER);
+        s.act(PLAYER, Some(&log));
+        fill_saw(s, &held);
+        assert_eq!(click(s, SAW_AT, Hand::Main, Some(&log)), Some(false));
+        assert_eq!(click(s, SAW_AT, Hand::Off, None), Some(true));
+        assert_eq!((has(s).len(), kept()), (4, None));
+    });
+}
+
+/// `Inventory.placeItemBackInInventory`: what has no room falls at the player, in creative too.
+#[test]
+fn a_full_inventory_leaves_the_rest_of_a_saw_on_the_ground() {
+    use crate::platform::GameMode;
+    use crate::platform::prelude::ServicesServerHost as _;
+    machines(
+        "a_full_inventory_leaves_the_rest_of_a_saw_on_the_ground",
+        |s| {
+            s.join(PLAYER);
+            for mode in [GameMode::Survival, GameMode::Creative] {
+                s.empty(PLAYER);
+                s.act(PLAYER, None);
+                s.set_game_mode(PLAYER, mode);
+                let player = s.players().acting_player().unwrap();
+                // The hand is empty, and one stack of planks has room for four.
+                for slot in 1..36 {
+                    let stack = match slot {
+                        9 => s.stack(PLANKS, 60),
+                        _ => s.stack(LOG, 64),
+                    };
+                    player.set_inventory_slot(s, slot, Some(stack)).unwrap();
+                }
+                fill_saw(
+                    s,
+                    &[
+                        s.stack(PLANKS, 6),
+                        s.stack(IRON, 5),
+                        s.stack(IRON, 60),
+                        s.stack(WHEAT, 1),
+                    ],
+                );
+                s.dropped.clear();
+                assert_eq!(click(s, SAW_AT, Hand::Main, None), Some(true));
+                let count = |id: &str| -> u32 {
+                    s.carried(PLAYER)
+                        .iter()
+                        .filter(|(i, _)| i == id)
+                        .map(|(_, n)| n)
+                        .sum()
+                };
+                let got = (count(PLANKS), count(IRON), count(WHEAT));
+                // Two planks take the free slot, so no ingot finds one.
+                assert_eq!(got, (66, 0, 0), "{mode:?}");
+                let fell: Vec<u32> = s.dropped.iter().map(|d| d.1).collect();
+                assert_eq!(fell, [5, 60, 1], "{mode:?}");
+            }
+        },
+    );
+}
+
+/// `BasinBlock.useItemOn` looks at the hand it is asked for; a sneaking player's full hand uses no
+/// block.
+#[test]
+fn an_empty_off_hand_empties_a_basin() {
+    machines("an_empty_off_hand_empties_a_basin", |s| {
+        s.join(PLAYER);
+        let log = s.stack(LOG, 1);
+        s.act(PLAYER, Some(&log));
+        let ingots = named(s, IRON, "Ingot", 3);
+        assert_eq!(land(s, BASIN_AT, &ingots), None);
+        s.sneaking = true;
+        for hand in [Hand::Main, Hand::Off] {
+            let stack = (hand == Hand::Main).then_some(&log);
+            assert_eq!(click(s, BASIN_AT, hand, stack), Some(false), "{hand:?}");
+        }
+        s.sneaking = false;
+        assert_eq!(click(s, BASIN_AT, Hand::Off, None), Some(true));
+        assert_eq!(slots(s, BASIN_AT, 9), []);
+        assert_eq!(has(s), [log, ingots]);
+    });
+}
+
+/// A belt's end keeps an item's progress beside it; a drain, an ejector and the wheels keep it on
+/// the item, whether the machine is empty or merges onto its stack.
+#[test]
+fn a_belt_hands_on_an_item_with_its_progress() {
+    machines("a_belt_hands_on_an_item_with_its_progress", |s| {
+        use crate::glue::logistics::handle_insertion;
+        let part = partway(s, IRON, "Ingot", 1);
+        let (name, progress) = stacks::name_of(s, &part);
+        assert!(progress.is_some());
+        let item = belt::Item {
+            progress,
+            ..belt::Item::new(&name, 1, 0, false)
+        };
+        let key = key_of(s, &part);
+
+        let drain = [20, 64, 2];
+        with_world(|w| w.dims[0].drains.insert(drain, Default::default()));
+        let left = handle_insertion(&mut s.level(), drain, Dir::East, &item, true, false);
+        assert_eq!(left, Some(0));
+        let held = with_world(|w| w.dims[0].drains[&drain].held.clone()).flatten();
+        assert_eq!(held.unwrap().item, key);
+
+        let ejector = [23, 64, 2];
+        s.container(ejector, EJECTOR, create_engine::depot::SLOTS);
+        with_world(|w| {
+            w.dims[0].depots.insert(ejector, None);
+            let e = create_engine::ejector::Ejector {
+                max_stack: 5,
+                state: create_engine::ejector::State::Charged,
+                ..Default::default()
+            };
+            w.dims[0].ejectors.insert(ejector, e);
+        });
+        for _ in 0..2 {
+            let left = handle_insertion(&mut s.level(), ejector, Dir::East, &item, true, false);
+            assert_eq!(left, Some(0));
+        }
+        assert_eq!(slots(s, ejector, 1), [part]);
+        let incoming = with_world(|w| w.depot_incoming(0, ejector).to_vec()).unwrap();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].item, key);
+
+        assert_eq!(
+            belt_input_sim(&mut s.level(), CRUSHER_AT, Dir::East, &item, false),
+            Some(0)
+        );
+        let slots = with_world(|w| w.dims[0].crushers[&CRUSHER_AT].0.slots.clone()).unwrap();
+        assert_eq!(slots, [(key, 1)]);
+    });
+}
+
+/// A brass tunnel's stack taken by hand before the game's slot had it.
+#[test]
+fn a_brass_tunnel_gives_its_stack_with_its_progress() {
+    machines("a_brass_tunnel_gives_its_stack_with_its_progress", |s| {
+        s.join(PLAYER);
+        s.act(PLAYER, None);
+        let part = partway(s, IRON, "Ingot", 1);
+        let (name, stack_progress) = stacks::name_of(s, &part);
+        let at = [26, 64, 2];
+        s.place(at, TUNNEL);
+        let brass = create_engine::tunnel::Brass {
+            stack: Some((name, 1)),
+            stack_progress,
+            ..Default::default()
+        };
+        with_world(|w| w.dims[0].brass.insert(at, brass));
+        assert!(crate::glue::logistics::tunnel::grab_stacks(
+            &mut s.level(),
+            at,
+            PLAYER
+        ));
+        assert_eq!(has(s), [part]);
     });
 }
 

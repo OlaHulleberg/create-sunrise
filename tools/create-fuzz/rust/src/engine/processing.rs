@@ -314,7 +314,7 @@ impl Run {
         let Some(mut s) = self.w.dims[0].saws.get(&pos).cloned() else {
             return;
         };
-        let item = s.slots.first().map(|x| x.0.clone()).unwrap_or_default();
+        let item = s.slots.first().map(|x| x.item.clone()).unwrap_or_default();
         let step = s.tick(speed);
         // `saw_turn`: a saw whose turn did something has its column written.
         if step != saw::Step::Wait {
@@ -361,11 +361,13 @@ impl Run {
                         return;
                     }
                     let mut left = Vec::new();
-                    for (item, count) in std::mem::take(&mut s.slots) {
-                        let one = belt::Item::new(&item, count, 0, false);
-                        let n = self.insert_transport(next, facing, &one).unwrap_or(count);
-                        if n > 0 {
-                            left.push((item, n));
+                    for mut stack in std::mem::take(&mut s.slots) {
+                        let one = belt::Item::new(&stack.item, stack.count, 0, false);
+                        if let Some(n) = self.insert_transport(next, facing, &one) {
+                            stack.count = n;
+                        }
+                        if stack.count > 0 {
+                            left.push(stack);
                         }
                     }
                     if left.is_empty() {
@@ -383,8 +385,8 @@ impl Run {
                     f64::from(pos[2]) + 0.5 + f64::from(m[2]) * 0.5,
                 ];
                 let v = [f64::from(m[0]) * 0.0625, 0.125, f64::from(m[2]) * 0.0625];
-                for (item, count) in s.slots.clone() {
-                    self.spawn_item(at, v, &item, count);
+                for stack in s.slots.clone() {
+                    self.spawn_item(at, v, &stack.item, stack.count);
                 }
                 s.clear();
             }
@@ -426,7 +428,6 @@ impl Run {
             return false;
         }
         s.index = self.saw_index.get(&pos).copied().unwrap_or(0);
-        s.progress = None;
         let up = self.w.table.get(self.at(pos)).and_then(|(_, i)| i.facing) == Some(Dir::Up);
         let list: Vec<&create_engine::processing::Recipe> = if up {
             self.books
@@ -438,7 +439,7 @@ impl Run {
         } else {
             Vec::new()
         };
-        s.insert(0, item, &list, up);
+        s.insert(0, engine_processing::Stack::new(item, 1), &list, up);
         if up {
             self.saw_duration.insert(pos, s.remaining);
         }
@@ -751,9 +752,10 @@ impl Run {
                 } else {
                     s.index
                 };
+                let slots: Vec<_> = s.slots.iter().map(|s| (s.item.clone(), s.count)).collect();
                 Some(Observation {
                     kind: "saw".into(),
-                    slots: Some(inventory(&s.slots, s.applied)),
+                    slots: Some(inventory(&slots, s.applied)),
                     remaining: Some(s.remaining),
                     duration: Some(duration),
                     applied: Some(s.applied),

@@ -238,11 +238,11 @@ pub fn save_saws(
             .slots
             .iter()
             .enumerate()
-            .map(|(i, (id, n))| {
+            .map(|(i, stack)| {
                 Tag::Compound(Compound::from([
                     ("Slot".into(), Tag::Int((first + i) as i32)),
-                    ("id".into(), Tag::String(id.clone())),
-                    ("count".into(), Tag::Int(i32::from(*n))),
+                    ("id".into(), Tag::String(stack.item.clone())),
+                    ("count".into(), Tag::Int(i32::from(stack.count))),
                 ]))
             })
             .collect();
@@ -297,7 +297,10 @@ pub fn saw_of(tag: &Compound) -> (Option<create_engine::saw::Saw>, usize, f32) {
         return (None, index, duration);
     }
     let s = create_engine::saw::Saw {
-        slots: items.into_iter().map(|(_, id, n)| (id, n)).collect(),
+        slots: items
+            .into_iter()
+            .map(|(_, id, n)| create_engine::processing::Stack::from((id, n)))
+            .collect(),
         remaining: float("ProcessingTime"),
         applied: matches!(inventory.get("AppliedRecipe"), Some(Tag::Byte(b)) if *b != 0),
         index,

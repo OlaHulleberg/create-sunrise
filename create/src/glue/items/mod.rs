@@ -191,11 +191,30 @@ pub(crate) fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) 
     creative(&*host, player) || shrink_held(host, player, hand, 1)
 }
 
-/// `Inventory.placeItemBackInInventory`: into the inventory, the rest dropped at the player.
+/// `Inventory.placeItemBackInInventory`: into the inventory, the rest dropped at the player, in
+/// creative too, where `give_stack` (as `/give`) would delete it.
 pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
     for stack in crate::glue::logistics::items::full_stacks(host, &stack) {
-        let _ = player.give_stack(host, stack);
+        let _ = place_back(host, player, stack);
     }
+}
+
+/// How many more of `stack` go into `player`'s inventory (`Inventory.add`): onto its like, also in
+/// the off hand, and into the free slots.
+fn room_for(host: &dyn Host, player: PlayerRef, stack: &ItemStack) -> Option<u32> {
+    let max = crate::glue::logistics::items::max_stack(host, stack);
+    player.with_inventory(host, |view| {
+        let (mut free, mut room) = (36, 0);
+        for (slot, held) in view.iter() {
+            free -= u32::from(slot < 36);
+            if (slot < 36 || slot == 40)
+                && let Some(held) = held.project().filter(|s| s.is_stackable_with(stack))
+            {
+                room += max.saturating_sub(held.count());
+            }
+        }
+        room + free * max
+    })
 }
 
 /// `ItemStack.CODEC`'s form of `stack` (`ItemStack::to_nbt`), with its item named `id`: for what
@@ -228,26 +247,19 @@ pub(crate) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32;
     false
 }
 
-/// [`give_back`] of one item, checked: false when they got nothing. It is thrown at a player with
-/// no room, in creative too, where `give_stack` (as `/give`) would delete it.
+/// [`give_back`] of at most a full stack, checked: false when they got nothing.
 pub(crate) fn place_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) -> bool {
-    let max = host.max_stack_size(stack.item()).unwrap_or(1);
-    let room = player.with_inventory(&*host, |view| {
-        let mut held = 0;
-        let like = view
-            .iter()
-            .take_while(|(slot, _)| *slot < 36)
-            .inspect(|_| held += 1)
-            .filter_map(|(_, s)| s.project())
-            .any(|s| s.is_stackable_with(&stack) && s.count() < max);
-        like || held < 36
-    });
-    let left = match room {
-        Some(true) => player.give_stack(host, stack).ok(),
-        Some(false) => player.drop_stack(host, stack, false).ok(),
-        None => None,
+    let Some(room) = room_for(&*host, player, &stack) else {
+        return false;
     };
-    left == Some(None)
+    let split = stack.split(room);
+    let given = split
+        .taken
+        .is_some_and(|s| player.give_stack(host, s).ok() == Some(None));
+    let thrown = split
+        .remainder
+        .is_some_and(|s| player.drop_stack(host, s, false).ok() == Some(None));
+    given || thrown
 }
 
 /// `Player.isShiftKeyDown`.

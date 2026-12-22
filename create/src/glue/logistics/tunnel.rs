@@ -204,9 +204,14 @@ pub fn grab_stacks(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> boo
         if held != Some(true) {
             continue;
         }
-        let held = with_world(|w| w.dims[dim].brass.get(&t).and_then(|b| b.stack.clone()));
-        let kept = held.flatten().and_then(|(item, n)| {
-            super::belt::belt_stack(lv, &create_engine::belt::Item::new(&item, n, 0, false))
+        let held = with_world(|w| {
+            let b = w.dims[dim].brass.get(&t)?;
+            Some((b.stack.clone()?, b.stack_progress.clone()))
+        });
+        let kept = held.flatten().and_then(|((item, n), progress)| {
+            let mut one = create_engine::belt::Item::new(&item, n, 0, false);
+            one.progress = progress;
+            super::belt::belt_stack(lv, &one)
         });
         if let Some(stack) = super::items::slot(lv, t, 0).or(kept) {
             taken.push(stack);

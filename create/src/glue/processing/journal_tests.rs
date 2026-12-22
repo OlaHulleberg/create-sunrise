@@ -103,7 +103,7 @@ fn held() -> (Vec<Stack>, Vec<Stack>, Option<Stack>) {
         (
             d.saws
                 .get(&SAW)
-                .map(|s| s.slots.clone())
+                .map(|s| s.slots.iter().map(|s| (s.item.clone(), s.count)).collect())
                 .unwrap_or_default(),
             d.crushers[&CRUSHER].0.slots.clone(),
             d.deployers[&DEPLOYER].held.clone(),

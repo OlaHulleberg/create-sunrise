@@ -647,8 +647,8 @@ impl Run {
         }
         // `CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`.
         let removed = self.w.dims[0].removed_inventories.remove(&p);
-        for (item, count) in removed.into_iter().flatten().flatten() {
-            self.drop_item_stack(p.map(f64::from), &item, count);
+        for s in removed.into_iter().flatten().flatten() {
+            self.drop_item_stack(p.map(f64::from), &s.item, s.count);
         }
         self.flush_block_drops();
         self.break_wheels();
