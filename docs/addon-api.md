@@ -1367,7 +1367,7 @@ pos, angle, rpm)` turns it the short way toward `angle` at `rpm` and stops there
 told once per target and interpolate the turn themselves, and an actor stall holds it.
 `disassemble` puts it back into the world at the nearest quarter turn. `state` reads
 `HingeState { assembled, angle, stalled }`. Create saves the structure under the block entity's
-`HingeContraption` and with its column, and lands it when the block goes. A block entity with
+`HingeContraption`, and lands it when the block goes. A block entity with
 its own update tag puts `hinge::synced_keys` in it. See [Addon hinges](addon-hinge.md) for the
 example, the errors, turning, persistence and limits.
 

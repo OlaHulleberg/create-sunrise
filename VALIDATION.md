@@ -9,6 +9,42 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon hinges to ride, whole after a crash (branch `fix/hinge-riding`, after #1396), in game on Dev `814d486`
+
+Played with a throwaway addon in survival with 20 health and no effects, in single player and on a dedicated server with a
+joined client, beside a mechanical bearing with the same beam and, where it says so, main `477775b4`. Items counted by id.
+
+| Case | Result, the same in both modes unless said |
+| --- | --- |
+| Stand on a held structure | stands on top, as on a bearing (main, single player: falls through) |
+| Stand at 16 rpm, sit at 8, walk to the middle at 8 | same radius and height as on a bearing, 20 health |
+| Two players on one beam at 4 and 16 rpm, then it lands under both (server) | both keep their places, unhurt |
+| It lands under one who stands or sits | whole, unhurt, on top, as a bearing |
+| Chest and seat clicked at rest; the chest at 2 and 4 rpm | open and seat (main, single player, at rest: nothing) |
+| Assembled, saved, opened again, taken apart, then carried by a bearing and taken apart again | nothing doubled (main, single player: a second chest with 37 emeralds and 21 diamonds) |
+| A bearing assembles beside a hinge that holds a structure | goes without it; both land whole |
+| `/clone` live and reopened, `/setblock` with its data, a structure block's template | at another place, the copy holds nothing, as a bearing's |
+| `kill -9` over a chunk border, 14 rounds a mode, 8 hinges and 8 bearings | server 49 torn on disk (15 hinges), single player 47 (16 hinges), 0 wrong (main, server, 6 rounds: 2 hinges wrong of 11 torn) |
+| Its chunk three from a loaded one its structure reaches, nobody near | the game keeps the chunk, so it stays held, as a bearing's does; solid and whole after |
+| Nether and End, called from `Hooks::server_tick` | `assemble` says `LevelParked`, `disassemble` false, nothing changes; a turn reaches clients; it lands whole from the level's own tick (main: `Refused(Empty)`) |
+| The guide's functions, two targets in a tick, replaced by another hinge, broken, drill and deployer, a kinetic hinge | work, all whole |
+| Everybody leaves in mid turn and comes back | nothing of it stays behind, it comes back and lands whole, as a bearing |
+| What a server sends each client for 512 equal blocks | held 2.7 kB/s, the same target or `turn_to(x, 0)` every tick 1.6, a new target every tick 36.3 |
+
+The turn goes on while its chunk is unloaded, so it has moved on when it comes back; a bearing's does too (single player).
+A structure stalled at 8 rpm as the world closed had turned 4.8 degrees further when it was opened again, one on a bearing 2.4 (#1403).
+
+Not settled: the chest clicked while a bearing turns, to compare (the script couldn't aim there). Not played: a crash in the
+End, a released addon.
+
+**After the review.** The hinge's own data put back at its own place still brought a second structure: `/setblock` with
+what `/data get` showed, a structure block's template, `/data merge` and then a bearing carrying the block, and a
+schematic printed there by a survival cannon where the addon tags its block `create:safe_nbt` (main too). A hinge now
+takes a saved structure only with its chunk or from the crash log. Played again on that build in both modes: these cases
+whole; `kill -9` in the Nether, 16 rounds, 44 torn on disk, 0 wrong. In 12 more rounds that also broke the hinge or
+bearing and placed it again, 43 were torn and every structure was whole, but in 3 the block placed again (2 hinges, 1
+bearing) was gone, all killed before a save.
+
 ## A saw on a moving structure fells the tree (branch `fix/moving-saw`, #1395), in game on Dev `814d486`
 
 On main such a saw broke the one log it touched and the rest of the tree stayed. Played in survival with 20 health, in single player and on a dedicated server with a joined client, with main (`969aa7ef`) beside it for

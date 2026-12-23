@@ -359,6 +359,7 @@ impl Subsystem for Contraptions {
 
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         actors::glue_chunk_unload(dim, chunk);
+        hinge::chunk_unload(dim, chunk);
         with_world(|w| w.dims[dim].on_disk.column_unloaded(chunk));
     }
 
@@ -876,6 +877,12 @@ pub fn state_with(host: &dyn Host, name: &str, props: &[(&str, &str)]) -> Option
 pub fn create_info(id: u32) -> Option<(Block, create_engine::parts::StateInfo)> {
     create_engine::states::index(id)?;
     with_world(|w| w.table.get(id).map(|(b, i)| (b, *i))).flatten()
+}
+
+/// The way the anchor at `pos` faces: an addon hinge's as it assembled, which it keeps with the
+/// structure it holds, or its Create block's.
+pub(super) fn anchor_facing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
+    hinge::facing_at(lv.dim, pos).or_else(|| create_info(lv.block(pos)).and_then(|(_, i)| i.facing))
 }
 
 fn center(p: [i32; 3]) -> [f64; 3] {
@@ -1791,7 +1798,10 @@ pub(super) fn sails_standing(lv: &ServerLevel<'_>, refused: &HashSet<[i32; 3]>) 
 pub(crate) fn server_facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Facts {
     let block = states::id(state).and_then(create_info).map(|(b, _)| b);
     let running = with_world(|w| block.and_then(|b| w.dims[lv.dim].assembled(b, p))).flatten();
-    facts(&*lv.host, lv.level, p, state, running)
+    Facts {
+        holding_hinge: hinge::facing_at(lv.dim, p).is_some(),
+        ..facts(&*lv.host, lv.level, p, state, running)
+    }
 }
 
 /// [`server_facts`] in a level of either side, with what the server says of its running.
@@ -1822,6 +1832,7 @@ fn facts(
             ) == Some(true),
         },
         running,
+        holding_hinge: false,
     }
 }
 

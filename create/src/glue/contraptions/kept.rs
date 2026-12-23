@@ -103,14 +103,18 @@ pub(crate) fn unread_gone(dim: usize, pos: [i32; 3], fields: &Compound) {
         };
         record.insert(LIFTS.into(), lift);
     }
-    let id = new_id();
-    let facing = with_world(|w| {
-        w.dims[dim].unread_anchor_removed(id, pos);
-        w.table.get(w.state_at(dim, pos)?)?.1.facing
-    });
+    let facing = with_world(|w| w.table.get(w.state_at(dim, pos)?)?.1.facing);
     if let Some(facing) = facing.flatten() {
         record.insert(FACING.into(), Tag::Int(facing.index()));
     }
+    unread_waits(dim, pos, record);
+}
+
+/// The structure saved in `record`, which nothing read, waits to go back at the anchor at `pos`
+/// that went.
+pub(super) fn unread_waits(dim: usize, pos: [i32; 3], mut record: Compound) {
+    let id = new_id();
+    with_world(|w| w.dims[dim].unread_anchor_removed(id, pos));
     record.insert(ID.into(), Tag::Long(id));
     RECORDS.with_borrow_mut(|m| m.insert(id, record));
 }
@@ -129,6 +133,12 @@ pub(super) fn read_unread(lv: &ServerLevel<'_>, r: &mut RemovedAnchor) -> bool {
         return false;
     };
     r.structure = structure;
+    // A hinge's turn is saved as it was asked for.
+    if let Structure::Bearing(_, w) = &mut r.structure
+        && w.kind == BearingKind::Hinge
+    {
+        w.turn.settle(lv.game_time());
+    }
     true
 }
 

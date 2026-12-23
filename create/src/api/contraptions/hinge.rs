@@ -10,11 +10,15 @@
 //! holds it there; [`disassemble`] puts it back into the world; [`state`] reads whether the
 //! block holds one, its angle now and whether an actor stalls it.
 //!
-//! Create keeps the structure: it saves it with the block entity (under `HingeContraption`) and
-//! with its column, draws it on clients, runs its actors and storage, and lands it when the block
-//! goes. A turn is sent to clients once, as a speed and the degrees left to turn: they turn the
-//! structure smoothly by themselves and stop where it stops. The block may also be a kinetic part
-//! of Create's networks ([`crate::api::kinetics::register_part`]), as Create's own bearing is.
+//! Create keeps the structure: it saves it with the block entity (under `HingeContraption`),
+//! draws it on clients, runs its actors and storage, lets players stand, sit and click on it, and
+//! lands it when the block goes. A turn is sent to clients once, as a speed and the degrees left to
+//! turn: they turn the structure smoothly by themselves and stop where it stops. The block may also
+//! be a kinetic part of Create's networks ([`crate::api::kinetics::register_part`]), as Create's
+//! own bearing is.
+//!
+//! Call [`assemble`] and [`disassemble`] from the level's own tick, as the block entity's ticker
+//! is: in a level the server is not ticking then, the game writes no block.
 
 use crate::platform::{
     BlockEntityPartError, BlockEntityTypeKey, Compound, Direction, LevelRef, Registrar, ServerHost,
@@ -140,12 +144,16 @@ pub enum AssembleError {
     WorldClosed,
     /// Called while Create is changing the world (from inside one of Create's callbacks).
     Busy,
-    /// `level` is not one of the world's, or `pos` is not loaded.
+    /// `level` is not one of the world's, or `pos` is not loaded, or Create has not read its
+    /// chunk yet.
     NotLoaded,
     /// The block at `pos` is not registered as a hinge ([`register`]).
     NotRegistered,
     /// The block already holds a structure.
     AlreadyAssembled,
+    /// The server is ticking another level, or none, and the game writes no block in this one
+    /// then: call from the level's own tick, as from the block entity's.
+    LevelParked,
     /// Create refused the structure, with its reason.
     Refused(AssemblyRefused),
 }
@@ -158,6 +166,7 @@ impl std::fmt::Display for AssembleError {
             Self::NotLoaded => f.write_str("the hinge's position is not loaded"),
             Self::NotRegistered => f.write_str("the block is not a registered hinge"),
             Self::AlreadyAssembled => f.write_str("the hinge already holds a structure"),
+            Self::LevelParked => f.write_str("the server is not ticking the hinge's level"),
             Self::Refused(why) => write!(f, "the structure was refused: {why}"),
         }
     }
@@ -260,8 +269,9 @@ pub fn assemble(
 /// `angle`, as a sequenced gearshift's turn stops: clients are told once, with the speed and the
 /// degrees left, and turn it smoothly by themselves. `rpm` `0` holds it where it stands. `angle`
 /// may be any finite number: `-90` and `270` are the same target. A call that changes nothing
-/// (the target it already heads for at the same speed, or the one it stands at) tells clients
-/// nothing, so it may be called every tick; each call that does tells them once.
+/// (the target it already heads for at the same speed, the one it stands at, or `0` rpm while it
+/// stands still) tells clients nothing, so it may be called every tick; each call that does tells
+/// them once, with the whole structure.
 ///
 /// While an actor stalls the structure it stands still; it goes on toward the target from there
 /// when the actor lets go. A Create speed through the block (as a kinetic part) does not turn it.
@@ -282,8 +292,8 @@ pub fn turn_to(
 /// each block's state turned with it; a block whose place is taken drops. Its actors stop and
 /// its storage and glue go back with it. True when it held a structure.
 ///
-/// Server thread only. False as well when no world is open, Create is changing it, or `pos` is
-/// not a loaded registered hinge.
+/// Server thread only. False as well when no world is open, Create is changing it, the server is
+/// not ticking the level, or `pos` is not a loaded registered hinge.
 pub fn disassemble(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
     crate::glue::contraptions::hinge::disassemble(host, level, pos)
 }

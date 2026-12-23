@@ -865,12 +865,7 @@ fn show_windmill(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         draw::hide(lv, pos);
         return;
     };
-    // An addon hinge turns about the facing it kept.
-    let facing = w
-        .hinge
-        .map(|h| h.facing)
-        .or_else(|| super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing))
-        .unwrap_or(Dir::Up);
+    let facing = super::anchor_facing(lv, pos).unwrap_or(Dir::Up);
     draw::show_turn(lv, pos, &w.blocks, facing.axis(), w.turn);
 }
 
@@ -924,29 +919,20 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
         let Some(mut carried) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) else {
             continue;
         };
-        // The structure's turn, which the engine keeps for every kind (`angle`), and an addon
-        // hinge's facing, which it kept: its block has no Create state to read.
-        let (hinge_facing, turn) = with_world(|w| {
-            w.dims[dim]
-                .windmills
-                .get(&pos)
-                .map(|m| (m.hinge.map(|h| h.facing), m.turn))
+        // The structure's turn, which the engine keeps for every kind (`angle`).
+        let held = with_world(|w| {
+            let m = w.dims[dim].windmills.get(&pos)?;
+            Some((m.kind == BearingKind::Hinge, m.turn))
         })
-        .flatten()
-        .map_or((None, None), |(facing, turn)| (facing, Some(turn)));
-        let facing = match hinge_facing {
-            Some(facing) if super::hinge::is_block_at(lv, pos) => Some(facing),
-            Some(_) => None,
-            None => super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing),
-        };
-        let (Some(facing), Some(turn)) = (facing, turn) else {
+        .flatten();
+        let (Some(facing), Some((hinge, turn))) = (super::anchor_facing(lv, pos), held) else {
             actors::cancel_actors(lv, pos, &mut carried);
             continue;
         };
         let rpm = speed(dim, pos);
         // A Create bearing's turn steps each tick at its block entity's turn; a hinge's is
         // only set again when it is asked to turn or stalls, so it stands where it turned to.
-        let deg = if hinge_facing.is_some() {
+        let deg = if hinge {
             f64::from(turn.angle_at(now))
         } else {
             f64::from(turn.angle)
@@ -985,10 +971,7 @@ pub(super) fn take_turning(
     let dim = lv.dim;
     let now = lv.game_time();
     let w = with_world(|w| w.dims[dim].windmills.get(&pos).cloned()).flatten()?;
-    let facing = w
-        .hinge
-        .map(|h| h.facing)
-        .or_else(|| super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing))?;
+    let facing = super::anchor_facing(lv, pos)?;
     let carried = BEARING_CARRIED
         .with_borrow(|c| c.get(&(dim, pos)).cloned())
         .unwrap_or_else(|| {

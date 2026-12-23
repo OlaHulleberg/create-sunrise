@@ -5985,7 +5985,7 @@ fn click_depot(
 /// range, plus 10 and the larger of the structure's x and y size, of its entity (3 less
 /// without a line of sight to it). A bearing's or cart's size is the circle it sweeps
 /// (`Contraption.expandBoundsAroundAxis`).
-fn in_click_reach(
+pub(super) fn in_click_reach(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     clicked: Clicked,
@@ -6011,7 +6011,7 @@ fn in_click_reach(
             .unwrap_or_default()
     };
     let (origin, blocks, swept) = if turning {
-        let Some(facing) = super::create_info(lv.block(key)).and_then(|(_, i)| i.facing) else {
+        let Some(facing) = super::anchor_facing(lv, key) else {
             return false;
         };
         let Some(blocks) = with_structure_blocks(dim, key, offsets) else {
