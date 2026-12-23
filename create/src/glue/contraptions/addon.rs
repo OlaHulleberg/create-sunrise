@@ -117,11 +117,11 @@ pub(crate) fn interact(
 /// `AbstractContraptionEntity.handlePlayerInteraction`: an item's use on a block of a moving
 /// structure, before seats and before the block's own `MovingInteractionBehaviour`; true when
 /// the item's callback consumed the click.
-pub(super) fn use_item(
+pub(crate) fn use_item(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     hand: Hand,
-    clicked: super::actors::Clicked,
+    clicked: super::actors::Used,
     state: BlockState,
     local: [i32; 3],
 ) -> bool {
@@ -147,7 +147,14 @@ pub(super) fn use_item(
             call: call.id(),
         },
     };
-    Role::ContraptionUse.call(&*item, "use", || callback(lv.host, &query)) == Some(true)
+    let used = Role::ContraptionUse.call(&*item, "use", || callback(lv.host, &query));
+    if used != Some(true) {
+        return false;
+    }
+    if let Some(living) = lv.host.living(player.entity()) {
+        let _ = living.swing(lv.host, hand, true);
+    }
+    true
 }
 
 /// An addon actor's movement callback, with its block's id for [`Role::Movement`].

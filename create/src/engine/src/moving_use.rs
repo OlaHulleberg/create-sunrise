@@ -128,6 +128,59 @@ impl Pitch {
     }
 }
 
+/// A client's click on a block of a moving structure other than contraption controls, whose
+/// button it presses itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientClick {
+    /// The item in hand has a use of its own on moving structures.
+    pub item_use: bool,
+    pub seat: bool,
+    pub wrench: bool,
+    /// The player rides something.
+    pub rides: bool,
+    /// Another mod's interaction is on the block.
+    pub addon: bool,
+    pub kind: Option<Interactor>,
+    /// The block's [`Simple`] click changes it.
+    pub changes: bool,
+    /// It is carried storage that takes a click.
+    pub opens: bool,
+}
+
+/// A click a client sends to the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// As it is.
+    Plain,
+    /// The client plays the block's own sound at once.
+    Heard,
+    /// The item's use may take the click, so the server plays the block's sound to this player
+    /// too should it not.
+    Unheard,
+}
+
+impl ClientClick {
+    /// `AbstractContraptionEntity.handlePlayerInteraction` on the client: how the click goes to
+    /// the server, None for one that does nothing.
+    pub fn sent(self) -> Option<Sent> {
+        if self.item_use {
+            return Some(Sent::Unheard);
+        }
+        if seat_takes(self.seat, self.wrench) {
+            return (!self.rides).then_some(Sent::Plain);
+        }
+        if self.addon {
+            return Some(Sent::Plain);
+        }
+        match self.kind {
+            Some(Interactor::Simple(_)) => self.changes.then_some(Sent::Heard),
+            Some(Interactor::Deployer | Interactor::Depot) => Some(Sent::Plain),
+            Some(Interactor::Controls) => None,
+            None => self.opens.then_some(Sent::Plain),
+        }
+    }
+}
+
 /// `SimpleBlockMovingInteraction.playSound`'s volume, at the player's block.
 pub const VOLUME: f32 = 0.3;
 
@@ -311,6 +364,74 @@ mod tests {
             })
         };
         click(kind, at, &read)
+    }
+
+    #[test]
+    fn a_client_sends_every_click_of_an_item_with_a_use_and_leaves_the_sound() {
+        let lever = ClientClick {
+            kind: Some(Interactor::Simple(Simple::Lever)),
+            changes: true,
+            ..ClientClick::default()
+        };
+        let seat = ClientClick {
+            seat: true,
+            ..ClientClick::default()
+        };
+        let blocks = [
+            (ClientClick::default(), None),
+            (lever, Some(Sent::Heard)),
+            (
+                ClientClick {
+                    changes: false,
+                    ..lever
+                },
+                None,
+            ),
+            (seat, Some(Sent::Plain)),
+            (
+                ClientClick {
+                    rides: true,
+                    ..seat
+                },
+                None,
+            ),
+            (
+                ClientClick {
+                    wrench: true,
+                    ..seat
+                },
+                None,
+            ),
+            (
+                ClientClick {
+                    addon: true,
+                    ..lever
+                },
+                Some(Sent::Plain),
+            ),
+            (
+                ClientClick {
+                    kind: Some(Interactor::Deployer),
+                    ..ClientClick::default()
+                },
+                Some(Sent::Plain),
+            ),
+            (
+                ClientClick {
+                    opens: true,
+                    ..ClientClick::default()
+                },
+                Some(Sent::Plain),
+            ),
+        ];
+        for (click, sent) in blocks {
+            assert_eq!(click.sent(), sent, "{click:?}");
+            let with_item = ClientClick {
+                item_use: true,
+                ..click
+            };
+            assert_eq!(with_item.sent(), Some(Sent::Unheard), "{click:?}");
+        }
     }
 
     #[test]

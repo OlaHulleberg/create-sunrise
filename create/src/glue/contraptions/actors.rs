@@ -2776,7 +2776,8 @@ pub(crate) fn mark_dirty(dim: usize, key: [i32; 3]) {
     DIRTY.with_borrow_mut(|m| m.insert(home(dim, key), serial));
 }
 
-/// `mark_dirty`, and the structure is saved with what its tanks hold now.
+/// `mark_dirty`, and the structure is saved with what its tanks (or a carriage's other block
+/// entities) hold now.
 fn tanks_changed(dim: usize, key: [i32; 3]) {
     mark_dirty(dim, key);
     contents_changed(dim, key);
@@ -3990,18 +3991,24 @@ fn deployer_should_use(lv: &ServerLevel<'_>, held: Option<&(String, u8)>, at: [i
 /// stack in contraption `key`'s storage that the deployer's filter (`getFilterFromBE`, carried
 /// with its block) passes.
 fn take_one(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<ItemStack> {
-    let dim = lv.dim;
-    let host = &*lv.host;
-    let filter = HELD.with_borrow(|m| {
-        let (_, d) = m.get(&home(dim, key))?.iter().find(|(o, _)| *o == local)?;
-        let tag = d
-            .engine
-            .as_ref()?
-            .get(&crate::glue::logistics::carried::FILTER.into())?;
-        filters::filter_from_nbt(host, tag)
-    });
-    extract_one(dim, key, |stack| {
-        filters::passes(host, filter.as_ref(), stack)
+    let filter = riding_filter(lv, key, local);
+    extract_one(lv.dim, key, |stack| {
+        filters::passes(&*lv.host, filter.as_ref(), stack)
+    })
+}
+
+/// `getFilterFromBE` of the block at offset `local` of contraption `key`: None when it is empty.
+fn riding_filter(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> Option<create_engine::filter::Filter> {
+    HELD.with_borrow(|m| {
+        let list = m.get(&home(lv.dim, key))?;
+        let (_, d) = list.iter().find(|(o, _)| *o == local)?;
+        let engine = d.engine.as_ref()?;
+        let tag = engine.get(&crate::glue::logistics::carried::FILTER.into())?;
+        filters::filter_from_nbt(&*lv.host, tag)
     })
 }
 
@@ -4048,11 +4055,12 @@ fn with_held<R>(
 
 /// A deployer riding contraption `key` (`DeployerMovementBehaviour`): at a block it reaches
 /// (`at`), or (None) at the block its fake player breaks, 20 ticks after its last punch
-/// (`tick`). An empty hand takes an item from the contraption's storage (`tryGrabbingItem`); a
-/// using deployer does nothing where `shouldActivate` says no; its fake player acts as a
-/// standing deployer's from where the deployer is now (`activate`), and what it ended with
-/// besides its hand goes into the storage or drops (`tryDisposeOfExcess`). Whether it stalls
-/// the contraption (its fake player breaks a block).
+/// (`tick`). At a block it reaches, an empty hand takes an item from the contraption's storage
+/// (`tryGrabbingItem`); a using deployer does nothing where `shouldActivate` says no; its fake
+/// player acts as a standing deployer's from where the deployer is now (`activate`), and then
+/// what it holds that its filter refuses, and what it ended with besides, goes into the storage
+/// or drops (`tryDisposeOfExcess`). Whether it stalls the contraption (its fake player breaks a
+/// block).
 fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3]>) -> bool {
     use create_engine::deployer::Mode;
     let dim = lv.dim;
@@ -4076,7 +4084,8 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         put_back(d);
         return false;
     };
-    if d.held.is_none()
+    if at.is_some()
+        && d.held.is_none()
         && let Some(s) = take_one(lv, key, a.local)
     {
         crate::glue::processing::set_deployer_held(&*lv.host, &mut d, Some(&s));
@@ -4098,8 +4107,11 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         d.yaw = create_engine::deployer::riding_yaw(a.facing, &a.turns, CARRIER.get());
         other =
             crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
-        // `tryDisposeOfExcess`: the fake player's inventory past its hand.
-        for (_, s) in std::mem::take(&mut d.inventory) {
+        let make = |id: &str, n| crate::glue::processing::stacks::stack(&*lv.host, id, n);
+        let filter = riding_filter(lv, key, a.local);
+        let refused = crate::glue::processing::deployer_held_stack(&d, make)
+            .is_some_and(|s| !filters::passes(&*lv.host, filter.as_ref(), &s));
+        for s in d.dispose_of_excess(!refused) {
             other.extend(crate::glue::processing::deployer_item_stack(&s, |id, n| {
                 crate::glue::processing::stacks::stack(&*lv.host, id, n)
             }));
@@ -4600,7 +4612,6 @@ pub(crate) fn add_controlled(item: &str) {
 /// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
 pub(crate) fn reset_controlled() {
     super::addon::reset();
-    crate::api::contraptions::reset();
     CONTROLLED
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -5096,6 +5107,13 @@ impl Clicked {
     }
 }
 
+/// The structure an item is used on: one [`Clicked`] is for, or a train's carriage, by its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Used {
+    Clicked(Clicked),
+    Carriage([i32; 3]),
+}
+
 thread_local! {
     /// The id of the [`crate::api::contraptions::register_contraption_use`] callback running,
     /// 0 outside one.
@@ -5158,7 +5176,7 @@ pub(crate) fn api_actors(
         dim,
         dimension: &dimension,
     };
-    let blocks = clicked_blocks(&mut lv, clicked)?;
+    let blocks = used_blocks(&mut lv, clicked)?;
     let host = &*lv.host;
     Some(
         blocks
@@ -5179,28 +5197,24 @@ pub(crate) fn api_set_deployer_filters(
     contraption: crate::api::contraptions::ContraptionRef,
     locals: &[[i32; 3]],
     filter: Option<&ItemStack>,
-) -> usize {
+) -> Option<usize> {
     if !use_call_active(contraption.call) {
-        return 0;
+        return None;
     }
     let (dim, level, clicked) = (contraption.dim, contraption.level, contraption.clicked);
-    let Some(dimension) = crate::glue::world::level_id(dim) else {
-        return 0;
-    };
-    if locals.is_empty()
-        || host.level(&dimension) != Some(level)
-        || crate::glue::world::try_with_world(|_| ()).is_none()
+    let dimension = crate::glue::world::level_id(dim)?;
+    if host.level(&dimension) != Some(level) || crate::glue::world::try_with_world(|_| ()).is_none()
     {
-        return 0;
+        return None;
     }
-    let filter = filter.map(|stack| filters::filter_of(&*host, stack));
+    // `ItemStack.EMPTY`, which the host's stacks have only as air.
+    let filter = filter
+        .filter(|stack| crate::glue::processing::stacks::id(&*host, stack) != "minecraft:air")
+        .map(|stack| filters::filter_of(&*host, stack));
+    // A stack the game can't save as a filter changes nothing.
     let tag = match &filter {
         None => None,
-        Some(f) => match filters::filter_to_nbt(&*host, f) {
-            Some(tag) => Some(tag),
-            // A stack the game can't save as a filter changes nothing.
-            None => return 0,
-        },
+        Some(f) => Some(filters::filter_to_nbt(&*host, f)?),
     };
     let shown = filter
         .as_ref()
@@ -5212,6 +5226,7 @@ pub(crate) fn api_set_deployer_filters(
         dim,
         dimension: &dimension,
     };
+    used_blocks(&mut lv, clicked)?;
     let apply = |key: [i32; 3]| -> usize {
         HELD.with_borrow_mut(|m| {
             let Some(list) = m.get_mut(&home(dim, key)) else {
@@ -5259,8 +5274,15 @@ pub(crate) fn api_set_deployer_filters(
             count
         })
     };
-    match clicked {
-        Clicked::Anchored { anchor, key } => {
+    Some(match clicked {
+        Used::Carriage(key) => {
+            let count = apply(key);
+            if count > 0 {
+                tanks_changed(dim, key);
+            }
+            count
+        }
+        Used::Clicked(Clicked::Anchored { anchor, key }) => {
             let count = apply(key);
             if count > 0 {
                 mark_pos_unsaved(dim, key);
@@ -5268,9 +5290,20 @@ pub(crate) fn api_set_deployer_filters(
             }
             count
         }
-        Clicked::Cart { rider, .. } => {
-            crate::glue::trains::with_cart_held(&mut lv, rider, |_, key| apply(key)).unwrap_or(0)
+        Used::Clicked(Clicked::Cart { rider, .. }) => {
+            crate::glue::trains::with_cart_held(&mut lv, rider, |_, key| apply(key))?
         }
+    })
+}
+
+/// The blocks of the structure an item is used on; None once it is gone.
+fn used_blocks(
+    lv: &mut ServerLevel<'_>,
+    used: Used,
+) -> Option<Vec<([i32; 3], crate::platform::BlockState)>> {
+    match used {
+        Used::Clicked(clicked) => clicked_blocks(lv, clicked),
+        Used::Carriage(key) => crate::glue::trains::carriage_states(key),
     }
 }
 
@@ -5280,7 +5313,7 @@ pub(crate) fn api_set_deployer_filters(
 pub(super) fn click_moving_controls(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
+    press: impl Into<super::draw::Press>,
     anchor: [i32; 3],
     local: [i32; 3],
     target: Option<i32>,
@@ -5296,7 +5329,7 @@ pub(super) fn click_moving_controls(
     click_moving(
         lv,
         player,
-        hand,
+        press.into(),
         Clicked::Anchored { anchor, key },
         local,
         target,
@@ -5308,14 +5341,21 @@ pub(super) fn click_moving_controls(
 pub(crate) fn click_cart(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
+    press: impl Into<super::draw::Press>,
     rider: u32,
     local: [i32; 3],
 ) {
     let Some((key, rider)) = crate::glue::trains::cart_key_of(lv, rider) else {
         return;
     };
-    click_moving(lv, player, hand, Clicked::Cart { key, rider }, local, None);
+    click_moving(
+        lv,
+        player,
+        press.into(),
+        Clicked::Cart { key, rider },
+        local,
+        None,
+    );
 }
 
 /// `ContraptionInteractionPacket.handle` and `AbstractContraptionEntity.handlePlayerInteraction`:
@@ -5324,7 +5364,7 @@ pub(crate) fn click_cart(
 fn click_moving(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
+    super::draw::Press { hand, unheard }: super::draw::Press,
     clicked: Clicked,
     local: [i32; 3],
     target: Option<i32>,
@@ -5341,10 +5381,14 @@ fn click_moving(
     let Some(&(_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
         return;
     };
-    if super::addon::use_item(lv, player, hand, clicked, state, local) {
-        if let Some(l) = lv.host.living(player.entity()) {
-            let _ = l.swing(&mut *lv.host, hand, true);
-        }
+    if super::addon::use_item(lv, player, hand, Used::Clicked(clicked), state, local) {
+        return;
+    }
+    // The item's use may have taken the structure apart.
+    let Some(blocks) = clicked_blocks(lv, clicked) else {
+        return;
+    };
+    if !blocks.contains(&(local, state)) {
         return;
     }
     let Some(text) = lv.host.block_state_string(state) else {
@@ -5375,7 +5419,7 @@ fn click_moving(
         crate::glue::block_in_tag(tags, state.block(), tag) == Some(true)
     });
     let handled = match kind {
-        Some(Interactor::Simple(_)) => click_simple(lv, player, clicked, local, &blocks),
+        Some(Interactor::Simple(_)) => click_simple(lv, player, unheard, clicked, local, &blocks),
         Some(Interactor::Controls) => {
             if let Clicked::Anchored { anchor, .. } = clicked
                 && super::lifts::elevator_controls_clicked(lv, player, anchor, local, target)
@@ -5447,7 +5491,8 @@ fn with_structure_blocks<R>(
     .flatten()
 }
 
-/// The blocks of the structure `clicked` with their states, by offset.
+/// The blocks of the structure `clicked` with their states, by offset; None once it is gone (a
+/// cart's structure entity, dead, still has them).
 fn clicked_blocks(
     lv: &mut ServerLevel<'_>,
     clicked: Clicked,
@@ -5467,7 +5512,12 @@ fn clicked_blocks(
                     .collect(),
             )
         }
-        Clicked::Cart { rider, .. } => crate::glue::trains::cart_states(lv, rider),
+        Clicked::Cart { rider, .. } => {
+            if rider.is_alive(&*lv.host) != Some(true) {
+                return None;
+            }
+            crate::glue::trains::cart_states(lv, rider)
+        }
     }
 }
 
@@ -5522,11 +5572,12 @@ fn with_clicked_held<R>(
 
 /// `SimpleBlockMovingInteraction` for a lever, a wooden door, trapdoor or fence gate at offset
 /// `local` of the structure `clicked`, whose blocks are `blocks`: the block changes in the
-/// structure and for its clients, and the sound plays at the player for the others. False when
-/// the block stays as it was.
+/// structure and for its clients, and the sound plays at the player for the others, and for
+/// them too when it is `unheard`. False when the block stays as it was.
 fn click_simple(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    unheard: bool,
     clicked: Clicked,
     local: [i32; 3],
     blocks: &[([i32; 3], crate::platform::BlockState)],
@@ -5559,7 +5610,7 @@ fn click_simple(
             crate::platform::SoundSource::Blocks,
             create_engine::moving_use::VOLUME,
             pitch.value(roll),
-            Some(player),
+            (!unheard).then_some(player),
         );
     }
     true
@@ -9122,6 +9173,10 @@ mod tests {
             Clear,
             FallThrough,
             Panic,
+            /// Sets a filter of nothing.
+            Empty,
+            /// The structure goes, and the click goes on.
+            Gone,
         }
 
         #[derive(Debug, PartialEq, Eq)]
@@ -9131,7 +9186,7 @@ mod tests {
             pub state: String,
             pub local: [i32; 3],
             pub actors: Vec<([i32; 3], String)>,
-            pub count: usize,
+            pub count: Option<usize>,
         }
 
         thread_local! {
@@ -9164,7 +9219,7 @@ mod tests {
                         state: host.block_state_string(q.state).unwrap_or_default(),
                         local: q.local,
                         actors: Vec::new(),
-                        count: usize::MAX,
+                        count: None,
                     })
                 });
                 panic!("probe callback panicked");
@@ -9173,8 +9228,12 @@ mod tests {
             let state = host.block_state_string(q.state).unwrap_or_default();
             let mut actors = Vec::new();
             let mut locals = vec![[2, 1, 0], [9, 9, 9]];
-            let mut count = 0;
-            if mode != Mode::FallThrough {
+            let mut count = None;
+            if mode == Mode::Gone {
+                with_world(|w| w.dims[0].pistons.clear());
+                assert!(api::actors(host, q.contraption).is_none());
+                count = api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack));
+            } else if mode != Mode::FallThrough {
                 for a in api::actors(host, q.contraption).unwrap_or_default() {
                     locals.push(a.local);
                     actors.push((
@@ -9184,13 +9243,29 @@ mod tests {
                 }
                 match mode {
                     Mode::Apply => {
+                        // Not inside one of Create's own writes.
+                        let inside = with_world(|_| {
+                            api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack))
+                        });
+                        assert_eq!(inside, Some(None));
                         count =
                             api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack));
                     }
                     Mode::Clear => {
                         count = api::set_deployer_filters(host, q.contraption, &locals, None);
                     }
-                    Mode::FallThrough | Mode::Panic => {}
+                    Mode::Empty => {
+                        let air = host
+                            .item_key(&crate::platform::Identifier::parse("minecraft:air").unwrap())
+                            .map(ItemStack::of);
+                        count = api::set_deployer_filters(
+                            host,
+                            q.contraption,
+                            &locals,
+                            Some(&air.unwrap()),
+                        );
+                    }
+                    Mode::FallThrough | Mode::Panic | Mode::Gone => {}
                 }
             }
             LOG.with_borrow_mut(|log| {
@@ -9203,7 +9278,7 @@ mod tests {
                     count,
                 })
             });
-            mode != Mode::FallThrough
+            !matches!(mode, Mode::FallThrough | Mode::Gone)
         }
 
         pub(super) struct Addon;
@@ -9216,6 +9291,7 @@ mod tests {
                 _: &crate::platform::RegistrationContext,
             ) {
                 api::register_contraption_use(r, ITEM, callback).unwrap();
+                r.block_key("minecraft:lever");
             }
         }
     }
@@ -9331,7 +9407,7 @@ mod tests {
                             state: DEPLOYER.into(),
                             local: a,
                             actors: Vec::new(),
-                            count: 0,
+                            count: None,
                         }]
                     );
                     assert!(crate::glue::items::held(&s, player, Hand::Main).is_none());
@@ -9373,7 +9449,7 @@ mod tests {
                             state: DEPLOYER.into(),
                             local: a,
                             actors: vec![(a, DEPLOYER.into()), (b, DEPLOYER.into())],
-                            count: 2,
+                            count: Some(2),
                         }]
                     );
                     assert_eq!(s.swings, [(Hand::Main, true)]);
@@ -9422,7 +9498,7 @@ mod tests {
                     assert!(api::actors(&mut s, stored).is_none());
                     assert_eq!(
                         api::set_deployer_filters(&mut s, stored, &[a], Some(&probe)),
-                        0
+                        None
                     );
 
                     set_carried_storage(
@@ -9445,7 +9521,7 @@ mod tests {
                     }
                     let seen = use_probe::take_log();
                     assert_eq!(seen.len(), 1);
-                    assert_eq!(seen[0].count, 2);
+                    assert_eq!(seen[0].count, Some(2));
                     let data = HELD.with_borrow(|m| m.get(&home(0, key)).unwrap().clone());
                     for local in [a, b] {
                         let d = data.iter().find(|(o, _)| *o == local).unwrap().1.clone();
@@ -9561,8 +9637,265 @@ mod tests {
                     }
                     let seen = use_probe::take_log();
                     assert_eq!(seen.len(), 1);
-                    assert_eq!(seen[0].count, usize::MAX);
+                    assert_eq!(seen[0].count, None);
                     assert!(s.swings.is_empty());
+                });
+            },
+        );
+    }
+
+    /// A piston's structure of `blocks` at `key`, in reach of player 0x43, who holds the probe.
+    fn probed(s: &mut crate::glue::trains::test_server::TestServer, blocks: &[([i32; 3], &str)]) {
+        let probe = s.stack(use_probe::ITEM, 1);
+        s.join(0x43);
+        s.standing = vec![(0x43, [5.0, 64.0, 7.0])];
+        s.act(0x43, Some(&probe));
+        let blocks = blocks
+            .iter()
+            .map(|(o, name)| (*o, super::super::num(s.state(name))))
+            .collect();
+        with_world(|w| {
+            w.dims[0].pistons.insert(
+                [5, 63, 5],
+                create_engine::world::Moving {
+                    anchor: [5, 63, 5],
+                    blocks,
+                    offset: 0.0,
+                    range: 2,
+                    carried: Default::default(),
+                    initial: 0,
+                    facing: Some(Dir::East),
+                    waiting: false,
+                    limit: None,
+                },
+            )
+        });
+    }
+
+    #[test]
+    fn an_item_used_on_a_lever_leaves_its_sound_to_be_heard_once() {
+        use super::super::draw::Press;
+        use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+        use crate::glue::world::{note_level, with_test_world};
+        use crate::platform::ModEntry;
+        use use_probe::Mode;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::an_item_used_on_a_lever_leaves_its_sound_to_be_heard_once",
+            || {
+                const OFF: &str = "minecraft:lever[powered=false]";
+                const ON: &str = "minecraft:lever[powered=true]";
+                let (mut s, world) = TestServer::with_create_and_addon(
+                    &[(OFF, 0), (ON, 1)],
+                    &[use_probe::ITEM],
+                    Some(ModEntry::new("example", Box::new(use_probe::Addon))),
+                );
+                with_test_world(world, || {
+                    note_level(s.level().level, 0);
+                    let (key, lever, rock) = ([5, 63, 5], [0, 1, 0], [1, 1, 0]);
+                    probed(&mut s, &[(lever, OFF), (rock, STONE)]);
+                    let player = (&s as &dyn ServerHost).players().server_players()[0];
+                    let unheard = Press {
+                        hand: Hand::Main,
+                        unheard: true,
+                    };
+                    let mut click = |mode, press: Press, local| {
+                        use_probe::set_mode(mode);
+                        s.sounds_except.clear();
+                        click_moving_controls(&mut s.level(), player, press, key, local, None);
+                        let on = s.state(ON);
+                        let powered = with_world(|w| {
+                            w.dims[0].pistons[&key].blocks[0].1 == super::super::num(on)
+                        });
+                        (
+                            use_probe::take_log().len(),
+                            powered.unwrap(),
+                            s.sounds_except.clone(),
+                        )
+                    };
+                    let fall = Mode::FallThrough;
+                    assert_eq!(click(fall, unheard, rock), (1, false, vec![]));
+                    assert_eq!(click(Mode::Clear, unheard, lever), (1, false, vec![]));
+                    assert_eq!(click(fall, unheard, lever), (1, true, vec![None]));
+                    // A client that played it itself is left out.
+                    let heard = click(fall, Hand::Main.into(), lever);
+                    assert_eq!(heard, (1, false, vec![Some(0x43)]));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_item_use_that_takes_the_structure_ends_the_click() {
+        use crate::glue::processing::stacks;
+        use crate::glue::trains::test_server::{DEPLOYER, TestServer, isolated_assembly};
+        use crate::glue::world::{note_level, with_test_world};
+        use crate::platform::ModEntry;
+        use use_probe::Mode;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::an_item_use_that_takes_the_structure_ends_the_click",
+            || {
+                let (mut s, world) = TestServer::with_create_and_addon(
+                    &[],
+                    &[use_probe::ITEM],
+                    Some(ModEntry::new("example", Box::new(use_probe::Addon))),
+                );
+                with_test_world(world, || {
+                    note_level(s.level().level, 0);
+                    let (key, local) = ([5, 63, 5], [0, 1, 0]);
+                    probed(&mut s, &[(local, DEPLOYER)]);
+                    let player = (&s as &dyn ServerHost).players().server_players()[0];
+                    HELD.with_borrow_mut(|m| {
+                        let data = BlockData {
+                            block: Some(Block::Deployer),
+                            deployer: Some(Default::default()),
+                            ..BlockData::default()
+                        };
+                        m.insert(home(0, key), vec![(local, data)])
+                    });
+                    let filter = || {
+                        with_held(0, key, local, |d| {
+                            let engine = d.engine.as_ref()?;
+                            engine
+                                .get(&crate::glue::logistics::carried::FILTER.into())
+                                .cloned()
+                        })
+                        .flatten()
+                    };
+                    let mut click = |mode| {
+                        use_probe::set_mode(mode);
+                        let hand = Hand::Main;
+                        click_moving_controls(&mut s.level(), player, hand, key, local, None);
+                        use_probe::take_log().pop().unwrap().count
+                    };
+                    assert_eq!(click(Mode::Apply), Some(1));
+                    assert!(filter().is_some());
+                    assert_eq!(click(Mode::Empty), Some(1), "an empty stack clears");
+                    assert_eq!(filter(), None);
+                    assert_eq!(click(Mode::Gone), None);
+                    let hand = crate::glue::items::held(&s, player, Hand::Main).unwrap();
+                    assert_eq!(stacks::id(&s, &hand), use_probe::ITEM);
+                });
+            },
+        );
+    }
+
+    /// Stacks by item and count, for [`a_riding_deployer_is_rid_of_what_its_filter_refuses`].
+    type Counts = Vec<(String, u32)>;
+
+    #[test]
+    fn a_riding_deployer_is_rid_of_what_its_filter_refuses() {
+        use crate::glue::processing::stacks;
+        use crate::glue::trains::cargo_key;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::deployer::Mode;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_riding_deployer_is_rid_of_what_its_filter_refuses",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &["minecraft:stick"]);
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let local = [0, 1, 0];
+                    let mut a = Actor::new(local, Kind::Deployer, Dir::East, -1);
+                    a.position = Some([5.5, 70.5, 5.5]);
+                    let coal = s.stack("minecraft:coal", 5);
+                    let stick = s.stack("minecraft:stick", 3);
+                    let counts = |s: &TestServer, l: &[ItemStack]| -> Counts {
+                        l.iter().map(|i| (stacks::id(s, i), i.count())).collect()
+                    };
+                    let run = |s: &mut TestServer,
+                               key: [i32; 3],
+                               filter: Option<&ItemStack>,
+                               storage: Option<Vec<Option<ItemStack>>>,
+                               at: Option<[i32; 3]>| {
+                        let mut d = create_engine::deployer::Deployer {
+                            mode: Mode::Use,
+                            breaking: at.is_none().then_some(([7, 70, 5], 0.5)),
+                            ..Default::default()
+                        };
+                        crate::glue::processing::set_deployer_held(s, &mut d, Some(&coal));
+                        let engine = filter.map(|f| {
+                            let tag = filters::filter_to_nbt(s, &filters::filter_of(s, f));
+                            Compound::from([(
+                                crate::glue::logistics::carried::FILTER.into(),
+                                tag.unwrap(),
+                            )])
+                        });
+                        let data = BlockData {
+                            block: Some(Block::Deployer),
+                            deployer: Some(d),
+                            engine,
+                            ..BlockData::default()
+                        };
+                        HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![(local, data)]));
+                        STORAGE.with_borrow_mut(|m| m.remove(&home(0, key)));
+                        if let Some(slots) = storage {
+                            set_carried_storage(0, key, vec![([0; 3], slots.into())]);
+                        }
+                        s.dropped_stacks.clear();
+                        deploy(&mut s.level(), key, &a, at);
+                        let hand = with_held(0, key, local, |d| {
+                            d.deployer.as_ref().and_then(|d| d.held.clone())
+                        })
+                        .flatten()
+                        .map(|(i, n)| (i, u32::from(n)));
+                        let kept = carried_storage(0, key).unwrap_or_default();
+                        let kept: Vec<ItemStack> = kept
+                            .iter()
+                            .flat_map(|(_, s)| s.iter().flatten().cloned())
+                            .collect();
+                        let dropped = std::mem::take(&mut s.dropped_stacks);
+                        (hand, counts(s, &kept), counts(s, &dropped))
+                    };
+                    let c = |n| ("minecraft:coal".to_owned(), n);
+                    let st = |n| ("minecraft:stick".to_owned(), n);
+                    let full = || Some(vec![Some(stick.clone())]);
+                    let reached = Some([7, 70, 5]);
+                    for key in [[5, 63, 5], cargo_key(3, 0)] {
+                        let kept = (Some(c(5)), vec![], vec![]);
+                        assert_eq!(run(&mut s, key, None, None, reached), kept, "no filter");
+                        assert_eq!(
+                            run(&mut s, key, Some(&coal), None, reached),
+                            kept,
+                            "it passes"
+                        );
+                        assert_eq!(
+                            run(&mut s, key, Some(&stick), None, reached),
+                            (None, vec![], vec![c(5)]),
+                            "no storage"
+                        );
+                        assert_eq!(
+                            run(
+                                &mut s,
+                                key,
+                                Some(&stick),
+                                full().map(|mut v| {
+                                    v.push(None);
+                                    v
+                                }),
+                                reached
+                            ),
+                            (None, vec![st(3), c(5)], vec![])
+                        );
+                        assert_eq!(
+                            run(&mut s, key, Some(&stick), full(), reached),
+                            (None, vec![st(3)], vec![c(5)]),
+                            "full storage"
+                        );
+                        // At the block it breaks it takes nothing for its empty hand.
+                        run(&mut s, key, Some(&stick), full(), None);
+                        with_held(0, key, local, |d| {
+                            d.deployer.as_mut().unwrap().breaking = Some(([7, 70, 5], 0.5));
+                        });
+                        deploy(&mut s.level(), key, &a, None);
+                        let held = with_held(0, key, local, |d| {
+                            d.deployer.as_ref().and_then(|d| d.held.clone())
+                        });
+                        assert_eq!(held.flatten(), None);
+                    }
                 });
             },
         );

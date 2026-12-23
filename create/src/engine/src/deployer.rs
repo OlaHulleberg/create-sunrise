@@ -257,6 +257,19 @@ impl Deployer {
         self.inventory = kept;
         out
     }
+
+    /// `DeployerMovementBehaviour.tryDisposeOfExcess`: what a riding fake player is rid of after
+    /// it acted, in order: the held stack when its filter refuses it (`held_passes` false), then
+    /// every other.
+    pub fn dispose_of_excess(&mut self, held_passes: bool) -> Vec<Stack> {
+        let mut out = Vec::new();
+        if !held_passes {
+            out.extend(self.held_stack());
+            self.set_held(None);
+        }
+        out.extend(std::mem::take(&mut self.inventory).into_iter().map(|i| i.1));
+        out
+    }
 }
 
 /// `overflowItems.add` for each of `added`, the list kept in `slots`, each with its index (those
@@ -1179,6 +1192,36 @@ mod tests {
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].item, "minecraft:iron_pickaxe");
         assert_eq!(d.inventory, [(1, st("minecraft:dirt", 1))]);
+    }
+
+    #[test]
+    fn a_riding_fake_player_keeps_only_what_its_filter_lets_through() {
+        let st = |item: &str, count: u8| Stack {
+            item: item.into(),
+            count,
+            ..Stack::default()
+        };
+        let mut d = Deployer {
+            inventory: vec![(1, st("minecraft:dirt", 2)), (4, st("minecraft:sand", 1))],
+            ..Deployer::default()
+        };
+        let hoe = Stack {
+            damage: 7,
+            components: vec![1, 2],
+            ..st("minecraft:iron_hoe", 1)
+        };
+        d.set_held(Some(hoe.clone()));
+        let rest = [st("minecraft:dirt", 2), st("minecraft:sand", 1)];
+        assert_eq!(d.dispose_of_excess(true), rest);
+        assert_eq!(d.held_stack(), Some(hoe.clone()));
+        assert!(d.inventory.is_empty());
+        assert_eq!(
+            d.dispose_of_excess(false),
+            [hoe],
+            "with its wear and components"
+        );
+        assert_eq!(d.held_stack(), None);
+        assert_eq!(d.dispose_of_excess(false), []);
     }
 
     #[test]

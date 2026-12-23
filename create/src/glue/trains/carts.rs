@@ -5964,6 +5964,8 @@ mod tests {
         pub(super) enum Mode {
             Set,
             Clear,
+            /// The structure's entity dies, and the click goes on.
+            Kill,
         }
 
         #[derive(Debug, PartialEq, Eq)]
@@ -5972,7 +5974,7 @@ mod tests {
             pub state: String,
             pub local: [i32; 3],
             pub actors: Vec<([i32; 3], String)>,
-            pub count: usize,
+            pub count: Option<usize>,
         }
 
         thread_local! {
@@ -5992,6 +5994,14 @@ mod tests {
             let mode = MODE.with(Cell::get);
             let stack = stacks::id(host, q.stack);
             let state = host.block_state_string(q.state).unwrap_or_default();
+            if mode == Mode::Kill {
+                use crate::glue::contraptions::actors::{Clicked, Used};
+                let Used::Clicked(Clicked::Cart { rider, .. }) = q.contraption.clicked else {
+                    panic!("not a cart: {:?}", q.contraption.clicked);
+                };
+                assert!(rider.discard(host));
+                assert!(api::actors(host, q.contraption).is_none());
+            }
             let actors: Vec<_> = api::actors(host, q.contraption)
                 .unwrap_or_default()
                 .into_iter()
@@ -6004,7 +6014,9 @@ mod tests {
                 .collect();
             let locals: Vec<[i32; 3]> = actors.iter().map(|(local, _)| *local).collect();
             let count = match mode {
-                Mode::Set => api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack)),
+                Mode::Set | Mode::Kill => {
+                    api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack))
+                }
                 Mode::Clear => api::set_deployer_filters(host, q.contraption, &locals, None),
             };
             LOG.with_borrow_mut(|log| {
@@ -6016,7 +6028,7 @@ mod tests {
                     count,
                 })
             });
-            true
+            mode != Mode::Kill
         }
 
         pub(super) fn register(r: &mut dyn Registrar) {
@@ -6117,7 +6129,7 @@ mod tests {
                             state: DEPLOYER.into(),
                             local,
                             actors: vec![(local, DEPLOYER.into())],
-                            count: 1,
+                            count: Some(1),
                         }]
                     );
                     assert_eq!(s.swings, [(Hand::Main, true)]);
@@ -6150,7 +6162,7 @@ mod tests {
                     actors::click_cart(&mut s.level(), player, Hand::Main, rider.id(), local);
                     let seen = cart_use_probe::take_log();
                     assert_eq!(seen.len(), 1);
-                    assert_eq!(seen[0].count, 1);
+                    assert_eq!(seen[0].count, Some(1));
                     let on = payload(&mut s, rider).unwrap();
                     let record = carried_record(&on.held, local);
                     assert_eq!(
@@ -6170,6 +6182,14 @@ mod tests {
                     };
                     assert_eq!(own.get(&FILTER.into()), None);
                     assert_eq!(own.get(&FILTER_SHOWN.into()), None);
+
+                    // The dead structure takes nothing from the hand.
+                    s.act(PLAYER, Some(&probe));
+                    cart_use_probe::set_mode(Mode::Kill);
+                    actors::click_cart(&mut s.level(), player, Hand::Main, rider.id(), local);
+                    assert_eq!(cart_use_probe::take_log()[0].count, None);
+                    let hand = crate::glue::items::held(&s, player, Hand::Main).unwrap();
+                    assert_eq!(stacks::id(&s, &hand), cart_use_probe::ITEM);
                 });
             },
         );

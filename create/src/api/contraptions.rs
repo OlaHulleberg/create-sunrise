@@ -52,7 +52,7 @@ pub struct MovingInteraction {
 pub struct ContraptionRef {
     pub(crate) level: LevelRef,
     pub(crate) dim: usize,
-    pub(crate) clicked: crate::glue::contraptions::actors::Clicked,
+    pub(crate) clicked: crate::glue::contraptions::actors::Used,
     /// The [`register_contraption_use`] callback that handed this reference out.
     pub(crate) call: u64,
 }
@@ -83,8 +83,7 @@ pub struct ContraptionUse<'a> {
 /// Return true to consume the click (no later handling runs; the player swings `hand`).
 pub type ContraptionUseFn = fn(&mut dyn ServerHost, &ContraptionUse<'_>) -> bool;
 
-/// One actor on a moving structure (`Contraption.getActors`): a block with a movement behaviour
-/// (Create's actors and addon blocks registered with [`register_movement_behaviour`]).
+/// One actor on a moving structure: a block [`actors`] lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContraptionActor {
@@ -122,8 +121,9 @@ static USES: RwLock<Vec<(String, ContraptionUseFn)>> = RwLock::new(Vec::new());
 
 /// Registers `callback` for uses of `item` on blocks of any moving structure
 /// (`AbstractContraptionEntity.handlePlayerInteraction`): a player's click on a moving block
-/// while `item` is in `hand` asks `callback` first, before seats and the block's own
-/// `MovingInteractionBehaviour` ([`register_moving_interaction`]). Called on the server only.
+/// while `item` is in their main hand asks `callback` first, before seats and the block's own
+/// `MovingInteractionBehaviour` ([`register_moving_interaction`]), on structures with an anchor,
+/// carts and train carriages alike. The off hand is never asked. Called on the server only.
 ///
 /// `callback` receives the clicked block's state and offset, the player and hand, the held
 /// stack (the item registered here), and a [`ContraptionRef`] for [`actors`] and
@@ -131,9 +131,10 @@ static USES: RwLock<Vec<(String, ContraptionUseFn)>> = RwLock::new(Vec::new());
 /// as if this registration were absent. A callback that panics is dropped until the game
 /// restarts, and the click continues.
 ///
-/// Call from `Hooks::register` on both sides (or on the server), once per item; registering the
-/// same item again replaces its callback. Item ids outside `create:` and `minecraft:` are
-/// required. Only items in hand trigger it (an empty hand does not).
+/// Call from `Hooks::register` on both sides, once per item: a client only sends clicks on
+/// blocks with no use of their own (stone, a drill) when it knows the item. Registering the same
+/// item again replaces its callback. Item ids outside `create:` and `minecraft:` are required.
+/// Only items in hand trigger it (an empty hand does not).
 pub fn register_contraption_use(
     _: &mut dyn Registrar,
     item: &str,
@@ -178,11 +179,17 @@ pub(crate) fn use_callback(item: &str) -> Option<ContraptionUseFn> {
         .map(|(_, callback)| *callback)
 }
 
-/// The actors of `contraption` (`Contraption.getActors`), in the structure's order: each actor's
-/// offset and block state. A block without a movement behaviour is not an actor (Create's
-/// actors and addon blocks with [`register_movement_behaviour`] are listed). Server thread only;
-/// `None` once the [`register_contraption_use`] callback returned, when the structure is gone,
-/// or when called inside one of Create's own writes.
+/// The actors of `contraption`, in the structure's order: each actor's offset and block state.
+/// They are its drills, saws, harvesters, ploughs, rollers, deployers, redstone contacts, portable
+/// storage and fluid interfaces, lit campfires, and addon blocks that act as one of these or have
+/// a [`register_movement_behaviour`].
+///
+/// This is shorter than Java's `Contraption.getActors`, which also has, among others, seats,
+/// contraption and train controls, funnels, bells, sliding doors, dispensers, droppers, basins,
+/// blaze burners, fluid tanks, stabilized bearings and unlit campfires.
+///
+/// Server thread only; `None` once the [`register_contraption_use`] callback returned, when the
+/// structure is gone, or when called inside one of Create's own writes.
 pub fn actors(
     host: &mut dyn ServerHost,
     contraption: ContraptionRef,
@@ -193,19 +200,20 @@ pub fn actors(
 /// Sets the filter of every deployer actor at an offset in `locals` on `contraption`, as
 /// `FilteringBehaviour.setFilter` does through `MovementContext.blockEntityData["Filter"]`: the
 /// deployer's carried `Filter` NBT and the filter its movement reads while riding, and its slot
-/// once the structure lands. `None` clears it; `Some(stack)` sets it to `stack`'s item and
-/// components without consuming anything or changing the hand. Offsets that are not a carried
-/// deployer are ignored. The structure's save and clients are updated once for the call.
+/// once the structure lands. `None` clears it, as an empty stack does; `Some(stack)` sets it to
+/// `stack`'s item and components without consuming anything or changing the hand. Offsets that
+/// are not a carried deployer are ignored. The structure's save and clients are updated once for the call.
 ///
-/// Returns how many offsets named a deployer actor on the structure. Server thread only; 0 once
-/// the [`register_contraption_use`] callback returned, when the structure is gone, or when
-/// called inside one of Create's own writes.
+/// Returns how many offsets named a deployer actor on the structure. Server thread only; `None`,
+/// with nothing changed, once the [`register_contraption_use`] callback returned, when the
+/// structure is gone, when `stack` can't be saved, or when called inside one of Create's own
+/// writes.
 pub fn set_deployer_filters(
     host: &mut dyn ServerHost,
     contraption: ContraptionRef,
     locals: &[[i32; 3]],
     filter: Option<&ItemStack>,
-) -> usize {
+) -> Option<usize> {
     crate::glue::contraptions::actors::api_set_deployer_filters(host, contraption, locals, filter)
 }
 
