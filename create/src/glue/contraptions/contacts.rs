@@ -23,7 +23,7 @@ use crate::platform::{
     HostBlockStates as _, HostSideMut, LevelRef, LoopSide, MoveCause, PlayerRef, PushReaction,
     Registrar, ServerHost, SoundPlay, SoundSource, Tag,
 };
-use create_engine::collider::Aabb;
+use create_engine::collider::{self, Aabb};
 use create_engine::contact::{
     self, Body, Candidate, Contact, Ridden, Seat, Spot, Structure, Surface, Taker,
 };
@@ -1424,9 +1424,12 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             left_at = Some((carrier.id(), on.left));
             let surface = |_| None;
             let s = p.standing(&surface);
-            let went = contact::take_along(&s, &mut b, &on, hopped, &mut |bounds, delta| {
-                sweep(&*host, level, bounds, delta)
-            });
+            let mut sweep = |bounds, delta| sweep(&*host, level, bounds, delta);
+            let free = |bounds| {
+                crate::glue::collision_boxes(level, &*host, bounds)
+                    .is_some_and(|all| !all.iter().any(|b| collider::overlaps(b, &bounds)))
+            };
+            let went = contact::take_along(&s, &mut b, &on, hopped, &mut sweep, &free);
             if went.is_some() {
                 let _ = own.set_pos(&mut *host, b.position);
                 taker = Some((carrier.id(), source));

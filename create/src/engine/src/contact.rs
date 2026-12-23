@@ -1230,14 +1230,18 @@ pub enum Taker {
 /// Who `hopped` took this tick elsewhere, to be where the server lets them ([`Trail`]): they did not
 /// fall or rise in it with the structure. Who `holds` on to a ladder beside a lift stays there as it
 /// goes down.
+///
+/// A place is `free` if no block of the world is in it.
 pub fn take_along(
     s: &Structure<'_>,
     body: &mut Body,
     stood: &Stood,
     hopped: bool,
     sweep: &mut dyn FnMut(Aabb, V) -> V,
+    free: &dyn Fn(Aabb) -> bool,
 ) -> Option<V> {
     let from = body.position;
+    let tick_ago = s.before.0;
     // Its clock may stand still as well: it is drawn as on its way, but goes nowhere.
     let sideways = [s.before.0, stood.left.0].into_iter().any(|from| {
         let [x, _, z] = sub(s.at, from);
@@ -1276,7 +1280,17 @@ pub fn take_along(
         body.shift(sweep(body.bounds, [0.0, up, 0.0]));
     }
     let [x, y, z] = s.contact_point_motion(body.position);
-    body.shift(sweep(body.bounds, [x, y + CLEAR, z]));
+    let way = [x, y + CLEAR, z];
+    let there = [0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] + way[i % 3]);
+    // A sweep goes up or down first and then sideways: over many ticks of a slope or a bend that is
+    // through the ground beside the track, not along it.
+    let ticks = length(sub(s.at, stood.left.0)) > length(sub(s.at, tick_ago)) + STILL;
+    let bends = [x, y, z].iter().filter(|v| v.abs() > STILL).count() > 1;
+    if ticks && bends && free(there) {
+        body.shift(way);
+    } else {
+        body.shift(sweep(body.bounds, way));
+    }
     Some(sub(body.position, from))
 }
 
@@ -3534,7 +3548,15 @@ mod tests {
             };
             let holder = held.take().filter(|&car| {
                 let on = stood(car, touching[car], Taker::None);
-                take_along(&carriage(t, car), &mut b, &on, false, &mut |_, d| d).is_some()
+                take_along(
+                    &carriage(t, car),
+                    &mut b,
+                    &on,
+                    false,
+                    &mut |_, d| d,
+                    &|_| true,
+                )
+                .is_some()
             });
             let first = holder.unwrap_or(0);
             for car in [first, 1 - first] {
@@ -3618,8 +3640,15 @@ mod tests {
                 taken: [0.0; 3],
                 taker: Taker::None,
             };
-            take_along(&floor(to, from), &mut b, &on, hopped, &mut |_, d| d)
-                .map(|_| b.position[1] - to)
+            take_along(
+                &floor(to, from),
+                &mut b,
+                &on,
+                hopped,
+                &mut |_, d| d,
+                &|_| true,
+            )
+            .map(|_| b.position[1] - to)
         };
         for (rose, left, from, to) in [
             (0.0, 50.0, 58.9, 59.4),
@@ -3650,7 +3679,9 @@ mod tests {
                 taken: [0.0; 3],
                 taker: Taker::None,
             };
-            take_along(&floor(to, from), &mut b, &on, false, &mut |_, d| d)
+            take_along(&floor(to, from), &mut b, &on, false, &mut |_, d| d, &|_| {
+                true
+            })
         };
         assert_eq!(held(50.0, 50.0, 49.51), None);
         assert_eq!(held(50.0, 40.5, 40.0), None);
@@ -3790,7 +3821,15 @@ mod tests {
             let was = held.take();
             let takes = was.filter(|&car| {
                 let stood = on(car, true, Taker::None);
-                take_along(&carriage(t, car), &mut b, &stood, false, &mut |_, d| d).is_some()
+                take_along(
+                    &carriage(t, car),
+                    &mut b,
+                    &stood,
+                    false,
+                    &mut |_, d| d,
+                    &|_| true,
+                )
+                .is_some()
             });
             for car in [0, 1] {
                 let taker = match takes {
@@ -3983,13 +4022,44 @@ mod tests {
                 taker: Taker::None,
             };
             let s = structure(2);
-            take_along(&s, &mut b, &on, false, &mut |_, d| d).unwrap();
+            take_along(&s, &mut b, &on, false, &mut |_, d| d, &|_| true).unwrap();
             on.taker = Taker::This;
             let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
             assert!(r.surface, "{climbs}");
             let off = sub(r.position, s.point_at([1.0, 0.5, 1.0]));
             assert!(length(off) < 0.01, "{climbs}: {off:?}");
         }
+    }
+
+    #[test]
+    fn a_stutter_down_a_slope_takes_them_past_the_ground_beside_the_track() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let at = |t: i32| [0.9, -0.2, 0.0].map(|v| v * f64::from(t));
+        // The ground beside the track stops who goes straight down.
+        let mut ground = |_: Aabb, [x, y, z]: V| [x, y.max(-2.8), z];
+        let mut off = |ticks: i32, free: bool| {
+            let s = Structure {
+                boxes: &WIDE,
+                at: at(ticks),
+                rotation: level,
+                before: (at(ticks - 1), level),
+                shift: [0.0; 3],
+                surface: &plain,
+            };
+            let mut b = Walker::at([1.0, 0.5, 1.0]).body;
+            let on = Stood {
+                left: (at(0), level),
+                touching: true,
+                height: None,
+                taken: [0.0; 3],
+                taker: Taker::None,
+            };
+            take_along(&s, &mut b, &on, false, &mut ground, &|_| free).unwrap();
+            length(sub(b.position, s.point_at([1.0, 0.5, 1.0])))
+        };
+        assert!(off(77, true) < 0.01, "{}", off(77, true));
+        assert!(off(1, true) < 0.01);
+        assert!(off(77, false) > 10.0, "a block is where they would be");
     }
 
     #[test]
