@@ -51,6 +51,13 @@ The standing clicks, taking the train apart, bearing, cart and pots were played 
 Not played: a click from the ground on a train that drives past, a click on a train in the Nether, the second client's own click on a door (it missed), trapdoor and gate on a bearing or cart. Seen and left alone: other
 carriages' lists of switched-off kinds are kept on the server too, where Create's server only stops the actors.
 
+**Doors on moving structures shut by hand** (`e036de83`, Dev `814d486`, single player and server, survival): a sliding, a double sliding, a folding copper
+and an oak door on a train stop a player when clicked shut, open again by a click, and hold a player walking at them for a whole ride. The next
+station opens the ones it controls, they shut as the train leaves, also over a schedule's full round. With the door control set to none they stay shut
+and work by hand. Sliding and double doors taken along open by a bearing and a cart assembler do the same and land as they were. A second client sees,
+is stopped by and clicks the train's doors and a bearing's. Not played: elevators, a turning bearing, a rolling cart. Jumping on a driving train still
+leaves the rider on the rails (single player), with solid stone for doors too.
+
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
 An addon's item use was asked only where Create's own client sent the click, and never on a train. Played with a throwaway addon that logs each call and does what a file tells it, in survival with full health, in single player and on a
