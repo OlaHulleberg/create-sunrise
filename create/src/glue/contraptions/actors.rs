@@ -2778,7 +2778,7 @@ pub(crate) fn mark_dirty(dim: usize, key: [i32; 3]) {
 
 /// `mark_dirty`, and the structure is saved with what its tanks (or a carriage's other block
 /// entities) hold now.
-fn tanks_changed(dim: usize, key: [i32; 3]) {
+pub(crate) fn tanks_changed(dim: usize, key: [i32; 3]) {
     mark_dirty(dim, key);
     contents_changed(dim, key);
 }
@@ -5085,8 +5085,8 @@ fn key_at(dim: usize, pos: [i32; 3]) -> [i32; 3] {
 
 /// A moving structure a player clicked: one an anchor keeps and draws (a piston, rope pulley,
 /// bearing, windmill, clock or elevator, or the shaft a gantry carriage started on), by the
-/// anchor and the key its contraption is kept under, or a cart's, by its contraption entity
-/// (and the block the cart is in).
+/// anchor and the key its contraption is kept under, a cart's, by its contraption entity
+/// (and the block the cart is in), or a train's carriage, by its key (`trains::cargo_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Clicked {
     Anchored {
@@ -5097,21 +5097,31 @@ pub(crate) enum Clicked {
         key: [i32; 3],
         rider: crate::platform::EntityRef,
     },
+    Carriage {
+        key: [i32; 3],
+    },
 }
 
 impl Clicked {
     fn key(self) -> [i32; 3] {
         match self {
-            Clicked::Anchored { key, .. } | Clicked::Cart { key, .. } => key,
+            Clicked::Anchored { key, .. }
+            | Clicked::Cart { key, .. }
+            | Clicked::Carriage { key } => key,
         }
     }
-}
 
-/// The structure an item is used on: one [`Clicked`] is for, or a train's carriage, by its key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Used {
-    Clicked(Clicked),
-    Carriage([i32; 3]),
+    /// Who carries the block at offset `local`.
+    fn owner(self, dim: usize, local: [i32; 3]) -> Option<super::colliders::Owner> {
+        match self {
+            Clicked::Anchored { key, .. } => super::moving_seats::owner_at(dim, key, local),
+            Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
+            Clicked::Carriage { key } => {
+                let (train, car) = crate::glue::trains::carriage_of(key)?;
+                Some(super::colliders::Owner::Carriage(train, car))
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -5176,7 +5186,7 @@ pub(crate) fn api_actors(
         dim,
         dimension: &dimension,
     };
-    let blocks = used_blocks(&mut lv, clicked)?;
+    let blocks = clicked_blocks(&mut lv, clicked)?;
     let host = &*lv.host;
     Some(
         blocks
@@ -5226,7 +5236,7 @@ pub(crate) fn api_set_deployer_filters(
         dim,
         dimension: &dimension,
     };
-    used_blocks(&mut lv, clicked)?;
+    clicked_blocks(&mut lv, clicked)?;
     let apply = |key: [i32; 3]| -> usize {
         HELD.with_borrow_mut(|m| {
             let Some(list) = m.get_mut(&home(dim, key)) else {
@@ -5275,14 +5285,14 @@ pub(crate) fn api_set_deployer_filters(
         })
     };
     Some(match clicked {
-        Used::Carriage(key) => {
+        Clicked::Carriage { key } => {
             let count = apply(key);
             if count > 0 {
                 tanks_changed(dim, key);
             }
             count
         }
-        Used::Clicked(Clicked::Anchored { anchor, key }) => {
+        Clicked::Anchored { anchor, key } => {
             let count = apply(key);
             if count > 0 {
                 mark_pos_unsaved(dim, key);
@@ -5290,21 +5300,10 @@ pub(crate) fn api_set_deployer_filters(
             }
             count
         }
-        Used::Clicked(Clicked::Cart { rider, .. }) => {
+        Clicked::Cart { rider, .. } => {
             crate::glue::trains::with_cart_held(&mut lv, rider, |_, key| apply(key))?
         }
     })
-}
-
-/// The blocks of the structure an item is used on; None once it is gone.
-fn used_blocks(
-    lv: &mut ServerLevel<'_>,
-    used: Used,
-) -> Option<Vec<([i32; 3], crate::platform::BlockState)>> {
-    match used {
-        Used::Clicked(clicked) => clicked_blocks(lv, clicked),
-        Used::Carriage(key) => crate::glue::trains::carriage_states(key),
-    }
 }
 
 /// A player's click on the block at offset `local` of the structure the client drew for
@@ -5361,7 +5360,7 @@ pub(crate) fn click_cart(
 /// `ContraptionInteractionPacket.handle` and `AbstractContraptionEntity.handlePlayerInteraction`:
 /// within reach, the block's `MovingInteractionBehaviour` (`moving_use::interactor`) takes the
 /// click; the player swings when it was handled.
-fn click_moving(
+pub(crate) fn click_moving(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     super::draw::Press { hand, unheard }: super::draw::Press,
@@ -5381,7 +5380,7 @@ fn click_moving(
     let Some(&(_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
         return;
     };
-    if super::addon::use_item(lv, player, hand, Used::Clicked(clicked), state, local) {
+    if super::addon::use_item(lv, player, hand, clicked, state, local) {
         return;
     }
     // The item's use may have taken the structure apart.
@@ -5400,11 +5399,17 @@ fn click_moving(
     let wrench = crate::glue::items::held(&*lv.host, player, hand).is_some_and(|s| {
         crate::glue::items::is_wrench_id(&crate::glue::processing::stacks::id(&*lv.host, &s))
     });
+    if let Clicked::Carriage { key } = clicked
+        && let Some(handled) =
+            crate::glue::trains::click_carriage(lv, player, key, local, state, wrench)
+    {
+        if handled && let Some(l) = lv.host.living(player.entity()) {
+            let _ = l.swing(&mut *lv.host, hand, true);
+        }
+        return;
+    }
     if mu::seat_takes(seat, wrench) {
-        let owner = match clicked {
-            Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
-            Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
-        };
+        let owner = clicked.owner(lv.dim, local);
         let handled = owner.is_some_and(|o| super::moving_seats::click(lv, player, o, local));
         if handled && let Some(l) = lv.host.living(player.entity()) {
             let _ = l.swing(&mut *lv.host, hand, true);
@@ -5432,12 +5437,9 @@ fn click_moving(
         Some(Interactor::Deployer) => click_deployer(lv, player, clicked, local),
         Some(Interactor::Depot) => click_depot(lv, player, clicked, local),
         None => {
-            let owner = match clicked {
-                Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
-                Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
-            };
+            let owner = clicked.owner(lv.dim, local);
             let carrier = match clicked {
-                Clicked::Anchored { .. } => {
+                Clicked::Anchored { .. } | Clicked::Carriage { .. } => {
                     owner.and_then(|o| super::colliders::carrier(lv.dim, o))
                 }
                 Clicked::Cart { rider, .. } => Some(rider),
@@ -5450,8 +5452,12 @@ fn click_moving(
             }
         }
     };
-    if handled && let Some(l) = lv.host.living(player.entity()) {
-        let _ = l.swing(&mut *lv.host, hand, true);
+    if handled {
+        if let Some(l) = lv.host.living(player.entity()) {
+            let _ = l.swing(&mut *lv.host, hand, true);
+        }
+    } else if wrench && let Clicked::Carriage { key } = clicked {
+        crate::glue::trains::wrench_carriage(lv, player, key, local);
     }
 }
 
@@ -5518,6 +5524,7 @@ fn clicked_blocks(
             }
             crate::glue::trains::cart_states(lv, rider)
         }
+        Clicked::Carriage { key } => crate::glue::trains::carriage_states(key),
     }
 }
 
@@ -5548,6 +5555,9 @@ fn set_clicked_blocks(
             }
         }
         Clicked::Cart { rider, .. } => crate::glue::trains::set_cart_states(lv, rider, changed),
+        Clicked::Carriage { key } => {
+            crate::glue::trains::set_carriage_states(lv, key, changed);
+        }
     }
 }
 
@@ -5567,6 +5577,11 @@ fn with_clicked_held<R>(
             Some(r)
         }
         Clicked::Cart { rider, .. } => crate::glue::trains::with_cart_held(lv, rider, f),
+        Clicked::Carriage { key } => {
+            let r = f(lv, key);
+            tanks_changed(lv.dim, key);
+            Some(r)
+        }
     }
 }
 
@@ -5726,6 +5741,9 @@ fn in_click_reach(
     local: [i32; 3],
 ) -> bool {
     let (dim, key) = (lv.dim, clicked.key());
+    if let Clicked::Carriage { key } = clicked {
+        return crate::glue::trains::in_carriage_reach(lv, player, key);
+    }
     let turning = matches!(clicked, Clicked::Anchored { .. })
         && with_world(|w| {
             let d = &w.dims[dim];
@@ -5820,6 +5838,7 @@ enum Holder {
     Bearing,
     Lift,
     Cart(crate::platform::EntityRef),
+    Carriage,
 }
 
 /// Where a block of a moving contraption is in the world now, by its offset.
@@ -5850,6 +5869,9 @@ fn take_carried(lv: &mut ServerLevel<'_>, key: [i32; 3]) -> Option<(Holder, Carr
     if let Some((carried, place)) = super::lifts::take_lift(lv, key) {
         return Some((Holder::Lift, carried, place));
     }
+    if let Some((carried, place)) = crate::glue::trains::take_carriage_carried(lv, key) {
+        return Some((Holder::Carriage, carried, place));
+    }
     let (rider, carried, place) = crate::glue::trains::take_cart_carried(lv, key)?;
     Some((Holder::Cart(rider), carried, place))
 }
@@ -5877,6 +5899,40 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
         Holder::Bearing => super::bearings::put_turning(lv, key, carried),
         Holder::Lift => super::lifts::put_lift(lv, key, carried),
         Holder::Cart(rider) => crate::glue::trains::put_cart_carried(lv, rider, carried),
+        Holder::Carriage => crate::glue::trains::put_carriage_carried(lv, key, carried),
+    }
+}
+
+/// `Contraption.setActorsActive`: the actors of `carried` that `filter` names turn on or off. What
+/// it returns ends what those turned off were doing (`cancelStall`: cracks go, contacts look
+/// again), once `carried` is back in its place.
+pub(crate) fn set_actors_active(
+    lv: &mut ServerLevel<'_>,
+    carried: &mut Carried,
+    filter: &actors::Filter,
+    on: bool,
+) -> impl FnOnce(&mut ServerLevel<'_>) + use<> {
+    let mut effects = Vec::new();
+    for a in &mut carried.actors {
+        let was_active = !a.disabled;
+        let mut own = Vec::new();
+        actors::set_active(std::slice::from_mut(a), filter, on, &mut own);
+        if was_active && a.disabled {
+            super::addon::stop(lv, a);
+        }
+        effects.extend(own.into_iter().map(|e| (a.breaker_id, e)));
+    }
+    move |lv| {
+        for (breaker, e) in effects {
+            match e {
+                Effect::Crack(p, stage) => {
+                    lv.level
+                        .set_break_progress(&mut *lv.host, breaker, p, stage);
+                }
+                Effect::ContactLeft(p) => contact_left(lv, p),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -5910,30 +5966,16 @@ fn toggle_controls(
             (c.filter.clone(), Some(place(*o)))
         }
     };
-    let mut effects = Vec::new();
-    let kinds: Vec<&str> = carried.actors.iter().map(Actor::disabled_via).collect();
+    let kinds = crate::glue::trains::carriage_kinds(&*lv.host, key).unwrap_or_else(|| {
+        let kinds = carried.actors.iter().map(|a| a.disabled_via().to_owned());
+        kinds.collect()
+    });
+    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
-    for a in &mut carried.actors {
-        let was_active = !a.disabled;
-        let mut own = Vec::new();
-        actors::set_active(std::slice::from_mut(a), &filter, !disable, &mut own);
-        if was_active && a.disabled {
-            super::addon::stop(lv, a);
-        }
-        effects.extend(own.into_iter().map(|e| (a.breaker_id, e)));
-    }
+    let stopped = set_actors_active(lv, &mut carried, &filter, !disable);
     put_carried(lv, key, holder, carried);
-    // The actors turned off stop (`cancelStall`): cracks go, contacts look again.
-    for (breaker, e) in effects {
-        match e {
-            Effect::Crack(p, stage) => {
-                lv.level
-                    .set_break_progress(&mut *lv.host, breaker, p, stage);
-            }
-            Effect::ContactLeft(p) => contact_left(lv, p),
-            _ => {}
-        }
-    }
+    stopped(lv);
+    crate::glue::trains::carriage_switched(lv, key, &filter, disable);
     if let Some(at) = at {
         controls_status(lv, player, at, filter.as_ref(), !disable);
     }

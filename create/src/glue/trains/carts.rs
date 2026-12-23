@@ -5995,8 +5995,8 @@ mod tests {
             let stack = stacks::id(host, q.stack);
             let state = host.block_state_string(q.state).unwrap_or_default();
             if mode == Mode::Kill {
-                use crate::glue::contraptions::actors::{Clicked, Used};
-                let Used::Clicked(Clicked::Cart { rider, .. }) = q.contraption.clicked else {
+                use crate::glue::contraptions::actors::Clicked;
+                let Clicked::Cart { rider, .. } = q.contraption.clicked else {
                     panic!("not a cart: {:?}", q.contraption.clicked);
                 };
                 assert!(rider.discard(host));

@@ -4,7 +4,7 @@
 //! (`structure_renderer`), which poses what it draws from [`carriage_now`].
 
 use super::super::states;
-use super::railway::decode_state_names;
+use super::railway::{Changed, decode_state_names};
 use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
@@ -545,6 +545,33 @@ pub fn carriage_hit(
     best
 }
 
+/// The blocks of carriage `car` of train `train` with their states, as this client has them.
+pub fn carriage_states(train: u32, car: usize) -> Vec<([i32; 3], BlockState)> {
+    let trains = trains();
+    let blocks = trains.get(&train).and_then(|t| t.cars.get(car));
+    (blocks.into_iter().flatten())
+        .filter_map(|(o, s)| Some((*o, state_of(*s)?)))
+        .collect()
+}
+
+/// Blocks of a carriage changed (`ContraptionBlockChangedPacket`).
+pub fn blocks_from_server(d: &[u8]) {
+    let Some(Changed { train, car, blocks }) = Changed::decode(d) else {
+        return;
+    };
+    let mut trains = trains();
+    let car = trains
+        .get_mut(&train)
+        .and_then(|t| t.cars.get_mut(usize::from(car)));
+    if let Some(car) = car {
+        for (at, state) in blocks {
+            if let Some(b) = car.iter_mut().find(|(o, _)| *o == at) {
+                b.1 = state;
+            }
+        }
+    }
+}
+
 /// The train the player's look meets (`TrainRelocator.hoveredEntity`).
 pub(crate) fn looked_at(host: &dyn ClientHost) -> Option<u32> {
     if !knows_trains() {
@@ -641,6 +668,31 @@ mod tests {
             wheels: vec![[0.0; 2]],
             ..train(0)
         }
+    }
+
+    /// A client's clicks go by the blocks as they are now.
+    #[test]
+    fn a_changed_block_reaches_the_clicks_of_a_client() {
+        let (at, other) = ([0, 1, 0], [0, 1, 1]);
+        let mut t = train(0);
+        t.cars = vec![vec![(at, 1)], vec![(at, 1), (other, 1)]];
+        trains().insert(9, t);
+        let m = Changed {
+            train: 9,
+            car: 1,
+            blocks: vec![(at, 5)],
+        };
+        assert_eq!(Changed::decode(&m.encode()), Some(m));
+        assert_eq!(Changed::decode(&[0; 7]), None);
+        let m = |car| Changed {
+            train: 9,
+            car,
+            blocks: vec![(at, 5), ([7; 3], 5)],
+        };
+        blocks_from_server(&m(1).encode());
+        blocks_from_server(&m(8).encode());
+        let cars = trains().remove(&9).unwrap().cars;
+        assert_eq!(cars, [vec![(at, 1)], vec![(at, 5), (other, 1)]]);
     }
 
     #[test]

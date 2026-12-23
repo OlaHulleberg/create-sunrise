@@ -2711,6 +2711,14 @@ impl LevelHost for LevelView<'_> {
 }
 
 impl ItemsHost for TestServer {
+    fn hover_name(
+        &self,
+        stack: &ItemStack,
+    ) -> Result<crate::platform::Text, crate::platform::TextFormError> {
+        use crate::glue::names::Named as _;
+        Ok(crate::platform::Text::literal(stack.item().name(self)))
+    }
+
     fn creative_tabs(
         &mut self,
         _: crate::platform::CreativeTabPermissions,

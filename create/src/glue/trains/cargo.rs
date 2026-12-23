@@ -15,7 +15,7 @@ use super::super::world::with_world;
 use crate::glue::contraptions::{actors, create_info};
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
-use create_engine::actors::Carried;
+use create_engine::actors::{Carried, Filter};
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::pos::{saturating_add, saturating_sub};
@@ -29,11 +29,16 @@ thread_local! {
 }
 
 pub fn forget() {
+    super::doors::forget(|_| true);
     EXTRAS.with_borrow_mut(HashMap::clear);
 }
 
-fn keep_extras(key: [i32; 3], c: Carried) {
-    if !c.glue.is_empty() || !c.controls.is_empty() || !c.rollers.is_empty() {
+pub(super) fn keep_extras(key: [i32; 3], c: Carried) {
+    if !c.glue.is_empty()
+        || !c.controls.is_empty()
+        || !c.rollers.is_empty()
+        || !c.disabled.is_empty()
+    {
         EXTRAS.with_borrow_mut(|m| m.insert(key, c));
     }
 }
@@ -44,6 +49,34 @@ pub(super) fn with_extras(key: [i32; 3], carried: Carried) -> Carried {
     EXTRAS.with_borrow(|m| match m.get(&key) {
         Some(extras) => actors::with_extras(carried, extras),
         None => carried,
+    })
+}
+
+/// The kinds turned off on carriage `key` (`Contraption.disabledActors`).
+pub(super) fn disabled(key: [i32; 3]) -> Vec<Filter> {
+    EXTRAS.with_borrow(|m| m.get(&key).map(|c| c.disabled.clone()).unwrap_or_default())
+}
+
+/// The kinds turned off on carriage `key` are now `off`, saved with its train and shown to its
+/// clients.
+pub(super) fn set_disabled(dim: usize, key: [i32; 3], off: Vec<Filter>) {
+    if disabled(key) == off {
+        return;
+    }
+    EXTRAS.with_borrow_mut(|m| m.entry(key).or_default().disabled = off);
+    actors::tanks_changed(dim, key);
+}
+
+/// Whether the blocks named `name` on carriage `key` are turned off.
+pub(super) fn is_disabled(key: [i32; 3], name: &str) -> bool {
+    EXTRAS.with_borrow(|m| {
+        m.get(&key).is_some_and(|c| {
+            !c.disabled.is_empty()
+                && create_engine::actors::stays_disabled(
+                    &c.disabled,
+                    &Some(create_engine::filter::Filter::item(name)),
+                )
+        })
     })
 }
 
@@ -143,6 +176,7 @@ pub fn release(
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
 ) {
+    super::doors::forget(|k| k == key(train, car));
     actors::release_storage(lv, key(train, car), &place, &placed);
     if let Some(mut c) = EXTRAS.with_borrow_mut(|m| m.remove(&key(train, car))) {
         actors::release_extras(lv, &mut c, &place, &placed);
@@ -166,6 +200,7 @@ pub(super) fn abort(
 /// What a carriage carries is forgotten.
 pub(super) fn discard(train: u32, car: usize) {
     let k = key(train, car);
+    super::doors::forget(|other| other == k);
     actors::forget_carried(0, k, |_| true);
     EXTRAS.with_borrow_mut(|m| m.remove(&k));
 }
@@ -202,8 +237,9 @@ pub fn fluids(dim: usize, train: u32, cars: usize) -> Vec<(create_engine::tank::
         .collect()
 }
 
-/// The train's cargo as its save keeps it: each carriage's (`Car`) storage (`Storage`), and
-/// the glue and contraption controls it carries (`Extras`).
+/// The train's cargo as its save keeps it: each carriage's (`Car`) storage (`Storage`), the glue
+/// and contraption controls it carries (`Extras`) and what its sliding doors were last asked
+/// (`Doors`).
 pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
     let list: Vec<Tag> = (0..cars)
         .filter_map(|c| {
@@ -215,7 +251,8 @@ pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
                     actors::extras_to_nbt(&mut extras, e);
                 }
             });
-            if storage.is_none() && extras.is_empty() {
+            let doors = super::doors::to_nbt(key(train, c));
+            if storage.is_none() && extras.is_empty() && doors.is_none() {
                 return None;
             }
             let mut k = Compound::new();
@@ -225,6 +262,9 @@ pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
             }
             if !extras.is_empty() {
                 k.insert("Extras".into(), Tag::Compound(extras));
+            }
+            if let Some(d) = doors {
+                k.insert("Doors".into(), d);
             }
             Some(Tag::Compound(k))
         })
@@ -244,6 +284,7 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
         };
         let car = key(train, usize::try_from(*c).unwrap_or(0));
         actors::storage_from_nbt(lv, car, k.get(&"Storage".into()));
+        super::doors::from_nbt(car, k.get(&"Doors".into()));
         if let Some(Tag::Compound(e)) = k.get(&"Extras".into()) {
             keep_extras(car, actors::extras_from_nbt(&*lv.host, e));
         }
@@ -257,6 +298,7 @@ pub fn prune(lv: &ServerLevel<'_>) {
     let alive: Vec<u32> =
         with_world(|w| w.railway.trains.iter().map(|t| t.id).collect()).unwrap_or_default();
     actors::retain_storage(dim, |k| train_of(k).is_none_or(|t| alive.contains(&t)));
+    super::doors::forget(|k| train_of(k).is_some_and(|t| !alive.contains(&t)));
     EXTRAS.with_borrow_mut(|m| {
         m.retain(|k, _| train_of(*k).is_none_or(|t| alive.contains(&t)));
     });
@@ -296,10 +338,12 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                     .iter()
                     .filter_map(|(o, s)| {
                         let (block, info) = w.table.get(*s)?;
-                        if !matches!(
-                            block,
-                            Block::PortableStorageInterface | Block::PortableFluidInterface
-                        ) {
+                        let item = match block {
+                            Block::PortableStorageInterface => "create:portable_storage_interface",
+                            Block::PortableFluidInterface => "create:portable_fluid_interface",
+                            _ => return None,
+                        };
+                        if is_disabled(key(t.id, c), item) {
                             return None;
                         }
                         Some((*o, info.facing?, block))

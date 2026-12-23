@@ -310,9 +310,9 @@ fn get_target(d: &[u8]) -> Option<Target> {
 /// What a client sends its server.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToServer {
-    /// `ContraptionInteractionPacket`: a use click on a carriage's block, the hand holding a
-    /// wrench or not.
-    Click { target: Target, wrench: bool },
+    /// `ContraptionInteractionPacket`: a use click on a carriage's block, and whether its client
+    /// left the block's sound to the server (`moving_use::Sent::Unheard`).
+    Click { target: Target, unheard: bool },
     /// `ControlsInputPacket`: keys (bit per control) pressed or released, or the controls let
     /// go (`stopControlling`).
     Input {
@@ -330,10 +330,10 @@ impl ToServer {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(21);
         match self {
-            ToServer::Click { target, wrench } => {
+            ToServer::Click { target, unheard } => {
                 out.push(0);
                 put_target(&mut out, target);
-                out.push(u8::from(*wrench));
+                out.push(u8::from(*unheard));
             }
             ToServer::Input {
                 target,
@@ -360,7 +360,7 @@ impl ToServer {
         match (d.first()?, d.len()) {
             (0, 20) => Some(ToServer::Click {
                 target,
-                wrench: d[19] != 0,
+                unheard: d[19] != 0,
             }),
             (1, 21) => Some(ToServer::Input {
                 target,
@@ -822,7 +822,7 @@ mod tests {
         for m in [
             ToServer::Click {
                 target,
-                wrench: true,
+                unheard: true,
             },
             ToServer::Input {
                 target,
