@@ -9,6 +9,77 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Walking over the gaps of a train, coming back to it, and falls on fast lifts (branch `fix/riders-slopes`, #1228, #1317, #1263), in game on Dev `814d486`
+
+The causes, each logged on both sides first:
+
+- **#1228.** Nobody is carried in the air, as in Create, which carries only who stands on a surface (`ContraptionCollider.collideEntities`, `surfaceCollision`). A train goes up to 1.4 blocks a tick and a step is 0.2, so over the one block between
+  two carriages a walker was left behind by the train. Who walks by the keys off a carriage's edge now goes on with it, but only where the next carriage's floor is within a block, their own carriage's floor is under them, or its ladder is beside them (`contact::take_over`). In Create they fall there. Off its side, off the train's end, and off a piston or gantry they fall as before.
+  A ladder on the train lost its player on slopes for the same reason: between two rungs they were in the air.
+- **#1317, coming back to a train.** Three things in the tick the server lets go of them. The client neither held them in their place nor let the carriage carry them; the slope's climb stayed with them as speed of their own; and the next carriage
+  pushed them while they were still being put.
+- **#1317, seats.** A player on a seat block was left out as the train was assembled, on purpose, and nobody was seated again as it was taken apart. Create does both, for players too (`Contraption.moveSeat`, `addPassengersToWorld`).
+  Killed just after, the railway is newer than the player's own file, which Create can't have, as it loads both from one save. A server dropped the train's saved seat after 40 ticks, before anybody could have joined; it now keeps it for their
+  login, if they are where it stood. If the train is taken apart while they are away, they are on the ground under it, as on main. Who sat on a train that became blocks sits on the seat block; before, they were put on the ground beside the rails. The seat waits until their client has loaded: seated sooner, it doesn't show them so.
+- **#1317, 4 to 12 health on an elevator going down at 256 rpm with freezes.** The server spares a rider's fall once it has had them stand on the lift for five ticks, as their client says too. A client frozen as the lift sets off says nothing, and
+  its first move after it was one fall of 14 blocks. A server that was frozen makes up for its ticks at once, in which no client can say anything either, and they counted as ticks off the lift. Now a tick without a word or a move changes nothing for who
+  stands there. Who falls moves, so a fall onto a lift still hurts.
+- **#1263, hangs of about five seconds.** The client takes its rider the train's whole way at once, 69 blocks along and 16 down in one case. A sweep through the world goes down first and then sideways, so the ground beside the track stopped them
+  2.8 blocks down and left them 13 blocks above their carriage. Over more than a tick of a slope or a bend they are now put where the train has them, if no block is there (`contact::take_along`). Create's carriages collide tick by tick and have no such way.
+  On the way back to its place the server's player could also be run over by the train, seen once (`run_over`, 20 damage). A train spares whom their client has on it now.
+
+Survival, 20 health, no effects. "Server" is a dedicated server with a joined client. Freezes are SIGSTOP of the game and the server for 0.15 to 1.2 s. The first table is of the last build, side by side with main `969aa7ef`, at load 2 to 17 on 14 cores:
+
+| Scene | Main | Fix |
+| --- | --- | --- |
+| Walking, stopping and turning along a train on slopes and bends, server | 10 of 38 lost | 4 of 38 |
+| The same, single player | 10 of 38 | 5 of 38 |
+| Sprinting and jumping on it as it goes into a bend, both | 4 of 4 lost | 4 of 4 |
+| Two players walking on one train at once, server | 3 of 16 lost | 1 of 16 |
+| Climbing the train's ladder on the way down a slope, both | 6 of 6 fell to their death | 0 of 6 |
+| Walked off the side of a train at 0.94 a tick, 10 blocks down, both | 6 damage, 6 of 6 | 6 damage four times, 5 twice |
+| Walked off the end of its last carriage, both | carried on for 0 ticks, 6 of 6 | 0 ticks, 6 of 6 |
+| Walked off a piston at 64 rpm, 13 blocks down, both | 10 damage, 4 of 4 | 10 damage, 4 of 4 |
+| Walked off a gantry at 64 rpm, 14 blocks down, both | 12, 12 | 12, 11 |
+
+The 5 damage off the side: the server spared the fall for one tick more, by when its tick came. They were carried on for 0 ticks there too.
+
+This table is of the builds before the rule for walkers was narrowed, with main `dd018ce4`, and was not played again. In it nobody walks on a train. Lost, hurt or off their place, which is by more than half a block:
+
+| Scene | Main | Fix |
+| --- | --- | --- |
+| Left a moving train and came back while both froze five times, server | 3 of 14 off by 0.8 to 1.5 | 3 of 112: one 16 blocks back, two off the train |
+| The same with the game frozen, single player | 3 of 14 off by 0.6 to 2.1 | 0 of 14 |
+| Stood on a train on slopes and bends, both frozen, server | 0 of 16 off | 0 of 16 |
+| The same with the game frozen, single player | 0 of 8 off | 0 of 8 |
+| The same, no freezes, server | 0 of 4 | 0 of 4 |
+| Came back to a bearing at 4 rpm, server, 9 rounds quiet and 12 with freezes | 0 of 21 off | 0 of 21 |
+| Sat on a seat block, train assembled, killed 0.3 or 3 s later, both | 6 of 6 back standing | 0 of 8 |
+| Sat on a train, taken apart, killed 0.3 or 3 s later, both | 6 of 6 on the ground beside it | 0 of 8, all on the seat block |
+| Elevator down at 256 rpm, both frozen, server | 2 of 21 hurt by 11 or 12 | 0 of 26 |
+| All other lifts, pistons and gantries at 256 rpm, frozen, both modes | not played | 0 of 98 |
+| Fell 12 blocks: off a platform as it docked, off it on its way, onto a moving one, both | | 9 damage, 18 of 18 |
+| Stood on a train, the game hanging three times for 4.5 to 5.5 s, server | 10 of 24 not in place: 4 kicked, 3 left behind, 3 slid 4 to 13 blocks | 3 of 24, all kicked |
+| The same, single player | 0 of 8 | 0 of 8 |
+| Docked over the platform's edge against a door, a trapdoor or a wall at 256 rpm, both | | near side, 12 of 12 |
+| Holding a world's ladder beside a lift going down at 32 and 256 rpm, server | | held, 4 of 4 |
+| Another player walks through a rider on a lift at 256 rpm, server | | 3 of 3, stuck for 0.03 s at most |
+
+Most of the gain is on their own carriage, not at the gap. By the log of each ride, main lost 8 walkers who came off their own carriage's floor for a moment, mostly at a step or a half-high block, and this branch none. At the gaps, mostly in bends and on slopes, main lost 8 and this branch 7: they stopped in one, stepped off a corner as the next carriage swung aside,
+or slid down between the two. The others walked off the end or the side of the train (4 and 2) or jumped (4 and 4). Walkers vary from run to run. The wider rule before this one, which took on everybody who walked off any edge, lost 6 of 74 in the rides played with both, without the jumps, against 9 of 74 now. That was at another time and is within the spread.
+
+**As in Create, and left so:** who stops in the middle of a gap falls through it; a slope lifts a walker onto a block that stands in their way (`collideMany` with `maxUpStep`).
+
+**Not changed:**
+
+- #1263, the kick: 3 of 24, all "floating too long". The server had the rider's last move come in one tick with another, just after a slope, so the footing under them was out of its reach and it counted on through the hang. A mod can't set that count back; Create does (`API_GAPS.md`, sunrise#5073).
+- After such a hang on a slope the server counts a fall for the way down: 1 to 6 health in 6 of 24 rides, 1 to 12 in 6 of 24 on main.
+- Who comes back while the game and the server keep freezing can still lose their place: the server refuses their moves, and the client gives up after 40 on purpose, as they would be kicked. That was so in the two of the 3 in 112 that were read. It is no work of the hang fix: 1 of 56 were lost before it and 2 of 56 after, 1 and 0 of 28 side by side.
+- Not seen again: 1 or 2 health lost on a train without a cause, rounds that began at 17 or 19.5 health, 19 of 20 health after a train was taken apart and the game killed, and "in wall" on a lift going up. Two players on one lift for minutes were not played.
+- Not played: walking off a bearing or a cart's contraption. The rule asks for a train's carriage, as for pistons and gantries.
+
+In the second table the return rows add up two or more builds of this branch. The seats, the bearing and the quiet returns were played before the last two changes. Of the hangs, 16 of 24 are of the last of those builds and 8 of the one before it, which differs only in whom a train hurts; 10 more rides on that one, not in the table, ended in 2 kicks and the one run over.
+
 ## Clicks on a train's blocks, and a pot's item (branch `fix/train-clicks`, #975), in game on Dev `814d486`
 
 On main no block of a carriage but seats, storage, train controls and conductors answered a click. Played in survival with 20 health, in single player and on a dedicated server with a joined client, on a train of two carriages, with
