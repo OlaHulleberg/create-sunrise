@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Clicks on a train's blocks, and a pot's item (branch `fix/train-clicks`, #975), in game on Dev `814d486`
+
+On main no block of a carriage but seats, storage, train controls and conductors answered a click. Played in survival with 20 health, in single player and on a dedicated server with a joined client, on a train of two carriages, with
+main beside it. Items counted by id. Scripts in `/root/orch/rig-trainclick`.
+
+| Case | Result, the same in both modes unless said |
+| --- | --- |
+| Standing train, both carriages, from the ground and from the deck: lever, oak door, trapdoor, fence gate, sliding train door, contraption controls | each switches once a click and back (main: nothing) |
+| The same: deployer and depot with 7 cobblestone, an empty hand, 64 sticks | they swap with the hand, all back whole (main: nothing) |
+| Train driving forwards and backwards, first and second carriage, from the deck, and from a seat on the second | the same, and the change stays |
+| A closed door, opened, closed again, walked into on the deck | stops the player, lets them through, stops them |
+| World closed and opened, train taken apart | every change kept, items whole |
+| Client leaves and joins (server) | sees every change |
+| A second client watching (server) | sees the changes as they happen |
+| Through a portal to the Nether (single player) | lever, door, depot and controls kept and seen there, and in the landed blocks |
+| Seat, chest, train controls, conductor | as before; the chest was opened from the ground only |
+| A pig in the seat of each carriage, the seat clicked (server) | pig and player stay where they are, on main too (`riding.rs` says why it isn't Create's) |
+| Wrench | flips the lever, swaps the deployer's mode, opens door and chest; on a seat, the train controls or a plain block it picks the train to move, as in Create |
+| Contraption controls with no filter, with a train door filter | all of their own carriage; the sliding doors of both carriages shut and are let go |
+| Deployer, depot, controls, lever on a bearing and a minecart | as before |
+
+**Decorated pot.** The API shows no block entity for one (see `API_GAPS.md`), so its item was left in it and fell out as the pot was taken along. It now rides through the pot's item handler:
+
+| Case | Main | This |
+| --- | --- | --- |
+| Pot with 3 sticks on a mechanical piston, set by a command (server) or placed and filled by hand (both modes; main: server) | sticks on the ground, pot empty | in the landed pot |
+| Pots with 7 diamonds on both carriages (server; single player with the world opened again in between) | on the ground (single player) | in the landed pots |
+| A pot with 3 sticks lands on one with 21 bricks (both modes; main: server) | the landed pot has the bricks, the sticks are on the ground | the landed pot has the sticks, the bricks are on the ground |
+| Planks land on a pot with 21 bricks | not played | the pot and 21 bricks on the ground |
+| Sherds | gone | gone |
+
+**Not reproduced: a stack that stays to be seen in a train's chest.** Two clients shift-clicked the same stack at the same moment, 6 to 10 rounds a run, at 20 and at 3 ticks a second, on main, on this branch and on main as it was before #1384: neither client saw it afterwards, and the count was right. #975 has it 20 of 20 times on an older build; what changed was not found.
+**No longer so: the reason for a train that is too large.** The station names the block limit (`structureTooLarge`, 2048) on main as well, since #1237.
+
+By tests only: controls with a drill's filter switch the drills of their own carriage only; a spectator's click changes nothing; a pot that can't be broken where a structure lands keeps its item. Fifteen parts of the change were taken out one at a time, and a test failed for each.
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1750 and 4 (8 ignored), engine 2137 and 1, create-data 77, create-fuzz 173 and 1. The fuzzer was not run against a server.
+
+The standing clicks, taking the train apart, bearing, cart and pots were played on the final code. Driving, portal, reopening, rejoining, the second client, wrench and doors filter were played before the pot change, which touches none of the clicks.
+
+Not played: a click from the ground on a train that drives past, a click on a train in the Nether, the second client's own click on a door (it missed), trapdoor and gate on a bearing or cart. Seen and left alone: other
+carriages' lists of switched-off kinds are kept on the server too, where Create's server only stops the actors.
+
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
 An addon's item use was asked only where Create's own client sent the click, and never on a train. Played with a throwaway addon that logs each call and does what a file tells it, in survival with full health, in single player and on a
@@ -59,7 +101,7 @@ misses now and then, with any item, and so did one on an open trapdoor.
 By tests only: the train gone in the callback. Neither played nor tested: a stack that can't be saved. By tests only as well: that the client plays no sound of its own for such a click (the sounds were not heard, there is no audio device), and that clients are told of a filter set
 on a moving structure (Create draws no filter on a moving deployer, so there is nothing to see until it lands).
 
-On a train a lever, door or deployer does nothing when clicked, on main too. In Create it does (`AbstractContraptionEntity.handlePlayerInteraction`, which carriages inherit). Not changed here.
+On a train a lever, door or deployer did nothing when clicked, on main too; see the section above.
 
 Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1743 and 4 (8 ignored), engine 2137 and 1, create-data 77, create-fuzz 173 and 1. Thirteen faults were put in one at a time, and each fails a
 test. The fuzzer was not run against a server.
