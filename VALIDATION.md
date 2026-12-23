@@ -16438,13 +16438,29 @@ client, on both builds unless said:
   payment and the lock were kept over a restart and paid out once. The same as on main, and in a world made by 0.2.7 (server).
 - **Rides** (server). Links, a gauge with two panels, a ticker holding 7 diamonds and a requester rode a bearing (killed with `kill -9`
   while riding, and opened again), a cart and a train: all landed with their data, nothing dropped or doubled. The train was not
-  played on main. In single player only a link on a bearing, with the `kill -9`; no cart or train.
+  played on main. In single player a link on a bearing, with the `kill -9`.
 - **`/clone`** of a ticker holding diamonds, replaced or landed on: paid out once, on main too.
 - **A world of 0.2.0.** Two links, a requester, three chassis and two bogeys had no block entity on main; each got one as the world
   opened. The network kept its owner and lock. The requester opens empty: 0.2.0 never saved its order. Two networks naming one lost
   link both kept their owner and lock over a restart and until the link was placed again (server).
 - **What clients are sent** at a save for a gauge with an open order: a unit test only. All packets beside a clocked requester were counted
   through a proxy too, but 2,900 to 3,600 in 10 s with and without the gauge is too noisy to tell.
+
+Played again after a review, with main `b4da1fe1` merged, on a server with two players online and in single player. "At first" is
+this change before the review:
+
+- **Two carts take a link from the same place.** Both rides are counted. One lands and its link is broken; the other keeps the network
+  with its owner and lock, also over a restart (single player: `kill -9`), until its own link is broken, as on main. At first the
+  network ended with the link that had landed, and the other came back without an owner. A link that can't land leaves its place, and another link of the network
+  set there and broken frees that place and no other.
+- **`/clone … move` of the last link to the Nether and back.** Owner and lock stay; broken there, the network ends. The same on main; at first they were lost.
+- **Portals.** A train with the last link through a Nether portal, taken apart and put together there, and back; a cart with one into the
+  Nether. Owner and lock stay all the way, and the network ends with the link.
+- **An explosion** and **a schematicannon** printing stone over the last link end the network. A link printed over a link keeps it. **A piston**
+  can't push a link; with its support pushed away the link stays, and so does the network.
+- **By hand.** A requester takes 3 iron of 40, then the last link is broken: the network is gone.
+- **A repaired 0.2.0 block** (server, one player). The player goes away at once after coming to the chunk: repaired again at the next visit
+  2 of 2 times at first, 0 of 2 now.
 
 Not played: the outline of a repaired link with a tuned link in hand, a chassis whose range was set in 0.2.0 (unit test only), how long
 the look through a loading column takes.
