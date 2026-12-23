@@ -28,6 +28,7 @@ pub(crate) mod addon;
 pub(crate) mod addon_recipes;
 mod air;
 mod application;
+pub(crate) mod assembly_steps;
 pub(crate) mod basin;
 pub(crate) mod burner_draw;
 mod carried;
@@ -53,6 +54,7 @@ pub(crate) mod persist;
 mod press;
 pub mod recipes;
 pub(crate) mod saw;
+pub(crate) mod sequenced_api;
 mod spoutput;
 pub(crate) mod stacks;
 pub(crate) mod toolbelt;
@@ -93,7 +95,7 @@ pub(crate) use spoutput::{route as put_spout, take_spout, waiting_at_spout};
 // What the other subsystems call: fluids (the spout on a belt
 // or depot runs a sequenced assembly's filling step, pumps reach basins' tanks), logistics (a
 // stack's sequenced progress onto and off a belt).
-pub use press::{sequenced_for, sequenced_on_belt, sequenced_on_depot, sequenced_step_on_depot};
+pub use press::{sequenced_on_belt, sequenced_step_on_depot};
 pub use stacks::name_of;
 
 use super::logistics::belt_stack;

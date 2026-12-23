@@ -3728,6 +3728,13 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
 }
 
 /// Its client's particles are kept for the test; the rest of its effects do nothing.
+/// A fluid is called by its id.
+impl crate::platform::prelude::DrawClientHost for TestServer {
+    fn fluid_name(&self, fluid: &str) -> String {
+        fluid.to_owned()
+    }
+}
+
 impl crate::platform::prelude::EffectsClientHost for TestServer {
     fn add_particle(
         &mut self,

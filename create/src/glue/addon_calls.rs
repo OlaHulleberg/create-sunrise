@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) enum Role {
     AirSource,
     ArmPoint,
+    AssemblyStep,
     Attachment,
     BasinPredicate,
     BeltProcessing,
@@ -54,6 +55,7 @@ impl Role {
         match self {
             Self::AirSource => "air current source",
             Self::ArmPoint => "mechanical arm point",
+            Self::AssemblyStep => "sequenced assembly step",
             Self::Attachment => "contraption attachment",
             Self::BasinPredicate => "basin recipe predicate",
             Self::BeltProcessing => "belt processing",

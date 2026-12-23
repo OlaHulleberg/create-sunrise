@@ -207,6 +207,19 @@ impl Hooks for Create {
         }
     }
 
+    /// A Java client has every recipe of its server. Here it is sent those it shows: the
+    /// sequenced assemblies, for the lines of an item part way through one.
+    fn datapack_sync(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::DatapackSyncEvent<'_>,
+    ) {
+        let kind = "create:sequenced_assembly";
+        if !event.recipe_types.iter().any(|t| t == kind) {
+            event.recipe_types.push(kind.to_owned());
+        }
+    }
+
     fn chunk_data_save(
         &self,
         host: &dyn crate::platform::ChunkDiskHost,

@@ -29,7 +29,7 @@ mod nugget;
 // The potato cannon: a subsystem of its own (its projectiles' flight and hits).
 pub(crate) mod potato;
 pub(crate) mod sandpaper;
-mod sequenced;
+pub(crate) mod sequenced;
 mod spinning;
 mod sword;
 mod symmetry;
@@ -108,6 +108,11 @@ pub(crate) fn item_tooltip(
     event: &mut crate::platform::ItemTooltipEvent<'_>,
 ) {
     tooltip::item_tooltip(host, event);
+    if let Some(stack) = event.stack.project() {
+        for line in crate::glue::processing::assembly_steps::tooltip(host, &stack) {
+            let _ = event.lines.push(line, u32::MAX);
+        }
+    }
 }
 
 /// `ItemStack.getTooltipLines` on a client, using the caller's tooltip flag, including each mod's
@@ -375,6 +380,7 @@ pub struct Items;
 impl Subsystem for Items {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         wrench::reset_attached();
+        sequenced::reset_addon();
         symmetry::register(r);
         belt_connector::register(r);
         let _ = sandpaper::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));

@@ -32,13 +32,40 @@ pub(super) fn item_name(host: &dyn crate::platform::Host, stack: &ItemStack) -> 
 
 /// A sequenced assembly's filling step for `item` at `progress`: the assembly, the step's
 /// fluid and amount.
+///
+/// It is the first whose fluid the spout's `tank` holds enough of (`FillingBySpout`'s
+/// `matchItemAndFluid`): with none the spout's own filling recipes are asked, as for an item in no
+/// assembly. An empty spout holds the item for any (`canItemBeFilled`), so the first stands there.
+///
+/// An item none of those fills waits for the rest of a step's fluid, as it does for a filling
+/// recipe's: Create asks for the amount here alone, and lets the item run past unfilled.
 fn sequenced_filling(
     item: &str,
     progress: Option<&sequenced::Progress>,
+    tank: Option<(create_engine::tank::Fluid, u32)>,
 ) -> Option<(sequenced::Assembly, create_engine::tank::Ingredient, u32)> {
-    let (a, step) = processing::sequenced_for(item, progress, "create:filling", None)?;
-    let (fluid, amount) = step.fluid?;
-    Some((a, create_engine::tank::Ingredient::of_key(&fluid)?, amount))
+    use create_engine::tank::Ingredient;
+    let takes = |step: &sequenced::Step, waits: bool| {
+        let fluid = step
+            .fluid
+            .as_ref()
+            .and_then(|(f, amount)| Some((Ingredient::of_key(f)?, *amount)));
+        fluid.is_some_and(|(fluid, amount)| {
+            tank.is_none_or(|(held, available)| fluid.test(held) && (waits || amount <= available))
+        })
+    };
+    recipes::with(|r| {
+        let find = |waits| {
+            sequenced::step_for(&r.sequenced, item, progress, "create:filling", |s| {
+                takes(s, waits)
+            })
+        };
+        let own = || tank.is_some_and(|(f, _)| spout::filling(item, f, &r.filling).is_some());
+        let (a, step) = find(false).or_else(|| if own() { None } else { find(true) })?;
+        let (fluid, amount) = step.fluid.as_ref()?;
+        Some((a.clone(), Ingredient::of_key(fluid)?, *amount))
+    })
+    .flatten()
 }
 
 /// The step as the one filling recipe the spout may run: `item` with the step's fluid becomes
@@ -59,7 +86,7 @@ fn step_filling(
 
 /// Spouts holding fluid (`SpoutBlockEntity.whenItemHeld` on the depot two below, `tick`): the
 /// held item is filled after the 20-tick cycle (at its 5th-last tick); a sequenced assembly's
-/// filling step first, when the spout holds that step's fluid, the step done as processing does
+/// filling step first, when the spout holds what that step takes, the step done as processing does
 /// it on a depot.
 pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     let dim = lv.dim;
@@ -81,16 +108,11 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     let entity = lv.host.block_entity(lv.level, depot);
     // The depot's held stack (slot 0).
     let held_stack = entity.and_then(|e| e.item_slot(&*lv.host, 0).ok().flatten());
-    let sequenced_step = held_stack
-        .as_ref()
-        .and_then(|_| processing::sequenced_on_depot(lv, depot, "create:filling", None));
-    let has_sequenced_fill = sequenced_step.is_some();
-    let sequenced = sequenced_step.and_then(|(a, progress, step)| {
-        let (fluid, amount) = step.fluid?;
-        let fluid = create_engine::tank::Ingredient::of_key(&fluid)?;
-        s.fluid
-            .is_some_and(|f| fluid.test(f.0))
-            .then_some((a, progress, fluid, amount))
+    let sequenced = held_stack.as_ref().and_then(|stack| {
+        let progress = stacks::sequenced_progress(stack);
+        let item = stacks::id(&*lv.host, stack);
+        let (a, fluid, amount) = sequenced_filling(&item, progress.as_ref(), s.fluid)?;
+        Some((a, progress, fluid, amount))
     });
     let mut filled = recipes::with(|r| {
         let item = held_stack
@@ -107,7 +129,6 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     .flatten();
     let mut dynamic_output: Option<ItemStack> = None;
     if matches!(filled, Some(spout::OnBelt::Pass))
-        && !has_sequenced_fill
         && let Some(stack) = held_stack.as_ref()
         && let Some(next) = addon_item_fill(lv, pos, &mut s, stack, was_locked)
     {
@@ -238,7 +259,7 @@ fn put_spout(dim: usize, pos: [i32; 3], s: spout::Spout, before: spout::Spout) {
 /// The spout's belt callbacks (`SpoutBlockEntity`'s `BeltProcessingBehaviour`) for a stack on
 /// the belt segment two under the spout `above`: None without a spout there; held while it can
 /// be filled, one of it filled at the cycle's end (a sequenced assembly's filling step first,
-/// with that step's fluid).
+/// when the spout holds what it takes).
 pub(super) fn spout_on_belt(
     lv: &mut ServerLevel<'_>,
     above: [i32; 3],
@@ -253,7 +274,7 @@ pub(super) fn spout_on_belt(
         return Some(Process::Pass);
     }
     let id = crate::glue::logistics::items::base(&item.item).to_owned();
-    let sequenced = sequenced_filling(&id, item.progress.as_ref());
+    let sequenced = sequenced_filling(&id, item.progress.as_ref(), s.fluid);
     let before = s;
     let mut result = recipes::with(|r| match &sequenced {
         Some((a, fluid, amount)) => {
@@ -264,7 +285,6 @@ pub(super) fn spout_on_belt(
     })?;
     // The stack is built only when an addon can be asked about it.
     if result == OnBelt::Pass
-        && sequenced.is_none()
         && super::spouting::has_item_fillers()
         && s.fluid.is_some_and(|(_, available)| available > 0)
         && let Some(stack) = crate::glue::logistics::belt_stack(lv, item)
@@ -2035,6 +2055,7 @@ mod data_tests {
                 fluid: Some((Fluid::Lava.key().to_string(), 100)),
                 keep_held: false,
                 time: 0,
+                made: None,
             };
             let assembly = Assembly {
                 id: "test:assembly".into(),
@@ -2069,6 +2090,99 @@ mod data_tests {
                 assert!(s.dropped_stacks.is_empty(), "{id}");
             }
         });
+    }
+
+    /// `FillingBySpout`: the first assembly whose step the tank holds enough for, then the spout's
+    /// own recipes; an empty spout holds the item for any of them, and one with too little of a
+    /// step's fluid holds what it has no recipe of its own for.
+    #[test]
+    fn a_spout_fills_the_first_assembly_it_has_the_fluid_for() {
+        fluids(
+            "a_spout_fills_the_first_assembly_it_has_the_fluid_for",
+            |s| {
+                use create_engine::sequenced::{Assembly, Step};
+                // Dirt is grass by the spout's own recipe, with 100 of lava.
+                for (id, fluid, amount) in [
+                    ("test:water", Fluid::Water, 300),
+                    ("test:lava", Fluid::Lava, 500),
+                ] {
+                    let step = Step {
+                        kind: "create:filling".into(),
+                        with: None,
+                        fluid: Some((fluid.key().to_string(), amount)),
+                        keep_held: false,
+                        time: 0,
+                        made: None,
+                    };
+                    recipes::add_test_sequenced(Assembly {
+                        id: id.into(),
+                        ingredient: vec![DIRT.into(), HONEY.into()],
+                        transitional: BOTTLE.into(),
+                        steps: vec![step.clone(), step],
+                        loops: 1,
+                        results: Vec::new(),
+                    });
+                }
+                let tank = |fluid| {
+                    let spout = spout::Spout {
+                        fluid,
+                        ..Default::default()
+                    };
+                    with_world(|w| w.dims[0].spouts.insert(SPOUT, spout));
+                };
+                let run: [fn(&mut TestServer, &ItemStack) -> _; 2] = [over_a_belt, over_a_depot];
+                for over in run {
+                    for (item, fluid, amount, assembly, left_over) in [
+                        (DIRT, Fluid::Water, 1000, Some("test:water"), Some(700)),
+                        (DIRT, Fluid::Lava, 500, Some("test:lava"), Some(0)),
+                        // Too little for the step: its own recipe.
+                        (DIRT, Fluid::Lava, 499, None, Some(399)),
+                        (HONEY, Fluid::Milk, 1000, None, None),
+                    ] {
+                        tank(Some((fluid, amount)));
+                        let dirt = s.stack(item, 2);
+                        let made = over(s, &dirt);
+                        let case = format!("{item}, {amount} of {fluid:?}");
+                        assert_eq!(left(), left_over.unwrap_or(amount), "{case}");
+                        let Some((out, _)) = made else {
+                            assert_eq!(left_over, None, "{case}");
+                            continue;
+                        };
+                        let at = stacks::sequenced_progress(&out[0]).map(|p| p.id);
+                        assert_eq!(at.as_deref(), assembly, "{case}");
+                        let id = stacks::id(s, &out[0]);
+                        assert_eq!(
+                            id,
+                            if assembly.is_some() { BOTTLE } else { GRASS },
+                            "{case}"
+                        );
+                    }
+                }
+                for (fluid, amount) in [(Fluid::Lava, 499), (Fluid::Water, 299)] {
+                    tank(Some((fluid, amount)));
+                    let honey = s.stack(HONEY, 2);
+                    assert!(over_a_depot(s, &honey).is_none(), "{amount} of {fluid:?}");
+                    assert_eq!(left(), amount);
+                }
+                let mut item = belt::Item::new(HONEY, 1, 0, false);
+                for (fluid, waits) in [
+                    (None, true),
+                    (Some((Fluid::Lava, 499)), true),
+                    (Some((Fluid::Water, 1)), true),
+                    (Some((Fluid::Milk, 1000)), false),
+                ] {
+                    tank(fluid);
+                    let expected = match waits {
+                        true => belt::Process::Hold,
+                        false => belt::Process::Pass,
+                    };
+                    for locked in [false, true] {
+                        let held = spout_on_belt(&mut s.level(), SPOUT, &mut item, locked);
+                        assert_eq!(held, Some(expected.clone()), "{fluid:?}, held {locked}");
+                    }
+                }
+            },
+        );
     }
 
     /// `GenericItemEmptying.emptyItem` looks at the item alone too.

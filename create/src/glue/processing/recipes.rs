@@ -56,6 +56,9 @@ pub struct Recipes {
     pub filling: Vec<spout::Filling>,
     /// `create:sequenced_assembly`: steps the machines ask for first.
     pub sequenced: Vec<sequenced::Assembly>,
+    /// The steps of each of them as its file writes them, as JSON text, by the recipe's id
+    /// (`create::api::sequenced`).
+    pub sequenced_json: HashMap<String, Vec<String>>,
     /// `create:mechanical_crafting`, shaped.
     pub mechanical_crafting: Vec<MechanicalRecipe>,
     /// `create:sandpaper_polishing` (sand paper in a player's hands).
@@ -180,6 +183,7 @@ pub(crate) fn addon_basin_types() -> Vec<AddonBasinType> {
 /// Declares Create's recipe types and their serializers, which read a file as its JSON.
 pub fn register(r: &mut dyn crate::platform::Registrar) {
     super::addon_recipes::reset();
+    super::assembly_steps::reset();
     ADDON_BASIN_TYPES
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -279,6 +283,7 @@ pub fn install_empty() {
         emptying: Vec::new(),
         filling: Vec::new(),
         sequenced: Vec::new(),
+        sequenced_json: HashMap::new(),
         mechanical_crafting: Vec::new(),
         polishing: book(),
         firework_rockets: Vec::new(),
@@ -536,6 +541,7 @@ pub fn publish(host: &dyn ReloadContext) {
     mixing.extend(read_shapeless_mixing(host));
     let potions = read_potion_mixing(host);
     mixing.extend(potions);
+    let (sequenced, sequenced_json) = read_sequenced(host);
     let next = Recipes {
         milling,
         pressing,
@@ -559,7 +565,8 @@ pub fn publish(host: &dyn ReloadContext) {
         manual_application: read_application(host, "create:item_application", true),
         emptying: read_emptying(host),
         filling: read_filling(host),
-        sequenced: read_sequenced(host),
+        sequenced,
+        sequenced_json,
         mechanical_crafting: read_mechanical_crafting(host),
         polishing: read_book(host, "create:sandpaper_polishing"),
         firework_rockets: crafting_of(host, "minecraft:crafting_special_firework_rocket")
@@ -575,6 +582,22 @@ pub fn publish(host: &dyn ReloadContext) {
 /// of the tag's blocks, in the host's block order), which the game reads only in its own recipe
 /// types.
 pub(super) fn ingredient(host: &dyn ReloadContext, json: &Value) -> Option<Vec<String>> {
+    ingredient_of(host, json, |i| item_name(host, i))
+}
+
+/// [`ingredient`] on either side, its items named by `name`.
+fn ingredient_of<H>(
+    host: &H,
+    json: &Value,
+    name: impl Fn(crate::platform::ItemKey) -> String,
+) -> Option<Vec<String>>
+where
+    H: RecipesHost
+        + crate::platform::prelude::KeysHost
+        + crate::platform::prelude::BlockStatesHost
+        + crate::platform::prelude::TagsHost
+        + ?Sized,
+{
     if json["type"].as_str() == Some("neoforge:block_tag") {
         let tag = json["tag"].as_str()?;
         let items: Vec<String> = host
@@ -582,7 +605,7 @@ pub(super) fn ingredient(host: &dyn ReloadContext, json: &Value) -> Option<Vec<S
             .into_iter()
             .filter(|&b| crate::glue::block_in_tag(host.tags(), b, tag) == Some(true))
             .filter_map(|b| host.block_item(b))
-            .map(|i| item_name(host, i))
+            .map(name)
             .filter(|i| i != "minecraft:air")
             .collect();
         return (!items.is_empty()).then_some(items);
@@ -1124,62 +1147,187 @@ fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
 }
 
 /// `create:sequenced_assembly` (`SequencedAssemblyRecipeSerializer`): the starting items, the
-/// transitional item, each step's recipe type with a deployer's second ingredient or a spout's
-/// fluid, the loops (1 unset) and the weighted results.
-fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
-    use sequenced::{Assembly, Outcome, Step};
-    host.recipes_of_type("create:sequenced_assembly")
+/// transitional item, the steps ([`read_steps`]), the loops (1 unset) and the weighted results.
+/// With them, each recipe's steps as JSON text, by its id. A recipe Create refuses isn't loaded, and
+/// the log says why.
+fn read_sequenced(
+    host: &dyn ReloadContext,
+) -> (Vec<sequenced::Assembly>, HashMap<String, Vec<String>>) {
+    let mut texts = HashMap::new();
+    let read = host
+        .recipes_of_type("create:sequenced_assembly")
         .iter()
-        .filter_map(|r| {
-            let json = &*r.json;
-            let starting = ingredient(host, &json["ingredient"])?;
-            let transitional = json["transitional_item"]["id"]
-                .as_str()
-                .or_else(|| json["transitional_item"]["item"].as_str())?
-                .to_string();
-            let steps = json["sequence"]
-                .as_array()?
-                .iter()
-                .map(|step| {
-                    let ingredients = step["ingredients"].as_array();
-                    let second = ingredients.and_then(|i| i.get(1));
-                    let fluid = second
-                        .filter(|i| i.get("amount").is_some())
-                        .and_then(|i| recipe_ingredient(host, i));
-                    let with = second
-                        .filter(|i| i.get("amount").is_none())
-                        .and_then(|i| ingredient(host, i));
-                    Some(Step {
-                        kind: step["type"].as_str()?.to_string(),
-                        with,
-                        fluid: fluid.map(|(f, n)| (f.key(), n)),
-                        keep_held: step["keep_held_item"].as_bool().unwrap_or(false),
-                        time: step["processing_time"].as_i64().unwrap_or(0) as i32,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let results = json["results"]
-                .as_array()?
-                .iter()
-                .map(|o| {
-                    let stack = result(host, o)?;
-                    Some(Outcome {
-                        item: stack_name(host, &stack),
-                        count: stack.count().min(255) as u8,
-                        weight: o["chance"].as_f64().unwrap_or(1.0) as f32,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(Assembly {
-                id: r.id.clone(),
-                ingredient: starting,
-                transitional,
-                steps,
-                loops: json["loops"].as_u64().unwrap_or(1) as u32,
-                results,
+        .filter_map(|r| match read_assembly(host, &r.id, &r.json) {
+            Ok((assembly, steps)) => {
+                texts.insert(r.id.clone(), steps);
+                Some(assembly)
+            }
+            Err(why) => {
+                log::warn!("create: recipe `{}` isn't loaded: {why}", r.id);
+                None
+            }
+        })
+        .collect();
+    (read, texts)
+}
+
+/// The sequenced assembly `json` and its steps' JSON text, or why there is none.
+pub(super) fn read_assembly(
+    host: &dyn ReloadContext,
+    id: &str,
+    json: &Value,
+) -> Result<(sequenced::Assembly, Vec<String>), String> {
+    use sequenced::{Assembly, Outcome};
+    if let Some(kind) = unsupported_step(json) {
+        return Err(format!("`{kind}` is not supported in sequenced assembly"));
+    }
+    let written = json["sequence"].as_array().ok_or("it has no `sequence`")?;
+    let steps = read_steps(json, &OnServer(host)).ok_or("a step has no `type`")?;
+    let results = json["results"]
+        .as_array()
+        .ok_or("it has no `results`")?
+        .iter()
+        .map(|o| {
+            let stack = result(host, o).ok_or_else(|| format!("no item for the result {o}"))?;
+            Ok(Outcome {
+                item: stack_name(host, &stack),
+                count: stack.count().min(255) as u8,
+                weight: chance(o)
+                    .ok_or_else(|| format!("the `chance` {} isn't above 0", o["chance"]))?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let assembly = Assembly {
+        id: id.to_owned(),
+        ingredient: ingredient(host, &json["ingredient"])
+            .ok_or_else(|| format!("no item for the `ingredient` {}", json["ingredient"]))?,
+        transitional: result(host, &json["transitional_item"])
+            .map(|stack| stack_name(host, &stack))
+            .ok_or_else(|| {
+                let item = &json["transitional_item"];
+                format!("no item for the `transitional_item` {item}")
+            })?,
+        steps,
+        loops: loops(json)
+            .ok_or_else(|| format!("the `loops` {} isn't a whole number from 0", json["loops"]))?,
+        results,
+    };
+    Ok((assembly, written.iter().map(ToString::to_string).collect()))
+}
+
+/// A sequenced assembly's `loops`, 1 when it has none; None for what isn't a whole number from 0,
+/// whose file Create refuses (`ExtraCodecs.NON_NEGATIVE_INT`).
+fn loops(json: &Value) -> Option<u32> {
+    match &json["loops"] {
+        Value::Null => Some(1),
+        loops => loops
+            .as_u64()
+            .and_then(|n| i32::try_from(n).ok())
+            .map(i32::cast_unsigned),
+    }
+}
+
+/// The first recipe type in an assembly's `sequence` that isn't one of its steps'
+/// (`IAssemblyRecipe`).
+fn unsupported_step(json: &Value) -> Option<&str> {
+    json["sequence"]
+        .as_array()?
+        .iter()
+        .filter_map(|step| step["type"].as_str())
+        .find(|kind| !super::assembly_steps::known(kind))
+}
+
+/// How a side reads what a step's JSON names.
+trait StepReader {
+    /// An ingredient's items.
+    fn items(&self, json: &Value) -> Option<Vec<String>>;
+    /// A fluid ingredient, with its amount.
+    fn fluid(&self, json: &Value) -> Option<(tank::Ingredient, u32)>;
+    /// A result's item.
+    fn made(&self, json: &Value) -> Option<String>;
+}
+
+struct OnServer<'a>(&'a dyn ReloadContext);
+
+impl StepReader for OnServer<'_> {
+    fn items(&self, json: &Value) -> Option<Vec<String>> {
+        ingredient(self.0, json)
+    }
+    fn fluid(&self, json: &Value) -> Option<(tank::Ingredient, u32)> {
+        recipe_ingredient(self.0, json)
+    }
+    fn made(&self, json: &Value) -> Option<String> {
+        Some(stack_name(self.0, &result(self.0, json)?))
+    }
+}
+
+/// A client reads what a step is described by; what it makes isn't told there.
+struct OnClient<'a>(&'a dyn crate::platform::ClientHost);
+
+impl StepReader for OnClient<'_> {
+    fn items(&self, json: &Value) -> Option<Vec<String>> {
+        use crate::glue::names::Named as _;
+        ingredient_of(self.0, json, |i| i.name(self.0))
+    }
+    fn fluid(&self, json: &Value) -> Option<(tank::Ingredient, u32)> {
+        use crate::glue::names::Named as _;
+        let name = |f: crate::platform::FluidKey| Some(f.name(self.0)).filter(|n| !n.is_empty());
+        // A single player's server reads the same tags: what it learned stays when the client
+        // can't tell.
+        if let Some(tag) = json["tag"].as_str()
+            && read_tag(self.0.tags(), &name, tag).is_none()
+        {
+            let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
+            return Some((tank::Ingredient::Tag(tank::FluidTag::of(tag)), amount));
+        }
+        ingredient_with(json, |tag| {
+            read_tag(self.0.tags(), &name, tag).unwrap_or_default()
+        })
+    }
+    fn made(&self, _: &Value) -> Option<String> {
+        None
+    }
+}
+
+/// An assembly's steps: each its recipe type with a deployer's second ingredient, a spout's fluid
+/// (`getRequiredFluid`, the first of its ingredients that is one) and the first item it says it
+/// makes.
+fn read_steps(json: &Value, read: &dyn StepReader) -> Option<Vec<sequenced::Step>> {
+    let list = |step: &Value, key: &str| step[key].as_array().cloned().unwrap_or_default();
+    let is_fluid = |v: &Value| v.get("amount").is_some();
+    json["sequence"]
+        .as_array()?
+        .iter()
+        .map(|step| {
+            let (fluids, items): (Vec<Value>, Vec<Value>) =
+                list(step, "ingredients").into_iter().partition(is_fluid);
+            let made = list(step, "results").into_iter().find(|o| !is_fluid(o));
+            let fluid = fluids.first().and_then(|i| read.fluid(i));
+            Some(sequenced::Step {
+                kind: step["type"].as_str()?.to_string(),
+                // One with no items the game knows is one nothing is taken for.
+                with: items.get(1).map(|i| read.items(i).unwrap_or_default()),
+                fluid: fluid.map(|(f, n)| (f.key(), n)),
+                keep_held: step["keep_held_item"].as_bool().unwrap_or(false),
+                time: step["processing_time"].as_i64().unwrap_or(0) as i32,
+                made: made.and_then(|o| read.made(&o)),
             })
         })
         .collect()
+}
+
+/// A sequenced assembly's loops and steps, each with its JSON, as a client reads the file the
+/// server sent it; None for one the server doesn't load.
+pub(super) fn steps_on_client<'a>(
+    host: &dyn crate::platform::ClientHost,
+    json: &'a Value,
+) -> Option<(u32, Vec<(sequenced::Step, &'a Value)>)> {
+    if unsupported_step(json).is_some() {
+        return None;
+    }
+    let steps = read_steps(json, &OnClient(host))?;
+    let written = json["sequence"].as_array()?;
+    Some((loops(json)?, steps.into_iter().zip(written).collect()))
 }
 
 /// `create:mechanical_crafting`: a pattern of up to any size, its key, `accept_mirrored`, and
@@ -1518,6 +1666,7 @@ mod tests {
                     emptying: Vec::new(),
                     filling: Vec::new(),
                     sequenced: Vec::new(),
+                    sequenced_json: HashMap::new(),
                     mechanical_crafting: Vec::new(),
                     polishing: Book::default(),
                     firework_rockets: Vec::new(),

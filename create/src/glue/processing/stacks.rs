@@ -283,6 +283,18 @@ pub fn sequenced_of_components(nbt: &Compound) -> Option<create_engine::sequence
     Some(create_engine::sequenced::Progress { id, step })
 }
 
+/// The part of its assembly's steps a stack says is done (`SequencedAssembly.progress`), 0 without
+/// one.
+pub fn sequenced_fraction(stack: &ItemStack) -> f32 {
+    let Some(Tag::Compound(custom)) = stack
+        .components()
+        .and_then(|c| c.as_nbt().get(&CUSTOM_DATA.into()))
+    else {
+        return 0.0;
+    };
+    crate::glue::items::sequenced::progress(custom)
+}
+
 /// The stack marked with assembly `id` at `step` (`progress` the fraction of all its steps).
 pub fn set_sequenced_progress(stack: &mut ItemStack, id: &str, step: u32, progress: f32) {
     let c = sequenced_component(id, step, progress);

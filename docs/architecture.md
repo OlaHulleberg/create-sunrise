@@ -48,6 +48,8 @@ Core glue modules:
 | `glue/fluids/heaters.rs` | Other mods' blocks registered with `create::api::boiler::register_heater`: asked for their heat when a boiler reads its heat, before Create's burner rule and the passive tag (`BoilerHeater.REGISTRY`). |
 | `glue/processing/addon_recipes.rs` | `create::api::recipes`: the recipe types of addons' own machines, recipes made from other types' for the saw and deployer as data loads, and addons' answers to a deployer's search ([addon-recipes.md](addon-recipes.md)). |
 | `glue/packages/unpacking.rs` | Other mods' blocks registered with `create::api::packages::register_unpacking`: asked by the packager in front of them in place of putting the items in ([addon-packages.md](addon-packages.md)). |
+| `glue/processing/sequenced_api.rs` | `create::api::sequenced`: the step an item is at for an addon's machine, and what running it makes ([addon-sequenced-assembly.md](addon-sequenced-assembly.md)). |
+| `glue/processing/assembly_steps.rs` | The recipe types a sequenced assembly's steps may have: Create's four, and those registered with `create::api::sequenced::register_step_type` (`IAssemblyRecipe`). A client writes the steps before an item in its tooltip (`SequencedAssemblyRecipe.addToTooltip`) from the recipes `datapack_sync` has the server send it. |
 | `glue/processing/addon.rs` | Other mods' blocks registered with `create::api::processing::register_belt_processing`: asked about the item on the belt segment or depot two below them after Create's own machines, and their answers applied as Create's `TransportedResult`. |
 
 ## Subsystems
