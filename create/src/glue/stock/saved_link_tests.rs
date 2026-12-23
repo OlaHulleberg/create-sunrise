@@ -1,4 +1,5 @@
 use super::*;
+use crate::glue::contraptions::actors;
 use crate::glue::entity_data::{self, join};
 use crate::glue::kinetics::{kind, register_kinetics};
 use crate::glue::trains::test_server::{TestServer, isolated_assembly};
@@ -190,6 +191,10 @@ fn stands(net: Network) -> bool {
     all[0]
 }
 
+fn ride(from: [i32; 3]) -> Ride {
+    Ride { from, id: Some(1) }
+}
+
 /// `linkRemoved`.
 #[test]
 fn a_network_goes_with_its_last_link() {
@@ -249,7 +254,7 @@ fn a_network_outlives_links_unloaded_riding_or_in_another_level() {
             let claims: [(usize, Claim); 4] = [
                 (0, |n, p| n.unloaded.entry(NET).or_default().push(p)),
                 (1, |n, p| n.unloaded.entry(NET).or_default().push(p)),
-                (1, |n, p| n.riding.entry(NET).or_default().push(p)),
+                (1, |n, p| n.riding.add(NET, ride(p))),
                 (1, |n, p| {
                     let network = Some(NET);
                     n.links.insert(p, Link { network, power: 0 });
@@ -267,7 +272,7 @@ fn a_network_outlives_links_unloaded_riding_or_in_another_level() {
                 assert!(stands(NET));
                 with(dim, |n| {
                     n.unloaded.clear();
-                    n.riding.clear();
+                    n.riding = Riding::default();
                     n.links.clear();
                 });
             }
@@ -350,19 +355,18 @@ fn only_a_network_there_is_can_be_locked() {
         assert_eq!(owner_of(NET), None);
         for riding in [false, true] {
             with(1, |n| {
-                let places = if riding {
-                    &mut n.riding
+                if riding {
+                    n.riding.add(NET, ride(POS));
                 } else {
-                    &mut n.unloaded
-                };
-                places.insert(NET, vec![POS]);
+                    n.unloaded.insert(NET, vec![POS]);
+                }
             });
             assert_eq!(may_administrate(0, POS, player), (true, true));
             set_locked(0, POS, player, true);
             assert!(is_locked(0, POS));
             OWNERS.with_borrow_mut(HashMap::clear);
             with(1, |n| {
-                n.riding.clear();
+                n.riding = Riding::default();
                 n.unloaded.clear();
             });
         }
@@ -472,12 +476,9 @@ fn empty() -> (Option<Network>, String, usize) {
 fn network_saved(net: Network) -> bool {
     let n = with(0, |n| {
         let links = n.links.iter().filter_map(|(p, l)| Some((*p, l.network?)));
-        let riding = n.riding.iter();
         LevelNetworks::<Key> {
             links: links.collect(),
-            riding: riding
-                .flat_map(|(net, l)| l.iter().map(|p| (*p, *net)))
-                .collect(),
+            riding: n.riding.iter().collect(),
             ..LevelNetworks::default()
         }
     });
@@ -658,16 +659,66 @@ fn link_on(net: Network, s: &mut TestServer, pos: [i32; 3]) {
     tick(s);
 }
 
-/// A structure takes the link at [`POS`] and has nowhere to set it down.
-fn lost_riding(s: &mut TestServer) {
-    link_on(NET, s, POS);
-    owned(NET, s);
-    let mut carried = Compound::new();
-    Stock.carry_begin(&mut s.level(), &[POS].into());
-    Stock.carry_out(&mut s.level(), POS, Block::StockLink, &mut carried);
+/// The structure `key` takes the link at [`POS`].
+fn takes(s: &mut TestServer, key: [i32; 3]) {
+    actors::carry_storage(&mut s.level(), key, POS, &[([0; 3], 0)]);
     write(s, POS, LINK, AIR, COMMAND);
     tick(s);
-    assert!(Stock.carry_drops(&s.level(), &carried).is_empty());
+    assert!(actors::has_test_held(0, key));
+}
+
+/// The structure `key` sets its link down at `to`, where there may be no room.
+fn lands(s: &mut TestServer, key: [i32; 3], to: [i32; 3], room: bool) {
+    if room {
+        s.place(to, LINK);
+    }
+    actors::release_storage(&mut s.level(), key, |_| to, |_| room);
+    if room {
+        notice(s, to, AIR, LINK, BY_HAND);
+    }
+    tick(s);
+    assert_eq!(network_of(to), room.then_some(NET));
+}
+
+const ONE: [i32; 3] = [100, 64, 0];
+const TWO: [i32; 3] = [101, 64, 0];
+
+/// Two structures built at one place each take a link of the network there.
+#[test]
+fn a_network_outlives_each_link_taken_from_one_place() {
+    in_world("a_network_outlives_each_link_taken_from_one_place", |s| {
+        let (here, there) = ([7, 64, 4], [9, 64, 4]);
+        // The second is set with its data, or by a player.
+        for by_hand in [false, true] {
+            link_on(NET, s, POS);
+            owned(NET, s);
+            takes(s, ONE);
+            if by_hand {
+                write(s, POS, AIR, LINK, BY_HAND);
+                JOINS.with_borrow_mut(|j| j.push((0, Some(NET), POS, 8)));
+                tick(s);
+            } else {
+                link_on(NET, s, POS);
+            }
+            takes(s, TWO);
+            assert_eq!(with(0, |n| n.riding.count(NET)), 2);
+            lands(s, TWO, there, true);
+            write(s, there, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(stands(NET), "the first one rides");
+            // One more set there and broken changes nothing.
+            link_on(NET, s, POS);
+            write(s, POS, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(stands(NET), "the first one rides");
+            lands(s, ONE, here, true);
+            assert!(stands(NET));
+            assert_eq!(with(0, |n| n.unloaded_links(NET)), 0);
+            write(s, here, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(!stands(NET));
+        }
+    });
 }
 
 /// `Contraption.addBlocksToWorld` drops one that finds no room without `destroy`: its network keeps
@@ -676,30 +727,38 @@ fn lost_riding(s: &mut TestServer) {
 fn a_link_that_can_t_land_is_let_go_where_it_was_taken() {
     in_world("a_link_that_can_t_land_is_let_go_where_it_was_taken", |s| {
         let elsewhere = [7, 64, 4];
-        lost_riding(s);
-        link_on(NET, s, elsewhere);
-        write(s, elsewhere, LINK, AIR, BY_HAND);
-        link_on(NEW, s, POS);
-        write(s, POS, LINK, AIR, BY_HAND);
-        tick(s);
-        assert!(stands(NET), "as in Create");
-        DIRTY.set(false);
-        link_on(NET, s, POS);
-        assert!(DIRTY.get());
-        assert_eq!(with(0, |n| n.unloaded_links(NET)), 0);
-        write(s, POS, LINK, AIR, BY_HAND);
-        tick(s);
-        assert!(!stands(NET));
-
-        // Tuned by hand it is the same.
-        lost_riding(s);
-        write(s, POS, AIR, LINK, BY_HAND);
-        JOINS.with_borrow_mut(|j| j.push((0, Some(NET), POS, 8)));
-        tick(s);
-        assert_eq!(owner_of(NET).unwrap().owner, Some(7));
-        write(s, POS, LINK, AIR, BY_HAND);
-        tick(s);
-        assert!(!stands(NET));
+        for by_hand in [false, true] {
+            link_on(NET, s, POS);
+            owned(NET, s);
+            takes(s, ONE);
+            link_on(NET, s, POS);
+            takes(s, TWO);
+            lands(s, ONE, elsewhere, false);
+            link_on(NET, s, elsewhere);
+            write(s, elsewhere, LINK, AIR, BY_HAND);
+            link_on(NEW, s, POS);
+            write(s, POS, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(stands(NET), "as in Create");
+            assert_eq!(with(0, |n| n.unloaded_links(NET)), 2);
+            DIRTY.set(false);
+            if by_hand {
+                write(s, POS, AIR, LINK, BY_HAND);
+                JOINS.with_borrow_mut(|j| j.push((0, Some(NET), POS, 8)));
+                tick(s);
+            } else {
+                link_on(NET, s, POS);
+            }
+            assert!(DIRTY.get());
+            assert_eq!(with(0, |n| n.unloaded_links(NET)), 1);
+            write(s, POS, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(stands(NET), "the other one rides");
+            lands(s, TWO, elsewhere, true);
+            write(s, elsewhere, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(!stands(NET));
+        }
     });
 }
 
@@ -709,7 +768,19 @@ fn networks_come_back_over_a_restart() {
         use crate::platform::prelude::ConfigServerHost as _;
         assert!(s.world_dir().is_some());
         let (far, alone) = ([40, 64, 4], 6);
-        lost_riding(s);
+        link_on(NET, s, POS);
+        owned(NET, s);
+        for key in [ONE, TWO] {
+            link_on(NET, s, POS);
+            takes(s, key);
+        }
+        lands(s, ONE, far, false);
+        // One of a version that gave a ride no number.
+        let old = Ride {
+            from: POS,
+            id: Some(0),
+        };
+        with(0, |n| n.riding.add(NET, old));
         let lost = Ownership {
             owner: Some(8),
             locked: true,
@@ -718,16 +789,125 @@ fn networks_come_back_over_a_restart() {
         with(1, |n| {
             n.unloaded.insert(NET, vec![far]);
         });
+        let rides = || {
+            let mut rides: Vec<_> = with(0, |n| n.riding.iter().collect());
+            rides.sort_unstable();
+            rides
+        };
+        let before = rides();
+        assert_eq!(before.len(), 3);
         level_save(&mut s.level());
         assert!(!DIRTY.get());
         Stock.world_closed();
         assert!(owner_of(NET).is_none());
         assert!(level_load(&mut s.level()));
-        assert_eq!(with(0, |n| n.riding.clone()), [(NET, vec![POS])].into());
+        assert_eq!(rides(), before);
         assert_eq!(with(1, |n| n.unloaded.clone()), [(NET, vec![far])].into());
         assert_eq!(owner_of(NET).unwrap().owner, Some(7));
         assert_eq!(owner_of(alone), Some(lost));
+
+        // Each still ends its own: the one lost, one that rides, the older one.
+        link_on(NET, s, POS);
+        assert_eq!(rides().len(), 2);
+        lands(s, TWO, [7, 64, 4], true);
+        assert_eq!(rides(), [(old, NET)]);
+        let from = Tag::compound([
+            ("Pos", Tag::IntArray(POS.to_vec())),
+            ("Dim", Tag::String("minecraft:overworld".into())),
+        ]);
+        let mut carried = data(s, Block::StockLink, NET);
+        carried.insert(FROM.into(), from);
+        DIRTY.set(false);
+        Stock.carry_lost(&carried);
+        assert!(DIRTY.get());
+        assert_eq!(rides()[0].0.id, None);
     });
+}
+
+fn nether(s: &mut TestServer) -> ServerLevel<'_> {
+    use crate::platform::{DimensionKey, LevelRef};
+    s.nether = true;
+    let mut lv = s.level_as(1, "minecraft:the_nether");
+    lv.level = LevelRef::new(lv.level.epoch(), DimensionKey::NETHER);
+    note_level(lv.level, 1);
+    lv
+}
+
+/// The overworld ticks before the Nether reads what `/clone .. move` put there.
+#[test]
+fn a_network_waits_for_its_link_to_come_into_another_level() {
+    in_world(
+        "a_network_waits_for_its_link_to_come_into_another_level",
+        |s| {
+            let to = [20, 64, 4];
+            let link = states::id_or_none(s.state(LINK));
+            let air = states::id_or_none(s.state(AIR));
+            for (saved, by_hand) in [(false, false), (true, false), (false, true)] {
+                link_on(NET, s, POS);
+                owned(NET, s);
+                if !by_hand {
+                    let data = data(s, Block::StockLink, NET);
+                    entity_data::merged(&nether(s), to, Block::StockLink, &data);
+                } else {
+                    JOINS.with_borrow_mut(|j| j.push((1, Some(NET), to, 8)));
+                }
+                s.place(to, LINK);
+                Stock.block_changed(1, to, air, link, COMMAND);
+                write(s, POS, LINK, AIR, COMMAND);
+                if saved {
+                    OWNERS.with_borrow_mut(HashMap::clear);
+                    Stock.world_save_start(&mut s.level());
+                    Stock.world_closed();
+                    assert!(level_load(&mut s.level()));
+                    LOADED.set(true);
+                    let there = with(1, |n| n.unloaded.clone());
+                    assert_eq!(there, [(NET, vec![to])].into());
+                    assert!((0..2).any(|dim| with(dim, |n| n.promises.contains_key(&NET))));
+                    owned(NET, s);
+                } else {
+                    tick(s);
+                }
+                assert!(stands(NET));
+
+                if by_hand {
+                    let joins = JOINS.with_borrow_mut(std::mem::take);
+                    let (_, net, pos, _) = joins[0];
+                    with(1, |n| n.links.get_mut(&pos).unwrap().network = net);
+                } else {
+                    entity_data::load(&mut nether(s), [1, 0], false);
+                }
+                tick(s);
+                assert!(stands(NET));
+                assert!(UNLINKED.with_borrow(Vec::is_empty));
+                s.place(to, AIR);
+                Stock.block_changed(1, to, link, air, COMMAND);
+                tick(s);
+                assert!(!stands(NET));
+            }
+
+            // One that goes again before it is read.
+            link_on(NET, s, POS);
+            owned(NET, s);
+            let own = data(s, Block::StockLink, NET);
+            entity_data::merged(&nether(s), to, Block::StockLink, &own);
+            Stock.block_changed(1, to, air, link, COMMAND);
+            write(s, POS, LINK, AIR, COMMAND);
+            tick(s);
+            assert!(stands(NET));
+            Stock.block_changed(1, to, link, air, COMMAND);
+            tick(s);
+            assert!(!stands(NET));
+
+            // One that waits for another network keeps none but that.
+            link_on(NET, s, POS);
+            owned(NET, s);
+            let data = data(s, Block::StockLink, NEW);
+            entity_data::merged(&nether(s), to, Block::StockLink, &data);
+            write(s, POS, LINK, AIR, COMMAND);
+            tick(s);
+            assert!(!stands(NET));
+        },
+    );
 }
 
 /// `Contraption.addBlock` reads every block entity before any block goes.

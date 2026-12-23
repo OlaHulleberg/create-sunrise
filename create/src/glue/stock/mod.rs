@@ -53,7 +53,7 @@ use create_engine::pos::{saturating_add as add, saturating_sub as sub};
 use create_engine::steam::Face;
 use create_engine::stock::{
     self as st, InventoryId, LevelNetworks, Network, Order, OrderData, Ownership, Panel, PanelPos,
-    Promises, RequestType, Requester, SavedNetwork, Source, Summary, Trigger,
+    Promises, RequestType, Requester, Ride, Riding, SavedNetwork, Source, Summary, Trigger,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -191,9 +191,9 @@ struct Net {
     last: HashMap<[i32; 3], Summary<Key>>,
     /// Links in columns not loaded, by network (`getUnloadedLinkCount`).
     unloaded: HashMap<Network, Vec<[i32; 3]>>,
-    /// Where links riding a moving structure were taken from, by network: unloaded too, as
-    /// `LinkBehaviour.unload` without `destroy` leaves them in `LogisticsNetwork.totalLinks`.
-    riding: HashMap<Network, Vec<[i32; 3]>>,
+    /// Links a moving structure took from here: unloaded too, as `LinkBehaviour.unload` without
+    /// `destroy` leaves them in `LogisticsNetwork.totalLinks`.
+    riding: Riding,
     /// Columns or the saved networks came in: `unloaded` may name links that are loaded.
     rejoin: bool,
     /// Links and requesters whose neighbours changed.
@@ -293,11 +293,7 @@ fn link_replaced(dim: usize, pos: [i32; 3], old: Option<Block>, new: Option<Bloc
 impl Net {
     /// `getUnloadedLinkCount`.
     fn unloaded_links(&self, net: Network) -> usize {
-        [&self.unloaded, &self.riding]
-            .iter()
-            .filter_map(|m| m.get(&net))
-            .map(Vec::len)
-            .sum()
+        self.unloaded.get(&net).map_or(0, Vec::len) + self.riding.count(net)
     }
 
     /// The network of the link at `pos` whose data was not read yet: the only one naming the place.
@@ -313,16 +309,18 @@ impl Net {
         self.unloaded_links(net) > 0 || self.links.values().any(|l| l.network == Some(net))
     }
 
-    /// The link at `pos` is on `net`, whose unloaded and riding links from there it stands for
+    /// The link at `pos` is on `net`, whose unloaded and lost links from there it stands for
     /// (`totalLinks` has a place once). Whether it was an unloaded one.
     fn link_back(&mut self, net: Network, pos: [i32; 3]) -> bool {
-        let taken = |places: &mut HashMap<Network, Vec<[i32; 3]>>| {
-            let links = places.get_mut(&net)?;
-            let i = links.iter().position(|p| *p == pos)?;
-            Some(links.swap_remove(i))
+        self.riding.stands(net, pos);
+        let Some(links) = self.unloaded.get_mut(&net) else {
+            return false;
         };
-        taken(&mut self.riding);
-        taken(&mut self.unloaded).is_some()
+        let Some(i) = links.iter().position(|p| *p == pos) else {
+            return false;
+        };
+        links.swap_remove(i);
+        true
     }
 
     /// The `block` at `pos` is gone, with what was kept for it; `drops`: what it held is dropped.
@@ -473,19 +471,47 @@ fn note_unlinked(net: Network) {
     UNLINKED.with_borrow_mut(|u| u.push(net));
 }
 
+/// The network of a link's saved data.
+fn network_in(link: &Compound) -> Option<Network> {
+    st::network_from_ints(&ints(link.get(&"Freq".into())))
+}
+
+/// Links that stand on a network their level was not told of yet, with their level: their data waits
+/// for its next tick (`/clone` into another level), or they were placed in this one.
+fn coming_links() -> Vec<(usize, [i32; 3], Network)> {
+    let mut coming = Vec::new();
+    super::entity_data::each_unread(Block::StockLink, |dim, pos, fields| {
+        let link = list(fields, SAVED[0].1);
+        coming.extend(link.first().and_then(network_in).map(|net| (dim, pos, net)));
+    });
+    JOINS.with_borrow(|j| {
+        let joining = j
+            .iter()
+            .filter_map(|(dim, net, pos, _)| Some((*dim, *pos, (*net)?)));
+        coming.extend(joining.filter(|(dim, pos, _)| with(*dim, |n| n.links.contains_key(pos))));
+    });
+    coming
+}
+
 /// Whether any level has a link on `net`.
 fn has_link(net: Network) -> bool {
     STOCK.with_borrow(|s| s.iter().flatten().any(|n| n.links_to(net)))
 }
 
 /// `linkRemoved`: a network goes with its last link, and its owner, lock and promises with it.
-/// Links lost without being destroyed end none: worlds of 0.2.0 may have them back.
+/// Links lost without being destroyed end none: worlds of 0.2.0 may have them back. One a link is
+/// still to join waits for that.
 fn end_unlinked() {
-    if !LOADED.get() {
+    if !LOADED.get() || UNLINKED.with_borrow(Vec::is_empty) {
         return;
     }
+    let coming = coming_links();
     for net in UNLINKED.take() {
         if has_link(net) {
+            continue;
+        }
+        if coming.iter().any(|(_, _, joins)| *joins == net) {
+            UNLINKED.with_borrow_mut(|u| u.push(net));
             continue;
         }
         OWNERS.with_borrow_mut(|o| o.remove(&net));
@@ -1253,10 +1279,16 @@ impl Subsystem for Stock {
             let network = n.links.get(&pos).and_then(|l| l.network);
             n.removed(pos, block, false);
             if let Some(net) = network {
-                n.riding.entry(net).or_default().push(pos);
+                let id = super::contraptions::kept::new_id();
+                let ride = Ride {
+                    from: pos,
+                    id: Some(id),
+                };
+                n.riding.add(net, ride);
                 let from = Tag::compound([
                     ("Pos", Tag::IntArray(pos.to_vec())),
                     ("Dim", Tag::String(lv.dimension.into())),
+                    (RIDE, Tag::Long(id)),
                 ]);
                 out.insert(FROM.into(), from);
             }
@@ -1281,22 +1313,13 @@ impl Subsystem for Stock {
         }
         with(lv.dim, |n| n.removed(pos, block, true));
         chunk_load(lv, &super::entity_data::join(data, pos, "Pos", &SAVED));
-        let network = with(lv.dim, |n| {
-            n.placed(pos, block);
-            n.links.get(&pos).and_then(|l| l.network)
-        });
-        if let Some(Tag::Compound(from)) = data.get(&FROM.into())
-            && let (Some(net), Some(at)) = (network, pos_of(from))
-            && let Some(dim) = level_index(&text(from.get(&"Dim".into())))
-        {
-            with(dim, |n| {
-                if let Some(links) = n.riding.get_mut(&net)
-                    && let Some(i) = links.iter().position(|p| *p == at)
-                {
-                    links.remove(i);
-                }
-            });
-        }
+        with(lv.dim, |n| n.placed(pos, block));
+        ride_ends(data, Riding::landed);
+    }
+
+    /// `addBlocksToWorld` destroys no block entity it has no room for: the network of a link stays.
+    fn carry_lost(&self, data: &Compound) {
+        ride_ends(data, Riding::lost);
     }
 
     /// What lay on a cloth that could not go back, a ticker's payments and categories, and a
@@ -2778,8 +2801,11 @@ fn set_requester(
 }
 
 const KEY: &str = "create_stock";
-/// Where a link riding a moving structure was taken from ([`Net::riding`]).
+/// Where a link riding a moving structure was taken from ([`Net::riding`]), and its [`Ride::id`].
 const FROM: &str = "StockLinkFrom";
+const RIDE: &str = "Ride";
+/// In a saved [`Ride`]: its link found no room to land.
+const LOST: &str = "Lost";
 /// The column lists an older version kept and the block entity keys their entries are now.
 static SAVED: [(&str, &str); 4] = [
     ("links", "StockLink"),
@@ -2803,6 +2829,31 @@ fn saved_of(block: Block) -> &'static [(&'static str, &'static str)] {
 /// Which of [`CLOTHS`] `block` keeps.
 fn cloths_of(block: Block) -> &'static [(&'static str, &'static str)] {
     if shop::is_cloth(block) { &CLOTHS } else { &[] }
+}
+
+/// The [`Ride`] in `tag`.
+fn ride_of(tag: &Compound) -> Option<Ride> {
+    let id = match tag.get(&RIDE.into()) {
+        Some(Tag::Long(id)) => *id,
+        _ => 0,
+    };
+    let id = (!tag.contains_key(&LOST.into())).then_some(id);
+    Some(Ride {
+        from: pos_of(tag)?,
+        id,
+    })
+}
+
+/// The ride of the link a structure took as `data` ends as `how` says, in the level it was taken in.
+fn ride_ends(data: &Compound, how: fn(&mut Riding, Network, Ride) -> bool) {
+    if let Some(Tag::Compound(from)) = data.get(&FROM.into())
+        && let Some(net) = list(data, SAVED[0].1).first().and_then(network_in)
+        && let (Some(ride), Some(dim)) =
+            (ride_of(from), level_index(&text(from.get(&"Dim".into()))))
+        && with(dim, |n| how(&mut n.riding, net, ride))
+    {
+        mark_dirty();
+    }
 }
 
 fn freq(net: Option<Network>) -> Tag {
@@ -2972,11 +3023,10 @@ fn ticker_of(host: &dyn crate::platform::Host, c: &Compound) -> Ticker {
 fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
     let host: &dyn crate::platform::Host = &*lv.host;
     let now = now(lv);
-    let net_of = |c: &Compound| st::network_from_ints(&ints(c.get(&"Freq".into())));
     with(lv.dim, |n| {
         for c in list(data, "links") {
             let Some(pos) = pos_of(&c) else { continue };
-            let network = net_of(&c);
+            let network = network_in(&c);
             n.rejoin = true;
             let mut was = n.links.get(&pos).and_then(|l| l.network);
             if network.is_some_and(|net| n.link_back(net, pos)) {
@@ -3012,7 +3062,7 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
             n.requesters.insert(
                 pos,
                 Req {
-                    network: net_of(&c),
+                    network: network_in(&c),
                     r: Requester {
                         order,
                         address: text(c.get(&"EncodedAddress".into())),
@@ -3128,18 +3178,16 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
         let Some(id) = st::network_from_ints(&ints(c.get(&"Id".into()))) else {
             continue;
         };
-        let places = |key| {
-            list(&c, key)
-                .iter()
-                .filter_map(|l| {
-                    let dim = match l.get(&"Dim".into()) {
-                        Some(Tag::String(d)) => level_index(&d.to_string_lossy())?,
-                        _ => 0,
-                    };
-                    Some((dim, pos_of(l)?))
-                })
-                .collect::<Vec<_>>()
+        let dim_of = |l: &Compound| match l.get(&"Dim".into()) {
+            Some(Tag::String(d)) => level_index(&d.to_string_lossy()),
+            _ => Some(0),
         };
+        let links = list(&c, "Links");
+        let links = links.iter().filter_map(|l| Some((dim_of(l)?, pos_of(l)?)));
+        let riding = list(&c, "Riding");
+        let riding = riding
+            .iter()
+            .filter_map(|l| Some((dim_of(l)?, ride_of(l)?)));
         let promises = match c.get(&"Promises".into()) {
             Some(Tag::Compound(q)) => list(q, "List"),
             _ => Vec::new(),
@@ -3164,23 +3212,26 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
         };
         saved.push(SavedNetwork {
             id,
-            links: places("Links"),
-            riding: places("Riding"),
+            links: links.collect(),
+            riding: riding.collect(),
             promises,
             ownership,
         });
     }
     let levels = saved
         .iter()
-        .flat_map(|n| n.links.iter().chain(&n.riding).map(|l| l.0 + 1))
+        .flat_map(|n| {
+            let links = n.links.iter().map(|l| l.0);
+            links.chain(n.riding.iter().map(|r| r.0)).map(|dim| dim + 1)
+        })
         .max()
         .unwrap_or(1)
         .max(3);
     let (levels, owners) = st::load_networks(&saved, levels, now);
     for (dim, level) in levels.into_iter().enumerate() {
         with(dim, |n| {
-            for (pos, net) in level.riding {
-                n.riding.entry(net).or_default().push(pos);
+            for (ride, net) in level.riding {
+                n.riding.add(net, ride);
             }
             for (pos, net) in level.links {
                 if !n.links.contains_key(&pos) {
@@ -3198,7 +3249,9 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
 /// The networks as `LogisticsNetworkSavedData.save` writes them, every level's links (loaded
 /// or not) and promises.
 fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
+    let coming = coming_links();
     let count = STOCK.with_borrow(|s| s.as_ref().map_or(0, Vec::len));
+    let count = coming.iter().map(|l| l.0 + 1).fold(count, usize::max);
     let levels: Vec<LevelNetworks<Key>> = (0..count)
         .map(|dim| {
             with(dim, |n| {
@@ -3210,14 +3263,12 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
                 for (net, list) in &n.unloaded {
                     links.extend(list.iter().map(|p| (*p, *net)));
                 }
-                let riding = n.riding.iter();
-                let riding = riding
-                    .flat_map(|(net, list)| list.iter().map(|p| (*p, *net)))
-                    .collect();
+                let coming = coming.iter().filter(|l| l.0 == dim);
+                links.extend(coming.map(|(_, pos, net)| (*pos, *net)));
                 let promises = n.promises.iter().map(|(k, p)| (*k, p.clone())).collect();
                 LevelNetworks {
                     links,
-                    riding,
+                    riding: n.riding.iter().collect(),
                     promises,
                 }
             })
@@ -3227,18 +3278,25 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
     let list = st::save_networks(&levels, &owners, now)
         .into_iter()
         .map(|n| {
-            let places = |list: &[(usize, [i32; 3])]| {
-                let place = |(dim, pos): &(usize, [i32; 3])| {
-                    let mut c = vec![("Pos", Tag::IntArray(pos.to_vec()))];
-                    if *dim != 0
-                        && let Some(name) = level_id(*dim)
-                    {
-                        c.push(("Dim", Tag::String(name.as_str().into())));
-                    }
-                    Tag::compound(c)
-                };
-                Tag::List(list.iter().map(place).collect())
+            let place = |dim: usize, pos: [i32; 3]| {
+                let mut c = vec![("Pos", Tag::IntArray(pos.to_vec()))];
+                if dim != 0
+                    && let Some(name) = level_id(dim)
+                {
+                    c.push(("Dim", Tag::String(name.as_str().into())));
+                }
+                c
             };
+            let links = n.links.iter();
+            let links = links.map(|(dim, pos)| Tag::compound(place(*dim, *pos)));
+            let riding = n.riding.iter().map(|(dim, ride)| {
+                let mut c = place(*dim, ride.from);
+                c.push(
+                    ride.id
+                        .map_or((LOST, Tag::Byte(1)), |id| (RIDE, Tag::Long(id))),
+                );
+                Tag::compound(c)
+            });
             let promises = n
                 .promises
                 .iter()
@@ -3258,8 +3316,8 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
             let mut c = vec![
                 ("Id", uuid_tag(n.id)),
                 ("Promises", Tag::compound([("List", Tag::List(promises))])),
-                ("Links", places(&n.links)),
-                ("Riding", places(&n.riding)),
+                ("Links", Tag::List(links.collect())),
+                ("Riding", Tag::List(riding.collect())),
                 ("Locked", Tag::IntArray(vec![i32::from(n.ownership.locked)])),
             ];
             if let Some(owner) = n.ownership.owner {

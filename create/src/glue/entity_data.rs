@@ -688,6 +688,17 @@ pub fn unread(dim: usize, pos: [i32; 3]) -> bool {
     })
 }
 
+/// Gives `f` the level, position and fields of each `block` that loaded data nothing read yet.
+pub fn each_unread(block: Block, mut f: impl FnMut(usize, [i32; 3], &Compound)) {
+    PENDING.with_borrow(|p| {
+        for (level, pos, record, _) in p.iter().filter(|(_, _, r, _)| r.block == block) {
+            if let Some(dim) = super::world::level_of(*level) {
+                f(dim, *pos, &record.fields);
+            }
+        }
+    });
+}
+
 /// Whether the data a block entity at `pos` of level `dim` loaded names `key`; None once it is read.
 pub fn unread_names(dim: usize, pos: [i32; 3], key: &str) -> Option<bool> {
     PENDING.with_borrow(|p| {

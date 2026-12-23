@@ -465,6 +465,8 @@ pub(in crate::glue) struct TestServer {
     containers: HashSet<[i32; 3]>,
     /// Cells whose block entity the host doesn't show ([`Self::pot`]).
     hidden_entities: HashSet<[i32; 3]>,
+    /// The block entities marked for their chunk's next save.
+    pub(in crate::glue) set_changed: Vec<[i32; 3]>,
     /// The columns sent whole again.
     pub(in crate::glue) resent: Vec<[i32; 2]>,
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
@@ -676,6 +678,7 @@ impl TestServer {
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
             hidden_entities: HashSet::new(),
+            set_changed: Vec::new(),
             resent: Vec::new(),
             whole_transactions: false,
             keep_entities_of_same_block: false,
@@ -3358,8 +3361,9 @@ impl BlockEntitiesBackendMut for TestServer {
 
     fn block_entity_set_changed(
         &mut self,
-        _: BlockEntityRef,
+        entity: BlockEntityRef,
     ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.set_changed.push(entity.fields().position);
         Ok(true)
     }
 

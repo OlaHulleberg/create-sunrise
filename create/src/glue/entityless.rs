@@ -95,12 +95,14 @@ fn give(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) -> bool {
             return false;
         }
     }
-    let given = lv.host.block_entity(lv.level, pos).is_some();
-    if given {
-        super::stock::has_entity(lv.dim, pos, block);
-        with_world(|w| w.mark_unsaved(lv.dim, pos));
-    }
-    given
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return false;
+    };
+    // The game may unload the column before it saves it for the write alone.
+    let _ = entity.set_changed(&mut *lv.host);
+    super::stock::has_entity(lv.dim, pos, block);
+    with_world(|w| w.mark_unsaved(lv.dim, pos));
+    true
 }
 
 #[cfg(test)]
@@ -150,6 +152,7 @@ mod tests {
                     (requester, s.state(REQUESTER)),
                 ];
                 assert_eq!(written, want);
+                assert_eq!(s.set_changed, [link, requester]);
                 for pos in [link, requester] {
                     let lv = s.level();
                     assert!(lv.host.block_entity(lv.level, pos).is_some());
