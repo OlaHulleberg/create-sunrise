@@ -9,6 +9,61 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
+
+An addon's item use was asked only where Create's own client sent the click, and never on a train. Played with a throwaway addon that logs each call and does what a file tells it, in survival with full health, in single player and on a
+dedicated server with a joined client. Scripts in `/root/orch/rig-use`; items counted by id.
+
+| Case | Result, the same in both modes |
+| --- | --- |
+| 17 kinds of blocks on a bearing (stone, casing, drill, deployer, depot, seat, chest, lever, trapdoor, contraption controls, an addon's actor, an addon's block with a click, furnace, funnel, bell, campfire, train controls), the callback returns true | asked once on each, nothing else happens, the hand is kept |
+| The same 17 kinds, the callback returns false, each clicked with cobblestone first | asked once on each, then what a click with cobblestone does: the seat takes the player, the chest opens, the controls go off or on once a click, the addon's block gets its click, deployer and depot swap items; the rest do nothing and the hand is kept |
+| A lever, a door and a trapdoor on a bearing, the callback returns false | they switch, and the server sends the clicking client one sound; for a click with cobblestone it sends that client none |
+| Deployer, seat, door, chest, lever, controls and floor of a train, true and false | asked once on each. False: the player sits down, the chest opens, the controls take the player. True: none of it |
+| Deployer, depot and planks on a minecart, true and false | asked once on each. False: deployer and depot take the item |
+| Filters set on a bearing and a cart, then saved and `kill -9`; on a train in single player closed, on the server killed; opened again | kept; on the train they are there after it is taken apart |
+| Filters set on a bearing and a piston, then landed; one cleared, then closed and opened | in the standing deployers; stays cleared |
+| The guide's example: three deployers, a drill, a fourth deployer apart | the three get the filter |
+| The callback breaks or removes the bearing or the motor under a depot, deployer or chest, true and false | 5 items before, 5 after, in the hand or in the landed block (18 cases a mode) |
+| The callback kills the cart, or all with its structure, false | 5 before, 5 after |
+| It empties the hand, kills the player, sets twice, names an offset twice, gives air, panics | nothing lost or doubled; air clears; after the panic the item is an ordinary one |
+| The item only in the off hand; another item in the main hand | not asked |
+| Two clients on the server, one after the other on the same deployers | the last one's filter is on both |
+| `actors` and `set_deployer_filters` a tick after the callback | both `None` |
+
+Without an addon, this branch and main (`3aa95580`) side by side: clicks with cobblestone and with an empty hand on 8 kinds of blocks on a bearing, 6 on a train and 3 on a cart leave the same hands, screens and carried contents in both modes.
+The pictures on the server are the same but for up to 0.6% of their pixels; in single player each world has another seed, and only seat and controls were compared by eye.
+
+### A riding deployer whose held item its filter refuses
+
+In Create such a deployer puts the item into the structure's storage after its next use, or drops it (`DeployerMovementBehaviour.tryDisposeOfExcess`). Here it went on using it. Create does this after each use, not every tick. While its fake
+player breaks a block it takes nothing for an empty hand; here it did, and no longer does.
+
+The deployer places cobblestone; its filter is set by the addon's click while it rides. Cobblestone it held when the filter was set, or in all where that is said:
+
+| Filter, storage | Bearing (5 in all) | Cart (32 held) | Train (5 held) |
+| --- | --- | --- | --- |
+| Before the fix: stone, none (single player) | places all 5 | places 17, still at it | places all 5 |
+| None, none | places all 5 | places 19, holds the rest | places all 5 |
+| Stone, none | places 3, 2 on the ground | places 1, 31 on the ground | places 1, 4 on the ground |
+| Stone, a full barrel | places 3, 2 on the ground | places 1, 31 on the ground | places 1, 4 on the ground |
+| Stone, a barrel with room | places 3, 2 in the barrel | places 1, 31 in the barrel | places 1, 4 in the barrel |
+| Cobblestone, a barrel with room | places all 5 | places 17, holds the rest | places all 5 |
+
+The same in both modes. The bearing had turned before the filter was set. The barrel's sticks were all there each time. A deployer whose filter was changed twice as it went round used up what it
+had, then the new item: 20 cobblestone, 20 dirt and 20 planks before and after.
+
+Script faults, looked into: one click on a cart that still rolled missed it (7 of 7 when repeated), and one after a reopen had stone from an earlier step in the player's face (9 of 9 without). A click on an open door on a turning bearing
+misses now and then, with any item, and so did one on an open trapdoor.
+
+By tests only: the train gone in the callback. Neither played nor tested: a stack that can't be saved. By tests only as well: that the client plays no sound of its own for such a click (the sounds were not heard, there is no audio device), and that clients are told of a filter set
+on a moving structure (Create draws no filter on a moving deployer, so there is nothing to see until it lands).
+
+On a train a lever, door or deployer does nothing when clicked, on main too. In Create it does (`AbstractContraptionEntity.handlePlayerInteraction`, which carriages inherit). Not changed here.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1743 and 4 (8 ignored), engine 2137 and 1, create-data 77, create-fuzz 173 and 1. Thirteen faults were put in one at a time, and each fails a
+test. The fuzzer was not run against a server.
+
 ## Structures and crashes, stock links and gauges (branch `fix/structures-whole`, #1374, #1325, #1309, #1321), in game on Dev `814d486`
 
 Played on main `c3db96dc` and on the fix, on a dedicated server with a joined client and in single player. Scripts `border.py`, `lines.py`, `t8.py`, `vp.py`, `p9b.py`, `box.py`, `big.py` in `/root/orch/rig-torn8`; blocks,
@@ -15986,7 +16041,8 @@ to connected deployers on a moving structure:
   the clicked block's `state` and `local` offset, and a `ContraptionRef` for the two calls
   below. It fires on the server after Create's reach and spectator checks and before seats,
   addon interactions, Create's block uses and mounted menus. A registered item's non-empty
-  hand in the clicked hand triggers it; returning `true` consumes the click and swings the
+  hand in the clicked hand triggers it (in game only where the client sent the click, and not on trains;
+  see "Item use on every moving block" near the top); returning `true` consumes the click and swings the
   hand, while `false` (and a panic) lets the click continue as if unregistered. The item and
   hand are not changed by Create.
 - `ContraptionRef` is a copyable, callback-scoped handle. `actors(host, contraption)` reads
@@ -15996,11 +16052,10 @@ to connected deployers on a moving structure:
   carried deployer actor at an offset in `locals` (`Some(stack)` from its components, or
   `None` to clear), writing the carried `Filter` block-entity data and the movement filter,
   marking the save and reshowing the structure once, and returning how many offsets named a
-  carried deployer; a stack whose NBT can't be saved changes nothing and returns `0`.
-  `FilterAmount` and `UpTo` stay as they were. Both return `None`/`0` outside the callback
+  carried deployer; a stack whose NBT can't be saved changes nothing and returned `0` (now `None`).
+  `FilterAmount` and `UpTo` stay as they were. Both returned `None`/`0` outside the callback
   that issued the reference, when the structure is gone, or inside Create's own writes.
-- `api/contraptions.rs` holds the registry, validation, reset (`reset_controlled` also clears
-  it) and unit test; `glue/contraptions/addon.rs::use_item` builds the query and runs the
+- `api/contraptions.rs` holds the registry, validation, reset and unit test; `glue/contraptions/addon.rs::use_item` builds the query and runs the
   callback; `glue/contraptions/actors.rs` wires the click, `Clicked`, `UseCall` scoping,
   `api_actors`, `api_set_deployer_filters`, `take_one` filter and save/landing paths.
   `glue/trains/carts.rs` exercises the cart branch through `with_cart_held`/`save_rider`.
@@ -16015,9 +16070,9 @@ Checked against Create's source at the pin, `b62e837`:
 
 | Upstream (at `b62e837`) | Here |
 |---|---|
-| `AbstractContraptionEntity.handlePlayerInteraction` takes seats and the block's interactor/storage; Pattern Schematics' `AbstractContraptionEntityMixin` injects at the head for shift-click with its pattern item, checks the clicked deployer actor and applies to its surface | `click_moving` runs the item hook after reach/spectator and before seats, addon interactions, Create block uses and mounted menus; `ContraptionUse` supplies the clicked state, local offset, hand/stack and player, and `Role::ContraptionUse` supplies panic isolation; sneaking, the item component and the connected-deployer search are the addon's over `actors` |
-| `Contraption.getActors` / `getActorAt` list the movement-behaviour actors, ignoring plain blocks | `actors` lists structure blocks that have a Create or addon movement behaviour (and Create's vanilla actors), omitting plain blocks, on anchored structures and carts; `actors` is `None` outside the callback or for a gone structure |
-| `performBulkSchematicApply` writes `context.blockEntityData.put("Filter", item.saveOptional(...))` and sets `context.filter` per connected deployer, then the mixin returns true (click consumed) | `set_deployer_filters` writes the carried `Filter` block-entity data and engine filter the movement's `take_one` reads, keeps components (`filter_to_nbt`), updates `FilterShown` and carries/saves the changes once; `Some(stack)`/`None` is the batch API, `true` consumes/swings in `click_moving` |
+| `AbstractContraptionEntity.handlePlayerInteraction` takes seats and the block's interactor/storage. In Pattern Schematics a player who sneaks and clicks a moving deployer with a pattern in hand gives the pattern to all deployers joined to it, and nothing else happens | `click_moving` runs the item hook after reach/spectator and before seats, addon interactions, Create block uses and mounted menus; `ContraptionUse` supplies the clicked state, local offset, hand/stack and player, and `Role::ContraptionUse` supplies panic isolation; sneaking, the item component and the connected-deployer search are the addon's over `actors` |
+| `Contraption.getActors` / `getActorAt` list the blocks with a movement behaviour, ignoring plain blocks. The two lists aren't the same: which blocks `actors` lists is in the guide | `actors` lists structure blocks that have a Create or addon movement behaviour (and Create's vanilla actors), omitting plain blocks, on anchored structures and carts; `actors` is `None` outside the callback or for a gone structure |
+| In Pattern Schematics the pattern then is the filter of each of those deployers, while they move and after they land, and the player keeps the item | `set_deployer_filters` writes the carried `Filter` block-entity data and engine filter the movement's `take_one` reads, keeps components (`filter_to_nbt`), updates `FilterShown` and carries/saves the changes once; `Some(stack)`/`None` is the batch API, `true` consumes/swings in `click_moving` |
 | `DeployerMovementBehaviour.disableBlockEntityRendering` draws only the pole/hand while moving; a landed deployer's block entity keeps `Filter` in its data and slot | The carried filter is sent in `shown_entities` with `FilterShown`; landing restores `chute_filters` from the engine `Filter`, merges `Filter`/`FilterShown` into block entity data and shows the slot item; the hopper handler's `isItemValid` then enforces it |
 
 Checks on this worktree off `origin/main` `f239df95` (Linux x86_64, Rust 1.99.1; Sunrise Dev
