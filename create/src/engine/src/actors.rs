@@ -282,6 +282,12 @@ pub enum Effect {
     Hit([i32; 3]),
     /// `destroyBlock`: the block breaks; its drops are collected or dropped.
     Destroy([i32; 3]),
+    /// `SawMovementBehaviour.onBlockBroken`: what stood on the block a saw cut at `at` falls
+    /// (`TreeCutter.findTree`), `broken` being the block it broke.
+    Fell {
+        at: [i32; 3],
+        broken: crate::tree::Cell,
+    },
     /// `HarvesterMovementBehaviour.visitNewPosition` at a block.
     Harvest([i32; 3]),
     /// A roller's `tryFill`: one item its filter passes out of the contraption's storage, and
@@ -344,6 +350,16 @@ pub trait Probe {
     fn breakable(&self, kind: Kind, pos: [i32; 3]) -> Option<f32>;
     /// Whether the block is a `FallingBlock` (sand, gravel, concrete powder, anvils...).
     fn falling(&self, pos: [i32; 3]) -> bool;
+    /// A saw: what `TreeCutter` reads of the block at `pos`.
+    fn tree_cell(&self, pos: [i32; 3]) -> crate::tree::Cell {
+        let _ = pos;
+        crate::tree::Cell::default()
+    }
+    /// A saw: whether the block at `pos` is in `minecraft:leaves`.
+    fn leaves(&self, pos: [i32; 3]) -> bool {
+        let _ = pos;
+        false
+    }
     /// A roller: how many items the contraption's storage holds that `filter` passes (any item
     /// for none).
     fn material(&self, filter: Option<&crate::filter::Filter>) -> u32 {
@@ -409,6 +425,16 @@ pub fn break_speed(motion: [f64; 3], disabled: bool, lower: f32) -> f32 {
 
 /// The lowest breaking speed of a contraption a block entity controls.
 pub const CONTROLLED_LOWER: f32 = 1.0 / 128.0;
+
+/// The lowest breaking speed of the actors `carrier` carries (`getBlockBreakingSpeed`).
+pub fn lowest_speed(carrier: crate::deployer::Carrier) -> f32 {
+    use crate::deployer::Carrier;
+    match carrier {
+        Carrier::Controlled => CONTROLLED_LOWER,
+        Carrier::Cart { .. } => 1.0,
+        Carrier::Carriage { .. } => 2.0,
+    }
+}
 
 /// Where an actor acts: its block's centre plus its reach along its facing, in the contraption,
 /// moved by `translation` (blocks).
@@ -933,6 +959,13 @@ impl Actor {
             let fell = probe.falling(top);
             self.stall = false;
             effects.push(Effect::Destroy(top));
+            // Leaves fell nothing.
+            if self.kind == Kind::Saw && !probe.leaves(top) {
+                effects.push(Effect::Fell {
+                    at: origin,
+                    broken: probe.tree_cell(top),
+                });
+            }
             self.breaking = None;
             // `onBlockBroken`: a falling block broke; look again in 10 ticks (the saw doesn't).
             if fell && self.kind != Kind::Saw {
@@ -1535,6 +1568,80 @@ mod tests {
         let (broken, _) = drive(&mut world, 0.125, 200);
         let order: Vec<[i32; 3]> = broken.iter().map(|b| b.0).collect();
         assert_eq!(order, vec![[1, 2, 0], [1, 1, 0], [1, 0, 0]]);
+    }
+
+    /// Logs, leaves and sand by position, as a saw reads them.
+    struct Wood(HashMap<[i32; 3], &'static str>);
+    impl Probe for Wood {
+        fn breakable(&self, _: Kind, pos: [i32; 3]) -> Option<f32> {
+            self.0.get(&pos).map(|_| 2.0)
+        }
+        fn falling(&self, pos: [i32; 3]) -> bool {
+            self.0.get(&pos) == Some(&"sand")
+        }
+        fn tree_cell(&self, pos: [i32; 3]) -> crate::tree::Cell {
+            crate::tree::Cell {
+                log: self.0.get(&pos) == Some(&"log"),
+                ..Default::default()
+            }
+        }
+        fn leaves(&self, pos: [i32; 3]) -> bool {
+            self.0.get(&pos) == Some(&"leaves")
+        }
+    }
+
+    /// What a `kind` pushed east into the blocks `at` breaks and fells first.
+    fn cut_first(kind: Kind, at: &[([i32; 3], &'static str)]) -> Vec<Effect> {
+        let world = Wood(at.iter().copied().collect());
+        let mut a = Actor::new([0, 0, 0], kind, Dir::East, -1);
+        for t in 0..400 {
+            let mut effects = Vec::new();
+            let moved = if a.stall { 0.125 } else { 0.125 * f64::from(t) };
+            let pos = translated_position(&a, [moved, 0.0, 0.0]);
+            a.tick(pos, Dir::East, CONTROLLED_LOWER, &world, &mut effects);
+            effects.retain(|e| matches!(e, Effect::Destroy(_) | Effect::Fell { .. }));
+            if !effects.is_empty() {
+                return effects;
+            }
+        }
+        panic!("nothing broke");
+    }
+
+    #[test]
+    fn a_saw_fells_what_stood_on_the_block_it_broke() {
+        let log = crate::tree::Cell {
+            log: true,
+            ..Default::default()
+        };
+        let at = [1, 0, 0];
+        let broke = Effect::Destroy(at);
+        assert_eq!(
+            cut_first(Kind::Saw, &[(at, "log")]),
+            [broke, Effect::Fell { at, broken: log }]
+        );
+        assert_eq!(cut_first(Kind::Saw, &[(at, "leaves")]), [broke]);
+        assert_eq!(cut_first(Kind::Drill, &[(at, "log")]), [broke]);
+        // Sand on the log breaks first; the tree is still looked for where the saw cut.
+        assert_eq!(
+            cut_first(Kind::Saw, &[(at, "log"), ([1, 1, 0], "sand")]),
+            [
+                Effect::Destroy([1, 1, 0]),
+                Effect::Fell {
+                    at,
+                    broken: Default::default()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_breaker_on_a_cart_or_a_train_is_never_slower_than_its_kind_allows() {
+        use crate::deployer::Carrier;
+        let slow = [0.01, 0.0, 0.0];
+        let speed = |c| break_speed(slow, false, lowest_speed(c));
+        assert!(speed(Carrier::Controlled) < 0.3);
+        assert_eq!(speed(Carrier::Cart { initial: Dir::East }), 1.0);
+        assert_eq!(speed(Carrier::Carriage { heading: [1, 0] }), 2.0);
     }
 
     #[test]

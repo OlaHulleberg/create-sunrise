@@ -9,6 +9,59 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A saw on a moving structure fells the tree (branch `fix/moving-saw`, #1395), in game on Dev `814d486`
+
+On main such a saw broke the one log it touched and the rest of the tree stayed. Played in survival with 20 health, in single player and on a dedicated server with a joined client, with main (`969aa7ef`) beside it for
+the oak (single player), the 975 logs below and snow (server), and kelp (server). Blocks and items counted by id. Every case starts from the same copy of one tree; the two worlds grew different trees, so the first number is single player, the second the server. Scripts in `/root/orch/rig-msaw`.
+
+Saws on a mechanical piston, logs (or what the plant is made of) that came out of those that stood, without a chest and with one. No log or leaf was left standing but where said:
+
+| Plant | Without storage, on the ground | With a chest, all of it in the chest |
+| --- | --- | --- |
+| Oak | 6 of 6, 5 of 5 (main: 1, four logs and 56 leaves stay) | 6 of 6, 5 of 5 (main: 1) |
+| Big oak | 4 of 4, 20 of 20 | 4 of 4, 20 of 20 |
+| Dark oak, two by two, two saws | 36 of 36, 35 of 35 | 36 of 36, 35 of 35 |
+| Mega spruce, two saws | 69 of 69, 61 of 61 | 69 of 69, 93 of 93 (another tree) |
+| Cherry | 8 of 8, 12 of 12 | 8 of 8, 12 of 12 |
+| Mangrove, logs | 5 of 5, 9 of 9 | 5 of 5, 6 of 6 (another tree) |
+| Mangrove, roots | 10 of 12, 27 of 27 | 10 of 12, 25 of 25 (another tree) |
+| Bamboo, cactus, sugar cane | 12, 3, 3 of as many, both modes | the same |
+| Kelp | 9 of 9, both modes | 9 of 9, both modes |
+| Chorus | all gone, both modes; its fruit is random | the same |
+
+Of the 12 roots in single player one stayed and one was not found. Played again there on another tree, counted once the saw was in place: 13 of 13, three times. Most likely the scene covered it: natural roots reach the cells where the piston and the saw are built, as seen on 4 of 13 other trees in the review. A standing saw at the same trees takes the same. In its two by two scenes
+three logs are gone beforehand, and at the mangrove the saw itself stands in for a root. Kelp comes down whole on main too, as it can't stand without its foot.
+
+| Other cases | Result, both modes |
+| --- | --- |
+| Oak, chest full of dirt | every log on the ground, the 1728 dirt still there |
+| Oak, chest with room for 3 logs | 3 in the chest, the rest on the ground |
+| Oak, turning bearing: no chest, chest, full chest | every log out, where it belongs |
+| Oak, gantry with a chest, train with a chest, minecart with and without | every log out, where it belongs |
+| Three saws in one tick, five logs in the structure itself | the tree once, its own five logs stay |
+| Saw facing up on a piston moving sideways; an arm turning so that the saw trails | cuts nothing (Create's `isActive`) |
+| Farm: a bearing at 8 rpm among three trees, planted again as they fall, 4 minutes | 60 trees, 300 of 300 logs in the chest, nothing on the ground |
+
+**Time.** A tree of 975 logs and 450 leaves falls in one tick. The P99 of the last 100 ticks on the server, three times each: standing saw 54 to 59 ms, moving saw without storage 56 to 70 ms, with a chest 44 to 46 ms (load 3 to 6,
+other games beside it). An earlier round under more load (8 to 14) gave 66 to 70, 82 to 114 and 48 to 55 ms; main's standing saw then took 70 ms (once), and its moving saw left 974 of the 975 logs.
+
+**Also different from Create's saw, and changed:** the moving saw had its own, shorter list of what it cuts, and now shares the standing saw's (mushroom stems, slimy logs, roots). On a minecart no breaker is slower than speed 1 and on
+a train than 2; the lower limit of a bearing was used for all. The standing saw's rules and speeds are unchanged, only moved so that both use them.
+
+**Seen and left alone.** A mechanical plough gives no snowballs for snow, on main too (Create's `onBlockBroken`): the snow goes, nothing drops. The harvester has no such part in Create. What of a tree lies in a chunk that isn't loaded
+stays, as with the standing saw.
+
+By tests only: leaves cut by a saw fell nothing; a tree over the border of an unloaded chunk; the speed drops fly at; sand on a log. With the felling and the limits taken out both engine tests and
+the two mod tests of the tree fail; with the limits not used for the structure, a third;
+with the rule for leaves taken out, one of each. 
+
+Played in the review, in both modes: mushrooms, fungi, slimy logs and mangrove roots; a full chest with bamboo, cactus and cane; log houses, which lose what `TreeCutter` says and no more; the structure broken in the middle of a cut; a
+train through six trees. A drill on a train takes stone in 28 to 42 ticks a block (main 46 to 60), a drill on a cart pushed at 0.1 in 62 to 69 (main 116 to 122), on a cart at 0.4 as on main.
+
+Not played: a gantry in the review, an addon's breaker, a save and reload in the middle of a cut. The fuzzer has no moving structures, so it doesn't cover this; it was not run against a server.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1778 and 4 (8 ignored), engine 2146 and 1, create-data 77, create-fuzz 173 and 1.
+
 ## Walking over the gaps of a train, coming back to it, and falls on fast lifts (branch `fix/riders-slopes`, #1228, #1317, #1263), in game on Dev `814d486`
 
 The causes, each logged on both sides first:
