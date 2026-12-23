@@ -23,7 +23,7 @@ joined client, beside a mechanical bearing with the same beam and, where it says
 | Chest and seat clicked at rest; the chest at 2 and 4 rpm | open and seat (main, single player, at rest: nothing) |
 | Assembled, saved, opened again, taken apart, then carried by a bearing and taken apart again | nothing doubled (main, single player: a second chest with 37 emeralds and 21 diamonds) |
 | A bearing assembles beside a hinge that holds a structure | goes without it; both land whole |
-| `/clone` live and reopened, `/setblock` with its data, a structure block's template | the copy holds nothing, as a bearing's |
+| `/clone` live and reopened, `/setblock` with its data, a structure block's template | at another place, the copy holds nothing, as a bearing's |
 | `kill -9` over a chunk border, 14 rounds a mode, 8 hinges and 8 bearings | server 49 torn on disk (15 hinges), single player 47 (16 hinges), 0 wrong (main, server, 6 rounds: 2 hinges wrong of 11 torn) |
 | Its chunk three from a loaded one its structure reaches, nobody near | the game keeps the chunk, so it stays held, as a bearing's does; solid and whole after |
 | Nether and End, called from `Hooks::server_tick` | `assemble` says `LevelParked`, `disassemble` false, nothing changes; a turn reaches clients; it lands whole from the level's own tick (main: `Refused(Empty)`) |
@@ -32,10 +32,18 @@ joined client, beside a mechanical bearing with the same beam and, where it says
 | What a server sends each client for 512 equal blocks | held 2.7 kB/s, the same target or `turn_to(x, 0)` every tick 1.6, a new target every tick 36.3 |
 
 The turn goes on while its chunk is unloaded, so it has moved on when it comes back; a bearing's does too (single player).
-A structure stalled as the world closed had turned 4.8 degrees further when it was opened again; not compared with a bearing.
+A structure stalled at 8 rpm as the world closed had turned 4.8 degrees further when it was opened again, one on a bearing 2.4 (#1403).
 
 Not settled: the chest clicked while a bearing turns, to compare (the script couldn't aim there). Not played: a crash in the
-Nether or End, a released addon.
+End, a released addon.
+
+**After the review.** The hinge's own data put back at its own place still brought a second structure: `/setblock` with
+what `/data get` showed, a structure block's template, `/data merge` and then a bearing carrying the block, and a
+schematic printed there by a survival cannon where the addon tags its block `create:safe_nbt` (main too). A hinge now
+takes a saved structure only with its chunk or from the crash log. Played again on that build in both modes: these cases
+whole; `kill -9` in the Nether, 16 rounds, 44 torn on disk, 0 wrong. In 12 more rounds that also broke the hinge or
+bearing and placed it again, 43 were torn and every structure was whole, but in 3 the block placed again (2 hinges, 1
+bearing) was gone, all killed before a save.
 
 ## A saw on a moving structure fells the tree (branch `fix/moving-saw`, #1395), in game on Dev `814d486`
 
