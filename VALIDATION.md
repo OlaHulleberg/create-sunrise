@@ -28,15 +28,17 @@ The causes, each logged on both sides first:
   2.8 blocks down and left them 13 blocks above their carriage. Over more than a tick of a slope or a bend they are now put where the train has them, if no block is there (`contact::take_along`). Create's carriages collide tick by tick and have no such way.
   On the way back to its place the server's player could also be run over by the train, seen once (`run_over`, 20 damage). A train spares whom their client has on it now.
 
-Survival, 20 health, no effects. "Server" is a dedicated server with a joined client. Freezes are SIGSTOP of the game and the server for 0.15 to 1.2 s. Main is `dd018ce4`. Lost, hurt or off their place:
+Survival, 20 health, no effects. "Server" is a dedicated server with a joined client. Freezes are SIGSTOP of the game and the server for 0.15 to 1.2 s. Main is `dd018ce4`. Lost, hurt or off their place, which is by more than half a block:
 
 | Scene | Main | Fix |
 | --- | --- | --- |
-| Walking, sprinting, stopping and turning along a train on slopes and bends, the same plan of rides, single player | 18 of 114 lost | 20 of 158 |
+| Walking, sprinting, stopping and turning along a train on slopes and bends, two plans of rides added up, single player | 18 of 114 lost | 20 of 158 |
 | The same, server | 19 of 72 lost | 15 of 113 |
 | Holding a ladder on the train down a slope, both | 4 of 4 fell to their death | 0 of 12 |
-| Left a moving train and came back while both froze five times, server | 3 of 14 off by 0.8 to 1.5 | 2 of 56: one 16 blocks back, one off the train |
-| The same, single player | 3 of 14 off by 0.6 to 2.1 | 0 of 14 |
+| Left a moving train and came back while both froze five times, server | 3 of 14 off by 0.8 to 1.5 | 3 of 112: one 16 blocks back, two off the train |
+| The same with the game frozen, single player | 3 of 14 off by 0.6 to 2.1 | 0 of 14 |
+| Stood on a train on slopes and bends, both frozen, server | 0 of 16 off | 0 of 16 |
+| The same with the game frozen, single player | 0 of 8 off | 0 of 8 |
 | The same, no freezes, server | 0 of 4 | 0 of 4 |
 | Came back to a bearing at 4 rpm, server, 9 rounds quiet and 12 with freezes | 0 of 21 off | 0 of 21 |
 | Sat on a seat block, train assembled, killed 0.3 or 3 s later, both | 6 of 6 back standing | 0 of 8 |
@@ -61,7 +63,7 @@ Of the 35 walkers still lost, 25 were in or near one of the two bends, where the
 
 - #1263, the kick: 3 of 24, all "floating too long". The server had the rider's last move come in one tick with another, just after a slope, so the footing under them was out of its reach and it counted on through the hang. A mod can't set that count back; Create does (`API_GAPS.md`, sunrise#5073).
 - After such a hang on a slope the server counts a fall for the way down: 1 to 6 health in 6 of 24 rides, 1 to 12 in 6 of 24 on main.
-- Who comes back while the game and the server keep freezing can still lose their place: the server refuses their moves, and the client gives up after 40 on purpose, as they would be kicked. That was both of the 2 in 56.
+- Who comes back while the game and the server keep freezing can still lose their place: the server refuses their moves, and the client gives up after 40 on purpose, as they would be kicked. That was so in the two of the 3 in 112 that were read. It is no work of the hang fix: 1 of 56 were lost before it and 2 of 56 after, 1 and 0 of 28 side by side.
 - Not seen again: 1 or 2 health lost on a train without a cause, rounds that began at 17 or 19.5 health, 19 of 20 health after a train was taken apart and the game killed, and "in wall" on a lift going up. Two players on one lift for minutes were not played.
 
 The walking rows add up three builds of this branch, and the ladder and return rows two or more. The seats, the bearing and the quiet returns were played before the last two changes. Of the hangs, 16 of 24 are of the last build and 8 of the one before, which differs only in whom a train hurts; 10 more rides on that one, not in the table, ended in 2 kicks and the one run over.
