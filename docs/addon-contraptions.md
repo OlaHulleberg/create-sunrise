@@ -70,6 +70,22 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   for actor storage and restoration. On landing, a stack goes back to its own slot first, then
   to any other slot of the block; only what fits none drops, rather than disappearing.
 
+## Mounted fluids and portable fluid interfaces
+
+A plain addon block with a `FLUIDS` capability (`Registrar::block_fluids`) can ride any
+contraption, cart or train with its fluid: register it with
+`create::api::trains::fluids::register_mounted_fluid(r, block, options)` in `Hooks::register`,
+with an optional filter and optional storage kind. When the structure assembles its tanks are
+snapshotted, saved with the structure, shown to clients in the carried block entity's `fluids`
+data and written back with `replace_data` when it lands or is refused; unreadable fluids,
+component fluids and over-capacity amounts stay in that saved data. By default its tanks join
+Create's mounted fluid storage; a custom kind is reached only by interfaces registered for
+that kind. An addon block acting as `create:portable_fluid_interface` can be registered with
+`fluids::register_fluid_interface(r, block, options)` after `blocks::acts_as`: it pairs only
+with the same block id and reaches only its chosen kind. See [Mounted fluids and portable
+fluid interfaces](addon-fuel-docking.md) for the contract and limits, and the actors and
+storage below for the shared mounted-storage rules.
+
 ## Item use, actors and deployer filters
 
 `register_contraption_use(r, item, callback)` registers an item's use on any moving
