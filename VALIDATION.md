@@ -253,6 +253,11 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
 
+**After #1402** (branch `fix/recipe-components`). Results name their data since #1402, and three readers didn't take that: sand paper by hand made nothing of such a result, a blasting fan compared the smoker's and the smelter's result with
+their data (Java's `isSameItem` doesn't), and a sequenced assembly's result still lost it. Each has a test that fails without its fix. Played with a data pack, in single player and on a server
+with a joined client: three nautilus shells and sand paper by hand (survival) give a sword with its name, damage and enchantment, and plain rose quartz polishes as before; a fan over lava leaves nothing of an item a smoker cooks to the
+same item under a name; an assembly's swords keep all their data on a depot. Checks: mod 1823 and 5 (8 ignored), engine 2169 and 1, create-data 77, create-fuzz 173 and 1.
+
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
 An addon's item use was asked only where Create's own client sent the click, and never on a train. Played with a throwaway addon that logs each call and does what a file tells it, in survival with full health, in single player and on a

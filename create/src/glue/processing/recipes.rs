@@ -1164,7 +1164,7 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
                 .map(|o| {
                     let stack = result(host, o)?;
                     Some(Outcome {
-                        item: item_name(host, stack.item()),
+                        item: stack_name(host, &stack),
                         count: stack.count().min(255) as u8,
                         weight: o["chance"].as_f64().unwrap_or(1.0) as f32,
                     })

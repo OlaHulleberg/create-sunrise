@@ -721,6 +721,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sand_paper_by_hand_and_an_assembly_keep_their_results_data() {
+        with_addon(
+            "sand_paper_by_hand_and_an_assembly_keep_their_results_data",
+            |s| {
+                let worn = json!({"id": KNIFE, "components": {"minecraft:damage": 7}});
+                let polishing = json!({"ingredients": [RIND], "results": [worn]});
+                s.set_recipes("create:sandpaper_polishing", &[("mymod:polish", polishing)]);
+                let assembly = json!({
+                    "ingredient": MELON, "transitional_item": {"id": SLICE}, "loops": 1,
+                    "sequence": [{"type": "create:pressing", "ingredients": [SLICE]}],
+                    "results": [worn],
+                });
+                s.set_recipes("create:sequenced_assembly", &[("mymod:assembly", assembly)]);
+                load(s);
+                let made = crate::glue::items::sandpaper::polished(s, &s.stack(RIND, 1)).unwrap();
+                assert_eq!((&*stacks::id(s, &made), made.damage()), (KNIFE, 7));
+                let result = recipes::with(|r| r.sequenced[0].results[0].item.clone()).unwrap();
+                let made = stacks::stack(&*s, &result, 1).unwrap();
+                assert_eq!((&*stacks::id(s, &made), made.damage()), (KNIFE, 7));
+            },
+        );
+    }
+
     /// The deployer back at the top of its stroke, holding five knives.
     fn at_top() -> Deployer {
         Deployer {
