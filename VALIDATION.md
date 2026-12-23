@@ -48,7 +48,7 @@ Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz
 
 The standing clicks, taking the train apart, bearing, cart and pots were played on the final code. Driving, portal, reopening, rejoining, the second client, wrench and doors filter were played before the pot change, which touches none of the clicks.
 
-Not played: a click from the ground on a train that drives past, a click on a train in the Nether, the second client's own click on a door (it missed), trapdoor and gate on a bearing or cart. Seen and left alone: other
+The review then played clicks from the ground on a train driving past, on a train in the Nether, by a second client, and a trapdoor and gate on a bearing and a cart: all work. Seen and left alone: other
 carriages' lists of switched-off kinds are kept on the server too, where Create's server only stops the actors.
 
 **Doors on moving structures shut by hand** (`e036de83`, Dev `814d486`, single player and server, survival): a sliding, a double sliding, a folding copper
