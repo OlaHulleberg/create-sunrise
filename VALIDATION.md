@@ -16491,3 +16491,29 @@ one bracket and one linked controller; main leaves the bracket unpaid and unprin
 
 Not played: a printed station or signal with a train on it, an ejector's throw after a print, a Java client's own file
 (unit tests), another mod's bracket.
+
+**Small things around carts, toolboxes and crashed trains** (batch 4 of #1363: #973 and #976, against main `9592c568`).
+Survival, in single player and on a server with a joined client, unless said:
+
+- **A dispenser** with a cart contraption: a rail in front, a powered rail with a named chest cart, a slope with a furnace
+  cart, a rail below, facing down, no rail, and stone in the way. The first five put the cart there with its structure, and
+  the first four of those were picked up again with the wrench. The last two drop the item. On main all seven drop it
+  (single player). Killed with `kill -9` after a save, the cart and its structure are there once and the dispenser is
+  empty. Killed 15 s after without a save, the cart is in neither, and so is a plain minecart from a dispenser beside it
+  (two kills in each mode): the game saves the blocks first.
+- **The off hand** on two minecarts that carry structures, with an empty main hand, rails in it, and sneaking. The wrench
+  picks both up and a coupling couples them; with an empty hand main did nothing. With a stick in the main hand still
+  nothing happens. A chest cart opens and a furnace cart takes the click itself.
+- **A teleport** 3,000 blocks away to where nothing is loaded. The structure is still on the cart there, and after a
+  restart; on main it came off as blocks. A restart while the cart was away (7,000 blocks), and back again. `kill -9` with
+  the cart 11,000 blocks away: saved there, cart and structure are there and nothing is left behind; not saved, both are
+  back where they were. A cart killed while away gives its blocks back once the area loads.
+- **A toolbox** whose plain swap from a full hotbar moves what the hand held into the box or the inventory: nothing lost. A
+  box that refuses is a unit test only.
+- **Gone on main already:** an empty hand on a mechanical and a clockwork bearing; a crashed train, seen by a player who joins
+  after it, by one who joins again and after a reopen; a chest, barrel and shulker box on a cart on its assembler; the first
+  middle click after 16 starts; a clockwork bearing's old error; a barrel's name; the assembler's reason (bedrock); items,
+  a zombie and a boat on a cart that starts.
+- **Two trains without a conductor:** 20 rebuilds of two trains, assembled at once; every train had its conductor.
+
+Not played: another mod's rail before a dispenser, a teleport to another dimension.
