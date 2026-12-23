@@ -104,7 +104,11 @@ fn breaker_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 lv.spawn_stack(centre, s, [0.0; 3]);
             }
             if saw {
-                fell(lv, pos, at, broken);
+                // `dropItemFromCutTree`: flung on the way the saw faces.
+                let way = [at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]].map(f64::from);
+                fell(lv, at, broken, |lv, from, s| {
+                    lv.spawn_stack(from, s, tree::flung(way, centre, from));
+                });
             }
             // The blocks that went arm this drill too (`DrillBlock.neighborChanged`): its
             // rest comes after them.
@@ -157,7 +161,7 @@ fn destroy_collect(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Vec<ItemStack> {
 
 /// `SawBlockEntity.isSawable`: logs, leaves, roots, bamboo, cactus, sugar cane, kelp, chorus
 /// plants and `create:solid_crops` (pumpkins, melons); not saplings.
-fn sawable(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
+pub(crate) fn sawable(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
     if lv.block_tagged(at, "minecraft:saplings") {
         return false;
     }
@@ -171,7 +175,7 @@ fn sawable(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
 }
 
 /// What `TreeCutter` reads of the block at `p`.
-fn cell(lv: &ServerLevel<'_>, p: [i32; 3]) -> tree::Cell {
+pub(crate) fn cell(lv: &ServerLevel<'_>, p: [i32; 3]) -> tree::Cell {
     let name = lv.block_name(p).unwrap_or_default();
     let leaf = if name == "minecraft:scaffolding" {
         None
@@ -208,10 +212,14 @@ fn cell(lv: &ServerLevel<'_>, p: [i32; 3]) -> tree::Cell {
     }
 }
 
-/// `TreeCutter.findTree(..).destroyBlocks(.., dropItemFromCutTree)`: what stood on the block the
-/// saw at `saw` cut at `at` falls, each block's drops flying on from its middle the way the saw
-/// faces, the faster the farther it was.
-fn fell(lv: &mut ServerLevel<'_>, saw: [i32; 3], at: [i32; 3], broken: tree::Cell) {
+/// `TreeCutter.findTree(..).destroyBlocks(.., drop)`: what stood on the block a saw cut at `at`
+/// falls, `drop` taking each stack a block leaves with that block's middle.
+pub(crate) fn fell(
+    lv: &mut ServerLevel<'_>,
+    at: [i32; 3],
+    broken: tree::Cell,
+    mut drop: impl FnMut(&mut ServerLevel<'_>, [f64; 3], ItemStack),
+) {
     let (min_y, height) = lv.level.height(&*lv.host).unwrap_or((-64, 384));
     let top = min_y + height;
     let found = tree::find(at, broken, height, |p| {
@@ -223,19 +231,13 @@ fn fell(lv: &mut ServerLevel<'_>, saw: [i32; 3], at: [i32; 3], broken: tree::Cel
         }
         cell(lv, p)
     });
-    let push = [at[0] - saw[0], at[1] - saw[1], at[2] - saw[2]].map(f64::from);
     for (p, _) in found.blocks() {
         if lv.is_air(p) {
             continue;
         }
-        let distance = (0..3)
-            .map(|i| f64::from(p[i] - at[i]).powi(2))
-            .sum::<f64>()
-            .sqrt();
         let centre = p.map(|v| f64::from(v) + 0.5);
-        let v = push.map(|c| c * distance / 20.0);
         for s in destroy_collect(lv, p) {
-            lv.spawn_stack(centre, s, v);
+            drop(lv, centre, s);
         }
     }
 }

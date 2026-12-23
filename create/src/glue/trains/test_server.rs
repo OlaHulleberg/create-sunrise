@@ -375,6 +375,10 @@ pub(in crate::glue) struct TestServer {
     /// Each item spawned in the level, and the loot of each block broken with its drops: where,
     /// and the item's id.
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
+    /// The motion of each item in `dropped`.
+    pub(in crate::glue) dropped_motions: Vec<[f64; 3]>,
+    /// What `destroy_block` hands back for a state broken with its drops.
+    pub(in crate::glue) block_loot: HashMap<BlockState, ItemStack>,
     /// Each stack spawned as an item entity, whole (components and all).
     pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
     /// A mod cancels every toss: the player has the stack back (`player_drop_stack`).
@@ -625,6 +629,8 @@ impl TestServer {
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             dropped_items: Vec::new(),
+            dropped_motions: Vec::new(),
+            block_loot: HashMap::new(),
             dropped_stacks: Vec::new(),
             tosses_cancelled: false,
             item_entities: None,
@@ -3719,7 +3725,8 @@ impl LevelBlocksBackendMut for TestServer {
             air,
         );
         let _ = self.ask_neighbours(level, pos, air);
-        Ok(Some(Vec::new()))
+        let loot = self.block_loot.get(&old).filter(|_| drop);
+        Ok(Some(loot.cloned().into_iter().collect()))
     }
 
     /// `Block.getDrops`: the loot alone, with the pools the mod adds to the table, as no hook hears
@@ -4066,11 +4073,12 @@ impl LevelEntitiesBackendMut for TestServer {
         y: f64,
         z: f64,
         stack: ItemStack,
-        _: [f64; 3],
+        motion: [f64; 3],
         _: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.in_stack_size(&stack)?;
         self.dropped.push(([x, y, z], stack.count()));
+        self.dropped_motions.push(motion);
         self.dropped_stacks.push(stack.clone());
         let id = self
             .fake
