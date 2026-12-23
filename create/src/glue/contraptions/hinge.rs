@@ -3,6 +3,11 @@
 //! structure with the block entity, telling and drawing it), assembly, turns and landing, with
 //! the machinery the structure shares with a mechanical bearing (`bearings`): the engine keeps it
 //! as a [`BearingKind::Hinge`] windmill, its actors run and it lands as a bearing's does.
+//!
+//! While its column is loaded the structure is the engine's alone: the block entity's own data
+//! gives it up when it is read, so nothing that copies that data (`/clone`, a structure block,
+//! another structure that carries the hinge) copies the structure. A save and the crash log add
+//! the one held then ([`write_held`]).
 
 use super::{Names, actor_draw, actors, add, bearings, draw, kept};
 use crate::api::contraptions::hinge::{
@@ -14,10 +19,11 @@ use crate::glue::world::{
     is_busy, is_open, level_index_for_key, level_of, try_with_world, with_world,
 };
 use crate::platform::{
-    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent,
+    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityRenderBoundingBoxEvent,
     BlockEntitySaveAdditionalEvent, BlockEntitySubmitEvent, BlockEntityTypeKey,
     BlockEntityUpdateTagEvent, BlockEntityViewDistanceEvent, BlockPart, BlockState, ClientHost,
-    CodecContext, Compound, Direction, ItemStack, LevelHost, LevelRef, Registrar, ServerHost, Tag,
+    CodecContext, Compound, Direction, Host, ItemStack, LevelHost, LevelRef, Registrar, ServerHost,
+    Tag,
 };
 use create_engine::bearing::{self, Turn};
 use create_engine::contraption::{self, Refused};
@@ -46,11 +52,29 @@ thread_local! {
     /// Each level's game time at its last tick, for a block change, which is told no time: a
     /// hinge whose block goes lands from where its structure stood then.
     static CLOCK: RefCell<HashMap<usize, i64>> = RefCell::new(HashMap::new());
+    /// Saved structures of hinges Create is yet to be told of, or whose column the crash log is
+    /// yet to put right.
+    static UNREAD: RefCell<HashMap<At, Compound>> = RefCell::new(HashMap::new());
 }
 
-/// Forgets the levels' clocks when the world closes.
+/// A level's index and a position in it.
+type At = (usize, [i32; 3]);
+
+/// Forgets what goes with the world when it closes.
 pub(super) fn forget() {
     CLOCK.with_borrow_mut(HashMap::clear);
+    UNREAD.with_borrow_mut(HashMap::clear);
+}
+
+/// Column `chunk` of level `dim` left: its hinges are read again when it loads.
+pub(super) fn chunk_unload(dim: usize, chunk: [i32; 2]) {
+    let stays = |(d, p): &At| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk;
+    UNREAD.with_borrow_mut(|u| u.retain(|at, _| stays(at)));
+}
+
+/// The crash log put the block at `pos` right: what waited there was an older one's.
+pub(super) fn forget_unread(dim: usize, pos: [i32; 3]) {
+    UNREAD.with_borrow_mut(|u| u.remove(&(dim, pos)));
 }
 
 /// Forgets the API's registrations.
@@ -188,16 +212,7 @@ impl BlockEntityPart for HingePart {
         if !crate::glue::addon_parts::has_type(&kind) {
             crate::glue::told::loaded(&*host, entity);
         }
-        let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
-            return;
-        };
-        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
-            return;
-        };
-        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-            return;
-        };
-        restore_loaded(&mut lv, pos);
+        entity_came(host, entity);
     }
 
     fn block_entity_update_tag(
@@ -311,6 +326,22 @@ impl Names for HostNames<'_> {
     }
 }
 
+/// The facing the hinge at `pos` of `dim` keeps while it holds a structure.
+pub(super) fn facing_at(dim: usize, pos: [i32; 3]) -> Option<Dir> {
+    if !ANY.load(Ordering::Acquire) {
+        return None;
+    }
+    try_with_world(|w| {
+        w.dims
+            .get(dim)?
+            .windmills
+            .get(&pos)?
+            .hinge
+            .map(|h| h.facing)
+    })
+    .flatten()
+}
+
 /// The hinge structure the engine keeps at `pos` of `dim`.
 fn hinge_at(dim: usize, pos: [i32; 3]) -> Option<Windmill> {
     try_with_world(|w| {
@@ -337,39 +368,92 @@ pub(super) fn is_block_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
         .is_some_and(|text| is_registered_id(states::split(&text).0))
 }
 
+/// Block entity `entity` came into its level: a hinge's saved structure goes on.
+pub(crate) fn entity_came(host: &mut dyn ServerHost, entity: BlockEntityRef) {
+    if !ANY.load(Ordering::Acquire) {
+        return;
+    }
+    let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
+        return;
+    };
+    let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+        return;
+    };
+    if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        restore_loaded(&mut lv, pos);
+    }
+}
+
 /// A hinge's block entity at `pos` loaded: its saved structure goes on, if its block is a
-/// registered hinge. True when it was.
+/// registered hinge, and leaves the block entity's data. True when it was a hinge.
 pub(super) fn restore_loaded(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     if !is_block_at(lv, pos) {
         return false;
     }
     let dim = lv.dim;
-    let data = lv
-        .host
-        .block_entity(lv.level, pos)
-        .and_then(|e| e.data(&*lv.host))
-        .unwrap_or_default();
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return true;
+    };
+    let mut data = entity.data(&*lv.host).unwrap_or_default();
+    let saved = data.remove(&HINGE_CONTRAPTION.into());
+    if super::log::awaited(dim, [pos[0] >> 4, pos[2] >> 4]) {
+        note_unread(dim, pos, saved);
+        return true;
+    }
+    forget_unread(dim, pos);
     if draw::holds_structure(&data) {
         // Drawn when saved: the level tick hides it where nothing turns any more.
         draw::note_loaded(dim, pos);
     }
-    let saved = match data.get(&HINGE_CONTRAPTION.into()) {
-        Some(Tag::Compound(c)) if c.contains_key(&"windmills".into()) => {
-            bearings::windmills_from_nbt(lv, c)
-                .into_iter()
-                .find(|(p, w)| *p == pos && w.kind == BearingKind::Hinge)
-                .map(|(_, w)| w)
-        }
-        _ => None,
+    let Some(saved) = saved else {
+        return true;
     };
-    with_world(|world| match saved {
-        Some(w) => world.hinge_loaded(dim, pos, w),
-        // None in its data: one only its column saved, or still live, goes on.
-        None => {
-            world.hinge_waiting(dim, pos);
-        }
-    });
+    if let Tag::Compound(saved) = saved
+        && let Some((_, w)) = bearings::windmills_from_nbt(lv, &saved)
+            .into_iter()
+            .find(|(p, w)| *p == pos && w.kind == BearingKind::Hinge)
+    {
+        with_world(|world| world.hinge_loaded(dim, pos, w));
+    }
+    if let Err(e) = entity.replace_data_quiet(&mut *lv.host, data) {
+        crate::create_log!("[create] the hinge at {pos:?} keeps its saved structure: {e:?}");
+    }
     true
+}
+
+fn note_unread(dim: usize, pos: [i32; 3], saved: Option<Tag>) {
+    if let Some(Tag::Compound(saved)) = saved {
+        UNREAD.with_borrow_mut(|u| u.insert((dim, pos), saved));
+    }
+}
+
+/// Whether what the hinge at `pos` holds is yet to be read.
+fn is_unread(dim: usize, pos: [i32; 3]) -> bool {
+    super::log::awaited(dim, [pos[0] >> 4, pos[2] >> 4])
+        || UNREAD.with_borrow(|u| u.contains_key(&(dim, pos)))
+}
+
+/// The block entity `entity` at `pos` of level `dim` is there before Create is told of it, where a
+/// command can take its block first (`entity_data::arrive`).
+pub(crate) fn arrived(
+    host: &dyn Host,
+    dim: usize,
+    pos: [i32; 3],
+    state: Option<BlockState>,
+    entity: Option<BlockEntityRef>,
+) {
+    if !ANY.load(Ordering::Acquire) {
+        return;
+    }
+    let text = state.and_then(|state| host.block_state_string(state));
+    if text.is_some_and(|text| is_registered_id(states::split(&text).0)) {
+        let data = entity.and_then(|e| e.data(host));
+        note_unread(
+            dim,
+            pos,
+            data.and_then(|mut d| d.remove(&HINGE_CONTRAPTION.into())),
+        );
+    }
 }
 
 /// What a hinge's block entity at `pos` saves into `tag` besides its own: its structure
@@ -384,22 +468,31 @@ pub(super) fn save_additional(
         .block_state(pos)
         .and_then(|state| block_name(level, state))
         .is_some_and(|name| is_registered_id(&name));
-    if !registered {
+    if registered {
+        write_held(&HostNames(level, dim), pos, tag);
+    }
+}
+
+/// Block entity data `data` of the block at `pos` as the game saves it: a hinge's with the
+/// structure it holds.
+pub(crate) fn saved(lv: &ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
+    if ANY.load(Ordering::Acquire) && is_block_at(lv, pos) {
+        write_held(lv, pos, data);
+    }
+}
+
+/// The structure the hinge at `pos` holds now into `tag`. What it was saved with stays where
+/// that is yet to be read.
+fn write_held(names: &dyn Names, pos: [i32; 3], tag: &mut Compound) {
+    let dim = names.dim();
+    if is_unread(dim, pos) {
         return;
     }
-    match hinge_at(dim, pos) {
-        Some(w) => {
-            let names = HostNames(level, dim);
-            let c = Compound::from([(
-                "windmills".into(),
-                bearings::windmills_to_nbt(&names, &[(pos, w)]),
-            )]);
-            tag.insert(HINGE_CONTRAPTION.into(), Tag::Compound(c));
-        }
-        None => {
-            tag.remove(&HINGE_CONTRAPTION.into());
-        }
-    }
+    let held = hinge_at(dim, pos).map(|w| {
+        let windmills = bearings::windmills_to_nbt(names, &[(pos, w)]);
+        Tag::Compound(Compound::from([("windmills".into(), windmills)]))
+    });
+    crate::glue::put_or_remove(tag, HINGE_CONTRAPTION, held);
 }
 
 /// A block changed at `pos` (another mod's states, whose engine ids are zero, included): a hinge
@@ -414,10 +507,12 @@ pub(crate) fn block_changed(
     if !ANY.load(Ordering::Acquire) || old == new {
         return;
     }
-    let Some(old_name) = block_name(level, old).filter(|name| is_registered_id(name)) else {
+    let [was, is] = [old, new].map(|s| block_name(level, s).filter(|name| is_registered_id(name)));
+    if was.is_none() || was == is {
         return;
-    };
-    if block_name(level, new).as_deref() == Some(old_name.as_str()) {
+    }
+    if let Some(saved) = UNREAD.with_borrow_mut(|u| u.remove(&(dim, pos))) {
+        kept::unread_waits(dim, pos, saved);
         return;
     }
     // Before the level's first tick, where it was last set.
@@ -487,7 +582,11 @@ fn in_hinge<R>(
         .map(str::to_owned)
         .ok_or(Unreached::NotLoaded)?;
     let mut lv = ServerLevel::new(host, &dimension).ok_or(Unreached::NotLoaded)?;
-    if lv.level != level || !lv.is_loaded(pos) || lv.block_state(pos).is_none() {
+    if lv.level != level
+        || !lv.is_loaded(pos)
+        || lv.block_state(pos).is_none()
+        || is_unread(lv.dim, pos)
+    {
         return Err(Unreached::NotLoaded);
     }
     if !is_block_at(&lv, pos) {
@@ -543,15 +642,16 @@ pub(crate) fn assemble(
 ) -> Result<(), AssembleError> {
     in_hinge(host, level, pos, |lv| {
         let dim = lv.dim;
-        // One its column saved, not yet taken up, is held already.
-        let held = with_world(|w| {
-            w.dims[dim].windmills.contains_key(&pos) || w.hinge_waiting(dim, pos).is_some()
-        });
-        if held != Some(false) {
+        if with_world(|w| w.dims[dim].windmills.contains_key(&pos)) != Some(false) {
             return Err(AssembleError::AlreadyAssembled);
         }
+        if !lv.level.in_place(&*lv.host) {
+            return Err(AssembleError::LevelParked);
+        }
         let facing = Dir::ALL[facing as usize];
-        gather(lv, pos, facing).map_err(AssembleError::Refused)
+        let done = gather(lv, pos, facing).map_err(AssembleError::Refused);
+        super::log::publish_landed(lv);
+        done
     })?
 }
 
@@ -618,9 +718,6 @@ fn gather(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> Result<(), As
     Ok(())
 }
 
-/// How close two angles are to be the same target, in degrees.
-const SAME_ANGLE: f32 = 1e-4;
-
 /// `create::api::contraptions::hinge::turn_to`.
 pub(crate) fn turn_to(
     host: &mut dyn ServerHost,
@@ -644,18 +741,7 @@ pub(crate) fn turn_to(
                 .get_mut(&pos)
                 .filter(|m| m.kind == BearingKind::Hinge)?;
             let asked = m.hinge.map_or(0.0, |h| h.rpm);
-            // Where it stands now and where it heads: the same target at the same speed, or
-            // the one it stands at, changes nothing.
-            let mut at = m.turn;
-            at.rebase(now, at.rpm);
-            let left = at.limit.unwrap_or(0.0);
-            let end = if asked == 0.0 {
-                at.angle
-            } else {
-                at.angle + left.copysign(asked)
-            };
-            let there = bearing::shortest_turn(end, angle).abs() <= SAME_ANGLE;
-            if there && (left == 0.0 || asked == 0.0 || asked.abs() == rpm) {
+            if m.turn.heads_already(now, asked, angle, rpm) {
                 return Some(false);
             }
             let signed = m.turn.head_for(now, angle, rpm);
@@ -675,7 +761,10 @@ pub(crate) fn turn_to(
             None => Err(TurnError::NotAssembled),
             Some(false) => Ok(()),
             Some(true) => {
-                bearings::show_windmill_changes(lv);
+                // Else its level's own tick tells: the game writes no data while it is parked.
+                if lv.level.in_place(&*lv.host) {
+                    bearings::show_windmill_changes(lv);
+                }
                 Ok(())
             }
         }
@@ -685,6 +774,9 @@ pub(crate) fn turn_to(
 /// `create::api::contraptions::hinge::disassemble`.
 pub(crate) fn disassemble(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
     in_hinge(host, level, pos, |lv| {
+        if !lv.level.in_place(&*lv.host) {
+            return false;
+        }
         let (dim, now) = (lv.dim, lv.game_time());
         // From where it stands now.
         let facing = with_world(|w| {
@@ -701,6 +793,7 @@ pub(crate) fn disassemble(host: &mut dyn ServerHost, level: LevelRef, pos: [i32;
         };
         let landed = bearings::take_apart(lv, pos, facing);
         bearings::show_windmill_changes(lv);
+        super::log::publish_landed(lv);
         landed
     })
     .unwrap_or(false)
@@ -712,7 +805,7 @@ pub(crate) fn state(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Op
         return None;
     }
     let dim = level_dim(level)?;
-    if !level.is_loaded(host, pos) {
+    if !level.is_loaded(host, pos) || is_unread(dim, pos) {
         return None;
     }
     let state = level.block_state(host, pos)?;

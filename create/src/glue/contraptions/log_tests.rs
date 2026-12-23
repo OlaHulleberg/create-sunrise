@@ -25,6 +25,9 @@ const CLOCK: &str = "create:clockwork_bearing[facing=up]";
 const SIGN: &str = "minecraft:oak_sign";
 static SIGN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 static OWN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+/// An addon's hinge ([`crate::api::contraptions::hinge`]).
+const HINGE: &str = "mymod:hinge";
+static HINGE_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 
 struct Kinds;
 
@@ -34,6 +37,10 @@ impl Hooks for Kinds {
         r.block_key(SIGN);
         let _ = SIGN_KIND.set(r.block_entity_type_key("minecraft:sign"));
         let _ = OWN_KIND.set(r.block_entity_type_key(crate::glue::kinetics::TYPE));
+        r.block_key(HINGE);
+        let hinge = r.block_entity_type(HINGE).blocks(&[HINGE]).build();
+        crate::api::contraptions::hinge::register(r, HINGE, &hinge).unwrap();
+        let _ = HINGE_KIND.set(hinge);
     }
 }
 
@@ -53,7 +60,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
     isolated_assembly(&format!("glue::contraptions::log_tests::{test}"), || {
         let addon = ModEntry::new("mymod", Box::new(Kinds));
         let (mut s, world) = TestServer::with_create_and_addon(
-            &[(SIGN, 0), (WINDMILL, 0), (CLOCK, 0)],
+            &[(SIGN, 0), (WINDMILL, 0), (CLOCK, 0), (HINGE, 0)],
             &[],
             Some(addon),
         );
@@ -99,6 +106,7 @@ fn came(s: &mut TestServer, pos: [i32; 3]) {
     let lv = s.level();
     if let Some(entity) = lv.host.block_entity(lv.level, pos) {
         crate::glue::kinetics::entity_came(&mut *lv.host, entity);
+        super::hinge::entity_came(&mut *lv.host, entity);
     }
 }
 
@@ -140,6 +148,7 @@ fn dies(s: &mut TestServer, columns: Columns, disk: &[&Column; 2]) {
     actors::retain_storage(0, |_| false);
     kept::forget();
     log::forget();
+    super::hinge::forget();
     persist::clear();
     crate::glue::entity_data::clear();
     crate::glue::forget_columns();
@@ -157,7 +166,11 @@ fn dies(s: &mut TestServer, columns: Columns, disk: &[&Column; 2]) {
         key.set(s, Holder::Chunk(chunk), own).unwrap();
         for (p, data) in &column.data {
             let name = s.block_state_string(column.blocks[p]).unwrap();
-            let kind = if name == SIGN { &SIGN_KIND } else { &OWN_KIND };
+            let kind = match name.as_str() {
+                SIGN => &SIGN_KIND,
+                HINGE => &HINGE_KIND,
+                _ => &OWN_KIND,
+            };
             s.set_entity_kind(*p, *kind.get().unwrap());
             s.set_entity_data(*p, data.clone());
             let lv = s.level();
@@ -337,6 +350,87 @@ fn an_assembly_torn_between_two_columns_loses_and_doubles_nothing() {
     run(
         "an_assembly_torn_between_two_columns_loses_and_doubles_nothing",
         |s| every_mix(s, COLUMNS, assemble, land),
+    );
+}
+
+fn hinge_stands(s: &mut TestServer) {
+    s.entity_block(HINGE, *HINGE_KIND.get().unwrap());
+    set(s, BEARING, HINGE);
+}
+
+/// As an addon calls it, not in Create's part of the tick: the columns may be written next.
+fn hinge_assembles(s: &mut TestServer) {
+    let level = s.level().level;
+    let up = crate::platform::Direction::Up;
+    let done = crate::api::contraptions::hinge::assemble(s, level, BEARING, up);
+    assert_eq!(done, Ok(()));
+    assert_eq!(count(s), [Count::default(), ALL], "it moves");
+}
+
+fn hinge_lands(s: &mut TestServer) {
+    let level = s.level().level;
+    crate::api::contraptions::hinge::disassemble(s, level, BEARING);
+    assert_eq!(count(s), [ALL, Count::default()], "it stands");
+}
+
+#[test]
+fn an_addon_hinge_s_assembly_torn_between_two_columns_loses_and_doubles_nothing() {
+    run(
+        "an_addon_hinge_s_assembly_torn_between_two_columns_loses_and_doubles_nothing",
+        |s| {
+            hinge_stands(s);
+            every_mix(s, COLUMNS, hinge_assembles, hinge_lands);
+        },
+    );
+}
+
+#[test]
+fn an_addon_hinge_s_landing_torn_between_two_columns_loses_and_doubles_nothing() {
+    run(
+        "an_addon_hinge_s_landing_torn_between_two_columns_loses_and_doubles_nothing",
+        |s| {
+            hinge_stands(s);
+            hinge_assembles(s);
+            every_mix(s, COLUMNS, hinge_lands, hinge_lands);
+        },
+    );
+}
+
+/// Its block gone by a command before Create was told of its column: what it held lands once.
+#[test]
+fn an_addon_hinge_gone_before_it_was_read_lands_what_it_held() {
+    run(
+        "an_addon_hinge_gone_before_it_was_read_lands_what_it_held",
+        |s| {
+            hinge_stands(s);
+            hinge_assembles(s);
+            let level = s.level().level;
+            let turned = crate::api::contraptions::hinge::turn_to(s, level, BEARING, 90.0, 10.0);
+            assert_eq!(turned, Ok(()));
+            let lv = s.level();
+            let entity = lv.host.block_entity(lv.level, BEARING).unwrap();
+            let saved = crate::glue::entity_data::saved(&lv, BEARING, entity).unwrap();
+            with_world(|w| w.column_unloaded(0, 0, 0));
+            super::hinge::chunk_unload(0, [0, 0]);
+            s.set_entity_data(BEARING, saved);
+            let lv = s.level();
+            let state = lv.block_state(BEARING);
+            super::hinge::arrived(&*lv.host, 0, BEARING, state, Some(entity));
+            let level = s.level().level;
+            assert_eq!(
+                crate::api::contraptions::hinge::state(s, level, BEARING),
+                None,
+                "not known yet"
+            );
+            let air = s.state(AIR);
+            s.player_sets(BEARING, air);
+            assert_eq!(total(s).slime, 0, "it waits unread");
+            s.game_time += 60;
+            tick(s);
+            tick(s);
+            assert_eq!(count(s), [ALL, Count::default()]);
+            assert_ne!(s.blocks.get(&OUT), Some(&s.state(SLIME)), "a quarter on");
+        },
     );
 }
 

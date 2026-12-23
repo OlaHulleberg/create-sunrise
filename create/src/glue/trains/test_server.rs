@@ -433,6 +433,8 @@ pub(in crate::glue) struct TestServer {
     /// The level's day time (`getDayTime`).
     pub(in crate::glue) day_time: i64,
     pub(in crate::glue) spawned: Vec<String>,
+    /// Whether the one entity is what a structure is stood on by.
+    pub(in crate::glue) structure_stands: bool,
     pub(super) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
@@ -651,6 +653,7 @@ impl TestServer {
             frozen: false,
             unreadable: false,
             refuses_summons: false,
+            structure_stands: false,
             game_time: 0,
             day_time: 0,
             spawned: Vec::new(),
@@ -4142,8 +4145,9 @@ impl LevelSpawningBackendMut for TestServer {
         spawn: &EntitySpawn,
     ) -> Option<EntityRef> {
         assert_eq!(spawn.body, SpawnBody::General);
-        // The one entity it has room for is a cart's rider, not what a structure is stood on by.
-        if kind == "create:stationary_contraption" {
+        // The one entity it has room for is a cart's rider, unless a test wants what a structure is
+        // stood on by.
+        if kind == "create:stationary_contraption" && !self.structure_stands {
             return None;
         }
         self.spawned.push(kind.to_owned());

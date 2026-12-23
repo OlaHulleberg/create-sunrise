@@ -573,6 +573,7 @@ pub(crate) fn column_came(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         if let Some(entity) = lv.host.block_entity(lv.level, pos) {
             kinetics::entity_came(&mut *lv.host, entity);
             addon_parts::entity_came(&mut *lv.host, entity);
+            contraptions::hinge::entity_came(&mut *lv.host, entity);
         }
     }
 }

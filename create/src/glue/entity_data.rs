@@ -323,6 +323,8 @@ pub fn saved(lv: &ServerLevel<'_>, pos: [i32; 3], entity: BlockEntityRef) -> Opt
     let mut data = entity.data(&*lv.host)?;
     if let Some(block) = lv.create_block(pos) {
         write_record(SUBSYSTEMS, lv.level, pos, Some(block), &mut data);
+    } else {
+        super::contraptions::hinge::saved(lv, pos, &mut data);
     }
     Some(data)
 }
@@ -487,6 +489,7 @@ fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]
         let state = level.block_state(host, pos);
         let entity = host.block_entity(level, pos);
         note_arrived(dim, pos, state, entity, |entity| entity.data(host));
+        super::contraptions::hinge::arrived(host, dim, pos, state, entity);
     }
 }
 

@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon hinges to ride, whole after a crash (branch `fix/hinge-riding`, after #1396), in game on Dev `814d486`
+
+Played with a throwaway addon in survival with 20 health and no effects, in single player and on a dedicated server with a
+joined client, beside a mechanical bearing with the same beam and, where it says so, main `477775b4`. Items counted by id.
+
+| Case | Result, the same in both modes unless said |
+| --- | --- |
+| Stand on a held structure | stands on top, as on a bearing (main, single player: falls through) |
+| Stand at 16 rpm, sit at 8, walk to the middle at 8 | same radius and height as on a bearing, 20 health |
+| Two players on one beam at 4 and 16 rpm, then it lands under both (server) | both keep their places, unhurt |
+| It lands under one who stands or sits | whole, unhurt, on top, as a bearing |
+| Chest and seat clicked at rest; the chest at 2 and 4 rpm | open and seat (main, single player, at rest: nothing) |
+| Assembled, saved, opened again, taken apart, then carried by a bearing and taken apart again | nothing doubled (main, single player: a second chest with 37 emeralds and 21 diamonds) |
+| A bearing assembles beside a hinge that holds a structure | goes without it; both land whole |
+| `/clone` live and reopened, `/setblock` with its data, a structure block's template | the copy holds nothing, as a bearing's |
+| `kill -9` over a chunk border, 14 rounds a mode, 8 hinges and 8 bearings | server 49 torn on disk (15 hinges), single player 47 (16 hinges), 0 wrong (main, server, 6 rounds: 2 hinges wrong of 11 torn) |
+| Its chunk three from a loaded one its structure reaches, nobody near | the game keeps the chunk, so it stays held, as a bearing's does; solid and whole after |
+| Nether and End, called from `Hooks::server_tick` | `assemble` says `LevelParked`, `disassemble` false, nothing changes; a turn reaches clients; it lands whole from the level's own tick (main: `Refused(Empty)`) |
+| The guide's functions, two targets in a tick, replaced by another hinge, broken, drill and deployer, a kinetic hinge | work, all whole |
+| Everybody leaves in mid turn and comes back | nothing of it stays behind, it comes back and lands whole, as a bearing |
+| What a server sends each client for 512 equal blocks | held 2.7 kB/s, the same target or `turn_to(x, 0)` every tick 1.6, a new target every tick 36.3 |
+
+The turn goes on while its chunk is unloaded, so it has moved on when it comes back; a bearing's does too (single player).
+A structure stalled as the world closed had turned 4.8 degrees further when it was opened again; not compared with a bearing.
+
+Not settled: the chest clicked while a bearing turns, to compare (the script couldn't aim there). Not played: a crash in the
+Nether or End, a released addon.
+
 ## Clicks on a train's blocks, and a pot's item (branch `fix/train-clicks`, #975), in game on Dev `814d486`
 
 On main no block of a carriage but seats, storage, train controls and conductors answered a click. Played in survival with 20 health, in single player and on a dedicated server with a joined client, on a train of two carriages, with

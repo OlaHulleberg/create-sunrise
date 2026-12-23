@@ -16,7 +16,6 @@ use super::super::subsystem::Subsystem;
 use super::super::world::level_index;
 use super::super::world::with_world;
 use super::contacts::{self, Placing, Shape};
-use super::create_info;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
@@ -574,9 +573,6 @@ fn take_away(lv: &mut ServerLevel<'_>, p: &Placed) {
 /// The structures the engine keeps out of the world by their anchors, where they stand now.
 fn place_anchored(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let facing = |lv: &ServerLevel<'_>, p: [i32; 3]| -> Option<Dir> {
-        create_info(lv.block(p)).and_then(|(_, i)| i.facing)
-    };
     let along = |base: [i32; 3], dir: [i32; 3], offset: f64| -> [f64; 3] {
         [0, 1, 2].map(|i| f64::from(base[i]) + f64::from(dir[i]) * offset)
     };
@@ -593,7 +589,7 @@ fn place_anchored(lv: &mut ServerLevel<'_>) {
     .unwrap_or_default();
     let facings: HashMap<[i32; 3], Dir> = anchors
         .into_iter()
-        .filter_map(|p| Some((p, facing(lv, p)?)))
+        .filter_map(|p| Some((p, super::anchor_facing(lv, p)?)))
         .collect();
     let standing: Vec<(Owner, &'static str, Pose, u64)> = with_world(|w| {
         let d = &w.dims[dim];

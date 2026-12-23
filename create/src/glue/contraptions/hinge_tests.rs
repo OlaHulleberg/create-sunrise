@@ -2,6 +2,7 @@
 //! assembly and its refusals, turns and what clients are told of them, actor stalls, saving and
 //! loading, landing, and a hinge that is a kinetic part too.
 
+use super::colliders::{self, Colliders};
 use super::hinge::{self as glue_hinge, HINGE_CONTRAPTION, SYNCED_KEYS};
 use super::{Contraptions, actors, bearings, draw};
 use crate::api::contraptions::hinge::{
@@ -11,6 +12,7 @@ use crate::api::kinetics::{Axis as PartAxis, KineticPart, RegisterPartError};
 use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::{AIR, SLIME, STONE, TestServer, isolated_assembly};
 use crate::glue::world::{with_test_world, with_world};
+use crate::platform::prelude::PlayersHost as _;
 use crate::platform::{
     BlockEntityTypeKey, BlockUpdateFlags, Compound, Direction, ModEntry, RegistrationContext, Tag,
 };
@@ -520,12 +522,15 @@ fn turns_go_the_short_way_retarget_from_where_they_stand_and_tell_clients_once()
             assert!((float(&c, "Limit").unwrap() - 180.0).abs() < 1e-3);
             tick(s);
             assert!((angle(s, anchor) - 173.0).abs() < 1e-3);
-            // At 0 rpm it holds where it stands.
+            // At 0 rpm it holds where it stands, told once however often it is asked.
             assert_eq!(turn(s, anchor, 90.0, 0.0), Ok(()));
             assert_eq!(float(&drawn(s, anchor).unwrap(), "Rpm"), Some(0.0));
-            for _ in 0..10 {
+            let held = rev(s, anchor);
+            for target in 0..10 {
+                assert_eq!(turn(s, anchor, target as f32, 0.0), Ok(()));
                 tick(s);
             }
+            assert_eq!(rev(s, anchor), held);
             assert!((angle(s, anchor) - 173.0).abs() < 1e-3);
             // A Create speed through the block does not turn it.
             assert_eq!(windmill(anchor).unwrap().angular_speed(64.0), 0.0);
@@ -762,9 +767,9 @@ fn an_actor_stall_holds_the_turn_and_it_goes_on_without_a_jump() {
 }
 
 #[test]
-fn a_hinge_saves_with_its_block_entity_and_column_and_loads_strictly() {
+fn a_hinge_saves_with_its_block_entity_and_loads_strictly() {
     run(
-        "a_hinge_saves_with_its_block_entity_and_column_and_loads_strictly",
+        "a_hinge_saves_with_its_block_entity_and_loads_strictly",
         0,
         |s| {
             let anchor = [25, 64, 25];
@@ -795,20 +800,18 @@ fn a_hinge_saves_with_its_block_entity_and_column_and_loads_strictly() {
             assert_eq!(h.get(&"facing".into()), Some(&Tag::Int(Dir::Up.index())));
             assert_eq!(h.get(&"rpm".into()), Some(&Tag::Float(10.0f32.to_bits())));
             let chunk = [anchor[0] >> 4, anchor[2] >> 4];
-            let mut column = Compound::new();
-            bearings::chunk_save(&s.level(), chunk, &mut column);
-            assert!(column.contains_key(&"windmills".into()));
 
             // Unloaded and loaded again: it goes on turning as saved.
-            let unload = |s: &mut TestServer| {
-                with_world(|w| {
-                    w.dims[0].windmills.remove(&anchor);
-                });
-                let _ = s;
+            let unload = || {
+                with_world(|w| w.column_unloaded(0, chunk[0], chunk[1]));
+                glue_hinge::chunk_unload(0, chunk);
+                assert!(windmill(anchor).is_none(), "gone with its column");
             };
-            unload(s);
+            unload();
             s.set_entity_data(anchor, tag.clone());
             assert!(glue_hinge::restore_loaded(&mut s.level(), anchor));
+            assert!(!s.entity_data[&anchor].contains_key(&HINGE_CONTRAPTION.into()));
+            assert!(s.entity_data[&anchor].contains_key(&"mymod:keep".into()));
             assert!((angle(s, anchor) - 15.0).abs() < 1e-3);
             let w = windmill(anchor).unwrap();
             assert_eq!(w.kind, BearingKind::Hinge);
@@ -849,21 +852,15 @@ fn a_hinge_saves_with_its_block_entity_and_column_and_loads_strictly() {
                     panic!()
                 };
                 damage(entry);
-                unload(s);
+                unload();
                 s.set_entity_data(anchor, bad);
                 assert!(glue_hinge::restore_loaded(&mut s.level(), anchor));
                 assert!(windmill(anchor).is_none(), "skipped");
                 assert!(!state(s, anchor).unwrap().assembled);
             }
 
-            // The column's saved structure is taken up by a block entity that has none.
-            let mut bare = tag.clone();
-            bare.remove(&HINGE_CONTRAPTION.into());
-            s.set_entity_data(anchor, bare);
-            bearings::chunk_load(&mut s.level(), &column);
-            assert!(windmill(anchor).is_none(), "waiting for its block");
+            s.set_entity_data(anchor, tag.clone());
             assert!(glue_hinge::restore_loaded(&mut s.level(), anchor));
-            assert_eq!(windmill(anchor).map(|w| w.kind), Some(BearingKind::Hinge));
             assert!(state(s, anchor).unwrap().assembled);
 
             // Put back, it saves no structure.
@@ -873,6 +870,131 @@ fn a_hinge_saves_with_its_block_entity_and_column_and_loads_strictly() {
             glue_hinge::save_additional(&s.level_view(), 0, anchor, &mut after);
             assert!(!after.contains_key(&HINGE_CONTRAPTION.into()));
             assert_eq!(after.get(&"mymod:keep".into()), Some(&Tag::Int(9)));
+        },
+    );
+}
+
+/// A stand-in with colliders is where the structure is, and a click on it reaches: riding.
+#[test]
+fn a_hinge_s_structure_is_solid_and_within_reach_by_the_facing_it_kept() {
+    run(
+        "a_hinge_s_structure_is_solid_and_within_reach_by_the_facing_it_kept",
+        0,
+        |s| {
+            let anchor = [8, 64, 8];
+            place_hinge(s, anchor, HINGE_UP, Compound::new());
+            s.place([8, 65, 8], STONE);
+            assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+            assert_eq!(turn(s, anchor, 90.0, 10.0), Ok(()));
+            tick(s);
+            s.structure_stands = true;
+            Colliders.level_tick(&mut s.level());
+            let owner = colliders::Owner::Anchor(anchor, 0);
+            assert_eq!(
+                colliders::pose(0, owner),
+                Some(create_engine::collider::Pose::turned(anchor, Axis::Y, 3.0))
+            );
+            s.fake.join(7, 7);
+            let mut reaches = |y: f64| {
+                s.standing = vec![(7, [9.5, y, 8.5])];
+                let player = s.player(7).unwrap();
+                let clicked = actors::Clicked::Anchored {
+                    anchor,
+                    key: anchor,
+                };
+                actors::in_click_reach(&mut s.level(), player, clicked, [0, 0, 0])
+            };
+            assert!(reaches(64.0));
+            assert!(!reaches(164.0));
+        },
+    );
+}
+
+/// `isMovementAllowed` of a running bearing: the other structure goes without it.
+#[test]
+fn a_hinge_holding_a_structure_stays_where_another_takes_what_is_beside_it() {
+    run(
+        "a_hinge_holding_a_structure_stays_where_another_takes_what_is_beside_it",
+        0,
+        |s| {
+            let (anchor, inner) = ([8, 64, 8], [9, 65, 8]);
+            place_hinge(s, anchor, TWIN, Compound::new());
+            s.place([8, 65, 8], SLIME);
+            place_hinge(s, inner, HINGE_UP, Compound::new());
+            s.place([9, 66, 8], STONE);
+            assert_eq!(assemble(s, inner, Direction::Up), Ok(()));
+            let _ = assemble(s, anchor, Direction::Up);
+            assert_eq!(s.level().block_state(inner), Some(s.state(HINGE_UP)));
+            assert!(state(s, inner).unwrap().assembled);
+            disassemble(s, anchor);
+            assert!(disassemble(s, inner));
+            assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+            assert!(s.level().is_air(inner), "it goes along holding nothing");
+        },
+    );
+}
+
+/// Loaded, turned and landed since: what copies or carries the block's data has the structure
+/// neither as it was saved nor as it is held.
+#[test]
+fn what_copies_a_hinge_s_data_copies_no_structure() {
+    run("what_copies_a_hinge_s_data_copies_no_structure", 0, |s| {
+        let (anchor, inner) = ([8, 64, 8], [9, 65, 8]);
+        place_hinge(s, inner, HINGE_UP, Compound::new());
+        s.place([9, 66, 8], STONE);
+        assert_eq!(assemble(s, inner, Direction::Up), Ok(()));
+        let mut saved = s.entity_data[&inner].clone();
+        glue_hinge::save_additional(&s.level_view(), 0, inner, &mut saved);
+        let chunk = [inner[0] >> 4, inner[2] >> 4];
+        with_world(|w| w.column_unloaded(0, chunk[0], chunk[1]));
+        s.set_entity_data(inner, saved);
+        assert!(glue_hinge::restore_loaded(&mut s.level(), inner));
+        assert!(state(s, inner).unwrap().assembled);
+        assert!(disassemble(s, inner));
+        assert_eq!(s.level().block_state([9, 66, 8]), Some(s.state(STONE)));
+
+        // Carried by another structure and landed: it holds nothing.
+        place_hinge(s, anchor, TWIN, Compound::new());
+        s.place([8, 65, 8], SLIME);
+        assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+        assert!(s.level().is_air(inner));
+        assert!(disassemble(s, anchor));
+        assert_eq!(s.level().block_state(inner), Some(s.state(HINGE_UP)));
+        assert!(glue_hinge::restore_loaded(&mut s.level(), inner));
+        assert!(!state(s, inner).unwrap().assembled);
+    });
+}
+
+/// The game writes no block in a level while the server ticks another.
+#[test]
+fn a_hinge_in_a_parked_level_keeps_what_stands_and_what_it_holds() {
+    run(
+        "a_hinge_in_a_parked_level_keeps_what_stands_and_what_it_holds",
+        0,
+        |s| {
+            let anchor = [8, 64, 8];
+            place_hinge(s, anchor, HINGE_UP, Compound::new());
+            s.place([8, 65, 8], STONE);
+            s.parked = true;
+            assert_eq!(
+                assemble(s, anchor, Direction::Up),
+                Err(AssembleError::LevelParked)
+            );
+            s.parked = false;
+            assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+            let before = rev(s, anchor);
+            s.parked = true;
+            assert_eq!(turn(s, anchor, 90.0, 10.0), Ok(()));
+            assert!(!disassemble(s, anchor));
+            s.parked = false;
+            assert_eq!(rev(s, anchor), before);
+            tick(s);
+            assert_ne!(rev(s, anchor), before, "told in the level's own tick");
+            let told = drawn(s, anchor).unwrap();
+            assert_eq!(float(&told, "Rpm"), Some(10.0));
+            assert!(state(s, anchor).unwrap().assembled);
+            assert!(disassemble(s, anchor));
+            assert_eq!(s.level().block_state([8, 65, 8]), Some(s.state(STONE)));
         },
     );
 }

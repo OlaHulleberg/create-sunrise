@@ -3,7 +3,8 @@
 Lets an addon block hold the structure in front of it as Create's mechanical bearing does, and
 turn it to whatever angle, at whatever speed, the addon asks. Create gathers the structure
 exactly as a bearing's (`BearingContraption.assemble`): its storage, actors, seats and glue ride
-along. Create also saves it, draws it on clients, runs its actors and lands it. The addon decides
+along. Create also saves it, draws it on clients, runs its actors and lands it, and players stand,
+sit and click on it as on a bearing's. The addon decides
 when to assemble, which angle to head for and when to let go: a turret, a crane, a drawbridge or a
 motor set to an angle are all rules of the addon's own on top of these four calls.
 
@@ -18,7 +19,7 @@ let kind = r
     .build();
 hinge::register(r, "example:turret", &kind)?;
 
-// On the server, from the addon's own rules (a block-entity tick, a click, a signal):
+// On the server, from the level's own tick (the block entity's ticker, Hooks::level_tick_post):
 fn aim(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], yaw: f32) {
     match hinge::turn_to(host, level, pos, yaw, 8.0) {
         Ok(()) => {}
@@ -37,6 +38,14 @@ fn stand_down(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
     hinge::disassemble(host, level, pos);
 }
 ```
+
+## Where to call from
+
+Call `assemble` and `disassemble` while the server ticks the hinge's own level: from the
+block entity's ticker, a click on a block or `Hooks::level_tick_post`. `Hooks::server_tick` runs
+while the overworld is in place, and the game then writes no block in the Nether, the End or
+another dimension: there `assemble` returns `LevelParked` and `disassemble` returns `false`, and
+both change nothing. `turn_to` works there too: clients are told in the level's own next tick.
 
 ## Registering
 
@@ -72,9 +81,10 @@ It returns `AssembleError`:
 | --- | --- |
 | `WorldClosed` | No world is open. |
 | `Busy` | Called from inside one of Create's callbacks, while Create is changing the world. |
-| `NotLoaded` | `level` is not one of the world's, or `pos` is not loaded. |
+| `NotLoaded` | `level` is not one of the world's, or `pos` is not loaded, or Create has not read its chunk yet (the first ticks after it loads). |
 | `NotRegistered` | The block at `pos` is not a registered hinge. |
-| `AlreadyAssembled` | The block already holds a structure, live or saved and waiting to load. |
+| `AlreadyAssembled` | The block already holds a structure. |
+| `LevelParked` | The server is not ticking `level` now: see [Where to call from](#where-to-call-from). |
 | `Refused(AssemblyRefused)` | Create refused the structure: see below. |
 
 `AssemblyRefused` is Create's `AssemblyException`, which a refused bearing gets too:
@@ -105,8 +115,12 @@ and holds it there:
 - It stops at `angle`, as a sequenced gearshift's turn stops (`Turn`'s limit).
 - Clients are told once, with the speed and the degrees left to turn. They turn the structure
   smoothly by themselves and stop where it stops, so the server sends nothing per tick. A call
-  that changes nothing (the target it already heads for at the same speed, or the angle it stands
-  at) tells clients nothing, so an addon may call it every tick.
+  that changes nothing (the target it already heads for at the same speed, the angle it stands
+  at, or `0` rpm while it stands still) tells clients nothing, so an addon may call it every tick.
+- A call that does change something sends the whole structure again to each player near it, since
+  the game sends a block entity's data whole. Aiming at a new angle every tick costs about 36 kB/s
+  for each player with 512 blocks of one kind, and more with mixed blocks. Aim a large structure
+  again every few ticks, or only once the target has moved a degree or so.
 - While an actor stalls the structure (`isStalled`, as a drill on a stone does), it stands still.
   When the actor lets go, it goes on toward its target from where it stood, without a jump.
 
@@ -120,8 +134,8 @@ It returns `TurnError`: `WorldClosed`, `Busy`, `NotLoaded` and `NotRegistered` a
 structure goes back into the world from where it stands now, turned to the nearest quarter turn
 about its facing, and each block's state turns with it. A block whose place is taken drops. Its
 actors stop, and its storage and glue go back with it. It returns `true` when the hinge held a
-structure. It returns `false` otherwise, and also when no world is open, Create is changing it, or
-`pos` is not a loaded registered hinge.
+structure. It returns `false` otherwise, and also when no world is open, Create is changing it, the
+server is not ticking the level, or `pos` is not a loaded registered hinge.
 
 `hinge::state(host, level, pos)` returns a `HingeState`:
 
@@ -135,11 +149,14 @@ hinge. Every call is server-thread only.
 
 ## Saving, syncing and removal
 
-Create keeps the structure in two places, so it survives a crash over a chunk border as a
-bearing's does: the block entity's data under `HingeContraption`, and the chunk column's
-contraption data. The block entity's own data is kept, apart from Create's keys:
+Create saves the structure in one place, with the block entity under `HingeContraption`. A crash
+while the game is saving, with the structure over a chunk border, loses and doubles nothing: Create
+logs what assembled and landed since the chunks were written, as for a bearing. The block entity's
+own data is kept, apart from Create's keys:
 
-- `HingeContraption`: the saved structure and its turn;
+- `HingeContraption`: the saved structure and its turn. It is there only in the saved data. While
+  the chunk is loaded Create holds the structure itself, so `/clone`, a structure block or another
+  contraption copies or carries the block without it;
 - `Contraption`: its drawing, with the angle, speed, limit and start of the turn clients
   interpolate;
 - `Actors`: its actors' drawing;
@@ -159,6 +176,9 @@ Create lands its structure from the angle it stands at then, as a broken
 bearing's structure lands. That happens once, and the blocks go back into the world turned to the
 nearest quarter turn. A structure whose block is no longer a registered hinge when the level ticks
 lands the same way.
+
+A hinge that holds a structure can't be moved by another one, like a running bearing
+(`BlockMovementChecks`): the other structure assembles without it. One that holds nothing can.
 
 ## Limits
 

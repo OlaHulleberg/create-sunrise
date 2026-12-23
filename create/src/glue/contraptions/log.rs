@@ -558,6 +558,7 @@ fn bring_up(lv: &mut ServerLevel<'_>, left: &Left<Block, Compound>) {
             super::ropes::given(|q| lv.block_state(q), lv.dim, *p, data);
         }
         entity_data::put_right(lv, *p, of_create.zip(data.as_ref()));
+        super::hinge::forget_unread(lv.dim, *p);
     }
 }
 

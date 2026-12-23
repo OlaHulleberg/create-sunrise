@@ -170,6 +170,22 @@ impl Turn {
         self.rpm = rpm;
     }
 
+    /// Whether an addon hinge, last asked to turn at the signed speed `asked`, needs no change to
+    /// head for `target` at `rpm`: it heads or stands there already, or `rpm` is 0 and it is at
+    /// rest.
+    pub fn heads_already(&self, now: i64, asked: f32, target: f32, rpm: f32) -> bool {
+        /// How close two angles are to be the same target, in degrees.
+        const SAME: f32 = 1e-4;
+        let mut at = *self;
+        at.rebase(now, at.rpm);
+        let left = at.limit.unwrap_or(0.0);
+        if asked == 0.0 || left == 0.0 {
+            return rpm == 0.0 || shortest_turn(at.angle, target).abs() <= SAME;
+        }
+        let end = at.angle + left.copysign(asked);
+        asked.abs() == rpm && shortest_turn(end, target).abs() <= SAME
+    }
+
     /// An addon hinge heads for `target` degrees (`create::api::contraptions::hinge::turn_to`):
     /// from where it stands at `now`, the short way round, at `rpm` (a magnitude), as a sequenced
     /// gearshift's turn does: its speed signed toward the target and its limit the degrees to
@@ -274,6 +290,31 @@ mod tests {
         assert_eq!(t.head_for(100, 190.0, 10.0), 0.0);
         assert_eq!(t.head_for(100, 0.0, 0.0), 0.0);
         assert_eq!(t.angle_at(200), t.angle);
+    }
+
+    #[test]
+    fn a_hinge_asked_again_changes_only_for_another_target_or_speed() {
+        let mut t = Turn::default();
+        assert!(t.heads_already(0, 0.0, 70.0, 0.0), "held at rest");
+        assert!(t.heads_already(0, 0.0, 360.0, 8.0), "stands there");
+        assert!(!t.heads_already(0, 0.0, 90.0, 10.0));
+        let asked = t.head_for(0, 90.0, 10.0);
+        assert!(t.heads_already(10, asked, 90.0, 10.0));
+        assert!(!t.heads_already(10, asked, 90.0, 20.0), "another speed");
+        assert!(!t.heads_already(10, asked, 80.0, 10.0), "another target");
+        assert!(!t.heads_already(10, asked, 90.0, 0.0), "held on its way");
+        for rpm in [0.0, 10.0, 20.0] {
+            assert!(t.heads_already(30, asked, 90.0, rpm), "arrived, {rpm}");
+        }
+        assert!(t.heads_already(30, asked, 0.0, 0.0), "at rest anywhere");
+        let asked = t.head_for(10, 0.0, 0.0);
+        assert!(t.heads_already(40, asked, -20.0, 0.0), "held, asked again");
+        assert!(!t.heads_already(40, asked, 90.0, 10.0));
+        // Stalled on its way: it still heads there.
+        let asked = t.head_for(40, 90.0, 10.0);
+        t.rebase(42, 0.0);
+        assert!(t.heads_already(50, asked, 90.0, 10.0));
+        assert!(!t.heads_already(50, asked, 90.0, 0.0));
     }
 
     #[test]
