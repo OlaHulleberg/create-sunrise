@@ -281,61 +281,73 @@ fn dir_of(v: [i32; 3]) -> Option<Dir> {
 /// block facing them (`PortableStorageInterfaceMovement.visitNewPosition`, `findInterface`,
 /// `tick`).
 pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
+    use crate::glue::contraptions::fuel;
+    use create_engine::fuel::Interface;
     let dim = lv.dim;
     // Each slow carriage's interfaces: carriage key, world position of the block's centre,
     // facing, and which interface block it is.
-    let found: Vec<([i32; 3], [f64; 3], Dir, Block)> = with_world(|w| {
-        let r = &w.railway;
-        let mut out = Vec::new();
-        for t in r.present_in(dim) {
-            if t.train.running_speed().abs() > 0.25 {
-                continue;
-            }
-            for (c, car) in t.cars.iter().enumerate() {
-                let interfaces: Vec<([i32; 3], Dir, Block)> = car
-                    .iter()
-                    .filter_map(|(o, s)| {
-                        let (block, info) = w.table.get(*s)?;
-                        if !matches!(
-                            block,
-                            Block::PortableStorageInterface | Block::PortableFluidInterface
-                        ) {
-                            return None;
-                        }
-                        Some((*o, info.facing?, block))
-                    })
-                    .collect();
-                if interfaces.is_empty() {
+    let found: Vec<([i32; 3], [f64; 3], Dir, Interface)> = {
+        let host = &*lv.host;
+        with_world(|w| {
+            let r = &w.railway;
+            let mut out = Vec::new();
+            for t in r.present_in(dim) {
+                if t.train.running_speed().abs() > 0.25 {
                     continue;
                 }
-                let Some((pivot, front)) = t.train.level_pose(&r.net.graph, c, dim, t.heading)
-                else {
-                    continue;
-                };
-                let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
-                let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
-                for (o, facing, block) in interfaces {
-                    let turned =
-                        create_engine::contraption::rotate(facing.offset(), quarter, Axis::Y);
-                    let Some(facing) = dir_of(turned) else {
+                for (c, car) in t.cars.iter().enumerate() {
+                    let interfaces: Vec<([i32; 3], Dir, Interface)> = car
+                        .iter()
+                        .filter_map(|(o, s)| {
+                            let (block, info) = w.table.get(*s)?;
+                            let fluid = match block {
+                                Block::PortableStorageInterface => false,
+                                Block::PortableFluidInterface => true,
+                                _ => return None,
+                            };
+                            let interface = if fluid {
+                                super::car_state(*s)
+                                    .map(|st| fuel::interface_of_state(host, st, true))
+                                    .unwrap_or(Interface::FLUID)
+                            } else {
+                                Interface::ITEM
+                            };
+                            Some((*o, info.facing?, interface))
+                        })
+                        .collect();
+                    if interfaces.is_empty() {
+                        continue;
+                    }
+                    let Some((pivot, front)) = t.train.level_pose(&r.net.graph, c, dim, t.heading)
+                    else {
                         continue;
                     };
-                    let ro = create_engine::contraption::rotate([o[0], 0, o[2]], quarter, Axis::Y);
-                    // The block's centre where taking the carriage apart would put it.
-                    let centre = [
-                        (pivot[0] + f64::from(ro[0])).floor() + 0.5,
-                        (pivot[1] + f64::from(o[1]) + 1.0).round() + 0.5,
-                        (pivot[2] + f64::from(ro[2])).floor() + 0.5,
-                    ];
-                    out.push((key(t.id, c), centre, facing, block));
+                    let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
+                    let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
+                    for (o, facing, interface) in interfaces {
+                        let turned =
+                            create_engine::contraption::rotate(facing.offset(), quarter, Axis::Y);
+                        let Some(facing) = dir_of(turned) else {
+                            continue;
+                        };
+                        let ro =
+                            create_engine::contraption::rotate([o[0], 0, o[2]], quarter, Axis::Y);
+                        // The block's centre where taking the carriage apart would put it.
+                        let centre = [
+                            (pivot[0] + f64::from(ro[0])).floor() + 0.5,
+                            (pivot[1] + f64::from(o[1]) + 1.0).round() + 0.5,
+                            (pivot[2] + f64::from(ro[2])).floor() + 0.5,
+                        ];
+                        out.push((key(t.id, c), centre, facing, interface));
+                    }
                 }
             }
-        }
-        out
-    })
-    .unwrap_or_default();
-    for (k, centre, facing, block) in found {
-        let Some((p, distance)) = stationary_interface(lv, centre, facing, block) else {
+            out
+        })
+        .unwrap_or_default()
+    };
+    for (k, centre, facing, interface) in found {
+        let Some((p, distance)) = stationary_interface(lv, centre, facing, interface) else {
             continue;
         };
         with_world(|w| {
@@ -370,7 +382,7 @@ fn stationary_interface(
     lv: &ServerLevel<'_>,
     centre: [f64; 3],
     facing: Dir,
-    block: Block,
+    interface: create_engine::fuel::Interface,
 ) -> Option<([i32; 3], f32)> {
     let f = facing.offset();
     let ahead: [i32; 3] = std::array::from_fn(|a| {
@@ -378,8 +390,19 @@ fn stationary_interface(
     });
     (0..2).find_map(|i| {
         let p = saturating_add(ahead, f.map(|c| c * i));
+        let state = lv.block_state(p)?;
         let (found, info) = create_info(lv.block(p))?;
-        if found != block || info.facing != Some(facing.opposite()) {
+        let fluid = match found {
+            Block::PortableStorageInterface => false,
+            Block::PortableFluidInterface => true,
+            _ => return None,
+        };
+        if info.facing != Some(facing.opposite()) {
+            return None;
+        }
+        let stationary =
+            crate::glue::contraptions::fuel::interface_of_state(&*lv.host, state, fluid);
+        if stationary != interface {
             return None;
         }
         if !with_world(|w| w.dims[lv.dim].psis.get(&p).is_some_and(|s| !s.powered))? {
@@ -723,7 +746,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            Block::PortableFluidInterface,
+                            create_engine::fuel::Interface::FLUID,
                         )
                         .unwrap();
                         assert_eq!(p, fluid);
@@ -734,7 +757,7 @@ mod tests {
                                 &lv,
                                 centre,
                                 Dir::South,
-                                Block::PortableStorageInterface
+                                create_engine::fuel::Interface::ITEM
                             ),
                             None
                         );
@@ -747,7 +770,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            Block::PortableFluidInterface
+                            create_engine::fuel::Interface::FLUID
                         ),
                         None
                     );
@@ -756,7 +779,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            Block::PortableStorageInterface
+                            create_engine::fuel::Interface::ITEM
                         )
                         .map(|f| f.0),
                         Some(item)
@@ -792,11 +815,92 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            Block::PortableFluidInterface
+                            create_engine::fuel::Interface::FLUID
                         )
                         .map(|f| f.0),
                         Some(far)
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_fuel_tank_survives_a_trains_save_and_load() {
+        use crate::glue::contraptions::actors as a;
+        use crate::glue::contraptions::fuel::fixture::{self, TANK, with_server};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::Fluid;
+
+        with_server(
+            "glue::trains::cargo::tests::a_fuel_tank_survives_a_trains_save_and_load",
+            |mut s, world| {
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let saved_from = key(5, 0);
+                    a::storage_from_nbt(
+                        &lv,
+                        saved_from,
+                        Some(&fixture::mixed_carried(4_000, 1_000)),
+                    );
+                    let saved = to_nbt(&lv, 5, 1).expect("the carriage has cargo");
+                    let storage = match &saved {
+                        Tag::List(list) => match &list[0] {
+                            Tag::Compound(k) => k.get(&"Storage".into()).cloned().unwrap(),
+                            _ => panic!("a carriage entry"),
+                        },
+                        _ => panic!("a carriage list"),
+                    };
+                    let back = a::held_carried_tanks(Some(&storage));
+                    assert_eq!(back.len(), 2);
+                    assert_eq!(back[0].mounted().tank.fluid, Some(Fluid::Water));
+                    assert_eq!(back[0].mounted().tank.amount, 4_000);
+                    assert_eq!(back[1].mounted().tank.fluid, Some(Fluid::Lava));
+                    assert_eq!(back[1].mounted().tank.amount, 1_000);
+                    assert_eq!(back[1].block(), Some(TANK));
+
+                    from_nbt(&lv, 9, Some(&saved));
+                    let loaded = a::carried_tanks(0, key(9, 0));
+                    assert_eq!(loaded.len(), 2);
+                    assert_eq!(loaded[0].mounted().tank.fluid, Some(Fluid::Water));
+                    assert_eq!(loaded[1].mounted().tank.fluid, Some(Fluid::Lava));
+                    assert_eq!(loaded[1].mounted().tank.amount, 1_000);
+                    // Create's own mounted fluids (a train's fluid condition) leave fuel tanks
+                    // to their registered interfaces.
+                    assert_eq!(fluids(0, 9, 1), [(Fluid::Water, 4_000)]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_default_kind_tank_is_read_by_a_trains_fluid_condition() {
+        use crate::glue::contraptions::actors as a;
+        use crate::glue::contraptions::fuel::fixture::{self, DEFAULT_TANK, with_server};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::Fluid;
+
+        with_server(
+            "glue::trains::cargo::tests::a_default_kind_tank_is_read_by_a_trains_fluid_condition",
+            |mut s, world| {
+                with_test_world(world, || {
+                    let origin = [5, 64, 5];
+                    let cargo = key(9, 0);
+                    fixture::place_tank_entries(
+                        &mut s,
+                        origin,
+                        DEFAULT_TANK,
+                        &[("minecraft:water", 3_000)],
+                        &[8_000],
+                    );
+                    let state = crate::glue::contraptions::num(s.state(DEFAULT_TANK));
+                    let blocks = vec![([0, 0, 0], state)];
+                    {
+                        let mut lv = s.level();
+                        let (taken, failed) = a::carry_storage(&mut lv, cargo, origin, &blocks);
+                        assert!(taken.is_empty() && failed.is_empty());
+                    }
+                    assert_eq!(fluids(0, 9, 1), [(Fluid::Water, 3_000)]);
                 });
             },
         );

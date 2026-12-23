@@ -2,11 +2,11 @@
 //! journal a structure's items and one its tanks, whichever handler writes them, so an abort
 //! undoes every write and a commit saves them once.
 
-use super::actors::{self, Mounted};
+use super::actors::{self, CarriedTank, Mounted};
 use crate::platform::{
-    EntityRef, Overanswered, ServerHost, SnapshotJournal, TransactionContext, TransactionError,
+    EntityRef, Host, Overanswered, ServerHost, SnapshotJournal, TransactionContext,
+    TransactionError,
 };
-use create_engine::tank::Multi;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,7 +50,7 @@ thread_local! {
     /// A cart's items and tanks as a transaction left them, until the outermost one commits them
     /// to the rider.
     static ITEMS: RefCell<HashMap<EntityRef, Mounted>> = RefCell::new(HashMap::new());
-    static TANKS: RefCell<HashMap<EntityRef, Vec<Multi>>> = RefCell::new(HashMap::new());
+    static TANKS: RefCell<HashMap<EntityRef, Vec<CarriedTank>>> = RefCell::new(HashMap::new());
     static ITEM_JOURNALS: RefCell<HashMap<Source, Arc<ItemJournal>>> = RefCell::new(HashMap::new());
     static TANK_JOURNALS: RefCell<HashMap<Source, Arc<TankJournal>>> = RefCell::new(HashMap::new());
 }
@@ -115,7 +115,7 @@ pub(crate) fn change_items<R>(
 }
 
 /// The tanks `source` carries now, controller by controller (`MountedStorageManager.getFluids`).
-pub(crate) fn tanks(host: &mut dyn ServerHost, source: Source) -> Vec<Multi> {
+pub(crate) fn tanks(host: &mut dyn ServerHost, source: Source) -> Vec<CarriedTank> {
     if let Some((dim, key)) = source.key() {
         return actors::carried_tanks(dim, key);
     }
@@ -134,14 +134,14 @@ pub(crate) fn change_tank<R>(
     tx: &TransactionContext,
     source: Source,
     index: usize,
-    f: impl FnOnce(&mut Multi) -> R,
+    f: impl FnOnce(&dyn Host, &mut CarriedTank) -> R,
 ) -> Result<Option<R>, TransactionError<Overanswered>> {
     let mut now = tanks(host, source);
     let Some(tank) = now.get_mut(index) else {
         return Ok(None);
     };
     journal_tanks(source).update_snapshots(host, tx)?;
-    let r = f(tank);
+    let r = f(&*host, tank);
     match (source.key(), source) {
         (Some((dim, key)), _) => actors::set_carried_tanks(dim, key, &now),
         (None, Source::Cart { rider }) => {
@@ -220,9 +220,9 @@ fn journal_tanks(source: Source) -> Arc<TankJournal> {
 }
 
 impl SnapshotJournal for TankJournal {
-    type Snapshot = Option<Vec<Multi>>;
+    type Snapshot = Option<Vec<CarriedTank>>;
 
-    fn create_snapshot(&self) -> Option<Vec<Multi>> {
+    fn create_snapshot(&self) -> Option<Vec<CarriedTank>> {
         match (self.source.key(), self.source) {
             (Some((dim, key)), _) => Some(actors::carried_tanks(dim, key)),
             (None, Source::Cart { rider }) => TANKS.with_borrow(|p| p.get(&rider).cloned()),
@@ -230,7 +230,7 @@ impl SnapshotJournal for TankJournal {
         }
     }
 
-    fn revert_to_snapshot(&self, snapshot: Option<Vec<Multi>>) {
+    fn revert_to_snapshot(&self, snapshot: Option<Vec<CarriedTank>>) {
         match (self.source.key(), snapshot) {
             (Some((dim, key)), Some(t)) => actors::set_carried_tanks(dim, key, &t),
             (Some(_), None) => {}
@@ -238,7 +238,7 @@ impl SnapshotJournal for TankJournal {
         }
     }
 
-    fn on_root_commit(&self, _original: Option<Vec<Multi>>, host: &mut dyn ServerHost) {
+    fn on_root_commit(&self, _original: Option<Vec<CarriedTank>>, host: &mut dyn ServerHost) {
         mark_unsaved(self.source);
         if let Some((dim, key)) = self.source.key() {
             actors::mark_dirty(dim, key);

@@ -1237,6 +1237,226 @@ pub mod conductors {
     }
 }
 
+/// Mounted fluid storage and portable fluid interfaces for contraptions, carts and trains: an
+/// addon block whose `FLUIDS` tanks ride a moving structure, and an addon portable fluid
+/// interface block, which pairs only with the same block and reaches the storage kind chosen.
+///
+/// Registered storage joins Create's mounted fluid storage by default (Create's
+/// `create:portable_fluid_interface`, pumps, observers and train fluid reads see it alongside
+/// Create's fluid tanks), or a storage kind of its own passed to [`register_mounted_fluid`],
+/// reached only by interfaces registered for that kind. The block's saved `fluids` data stays
+/// in the carried block entity data and is restored with `replace_data` at landing, so fluids
+/// whose mod is gone, output-only tanks and amounts beyond capacity survive a ride unchanged.
+/// See `docs/addon-fuel-docking.md`.
+pub mod fluids {
+    use crate::glue::contraptions::fuel as glue;
+    use crate::platform::{FluidStack, Host, Registrar};
+
+    /// Why [`register_mounted_fluid`] or [`register_fluid_interface`] refused a block or kind.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RegisterError {
+        /// The block id is not a namespaced id of lowercase letters, digits and `_-.` (and `/`
+        /// in its path), as `mymod:fuel_tank`.
+        InvalidId { block: String },
+        /// The block is in the `create:` or `minecraft:` namespace Create or the game owns.
+        ReservedNamespace { block: String },
+        /// The storage kind is not a namespaced id, as `mymod:fuel`.
+        InvalidKind { kind: String },
+        /// The storage kind is in the `create:` or `minecraft:` namespace Create or the game
+        /// owns.
+        ReservedKind { kind: String },
+        /// A portable fluid interface must first act as Create's `create:portable_fluid_interface`
+        /// (`create::api::blocks::acts_as`); this block does not.
+        NotPortableFluidInterface { block: String },
+        /// A mounted fluid block must be a block of its own, not one acting as a Create block
+        /// with `create::api::blocks::acts_as` (whose block entity Create would handle its own way).
+        ActsAsCreate { block: String },
+        /// The block is registered as the other role already: a block is mounted fluid storage
+        /// or a portable fluid interface, not both.
+        ConflictingRole { block: String },
+    }
+
+    impl std::fmt::Display for RegisterError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::InvalidId { block } => write!(f, "`{block}` is not a namespaced block id"),
+                Self::ReservedNamespace { block } => {
+                    write!(
+                        f,
+                        "`{block}` is in a namespace another mod can't register blocks in"
+                    )
+                }
+                Self::InvalidKind { kind } => {
+                    write!(f, "`{kind}` is not a namespaced storage kind")
+                }
+                Self::ReservedKind { kind } => {
+                    write!(
+                        f,
+                        "`{kind}` is in a namespace another mod can't declare storage kinds in"
+                    )
+                }
+                Self::NotPortableFluidInterface { block } => write!(
+                    f,
+                    "`{block}` must act as `create:portable_fluid_interface` with `blocks::acts_as` first"
+                ),
+                Self::ActsAsCreate { block } => write!(
+                    f,
+                    "`{block}` acts as one of Create's blocks, so it can't be mounted fluid storage"
+                ),
+                Self::ConflictingRole { block } => {
+                    write!(
+                        f,
+                        "`{block}` is registered as the other mounted-fluid role already"
+                    )
+                }
+            }
+        }
+    }
+
+    impl std::error::Error for RegisterError {}
+
+    /// Checks whether a component-free fluid may enter a registered mounted fluid tank: its
+    /// registry id is `fluid.key().and_then(|key| key.id(host))`, and its components (a potion's
+    /// contents) are in `fluid.components`.
+    ///
+    /// Asked on the server while mounted fluid moves into the tank through a portable fluid
+    /// interface or a pump. Fluids with components are refused by registered mounted storage
+    /// before the filter is asked (its block's own standing `FLUIDS` handler refuses them too).
+    /// If the callback panics, this registration is dropped until the game restarts; the tank
+    /// then takes no more fluid until it is registered again, while what it holds can still be
+    /// drained and lands with it.
+    pub type FluidFilterFn = fn(&dyn Host, &FluidStack) -> bool;
+
+    /// Options for [`register_mounted_fluid`].
+    #[derive(Clone, Debug, Default)]
+    #[non_exhaustive]
+    pub struct MountedFluidOptions {
+        /// Asked before a fluid enters a mounted tank (see [`FluidFilterFn`]); `None` accepts
+        /// any component-free fluid.
+        pub filter: Option<FluidFilterFn>,
+        /// The storage kind interfaces must ask for to reach this block; `None` joins Create's
+        /// mounted fluid storage and is reached by Create's own and default-kind fluid
+        /// interfaces, pumps and train fluid reads.
+        pub kind: Option<String>,
+    }
+
+    impl MountedFluidOptions {
+        /// Default options: any component-free fluid, in Create's mounted fluid storage scope.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Asks `filter` before a fluid enters a mounted tank.
+        pub fn with_filter(mut self, filter: FluidFilterFn) -> Self {
+            self.filter = Some(filter);
+            self
+        }
+
+        /// Keeps this block's mounted tanks in storage kind `kind` (`mymod:fuel`): only fluid
+        /// interfaces registered for that kind reach them. Registering the same block again
+        /// replaces its options.
+        pub fn with_kind(mut self, kind: impl Into<String>) -> Self {
+            self.kind = Some(kind.into());
+            self
+        }
+    }
+
+    /// Options for [`register_fluid_interface`].
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct FluidInterfaceOptions {
+        /// Which mounted storage kind this interface reaches; `None` reaches Create's own and
+        /// default-kind storage. Registering the same block again replaces its kind while
+        /// keeping its pairing identity.
+        pub kind: Option<String>,
+    }
+
+    impl FluidInterfaceOptions {
+        /// Default options: reaches Create's mounted fluid storage scope.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Reaches only mounted storage registered with storage kind `kind` (`mymod:fuel`).
+        pub fn with_kind(mut self, kind: impl Into<String>) -> Self {
+            self.kind = Some(kind.into());
+            self
+        }
+    }
+
+    /// Registers `block` (`mymod:tank`), a plain addon block with a `FLUIDS` capability declared
+    /// with `Registrar::block_fluids`, as mounted fluid storage. Call it from `Hooks::register`
+    /// on both sides (or on the server) after declaring the block and its `FLUIDS` capability;
+    /// do not call `blocks::acts_as` for it. Registering the same block again replaces its
+    /// options.
+    ///
+    /// When the block rides a contraption, cart or train:
+    /// - its `FLUIDS` capability's tanks are read into the structure's mounted storage and are
+    ///   saved with it, while its block entity's own `fluids` list stays in the carried data;
+    ///   transfers through a reaching interface update only the entries whose amount or fluid
+    ///   changed, and landing or a refused removal writes the carried block entity data back
+    ///   with `replace_data`;
+    /// - fluids whose mod is gone, componentless potions, output-only tanks, amounts above a
+    ///   lowered capacity and other contents the capability can't map stay in that saved data
+    ///   and land unchanged; those tanks are not seen by interfaces while riding;
+    /// - a fill asks `options.filter` first (if given) and refuses fluids with components; a
+    ///   false answer refuses the fluid and the capability goes on to the next reachable tank;
+    ///   what a tank holds can still be drained;
+    /// - carried block entity data shown to clients includes the current `fluids` list;
+    /// - with `options.kind` unset, the tanks join Create's mounted fluid storage, which
+    ///   Create's `create:portable_fluid_interface`, pumps, smart observers and train fluid
+    ///   reads see alongside Create's fluid tanks. With a kind, only fluid interfaces
+    ///   registered for that kind reach them, and Create's own fluid interface and train fluid
+    ///   reads do not.
+    ///
+    /// Malformed ids (`InvalidId`), `create:`/`minecraft:` ids (`ReservedNamespace`), malformed
+    /// or reserved kinds, blocks acting as one of Create's (`ActsAsCreate`) and blocks already
+    /// registered as a fluid interface (`ConflictingRole`) are refused.
+    pub fn register_mounted_fluid(
+        r: &mut dyn Registrar,
+        block: &str,
+        options: MountedFluidOptions,
+    ) -> Result<(), RegisterError> {
+        let _ = r;
+        glue::register_mounted_fluid(block, options)
+    }
+
+    /// Registers `block` (`mymod:portable_fluid_interface`), a block already made an alias of
+    /// Create's `create:portable_fluid_interface` with `blocks::acts_as`, as a portable fluid
+    /// interface. Call it from `Hooks::register` on both sides (or on the server), after
+    /// `blocks::acts_as(r, block, &kind, "create:portable_fluid_interface")?`. Registering the
+    /// same block again replaces its kind while keeping its pairing identity.
+    ///
+    /// It behaves as Create's fluid interface otherwise (facing, moving actor stalling a
+    /// contraption, slow-carriage connection without stalling a train, redstone disconnect,
+    /// comparator, pipes, pumps and observers), with two differences:
+    /// - **Pairs only with itself:** a moving interface meets a stationary interface only when
+    ///   both blocks are this exact block id (as Create's `getStationaryInterfaceAt` compares
+    ///   the block). Create's `create:portable_fluid_interface` and other addon fluid
+    ///   interfaces do not pair with it, and other registered interface blocks pair only with
+    ///   their own block id; plain blocks acting as `create:portable_fluid_interface` without a
+    ///   registration keep pairing with Create's interface and one another.
+    /// - **Reaches only its storage kind:** while connected, its `FLUIDS` handler, pumps,
+    ///   observers and comparators see only mounted storage of the interface's kind
+    ///   (`options.kind`; Create's own mounted fluid tanks and default-kind registered storage
+    ///   when unset). Create's own `create:portable_fluid_interface` reaches Create's mounted
+    ///   fluid tanks and default-kind registered storage, never a custom kind.
+    ///
+    /// A block not acting as `create:portable_fluid_interface`
+    /// (`NotPortableFluidInterface`), one registered as mounted fluid storage
+    /// (`ConflictingRole`), malformed ids and `create:`/`minecraft:` ids are refused, as are
+    /// malformed or reserved kinds.
+    pub fn register_fluid_interface(
+        r: &mut dyn Registrar,
+        block: &str,
+        options: FluidInterfaceOptions,
+    ) -> Result<(), RegisterError> {
+        let _ = r;
+        glue::register_fluid_interface(block, options)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

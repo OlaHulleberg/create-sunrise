@@ -59,6 +59,7 @@ pub mod filter;
 pub mod filter_box;
 pub mod fluid_handler;
 pub mod fluids;
+pub mod fuel;
 pub mod funnel;
 pub mod gantry;
 pub mod gauge;

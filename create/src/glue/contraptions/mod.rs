@@ -115,6 +115,7 @@ pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
 pub mod footing;
+pub(crate) mod fuel;
 pub(crate) mod interface;
 pub(crate) mod kept;
 mod landed_on;

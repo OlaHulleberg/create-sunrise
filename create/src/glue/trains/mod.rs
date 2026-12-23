@@ -107,6 +107,8 @@ mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;
 
+#[cfg(test)]
+pub(crate) use cargo::tick_interfaces;
 pub(crate) use cargo::{carriage_of, key as cargo_key};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 #[cfg(test)]
