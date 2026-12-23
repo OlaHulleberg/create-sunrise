@@ -151,6 +151,12 @@ pub fn is_open() -> bool {
     WORLD.with_borrow(Option::is_some)
 }
 
+/// Whether one of Create's own changes holds the world now (an API call from inside one of its
+/// callbacks): [`is_open`] and [`with_world`] would panic.
+pub fn is_busy() -> bool {
+    WORLD.with(|w| w.try_borrow_mut().is_err())
+}
+
 /// Runs `f` on the open world; `None` when there is none (no world, or Create's content off).
 /// `f` must not call back into `with_world`: hooks that fire inside a write are handled after it.
 pub fn with_world<R>(f: impl FnOnce(&mut CreateWorld) -> R) -> Option<R> {

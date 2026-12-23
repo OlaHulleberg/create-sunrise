@@ -43,7 +43,7 @@ const CLOCK: i32 = 2;
 const ELEVATOR: i32 = 3;
 
 /// How far from the camera anchors draw their structures, in blocks.
-const VIEW_DISTANCE: f64 = 256.0;
+pub(super) const VIEW_DISTANCE: f64 = 256.0;
 
 /// Each structure written gets a new number, so a client knows it changed.
 static REVISION: AtomicI32 = AtomicI32::new(1);
@@ -236,7 +236,7 @@ fn carries_movement(key: [i32; 3], c: &Compound) -> bool {
 }
 
 /// Whether `data` holds a structure.
-fn holds_structure(data: &Compound) -> bool {
+pub(super) fn holds_structure(data: &Compound) -> bool {
     structures([0; 3], data).next().is_some()
 }
 
@@ -2919,6 +2919,31 @@ fn facing_turn(host: &dyn ClientHost, state: crate::platform::BlockState) -> f32
 /// `180 + AngleHelper.horizontalAngle(facing)`.
 pub(super) fn elevator_turn(facing: Dir) -> f32 {
     180.0 + create_engine::decor::horizontal_angle(facing)
+}
+
+/// Draws the structures the block entity at `event.pos` tells of under `KEY`, as an addon
+/// hinge's part does: its own structure is at its position, and one no longer told of is
+/// forgotten when the server has cleared the key.
+pub(super) fn submit_hinge(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) -> bool {
+    let pos = event.pos;
+    let ones: Vec<([i32; 3], Compound, Compound)> = structures(pos, event.entity.nbt())
+        .map(|(key, data, c)| (key, data.clone(), c.clone()))
+        .collect();
+    let mut own = false;
+    for (key, data, c) in &ones {
+        own |= *key == pos;
+        submit(host, event, (*key, data, c), None);
+    }
+    if !own {
+        forget_shown(pos);
+    }
+    own
+}
+
+/// Remembers that a block entity at `dim`/`pos` came with a structure to draw, so the next
+/// level tick hides it when no engine anchor holds it (an addon hinge's part uses this).
+pub(super) fn note_loaded(dim: usize, pos: [i32; 3]) {
+    LOADED.with_borrow_mut(|l| l.push((dim, pos)));
 }
 
 /// The part every Create block entity carries that draws a structure its block anchors.

@@ -57,6 +57,43 @@ station opens the ones it controls, they shut as the train leaves, also over a s
 and work by hand. Sliding and double doors taken along open by a bearing and a cart assembler do the same and land as they were. A second client sees,
 is stopped by and clicks the train's doors and a bearing's. Not played: elevators, a turning bearing, a rolling cart. Jumping on a driving train still
 leaves the rider on the rails (single player), with solid stone for doors too.
+## Addon hinges (branch `feat/addon-servo-controller`), in game on Dev `814d486`
+
+Played with a throwaway addon (`hingeprobe:motor` and `hingeprobe:kinetic`, in `/work/.tmp/opencode/hinge-probe`) in
+single-player creative on a private display (`run-local.sh`). `motor` registered as a hinge first and then a kinetic
+part (`hinge::register` twice: `Ok`, second no-op; `kinetics::register_part`: `Ok`); `kinetic` registered its kinetic
+part first and then as a hinge (`Ok`, `Ok`). Invalid `hingeprobe:bad id` returned `InvalidId` and `create:shaft`
+returned `ReservedNamespace`. The probe called the API from `level_tick_post`, read `hinge::state`, the block
+entity's data and `/data get block`, and read the synced `Contraption` and kinetic speed through the client host.
+Both blocks kept their own `Own` data and reported kinetic speed 16.0 from the server (`kinetics::speed`) and the
+client (`kinetics::client::speed`); the primary turned at the requested 10 rpm (3 degrees a tick), not at its
+kinetic part's 16 rpm.
+
+| Case | Result |
+| --- | --- |
+| assemble primary facing up with glued casing, shaft and glass | `Ok`; the three blocks left the world; `state` `{assembled:true, angle:0, stalled:false}`; `Contraption` Rev 1, Angle 0, Rpm 0; `/data get` showed `HingeContraption` with `hinge {facing:1, rpm:0}`, `turn`, the three block states and glue beside `Own:42`, `KineticState`, `Speeds` and `create:part`; a second `assemble` returned `AlreadyAssembled` |
+| `turn_to(90, 10)` | `Ok`; one client update (Rev 1 -> 2; raw `Angle 0, Since 21, Rpm 10, Limit 90`) and no further Rev while the server state advanced 3 degrees a tick (0, 3, ..., 15); the client's read of `Contraption` gave displayed angles 6, 9, 12, ... with Rev 2 held |
+| mid-turn `turn_to(-30, 20)` at 15 degrees (tick 26) | `Ok`; one update (Rev 2 -> 3; raw `Angle 15, Since 26, Rpm -20, Limit 45`); server advanced -6 degrees a tick to -30 with Rev 3 held; client displayed 3, -3, -9, ..., -30; on arrival no-op `turn_to(-30, 20)` and `turn_to(-30, 5)` left Rev 3 unchanged |
+| `turn_to(170, 30)` from -30 | `Ok`; signed speed -30 rpm, Limit 160 (the short way through -180); server states -39 ... -174, 177, 170; Rev 3 -> 4 only; no further updates on arrival |
+| `turn_to(90, 0)` at 170 | `Ok`; `Rpm 0`, `Limit 80`; state held at 170.000 for 5 ticks with Rev 5 unchanged; `turn_to(90, 30)` then set Rpm -30, Limit 80 and reached 90 (Rev 6) |
+| `turn_to(45, 15)` then no-op at 45 | reached 45 (Rev 7), repeated `turn_to(45, 15)` left Rev 7; held 5 ticks; `disassemble` returned `true`, state unassembled, client primary status none; landed casing at `[0,201,8]`, shaft `axis=z` at `[0,202,8]`, glass at `[0,201,7]` (quarter turned) |
+| refusals | empty front returned `Refused(Empty)` with no `LastException`; obsidian front returned `Refused(Unmovable { pos:[8,201,8], block: Some("minecraft:obsidian") })` and `LastException` key `unmovableBlock`; replacing it with casing assembled (`Ok`, exception cleared), disassembled `true`; stone calls returned `NotRegistered`/`false`/`None`; unassembled turn returned `NotAssembled`; NaN angle returned `InvalidAngle`; -1 rpm returned `InvalidSpeed` |
+| reassemble after disassemble, then remove the block while turning | reassembled `Ok`; `turn_to(120, 10)`; at live 57 degrees `/setblock 0 200 8 minecraft:air` made `state` `None` and the client's status none; the structure landed once at the nearest quarter (casing `[0,201,8]`, shaft `axis=x` `[0,202,8]`, glass `[-1,201,8]`) with no duplicates after five more ticks |
+| secondary hinge (`kinetic`, facing west) | assembled `Ok`, `turn_to(30, 10)` one update (Rev 11 -> 12; `Rpm 10, Limit 30`), reached and held 30, no-op at 30 left Rev 12; server and client kinetic speed 16.0 |
+| actor stall | drill in front, obsidian walls at both sides, `turn_to(180, 8)`; server stalled at 50.400 degrees (tick 142) with state `stalled:true`, raw `Rpm 0, Limit 129.6` and one draw update (Rev 16); angle stayed 50.400 and Rev 16 for 250 ticks (walls cleared at tick 152; the drill's breaking countdown kept it stalled until tick 393); it resumed at 50.400 with Rev 17 and `Rpm 8`, advanced 2.4 degrees a tick to 180 (tick 447) and reported `stalled:false` |
+| save, quit, reopen same world | primary was saved mid-turn (`turn_to(90, 1)`: raw `Rpm 1, Limit 90`; `HingeContraption` `hinge {facing:1, rpm:1}`, `SequencedLimit: 90`, `turn` at tick 449) and secondary held at 30 (`hinge {facing:4, rpm:10}`, `SequencedLimit: 30`). On reopen both were `assembled:true` with `Own:42`/`7`, `HingeContraption`, `Contraption`, `KineticState`, `Speeds` and kinetic speed 16.0 on server and client; primary resumed from 7.2 degrees at 0.3 degrees a tick to 90 at tick 296 with one Rev 3 and no per-tick sends, then `disassemble` returned `true` and landed quarter-turned (`[0,201,7]` glass, `[0,202,8]` shaft `axis=z`); secondary stayed at 30.000; removing its block made state `None` and landed it (casing `[-7,200,8]`, glass `[-7,200,9]`), with no duplicates after five ticks |
+| client sync | client `Contraption` read on both blocks matched server raw fields (Rev and interpolation fields); displayed angles from the client's `Contraption` advanced smoothly between Rev changes, and went to none when a block was removed; `kinetics::client::speed` read 16.0 on both blocks |
+
+Not played in game (covered by tests): `Busy`, `WorldClosed`, `NotLoaded`, unloaded-block state `None`, the
+`TooLarge`/`Unloaded`/`PistonMoving` refusal kinds, malformed `HingeContraption` skip and column-waiting restore,
+conflicting-role registrations (only invalid id/reserved namespace checked in game), the dedicated-server path,
+and rendering pixels beyond the client data the renderer reads. The probe and logs are
+`/work/.tmp/opencode/hinge-probe` and `/work/.tmp/opencode/hinge-probe-run/{fresh,reopen}.log`.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1787 unit tests and 4 doctests (8 ignored); engine fmt/clippy/test — 2146 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
 
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
