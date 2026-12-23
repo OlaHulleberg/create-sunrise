@@ -29,7 +29,7 @@ Saws on a mechanical piston, logs (or what the plant is made of) that came out o
 | Kelp | 9 of 9, both modes | 9 of 9, both modes |
 | Chorus | all gone, both modes; its fruit is random | the same |
 
-Of the 12 roots in single player one stayed and one was not found. Played again there on another tree, counted once the saw was in place: 13 of 13, three times. The first scene most likely put a block over one. A standing saw at the same trees takes the same. In its two by two scenes
+Of the 12 roots in single player one stayed and one was not found. Played again there on another tree, counted once the saw was in place: 13 of 13, three times. Most likely the scene covered it: natural roots reach the cells where the piston and the saw are built, as seen on 4 of 13 other trees in the review. A standing saw at the same trees takes the same. In its two by two scenes
 three logs are gone beforehand, and at the mangrove the saw itself stands in for a root. Kelp comes down whole on main too, as it can't stand without its foot.
 
 | Other cases | Result, both modes |
@@ -51,9 +51,14 @@ a train than 2; the lower limit of a bearing was used for all. The standing saw'
 **Seen and left alone.** A mechanical plough gives no snowballs for snow, on main too (Create's `onBlockBroken`): the snow goes, nothing drops. The harvester has no such part in Create. What of a tree lies in a chunk that isn't loaded
 stays, as with the standing saw.
 
-By tests only: leaves cut by a saw fell nothing; a tree over the border of an unloaded chunk; the speed drops fly at; the limits on carts and trains (no drill was played there); sand on a log. With the felling and the limits taken out both engine tests and
+By tests only: leaves cut by a saw fell nothing; a tree over the border of an unloaded chunk; the speed drops fly at; sand on a log. With the felling and the limits taken out both engine tests and
 the two mod tests of the tree fail; with the limits not used for the structure, a third;
-with the rule for leaves taken out, one of each. Not played: a full chest with plants other than oak, and the added blocks (mushroom stems, slimy logs, roots). The fuzzer has no moving structures, so it doesn't cover this; it was not run against a server.
+with the rule for leaves taken out, one of each. 
+
+Played in the review, in both modes: mushrooms, fungi, slimy logs and mangrove roots; a full chest with bamboo, cactus and cane; log houses, which lose what `TreeCutter` says and no more; the structure broken in the middle of a cut; a
+train through six trees. A drill on a train takes stone in 28 to 42 ticks a block (main 46 to 60), a drill on a cart pushed at 0.1 in 62 to 69 (main 116 to 122), on a cart at 0.4 as on main.
+
+Not played: a gantry in the review, an addon's breaker, a save and reload in the middle of a cut. The fuzzer has no moving structures, so it doesn't cover this; it was not run against a server.
 
 Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1778 and 4 (8 ignored), engine 2146 and 1, create-data 77, create-fuzz 173 and 1.
 

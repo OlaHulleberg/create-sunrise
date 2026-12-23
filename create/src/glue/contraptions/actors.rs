@@ -3996,7 +3996,7 @@ thread_local! {
     static EXEMPT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     /// The actors ticking ride a cart or a train (`MountedContraption`, `CarriageContraption`).
     static ON_VEHICLE: Cell<bool> = const { Cell::new(false) };
-    /// What carries the actors ticking, for a deployer's look.
+    /// What carries the actors ticking, for a deployer's look and a breaker's lowest speed.
     static CARRIER: Cell<Carrier> = const { Cell::new(Carrier::Controlled) };
 }
 
