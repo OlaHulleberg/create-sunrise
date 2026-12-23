@@ -261,6 +261,14 @@ pub(super) fn carried_cloth(pos: [i32; 3], item: Tag) -> Compound {
     shop::carried(pos, item)
 }
 
+/// Whether a link or a requester at `pos` is known.
+#[cfg(test)]
+pub(super) fn keeps(dim: usize, pos: [i32; 3]) -> bool {
+    with(dim, |n| {
+        n.links.contains_key(&pos) || n.requesters.contains_key(&pos)
+    })
+}
+
 /// How many stacks what went in level `dim` still has to drop, taken.
 #[cfg(test)]
 pub(super) fn dropping(dim: usize) -> usize {
@@ -292,13 +300,39 @@ impl Net {
             .sum()
     }
 
+    /// The network of the link at `pos` whose data was not read yet: the only one naming the place.
+    /// A link two networks name is on neither (`stock::rejoin`).
+    fn only_claim(&self, pos: [i32; 3]) -> Option<Network> {
+        let mut named = self.unloaded.iter().filter(|(_, l)| l.contains(&pos));
+        let (net, _) = named.next()?;
+        named.next().is_none().then_some(*net)
+    }
+
+    /// Whether a link here is on `net`, unloaded and riding ones with it.
+    fn links_to(&self, net: Network) -> bool {
+        self.unloaded_links(net) > 0 || self.links.values().any(|l| l.network == Some(net))
+    }
+
+    /// The link at `pos` is on `net`, whose unloaded and riding links from there it stands for
+    /// (`totalLinks` has a place once). Whether it was an unloaded one.
+    fn link_back(&mut self, net: Network, pos: [i32; 3]) -> bool {
+        let taken = |places: &mut HashMap<Network, Vec<[i32; 3]>>| {
+            let links = places.get_mut(&net)?;
+            let i = links.iter().position(|p| *p == pos)?;
+            Some(links.swap_remove(i))
+        };
+        taken(&mut self.riding);
+        taken(&mut self.unloaded).is_some()
+    }
+
     /// The `block` at `pos` is gone, with what was kept for it; `drops`: what it held is dropped.
     fn removed(&mut self, pos: [i32; 3], block: Block, drops: bool) {
         match block {
             // `linkRemoved`.
             Block::StockLink => {
-                if self.links.remove(&pos).is_some_and(|l| l.network.is_some()) {
-                    mark_dirty();
+                let read = self.links.remove(&pos).and_then(|l| l.network);
+                if let Some(net) = read.or_else(|| self.only_claim(pos)) {
+                    note_unlinked(net);
                 }
             }
             Block::StockTicker => {
@@ -403,6 +437,8 @@ thread_local! {
     /// `LogisticsNetworkSavedData.setDirty`: a network's links, promises or owner changed since
     /// they were last written.
     static DIRTY: Cell<bool> = const { Cell::new(false) };
+    /// Networks a link of was destroyed since [`end_unlinked`] last looked.
+    static UNLINKED: RefCell<Vec<Network>> = const { RefCell::new(Vec::new()) };
     /// Whether the saved networks were read for this world.
     static LOADED: Cell<bool> = const { Cell::new(false) };
     /// `LogisticsManager.r` and friends: order ids and picks.
@@ -429,6 +465,37 @@ fn present() -> bool {
 /// `GlobalLogisticsManager.markDirty`.
 fn mark_dirty() {
     DIRTY.set(true);
+}
+
+/// A link of `net` was destroyed ([`end_unlinked`]).
+fn note_unlinked(net: Network) {
+    mark_dirty();
+    UNLINKED.with_borrow_mut(|u| u.push(net));
+}
+
+/// Whether any level has a link on `net`.
+fn has_link(net: Network) -> bool {
+    STOCK.with_borrow(|s| s.iter().flatten().any(|n| n.links_to(net)))
+}
+
+/// `linkRemoved`: a network goes with its last link, and its owner, lock and promises with it.
+/// Links lost without being destroyed end none: worlds of 0.2.0 may have them back.
+fn end_unlinked() {
+    if !LOADED.get() {
+        return;
+    }
+    for net in UNLINKED.take() {
+        if has_link(net) {
+            continue;
+        }
+        OWNERS.with_borrow_mut(|o| o.remove(&net));
+        STOCK.with_borrow_mut(|s| {
+            for n in s.iter_mut().flatten() {
+                n.promises.remove(&net);
+            }
+        });
+        mark_dirty();
+    }
 }
 
 /// `Random.nextInt()` stand-in, mixed with the level's game time.
@@ -943,6 +1010,7 @@ impl Subsystem for Stock {
         shop::reset();
         keeper::world_closed();
         OWNERS.with_borrow_mut(HashMap::clear);
+        UNLINKED.take();
         DIRTY.set(false);
         LOADED.set(false);
     }
@@ -985,7 +1053,13 @@ impl Subsystem for Stock {
             block_of(old).filter(|b| ours(*b)),
             block_of(new).filter(|b| ours(*b)),
         );
+        use crate::platform::BlockUpdateFlags as Flags;
         if o == n {
+            // `/setblock` over a link: networks that name its place and it is not on let it go.
+            if o == Some(Block::StockLink) && flags.contains(Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
+            {
+                with(dim, |net| net.settle(pos, Block::StockLink));
+            }
             return;
         }
         if let Some(o) = o {
@@ -993,7 +1067,6 @@ impl Subsystem for Stock {
         }
         // `Clearable.tryClear`: `/setblock` empties a ticker before it goes. A gauge it doesn't,
         // and `/clone`'s `move` drops nothing.
-        use crate::platform::BlockUpdateFlags as Flags;
         let drops = if o.is_some_and(create_engine::drops::outlives_clearing) {
             !flags.contains(Flags::SUPPRESS_DROPS)
         } else {
@@ -1035,6 +1108,7 @@ impl Subsystem for Stock {
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
         open(overworld);
+        end_unlinked();
         if LOADED.get() && DIRTY.get() {
             level_save(overworld);
         }
@@ -1071,14 +1145,14 @@ impl Subsystem for Stock {
         &self,
         lv: &mut ServerLevel<'_>,
         pos: [i32; 3],
-        _block: create_engine::Block,
+        block: create_engine::Block,
         tag: &Compound,
     ) {
-        let cloths = super::entity_data::join(tag, pos, "Pos", &CLOTHS);
+        let cloths = super::entity_data::join(tag, pos, "Pos", cloths_of(block));
         if !cloths.is_empty() {
             shop::load(lv, &cloths);
         }
-        let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
+        let own = super::entity_data::join(tag, pos, "Pos", saved_of(block));
         if !own.is_empty() {
             chunk_load(lv, &own);
         }
@@ -1098,12 +1172,15 @@ impl Subsystem for Stock {
         &self,
         lv: &mut ServerLevel<'_>,
         pos: [i32; 3],
-        _block: create_engine::Block,
+        block: create_engine::Block,
         tag: &Compound,
         _cleared: bool,
     ) {
-        shop::drop_unread(lv, &super::entity_data::join(tag, pos, "Pos", &CLOTHS));
-        let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
+        shop::drop_unread(
+            lv,
+            &super::entity_data::join(tag, pos, "Pos", cloths_of(block)),
+        );
+        let own = super::entity_data::join(tag, pos, "Pos", saved_of(block));
         let left = Left::of(&*lv.host, &own);
         if !left.is_empty() {
             with(lv.dim, |n| {
@@ -1112,8 +1189,17 @@ impl Subsystem for Stock {
         }
     }
 
-    fn saved_keys(&self, _block: create_engine::Block) -> &'static [&'static str] {
-        &SAVED_KEYS
+    fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
+        if shop::is_cloth(block) {
+            return &["ClothState"];
+        }
+        match block {
+            Block::StockLink => &["StockLink"],
+            Block::StockTicker => &["StockTicker"],
+            Block::RedstoneRequester => &["Requester"],
+            Block::FactoryGauge => &["GaugePanels"],
+            _ => &[],
+        }
     }
 
     /// The age of a gauge's promises.
@@ -1164,7 +1250,9 @@ impl Subsystem for Stock {
             .or_else(|| entities(lv, &|p| *p == pos).remove(&pos));
         out.extend(data.into_iter().flatten());
         with(lv.dim, |n| {
-            if let Some(net) = n.links.get(&pos).and_then(|l| l.network) {
+            let network = n.links.get(&pos).and_then(|l| l.network);
+            n.removed(pos, block, false);
+            if let Some(net) = network {
                 n.riding.entry(net).or_default().push(pos);
                 let from = Tag::compound([
                     ("Pos", Tag::IntArray(pos.to_vec())),
@@ -1172,7 +1260,6 @@ impl Subsystem for Stock {
                 ]);
                 out.insert(FROM.into(), from);
             }
-            n.removed(pos, block, false);
         });
     }
 
@@ -1312,6 +1399,7 @@ impl Subsystem for Stock {
 fn level_tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     if present() {
+        end_unlinked();
         drop_gone(lv);
         blocks_moved(lv);
     }
@@ -2467,7 +2555,10 @@ fn set_network(
     }
     let set = with(dim, |n| {
         let set = match block {
-            Some(Block::StockLink) => n.links.get_mut(&pos).map(|l| l.network = Some(net)),
+            Some(Block::StockLink) => {
+                n.link_back(net, pos);
+                n.links.get_mut(&pos).map(|l| l.network = Some(net))
+            }
             Some(Block::StockTicker) => n.tickers.get_mut(&pos).map(|t| {
                 t.network = Some(net);
                 n.ticker_syncs.push(pos);
@@ -2541,8 +2632,7 @@ pub(super) fn may_administrate(dim: usize, pos: [i32; 3], player: PlayerRef) -> 
     let Some(net) = network_at(dim, pos) else {
         return (true, false);
     };
-    let known = OWNERS.with_borrow(|o| o.contains_key(&net))
-        || with(dim, |n| n.links.values().any(|l| l.network == Some(net)));
+    let known = OWNERS.with_borrow(|o| o.contains_key(&net)) || has_link(net);
     let admin = OWNERS.with_borrow(|o| {
         o.get(&net)
             .is_none_or(|o| o.owner.is_none_or(|p| p == player.uuid()))
@@ -2580,7 +2670,7 @@ pub(super) fn set_locked(dim: usize, pos: [i32; 3], player: PlayerRef, lock: boo
     let Some(net) = network_at(dim, pos) else {
         return;
     };
-    if !may_administrate(dim, pos, player).0 {
+    if may_administrate(dim, pos, player) != (true, true) {
         return;
     }
     OWNERS.with_borrow_mut(|o| o.entry(net).or_default().locked = lock);
@@ -2691,14 +2781,29 @@ const KEY: &str = "create_stock";
 /// Where a link riding a moving structure was taken from ([`Net::riding`]).
 const FROM: &str = "StockLinkFrom";
 /// The column lists an older version kept and the block entity keys their entries are now.
-const SAVED: [(&str, &str); 4] = [
+static SAVED: [(&str, &str); 4] = [
     ("links", "StockLink"),
     ("tickers", "StockTicker"),
     ("requesters", "Requester"),
     ("gauges", "GaugePanels"),
 ];
-const CLOTHS: [(&str, &str); 1] = [(shop::SAVED, "ClothState")];
-const SAVED_KEYS: [&str; 5] = [SAVED[0].1, SAVED[1].1, SAVED[2].1, SAVED[3].1, CLOTHS[0].1];
+static CLOTHS: [(&str, &str); 1] = [(shop::SAVED, "ClothState")];
+
+/// Which of [`SAVED`] `block` keeps.
+fn saved_of(block: Block) -> &'static [(&'static str, &'static str)] {
+    match block {
+        Block::StockLink => &SAVED[..1],
+        Block::StockTicker => &SAVED[1..2],
+        Block::RedstoneRequester => &SAVED[2..3],
+        Block::FactoryGauge => &SAVED[3..],
+        _ => &[],
+    }
+}
+
+/// Which of [`CLOTHS`] `block` keeps.
+fn cloths_of(block: Block) -> &'static [(&'static str, &'static str)] {
+    if shop::is_cloth(block) { &CLOTHS } else { &[] }
+}
 
 fn freq(net: Option<Network>) -> Tag {
     Tag::IntArray(net.map_or_else(Vec::new, |n| st::network_ints(n).to_vec()))
@@ -2874,11 +2979,7 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
             let network = net_of(&c);
             n.rejoin = true;
             let mut was = n.links.get(&pos).and_then(|l| l.network);
-            if let Some(net) = network
-                && let Some(u) = n.unloaded.get_mut(&net)
-                && let Some(i) = u.iter().position(|p| *p == pos)
-            {
-                u.remove(i);
+            if network.is_some_and(|net| n.link_back(net, pos)) {
                 was = network;
             }
             // `linkAdded`: a link its network did not know of.
@@ -2953,6 +3054,24 @@ fn chunk_unload(dim: usize, chunk: [i32; 2]) {
         n.gauge_lazy.retain(|p, _| !inside(p));
         n.panel_lazy.retain(|p, _| !inside(&p.0));
         n.last.retain(|p, _| !inside(p));
+    });
+}
+
+/// The `block` at `pos` of an older version has a block entity now (`entityless`): a link looks for
+/// its network, a requester starts empty.
+pub(super) fn has_entity(dim: usize, pos: [i32; 3], block: Block) {
+    if !matches!(block, Block::StockLink | Block::RedstoneRequester) {
+        return;
+    }
+    with(dim, |n| {
+        if block == Block::StockLink {
+            n.links.entry(pos).or_default();
+            n.rejoin = true;
+            n.neighbours.push(pos);
+        } else {
+            n.requesters.entry(pos).or_default();
+        }
+        n.unsaved.push((pos[0] >> 4, pos[2] >> 4));
     });
 }
 

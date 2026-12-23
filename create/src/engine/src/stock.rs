@@ -1048,9 +1048,10 @@ impl<K> Default for LevelNetworks<K> {
     }
 }
 
-/// The networks to save at tick `now`: every network with a link in any level or riding (Create
-/// drops one whose last link is gone, `linkRemoved`), by id, its links by level and position, its
-/// promises from every level with their age.
+/// The networks to save at tick `now`: every network with a link in any level or riding and every
+/// one with an owner or lock (Create drops a network only as its last link is destroyed,
+/// `linkRemoved`, which is for the caller), by id, its links by level and position, its promises
+/// from every level with their age.
 pub fn save_networks<K: Clone>(
     levels: &[LevelNetworks<K>],
     owners: &HashMap<Network, Ownership>,
@@ -1074,6 +1075,11 @@ pub fn save_networks<K: Clone>(
         for (pos, net) in &level.riding {
             let n = by_id.entry(*net).or_insert_with(|| empty(*net));
             n.riding.push((dim, *pos));
+        }
+    }
+    for (net, ownership) in owners {
+        if *ownership != Ownership::default() {
+            by_id.entry(*net).or_insert_with(|| empty(*net));
         }
     }
     for level in levels {
@@ -1652,7 +1658,7 @@ mod tests {
             },
         )]);
         let saved = save_networks(&levels, &owners, 1000);
-        assert_eq!(saved.len(), 2, "networks without links are not kept");
+        assert_eq!(saved.len(), 2, "networks of nothing are not kept");
         let base = saved.iter().find(|n| n.id == a).unwrap();
         assert_eq!(base.links, vec![(0, [0, 0, 0]), (0, [1, 2, 3])]);
         assert_eq!(base.promises, vec![("iron", 10, 100), ("gold", 3, 10)]);
@@ -1670,6 +1676,25 @@ mod tests {
         // Ages count on from the save.
         let (later, _) = load_networks(&saved, 3, 5000);
         assert_eq!(later[0].promises[0].1.list[0].2, 4900);
+    }
+
+    #[test]
+    fn an_owner_outlives_links_lost_without_being_destroyed() {
+        let mut promises = Promises::default();
+        promises.add("iron", 10, 900);
+        let mut levels = vec![LevelNetworks::default()];
+        levels[0].promises = vec![(5, promises)];
+        let ownership = Ownership {
+            owner: Some(7),
+            locked: true,
+        };
+        let owners = HashMap::from([(5, ownership), (6, Ownership::default())]);
+        let saved = save_networks(&levels, &owners, 1000);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].promises, vec![("iron", 10, 100)]);
+        let (back, owners) = load_networks(&saved, 1, 1000);
+        assert_eq!(owners, HashMap::from([(5, ownership)]));
+        assert_eq!(save_networks(&back, &owners, 1000), saved);
     }
 
     #[test]

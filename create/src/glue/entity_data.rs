@@ -1592,6 +1592,11 @@ mod tests {
         };
         let burner = |left: i32| [("burnTimeRemaining", Tag::Int(left))];
         let timer = |left: i32| [("Timer", Tag::Int(left))];
+        let gauge = |count: i32, age: i32| {
+            let promise = nested(&[("Count", Tag::IntArray(vec![count, age]))]);
+            let panel = nested(&[("Promises", Tag::List(vec![promise]))]);
+            [("GaugePanels", Tag::List(vec![panel]))]
+        };
         for (block, was, now, writes) in [
             (Block::Belt, belt(1, 3), belt(2, 3), false),
             (Block::Belt, belt(1, 3), belt(1, 2), true),
@@ -1602,6 +1607,8 @@ mod tests {
             (Block::BlazeBurner, burner(300), burner(299), false),
             (Block::BlazeBurner, burner(201), burner(200), true),
             (Block::Millstone, timer(9), timer(8), false),
+            (Block::FactoryGauge, gauge(3, 40), gauge(3, 41), false),
+            (Block::FactoryGauge, gauge(3, 40), gauge(2, 40), true),
         ] {
             let [was, now] = [was, now].map(|entries| Record {
                 block,

@@ -36,6 +36,7 @@ Core glue modules:
 | `glue/world_data.rs` | What Create keeps as the overworld's `SavedData`: a file each in `<world>/sunrise-mod-data/create/`. Worlds from before 0.2.1 keep it in the overworld's attachment, read when there is no file. |
 | `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), which loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
+| `glue/entityless.rs` | Blocks that 0.2.0 saved without the block entity they have since: given one once, as their column loads. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_calls.rs` | The one way to call another mod's callback (`Role::call`): a panic in it is caught, logged once with the mod, and drops that registration; `Role::commit` also undoes what it wrote ([addon-api.md](addon-api.md#a-callback-that-panics)). Every new callback in `create::api` goes through it. |

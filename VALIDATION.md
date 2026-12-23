@@ -16320,3 +16320,23 @@ player and on a server with a joined client: 32 piston docks with real pumps, on
 own-kind tanks out and in, a refusing filter, two tanks with the first full or holding another fluid, over-capacity,
 output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
 filter calls (517). Not played again: carts, trains, saving while docked.
+
+**Stock links and networks** (batch 3 of #1363, against main `969aa7ef`). Survival, in single player and on a server with a joined
+client, on both builds unless said:
+
+- **The last link** (server). Kari owns and locks a network, and its only link is broken. A link Bob had tuned to it was still locked by Kari on
+  main; now it is Bob's and unlocked. A link in an unloaded column keeps the network until it is broken too.
+- **Orders and a shop.** A requester takes 3 iron of 40, a shop sells 2 iron for 3 diamonds, and an order at the ticker takes 4 (server). The
+  payment and the lock were kept over a restart and paid out once. The same as on main, and in a world made by 0.2.7 (server).
+- **Rides** (server). Links, a gauge with two panels, a ticker holding 7 diamonds and a requester rode a bearing (killed with `kill -9`
+  while riding, and opened again), a cart and a train: all landed with their data, nothing dropped or doubled. The train was not
+  played on main. In single player only a link on a bearing, with the `kill -9`; no cart or train.
+- **`/clone`** of a ticker holding diamonds, replaced or landed on: paid out once, on main too.
+- **A world of 0.2.0.** Two links, a requester, three chassis and two bogeys had no block entity on main; each got one as the world
+  opened. The network kept its owner and lock. The requester opens empty: 0.2.0 never saved its order. Two networks naming one lost
+  link both kept their owner and lock over a restart and until the link was placed again (server).
+- **What clients are sent** at a save for a gauge with an open order: a unit test only. All packets beside a clocked requester were counted
+  through a proxy too, but 2,900 to 3,600 in 10 s with and without the gauge is too noisy to tell.
+
+Not played: the outline of a repaired link with a tuned link in hand, a chassis whose range was set in 0.2.0 (unit test only), how long
+the look through a loading column takes.

@@ -7,9 +7,12 @@ use crate::platform::BlockUpdateFlags;
 use create_engine::contraption::Transform;
 
 const LINK: &str = "create:stock_link[face=floor,facing=north,powered=false,waterlogged=false]";
+const SIDE: &str = "create:stock_link[face=wall,facing=north,powered=false,waterlogged=false]";
 const REQUESTER: &str = "create:redstone_requester[axis=x,powered=false]";
 const TICKER: &str = "create:stock_ticker[facing=north]";
 const GAUGE: &str = "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
+const PACKAGER: &str = "create:packager[facing=north,linked=false,powered=false]";
+const LINKED: &str = "create:packager[facing=north,linked=true,powered=false]";
 const AIR: &str = "minecraft:air";
 const NET: Network = 5;
 const NEW: Network = 9;
@@ -17,7 +20,15 @@ const POS: [i32; 3] = [4, 64, 4];
 
 fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
     isolated_assembly(&format!("glue::stock::saved_link_tests::{test}"), || {
-        let extra = [(LINK, 0), (REQUESTER, 0), (TICKER, 0), (GAUGE, 0)];
+        let extra = [
+            (LINK, 0),
+            (SIDE, 1),
+            (REQUESTER, 0),
+            (TICKER, 0),
+            (GAUGE, 0),
+            (PACKAGER, 0),
+            (LINKED, 1),
+        ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, register_kinetics);
         with_test_world(world, || {
             note_level(s.level().level, 0);
@@ -105,7 +116,7 @@ fn networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again
                 owner: Some(7),
                 locked: true,
             };
-            OWNERS.with_borrow_mut(|o| o.insert(OTHER, ownership));
+            OWNERS.with_borrow_mut(|o| o.extend([(NET, ownership), (OTHER, ownership)]));
             rejoin_links(&s.level());
             assert_eq!(network_of(link), None);
             let saved = || {
@@ -127,11 +138,235 @@ fn networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again
                 kept.iter()
                     .any(|n| n.id == OTHER && n.ownership == ownership)
             );
+            // Neither was its own: breaking it ends neither, over a restart too.
+            LOADED.set(true);
             write(s, link, LINK, AIR, BY_HAND);
+            tick(s);
+            assert!(with(0, |n| n.unloaded.is_empty()));
+            let kept = saved();
+            assert_eq!(kept.len(), 2);
+            assert!(kept.iter().all(|n| n.ownership == ownership));
+            // Another player's link tuned to it finds it as it was.
             write(s, link, AIR, LINK, BY_HAND);
-            assert!(saved().is_empty());
+            JOINS.with_borrow_mut(|j| j.push((0, Some(OTHER), link, 8)));
+            tick(s);
+            assert_eq!(network_of(link), Some(OTHER));
+            assert_eq!(owner_of(OTHER), Some(ownership));
+            write(s, link, LINK, AIR, BY_HAND);
+            tick(s);
+            assert_eq!(owner_of(OTHER), None);
         },
     );
+}
+
+fn owner_of(net: Network) -> Option<Ownership> {
+    OWNERS.with_borrow(|o| o.get(&net).copied())
+}
+
+/// `net` with an owner, a lock and a promise in two levels.
+fn owned(net: Network, s: &TestServer) {
+    LOADED.set(true);
+    let ownership = Ownership {
+        owner: Some(7),
+        locked: true,
+    };
+    OWNERS.with_borrow_mut(|o| o.insert(net, ownership));
+    let promised = Key::of(&s.stack("minecraft:diamond", 1));
+    for dim in 0..2 {
+        with(dim, |n| {
+            n.promises
+                .entry(net)
+                .or_default()
+                .add(promised.clone(), 3, 0);
+        });
+    }
+}
+
+/// Whether `net` has its owner and its promises, both or neither.
+fn stands(net: Network) -> bool {
+    let promised = |dim| with(dim, |n| n.promises.contains_key(&net));
+    let all = [owner_of(net).is_some(), promised(0), promised(1)];
+    assert!(all.iter().all(|a| *a == all[0]), "{all:?}");
+    all[0]
+}
+
+/// `linkRemoved`.
+#[test]
+fn a_network_goes_with_its_last_link() {
+    in_world("a_network_goes_with_its_last_link", |s| {
+        let (one, two) = ([4, 64, 4], [5, 64, 4]);
+        let put = |s: &mut TestServer, pos| {
+            write(s, pos, AIR, LINK, COMMAND);
+            let data = data(s, Block::StockLink, NET);
+            read(s, pos, Block::StockLink, &data);
+            tick(s);
+        };
+        for (flags, saving) in [(BY_HAND, false), (COMMAND, false), (BY_HAND, true)] {
+            put(s, one);
+            put(s, two);
+            owned(NET, s);
+            write(s, one, LINK, AIR, flags);
+            tick(s);
+            assert!(stands(NET), "another link is on it");
+            DIRTY.set(false);
+            write(s, two, LINK, AIR, flags);
+            if saving {
+                end_unlinked();
+            } else {
+                tick(s);
+            }
+            assert!(!stands(NET));
+            assert!(DIRTY.get());
+        }
+
+        // A block over it is told of a link gone in the same way.
+        put(s, one);
+        owned(NET, s);
+        write(s, one, LINK, TICKER, BY_HAND);
+        tick(s);
+        assert!(!stands(NET));
+        write(s, one, TICKER, AIR, COMMAND);
+
+        // One moved within a tick (`/clone .. move`) keeps it.
+        put(s, one);
+        owned(NET, s);
+        write(s, one, LINK, AIR, COMMAND);
+        put(s, two);
+        assert!(stands(NET));
+        write(s, two, LINK, AIR, COMMAND);
+        tick(s);
+        assert!(!stands(NET));
+    });
+}
+
+#[test]
+fn a_network_outlives_links_unloaded_riding_or_in_another_level() {
+    in_world(
+        "a_network_outlives_links_unloaded_riding_or_in_another_level",
+        |s| {
+            let far = [40, 64, 4];
+            type Claim = fn(&mut Net, [i32; 3]);
+            let claims: [(usize, Claim); 4] = [
+                (0, |n, p| n.unloaded.entry(NET).or_default().push(p)),
+                (1, |n, p| n.unloaded.entry(NET).or_default().push(p)),
+                (1, |n, p| n.riding.entry(NET).or_default().push(p)),
+                (1, |n, p| {
+                    let network = Some(NET);
+                    n.links.insert(p, Link { network, power: 0 });
+                }),
+            ];
+            for (dim, claim) in claims {
+                write(s, POS, AIR, LINK, COMMAND);
+                let data = data(s, Block::StockLink, NET);
+                read(s, POS, Block::StockLink, &data);
+                tick(s);
+                owned(NET, s);
+                with(dim, |n| claim(n, far));
+                write(s, POS, LINK, AIR, BY_HAND);
+                tick(s);
+                assert!(stands(NET));
+                with(dim, |n| {
+                    n.unloaded.clear();
+                    n.riding.clear();
+                    n.links.clear();
+                });
+            }
+
+            // Its column leaving is no end of a link.
+            write(s, POS, AIR, LINK, COMMAND);
+            let data = data(s, Block::StockLink, NET);
+            read(s, POS, Block::StockLink, &data);
+            tick(s);
+            chunk_unload(0, [0, 0]);
+            tick(s);
+            assert!(stands(NET));
+
+            // Nor is its coming back a change to save.
+            DIRTY.set(false);
+            read(s, POS, Block::StockLink, &data);
+            tick(s);
+            assert_eq!(with(0, |n| n.unloaded_links(NET)), 0);
+            assert!(!DIRTY.get());
+        },
+    );
+}
+
+/// A link broken in the tick its column came in, its data not read.
+#[test]
+fn a_link_broken_before_it_is_read_ends_its_network() {
+    in_world("a_link_broken_before_it_is_read_ends_its_network", |s| {
+        s.place(POS, LINK);
+        with(0, |n| {
+            n.unloaded.insert(NET, vec![POS]);
+        });
+        owned(NET, s);
+        write(s, POS, LINK, AIR, BY_HAND);
+        tick(s);
+        assert!(!stands(NET));
+    });
+}
+
+#[test]
+fn a_command_over_a_link_on_no_network_frees_its_place() {
+    in_world("a_command_over_a_link_on_no_network_frees_its_place", |s| {
+        const OTHER: Network = 6;
+        write(s, POS, AIR, LINK, COMMAND);
+        let name = |n: &mut Net| {
+            n.unloaded.extend([(NET, vec![POS]), (OTHER, vec![POS])]);
+        };
+        with(0, name);
+        owned(NET, s);
+        // Its lamp or water changes.
+        write(s, POS, LINK, SIDE, BY_HAND);
+        assert_eq!(with(0, |n| n.unloaded.len()), 2);
+        write(s, POS, SIDE, LINK, COMMAND);
+        tick(s);
+        assert!(with(0, |n| n.unloaded.is_empty()));
+        assert!(stands(NET));
+
+        // One on a network stays on it.
+        let data = data(s, Block::StockLink, NET);
+        read(s, POS, Block::StockLink, &data);
+        tick(s);
+        write(s, POS, LINK, SIDE, COMMAND);
+        tick(s);
+        assert_eq!(network_of(POS), Some(NET));
+        assert!(stands(NET));
+    });
+}
+
+/// `StockKeeperLockPacket`: a ticker left on a network without links locks nothing.
+#[test]
+fn only_a_network_there_is_can_be_locked() {
+    in_world("only_a_network_there_is_can_be_locked", |s| {
+        let lv = s.level();
+        let player = lv.host.fake_player(lv.level, 7, "Owner").unwrap();
+        write(s, POS, AIR, TICKER, COMMAND);
+        let data = data(s, Block::StockTicker, NET);
+        read(s, POS, Block::StockTicker, &data);
+        tick(s);
+        assert_eq!(may_administrate(0, POS, player), (true, false));
+        set_locked(0, POS, player, true);
+        assert_eq!(owner_of(NET), None);
+        for riding in [false, true] {
+            with(1, |n| {
+                let places = if riding {
+                    &mut n.riding
+                } else {
+                    &mut n.unloaded
+                };
+                places.insert(NET, vec![POS]);
+            });
+            assert_eq!(may_administrate(0, POS, player), (true, true));
+            set_locked(0, POS, player, true);
+            assert!(is_locked(0, POS));
+            OWNERS.with_borrow_mut(HashMap::clear);
+            with(1, |n| {
+                n.riding.clear();
+                n.unloaded.clear();
+            });
+        }
+    });
 }
 
 const BY_HAND: BlockUpdateFlags = BlockUpdateFlags::NEIGHBORS;
@@ -414,4 +649,178 @@ fn a_moving_structure_carries_the_data_and_keeps_the_network() {
             }
         },
     );
+}
+
+fn link_on(net: Network, s: &mut TestServer, pos: [i32; 3]) {
+    write(s, pos, AIR, LINK, COMMAND);
+    let data = data(s, Block::StockLink, net);
+    read(s, pos, Block::StockLink, &data);
+    tick(s);
+}
+
+/// A structure takes the link at [`POS`] and has nowhere to set it down.
+fn lost_riding(s: &mut TestServer) {
+    link_on(NET, s, POS);
+    owned(NET, s);
+    let mut carried = Compound::new();
+    Stock.carry_begin(&mut s.level(), &[POS].into());
+    Stock.carry_out(&mut s.level(), POS, Block::StockLink, &mut carried);
+    write(s, POS, LINK, AIR, COMMAND);
+    tick(s);
+    assert!(Stock.carry_drops(&s.level(), &carried).is_empty());
+}
+
+/// `Contraption.addBlocksToWorld` drops one that finds no room without `destroy`: its network keeps
+/// the place it was taken from until a link of it there goes (`totalLinks` has a place once).
+#[test]
+fn a_link_that_can_t_land_is_let_go_where_it_was_taken() {
+    in_world("a_link_that_can_t_land_is_let_go_where_it_was_taken", |s| {
+        let elsewhere = [7, 64, 4];
+        lost_riding(s);
+        link_on(NET, s, elsewhere);
+        write(s, elsewhere, LINK, AIR, BY_HAND);
+        link_on(NEW, s, POS);
+        write(s, POS, LINK, AIR, BY_HAND);
+        tick(s);
+        assert!(stands(NET), "as in Create");
+        DIRTY.set(false);
+        link_on(NET, s, POS);
+        assert!(DIRTY.get());
+        assert_eq!(with(0, |n| n.unloaded_links(NET)), 0);
+        write(s, POS, LINK, AIR, BY_HAND);
+        tick(s);
+        assert!(!stands(NET));
+
+        // Tuned by hand it is the same.
+        lost_riding(s);
+        write(s, POS, AIR, LINK, BY_HAND);
+        JOINS.with_borrow_mut(|j| j.push((0, Some(NET), POS, 8)));
+        tick(s);
+        assert_eq!(owner_of(NET).unwrap().owner, Some(7));
+        write(s, POS, LINK, AIR, BY_HAND);
+        tick(s);
+        assert!(!stands(NET));
+    });
+}
+
+#[test]
+fn networks_come_back_over_a_restart() {
+    in_world("networks_come_back_over_a_restart", |s| {
+        use crate::platform::prelude::ConfigServerHost as _;
+        assert!(s.world_dir().is_some());
+        let (far, alone) = ([40, 64, 4], 6);
+        lost_riding(s);
+        let lost = Ownership {
+            owner: Some(8),
+            locked: true,
+        };
+        OWNERS.with_borrow_mut(|o| o.insert(alone, lost));
+        with(1, |n| {
+            n.unloaded.insert(NET, vec![far]);
+        });
+        level_save(&mut s.level());
+        assert!(!DIRTY.get());
+        Stock.world_closed();
+        assert!(owner_of(NET).is_none());
+        assert!(level_load(&mut s.level()));
+        assert_eq!(with(0, |n| n.riding.clone()), [(NET, vec![POS])].into());
+        assert_eq!(with(1, |n| n.unloaded.clone()), [(NET, vec![far])].into());
+        assert_eq!(owner_of(NET).unwrap().owner, Some(7));
+        assert_eq!(owner_of(alone), Some(lost));
+    });
+}
+
+/// `Contraption.addBlock` reads every block entity before any block goes.
+#[test]
+fn gauges_taken_together_stay_connected() {
+    in_world("gauges_taken_together_stay_connected", |s| {
+        let other = [5, 64, 4];
+        let mut before = Vec::new();
+        for pos in [POS, other] {
+            write(s, pos, AIR, GAUGE, COMMAND);
+        }
+        with(0, |n| {
+            let mut from = Panel::new(NET);
+            from.outputs.push((other, 0));
+            let mut to = Panel::new(NET);
+            let input = create_engine::stock::Input::new((POS, 0), 3);
+            to.inputs.push(input);
+            n.gauges.extend([((POS, 0), from), ((other, 0), to)]);
+        });
+        for pos in [POS, other] {
+            before.push(entities(&s.level(), &|p| *p == pos).remove(&pos).unwrap());
+        }
+        let mut lv = s.level();
+        Stock.carry_begin(&mut lv, &[POS, other].into());
+        for (pos, before) in [POS, other].into_iter().zip(before) {
+            let mut carried = Compound::new();
+            Stock.carry_out(&mut lv, pos, Block::FactoryGauge, &mut carried);
+            assert_eq!(carried, before);
+        }
+    });
+}
+
+#[test]
+fn a_packager_follows_the_links_beside_it() {
+    in_world("a_packager_follows_the_links_beside_it", |s| {
+        let packager = [POS[0], POS[1] - 1, POS[2]];
+        s.place(packager, PACKAGER);
+        for (was, is, want) in [(AIR, LINK, LINKED), (LINK, AIR, PACKAGER)] {
+            write(s, POS, was, is, BY_HAND);
+            tick(s);
+            assert_eq!(s.blocks[&packager], s.state(want));
+        }
+    });
+}
+
+/// `/clone` over it or a structure's landing on it: what a ticker saved is not the next block's.
+#[test]
+fn a_ticker_landed_on_leaves_nothing_it_saved() {
+    in_world("a_ticker_landed_on_leaves_nothing_it_saved", |s| {
+        let data = data(s, Block::StockTicker, NET);
+        write(s, POS, AIR, TICKER, COMMAND);
+        read(s, POS, Block::StockTicker, &data);
+        tick(s);
+        assert!(entity_data::known(0, POS, Block::StockTicker));
+        let old = states::id_or_none(s.state(TICKER));
+        s.dropped.clear();
+        Stock.broken_for_landing(&mut s.level(), POS, old);
+        assert_eq!(s.dropped.len(), 1);
+        assert!(!entity_data::known(0, POS, Block::StockTicker));
+    });
+}
+
+/// Data an older version left under the keys of another block (`/clone` copied it with them).
+#[test]
+fn a_block_reads_its_own_data_only() {
+    in_world("a_block_reads_its_own_data_only", |s| {
+        let mut all = Compound::new();
+        for (_, block) in ALL {
+            all.extend(data(s, block, NET));
+        }
+        for (name, block) in ALL {
+            let keys = Stock.saved_keys(block);
+            let mine = data(s, block, NET);
+            assert_eq!(keys.len(), 1, "{name}");
+            assert!(mine.contains_key(&keys[0].into()), "{name}");
+            write(s, POS, AIR, name, COMMAND);
+            Stock.load_entity(&mut s.level(), POS, block, &all);
+            let held = with(0, |n| {
+                [
+                    n.links.len(),
+                    n.tickers.len(),
+                    n.requesters.len(),
+                    n.gauges.len(),
+                ]
+            });
+            assert_eq!(held.iter().sum::<usize>(), 1, "{name}: {held:?}");
+            write(s, POS, name, AIR, COMMAND);
+            tick(s);
+            s.dropped.clear();
+            Stock.drop_unread(&mut s.level(), POS, block, &all, false);
+            tick(s);
+            let payments = usize::from(block == Block::StockTicker);
+            assert_eq!(s.dropped.len(), payments, "{name}");
+        }
+    });
 }

@@ -90,6 +90,60 @@ impl<'a> ServerLevel<'a> {
         self.block_state(pos).map_or(0, states::id_or_none)
     }
 
+    /// The blocks of `wanted` standing in the loaded column `chunk`, read from the sections whose
+    /// palette names one.
+    pub fn standing(
+        &self,
+        chunk: [i32; 2],
+        wanted: &[create_engine::Block],
+    ) -> Vec<([i32; 3], create_engine::Block)> {
+        let host = &*self.host;
+        let Some(c) = self.level.chunk_ref(host, chunk) else {
+            return Vec::new();
+        };
+        let mut snapshot = None;
+        let mut out = Vec::new();
+        for b in wanted {
+            let key = super::states::key(*b);
+            let Some(sections) = c.sections_with_block(host, key) else {
+                continue;
+            };
+            if sections.is_empty() {
+                continue;
+            }
+            let Some(snap) = snapshot.get_or_insert_with(|| c.snapshot(host)).as_ref() else {
+                return out;
+            };
+            let bottom = snap.min_y() >> 4;
+            for y in sections {
+                let Some(section) = usize::try_from(y - bottom)
+                    .ok()
+                    .and_then(|i| snap.section(i))
+                else {
+                    continue;
+                };
+                for ly in 0..16u8 {
+                    for lz in 0..16u8 {
+                        for lx in 0..16u8 {
+                            if section
+                                .block_state(lx, ly, lz)
+                                .is_some_and(|s| s.block() == key)
+                            {
+                                let pos = [
+                                    chunk[0] * 16 + i32::from(lx),
+                                    y * 16 + i32::from(ly),
+                                    chunk[1] * 16 + i32::from(lz),
+                                ];
+                                out.push((pos, *b));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Whether `pos` is in a loaded chunk.
     pub fn is_loaded(&self, pos: [i32; 3]) -> bool {
         self.level.is_loaded(&*self.host, pos)
