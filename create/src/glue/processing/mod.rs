@@ -34,7 +34,7 @@ mod carried;
 pub(crate) mod client;
 mod containers;
 pub(super) use containers::deployer_overflow;
-mod crafter;
+pub(crate) mod crafter;
 pub(crate) mod crusher;
 #[cfg(test)]
 mod data_tests;

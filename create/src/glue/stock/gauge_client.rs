@@ -55,7 +55,7 @@ pub(super) struct Shown {
     /// `targetedByLinks`: the display and redstone links joined to it (their slot and arrow's
     /// bend).
     pub links: Vec<ShownInput>,
-    pub craft: Vec<ItemStack>,
+    pub craft: Vec<Option<ItemStack>>,
 }
 
 impl Shown {
@@ -130,10 +130,7 @@ pub(super) fn shown_of(host: &dyn Host, nbt: &Compound) -> Vec<Shown> {
                 _ => Vec::new(),
             };
             let craft = match c.get(&"Craft".into()) {
-                Some(Tag::List(l)) => l
-                    .iter()
-                    .filter_map(|t| super::body::from_nbt(host, t))
-                    .collect(),
+                Some(Tag::List(l)) => l.iter().map(|t| super::body::from_nbt(host, t)).collect(),
                 _ => Vec::new(),
             };
             Some(Shown {

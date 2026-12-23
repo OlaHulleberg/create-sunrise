@@ -87,13 +87,7 @@ pub fn crafter_handler_insert(
         if left == 0 {
             break;
         }
-        if crafter_covered(dim, p) {
-            continue;
-        }
-        let idle = with_world(|w| w.dims[dim].crafters.get(&p).map(|c| c.phase))
-            .flatten()
-            .is_none_or(|ph| ph == Phase::Idle);
-        if !idle || !lv.slot_free(p, 0) {
+        if !has_room(lv, p) {
             continue;
         }
         if !simulate {
@@ -117,6 +111,67 @@ pub fn crafter_handler_insert(
     let mut rest = stack;
     let _ = rest.set_count(left);
     Some(rest)
+}
+
+/// Whether the crafter at `p` takes an item (`Inventory.insertItem`): idle, uncovered and empty.
+fn has_room(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
+    let idle = with_world(|w| w.dims[lv.dim].crafters.get(&p).map(|c| c.phase))
+        .flatten()
+        .is_none_or(|phase| phase == Phase::Idle);
+    idle && !crafter_covered(lv.dim, p) && lv.slot_free(p, 0)
+}
+
+/// `CrafterUnpackingHandler.unpack` for a package packed for one recipe: `items` go into the
+/// group of the crafter at `pos` as the recipe's `pattern` lays them out, one a crafter, and the
+/// crafters start, full or not. Whether all of them go in; nothing changes when `simulate`, or
+/// when one doesn't.
+pub(crate) fn unpack_order(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    items: &[ItemStack],
+    pattern: &[Option<ItemStack>],
+    simulate: bool,
+) -> bool {
+    let group = crafter_group(lv, pos);
+    if group.is_empty() {
+        return false;
+    }
+    let room: Vec<bool> = group.iter().map(|&p| has_room(lv, p)).collect();
+    // The grid keeps each stack whole; one it can't keep whole stays out.
+    let ones: Vec<Option<ItemStack>> = items
+        .iter()
+        .map(|s| {
+            crate::glue::logistics::items::with_count(s, 1)
+                .filter(|one| grid_stacks::cell_of(&*lv.host, one).is_some())
+        })
+        .collect();
+    let counts: Vec<u32> = items.iter().map(ItemStack::count).collect();
+    let placed = crafter::unpack_order(group.len().min(pattern.len()), &counts, |slot, i| {
+        let (Some(one), Some(named)) = (&ones[i], &pattern[slot]) else {
+            return false;
+        };
+        room[slot] && one.is_stackable_with(named)
+    });
+    let Some(placed) = placed else {
+        return false;
+    };
+    if simulate {
+        return true;
+    }
+    let put: Vec<_> = placed
+        .iter()
+        .map(|&(slot, i)| (group[slot], 0, ones[i].clone()))
+        .collect();
+    if !lv.set_slots_at(&put) {
+        return false;
+    }
+    for (p, ..) in put {
+        with_world(|w| w.dims[lv.dim].crafter_checks.push(p));
+        let source = crate::platform::SoundSource::Blocks;
+        super::play_sounds(lv, p, source, vec![crafter::INSERT]);
+    }
+    crafter_check(lv, pos, true);
+    true
 }
 
 /// A crafter's `ITEMS` handler (`MechanicalCrafterBlockEntity`'s capability: a
@@ -1743,6 +1798,51 @@ mod tests {
             assert_ne!(s.level().speed(p), 0.0, "{p:?}");
         }
         chain
+    }
+
+    /// A package packed for a recipe starts the crafters with the recipe's empty slot left empty
+    /// (`checkCompletedRecipe(true)`), where items put in one by one wait for the last crafter.
+    #[test]
+    fn an_unpacked_recipe_starts_the_crafters_around_its_empty_slots() {
+        run(
+            "an_unpacked_recipe_starts_the_crafters_around_its_empty_slots",
+            |s| {
+                let chain = turning_chain(s);
+                with_world(|w| {
+                    let inputs = &mut w.dims[0].crafter_inputs;
+                    create_engine::crafter_input::toggle(inputs, chain[2], chain[1]);
+                    create_engine::crafter_input::toggle(inputs, chain[1], chain[0]);
+                });
+                let stick = Some(s.stack(STICK, 1));
+                let idle = |p| phase_at(p).is_none_or(|phase| phase == Phase::Idle);
+                for p in [chain[0], chain[2]] {
+                    assert!(s.level().set_slots(p, &[(0, stick.clone())]));
+                    crafter_check(&mut s.level(), p, false);
+                }
+                assert!(chain.iter().all(|&p| idle(p)), "one is empty");
+                let clear = chain.map(|p| (p, 0, None));
+                assert!(s.level().set_slots_at(&clear));
+
+                let items = [s.stack(STICK, 2)];
+                let pattern = [stick.clone(), None, stick];
+                let mut unpack =
+                    |simulate| unpack_order(&mut s.level(), chain[1], &items, &pattern, simulate);
+                assert!(unpack(true));
+                assert!(chain.iter().all(|&p| idle(p)), "only looked at");
+                assert!(unpack(false));
+                assert!(!unpack(true), "at work, they take nothing");
+                let grid = |p| with_world(|w| w.dims[0].crafters[&p].grid.len()).unwrap();
+                assert_eq!(
+                    chain.map(phase_at),
+                    [
+                        Some(Phase::Assembling),
+                        Some(Phase::Accepting),
+                        Some(Phase::Accepting),
+                    ]
+                );
+                assert_eq!(chain.map(grid), [1, 0, 1]);
+            },
+        );
     }
 
     /// Its clients run a craft's countdown on from what they were told: power cut or put back

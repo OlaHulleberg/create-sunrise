@@ -97,18 +97,19 @@ impl Key {
 }
 
 fn order_key(o: &Order<ItemStack>) -> Order<Key> {
-    let list = |l: &[(ItemStack, u32)]| l.iter().map(|(s, n)| (Key::of(s), *n)).collect();
+    let grid = |p: &[Option<ItemStack>]| p.iter().map(|s| s.as_ref().map(Key::of)).collect();
     Order {
-        stacks: list(&o.stacks),
-        crafts: o.crafts.iter().map(|(p, n)| (list(p), *n)).collect(),
+        stacks: o.stacks.iter().map(|(s, n)| (Key::of(s), *n)).collect(),
+        crafts: o.crafts.iter().map(|(p, n)| (grid(p), *n)).collect(),
     }
 }
 
 fn order_stack(o: &Order<Key>) -> Order<ItemStack> {
-    let list = |l: &[(Key, u32)]| l.iter().map(|(k, n)| (k.0.clone(), *n)).collect();
+    let stack = |k: &Key| k.0.clone();
+    let grid = |p: &[Option<Key>]| p.iter().map(|k| k.as_ref().map(stack)).collect();
     Order {
-        stacks: list(&o.stacks),
-        crafts: o.crafts.iter().map(|(p, n)| (list(p), *n)).collect(),
+        stacks: o.stacks.iter().map(|(k, n)| (stack(k), *n)).collect(),
+        crafts: o.crafts.iter().map(|(p, n)| (grid(p), *n)).collect(),
     }
 }
 
@@ -4053,7 +4054,8 @@ mod named_tests {
                 let mut m = at(vec![b'K']);
                 m.push(0);
                 put_str(&mut m, "home");
-                m.extend([0, 1]);
+                // No inputs; an empty cell, then the item's.
+                m.extend([0, 2, 0, 1]);
                 assert!(put_named(s, &mut m, item, 1));
                 put_i32(&mut m, 1);
                 put_i32(&mut m, -1);
@@ -4061,7 +4063,12 @@ mod named_tests {
                 m
             },
             gauge_screen::client_message,
-            |_, _| with(0, |n| Some(n.gauges[&(POS, 0)].craft.first()?.0.clone())),
+            |_, _| {
+                with(0, |n| match n.gauges[&(POS, 0)].craft.as_slice() {
+                    [None, Some(item)] => Some(item.0.clone()),
+                    _ => None,
+                })
+            },
         );
     }
 }

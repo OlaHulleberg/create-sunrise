@@ -162,24 +162,29 @@ fn int(c: &Compound, key: &str) -> i32 {
 
 /// `List<BigItemStack>` as `{entries: [{item_stack, count}]}` (`PackageOrder.CODEC`).
 fn stacks_nbt(host: &dyn Host, stacks: &[(ItemStack, u32)]) -> Tag {
-    Tag::compound([(
-        "entries",
-        Tag::List(
-            stacks
-                .iter()
-                .map(|(s, n)| {
-                    let one = with_count(s, 1).unwrap_or_else(|| s.clone());
-                    Tag::compound([
-                        ("item_stack", to_nbt(host, &one)),
-                        ("count", Tag::Int(*n as i32)),
-                    ])
-                })
-                .collect(),
-        ),
-    )])
+    entries_nbt(host, stacks.iter().map(|(s, n)| (Some(s), *n)))
 }
 
-fn stacks_from(host: &dyn Host, t: Option<&Tag>) -> Vec<(ItemStack, u32)> {
+/// A craft's grid, one of each, an empty slot as an empty compound (`ItemStack.OPTIONAL_CODEC`).
+fn pattern_nbt(host: &dyn Host, pattern: &[Option<ItemStack>]) -> Tag {
+    entries_nbt(host, pattern.iter().map(|s| (s.as_ref(), 1)))
+}
+
+fn entries_nbt<'a>(
+    host: &dyn Host,
+    stacks: impl Iterator<Item = (Option<&'a ItemStack>, u32)>,
+) -> Tag {
+    let entry = |(s, n): (Option<&ItemStack>, u32)| {
+        let stack = s.map_or_else(
+            || Tag::Compound(Compound::new()),
+            |s| to_nbt(host, &with_count(s, 1).unwrap_or_else(|| s.clone())),
+        );
+        Tag::compound([("item_stack", stack), ("count", Tag::Int(n as i32))])
+    };
+    Tag::compound([("entries", Tag::List(stacks.map(entry).collect()))])
+}
+
+fn entries_from(host: &dyn Host, t: Option<&Tag>) -> Vec<(Option<ItemStack>, u32)> {
     let Some(Tag::Compound(c)) = t else {
         return Vec::new();
     };
@@ -189,9 +194,16 @@ fn stacks_from(host: &dyn Host, t: Option<&Tag>) -> Vec<(ItemStack, u32)> {
     l.iter()
         .filter_map(|e| {
             let Tag::Compound(e) = e else { return None };
-            let s = from_nbt(host, e.get(&"item_stack".into())?)?;
-            Some((s, int(e, "count").max(0) as u32))
+            let stack = from_nbt(host, e.get(&"item_stack".into())?);
+            Some((stack, int(e, "count").max(0) as u32))
         })
+        .collect()
+}
+
+fn stacks_from(host: &dyn Host, t: Option<&Tag>) -> Vec<(ItemStack, u32)> {
+    entries_from(host, t)
+        .into_iter()
+        .filter_map(|(s, n)| Some((s?, n)))
         .collect()
 }
 
@@ -206,7 +218,7 @@ pub fn order_nbt(host: &dyn Host, o: &Order<ItemStack>) -> Tag {
                     .iter()
                     .map(|(p, n)| {
                         Tag::compound([
-                            ("pattern", stacks_nbt(host, p)),
+                            ("pattern", pattern_nbt(host, p)),
                             ("count", Tag::Int(*n as i32)),
                         ])
                     })
@@ -228,7 +240,10 @@ pub fn order_from_nbt(host: &dyn Host, t: &Tag) -> Option<Order<ItemStack>> {
             .filter_map(|e| {
                 let Tag::Compound(e) = e else { return None };
                 Some((
-                    stacks_from(host, e.get(&"pattern".into())),
+                    entries_from(host, e.get(&"pattern".into()))
+                        .into_iter()
+                        .map(|(s, _)| s)
+                        .collect(),
                     int(e, "count").max(0) as u32,
                 ))
             })

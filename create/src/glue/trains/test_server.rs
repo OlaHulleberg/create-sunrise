@@ -3514,6 +3514,28 @@ impl ItemsBackend for TestServer {
 
 /// An enchanted stack is spared, as if by Unbreaking every time.
 impl ItemsBackendMut for TestServer {
+    /// Through the block's own rule of what goes where (`Container.canPlaceItem`): a basin's.
+    fn container_insert(
+        &mut self,
+        at: BlockSide,
+        slot: usize,
+        resource: &crate::platform::ItemResource,
+        amount: u32,
+        tx: &TransactionContext,
+    ) -> Result<Option<ItemStack>, StackWriteError> {
+        let stack = resource.to_stack(amount);
+        let block = self.level_block_state(at.level, at.pos).map(|s| s.block());
+        let items = self.fake.level.block_entity_at(at.pos);
+        if block == Some(states::key(create_engine::Block::Basin))
+            && let Some(items) = items.and_then(|e| e.items.as_ref())
+            && let Some(stack) = &stack
+            && !crate::glue::processing::basin::admits(&items.slots, slot, stack)
+        {
+            return Ok(Some(stack.clone()));
+        }
+        self.fake.container_insert(at, slot, resource, amount, tx)
+    }
+
     fn item_stack_hurt_and_break(
         &mut self,
         stack: &ItemStack,
