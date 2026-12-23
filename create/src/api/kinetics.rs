@@ -370,8 +370,8 @@ pub type PartFn = fn(&PartQuery<'_>) -> Option<KineticPart>;
 pub enum RegisterPartError {
     /// A block already has another role: it is a passive forwarder, a rope or magnet of an
     /// addon rope pulley family, a Redstone Link, a railway edge point, a railway track material
-    /// or a bogey (or its block
-    /// entity type is one's).
+    /// or a bogey (or its block entity type is one's). A forwarder, which has no block entity,
+    /// can't be an addon hinge ([`hinge`](super::contraptions::hinge)) either; a part can.
     ConflictingRole { block: String },
     /// The block id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in
     /// its path), as `mymod:motor`.
@@ -501,6 +501,7 @@ pub fn register_forwarder(
     }
     if (crate::glue::addon_parts::is_registered_id(block)
         && !crate::glue::addon_parts::is_forwarder(block))
+        || crate::glue::contraptions::hinge::is_registered_id(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
     {

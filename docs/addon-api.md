@@ -15,8 +15,8 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
-[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [settings widgets](addon-settings.md)
-and [wrench items](addon-wrench.md).
+[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
+[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -1348,3 +1348,24 @@ pairing identity).
 See [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) for the example,
 persistence, validation and limits (no standing validity filter, no custom renderer, one role
 per block, no train fuel consumption).
+
+---
+
+## 21. Hinges (`create::api::contraptions::hinge`)
+
+`hinge::register(r, block, &kind)` lets an addon block outside `create:` and `minecraft:` hold
+a mechanical bearing's structure, called on both sides after declaring its block entity type.
+It refuses malformed or reserved ids, blocks acting as Create's and other addon roles its block
+entity can't share (`RegisterError`). A kinetic part (`kinetics::register_part`) on the same
+block and type is allowed, in either order.
+
+On the server, `assemble(host, level, pos, facing)` gathers the structure in front of the block
+on `facing` as `MechanicalBearingBlockEntity.assemble` does. It returns Create's refusal as
+`AssembleError::Refused(AssemblyRefused)` and writes `LastException`. `turn_to(host, level,
+pos, angle, rpm)` turns it the short way toward `angle` at `rpm` and stops there: clients are
+told once per target and interpolate the turn themselves, and an actor stall holds it.
+`disassemble` puts it back into the world at the nearest quarter turn. `state` reads
+`HingeState { assembled, angle, stalled }`. Create saves the structure under the block entity's
+`HingeContraption` and with its column, and lands it when the block goes. A block entity with
+its own update tag puts `hinge::synced_keys` in it. See [Addon hinges](addon-hinge.md) for the
+example, the errors, turning, persistence and limits.

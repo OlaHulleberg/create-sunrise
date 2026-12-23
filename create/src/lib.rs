@@ -271,6 +271,7 @@ impl Hooks for Create {
             return;
         }
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
+        glue::contraptions::hinge::block_changed(level, dim, pos, event.old, event.new);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::trains::points::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::processing::air_source_removed(level, dim, pos, event.old, event.new);
@@ -404,6 +405,14 @@ impl Hooks for Create {
     /// `PlayerRespawnEvent`: the player's new body is in the world, perhaps in another level.
     fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {
         entered_level(host, event.player);
+    }
+
+    fn player_client_loaded_world(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerClientLoadedWorldEvent<'_>,
+    ) {
+        glue::contraptions::rejoin::client_loaded(event.player);
     }
 
     fn player_start_tracking(
