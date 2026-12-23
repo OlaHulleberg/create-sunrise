@@ -145,7 +145,7 @@ impl HeatCondition {
     }
 }
 
-fn heat_condition_of(req: HeatReq) -> HeatCondition {
+pub(crate) fn heat_condition_of(req: HeatReq) -> HeatCondition {
     match req {
         HeatReq::None => HeatCondition::None,
         HeatReq::Heated => HeatCondition::Heated,

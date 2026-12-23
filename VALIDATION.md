@@ -37,6 +37,59 @@ A structure stalled as the world closed had turned 4.8 degrees further when it w
 Not settled: the chest clicked while a bearing turns, to compare (the script couldn't aim there). Not played: a crash in the
 Nether or End, a released addon.
 
+## A saw on a moving structure fells the tree (branch `fix/moving-saw`, #1395), in game on Dev `814d486`
+
+On main such a saw broke the one log it touched and the rest of the tree stayed. Played in survival with 20 health, in single player and on a dedicated server with a joined client, with main (`969aa7ef`) beside it for
+the oak (single player), the 975 logs below and snow (server), and kelp (server). Blocks and items counted by id. Every case starts from the same copy of one tree; the two worlds grew different trees, so the first number is single player, the second the server. Scripts in `/root/orch/rig-msaw`.
+
+Saws on a mechanical piston, logs (or what the plant is made of) that came out of those that stood, without a chest and with one. No log or leaf was left standing but where said:
+
+| Plant | Without storage, on the ground | With a chest, all of it in the chest |
+| --- | --- | --- |
+| Oak | 6 of 6, 5 of 5 (main: 1, four logs and 56 leaves stay) | 6 of 6, 5 of 5 (main: 1) |
+| Big oak | 4 of 4, 20 of 20 | 4 of 4, 20 of 20 |
+| Dark oak, two by two, two saws | 36 of 36, 35 of 35 | 36 of 36, 35 of 35 |
+| Mega spruce, two saws | 69 of 69, 61 of 61 | 69 of 69, 93 of 93 (another tree) |
+| Cherry | 8 of 8, 12 of 12 | 8 of 8, 12 of 12 |
+| Mangrove, logs | 5 of 5, 9 of 9 | 5 of 5, 6 of 6 (another tree) |
+| Mangrove, roots | 10 of 12, 27 of 27 | 10 of 12, 25 of 25 (another tree) |
+| Bamboo, cactus, sugar cane | 12, 3, 3 of as many, both modes | the same |
+| Kelp | 9 of 9, both modes | 9 of 9, both modes |
+| Chorus | all gone, both modes; its fruit is random | the same |
+
+Of the 12 roots in single player one stayed and one was not found. Played again there on another tree, counted once the saw was in place: 13 of 13, three times. Most likely the scene covered it: natural roots reach the cells where the piston and the saw are built, as seen on 4 of 13 other trees in the review. A standing saw at the same trees takes the same. In its two by two scenes
+three logs are gone beforehand, and at the mangrove the saw itself stands in for a root. Kelp comes down whole on main too, as it can't stand without its foot.
+
+| Other cases | Result, both modes |
+| --- | --- |
+| Oak, chest full of dirt | every log on the ground, the 1728 dirt still there |
+| Oak, chest with room for 3 logs | 3 in the chest, the rest on the ground |
+| Oak, turning bearing: no chest, chest, full chest | every log out, where it belongs |
+| Oak, gantry with a chest, train with a chest, minecart with and without | every log out, where it belongs |
+| Three saws in one tick, five logs in the structure itself | the tree once, its own five logs stay |
+| Saw facing up on a piston moving sideways; an arm turning so that the saw trails | cuts nothing (Create's `isActive`) |
+| Farm: a bearing at 8 rpm among three trees, planted again as they fall, 4 minutes | 60 trees, 300 of 300 logs in the chest, nothing on the ground |
+
+**Time.** A tree of 975 logs and 450 leaves falls in one tick. The P99 of the last 100 ticks on the server, three times each: standing saw 54 to 59 ms, moving saw without storage 56 to 70 ms, with a chest 44 to 46 ms (load 3 to 6,
+other games beside it). An earlier round under more load (8 to 14) gave 66 to 70, 82 to 114 and 48 to 55 ms; main's standing saw then took 70 ms (once), and its moving saw left 974 of the 975 logs.
+
+**Also different from Create's saw, and changed:** the moving saw had its own, shorter list of what it cuts, and now shares the standing saw's (mushroom stems, slimy logs, roots). On a minecart no breaker is slower than speed 1 and on
+a train than 2; the lower limit of a bearing was used for all. The standing saw's rules and speeds are unchanged, only moved so that both use them.
+
+**Seen and left alone.** A mechanical plough gives no snowballs for snow, on main too (Create's `onBlockBroken`): the snow goes, nothing drops. The harvester has no such part in Create. What of a tree lies in a chunk that isn't loaded
+stays, as with the standing saw.
+
+By tests only: leaves cut by a saw fell nothing; a tree over the border of an unloaded chunk; the speed drops fly at; sand on a log. With the felling and the limits taken out both engine tests and
+the two mod tests of the tree fail; with the limits not used for the structure, a third;
+with the rule for leaves taken out, one of each. 
+
+Played in the review, in both modes: mushrooms, fungi, slimy logs and mangrove roots; a full chest with bamboo, cactus and cane; log houses, which lose what `TreeCutter` says and no more; the structure broken in the middle of a cut; a
+train through six trees. A drill on a train takes stone in 28 to 42 ticks a block (main 46 to 60), a drill on a cart pushed at 0.1 in 62 to 69 (main 116 to 122), on a cart at 0.4 as on main.
+
+Not played: a gantry in the review, an addon's breaker, a save and reload in the middle of a cut. The fuzzer has no moving structures, so it doesn't cover this; it was not run against a server.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1778 and 4 (8 ignored), engine 2146 and 1, create-data 77, create-fuzz 173 and 1.
+
 ## Walking over the gaps of a train, coming back to it, and falls on fast lifts (branch `fix/riders-slopes`, #1228, #1317, #1263), in game on Dev `814d486`
 
 The causes, each logged on both sides first:
@@ -193,6 +246,45 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 `create/` fmt/clippy/test — 1787 unit tests and 4 doctests (8 ignored); engine fmt/clippy/test — 2146 + 1; fuzz
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
+
+## Addon recipe types, conversions and deployer search (branch `feat/addon-recipe-types`), in game on Dev `814d486`
+
+Played with a throwaway addon (`recipesprobe`, in `/work/.tmp/opencode/recipe-probe`) in single-player creative on a
+private display (`run-local.sh`). It registered `recipesprobe:magnetizing` twice (first `Ok(())`, then with limits one
+item input, two outputs and a duration `Ok(())`), `recipesprobe:soaking` with fluids and heat `Ok(())`, and
+`recipesprobe:board` `Ok(())`; `"Bad Id"` returned `InvalidId` and `"create:magnetizing"` `ReservedNamespace`.
+`register_conversion` returned `Ok(())`, refused invalid id/source type with `InvalidId` and `"create:board_conversion"`
+with `ReservedNamespace`; `register_deployer_search` returned `Ok(())`, refused `"Bad Id"` with `InvalidId` and
+`"create:search"` with `ReservedNamespace`. Data files under `data/recipesprobe/recipe/` supplied one valid recipe per
+type plus over-limit, zero-chance and unknown-result files. The prepared log is
+`/work/.tmp/opencode/recipe-probe-run/fresh.log` (client log `fresh-client.log`); the probe read recipe data through
+`recipes::recipes`/`find`/`roll`/`FluidIngredient::test` and the machines' block data through `/data get block`.
+
+| Case | Result |
+| --- | --- |
+| own recipe type files at load | four `recipesprobe:magnetizing` files were under `data/recipesprobe/recipe/`; `recipes::recipes("recipesprobe:magnetizing")` gave only `recipesprobe:magnetize`. The log warned `recipesprobe:bad_over` had 2 item inputs over the limit 1; the zero-chance and unknown-result files were left out. `find` on an iron ingot returned `recipesprobe:magnetize`, type `recipesprobe:magnetizing`, time 20, with the file's own `field_strength: 3` in `json` |
+| `roll` 40 times | every call returned a gold ingot count 1; the 0.5-chance redstone came out in 18 of 40 calls (count 1 each), examples with and without it in the log, and each call rolled again |
+| fluid and heat type | `recipesprobe:soaking` loaded only `recipesprobe:soak` with heat `Heated`, item ingredient `minecraft:iron_ingot`, fluid ingredient `minecraft:water` 250 mB, fluid result water 10 mB and `own_field` in `json`; its `test` answered true for 250 mB water, false for 249 mB and false for 250 mB lava |
+| converted cutting recipe | the conversion callback was asked once for `recipesprobe:board` (its `own_field` seen). A saw at 64 rpm took an apple summoned on it (tick 20: inventory held the apple, `ProcessingTime` 17.33 of 20) and by tick 60/140 an item entity `minecraft:gold_nugget` count 2 lay within 10 blocks of the saw, with no apple item entity left: the converted `create:cutting` recipe ran |
+| converted deploying recipe | a deployer holding 5 sticks over a depot with a summoned apple processed it by tick 60: the depot held `minecraft:gold_ingot` count 1 and the deployer still held 5 sticks (`keep_held_item: true`), apple gone |
+| search equal priority | the callback answered `DeployerRecipe` priority 50 (equal to the converted deploying recipe's 50) with one diamond; it was ignored, the depot held `minecraft:gold_ingot` count 1 and the deployer kept 5 sticks |
+| search higher priority | the callback answered priority 51 with two diamonds; the depot held `minecraft:diamond` count 2 and the deployer's 5 sticks became 4 (not `keep_held`) |
+| search cancel | the callback answered `DeployerAnswer::Cancel`; the apple stayed on the depot, nothing was made, and the deployer kept its 5 sticks |
+
+Not played in game (covered by tests): a conversion callback panicking (its made recipes lost and registration dropped),
+a deployer search panicking (dropped, Create's own recipe stands), `_manual_only` source recipes left out, result
+component data kept through conversion, offer results with a chance and more than four results, an actual `/reload`
+command (the load path is run twice through `tags_updated`), and the dedicated-server path.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1800 unit tests and 5 doctests (8 ignored); engine fmt/clippy/test — 2158 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
+**After #1402** (branch `fix/recipe-components`). Results name their data since #1402, and three readers didn't take that: sand paper by hand made nothing of such a result, a blasting fan compared the smoker's and the smelter's result with
+their data (Java's `isSameItem` doesn't), and a sequenced assembly's result still lost it. Each has a test that fails without its fix. Played with a data pack, in single player and on a server
+with a joined client: three nautilus shells and sand paper by hand (survival) give a sword with its name, damage and enchantment, and plain rose quartz polishes as before; a fan over lava leaves nothing of an item a smoker cooks to the
+same item under a name; an assembly's swords keep all their data on a depot. Checks: mod 1823 and 5 (8 ignored), engine 2169 and 1, create-data 77, create-fuzz 173 and 1.
 
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
@@ -16456,6 +16548,44 @@ player and on a server with a joined client: 32 piston docks with real pumps, on
 own-kind tanks out and in, a refusing filter, two tanks with the first full or holding another fluid, over-capacity,
 output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
 filter calls (517). Not played again: carts, trains, saving while docked.
+
+**Stock links and networks** (batch 3 of #1363, against main `969aa7ef`). Survival, in single player and on a server with a joined
+client, on both builds unless said:
+
+- **The last link** (server). Kari owns and locks a network, and its only link is broken. A link Bob had tuned to it was still locked by Kari on
+  main; now it is Bob's and unlocked. A link in an unloaded column keeps the network until it is broken too.
+- **Orders and a shop.** A requester takes 3 iron of 40, a shop sells 2 iron for 3 diamonds, and an order at the ticker takes 4 (server). The
+  payment and the lock were kept over a restart and paid out once. The same as on main, and in a world made by 0.2.7 (server).
+- **Rides** (server). Links, a gauge with two panels, a ticker holding 7 diamonds and a requester rode a bearing (killed with `kill -9`
+  while riding, and opened again), a cart and a train: all landed with their data, nothing dropped or doubled. The train was not
+  played on main. In single player a link on a bearing, with the `kill -9`.
+- **`/clone`** of a ticker holding diamonds, replaced or landed on: paid out once, on main too.
+- **A world of 0.2.0.** Two links, a requester, three chassis and two bogeys had no block entity on main; each got one as the world
+  opened. The network kept its owner and lock. The requester opens empty: 0.2.0 never saved its order. Two networks naming one lost
+  link both kept their owner and lock over a restart and until the link was placed again (server).
+- **What clients are sent** at a save for a gauge with an open order: a unit test only. All packets beside a clocked requester were counted
+  through a proxy too, but 2,900 to 3,600 in 10 s with and without the gauge is too noisy to tell.
+
+Played again after a review, with main `b4da1fe1` merged, on a server with two players online and in single player. "At first" is
+this change before the review:
+
+- **Two carts take a link from the same place.** Both rides are counted. One lands and its link is broken; the other keeps the network
+  with its owner and lock, also over a restart (single player: `kill -9`), until its own link is broken, as on main. At first the
+  network ended with the link that had landed, and the other came back without an owner. A link that can't land leaves its place, and another link of the network
+  set there and broken frees that place and no other.
+- **`/clone … move` of the last link to the Nether and back.** Owner and lock stay; broken there, the network ends. The same on main; at first they were lost.
+- **Portals.** A train with the last link through a Nether portal, taken apart and put together there, and back; a cart with one into the
+  Nether. Owner and lock stay all the way, and the network ends with the link.
+- **An explosion** and **a schematicannon** printing stone over the last link end the network. A turned link printed over the link keeps it. **A piston**
+  can't push a link; with its support pushed away the link stays, and so does the network.
+- **By hand.** A requester takes 3 iron of 40, then the last link is broken: the network is gone. With both
+  players online (server), Bob then places a link tuned to it: the network is his and unlocked.
+- **`/clone`** with a save sent at once keeps the network; another network's link cloned over the last link ends it (server, one player).
+- **A repaired 0.2.0 block** (server, one player). The player goes away at once after coming to the chunk: repaired again at the next visit
+  2 of 2 times at first, 0 of 2 now.
+
+Not played: the outline of a repaired link with a tuned link in hand, a chassis whose range was set in 0.2.0 (unit test only), how long
+the look through a loading column takes.
 
 **What a schematic print keeps** (#1105, #1067, #1285, #864, #1023). Survival and creative, single player and a server
 with a joined client. A scene with every block below was saved with the schematic and quill by clicks, printed by four

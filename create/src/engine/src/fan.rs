@@ -487,9 +487,11 @@ pub fn process(
             let Some(smelt) = smelt else {
                 return Some(Vec::new());
             };
-            // What a smoker cooks to the same result burns up instead (an empty list).
+            // What a smoker cooks to the same item, whatever its data (`isSameItem`), burns up
+            // instead (an empty list).
             fn same(r: &Recipe) -> Option<&str> {
-                r.results.first().map(|o| o.item.as_str())
+                let id = crate::arm::item_id(&r.results.first()?.item);
+                Some(crate::tank::split_potion_item(id).map_or(id, |(item, _)| item))
             }
             match automated(b.smoking, item) {
                 Some(smoked) if same(smoked) == same(smelt) => Some(Vec::new()),
@@ -882,6 +884,22 @@ mod tests {
         assert_eq!(
             process(Kind::Smoking, "minecraft:beef", 2, b, max, &mut rng),
             Some(vec![("minecraft:cooked_beef".into(), 2)])
+        );
+        // The same item with data of its own is the same.
+        let named = book(&[(
+            "x:named_beef",
+            "minecraft:beef",
+            "minecraft:cooked_beef#named",
+            1,
+            1.0,
+        )]);
+        let named = Books {
+            smoking: &named,
+            ..b
+        };
+        assert_eq!(
+            process(Kind::Blasting, "minecraft:beef", 1, named, max, &mut rng),
+            Some(vec![])
         );
         assert_eq!(
             process(Kind::Smoking, "minecraft:sand", 1, b, max, &mut rng),

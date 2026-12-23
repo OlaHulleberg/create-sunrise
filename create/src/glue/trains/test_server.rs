@@ -375,6 +375,10 @@ pub(in crate::glue) struct TestServer {
     /// Each item spawned in the level, and the loot of each block broken with its drops: where,
     /// and the item's id.
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
+    /// The motion of each item in `dropped`.
+    pub(in crate::glue) dropped_motions: Vec<[f64; 3]>,
+    /// What `destroy_block` hands back for a state broken with its drops.
+    pub(in crate::glue) block_loot: HashMap<BlockState, ItemStack>,
     /// Each stack spawned as an item entity, whole (components and all).
     pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
     /// A mod cancels every toss: the player has the stack back (`player_drop_stack`).
@@ -462,11 +466,15 @@ pub(in crate::glue) struct TestServer {
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
     /// The blocks that stand with a block entity of their own, as they are written too
     /// ([`Self::with_entity`]).
-    entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
+    pub(in crate::glue) entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
     /// Cells whose block entity the host doesn't show ([`Self::pot`]).
     hidden_entities: HashSet<[i32; 3]>,
+    /// The block entities marked for their chunk's next save.
+    pub(in crate::glue) set_changed: Vec<[i32; 3]>,
+    /// The columns sent whole again.
+    pub(in crate::glue) resent: Vec<[i32; 2]>,
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
@@ -629,6 +637,8 @@ impl TestServer {
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             dropped_items: Vec::new(),
+            dropped_motions: Vec::new(),
+            block_loot: HashMap::new(),
             dropped_stacks: Vec::new(),
             tosses_cancelled: false,
             item_entities: None,
@@ -677,6 +687,8 @@ impl TestServer {
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
             hidden_entities: HashSet::new(),
+            set_changed: Vec::new(),
+            resent: Vec::new(),
             whole_transactions: false,
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
@@ -982,6 +994,20 @@ impl TestServer {
             .map(|(id, json)| crate::platform::Recipe::new(*id, kind, json.clone().into()))
             .collect();
         self.recipes.insert(kind.to_owned(), recipes);
+    }
+
+    /// Puts `more` in the fluid registry with the fluids the whole mod asks for, which the error
+    /// lists.
+    pub(in crate::glue) fn resolve_fluids(&mut self, more: &[&str]) {
+        let mut ids: Vec<String> = more.iter().map(|id| (*id).to_owned()).collect();
+        let registries = &mut self.fake.registries;
+        if let Err(unknown) = registries.resolve_fluids(ids.iter().map(String::as_str)) {
+            ids.extend(unknown.into_iter().map(|e| e.id));
+            registries
+                .resolve_fluids(ids.iter().map(String::as_str))
+                .unwrap();
+        }
+        self.fluids = ids;
     }
 
     /// Puts the block of state `name` in the block tag `tag`.
@@ -1846,9 +1872,19 @@ impl RecipesHost for TestServer {
     ) -> Result<Option<crate::platform::Ingredient>, crate::platform::RecipeJsonError> {
         let json: crate::platform::serde_json::Value =
             crate::platform::serde_json::from_str(json).unwrap();
-        Ok(Some(crate::platform::Ingredient::of(vec![
-            json["item"].as_str().unwrap().to_owned(),
-        ])))
+        // The game reads an item id or list of them; older test fixtures write `{"item": id}`.
+        let items: Vec<String> = match &json {
+            crate::platform::serde_json::Value::String(item) => vec![item.clone()],
+            crate::platform::serde_json::Value::Array(list) => list
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => json["item"]
+                .as_str()
+                .map(|item| vec![item.to_owned()])
+                .unwrap_or_default(),
+        };
+        Ok((!items.is_empty()).then(|| crate::platform::Ingredient::of(items)))
     }
 
     fn recipe_result(
@@ -1857,10 +1893,34 @@ impl RecipesHost for TestServer {
     ) -> Result<Option<ItemStack>, crate::platform::RecipeJsonError> {
         let json: crate::platform::serde_json::Value =
             crate::platform::serde_json::from_str(json).unwrap();
-        Ok(Some(self.stack(
-            json["id"].as_str().unwrap(),
-            json["count"].as_u64().unwrap_or(1) as u32,
-        )))
+        let id = json["id"].as_str().unwrap();
+        // An item the game doesn't have makes no stack.
+        let known = self.item_key(&Identifier::parse(id).unwrap()).is_some();
+        let count = json["count"].as_u64().unwrap_or(1) as u32;
+        let Tag::Compound(components) = tag_of(&json["components"]) else {
+            return Ok(known.then(|| self.stack(id, count)));
+        };
+        let mut nbt = Compound::new();
+        nbt.insert("id".into(), Tag::String(id.into()));
+        nbt.insert("count".into(), Tag::Int(count as i32));
+        nbt.insert("components".into(), Tag::Compound(components));
+        Ok(known.then(|| ItemStack::from_nbt(self, &nbt).unwrap()))
+    }
+}
+
+/// Recipe-file JSON as the game's data, its whole numbers ints; nothing is an empty string.
+fn tag_of(json: &crate::platform::serde_json::Value) -> Tag {
+    use crate::platform::serde_json::Value;
+    match json {
+        Value::Object(o) => {
+            let entries = o.iter().map(|(k, v)| (k.as_str().into(), tag_of(v)));
+            Tag::Compound(entries.collect())
+        }
+        Value::Array(l) => Tag::List(l.iter().map(tag_of).collect()),
+        Value::Number(n) => Tag::Int(n.as_i64().unwrap() as i32),
+        Value::Bool(b) => Tag::Byte(i8::from(*b)),
+        Value::String(s) => Tag::String(s.as_str().into()),
+        Value::Null => Tag::String("".into()),
     }
 }
 
@@ -3358,8 +3418,9 @@ impl BlockEntitiesBackendMut for TestServer {
 
     fn block_entity_set_changed(
         &mut self,
-        _: BlockEntityRef,
+        entity: BlockEntityRef,
     ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.set_changed.push(entity.fields().position);
         Ok(true)
     }
 
@@ -3686,6 +3747,14 @@ impl LevelDimensionBackendMut for TestServer {
 }
 
 impl LevelChunksBackendMut for TestServer {
+    fn chunk_resend(
+        &mut self,
+        chunk: crate::platform::ChunkRef,
+    ) -> Result<(), crate::platform::ChunkRefusal> {
+        self.resent.push(chunk.pos());
+        Ok(())
+    }
+
     fn level_load_chunk(
         &mut self,
         _: LevelRef,
@@ -3805,7 +3874,8 @@ impl LevelBlocksBackendMut for TestServer {
             air,
         );
         let _ = self.ask_neighbours(level, pos, air);
-        Ok(Some(Vec::new()))
+        let loot = self.block_loot.get(&old).filter(|_| drop);
+        Ok(Some(loot.cloned().into_iter().collect()))
     }
 
     /// `Block.getDrops`: the loot alone, with the pools the mod adds to the table, as no hook hears
@@ -4152,11 +4222,12 @@ impl LevelEntitiesBackendMut for TestServer {
         y: f64,
         z: f64,
         stack: ItemStack,
-        _: [f64; 3],
+        motion: [f64; 3],
         _: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.in_stack_size(&stack)?;
         self.dropped.push(([x, y, z], stack.count()));
+        self.dropped_motions.push(motion);
         self.dropped_stacks.push(stack.clone());
         let id = self
             .fake

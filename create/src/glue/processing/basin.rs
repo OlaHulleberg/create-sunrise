@@ -1908,6 +1908,7 @@ mod addon_basin_tests {
             compacting,
             basin_types,
             addon_basin: HashMap::new(),
+            addon_processing: HashMap::new(),
             splashing: Book::default(),
             haunting: Book::default(),
             smoking: Book::default(),

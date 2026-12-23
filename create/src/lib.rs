@@ -239,6 +239,9 @@ impl Hooks for Create {
 
     fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut ChunkLoadEvent<'_>) {
         glue::ensure_column(host, event.dimension, event.chunk);
+        if let Some(dim) = world::level_index(event.dimension) {
+            glue::entityless::column_came(dim, event.chunk);
+        }
     }
 
     fn chunk_unload(&self, host: &mut dyn ServerHost, event: &mut ChunkUnloadEvent<'_>) {
@@ -249,6 +252,7 @@ impl Hooks for Create {
             glue::entity_data::column_unloaded(level, event.chunk);
         }
         glue::forget_column(dim, event.chunk);
+        glue::entityless::column_left(dim, event.chunk);
         glue::told::column_unloaded(event.chunk);
         for s in SUBSYSTEMS {
             s.chunk_unload(dim, event.chunk);
@@ -338,6 +342,7 @@ impl Hooks for Create {
         let Some(mut lv) = ServerLevel::new(host, &dimension) else {
             return;
         };
+        glue::entityless::give_entities(&mut lv);
         glue::load_entities(&mut lv);
         for s in SUBSYSTEMS {
             s.level_turn_begins(&mut lv);
