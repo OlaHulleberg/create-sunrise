@@ -377,6 +377,9 @@ pub trait Subsystem: Sync {
         Vec::new()
     }
 
+    /// A block that could not go back is gone, with what [`carry_out`](Self::carry_out) wrote.
+    fn carry_lost(&self, _data: &Compound) {}
+
     /// The part at `pos` of `lv` turns at a new speed (`KineticBlockEntity.onSpeedChanged`), in
     /// this tick's solve.
     fn speed_changed(&self, _lv: &mut ServerLevel<'_>, _pos: [i32; 3], _speed: f32) {}

@@ -1013,6 +1013,70 @@ pub struct Ownership {
     pub locked: bool,
 }
 
+/// A stock link a moving structure took: it left its level without `linkRemoved`, so its network
+/// still counts it (`LogisticsNetwork.totalLinks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ride {
+    pub from: [i32; 3],
+    /// The ride's own number, as another link may be taken from the same place; 0 for one of a
+    /// version without. None once its link found no room to land: Create counts the place on.
+    pub id: Option<i64>,
+}
+
+/// The links of a level riding moving structures, by network.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Riding(HashMap<Network, Vec<Ride>>);
+
+impl Riding {
+    pub fn add(&mut self, net: Network, ride: Ride) {
+        self.0.entry(net).or_default().push(ride);
+    }
+
+    /// `ride` ended, its link standing again.
+    pub fn landed(&mut self, net: Network, ride: Ride) -> bool {
+        let mut one = true;
+        self.settle(net, |r| *r == ride && std::mem::take(&mut one))
+    }
+
+    /// `ride` ended without room for its link (`Contraption.addBlocksToWorld`, which destroys no
+    /// block entity): only the place it was taken from is counted on.
+    pub fn lost(&mut self, net: Network, ride: Ride) -> bool {
+        let lost = self.landed(net, ride);
+        if lost {
+            self.add(net, Ride { id: None, ..ride });
+        }
+        lost
+    }
+
+    /// A link of `net` stands at `pos`: it takes the place of those lost from there, as
+    /// `totalLinks` has a place once.
+    pub fn stands(&mut self, net: Network, pos: [i32; 3]) -> bool {
+        self.settle(net, |r| r.from == pos && r.id.is_none())
+    }
+
+    fn settle(&mut self, net: Network, mut ended: impl FnMut(&Ride) -> bool) -> bool {
+        let Some(rides) = self.0.get_mut(&net) else {
+            return false;
+        };
+        let before = rides.len();
+        rides.retain(|r| !ended(r));
+        let any = rides.len() != before;
+        if rides.is_empty() {
+            self.0.remove(&net);
+        }
+        any
+    }
+
+    pub fn count(&self, net: Network) -> usize {
+        self.0.get(&net).map_or(0, Vec::len)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Ride, Network)> + '_ {
+        let nets = self.0.iter();
+        nets.flat_map(|(net, rides)| rides.iter().map(|r| (*r, *net)))
+    }
+}
+
 /// A logistics network as `LogisticsNetworkSavedData` keeps it across restarts
 /// (`LogisticsNetwork.write`): its links (`totalLinks`, loaded or not), its gauges' promises
 /// (`panelPromises`: item, count and `ticksExisted`) and its owner.
@@ -1021,8 +1085,8 @@ pub struct SavedNetwork<K> {
     pub id: Network,
     /// Dimension index and position.
     pub links: Vec<(usize, [i32; 3])>,
-    /// Where its links riding a moving structure were taken from ([`LevelNetworks::riding`]).
-    pub riding: Vec<(usize, [i32; 3])>,
+    /// Its links riding moving structures, by the level they were taken from.
+    pub riding: Vec<(usize, Ride)>,
     pub promises: Vec<(K, u32, u64)>,
     pub ownership: Ownership,
 }
@@ -1032,9 +1096,7 @@ pub struct SavedNetwork<K> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelNetworks<K> {
     pub links: Vec<([i32; 3], Network)>,
-    /// Where links riding a moving structure were taken from: they left their level without
-    /// `linkRemoved`, so their network keeps counting them (`LogisticsNetwork.totalLinks`).
-    pub riding: Vec<([i32; 3], Network)>,
+    pub riding: Vec<(Ride, Network)>,
     pub promises: Vec<(Network, Promises<K>)>,
 }
 
@@ -1048,9 +1110,10 @@ impl<K> Default for LevelNetworks<K> {
     }
 }
 
-/// The networks to save at tick `now`: every network with a link in any level or riding (Create
-/// drops one whose last link is gone, `linkRemoved`), by id, its links by level and position, its
-/// promises from every level with their age.
+/// The networks to save at tick `now`: every network with a link in any level or riding and every
+/// one with an owner or lock (Create drops a network only as its last link is destroyed,
+/// `linkRemoved`, which is for the caller), by id, its links by level and position, its promises
+/// from every level with their age.
 pub fn save_networks<K: Clone>(
     levels: &[LevelNetworks<K>],
     owners: &HashMap<Network, Ownership>,
@@ -1071,9 +1134,14 @@ pub fn save_networks<K: Clone>(
                 n.links.push((dim, *pos));
             }
         }
-        for (pos, net) in &level.riding {
+        for (ride, net) in &level.riding {
             let n = by_id.entry(*net).or_insert_with(|| empty(*net));
-            n.riding.push((dim, *pos));
+            n.riding.push((dim, *ride));
+        }
+    }
+    for (net, ownership) in owners {
+        if *ownership != Ownership::default() {
+            by_id.entry(*net).or_insert_with(|| empty(*net));
         }
     }
     for level in levels {
@@ -1112,9 +1180,9 @@ pub fn load_networks<K: Clone>(
                 level.links.push((*pos, n.id));
             }
         }
-        for (dim, pos) in &n.riding {
+        for (dim, ride) in &n.riding {
             if let Some(level) = out.get_mut(*dim) {
-                level.riding.push((*pos, n.id));
+                level.riding.push((*ride, n.id));
             }
         }
         if n.ownership != Ownership::default() {
@@ -1126,8 +1194,9 @@ pub fn load_networks<K: Clone>(
         let dim = n
             .links
             .first()
-            .or(n.riding.first())
-            .map_or(0, |l| l.0)
+            .map(|l| l.0)
+            .or(n.riding.first().map(|r| r.0))
+            .unwrap_or(0)
             .min(levels.saturating_sub(1));
         let list = n
             .promises
@@ -1652,7 +1721,7 @@ mod tests {
             },
         )]);
         let saved = save_networks(&levels, &owners, 1000);
-        assert_eq!(saved.len(), 2, "networks without links are not kept");
+        assert_eq!(saved.len(), 2, "networks of nothing are not kept");
         let base = saved.iter().find(|n| n.id == a).unwrap();
         assert_eq!(base.links, vec![(0, [0, 0, 0]), (0, [1, 2, 3])]);
         assert_eq!(base.promises, vec![("iron", 10, 100), ("gold", 3, 10)]);
@@ -1673,11 +1742,34 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_outlives_links_lost_without_being_destroyed() {
+        let mut promises = Promises::default();
+        promises.add("iron", 10, 900);
+        let mut levels = vec![LevelNetworks::default()];
+        levels[0].promises = vec![(5, promises)];
+        let ownership = Ownership {
+            owner: Some(7),
+            locked: true,
+        };
+        let owners = HashMap::from([(5, ownership), (6, Ownership::default())]);
+        let saved = save_networks(&levels, &owners, 1000);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].promises, vec![("iron", 10, 100)]);
+        let (back, owners) = load_networks(&saved, 1, 1000);
+        assert_eq!(owners, HashMap::from([(5, ownership)]));
+        assert_eq!(save_networks(&back, &owners, 1000), saved);
+    }
+
+    #[test]
     fn a_network_whose_last_link_rides_is_kept() {
         let mut promises = Promises::default();
         promises.add("iron", 10, 900);
         let mut levels = vec![LevelNetworks::default(), LevelNetworks::default()];
-        levels[1].riding = vec![([1, 2, 3], 5)];
+        let ride = Ride {
+            from: [1, 2, 3],
+            id: Some(4),
+        };
+        levels[1].riding = vec![(ride, 5)];
         levels[0].promises = vec![(5, promises)];
         let ownership = Ownership {
             owner: Some(7),
@@ -1687,7 +1779,7 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(
             (&saved[0].links, &saved[0].riding),
-            (&vec![], &vec![(1, [1, 2, 3])])
+            (&vec![], &vec![(1, ride)])
         );
         assert_eq!(saved[0].ownership, ownership);
         let (back, owners) = load_networks(&saved, 2, 1000);
@@ -1695,6 +1787,31 @@ mod tests {
         assert!(back[1].links.is_empty());
         assert_eq!(back[1].promises[0].1.list, [("iron", 10, 900)]);
         assert_eq!(owners[&5], ownership);
+    }
+
+    #[test]
+    fn each_riding_link_ends_its_own_ride_only() {
+        let from = [1, 2, 3];
+        let ride = |id| Ride { from, id: Some(id) };
+        let mut r = Riding::default();
+        for id in [4, 5, 0, 0] {
+            r.add(1, ride(id));
+        }
+        r.add(2, ride(4));
+        // One set where they were taken from is another link.
+        assert!(!r.stands(1, from));
+        assert!(r.landed(1, ride(5)));
+        assert!(!r.landed(1, ride(5)));
+        assert!(r.landed(1, ride(0)));
+        assert_eq!((r.count(1), r.count(2)), (2, 1));
+        assert!(r.lost(1, ride(4)));
+        assert!(!r.lost(1, ride(4)));
+        assert_eq!(r.count(1), 2);
+        assert!(!r.stands(1, [0; 3]) && !r.stands(2, from));
+        assert!(r.stands(1, from));
+        assert_eq!(r.iter().filter(|(_, net)| *net == 1).count(), 1);
+        assert!(r.landed(1, ride(0)) && r.landed(2, ride(4)));
+        assert_eq!(r, Riding::default());
     }
 
     #[test]

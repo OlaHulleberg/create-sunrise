@@ -16429,6 +16429,44 @@ own-kind tanks out and in, a refusing filter, two tanks with the first full or h
 output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
 filter calls (517). Not played again: carts, trains, saving while docked.
 
+**Stock links and networks** (batch 3 of #1363, against main `969aa7ef`). Survival, in single player and on a server with a joined
+client, on both builds unless said:
+
+- **The last link** (server). Kari owns and locks a network, and its only link is broken. A link Bob had tuned to it was still locked by Kari on
+  main; now it is Bob's and unlocked. A link in an unloaded column keeps the network until it is broken too.
+- **Orders and a shop.** A requester takes 3 iron of 40, a shop sells 2 iron for 3 diamonds, and an order at the ticker takes 4 (server). The
+  payment and the lock were kept over a restart and paid out once. The same as on main, and in a world made by 0.2.7 (server).
+- **Rides** (server). Links, a gauge with two panels, a ticker holding 7 diamonds and a requester rode a bearing (killed with `kill -9`
+  while riding, and opened again), a cart and a train: all landed with their data, nothing dropped or doubled. The train was not
+  played on main. In single player a link on a bearing, with the `kill -9`.
+- **`/clone`** of a ticker holding diamonds, replaced or landed on: paid out once, on main too.
+- **A world of 0.2.0.** Two links, a requester, three chassis and two bogeys had no block entity on main; each got one as the world
+  opened. The network kept its owner and lock. The requester opens empty: 0.2.0 never saved its order. Two networks naming one lost
+  link both kept their owner and lock over a restart and until the link was placed again (server).
+- **What clients are sent** at a save for a gauge with an open order: a unit test only. All packets beside a clocked requester were counted
+  through a proxy too, but 2,900 to 3,600 in 10 s with and without the gauge is too noisy to tell.
+
+Played again after a review, with main `b4da1fe1` merged, on a server with two players online and in single player. "At first" is
+this change before the review:
+
+- **Two carts take a link from the same place.** Both rides are counted. One lands and its link is broken; the other keeps the network
+  with its owner and lock, also over a restart (single player: `kill -9`), until its own link is broken, as on main. At first the
+  network ended with the link that had landed, and the other came back without an owner. A link that can't land leaves its place, and another link of the network
+  set there and broken frees that place and no other.
+- **`/clone … move` of the last link to the Nether and back.** Owner and lock stay; broken there, the network ends. The same on main; at first they were lost.
+- **Portals.** A train with the last link through a Nether portal, taken apart and put together there, and back; a cart with one into the
+  Nether. Owner and lock stay all the way, and the network ends with the link.
+- **An explosion** and **a schematicannon** printing stone over the last link end the network. A turned link printed over the link keeps it. **A piston**
+  can't push a link; with its support pushed away the link stays, and so does the network.
+- **By hand.** A requester takes 3 iron of 40, then the last link is broken: the network is gone. With both
+  players online (server), Bob then places a link tuned to it: the network is his and unlocked.
+- **`/clone`** with a save sent at once keeps the network; another network's link cloned over the last link ends it (server, one player).
+- **A repaired 0.2.0 block** (server, one player). The player goes away at once after coming to the chunk: repaired again at the next visit
+  2 of 2 times at first, 0 of 2 now.
+
+Not played: the outline of a repaired link with a tuned link in hand, a chassis whose range was set in 0.2.0 (unit test only), how long
+the look through a loading column takes.
+
 **What a schematic print keeps** (#1105, #1067, #1285, #864, #1023). Survival and creative, single player and a server
 with a joined client. A scene with every block below was saved with the schematic and quill by clicks, printed by four
 cannons (plain, turned, mirrored, both) and by the creative tool, then killed and reopened: ejector, valve handle, steam

@@ -5,7 +5,7 @@
 //! from disk is found again in its chunk's sections, and a pillar placed or broken publishes the
 //! columns it touches again, on the next level tick.
 
-use super::{block_of, states, with};
+use super::{block_of, with};
 use crate::glue::server::ServerLevel;
 use create_engine::kinetics::Axis;
 use create_engine::pillar::{PILLARS, column, group, is_pillar, positions};
@@ -33,7 +33,7 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     }
     let mut done = HashSet::new();
     for chunk in chunks {
-        for pos in found(lv, chunk) {
+        for (pos, _) in lv.standing(chunk, &PILLARS) {
             publish(lv, pos, &mut done);
         }
     }
@@ -55,54 +55,6 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
 fn pillar_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(create_engine::Block, Axis)> {
     let (b, info) = block_of(lv.block(pos))?;
     is_pillar(b).then_some((b, info.axis?))
-}
-
-/// The pillars standing in a loaded chunk, read from the sections whose palette holds one.
-fn found(lv: &ServerLevel<'_>, chunk: [i32; 2]) -> Vec<[i32; 3]> {
-    let host = &*lv.host;
-    let Some(c) = lv.level.chunk_ref(host, chunk) else {
-        return Vec::new();
-    };
-    let mut snapshot = None;
-    let mut out = Vec::new();
-    for b in PILLARS {
-        let key = states::key(b);
-        let Some(sections) = c.sections_with_block(host, key) else {
-            continue;
-        };
-        if sections.is_empty() {
-            continue;
-        }
-        let Some(snap) = snapshot.get_or_insert_with(|| c.snapshot(host)).as_ref() else {
-            return out;
-        };
-        let bottom = snap.min_y() >> 4;
-        for y in sections {
-            let Some(section) = usize::try_from(y - bottom)
-                .ok()
-                .and_then(|i| snap.section(i))
-            else {
-                continue;
-            };
-            for ly in 0..16u8 {
-                for lz in 0..16u8 {
-                    for lx in 0..16u8 {
-                        if section
-                            .block_state(lx, ly, lz)
-                            .is_some_and(|s| s.block() == key)
-                        {
-                            out.push([
-                                chunk[0] * 16 + i32::from(lx),
-                                y * 16 + i32::from(ly),
-                                chunk[1] * 16 + i32::from(lz),
-                            ]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// `updateColumn`: the column through the pillar at `pos` gets its group, each of its blocks

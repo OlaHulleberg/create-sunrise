@@ -460,11 +460,15 @@ pub(in crate::glue) struct TestServer {
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
     /// The blocks that stand with a block entity of their own, as they are written too
     /// ([`Self::with_entity`]).
-    entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
+    pub(in crate::glue) entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
     /// Cells whose block entity the host doesn't show ([`Self::pot`]).
     hidden_entities: HashSet<[i32; 3]>,
+    /// The block entities marked for their chunk's next save.
+    pub(in crate::glue) set_changed: Vec<[i32; 3]>,
+    /// The columns sent whole again.
+    pub(in crate::glue) resent: Vec<[i32; 2]>,
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
@@ -674,6 +678,8 @@ impl TestServer {
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
             hidden_entities: HashSet::new(),
+            set_changed: Vec::new(),
+            resent: Vec::new(),
             whole_transactions: false,
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
@@ -3355,8 +3361,9 @@ impl BlockEntitiesBackendMut for TestServer {
 
     fn block_entity_set_changed(
         &mut self,
-        _: BlockEntityRef,
+        entity: BlockEntityRef,
     ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.set_changed.push(entity.fields().position);
         Ok(true)
     }
 
@@ -3683,6 +3690,14 @@ impl LevelDimensionBackendMut for TestServer {
 }
 
 impl LevelChunksBackendMut for TestServer {
+    fn chunk_resend(
+        &mut self,
+        chunk: crate::platform::ChunkRef,
+    ) -> Result<(), crate::platform::ChunkRefusal> {
+        self.resent.push(chunk.pos());
+        Ok(())
+    }
+
     fn level_load_chunk(
         &mut self,
         _: LevelRef,
