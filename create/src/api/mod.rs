@@ -12,8 +12,8 @@
 //! as if it had never been registered. The mod's other registrations, and Create, go on. What was
 //! in hand (an item, a fluid, a setting) stays as it was before the call. What the callback itself
 //! wrote to the world before it panicked is undone only where Create holds goods for it: a
-//! spouting target's commit, an arm point's `insert` and `extract`, a belt machine's `process`.
-//! Create hears of block changes made in one of these once it returned.
+//! spouting target's commit, an arm point's `insert` and `extract`, a belt machine's `process`, a
+//! package's unpacking. Create hears of block changes made in one of these once it returned.
 
 pub mod arms;
 pub mod basin;
@@ -27,6 +27,7 @@ pub mod goggles;
 pub mod kinetics;
 pub mod links;
 pub mod mounted_menus;
+pub mod packages;
 pub mod processing;
 pub mod recipes;
 pub mod schematics;

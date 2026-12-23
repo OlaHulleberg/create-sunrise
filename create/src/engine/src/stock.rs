@@ -166,11 +166,12 @@ impl<K: Clone + PartialEq> Summary<K> {
     }
 }
 
-/// `PackageOrderWithCrafts`: the ordered stacks, and crafts (a pattern and how many).
+/// `PackageOrderWithCrafts`: the ordered stacks, and crafts (a grid, slot by slot with its empty
+/// ones, and how many).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Order<K> {
     pub stacks: Vec<(K, u32)>,
-    pub crafts: Vec<(Vec<(K, u32)>, u32)>,
+    pub crafts: Vec<(Vec<Option<K>>, u32)>,
 }
 
 impl<K> Default for Order<K> {
@@ -192,7 +193,7 @@ impl<K> Order<K> {
     }
 
     /// `singleRecipe`.
-    pub fn single_recipe(pattern: Vec<(K, u32)>) -> Self {
+    pub fn single_recipe(pattern: Vec<Option<K>>) -> Self {
         Order {
             stacks: Vec::new(),
             crafts: vec![(pattern, 1)],
@@ -585,7 +586,7 @@ pub fn repack<K: Clone + PartialEq>(
         for (pattern, count) in &ctx.crafts {
             let mut boxes = 0;
             'crafts: for _ in 0..*count {
-                for (k, _) in pattern {
+                for k in pattern.iter().flatten() {
                     if summary.count_of(k) <= 0 {
                         break 'crafts;
                     }
@@ -596,7 +597,8 @@ pub fn repack<K: Clone + PartialEq>(
             let contents: Vec<(K, u32)> = pattern
                 .iter()
                 .take(SLOTS)
-                .map(|(k, _)| (k.clone(), 1))
+                .flatten()
+                .map(|k| (k.clone(), 1))
                 .collect();
             let order = OrderData {
                 order_id: random(),
@@ -871,7 +873,7 @@ pub struct Panel<K> {
     /// `redstonePowered`: a redstone link into it is powered (paused).
     pub redstone_powered: bool,
     /// `activeCraftingArrangement`.
-    pub craft: Vec<K>,
+    pub craft: Vec<Option<K>>,
     /// `promiseClearingInterval` (-1: never, 0: 30 s, else minutes).
     pub promise_clearing: i32,
     /// `restocker`: attached to a packager.
@@ -1584,7 +1586,7 @@ mod tests {
         let mut d = data(0, 0, true, true);
         d.context = Some(Order {
             stacks: vec![("plank", 4)],
-            crafts: vec![(vec![("plank", 1), ("plank", 1)], 2)],
+            crafts: vec![(vec![Some("plank"), None, None, Some("plank")], 2)],
         });
         let frags = [Fragment {
             order: d,
@@ -1594,6 +1596,9 @@ mod tests {
         let out = repack(&frags, 9, |_| 64, || 42);
         assert_eq!(out[0].contents, vec![("plank", 1), ("plank", 1)]);
         assert_eq!((out[0].count, out[0].order.order_id), (2, 42));
+        // The box carries the grid with its gaps.
+        let grid = vec![Some("plank"), None, None, Some("plank")];
+        assert_eq!(out[0].order.context, Some(Order::single_recipe(grid)));
         // The plank left over goes in a box of its own.
         assert_eq!(out[1].contents, vec![("plank", 1)]);
         assert_eq!(out[1].order.order_id, 9);

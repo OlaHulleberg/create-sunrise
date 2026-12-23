@@ -432,7 +432,7 @@ fn request_inputs(
     let crafts = if panel.craft.is_empty() {
         Vec::new()
     } else {
-        vec![(panel.craft.iter().map(|k| (k.clone(), 1)).collect(), 1)]
+        vec![(panel.craft.clone(), 1)]
     };
     let mut all = Vec::new();
     for (net, stacks) in wanted {
@@ -530,10 +530,7 @@ fn panel_tag(host: &dyn crate::platform::Host, n: &Net, pp: PanelPos, g: &Panel<
                     .collect(),
             ),
         ),
-        (
-            "Craft",
-            Tag::List(g.craft.iter().map(|k| body::to_nbt(host, &k.0)).collect()),
-        ),
+        ("Craft", craft_nbt(host, &g.craft)),
         (
             "Freq",
             Tag::IntArray(if g.network == 0 {
@@ -1092,7 +1089,7 @@ pub(super) fn connect_link(
 pub(super) struct Config {
     pub address: String,
     pub inputs: Vec<(PanelPos, u32)>,
-    pub craft: Vec<Key>,
+    pub craft: Vec<Option<Key>>,
     pub output: u32,
     pub clearing: i32,
     pub remove: Option<PanelPos>,
@@ -1470,10 +1467,7 @@ pub(super) fn save(
                             .collect(),
                     ),
                 ),
-                (
-                    "Craft",
-                    Tag::List(g.craft.iter().map(|k| body::to_nbt(host, &k.0)).collect()),
-                ),
+                ("Craft", craft_nbt(host, &g.craft)),
             ];
             if let Some(f) = &g.filter {
                 c.push(("Filter", body::to_nbt(host, &f.0)));
@@ -1597,8 +1591,7 @@ pub(super) fn load(host: &dyn crate::platform::Host, n: &mut Net, now: u64, list
         if let Some(Tag::List(l)) = c.get(&"Craft".into()) {
             g.craft = l
                 .iter()
-                .filter_map(|t| body::from_nbt(host, t))
-                .map(|s| Key::of(&s))
+                .map(|t| body::from_nbt(host, t).map(|s| Key::of(&s)))
                 .collect();
         }
         g.filter = c
@@ -1774,7 +1767,19 @@ pub(super) fn connect_command(
     })
 }
 
-/// The panel's recipe: `<output count> [item...] [#slot]`.
+/// `activeCraftingArrangement` as it is saved: an empty cell as an empty compound
+/// (`NBTHelper.writeItemList`).
+fn craft_nbt(host: &dyn crate::platform::Host, grid: &[Option<Key>]) -> Tag {
+    let cell = |k: &Option<Key>| {
+        k.as_ref().map_or_else(
+            || Tag::Compound(Compound::new()),
+            |k| body::to_nbt(host, &k.0),
+        )
+    };
+    Tag::List(grid.iter().map(cell).collect())
+}
+
+/// The panel's recipe: `<output count> [item...] [#slot]`, `air` an empty cell.
 pub(super) fn set_craft(
     lv: &ServerLevel<'_>,
     dim: usize,
@@ -1794,7 +1799,12 @@ pub(super) fn set_craft(
     }
     let craft = items
         .iter()
-        .map(|w| item_of(lv, w).ok_or_else(|| format!("no item {w}")))
+        .map(|w| match *w {
+            "air" => Ok(None),
+            w => item_of(lv, w)
+                .map(Some)
+                .ok_or_else(|| format!("no item {w}")),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     with(dim, |n| {
         let g = n.gauges.get_mut(&pp)?;

@@ -4,6 +4,7 @@
 //! run in a transaction each; Create's `simulate` is a transaction that is aborted.
 
 use super::{Pk, body, parcel, with};
+use crate::glue::logistics::items::{insert_stacked, max_stack};
 use crate::glue::server::ServerLevel;
 use crate::platform::{
     Capability, Direction, HostTransaction, ITEMS, ItemResource, ItemStack, ResourceHandler,
@@ -132,8 +133,9 @@ pub fn insert_items(
     let host = &mut *lv.host;
     let r = ItemResource::of(&stack);
     let count = stack.count();
+    let limit = max_stack(&*host, &stack);
     let went = host
-        .transaction(|h, tx| Ok::<u32, ()>(items.insert(h, tx, &r, count).unwrap_or(0)))
+        .transaction(|h, tx| insert_stacked(h, tx, items, &r, count, limit))
         .unwrap_or(0);
     stack.shrink(went)
 }
@@ -145,7 +147,8 @@ pub fn fits(lv: &mut ServerLevel<'_>, items: &Items, stacks: &[ItemStack]) -> bo
         lv.host.transaction(|h, tx| -> Result<(), bool> {
             for s in stacks {
                 let r = ItemResource::of(s);
-                if items.insert(h, tx, &r, s.count()).unwrap_or(0) < s.count() {
+                let limit = max_stack(&*h, s);
+                if insert_stacked(h, tx, items, &r, s.count(), limit).unwrap_or(0) < s.count() {
                     return Err(false);
                 }
             }
@@ -175,7 +178,7 @@ pub fn insert(
             if !free || !package::is_package(&id) || !super::unwrap(lv, dim, *at, &p.stack, true) {
                 return Some(p);
             }
-            super::unwrap(lv, dim, *at, &p.stack, false);
+            super::unwrap_taken(lv, dim, *at, &p.stack);
             None
         }
         Inv::Port(at) => {

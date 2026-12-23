@@ -166,6 +166,40 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
 
+## Addon package unpacking (branch `feat/addon-package-unpacking`), in game on Dev `814d486`
+
+Played with a throwaway addon (`unpackprobe`, in `/work/.tmp/opencode/unpacking-probe`) in single-player creative on a
+private display (`run-local.sh`). `register_unpacking` returned `Ok(())` for `unpackprobe:pot` twice (second replacing
+the first; the first handler never logged), `unpackprobe:refuser`, `unpackprobe:late`, `unpackprobe:panic_commit`,
+`unpackprobe:panic_sim` and `minecraft:chest`; `"Bad Id"` returned `InvalidId` and `"create:basin"`
+`ReservedNamespace`. The prepared log is `/work/.tmp/opencode/unpacking-probe-run/fresh.log` (client log
+`fresh-client.log`). A hopper above each packager put a package into it through the hopper's normal item transfer;
+the probe logged callback arguments, `/data get block` of hoppers, targets and packagers, and entity checks.
+
+| Case | Result |
+| --- | --- |
+| registered block, simulate and commit | `unpackprobe:pot` behind a packager was asked with side `East`, state `unpackprobe:pot[axis=y]`, items `carrot x12, bowl x1`, and order `stacks=2 crafts=1 craft=[carrot x1, -, bowl x1]`: `simulate=true`, `simulate=true` (the automation's second ask at settle), then `simulate=false`. Its block entity held `Commit:1 Items:2 Slots:3 Stacks:2 Crafts:1`; hopper empty; the packager's `Tray` held the package with `State [0, 19, 1, 0]` at tick 24 (19 ticks, inward) and `[0, 0, 1, 0]` at tick 61 |
+| empty package | hopper emptied with no callback for `unpackprobe:pot` at z=8; target had no written fields and packager `Tray [2L, 1b, ""]` / `State [0, 0, 1, 0]`: unpacked without asking and with no tray slide |
+| handler says no when simulated | `unpackprobe:refuser` was asked `simulate=true` repeatedly, never `false`; hopper still held its `carrot x5` package at tick 61; target empty; no package entity near it |
+| handler says no on commit | `unpackprobe:late` answered `simulate=true`, wrote its block entity, then answered `simulate=false` with `false`; hopper emptied; target held `Commit:1 Items:1`; packager `Tray [2L, 1b, ""]` / `State [0, 0, 1, 0]` (no tray slide) and no package entity: package lost, write kept |
+| panic when simulated | `unpackprobe:panic_sim` panicked on its first `simulate=true`, logged as `the mod unpackprobe panicked in unpack of its package unpacking unpackprobe:panic_sim`; hopper still held its `carrot x4` package at tick 61; target empty |
+| panic on commit | `unpackprobe:panic_commit` passed both simulations, wrote `Commit:1` on `false` and panicked (`... panicked in unpack of its package unpacking unpackprobe:panic_commit`); the write was undone (target held only id/position), hopper emptied, and a `create:package` entity existed near the packager at ticks 61 and 76; a second package put in the same hopper at tick 61 stayed there to tick 76 with no callback, the registration dropped |
+| panic falls back to the capability | `minecraft:chest` registered with the panicking callback panicked when simulated (`... package unpacking minecraft:chest`), dropped its registration, and the package went in normally: chest held `apple x5`, hopper empty, no package entity, packager tray `Tray [22L, 1b, "create:cardboard_package_12x12"]` |
+| mechanical crafter | an ordered package for one craft with `[carrot x1]` and an unordered `bowl x1` package each went into the crafter behind the packager and emptied their hoppers; the crafter held `Items: [{count:1, id:"minecraft:carrot"}]` (and `bowl`) with `Crafter.I` set to the item, and the packager tray held the package |
+| basin | a package of `carrot x64` and `carrot x40` emptied its hopper and the basin held both in `BasinItems` and `Items` (slot 0 `64`, slot 1 `40`) |
+| creative crate | a package of `apple x3` emptied its hopper; the crate held nothing and its data had no items; the packager tray held the package |
+
+Not played in game (covered by tests): a joined multi-crafter group with a recipe's empty slot and a taken crafter, a
+package that no longer fits after earlier automation filled the target (dropped once settled), a repackager bypassing
+unpacking, a hand click / mechanical arm / frogport / packager-to-packager transfer, multiple-craft or empty order
+contexts, commit-panic fallback through a target's `ITEMS` capability, and the dedicated-server path. Only the server
+block data and entity existence were read; client drawing of the packager tray was not compared.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1833 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2170 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
 ## Addon recipe types, conversions and deployer search (branch `feat/addon-recipe-types`), in game on Dev `814d486`
 
 Played with a throwaway addon (`recipesprobe`, in `/work/.tmp/opencode/recipe-probe`) in single-player creative on a

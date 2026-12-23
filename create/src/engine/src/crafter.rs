@@ -568,6 +568,26 @@ pub fn axis(facing: Dir) -> Axis {
 /// `maxFireworkIngredientsInCrafter` at its default (`CRecipes`): the port reads no server config.
 pub const MAX_FIREWORK_INGREDIENTS: usize = 9;
 
+/// `CrafterUnpackingHandler.unpack`: how a package of `counts` (each stack's count) fills `slots`
+/// crafters in their group's order, one item each: crafter and stack, by index. The first stack a
+/// crafter `takes` (its place in the ordered recipe names it, and it has room) goes in. None when
+/// something of the package is left.
+pub fn unpack_order(
+    slots: usize,
+    counts: &[u32],
+    takes: impl Fn(usize, usize) -> bool,
+) -> Option<Vec<(usize, usize)>> {
+    let mut left = counts.to_vec();
+    let mut placed = Vec::new();
+    for slot in 0..slots {
+        if let Some(stack) = (0..left.len()).find(|&i| left[i] > 0 && takes(slot, i)) {
+            left[stack] -= 1;
+            placed.push((slot, stack));
+        }
+    }
+    left.iter().all(|&n| n == 0).then_some(placed)
+}
+
 /// `RecipeGridHandler.isRecipeAllowed`: whether a crafter may use the crafting recipe `id` the
 /// grid matched, `items` its filled cells. A firework rocket of more ingredients than allowed is
 /// refused, as is a recipe for hands only.
@@ -583,6 +603,25 @@ pub fn crafting_allowed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ordered_recipe_fills_its_own_slots() {
+        // A pickaxe: three ingots, a stick below, another below that; the package holds the
+        // sticks first.
+        let recipe = ["iron", "iron", "iron", "", "stick", "", "", "stick", ""];
+        let package = ["stick", "iron"];
+        let fits = |slot: usize, i: usize| recipe[slot] == package[i];
+        assert_eq!(
+            unpack_order(9, &[2, 3], fits),
+            Some(vec![(0, 1), (1, 1), (2, 1), (4, 0), (7, 0)])
+        );
+        // One item too many, a crafter too few, or one that is taken.
+        assert_eq!(unpack_order(9, &[2, 4], fits), None);
+        assert_eq!(unpack_order(7, &[2, 3], fits), None);
+        assert_eq!(unpack_order(9, &[2, 3], |s, i| s != 4 && fits(s, i)), None);
+        // Fewer items than the recipe names go in as far as they reach.
+        assert_eq!(unpack_order(9, &[0, 1], fits), Some(vec![(0, 1)]));
+    }
 
     #[test]
     fn a_crafter_skips_hand_only_recipes_and_fireworks_of_too_many_ingredients() {
