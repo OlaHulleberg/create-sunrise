@@ -757,7 +757,7 @@ pub fn spec_of(block: &str) -> Option<ScrollValueSpec> {
     entry_of(block).map(|entry| entry.spec.clone())
 }
 
-fn numeric_int(tag: &Tag) -> Option<i32> {
+pub(in crate::glue) fn numeric_int(tag: &Tag) -> Option<i32> {
     Some(match tag {
         Tag::Byte(n) => i32::from(*n),
         Tag::Short(n) => i32::from(*n),

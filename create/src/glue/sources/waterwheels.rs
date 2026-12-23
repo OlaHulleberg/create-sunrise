@@ -71,6 +71,15 @@ pub fn wood_of(data: &Compound) -> &'static str {
     }
 }
 
+/// What a print keeps of a wheel's `Material` (`WaterWheelBlockEntity.writeSafe`).
+pub(crate) fn printed_material(saved: &Compound) -> Option<Compound> {
+    let Some(Tag::String(name)) = saved.get(&"Name".into()) else {
+        return None;
+    };
+    wood_of_planks(&name.to_string_lossy())?;
+    Some([("Name".into(), Tag::String(name.clone()))].into())
+}
+
 /// `WaterWheelBlock.canSurvive` as one is placed: a water wheel beside it must turn on the same
 /// axis, and be beside it along that axis.
 struct Spaced;

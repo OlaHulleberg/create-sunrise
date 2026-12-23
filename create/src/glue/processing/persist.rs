@@ -43,7 +43,7 @@ const IS_CREATIVE: &str = "isCreative";
 /// keys is there; the next save leaves it out.
 const OLD_BURNER: &str = "BurnerState";
 const BASIN: &str = "BasinTanks";
-const INPUT: &str = "ConnectedInput";
+pub(crate) const INPUT: &str = "ConnectedInput";
 const COVER: &str = "Cover";
 /// `MechanicalCrafterBlockEntity.write`: `GroupedItems` (its `Grid` of cells, each stack
 /// whole), `Phase` (its name) and `CountDown`, written while it works or holds a grid.
@@ -341,16 +341,9 @@ pub fn save_entities(dim: usize, chunk: [i32; 2], out: &mut Entities) {
                 .insert(BASIN.into(), Tag::Compound(tag));
         }
         for (p, i) in d.crafter_inputs.iter().filter(|(p, _)| mine(p)) {
-            let tag = Compound::from([
-                ("Controller".into(), Tag::Byte(i8::from(i.controller))),
-                (
-                    "Data".into(),
-                    Tag::IntArray(i.data.iter().flatten().copied().collect()),
-                ),
-            ]);
             out.entry(*p)
                 .or_default()
-                .insert(INPUT.into(), Tag::Compound(tag));
+                .insert(INPUT.into(), Tag::Compound(crafter_input_tag(i)));
         }
         for p in d.crafter_covers.iter().filter(|p| mine(p)) {
             out.entry(*p)
@@ -496,19 +489,7 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
             let d = &mut w.dims[dim];
             match compound(INPUT) {
                 Some(c) => {
-                    let data = match c.get(&"Data".into()) {
-                        Some(Tag::IntArray(v)) => v
-                            .as_chunks::<3>()
-                            .0
-                            .iter()
-                            .map(|o| [o[0], o[1], o[2]])
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    let controller =
-                        matches!(c.get(&"Controller".into()), Some(Tag::Byte(b)) if *b != 0);
-                    d.crafter_inputs
-                        .insert(pos, crafter_input::Input { controller, data });
+                    d.crafter_inputs.insert(pos, crafter_input(c));
                 }
                 None => {
                     d.crafter_inputs.remove(&pos);
@@ -576,6 +557,24 @@ pub(crate) fn printed_deployer(saved: &Compound) -> Compound {
         mode,
         ..Default::default()
     })
+}
+
+/// What a crafter saved of its group (`ConnectedInput`).
+pub(crate) fn crafter_input(c: &Compound) -> crafter_input::Input {
+    let data = match c.get(&"Data".into()) {
+        Some(Tag::IntArray(v)) => v.as_chunks::<3>().0.to_vec(),
+        _ => Vec::new(),
+    };
+    let controller = matches!(c.get(&"Controller".into()), Some(Tag::Byte(b)) if *b != 0);
+    crafter_input::Input { controller, data }
+}
+
+pub(crate) fn crafter_input_tag(i: &crafter_input::Input) -> Compound {
+    let data = i.data.iter().flatten().copied().collect();
+    Compound::from([
+        ("Controller".into(), Tag::Byte(i8::from(i.controller))),
+        ("Data".into(), Tag::IntArray(data)),
+    ])
 }
 
 /// The deployer [`deployer_to_tag`] saved.

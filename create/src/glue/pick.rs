@@ -1,6 +1,5 @@
 //! What a middle click on Create's blocks gives (`getCloneItemStack`).
 
-use super::names::Named as _;
 use super::states;
 use super::world::{level_index, with_world};
 use crate::platform::{
@@ -79,8 +78,7 @@ fn keeps_own(host: &dyn Host, state: BlockState) -> bool {
 
 /// `Block.asItem`, None for air.
 fn item_of(host: &dyn Host, state: BlockState) -> Option<ItemStack> {
-    let item = host.block_item(state.block())?;
-    (item.name(host) != "minecraft:air").then(|| ItemStack::new(item, 1))?
+    ItemStack::new(super::contraptions::own_item(host, state)?, 1)
 }
 
 /// The item `state` is picked as where Create's isn't the block's own, looked at on the axis

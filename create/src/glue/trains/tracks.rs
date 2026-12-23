@@ -1650,6 +1650,57 @@ pub fn turn_pick(
     }
 }
 
+/// The keys a print gives a station, signal, observer or addon edge point
+/// (`TrackTargetingBehaviour.write`; its point is made anew).
+pub(in crate::glue) const PRINTED_PICK: [&str; 5] = [
+    TARGET_TRACK,
+    TARGET_DIRECTION,
+    BEZIER,
+    ROTATED_AXIS,
+    PREV_AXIS,
+];
+
+/// `TrackTargetingBehaviour.transform` on what a file has of a pick, turned by `turn`; none of
+/// it when no player could have picked that track from there.
+pub(in crate::glue) fn print_pick(data: &mut Compound, turn: create_engine::printed::Turn) {
+    let target = data_target([0; 3], data).filter(|t| within_reach(t, [0; 3]));
+    let way = turned_way(data, PREV_AXIS).map(|way| turn.way(way));
+    for key in PRINTED_PICK {
+        data.remove(&key.into());
+    }
+    let turned = target.map(|t| Target {
+        track: turn.offset(t.track),
+        bezier: t.bezier.map(|b| Bezier {
+            key: turn.offset(b.key),
+            ..b
+        }),
+        ..t
+    });
+    if let Some(own) = turned.and_then(|t| target_data([0; 3], &t)) {
+        data.extend(own);
+        data.extend(way.map(|way| (ROTATED_AXIS.into(), way_tag(way))));
+    }
+}
+
+/// Leaves a well-formed pick a player could have made in a print's `data`, or none.
+pub(in crate::glue) fn trim_pick(data: &mut Compound) {
+    let target = data_target([0; 3], data).filter(|t| within_reach(t, [0; 3]));
+    let ways = [ROTATED_AXIS, PREV_AXIS].map(|key| Some((key, turned_way(data, key)?)));
+    for key in PRINTED_PICK {
+        data.remove(&key.into());
+    }
+    if let Some(own) = target.and_then(|t| target_data([0; 3], &t)) {
+        data.extend(own);
+        let ways = ways.into_iter().flatten();
+        data.extend(ways.map(|(key, way)| (key.into(), way_tag(way))));
+    }
+}
+
+/// The block entity's data at `pos` came with a print: its pick is read again.
+pub(in crate::glue) fn printed(dim: usize, pos: [i32; 3]) {
+    LOADED.with_borrow_mut(|l| l.push((dim, pos)));
+}
+
 /// The picks whose track told which way they point now, into their block entities.
 fn write_turned(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;

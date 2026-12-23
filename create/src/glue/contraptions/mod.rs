@@ -1104,7 +1104,7 @@ impl ServerLevel<'_> {
 }
 
 /// The item of the block of `state`; the game answers air for a block with none (`Block.asItem`).
-fn own_item(host: &dyn Host, state: BlockState) -> Option<crate::platform::ItemKey> {
+pub(crate) fn own_item(host: &dyn Host, state: BlockState) -> Option<crate::platform::ItemKey> {
     host.block_item(state.block())
         .filter(|i| i.name(host) != "minecraft:air")
 }

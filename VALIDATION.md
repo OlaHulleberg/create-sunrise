@@ -16320,3 +16320,28 @@ player and on a server with a joined client: 32 piston docks with real pumps, on
 own-kind tanks out and in, a refusing filter, two tanks with the first full or holding another fluid, over-capacity,
 output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
 filter calls (517). Not played again: carts, trains, saving while docked.
+
+**What a schematic print keeps** (#1105, #1067, #1285, #864, #1023). Survival and creative, single player and a server
+with a joined client. A scene with every block below was saved with the schematic and quill by clicks, printed by four
+cannons (plain, turned, mirrored, both) and by the creative tool, then killed and reopened: ejector, valve handle, steam
+engine, stock link, ticker and requester, chain conveyors, a fluid tank and a creative one with their windows hidden by a
+wrench, arm, display link, crafters, lectern with a controller, water wheel, station, signal, observer, bracketed shaft.
+316 of 316 checks in each mode; main (`969aa7ef`) fails 288 of them in single player. The chests paid each block once, and
+one bracket and one linked controller; main leaves the bracket unpaid and unprinted.
+
+- **A 0.2.7 world** with an arm, a frogport, a postbox and their `/clone`s opened with their targets right, was cloned
+  again and reopened. The 0.2.7 server's own schematic file printed the arm's points, turned and mirrored, and on the
+  server the printed arm moved items to its output.
+- **A throwaway addon** (not committed): its scroll value and its edge point's pick were printed plain, turned and
+  mirrored; a block it didn't register kept nothing.
+- **A hostile file** with stacks, payments, an owner, a lock, fluid and packages in and beside each setting printed the
+  settings alone, and what broke out was what was paid.
+- **The worldshaper** picked a lit blaze burner, which has no item, on main and doesn't now.
+- **`/setblock` of a ticker facing another way** keeps its contents, and so does the game's own chest.
+- **A 0.2.7 curve** and its `/clone` opened right, were cloned again and reopened, in both modes; breaking one copy's end
+  left the others.
+- **The symmetry wand** copied stone and not fire, on main and now (single player, survival and creative). **A toolbox**
+  in reach gave its diamond block to a pick and nothing for a lit blaze burner.
+
+Not played: a printed station or signal with a train on it, an ejector's throw after a print, a Java client's own file
+(unit tests), another mod's bracket.
