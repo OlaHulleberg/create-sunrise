@@ -46,6 +46,7 @@ Core glue modules:
 | `glue/chain_drives.rs` | The shape of encased chain drives and chain gearshifts (`part`, `axis_along_first`): as they are placed, and when a neighbour changes. The game asks for that inside a player's, a command's or its own `setBlock`, but only after the mod's pass for one the mod makes. So the mod's own writes (`ServerLevel::set_state`, `replace_state`, `destroy_block`) shape the drives beside them themselves and give the engine both as they are made. |
 | `glue/outline.rs` | Catnip's outlines (`Outliner.showCluster`, `showAABB`) as world quads, shared by the worldshaper, the chassis range and the linked blocks; when one shows and fades is `create_engine::outline`. |
 | `glue/fluids/heaters.rs` | Other mods' blocks registered with `create::api::boiler::register_heater`: asked for their heat when a boiler reads its heat, before Create's burner rule and the passive tag (`BoilerHeater.REGISTRY`). |
+| `glue/processing/addon_recipes.rs` | `create::api::recipes`: the recipe types of addons' own machines, recipes made from other types' for the saw and deployer as data loads, and addons' answers to a deployer's search ([addon-recipes.md](addon-recipes.md)). |
 | `glue/processing/addon.rs` | Other mods' blocks registered with `create::api::processing::register_belt_processing`: asked about the item on the belt segment or depot two below them after Create's own machines, and their answers applied as Create's `TransportedResult`. |
 
 ## Subsystems

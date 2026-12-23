@@ -987,6 +987,20 @@ impl TestServer {
         self.recipes.insert(kind.to_owned(), recipes);
     }
 
+    /// Puts `more` in the fluid registry with the fluids the whole mod asks for, which the error
+    /// lists.
+    pub(in crate::glue) fn resolve_fluids(&mut self, more: &[&str]) {
+        let mut ids: Vec<String> = more.iter().map(|id| (*id).to_owned()).collect();
+        let registries = &mut self.fake.registries;
+        if let Err(unknown) = registries.resolve_fluids(ids.iter().map(String::as_str)) {
+            ids.extend(unknown.into_iter().map(|e| e.id));
+            registries
+                .resolve_fluids(ids.iter().map(String::as_str))
+                .unwrap();
+        }
+        self.fluids = ids;
+    }
+
     /// Puts the block of state `name` in the block tag `tag`.
     pub(in crate::glue) fn tag_block(&mut self, tag: &str, name: &str) {
         let key = TagsHost::tags(&self.fake)
@@ -1849,9 +1863,19 @@ impl RecipesHost for TestServer {
     ) -> Result<Option<crate::platform::Ingredient>, crate::platform::RecipeJsonError> {
         let json: crate::platform::serde_json::Value =
             crate::platform::serde_json::from_str(json).unwrap();
-        Ok(Some(crate::platform::Ingredient::of(vec![
-            json["item"].as_str().unwrap().to_owned(),
-        ])))
+        // The game reads an item id or list of them; older test fixtures write `{"item": id}`.
+        let items: Vec<String> = match &json {
+            crate::platform::serde_json::Value::String(item) => vec![item.clone()],
+            crate::platform::serde_json::Value::Array(list) => list
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => json["item"]
+                .as_str()
+                .map(|item| vec![item.to_owned()])
+                .unwrap_or_default(),
+        };
+        Ok((!items.is_empty()).then(|| crate::platform::Ingredient::of(items)))
     }
 
     fn recipe_result(
@@ -1860,10 +1884,34 @@ impl RecipesHost for TestServer {
     ) -> Result<Option<ItemStack>, crate::platform::RecipeJsonError> {
         let json: crate::platform::serde_json::Value =
             crate::platform::serde_json::from_str(json).unwrap();
-        Ok(Some(self.stack(
-            json["id"].as_str().unwrap(),
-            json["count"].as_u64().unwrap_or(1) as u32,
-        )))
+        let id = json["id"].as_str().unwrap();
+        // An item the game doesn't have makes no stack.
+        let known = self.item_key(&Identifier::parse(id).unwrap()).is_some();
+        let count = json["count"].as_u64().unwrap_or(1) as u32;
+        let Tag::Compound(components) = tag_of(&json["components"]) else {
+            return Ok(known.then(|| self.stack(id, count)));
+        };
+        let mut nbt = Compound::new();
+        nbt.insert("id".into(), Tag::String(id.into()));
+        nbt.insert("count".into(), Tag::Int(count as i32));
+        nbt.insert("components".into(), Tag::Compound(components));
+        Ok(known.then(|| ItemStack::from_nbt(self, &nbt).unwrap()))
+    }
+}
+
+/// Recipe-file JSON as the game's data, its whole numbers ints; nothing is an empty string.
+fn tag_of(json: &crate::platform::serde_json::Value) -> Tag {
+    use crate::platform::serde_json::Value;
+    match json {
+        Value::Object(o) => {
+            let entries = o.iter().map(|(k, v)| (k.as_str().into(), tag_of(v)));
+            Tag::Compound(entries.collect())
+        }
+        Value::Array(l) => Tag::List(l.iter().map(tag_of).collect()),
+        Value::Number(n) => Tag::Int(n.as_i64().unwrap() as i32),
+        Value::Bool(b) => Tag::Byte(i8::from(*b)),
+        Value::String(s) => Tag::String(s.as_str().into()),
+        Value::Null => Tag::String("".into()),
     }
 }
 

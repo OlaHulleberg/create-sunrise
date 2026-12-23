@@ -2095,20 +2095,6 @@ mod tests {
         assert_eq!(super::max_level(r##"{"text":"\"max_level\": 9"}"##), None);
     }
 
-    /// Puts `more` in the fluid registry with the fluids the whole mod asks for, which the error
-    /// lists.
-    fn resolve_fluids(s: &mut crate::glue::trains::test_server::TestServer, more: &[&str]) {
-        let mut ids: Vec<String> = more.iter().map(|id| (*id).to_owned()).collect();
-        let registries = &mut s.fake.registries;
-        if let Err(unknown) = registries.resolve_fluids(ids.iter().map(String::as_str)) {
-            ids.extend(unknown.into_iter().map(|e| e.id));
-            registries
-                .resolve_fluids(ids.iter().map(String::as_str))
-                .unwrap();
-        }
-        s.fluids = ids;
-    }
-
     fn custom_filter(
         s: &crate::glue::trains::test_server::TestServer,
         entries: &[(&str, Option<Tag>)],
@@ -2143,7 +2129,7 @@ mod tests {
                 s.fake
                     .registries
                     .fluid_bucket("filterprobe:oil", "filterprobe:oil_bucket");
-                resolve_fluids(&mut s, &["filterprobe:oil", "create:honey"]);
+                s.resolve_fluids(&["filterprobe:oil", "create:honey"]);
                 let oil = FluidStack::new(s.fluid_key("filterprobe:oil").unwrap(), 1);
                 let honey = stack_of(&s, Fluid::Honey, 1).unwrap();
                 let bucket = s.stack("filterprobe:oil_bucket", 1);
@@ -2200,7 +2186,7 @@ mod tests {
                     &["create:filter", "minecraft:iron_ingot"],
                     |_| {},
                 );
-                resolve_fluids(&mut s, &["minecraft:water"]);
+                s.resolve_fluids(&["minecraft:water"]);
                 let iron = s.stack("minecraft:iron_ingot", 1);
                 let water = stack_of(&s, Fluid::Water, 1).unwrap();
                 for deny in [true, false] {
@@ -2290,10 +2276,7 @@ mod tests {
                     ],
                     |_| {},
                 );
-                resolve_fluids(
-                    &mut s,
-                    &["minecraft:water", "minecraft:lava", Fluid::POTION_ID],
-                );
+                s.resolve_fluids(&["minecraft:water", "minecraft:lava", Fluid::POTION_ID]);
                 let water = stack_of(&s, Fluid::Water, 1000).unwrap();
                 let lava = stack_of(&s, Fluid::Lava, 1000).unwrap();
                 let swiftness = Potion::new(Contents::of("minecraft:swiftness"), Bottle::Splash);
