@@ -9,6 +9,7 @@ use crate::api::contraptions::hinge::{
     self, AssembleError, AssemblyRefused, HingeState, RegisterError, TurnError,
 };
 use crate::api::kinetics::{Axis as PartAxis, KineticPart, RegisterPartError};
+use crate::glue::entity_data;
 use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::{AIR, SLIME, STONE, TestServer, isolated_assembly};
 use crate::glue::world::{with_test_world, with_world};
@@ -48,6 +49,14 @@ fn kind() -> BlockEntityTypeKey {
 /// A shaft about y generating 16 rpm.
 fn spin(_: &crate::api::kinetics::PartQuery<'_>) -> Option<KineticPart> {
     Some(KineticPart::shaft(PartAxis::Y).generating(16.0, 8.0))
+}
+
+/// The block entity at `pos` comes with its column.
+fn load(s: &mut TestServer, pos: [i32; 3]) -> bool {
+    entity_data::coming("minecraft:overworld", [pos[0] >> 4, pos[2] >> 4]);
+    let hinge = glue_hinge::restore_loaded(&mut s.level(), pos);
+    entity_data::clear();
+    hinge
 }
 
 struct TestAddon;
@@ -809,7 +818,7 @@ fn a_hinge_saves_with_its_block_entity_and_loads_strictly() {
             };
             unload();
             s.set_entity_data(anchor, tag.clone());
-            assert!(glue_hinge::restore_loaded(&mut s.level(), anchor));
+            assert!(load(s, anchor));
             assert!(!s.entity_data[&anchor].contains_key(&HINGE_CONTRAPTION.into()));
             assert!(s.entity_data[&anchor].contains_key(&"mymod:keep".into()));
             assert!((angle(s, anchor) - 15.0).abs() < 1e-3);
@@ -854,13 +863,13 @@ fn a_hinge_saves_with_its_block_entity_and_loads_strictly() {
                 damage(entry);
                 unload();
                 s.set_entity_data(anchor, bad);
-                assert!(glue_hinge::restore_loaded(&mut s.level(), anchor));
+                assert!(load(s, anchor));
                 assert!(windmill(anchor).is_none(), "skipped");
                 assert!(!state(s, anchor).unwrap().assembled);
             }
 
             s.set_entity_data(anchor, tag.clone());
-            assert!(glue_hinge::restore_loaded(&mut s.level(), anchor));
+            assert!(load(s, anchor));
             assert!(state(s, anchor).unwrap().assembled);
 
             // Put back, it saves no structure.
@@ -947,8 +956,8 @@ fn what_copies_a_hinge_s_data_copies_no_structure() {
         glue_hinge::save_additional(&s.level_view(), 0, inner, &mut saved);
         let chunk = [inner[0] >> 4, inner[2] >> 4];
         with_world(|w| w.column_unloaded(0, chunk[0], chunk[1]));
-        s.set_entity_data(inner, saved);
-        assert!(glue_hinge::restore_loaded(&mut s.level(), inner));
+        s.set_entity_data(inner, saved.clone());
+        assert!(load(s, inner));
         assert!(state(s, inner).unwrap().assembled);
         assert!(disassemble(s, inner));
         assert_eq!(s.level().block_state([9, 66, 8]), Some(s.state(STONE)));
@@ -962,6 +971,13 @@ fn what_copies_a_hinge_s_data_copies_no_structure() {
         assert_eq!(s.level().block_state(inner), Some(s.state(HINGE_UP)));
         assert!(glue_hinge::restore_loaded(&mut s.level(), inner));
         assert!(!state(s, inner).unwrap().assembled);
+
+        // Its own data put back in its own place (a structure block, `/setblock`, a print).
+        s.set_entity_data(inner, saved);
+        assert!(glue_hinge::restore_loaded(&mut s.level(), inner));
+        assert!(!state(s, inner).unwrap().assembled);
+        let data = &s.entity_data[&inner];
+        assert!(!data.contains_key(&HINGE_CONTRAPTION.into()));
     });
 }
 

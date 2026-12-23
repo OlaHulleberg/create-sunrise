@@ -43,9 +43,9 @@ fn stand_down(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
 
 Call `assemble` and `disassemble` while the server ticks the hinge's own level: from the
 block entity's ticker, a click on a block or `Hooks::level_tick_post`. `Hooks::server_tick` runs
-while the overworld is in place, and the game then writes no block in the Nether, the End or
-another dimension: there `assemble` returns `LevelParked` and `disassemble` returns `false`, and
-both change nothing. `turn_to` works there too: clients are told in the level's own next tick.
+while another level may be in place, and the game then writes no block in the hinge's: `assemble`
+can return `LevelParked` there and `disassemble` `false`, and both change nothing. `turn_to` works
+there too: clients are told in the level's own next tick.
 
 ## Registering
 
@@ -155,8 +155,9 @@ logs what assembled and landed since the chunks were written, as for a bearing. 
 own data is kept, apart from Create's keys:
 
 - `HingeContraption`: the saved structure and its turn. It is there only in the saved data. While
-  the chunk is loaded Create holds the structure itself, so `/clone`, a structure block or another
-  contraption copies or carries the block without it;
+  the chunk is loaded Create holds the structure itself, and it reads a saved one only as the chunk
+  loads. So `/clone`, `/setblock`, a structure block, a schematic or another contraption copies or
+  carries the block without it, also back to its own place;
 - `Contraption`: its drawing, with the angle, speed, limit and start of the turn clients
   interpolate;
 - `Actors`: its actors' drawing;

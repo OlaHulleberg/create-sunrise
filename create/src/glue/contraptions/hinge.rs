@@ -7,7 +7,8 @@
 //! While its column is loaded the structure is the engine's alone: the block entity's own data
 //! gives it up when it is read, so nothing that copies that data (`/clone`, a structure block,
 //! another structure that carries the hinge) copies the structure. A save and the crash log add
-//! the one held then ([`write_held`]).
+//! the one held then ([`write_held`]). It takes one up only as its column loads or from the crash
+//! log, so data put there another way (`/setblock`, a template, a print) holds none.
 
 use super::{Names, actor_draw, actors, add, bearings, draw, kept};
 use crate::api::contraptions::hinge::{
@@ -72,9 +73,11 @@ pub(super) fn chunk_unload(dim: usize, chunk: [i32; 2]) {
     UNREAD.with_borrow_mut(|u| u.retain(|at, _| stays(at)));
 }
 
-/// The crash log put the block at `pos` right: what waited there was an older one's.
-pub(super) fn forget_unread(dim: usize, pos: [i32; 3]) {
+/// The crash log put the block at `pos` right: what waits there now is what its `data` holds.
+pub(super) fn put_right(dim: usize, pos: [i32; 3], data: Option<&Compound>) {
     UNREAD.with_borrow_mut(|u| u.remove(&(dim, pos)));
+    let saved = data.and_then(|d| d.get(&HINGE_CONTRAPTION.into()).cloned());
+    note_unread(dim, pos, saved);
 }
 
 /// Forgets the API's registrations.
@@ -396,19 +399,27 @@ pub(super) fn restore_loaded(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     };
     let mut data = entity.data(&*lv.host).unwrap_or_default();
     let saved = data.remove(&HINGE_CONTRAPTION.into());
-    if super::log::awaited(dim, [pos[0] >> 4, pos[2] >> 4]) {
+    let chunk = [pos[0] >> 4, pos[2] >> 4];
+    if super::log::awaited(dim, chunk) {
         note_unread(dim, pos, saved);
         return true;
     }
-    forget_unread(dim, pos);
+    // A structure comes only with its column: any other data that names one is a copy.
+    let unread = UNREAD.with_borrow_mut(|u| u.remove(&(dim, pos)));
+    let copy = saved.is_some();
+    let saved = if crate::glue::entity_data::is_coming(dim, chunk) {
+        saved
+    } else {
+        unread.map(Tag::Compound)
+    };
     if draw::holds_structure(&data) {
         // Drawn when saved: the level tick hides it where nothing turns any more.
         draw::note_loaded(dim, pos);
     }
-    let Some(saved) = saved else {
+    if saved.is_none() && !copy {
         return true;
-    };
-    if let Tag::Compound(saved) = saved
+    }
+    if let Some(Tag::Compound(saved)) = saved
         && let Some((_, w)) = bearings::windmills_from_nbt(lv, &saved)
             .into_iter()
             .find(|(p, w)| *p == pos && w.kind == BearingKind::Hinge)

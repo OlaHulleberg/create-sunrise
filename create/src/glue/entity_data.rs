@@ -444,6 +444,12 @@ pub fn coming(dimension: &str, chunk: [i32; 2]) {
     COMING.with_borrow_mut(|c| c.insert((dimension.to_owned(), chunk)));
 }
 
+/// Whether column `chunk` of level `dim` was read and [`arrive`] has not seen it in the level.
+pub(crate) fn is_coming(dim: usize, chunk: [i32; 2]) -> bool {
+    super::world::level_id(dim)
+        .is_some_and(|id| COMING.with_borrow(|c| c.contains(&(id.as_str().to_owned(), chunk))))
+}
+
 /// What the block entities hold of the columns that came and that the mod is yet to be told of,
 /// before what runs now changes them. Data without the marker may be an older version's, whose
 /// column says what it holds: it is left to that.
