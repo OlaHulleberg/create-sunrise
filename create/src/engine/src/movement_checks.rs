@@ -212,7 +212,7 @@ pub fn brittle(name: &str, props: &impl Properties, tagged: impl FnOnce() -> boo
         || torch(name)
         || id.ends_with("_sign")
         || id.ends_with("_pressure_plate")
-        || (props.has("face") && !matches!(name, "minecraft:grindstone" | "create:packager_link"))
+        || (props.has("face") && !matches!(name, "minecraft:grindstone" | "create:stock_link"))
     {
         return true;
     }
@@ -680,7 +680,7 @@ mod tests {
             no
         ));
         assert!(!brittle(
-            "create:packager_link",
+            "create:stock_link",
             &props(&[("face", "floor")]),
             no
         ));

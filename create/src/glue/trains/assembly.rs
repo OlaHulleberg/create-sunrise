@@ -467,7 +467,7 @@ pub(super) fn land(lv: &mut ServerLevel<'_>, t: &TrainOnTrack, lands: &[Landing]
         }
     }
     // The game may write the columns before this tick ends, with the change named as in them.
-    super::super::persist::publish(lv);
+    crate::glue::contraptions::log::publish_landed(lv);
 }
 
 /// Whether the station is in assembly mode.

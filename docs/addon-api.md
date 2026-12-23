@@ -14,8 +14,9 @@ sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
-materials](addon-track-materials.md), [settings widgets](addon-settings.md) and [wrench
-items](addon-wrench.md).
+materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
+[mounted fluids and portable fluid interfaces](addon-fuel-docking.md), [settings widgets](addon-settings.md)
+and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -433,7 +434,10 @@ deployer's overflow slots; don't register another container or store other data 
   connect and renders the fluid interface as fluid, rather than requiring the original block as Java's connection
   handler and renderer do. Boards of both kinds join, display links write to an addon board, addon and Create
   interfaces pair up, addon interfaces work on moving structures, and a packager refuses an addon storage interface
-  as it does Create's.
+  as it does Create's. A fluid interface registered through
+  `trains::fluids::register_fluid_interface` is the exception: it pairs only with its own block id and reaches only
+  the storage kind it was registered for ([Mounted fluids and portable fluid
+  interfaces](addon-fuel-docking.md)).
   As a subclass would, your conveyor gives back the chains that joined it: dropped when it is destroyed, to the player
   when a sneaking wrench takes it, none in creative. Your loot table only holds the conveyor itself.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
@@ -729,6 +733,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
 | `track::register_material(r, id, kind, Material)` | `Result<(), RegisterError>` | `TrackMaterial` — an addon block acting as `create:track`, its laying/refunding item, optional curve tie and rail blocks (`Material::with_curve_models`, `TrackModelHolder`) and the material id its curves keep |
 | `track::material_at(host, level, pos)` | `Option<String>` | `TrackBlock.getMaterial` — the loaded block's material id (`create:andesite` for stock), not curves crossing the cell |
+| `fluids::register_mounted_fluid(r, block, MountedFluidOptions)` / `fluids::register_fluid_interface(r, block, FluidInterfaceOptions)` | `Result<(), RegisterError>` | Mounted fluid storage and portable fluid interfaces on contraptions, carts and trains; see §20 and [Mounted fluids and portable fluid interfaces](addon-fuel-docking.md) |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -1131,8 +1136,10 @@ own price for the block. Re-registering a block replaces its callback; malformed
 
 See [Addon schematic item requirements](addon-schematics.md) for the checklist and per-shot
 pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
-requirement registries, schematic state filters, pattern schematics and connected deployers are
-not.
+requirement registries and schematic state filters are not. Pattern schematics and connected
+deployers have no schematic printer API; [`create::api::contraptions`](#19-item-use-actors-and-deployer-filters-on-moving-structures-createapicontraptions)
+adds the moving-item use hook, actor list and deployer filter writes a port uses to bulk-apply an
+item to connected deployers, not the table, cannon, clone tool or repeating print.
 
 ---
 
@@ -1159,7 +1166,25 @@ schematic printing leaves out the value for now).
 
 ---
 
-## 16. What comes next
+## 16. Mounted menus for addon containers (`create::api::mounted_menus`)
+
+An addon block registered with `contraptions::register_simple_storage` opens Create's generic
+mounted menu only for 27 or 54 slots.
+Use `mounted_menus::register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))` in
+`Hooks::register` on both sides, beside the storage registration, to open a content mod menu type
+declared in `data/<namespace>/sunrise/menu/<name>.json` instead for any slot count: Create opens
+it, backs its first slots with the clicked block's carried storage, keeps it open while the
+structure exists and the player is within 8 blocks, resyncs it when the stacks change and plays the spec's opening and
+closing sounds. `MenuSpec::with_title`, `extra`, `data`, `opening_sound` and `closing_sound`
+customize the opening; leaving `title` unset uses Create's "Moving <block>" translation, and the
+default opening sound is a barrel opening with no closing sound. Registration validates the block,
+menu and sound ids and replaces an earlier registration for the same block. See
+[Mounted menus for addon containers](addon-mounted-menus.md) for the menu type declaration,
+backing slots, the built-in menu precedence and limits.
+
+---
+
+## 17. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -1172,7 +1197,7 @@ addon needs, one area at a time.
 
 ---
 
-## 17. Mechanical crafting that keeps a source's data (`copy_from`)
+## 18. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's
@@ -1205,3 +1230,121 @@ in `copy_from`; the stack in that cell lends its components to the result, as Cr
   their items out as they were.
 - **Ordinary crafting first:** as Create does, a grid of up to 3 × 3 that a crafting recipe takes makes that recipe's
   result; `copy_from` applies only to the mechanical crafting recipe.
+
+---
+
+## 19. Item use, actors and deployer filters on moving structures (`create::api::contraptions`)
+
+For a port that acts on a moving structure when a player clicks with an item (such as applying
+a pattern schematic to connected deployers), in `Hooks::register` on both sides:
+
+```rust
+use create::api::contraptions::{self as moving, ContraptionUse};
+
+fn use_pattern(host: &mut dyn ServerHost, q: &ContraptionUse<'_>) -> bool {
+    if q.player.entity().is_shift_key_down(host) != Some(true) {
+        return false;
+    }
+    let Some(actors) = moving::actors(host, q.contraption) else {
+        return false;
+    };
+    let connected = connected_deployers(host, q, &actors);
+    moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack)).is_some()
+}
+
+moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
+```
+
+`register_contraption_use(r, item, callback)` registers a `ContraptionUseFn` for an item id
+outside `create:` and `minecraft:`; re-registering the item replaces its callback, and a
+panicking callback is dropped until the game restarts or the item is registered again. Register
+on the client too: it only sends clicks on blocks with no use of their own (stone, a drill) for
+an item it knows. On a player's click on any block of a moving structure (anchored, cart or
+train carriage), after Create's reach and spectator checks and before seats, train conductors
+and controls, addon interactions, Create block uses and mounted menus, Create calls the callback
+for the item in the main hand (the off hand is never asked) with a `ContraptionUse`: level, player, hand, the held `stack` (components included), the clicked block's `state` and `local`
+offset, and a `ContraptionRef` for the two reads/writes below.
+Return `true` to consume the click and swing the hand; `false` lets the click continue as if
+unregistered. An empty hand does not trigger it, and nothing is consumed or changed in the
+hand. A `ContraptionRef` is valid only during the callback that handed it out; a copy kept
+after it names no structure (`actors` and `set_deployer_filters` return `None`).
+
+`actors(host, contraption) -> Option<Vec<ContraptionActor>>` lists the structure's actors in its
+order, each with `local` and `state`: drills, saws, harvesters, ploughs, rollers, deployers,
+redstone contacts, portable storage and fluid interfaces, lit campfires, and addon blocks that act
+as one of these or are registered with `register_movement_behaviour`. Java's
+`Contraption.getActors` lists more, such as seats, controls, funnels and bells. It returns `None` when the structure is gone, outside the callback, or inside Create's own writes.
+`ContraptionActor` has `local: [i32; 3]` and `state: BlockState`.
+
+`set_deployer_filters(host, contraption, locals, filter) -> Option<usize>` batch-sets the filter slot
+of every carried deployer actor at an offset in `locals`: `Some(stack)` sets it to that item
+and its components (not consuming or changing the hand), `None` or an empty stack clears it; other
+offsets and blocks are ignored, and `Some(n)` is how many offsets named a carried deployer. `None`
+means nothing was changed: the stack can't be saved, the structure is gone, or the call came
+outside the callback or inside Create's own writes. It writes the deployer's carried `Filter`
+block-entity data and the filter its movement reads while riding (what an empty hand takes
+from moving storage must pass it, and a held item that doesn't goes back into the storage, or
+drops, after its next use); when the structure lands the standing deployer gets the filter in its
+block data and filter slot, with `FilterShown` for its renderer. `FilterAmount` and `UpTo` stay as
+they were. The structure's save is marked and clients told once per batch.
+
+Not exposed: changing a moving deployer's blueprint or repeating print, the schematicannon and
+schematic table internals, the clone tool and quill upload handler, and a connected-deployer
+search (done by the addon over `actors`). See
+[Addon blocks on contraptions](addon-contraptions.md#item-use-actors-and-deployer-filters) for
+the contracts, persistence and full limits.
+
+---
+
+## 20. Mounted fluids and portable fluid interfaces (`create::api::trains::fluids`)
+
+`trains::fluids::register_mounted_fluid(r, block, options)` registers a plain addon block with
+a `FLUIDS` capability (`Registrar::block_fluids`, `ModFluidTanks`) as mounted fluid storage on
+contraptions, carts and trains. The block may be any addon block not acting as one of Create's;
+it does not call `blocks::acts_as`. `MountedFluidOptions` carries an optional filter, asked
+through `Role::FluidFilter` before mounted fluid enters a carried tank through a pump or fluid
+interface (`FluidFilterFn`; a panic drops it until restart or re-registration, while what the
+tank holds can still be drained and lands), and an optional storage kind (`with_kind`, such as
+`mymod:fuel`). With no kind, the tanks join Create's mounted fluid storage
+(`DEFAULT_KIND`): Create's `create:portable_fluid_interface`, pumps, smart observers and train
+fluid conditions see them alongside Create's fluid tanks. With a kind, only fluid interfaces
+registered for that kind reach them; Create's fluid interface and train fluid reads do not. A
+`MountedFluidOptions::with_filter` callback is asked only for fluids without components;
+fluids carrying components are refused before the filter, as a standing mod tank's `FLUIDS`
+handler refuses them.
+
+When the block rides, its capability's tanks are snapshotted into the structure's mounted
+storage (capacity, fluid, amount) while the block entity's own `fluids` list stays in its
+carried data. Transfers through a reached interface update only the `Amount` and `Fluid`
+entries that changed, and shown block-entity data carries the current list to clients. On
+landing or a refused removal the block entity's saved data is written back with `replace_data`
+instead of inserting through the capability, so a fluid whose mod is gone, a componentless
+potion, an unreadable or component-carrying value, an output-only tank, and amounts above a
+lowered capacity survive unchanged. Tanks whose contents the engine cannot map are opaque:
+interfaces do not reach, fill or drain them. Output-only tanks keep their fluid with reported
+capacity zero (refusing fills), and over-capacity amounts are not clamped. The block's standing
+`FLUIDS` handler remains what decides standing pipes, pumps and buckets; the filter is for
+mounted transfers.
+
+`trains::fluids::register_fluid_interface(r, block, options)` registers a block already acting
+as Create's `create:portable_fluid_interface` with
+`blocks::acts_as(r, block, &kind, "create:portable_fluid_interface")?`. Its
+`FluidInterfaceOptions::with_kind` selects the storage kind it reaches; with no kind it reaches
+Create's fluid tanks and default-kind registered storage. While connected, its `FLUIDS`
+handler, pumps, pipes, observers and comparator see only the reached tanks; disconnected it
+reports Create's one-tank-of-capacity-zero handler. It pairs only with the same registered
+block id (Create's interface and other registered interfaces do not pair with it; plain
+unregistered aliases keep the port's existing pairing) and otherwise behaves as Create's
+interface: facing, stalling a contraption, slow-carriage connection without stalling a train
+(speed `<= 0.25` blocks/tick), redstone disconnect, comparator and alias validation.
+
+Registration refuses malformed ids and kinds (`InvalidId`, `InvalidKind`), the `create:` and
+`minecraft:` namespaces (`ReservedNamespace`, `ReservedKind`), an interface block not acting
+as Create's fluid interface (`NotPortableFluidInterface`), mounted storage that acts as one of
+Create's blocks (`ActsAsCreate`), and a block already registered as the other role
+(`ConflictingRole`). Registering a block again replaces its options (and an interface keeps its
+pairing identity).
+
+See [Mounted fluids and portable fluid interfaces](addon-fuel-docking.md) for the example,
+persistence, validation and limits (no standing validity filter, no custom renderer, one role
+per block, no train fuel consumption).

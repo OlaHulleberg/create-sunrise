@@ -14,5 +14,5 @@ Read [README.md](README.md) and [docs/architecture.md](docs/architecture.md) fir
   atlas declarations, connected-texture rules and shaders, and Catnip's placement indicator in `create/assets`. It refuses copies of the jar's assets when the jar is at
   hand. Details: [CONTRIBUTING.md](CONTRIBUTING.md).
 - Keep the repository MIT: never read or copy NeoForge source or data (LGPL), horizon-rust/horizon at or after
-  `fb1135c6` (LGPL), or Sunrise's own code and tables.
+  `fb1135c6` (LGPL), addons under the LGPL or another licence MIT can't take from, or Sunrise's own code and tables.
 - Run the checks in [VALIDATION.md](VALIDATION.md) and report honestly what was run and what was tried in game.

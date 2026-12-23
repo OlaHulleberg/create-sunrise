@@ -107,6 +107,17 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    waits to land has that structure put in its record alone (the game's `chunk_data_save`, `contraptions/kept.rs`), and a
    column written after the landing names it, so that a game that dies in between neither loses nor doubles it.
    What moved on an anchor that went before its saved data was read, or before its block was told of, waits and lands the same way.
+   A structure that is taken or set down over a chunk border changes columns that are written at different moments, and a game
+   that dies in between would find its blocks twice or nowhere. `contraptions/log.rs` keeps the cells each such change left, with
+   what their blocks held, in `structures.nbt` in the world's folder. It is written before the first column that has a change
+   others share, and goes once all of them are on disk. A column names the last change it has; as the world opens, one that
+   names an older one is brought up to the file before the mod reads it, if another column on disk has a change they share. A
+   change that reached no column is left out: the disk is whole without it. How a block turns isn't in the file: that is what the
+   column on disk says, as its motor is there too. The file has the world's time at the last save and at the one going on. A
+   world opened at any other time was played without the file, so it is dropped with a warning. A file that can't be read is
+   kept as `structures.nbt.damaged`. The rules are `engine/src/structure_log.rs`. A structure on a cart is in the entities' own
+   files, so it isn't covered, nor are blocks lying about as items.
+   A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, with the change in it (`glue/trains/changes.rs`), and columns written after name the
    change. As the world opens, a column that doesn't name it is brought up to it: the blocks go, or are put back. What a train

@@ -107,6 +107,8 @@ mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;
 
+#[cfg(test)]
+pub(crate) use cargo::tick_interfaces;
 pub(crate) use cargo::{carriage_of, key as cargo_key};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 #[cfg(test)]
@@ -259,6 +261,18 @@ pub(crate) fn carriage_blocks(train: u32, car: usize) -> Option<Vec<([i32; 3], u
     .flatten()
 }
 
+/// The blocks (offsets and states) of the carriage kept under `key`.
+pub(crate) fn carriage_states(key: [i32; 3]) -> Option<Vec<([i32; 3], BlockState)>> {
+    let (train, car) = carriage_of(key)?;
+    let blocks = carriage_blocks(train, car)?;
+    Some(
+        blocks
+            .into_iter()
+            .filter_map(|(o, s)| Some((o, car_state(s)?)))
+            .collect(),
+    )
+}
+
 /// The state numbered `id` on this side.
 pub fn car_state(id: u32) -> Option<BlockState> {
     if id >= states::FIRST {
@@ -340,6 +354,7 @@ pub(super) fn remove_car_cells(
         .map(|&(p, _)| p)
         .filter(|p| !refused.contains(p))
         .collect();
+    crate::glue::contraptions::log::touch(dim, taken.iter().copied());
     crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
     crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
     refused

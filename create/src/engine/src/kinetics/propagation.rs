@@ -252,6 +252,11 @@ impl Kinetics {
         if self.nodes[id as usize].state.theoretical == 0.0 {
             return;
         }
+        self.drop_dependents(id, events);
+    }
+
+    /// The parts that turn by `id` lose their source.
+    fn drop_dependents(&mut self, id: u32, events: &mut Vec<Event>) {
         let n = &self.nodes[id as usize];
         let mut potential = Vec::new();
         for o in neighbour_offsets(&n.part) {
@@ -268,6 +273,49 @@ impl Kinetics {
             if self.nodes[m as usize].live && self.nodes[m as usize].state.source == Some(removed) {
                 self.propagate_missing_source(m, events);
             }
+        }
+    }
+
+    /// Before the first `attachKinetics` of `id`, loaded with its saved state. Its column and its
+    /// source's may have been written before and after the source stopped. Attached first, the one
+    /// at rest would take its speed back from the part it once turned, and the two would hold each
+    /// other up; `validateKinetics` sees neither, so what it would clear goes here. So does a pair
+    /// saved like that.
+    pub(super) fn leave_stopped_source(&mut self, id: u32, events: &mut Vec<Event>) {
+        let n = &self.nodes[id as usize];
+        if n.load_origin != LoadOrigin::Saved {
+            return;
+        }
+        if n.state.theoretical == 0.0 {
+            if !n.state.saved_waiting {
+                self.drop_dependents(id, events);
+            }
+            return;
+        }
+        let Some(source) = self.resolve_source(n.state.source) else {
+            return;
+        };
+        let s = &self.nodes[source as usize];
+        if !s.live || s.load_origin != LoadOrigin::Saved {
+            return;
+        }
+        let each_other = s.state.source == Some(n.pos) && self.generator_gone(n.state.net);
+        if each_other || s.state.theoretical == 0.0 && !s.state.saved_waiting {
+            self.propagate_missing_source(id, events);
+        }
+        if each_other {
+            self.propagate_missing_source(source, events);
+        }
+    }
+
+    /// Whether nothing generates where network `net` started, in a loaded column.
+    fn generator_gone(&self, net: Option<i64>) -> bool {
+        let Some(at) = net.map(network_pos) else {
+            return true;
+        };
+        match self.resolve_source(Some(at)) {
+            Some(g) => self.nodes[g as usize].part.generated == 0.0,
+            None => self.is_column_loaded(at[0] >> 4, at[2] >> 4),
         }
     }
 

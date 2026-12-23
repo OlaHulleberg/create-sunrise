@@ -147,6 +147,7 @@ fn dim_of(id: i64) -> Option<usize> {
 /// A change of level `lv` to the blocks of `columns`, for the file to hold.
 fn happened(lv: &ServerLevel<'_>, columns: Columns, what: What) -> i64 {
     let (id, dim) = (kept::new_id(), lv.dim);
+    crate::glue::contraptions::log::name_train(dim, columns.iter().copied(), id);
     with_world(|w| w.dims[dim].on_disk.changed(id, columns));
     ALL.with_borrow_mut(|l| l.push(Change { id, dim, what }));
     LEDGER.with_borrow_mut(|l| l.happened(id, false));
@@ -598,6 +599,7 @@ pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
                 crate::create_log!("[create] skipped a damaged change of a train's blocks");
                 continue;
             };
+            kept::known(change.id);
             LEDGER.with_borrow_mut(|l| l.happened(change.id, true));
             ALL.with_borrow_mut(|l| l.push(change));
         }

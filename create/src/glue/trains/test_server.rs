@@ -6,18 +6,19 @@ use crate::glue::{server::ServerLevel, states, temp_dir::TempDir, world::with_wo
 use crate::platform::__private::game::Fields as _;
 use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
 use crate::platform::prelude::*;
-use crate::platform::testing::{FakeHost, FakeJournal};
+use crate::platform::testing::{FakeHost, FakeJournal, FakeTank};
 use crate::platform::{
-    AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
-    BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    Compound, CreativeModeTabs, CreativeTabReadError, CriterionTest, DimensionKey, EntityRef,
-    EntitySpawn, EntityTypeKey, EntityUuid, FluidKey, FluidState, Hand, Hooks, Host, HostSide,
-    Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
-    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NbtDataType, NbtUpgradeError,
-    NeighbourUpdate, PlayerRef, PushReaction, Registrar, RegistrationContext, RegistryEntry,
-    RegistryName, RemovalReason, ServerHost, ServerTickPhase, SpawnBody, StackWriteError,
-    StartRidingRefusal, StateConstraint, Tag, TagKey, TagMembers, Tags, Text, TextFormError,
-    TransactionContext, TransactionScopeError, TriggerCriterionError,
+    AttachmentError, AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite,
+    BlockEntityRef, BlockKey, BlockShapeKind, BlockSide, BlockState, BlockStateError,
+    BlockStateRange, BlockUpdateFlags, Compound, CreativeModeTabs, CreativeTabReadError,
+    CriterionTest, DimensionKey, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidKey,
+    FluidStack, FluidState, Hand, Hooks, Host, HostSide, Identifier, ItemKey, ItemStack,
+    ItemStackView, LevelHost, LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry,
+    MoveWriteError, NbtDataType, NbtUpgradeError, NeighbourUpdate, PlayerRef, PushReaction,
+    Registrar, RegistrationContext, RegistryEntry, RegistryName, RemovalReason, ServerHost,
+    ServerTickPhase, SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, Tag, TagKey,
+    TagMembers, Tags, Text, TextFormError, TransactionContext, TransactionScopeError,
+    TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -254,6 +255,7 @@ impl Hooks for CartRegistration {
         states::register(r);
         crate::glue::contraptions::actors::reset_controlled();
         crate::api::arms::reset();
+        crate::api::contraptions::reset();
         (self.attachments)(r);
         plain_blocks(r);
         let kind = r
@@ -308,6 +310,18 @@ pub(super) struct FakeCart {
 
 /// A recorded level teleport: who, to which level, where, and with what rotation.
 type Teleport = (EntityRef, String, [f64; 3], Option<[f32; 2]>);
+
+/// A mod menu a test opened through `PlayerRef::open_mod_menu`.
+#[derive(Clone)]
+pub(in crate::glue) struct OpenedModMenu {
+    pub(in crate::glue) player: PlayerRef,
+    pub(in crate::glue) menu: String,
+    pub(in crate::glue) title: Text,
+    pub(in crate::glue) extra: Vec<u8>,
+    pub(in crate::glue) data: Vec<i32>,
+    pub(in crate::glue) opening_hand: Option<Hand>,
+    pub(in crate::glue) replace: crate::platform::MenuReplace,
+}
 
 pub(in crate::glue) struct TestServer {
     /// The world's folder; `None`: no world is open.
@@ -374,6 +388,17 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) menu: Option<(PlayerRef, Option<ItemStack>)>,
     /// That menu's kind.
     pub(in crate::glue) menu_kind: &'static str,
+    /// The mod menus a test opened, in order.
+    pub(in crate::glue) mod_menu_opens: Vec<OpenedModMenu>,
+    /// Every `MenuRef::back_slots` call's places, in order.
+    pub(in crate::glue) menu_backed: Vec<Vec<crate::platform::MenuSlotPlace>>,
+    /// When set, a `back_slots` call with more places than this is refused
+    /// (`MenuSlotBackRefusal::TooManyPlaces`), as for a menu type declaring fewer container slots.
+    pub(in crate::glue) menu_back_limit: Option<usize>,
+    /// What every `back_slots` call answers instead of backing.
+    pub(in crate::glue) menu_back_refusal: Option<crate::platform::MenuSlotBackRefusal>,
+    /// What every `open_mod_menu` call answers instead of opening.
+    pub(in crate::glue) menu_open_refusal: Option<crate::platform::OpenMenuError>,
     /// What the menu saves in an inventory slot once its cursor is given back.
     pub(in crate::glue) menu_saves: Option<fn(&mut ItemStack)>,
     /// A closed menu's cursor is given back later, as in a projectile's tick: it waits here.
@@ -426,6 +451,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// Tank capacities of each block state whose writes bring a mod block entity's tanks.
+    tank_capacities: HashMap<BlockKey, Vec<u32>>,
     /// What a block entity waiting for its loot table (`LootTable`) is given.
     pub(in crate::glue) loot: Compound,
     /// Where block entity data was replaced and sent to clients, in order.
@@ -454,6 +481,11 @@ pub(in crate::glue) struct TestServer {
     /// Every subsystem is told of a write as it is made, as the game does in a player's action;
     /// otherwise only `Kinetics` is.
     pub(in crate::glue) tells_all: bool,
+    /// As in the game, a column's saved data is its own, and a block entity the mod itself gives
+    /// data loads nothing.
+    pub(in crate::glue) saves_apart: bool,
+    /// Each column's saved data, with [`Self::saves_apart`]: the SDK's fake has one for all.
+    columns: ColumnData,
     /// What the level's random draws from; nothing without one.
     pub(in crate::glue) random: Option<crate::platform::LegacyRandomSource>,
     /// What every entity looks at.
@@ -524,6 +556,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
     /// The volume and pitch each of `sounds` played at.
     pub(in crate::glue) sounds_volume: Vec<(f32, f32)>,
+    /// The player each of `sounds` left out.
+    pub(in crate::glue) sounds_except: Vec<Option<u128>>,
     /// The particles sent to the level: the position of each burst and its count.
     pub(in crate::glue) particles: Vec<([f64; 3], i32)>,
 }
@@ -597,6 +631,11 @@ impl TestServer {
             loose_items: Vec::new(),
             menu: None,
             menu_kind: "create:filter",
+            mod_menu_opens: Vec::new(),
+            menu_backed: Vec::new(),
+            menu_back_limit: None,
+            menu_back_refusal: None,
+            menu_open_refusal: None,
             menu_saves: None,
             returned_late: None,
             screen_slots: std::cell::RefCell::default(),
@@ -626,6 +665,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            tank_capacities: HashMap::new(),
             loot: Compound::new(),
             data_sent: Vec::new(),
             entity_kinds: HashMap::new(),
@@ -638,6 +678,8 @@ impl TestServer {
             held_notices: None,
             fluids: Vec::new(),
             tells_all: false,
+            saves_apart: false,
+            columns: ColumnData::default(),
             random: None,
             picked: None,
             chests: HashMap::new(),
@@ -673,6 +715,7 @@ impl TestServer {
             block_sound: None,
             sounds_at: Vec::new(),
             sounds_volume: Vec::new(),
+            sounds_except: Vec::new(),
             particles: Vec::new(),
         }
     }
@@ -702,6 +745,23 @@ impl TestServer {
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
         Self::with_extra_states(cart_positions, &[], attachments)
+    }
+
+    /// [`Self::with_carts`], in a game with the items `items` too.
+    pub(in crate::glue) fn with_carts_and_items(
+        cart_positions: &[[f64; 3]],
+        items: &[&str],
+        attachments: fn(&mut dyn Registrar),
+    ) -> (Self, CreateWorld) {
+        Self::with_mods(
+            cart_positions,
+            &[],
+            items,
+            vec![ModEntry::new(
+                "create",
+                Box::new(CartRegistration { attachments }),
+            )],
+        )
     }
 
     /// [`Self::with_carts`] whose game has the states `extra` too: each a name and its ordinal
@@ -753,12 +813,22 @@ impl TestServer {
         items: &[&str],
         addon: Option<ModEntry>,
     ) -> (Self, CreateWorld) {
+        Self::with_create_and_addon_carts(&[], extra, items, addon)
+    }
+
+    /// [`Self::with_create_and_addon`] with a game that has the carts at `cart_positions`.
+    pub(in crate::glue) fn with_create_and_addon_carts(
+        cart_positions: &[[f64; 3]],
+        extra: &[(&'static str, u16)],
+        items: &[&str],
+        addon: Option<ModEntry>,
+    ) -> (Self, CreateWorld) {
         let mut mods = vec![
             ModEntry::new("create", Box::new(crate::Create)),
             ModEntry::new("blocks", Box::new(PlainBlocks)),
         ];
         mods.extend(addon);
-        Self::with_mods(&[], extra, items, mods)
+        Self::with_mods(cart_positions, extra, items, mods)
     }
 
     fn with_mods(
@@ -1033,6 +1103,26 @@ impl TestServer {
         kind: crate::platform::BlockEntityTypeKey,
     ) {
         self.entity_blocks.insert(self.state(name).block(), kind);
+    }
+
+    /// Blocks of state `name` written from now on stand with an empty block entity of kind
+    /// `kind` and `ModFluidTanks` of `capacities` (as `Registrar::block_fluids` declares).
+    pub(in crate::glue) fn tank_block(
+        &mut self,
+        name: &str,
+        kind: crate::platform::BlockEntityTypeKey,
+        capacities: &[u32],
+    ) {
+        self.entity_block(name, kind);
+        self.tank_capacities
+            .insert(self.state(name).block(), capacities.to_vec());
+    }
+
+    /// Gives the block entity at `pos` empty `FLUIDS` tanks of `capacities`, as a block entity
+    /// created with `Registrar::block_fluids` has.
+    pub(in crate::glue) fn give_tanks(&mut self, pos: [i32; 3], capacities: &[u32]) {
+        self.fake.level.block_entity(pos).tanks =
+            capacities.iter().map(|&c| FakeTank::new(c)).collect();
     }
 
     /// The block of state `name` at `pos` with one of the game's block entities, of type `kind`,
@@ -1317,6 +1407,9 @@ impl TestServer {
         old_state: Option<BlockState>,
         new_state: BlockState,
     ) {
+        if crate::glue::contraptions::log::was_put_right(self.dim, pos, new_state) {
+            return;
+        }
         match &mut self.held_notices {
             // One for a cell, from what stood there before the first write to what does now.
             Some(held) => match held.iter_mut().find(|n| n.pos == pos) {
@@ -1373,6 +1466,52 @@ impl TestServer {
         for (pos, written) in std::mem::take(&mut self.held_shapes) {
             let state = self.blocks.get(&pos).copied().unwrap_or(written);
             let _ = self.reshape_chains(level, pos, state);
+        }
+    }
+
+    /// The fake `FLUIDS` tanks at `pos` re-read the saved `fluids` list, as `ModFluidTanks`
+    /// does when the game loads a block entity's data over a replacement.
+    fn load_saved_tanks(&mut self, pos: [i32; 3], data: &Compound) {
+        let Some(count) = self
+            .fake
+            .level
+            .block_entity_at(pos)
+            .map(|entity| entity.tanks.len())
+            .filter(|&n| n > 0)
+        else {
+            return;
+        };
+        let list: &[Tag] = match data.get(&"fluids".into()) {
+            Some(Tag::List(list)) => list,
+            _ => &[],
+        };
+        let held: Vec<Option<FluidStack>> = (0..count)
+            .map(|i| {
+                let Some(Tag::Compound(entry)) = list.get(i) else {
+                    return None;
+                };
+                let Some(Tag::String(fluid)) = entry.get(&"Fluid".into()) else {
+                    return None;
+                };
+                let id = fluid.to_string_lossy();
+                if id.is_empty() || id == "minecraft:empty" {
+                    return None;
+                }
+                let Some(Tag::Int(amount)) = entry.get(&"Amount".into()) else {
+                    return None;
+                };
+                let amount = u32::try_from(*amount).ok().filter(|&n| n > 0)?;
+                let identity = crate::platform::FluidIdentity::of_name(&id)?;
+                Some(FluidStack {
+                    fluid: identity,
+                    amount,
+                    components: None,
+                })
+            })
+            .collect();
+        let entity = self.fake.level.block_entity(pos);
+        for (tank, held) in entity.tanks.iter_mut().zip(held) {
+            tank.held = held;
         }
     }
 
@@ -1484,6 +1623,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_riding,
         entity_sight,
         entity_stance,
+        fluids_energy,
         item_entities,
         items,
         keys,
@@ -1517,6 +1657,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         player_session,
         player_world,
         block_entities,
+        fluids_energy,
         item_entities,
         items,
         level_chunks,
@@ -1542,10 +1683,103 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         player_fakes,
         player_interaction,
         player_inventory,
+        player_menus,
         player_messages,
         player_progress
     )
 );
+
+impl FluidsEnergyBackend for TestServer {
+    fn fluid_tank_count(&self, at: BlockSide) -> Option<usize> {
+        FluidsEnergyBackend::fluid_tank_count(&self.fake, at)
+    }
+    fn fluid_tank(&self, at: BlockSide, tank: usize) -> Option<FluidStack> {
+        FluidsEnergyBackend::fluid_tank(&self.fake, at, tank)
+    }
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, fluid: Option<&FluidStack>) -> u32 {
+        FluidsEnergyBackend::fluid_tank_capacity(&self.fake, at, tank, fluid)
+    }
+    fn energy_amount(&self, at: BlockSide) -> Option<u32> {
+        FluidsEnergyBackend::energy_amount(&self.fake, at)
+    }
+    fn energy_capacity(&self, at: BlockSide) -> u32 {
+        FluidsEnergyBackend::energy_capacity(&self.fake, at)
+    }
+}
+
+impl FluidsEnergyBackendMut for TestServer {
+    fn fluid_tank_insert(
+        &mut self,
+        at: BlockSide,
+        tank: usize,
+        fluid: FluidStack,
+        tx: &TransactionContext,
+    ) -> Option<FluidStack> {
+        FluidsEnergyBackendMut::fluid_tank_insert(&mut self.fake, at, tank, fluid, tx)
+    }
+    fn fluid_tank_extract(
+        &mut self,
+        at: BlockSide,
+        tank: usize,
+        max: u32,
+        tx: &TransactionContext,
+    ) -> Option<FluidStack> {
+        FluidsEnergyBackendMut::fluid_tank_extract(&mut self.fake, at, tank, max, tx)
+    }
+    fn energy_insert(&mut self, at: BlockSide, amount: u32, tx: &TransactionContext) -> u32 {
+        FluidsEnergyBackendMut::energy_insert(&mut self.fake, at, amount, tx)
+    }
+    fn energy_extract(&mut self, at: BlockSide, amount: u32, tx: &TransactionContext) -> u32 {
+        FluidsEnergyBackendMut::energy_extract(&mut self.fake, at, amount, tx)
+    }
+    fn level_pickup_fluid(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        player: Option<PlayerRef>,
+        tx: &TransactionContext,
+    ) -> Result<Option<FluidStack>, crate::platform::TransactionError<()>> {
+        FluidsEnergyBackendMut::level_pickup_fluid(&mut self.fake, level, pos, player, tx)
+    }
+    fn level_place_fluid(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        fluid: FluidKey,
+        player: Option<PlayerRef>,
+        validate: bool,
+        tx: &TransactionContext,
+    ) -> Result<bool, crate::platform::TransactionError<()>> {
+        FluidsEnergyBackendMut::level_place_fluid(
+            &mut self.fake,
+            level,
+            pos,
+            fluid,
+            player,
+            validate,
+            tx,
+        )
+    }
+    fn level_play_fluid_effects(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        fluid: FluidKey,
+        pickup: bool,
+        player: Option<PlayerRef>,
+        tx: &TransactionContext,
+    ) -> Result<bool, crate::platform::TransactionError<()>> {
+        FluidsEnergyBackendMut::level_play_fluid_effects(
+            &mut self.fake,
+            level,
+            pos,
+            fluid,
+            pickup,
+            player,
+            tx,
+        )
+    }
+}
 
 impl LevelRulesBackend for TestServer {
     /// The fake level drops blocks unless a test asks otherwise.
@@ -2020,7 +2254,50 @@ impl PlayerMenusBackend for TestServer {
     }
 }
 
+impl PlayerMenusBackendMut for TestServer {
+    fn player_open_mod_menu(
+        &mut self,
+        player: PlayerRef,
+        request: crate::platform::ModMenuOpen,
+    ) -> Result<Option<crate::platform::MenuRef>, crate::platform::OpenMenuError> {
+        if let Some(refusal) = self.menu_open_refusal.clone() {
+            return Err(refusal);
+        }
+        let id = request
+            .menu
+            .id(&*self)
+            .ok_or(crate::platform::OpenMenuError::NotModMenu)?;
+        let known = crate::platform::__private::menu_keys()
+            .into_iter()
+            .any(|key| {
+                crate::platform::__private::menu_key_id(key)
+                    .is_some_and(|name| name.as_str() == id.as_str())
+            });
+        if !known {
+            return Err(crate::platform::OpenMenuError::NotModMenu);
+        }
+        self.mod_menu_opens.push(OpenedModMenu {
+            player,
+            menu: id.as_str().to_owned(),
+            title: request.title,
+            extra: request.extra,
+            data: request.data,
+            opening_hand: request.opening_hand,
+            replace: request.replace,
+        });
+        self.menu = Some((player, None));
+        self.menu_backed.clear();
+        Ok(Some(crate::platform::__private::game::menu_ref(
+            player, 1, 1,
+        )))
+    }
+}
+
 impl MenusBackend for TestServer {
+    fn menu_container_id(&self, _: crate::platform::MenuRef) -> Option<i32> {
+        self.menu.as_ref().map(|_| 1)
+    }
+
     fn menu_carried(&self, _: crate::platform::MenuRef) -> Option<Option<ItemStack>> {
         Some(self.menu.as_ref()?.1.clone())
     }
@@ -2033,6 +2310,27 @@ impl MenusBackend for TestServer {
 impl MenusClientBackend for TestServer {}
 
 impl MenusBackendMut for TestServer {
+    fn menu_back_slots(
+        &mut self,
+        _: crate::platform::MenuRef,
+        places: Vec<crate::platform::MenuSlotPlace>,
+    ) -> Result<(), crate::platform::MenuSlotBackRefusal> {
+        if self.menu.is_none() {
+            return Err(crate::platform::MenuSlotBackRefusal::NoPlayerOrWindow);
+        }
+        if let Some(refusal) = self.menu_back_refusal {
+            return Err(refusal);
+        }
+        if self
+            .menu_back_limit
+            .is_some_and(|limit| places.len() > limit)
+        {
+            return Err(crate::platform::MenuSlotBackRefusal::TooManyPlaces);
+        }
+        self.menu_backed.push(places);
+        Ok(())
+    }
+
     /// The carried stack goes to the inventory, a dead player's too, as the game does: into the
     /// stacks like it, then an empty slot.
     fn menu_close_container(&mut self, _: crate::platform::MenuRef) -> bool {
@@ -2161,8 +2459,9 @@ impl LevelEffectsBackendMut for TestServer {
         _: crate::platform::SoundSource,
         volume: f32,
         pitch: f32,
-        _: Option<PlayerRef>,
+        except: Option<PlayerRef>,
     ) -> bool {
+        self.sounds_except.push(except.map(|p| p.uuid()));
         self.sounds.push(sound.to_owned());
         self.sounds_at.push(at);
         self.sounds_volume.push((volume, pitch));
@@ -2280,8 +2579,32 @@ impl LevelBlockUpdatesBackendMut for TestServer {
     }
 }
 
+#[derive(Default)]
+struct ColumnData(HashMap<Option<[i32; 2]>, crate::platform::Attachments>);
+
+impl crate::platform::AttachmentHost for ColumnData {
+    fn validate_attachment(&self, _: &str, _: &str, _: bool) -> Result<(), AttachmentError> {
+        Ok(())
+    }
+
+    fn attachments(
+        &mut self,
+        holder: crate::platform::Holder,
+        _: crate::platform::AttachmentAccess,
+    ) -> Result<&mut crate::platform::Attachments, AttachmentError> {
+        let column = match holder {
+            crate::platform::Holder::Chunk(at) => Some(at),
+            _ => None,
+        };
+        Ok(self.0.entry(column).or_default())
+    }
+}
+
 impl ModStateHost for TestServer {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
+        if self.saves_apart {
+            return &mut self.columns;
+        }
         self.fake.attachments()
     }
 
@@ -2702,7 +3025,7 @@ impl KeysHost for TestServer {
     }
 
     fn menu_keys(&self) -> Vec<crate::platform::MenuKey> {
-        Vec::new()
+        crate::platform::__private::menu_keys()
     }
 
     fn block_key(&self, id: &str) -> Option<BlockKey> {
@@ -2713,6 +3036,10 @@ impl KeysHost for TestServer {
 }
 
 impl KeysBackend for TestServer {
+    fn menu_key_id(&self, key: crate::platform::MenuKey) -> Option<RegistryName> {
+        crate::platform::__private::menu_key_id(key)
+    }
+
     fn block_key_id(&self, block: BlockKey) -> Option<&str> {
         self.states
             .iter()
@@ -2784,7 +3111,8 @@ impl BlockEntitiesBackend for TestServer {
     }
 
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
-        self.entity_data.get(&entity.fields().position).cloned()
+        let pos = entity.fields().position;
+        self.entity_data.get(&pos).cloned()
     }
 
     /// A Create block entity of the fake level declares no item slots, but those a test made
@@ -3016,6 +3344,7 @@ impl BlockEntitiesBackendMut for TestServer {
             return Err(crate::platform::BlockEntityError::Stale);
         };
         *saved = data.clone();
+        self.load_saved_tanks(pos, &data);
         // A game's container reads its items anew: none without them.
         if !data.contains_key(&"Items".into())
             && self.blocks.get(&pos) == Some(&self.state(BARREL))
@@ -3023,7 +3352,10 @@ impl BlockEntitiesBackendMut for TestServer {
         {
             items.slots.fill(None);
         }
-        self.load_entity(pos, &data);
+        // The game tells the mod of no data the mod itself puts in.
+        if !self.saves_apart {
+            self.load_entity(pos, &data);
+        }
         Ok(true)
     }
 }
@@ -3150,6 +3482,19 @@ impl LevelChunksBackend for TestServer {
 
     fn chunk_loaded(&self, chunk: crate::platform::ChunkRef) -> bool {
         !self.unloaded.contains(&chunk.pos())
+    }
+
+    fn chunk_sections_with_block(
+        &self,
+        chunk: crate::platform::ChunkRef,
+        block: BlockKey,
+    ) -> Option<Vec<i32>> {
+        let of = self
+            .blocks
+            .iter()
+            .filter(|(p, state)| [p[0] >> 4, p[2] >> 4] == chunk.pos() && state.block() == block);
+        let sections: std::collections::BTreeSet<i32> = of.map(|(p, _)| p[1] >> 4).collect();
+        Some(sections.into_iter().collect())
     }
 
     fn level_is_loaded(&self, _: LevelRef, pos: [i32; 3]) -> bool {
@@ -3540,6 +3885,9 @@ impl LevelBlocksBackendMut for TestServer {
                 if let Some(&kind) = self.entity_blocks.get(&state.block()) {
                     self.set_entity_kind(pos, kind);
                     self.entity_data.insert(pos, Compound::new());
+                    if let Some(caps) = self.tank_capacities.get(&state.block()).cloned() {
+                        self.give_tanks(pos, &caps);
+                    }
                 }
                 if self.barrels_bring_entities && state == self.state(BARREL) {
                     self.fake.level.block_entity(pos).with_items(1);
@@ -3826,6 +4174,10 @@ impl LevelSpawningBackendMut for TestServer {
         spawn: &EntitySpawn,
     ) -> Option<EntityRef> {
         assert_eq!(spawn.body, SpawnBody::General);
+        // The one entity it has room for is a cart's rider, not what a structure is stood on by.
+        if kind == "create:stationary_contraption" {
+            return None;
+        }
         self.spawned.push(kind.to_owned());
         let rider = EntityRef::new(level.epoch(), 10);
         let last = self.rider.replace(rider);
@@ -4496,11 +4848,12 @@ impl EntityRidingBackendMut for TestServer {
 
 impl EntityLifetimeBackend for TestServer {
     fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
-        if self.dead.contains(&entity) {
+        if self.dead.contains(&entity) || self.removed.iter().any(|(e, _)| *e == entity) {
             return Some(false);
         }
         Some(
-            self.carts.iter().any(|c| c.entity == entity)
+            self.rider == Some(entity)
+                || self.carts.iter().any(|c| c.entity == entity)
                 || self.mobs.iter().any(|m| m.entity == entity && !m.gone)
                 || self.standing_at(entity).is_some(),
         )

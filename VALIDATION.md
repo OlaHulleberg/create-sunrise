@@ -68,6 +68,126 @@ Of the 35 walkers still lost, 25 were in or near one of the two bends, where the
 
 The walking rows add up three builds of this branch, and the ladder and return rows two or more. The seats, the bearing and the quiet returns were played before the last two changes. Of the hangs, 16 of 24 are of the last build and 8 of the one before, which differs only in whom a train hurts; 10 more rides on that one, not in the table, ended in 2 kicks and the one run over.
 
+## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
+
+An addon's item use was asked only where Create's own client sent the click, and never on a train. Played with a throwaway addon that logs each call and does what a file tells it, in survival with full health, in single player and on a
+dedicated server with a joined client. Scripts in `/root/orch/rig-use`; items counted by id.
+
+| Case | Result, the same in both modes |
+| --- | --- |
+| 17 kinds of blocks on a bearing (stone, casing, drill, deployer, depot, seat, chest, lever, trapdoor, contraption controls, an addon's actor, an addon's block with a click, furnace, funnel, bell, campfire, train controls), the callback returns true | asked once on each, nothing else happens, the hand is kept |
+| The same 17 kinds, the callback returns false, each clicked with cobblestone first | asked once on each, then what a click with cobblestone does: the seat takes the player, the chest opens, the controls go off or on once a click, the addon's block gets its click, deployer and depot swap items; the rest do nothing and the hand is kept |
+| A lever, a door and a trapdoor on a bearing, the callback returns false | they switch, and the server sends the clicking client one sound; for a click with cobblestone it sends that client none |
+| Deployer, seat, door, chest, lever, controls and floor of a train, true and false | asked once on each. False: the player sits down, the chest opens, the controls take the player. True: none of it |
+| Deployer, depot and planks on a minecart, true and false | asked once on each. False: deployer and depot take the item |
+| Filters set on a bearing and a cart, then saved and `kill -9`; on a train in single player closed, on the server killed; opened again | kept; on the train they are there after it is taken apart |
+| Filters set on a bearing and a piston, then landed; one cleared, then closed and opened | in the standing deployers; stays cleared |
+| The guide's example: three deployers, a drill, a fourth deployer apart | the three get the filter |
+| The callback breaks or removes the bearing or the motor under a depot, deployer or chest, true and false | 5 items before, 5 after, in the hand or in the landed block (18 cases a mode) |
+| The callback kills the cart, or all with its structure, false | 5 before, 5 after |
+| It empties the hand, kills the player, sets twice, names an offset twice, gives air, panics | nothing lost or doubled; air clears; after the panic the item is an ordinary one |
+| The item only in the off hand; another item in the main hand | not asked |
+| Two clients on the server, one after the other on the same deployers | the last one's filter is on both |
+| `actors` and `set_deployer_filters` a tick after the callback | both `None` |
+
+Without an addon, this branch and main (`3aa95580`) side by side: clicks with cobblestone and with an empty hand on 8 kinds of blocks on a bearing, 6 on a train and 3 on a cart leave the same hands, screens and carried contents in both modes.
+The pictures on the server are the same but for up to 0.6% of their pixels; in single player each world has another seed, and only seat and controls were compared by eye.
+
+### A riding deployer whose held item its filter refuses
+
+In Create such a deployer puts the item into the structure's storage after its next use, or drops it (`DeployerMovementBehaviour.tryDisposeOfExcess`). Here it went on using it. Create does this after each use, not every tick. While its fake
+player breaks a block it takes nothing for an empty hand; here it did, and no longer does.
+
+The deployer places cobblestone; its filter is set by the addon's click while it rides. Cobblestone it held when the filter was set, or in all where that is said:
+
+| Filter, storage | Bearing (5 in all) | Cart (32 held) | Train (5 held) |
+| --- | --- | --- | --- |
+| Before the fix: stone, none (single player) | places all 5 | places 17, still at it | places all 5 |
+| None, none | places all 5 | places 19, holds the rest | places all 5 |
+| Stone, none | places 3, 2 on the ground | places 1, 31 on the ground | places 1, 4 on the ground |
+| Stone, a full barrel | places 3, 2 on the ground | places 1, 31 on the ground | places 1, 4 on the ground |
+| Stone, a barrel with room | places 3, 2 in the barrel | places 1, 31 in the barrel | places 1, 4 in the barrel |
+| Cobblestone, a barrel with room | places all 5 | places 17, holds the rest | places all 5 |
+
+The same in both modes. The bearing had turned before the filter was set. The barrel's sticks were all there each time. A deployer whose filter was changed twice as it went round used up what it
+had, then the new item: 20 cobblestone, 20 dirt and 20 planks before and after.
+
+Script faults, looked into: one click on a cart that still rolled missed it (7 of 7 when repeated), and one after a reopen had stone from an earlier step in the player's face (9 of 9 without). A click on an open door on a turning bearing
+misses now and then, with any item, and so did one on an open trapdoor.
+
+By tests only: the train gone in the callback. Neither played nor tested: a stack that can't be saved. By tests only as well: that the client plays no sound of its own for such a click (the sounds were not heard, there is no audio device), and that clients are told of a filter set
+on a moving structure (Create draws no filter on a moving deployer, so there is nothing to see until it lands).
+
+On a train a lever, door or deployer does nothing when clicked, on main too. In Create it does (`AbstractContraptionEntity.handlePlayerInteraction`, which carriages inherit). Not changed here.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1743 and 4 (8 ignored), engine 2137 and 1, create-data 77, create-fuzz 173 and 1. Thirteen faults were put in one at a time, and each fails a
+test. The fuzzer was not run against a server.
+
+## Structures and crashes, stock links and gauges (branch `fix/structures-whole`, #1374, #1325, #1309, #1321), in game on Dev `814d486`
+
+Played on main `c3db96dc` and on the fix, on a dedicated server with a joined client and in single player. Scripts `border.py`, `lines.py`, `t8.py`, `vp.py`, `p9b.py`, `box.py`, `big.py` in `/root/orch/rig-torn8`; blocks,
+what they hold and what lies about counted by id, for the kills from the files on disk.
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| Pistons, bearings and gantries, 16 at once, each over a chunk border, with chests, a vault, a tank and a sign, driven at random; the game killed (`kill -9`), at once or right after a save; opened, landed, counted | server: 17 torn on disk in 4 kills, 18 wrong; single player: 22 in 5, 24 wrong | server: 51 torn in 18 kills, none wrong; single player: 13 in 9, none wrong |
+| Shafts, cogwheels, encased shafts and a gantry over a border, the motor's chunk from after it was taken away and the shafts' from before (put together from two saves) | all turn on without a motor, the gantry never lands (server) | all stop, the gantry lands (both modes) |
+| A chest, packager, stock links and gauges (networks, filters, amounts, promises, addresses) on a piston, a gantry, a bearing, a bearing on its side and a train; landed, then the network asked and an order packed; saved and reopened | links and gauges stay behind; after a bearing or a train the network is empty (server) | all come along and work, 20 of 20 checks in both modes; the player in survival without effects. A pair of joined gauges keeps the places it was joined to, as in Create |
+| A link or gauge lands first, planks after it in the same tick; a link or gauge on a standing one | not taken | each drops once, a gauge with its three panels |
+| A vanilla piston beside a placard, clipboard, peculiar bell, haunted bell | breaks them | doesn't move, as in Create (server) |
+| A toolbox with 9 diamonds and a shulker box with 3, refused by bedrock | the boxes lie there empty, all 21 diamonds beside them: nothing doubled (server) | the same code, not counted again |
+| 1,650 blocks on a piston, out and back: the second slowest of about 100 ticks, 12 moves | 55 to 95 ms | 58 to 94 ms |
+
+What the plays showed that the tests didn't: the game gives the mod a block entity's data without Create's own fields, so the first build's file had no moving structures in it; and a bearing's speed from the file broke it against
+a motor that turned the other way on disk. Both have a test now that fails without the fix. Blocks on a floor, wall or ceiling didn't turn about a level axis; links, gauges, levers and buttons now do (`StructureTransform`).
+
+By tests only: a structure a click lands is in the saved data at once (#1325). Not played: levers and buttons on a bearing on its side, a pulley over a border, another mod's blocks.
+
+Not covered: structures on carts, elevator contacts, items lying about, what a structure breaks or picks up while it moves. A block knocked off by a landing is an item in the entities' own file, written at another moment: if one chunk with the
+landing is on disk and the item isn't, the item is gone, as any item is in such a crash. #1350 (blocks missing after a stop under load) isn't this fault: in the kept world whole chunks hold their state from one autosave, and no structure
+landed there.
+
+Loading 41,000 turning shafts takes 27 to 28 ms on main and 27 to 30 ms on the committed code, the tick after it 31 to 32 ms on both (engine, release build, best of 15, three runs, other work on the machine).
+
+The committed code was played once more at the end: 4 kills over a border in each mode, none wrong; the shafts and gantry without a motor; links and gauges, 20 of 20 in both modes. One single player run before that had 19 of 20: the
+script had asked the second link's empty network, as the first had landed on a wall; the order packed in that run too. The bearings had landed at whatever angle they were at; stopped by time they land a quarter round, twice in each mode, both bearings right.
+
+### After the review of #1381
+
+The review found that a `structures.nbt` left by a crash was used again after the world had been played without it, that a change could reach the disk without the file, and that clocks were left standing in the air. What holds now:
+
+- The file has the world's time at the last save and at the one going on, and is used only if the world opens at one of them. `level.dat`'s time was read at the opening and compared with the file after kills during autosaves, `save-all` with
+  and without `flush`, `save-off`, before a session's first save, under `/tick freeze` and with players only in the Nether: it was always one of the two.
+- Only a change that reached some chunk on disk is brought to the others. One that reached none is left out, as the disk is whole without it.
+- A file that can't be read is kept as `structures.nbt.damaged`. New changes are numbered after all numbers read, so a clock set back does no harm.
+- A clock or bearing brought in as moving is set off, a windmill too when it stood still on disk.
+
+Played on the merged code (`11f328e9`), killed with `kill -9`, counted by id on disk. Scripts in `/root/orch/rig-torn9`.
+
+| Case | Server | Single player |
+| --- | --- | --- |
+| Pistons, bearings and gantries over a border, some rounds killed twice | 9 rounds: 32 torn, none wrong | 5 rounds: 24 torn, none wrong |
+| The same without force-loaded chunks, 3 kills | none torn, none wrong | 8 torn, none wrong |
+| Clocks, 4 kills | 27 torn, none wrong, none left moving | 17 torn, none wrong, none left moving |
+| Windmills and elevators, 4 kills | not played | 6 torn (5 windmills, 1 elevator), none wrong |
+| A change that covers another's chunk (`hole.py`), 8 kills | 8 whole | 8 whole |
+| Killed, played on in 0.2.7, opened again | none of 323 later blocks lost | none of 291 |
+| Killed, played on without the mod, opened again | none of 310 later blocks lost | none of 208 |
+| Blocks and items changed by hand where structures landed | 7 rounds: 5 torn, none lost or undone | 10 rounds: 12 torn, none lost or undone |
+| Trains taken apart and put together among pistons, bearings and gantries | 13 rounds: 15 torn, no structure wrong; main in 3 rounds: 4 torn, structures wrong in 2 | 13 rounds: 17 torn, no structure wrong |
+
+Three rounds of the edits failed in the script and were looked at by hand: twice it had counted a torn structure's old blocks, once an item had drifted in water to the next structure's row. In five train rounds a train stood between stations
+when it was to be counted. It was there with its carriage, but its blocks weren't counted in that round. The script had put the station ahead into assembly mode, which stops a train, and one that was braking rolls just past the station. Main
+does the same without a crash. The trains taken apart were all whole.
+
+An older Create that is opened and killed before its first save, but after it wrote a chunk, leaves the time as it was: the file is then used although it is older than that chunk. By tests only: the damaged file and the clock set back.
+
+Cost, on a server without a client, 16 clocks and bearings cycling over borders for 55 s, five runs each taking turns with main (load 1 to 5): mean tick 2.40 to 3.01 ms on main (median 2.43), 2.62 to 3.00 ms here (median 2.79). Timed in the
+code, about 0.13 ms a tick is ours, 0.1 of it writing the file while chunks are saved. The slowest tick as 1,600 blocks land over 16 chunks, 15 times each: 28 to 30 ms on main, 29 to 35 ms here; as they set off, 41 to 47 ms and 42 to 51 ms.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1723 and 4 (8 ignored), engine 2121 and 1, create-data 77, create-fuzz 173 and 1. Nine rules were taken out one at a time, and each fails a
+test. The fuzzer was not run against a server.
+
 ## Addon train conductors, after the review of #1382 (branch `fix/conductor-api`)
 
 The review played #1382 with an addon of its own, in single player and on a server with two clients. It worked, with two faults:
@@ -246,7 +366,7 @@ A chest, barrel or depot with an item of a removed mod taken by a structure and 
 The first row is a fault `0035e32c` brought in: main leaves another kind's landing to the game (by its code, not played here).
 
 In single player only: a furnace, brewing stand, campfire, shelf and basin with an unknown item; of the pairs, a deployer, depot, stopped cannon with items, arm, redstone link, basin and tank; one landing on anything but the package blocks, ticker, gauge and cloth. The rest was played in both modes, with the same results.
-A stock link or gauge isn't taken by a structure, on either build (its push reaction), so neither can land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
+A stock link or gauge wasn't taken by a structure on either build (#1374, mended since), so neither could land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
 
 By tests only: a block with an unknown item that can't be broken, a gauge losing the link joined to it, a cannon whose block goes in its own tick, stacks a block refuses back. Each part taken out fails its test, but for two that change nothing that shows: the guard
 in `empty_slots` against writing over an unknown item, as only slots that could be read are written, and `packages` answering that it handled the break.
@@ -15820,3 +15940,387 @@ path and `block_conductors` unit tests cover counting), auto-schedule update cal
 train's continue click, the `Unrunnable` branch, panic dropping and re-registration (all covered
 by the glue tests), visual client sync of a changed state (the probe's glass states render alike;
 server state was verified by the callback seeing the previous write), or a dedicated server.
+
+## Addon API: mounted menus for addon containers (branch `feat/api-mounted-menus`), in game on Dev `814d486`
+
+`create::api::mounted_menus` lets an addon container block registered with
+`create::api::contraptions::register_simple_storage` open its own content menu type when clicked
+on a moving structure. `register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))`
+registers `MenuSpec` for a block, replacing an earlier registration; `MenuSpec::with_title`,
+`extra`, `data`, `opening_sound` and `closing_sound` configure the opening. Without a title,
+Create uses `create.contraptions.moving_container` with the block's name; the default opening
+sound is `minecraft:block.barrel.open` at `0.75`/`1.0` and the default closing sound is silent.
+Registration validates block, menu and sound ids and reserves `create:`/`minecraft:` blocks.
+Create's moving-structure click resolves the registered menu first, opens the content menu type
+with `PlayerRef::open_mod_menu`, backs its first container slots with `MenuSlotPlace::EntityItems`
+on the structure's carrier, keeps it valid while the structure exists and the player is within
+8 blocks, resyncs changed carried stacks each tick, and plays the configured opening/closing
+sounds. An addon block's generic menu (27 or 54 slots only) and the dispenser 3x3 keep their
+existing behavior when no custom menu is registered; a custom menu takes precedence even over a 27- or 54-slot
+generic menu. `create/src/glue/contraptions/mounted_menu.rs` holds the opening, backing, tick,
+close and sound glue; `create/src/api/mounted_menus.rs` the API registry and validation;
+`create/src/lib.rs` adds reopening cleanup and the `player_container_close` hook;
+`docs/addon-mounted-menus.md`, `docs/addon-api.md` §16 and `docs/addon-contraptions.md`
+document it (the `addon-api.md` "What comes next" heading moved to §17 and the subsequent
+sections shifted by one). New API tests
+`new_menu_uses_create_simple_mounted_storage_defaults` and
+`validation_rejects_bad_and_reserved_ids_and_malformed_parts` and extended glue tests
+`a_custom_menu_opens_for_an_addon_storage_with_any_slot_count` (now also checks a menu type with
+too few slots refuses backing and closes) and
+`a_custom_menu_replaces_the_generic_menu_of_a_standard_slot_count` cover registration,
+replacement, defaults, sounds, backing places, resync, reach close and closing sound.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MountedItemStorage.handleInteraction` opens a `MenuProvider`, plays the opening sound only when `player.openMenu` returns an id, checks `isMenuValid` and plays the closing sound in `stopOpen` | The moving-structure click resolves the registered custom menu or Create's generic menu, opens the content menu type with `PlayerRef::open_mod_menu` and records the opening; the `player_container_open` hook backs slots once the menu is live and then plays the opening sound; the server tick closes it when the structure is gone or the player leaves 8 blocks; the `player_container_close` hook plays the configured closing sound once |
+| `MountedItemStorage.getMenuName` default `CreateLang.translateDirect("contraptions.moving_container", blockName)` | `default_title` builds the same `create.contraptions.moving_container` translation with `block.<namespace>.<path>`; `MenuSpec::with_title` overrides it |
+| `MountedItemStorage.playOpeningSound` `BARREL_OPEN` 0.75/1.0 and `playClosingSound` empty | `MenuSpec` defaults match; `MenuSound` sets id, volume and pitch; chest and dispenser built-in sounds are unchanged |
+| `MountedItemStorage.getHandlerForMenu` and `isMenuValid` / `createMenuProvider` are overridable methods | Not exposed as callbacks: a custom mounted menu backs the clicked block's own carried storage slots and uses Create's 8-block/structure validity; multi-block handler composition and custom validity are documented as API limits in the guide |
+| `MountedItemStorage.isMenuValid`: `contraption.entity.isAlive() && player.distanceToSqr(pos) < 64` | `mounted_menu::in_reach` and the structure's present pose: no pose or at least 8 blocks from the block's current centre closes the menu |
+| `MountedStorageMenus.createGeneric` only opens complete 9-slot rows 1..6 and a 9-slot dispenser opens 3x3 | Create's own menus stay the fallback when no custom menu is registered: 27 or 54 slots for an addon block, the 3x3 only for a dispenser or dropper; registered custom menus open any slot count (including 12 or a 27-slot override) and `back_slots` refusal closes a menu declaring fewer container slots than the block's storage |
+
+Checks on this worktree off `origin/main` `363dbbbc` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1712 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (with `.sunrise` copied because the symlink is refused) | Pass; made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2105 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; registry outputs check clean |
+
+Single player creative, world `MountedMenusSP`, client on the ports profile with a throwaway
+`mountedprobe` mod (not committed: two blocks, `mountedprobe:crate` with a 12-slot `ModContainer`
+and `mountedprobe:cabinet` with 27 slots, custom content menus declared in
+`data/mountedprobe/sunrise/menu/` and screen factories registered for both, `register_simple_storage`
+and `register_mounted_menu`; the probe log and screenshots are in `/work/.tmp/opencode/mounted-menus-run/`:
+`crate-open.png`, `cabinet-open.png`, `game-latest.log`). World setup: a stone platform with a
+creative motor under a cogwheel under an upward mechanical bearing at `(4,101,4)` and `(10,101,4)`,
+with the probe block above each at `y=102`; before the motors were placed, `item replace block`
+seeded the standing crate (5 diamonds in slot 0, 2 coal in slot 11) and cabinet (7 gold ingots in
+slot 0, 3 emeralds in slot 26).
+
+- **Registration:** the probe logged
+  `invalid block=Err(InvalidId { block: "bad" }) reserved=Err(ReservedNamespace { block: "create:vault" })
+  menu=Err(InvalidMenu { menu: "bad menu" }) sound=Err(InvalidSound { sound: "bad sound" })`,
+  a first registration for `mountedprobe:crate` replaced before registration finished, and
+  `crate menu=Ok(()) cabinet menu=Ok(()) screens crate=Ok(()) cabinet=Ok(())`.
+- **Assembly:** after the motors were placed and 60 ticks waited, `/data get block 4 101 4`
+  showed the bearing's contraption carrying `mountedprobe:crate` with storage size 12 holding
+  the diamonds in slot 0 and coal in slot 11; the cabinet rig likewise assembled with its 27
+  slots.
+- **12-slot custom menu:** right-clicking the turning crate opened
+  `mountedprobe:crate_menu` (server `player_container_open` log `menu_type=mountedprobe:crate_menu
+  window=Some(1) menu=true`). The client screen factory logged title
+  `Probe Crate Menu`, `slots=12`, `data_slots=2`, `extra=[18, 52]`, and first draw
+  `data=[11, 22]`. `sunrise-ctl screen` listed 12 container slots (`100000`..`100011`) with the
+  seeded diamond and coal stacks; the screenshot shows the custom title and layout.
+- **Take and put:** shift-clicking slot `100000` moved the 5 diamonds to hotbar slot 8; left
+  clicking hotbar slot 0 and container slot `100003` put the wheat seeds in slot 3. After closing,
+  `/data get block 4 101 4 Bearing` showed the carried storage with slot 3 `wheat_seeds` and
+  slot 11 `coal`, confirming menu writes reach the structure's carried items.
+- **27-slot custom menu replaces the generic one:** right-clicking the turning cabinet opened
+  `mountedprobe:cabinet_menu` with the default `create.contraptions.moving_container` title
+  wrapping `block.mountedprobe.cabinet`, `slots=27`, `data_slots=0`, `extra=[]`; the client showed
+  27 container slots with the seeded gold and emerald stacks (`cabinet-open.png`).
+- **Reach close:** teleporting the player to `(20.5, 99, 4.5)` (more than 8 blocks from the
+  cabinet's centre) while its menu was open closed the screen and logged `player_container_close`
+  for `mountedprobe:cabinet_menu window=Some(2)`.
+- **Structure gone:** reopening the crate (`window=Some(3)`) showed the persisted wheat seeds and
+  coal, then removing the motor under the bearing closed the menu (`player_container_close` for
+  `mountedprobe:crate_menu window=Some(3)`) and put the crate back at `(4,102,4)` with its items in
+  slots 3 and 11 (`/data get block 4 102 4`); the 5 diamonds stayed in the player's hotbar and
+  nothing dropped or duplicated.
+- **Close by player:** `sunrise-ctl close` closed the first crate menu through
+  `player_container_close` (`mountedprobe:crate_menu window=Some(1)`); one close hook was logged per
+  close and no panics or probe errors appeared.
+
+Not tested in game: hearing the opening and closing sounds (the harness has no audio output device;
+the sound ids, volumes, pitches and one-shot close are covered by the glue tests), a menu type
+declaring fewer container slots than the block's storage (covered by the extended glue test, not
+the in-game probe), a mismatched `MenuSpec::data` count, a missing menu type key, resync while
+another player or an actor changes the carried stacks (the glue test changes carried storage and
+checks a second `back_slots`), extra slots past the storage count and their `MenuPart` hooks,
+a dedicated server or second player, and a 54-slot custom menu override (the same path as the
+27-slot cabinet). `./run.sh fuzz check` was not run.
+
+## Addon mounted menus: sounds, log lines and leftovers (branch `fix/mounted-menus`), in game on Dev `814d486`
+
+What the review of #1384 found:
+
+| | Before | Now |
+|---|---|---|
+| The structure lands, or its bearing breaks, with the menu open | No closing sound, for Create's chest too: the block's pose was gone | Played once, where the block last was |
+| A menu that closes at once (too few slots, `owned_slots`) | Its opening sound was heard | Silent, as in Create, where the sound follows `openMenu` |
+| A wrong registration | Nothing in the log | One warning for each mistake, with the block, the menu and the reason |
+| A menu registered without `register_simple_storage` | The client didn't send the click | It does, and the server logs it |
+| An opening another mod refused | Kept until the player's next one; a later menu of its type could take it | Dropped at the end of the server tick; a menu with a block position never takes it |
+
+New tests, each of which fails without its fix (tried by switching the fixes off one at a time):
+`landing_plays_an_addon_menus_closing_sound_where_the_block_was`,
+`landing_plays_a_chests_closing_sound_where_the_block_was`, `an_opening_no_menu_came_for_backs_no_later_menu`,
+`a_menu_without_its_storage_is_told_once`, `a_menu_type_nobody_declares_is_told_once` and
+`a_refused_menu_is_told_once_and_plays_nothing`. The two older custom menu tests now look for the opening sound after
+the slots are backed.
+
+Played in survival, 20 health, no effects, in single player and on a dedicated server with a joined client, with a
+throwaway addon (not committed). Sounds were read from the game's sound hook, items counted by id before and after.
+"Before" is the review's play of #1384, whose code here is the same as main's.
+
+| Played, both sides unless noted | Result |
+|---|---|
+| Addon crate, chest and double chest on a bearing, a stack on the cursor: closed by hand, landed, bearing broken, player out of reach | One opening and one closing sound each, at the block; counts exact |
+| Crate and chest on a train: closed by hand, train taken apart under the open menu | The same |
+| Crate on a train that drives off with the menu open | One closing sound, 7 blocks along, where the crate was by then; counts exact |
+| The five mistakes, each clicked three times | One line each in `logs/latest.log`, no sound, no menu left open, no item moved |
+| 12, 15 and 27 slot addon menus, one with slot rules, chest, barrel, shulker box, dispenser, double chest: put in, take out, close, open again | Contents kept, counts exact |
+| Train at a station and riding it: crate, chest and a 15 slot menu | Contents kept, counts exact |
+| The addon's own standing crate with the same menu type, after the moving one | Shows its own items |
+| Number keys, offhand key, throw, drags and double-click on the slots of the crate and the chest | Nothing moves and nothing is lost: a gap in the mod API, now in `API_GAPS.md` |
+
+Checks, all passing (Linux x86_64, Rust 1.99.1): `sunrise-mod check`, fmt and clippy with `-D warnings` for the mod,
+the engine and the fuzzer; tests: mod 1721 and 4 doctests, engine 2119 + 1, `create-data` 77, fuzzer 173 + 1.
+
+Not played: hearing the sounds (no audio device), an open that another mod refuses (tests only), a cart, a landing after
+the structure has moved (tests only), two players in one menu.
+
+## Addon API: contraption item use, actors and deployer filters (branch `feat/api-pattern-schematics`), in game on Dev `814d486`
+
+`create::api::contraptions` exposes what a Pattern Schematics port needs to bulk-apply an item
+to connected deployers on a moving structure:
+
+- `register_contraption_use(r, item, callback)` registers a `ContraptionUseFn` for an addon item
+  (rejecting invalid ids and `create:`/`minecraft:` namespaces), replacing any earlier callback
+  for the item and going through `Role::ContraptionUse` (`glue/addon_calls.rs`). A callback
+  that panics is caught by `Role::call`, logged once, and dropped until restart/re-registration.
+- `ContraptionUse` carries `level`, `player`, `hand`, the held `stack` (components included),
+  the clicked block's `state` and `local` offset, and a `ContraptionRef` for the two calls
+  below. It fires on the server after Create's reach and spectator checks and before seats,
+  addon interactions, Create's block uses and mounted menus. A registered item's non-empty
+  hand in the clicked hand triggers it (in game only where the client sent the click, and not on trains;
+  see "Item use on every moving block" near the top); returning `true` consumes the click and swings the
+  hand, while `false` (and a panic) lets the click continue as if unregistered. The item and
+  hand are not changed by Create.
+- `ContraptionRef` is a copyable, callback-scoped handle. `actors(host, contraption)` reads
+  the structure's actors (Create's actors and addon `register_movement_behaviour` blocks) in
+  the structure's order as `local`/`state`, omitting blocks without a movement behaviour;
+  `set_deployer_filters(host, contraption, locals, filter)` batch-sets the filter of every
+  carried deployer actor at an offset in `locals` (`Some(stack)` from its components, or
+  `None` to clear), writing the carried `Filter` block-entity data and the movement filter,
+  marking the save and reshowing the structure once, and returning how many offsets named a
+  carried deployer; a stack whose NBT can't be saved changes nothing and returned `0` (now `None`).
+  `FilterAmount` and `UpTo` stay as they were. Both returned `None`/`0` outside the callback
+  that issued the reference, when the structure is gone, or inside Create's own writes.
+- `api/contraptions.rs` holds the registry, validation, reset and unit test; `glue/contraptions/addon.rs::use_item` builds the query and runs the
+  callback; `glue/contraptions/actors.rs` wires the click, `Clicked`, `UseCall` scoping,
+  `api_actors`, `api_set_deployer_filters`, `take_one` filter and save/landing paths.
+  `glue/trains/carts.rs` exercises the cart branch through `with_cart_held`/`save_rider`.
+  `docs/addon-contraptions.md`, `docs/addon-api.md` §19 and `docs/addon-schematics.md`
+  document the API and its limits (pattern printing from moving deployers, blueprints,
+  schematicannon/table, clone tool and quill upload stay out of scope).
+  New tests: `api::contraptions::tests::registration_validates_ids_replaces_and_resets`,
+  `glue::contraptions::actors::tests::contraption_item_use_hook_lists_actors_sets_deployer_filters_and_lands`
+  and `glue::trains::carts::tests::a_cart_items_use_hook_sets_and_clears_its_deployers_filter`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `AbstractContraptionEntity.handlePlayerInteraction` takes seats and the block's interactor/storage. In Pattern Schematics a player who sneaks and clicks a moving deployer with a pattern in hand gives the pattern to all deployers joined to it, and nothing else happens | `click_moving` runs the item hook after reach/spectator and before seats, addon interactions, Create block uses and mounted menus; `ContraptionUse` supplies the clicked state, local offset, hand/stack and player, and `Role::ContraptionUse` supplies panic isolation; sneaking, the item component and the connected-deployer search are the addon's over `actors` |
+| `Contraption.getActors` / `getActorAt` list the blocks with a movement behaviour, ignoring plain blocks. The two lists aren't the same: which blocks `actors` lists is in the guide | `actors` lists structure blocks that have a Create or addon movement behaviour (and Create's vanilla actors), omitting plain blocks, on anchored structures and carts; `actors` is `None` outside the callback or for a gone structure |
+| In Pattern Schematics the pattern then is the filter of each of those deployers, while they move and after they land, and the player keeps the item | `set_deployer_filters` writes the carried `Filter` block-entity data and engine filter the movement's `take_one` reads, keeps components (`filter_to_nbt`), updates `FilterShown` and carries/saves the changes once; `Some(stack)`/`None` is the batch API, `true` consumes/swings in `click_moving` |
+| `DeployerMovementBehaviour.disableBlockEntityRendering` draws only the pole/hand while moving; a landed deployer's block entity keeps `Filter` in its data and slot | The carried filter is sent in `shown_entities` with `FilterShown`; landing restores `chute_filters` from the engine `Filter`, merges `Filter`/`FilterShown` into block entity data and shows the slot item; the hopper handler's `isItemValid` then enforces it |
+
+Checks on this worktree off `origin/main` `f239df95` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1724 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (with `.sunrise` copied because the symlink is refused) | Pass; 6387 API items, made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2119 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; 3674 data overlays, 726 verified item definitions and 451 visual assets; registry check clean |
+
+Single player creative, world `PatternSP`, client on the ports profile with a throwaway
+`patternprobe` mod (not committed: three items `patternprobe:pattern_schematic`,
+`clear_schematic` and `panic_schematic`, a `register_contraption_use` callback for each and a
+stale-reference probe on `level_tick_post`; `/work/.tmp/opencode/pattern-probe`, logs and
+screenshots in `/work/.tmp/opencode/pattern-probe-run/`: `applied.png`, `landed-filter.png`,
+`game-latest-before-rebase.log`). A stone ledge at x 8..9, y 203, z 18..26; rig 1 was a
+creative motor `facing=up` with `ScrollValue:1` at (12,201,22), a mechanical bearing `facing=up`
+at (12,202,22), three `create:deployer[facing=east]` at (12,203,22), (13,203,22) and
+(12,203,21), and stone at (13,203,21), glued with `/create_debug glue 12 203 21 13 203 22`;
+player at (9.5, 204, 22.5), crosshair on the top face (12.5, 204, 22.5).
+
+- **Registration:** the probe logged
+  `register first=Ok(()) replaced=Ok(()) clear=Ok(()) panic=Ok(()) bad=Err(InvalidId { item: "bad" }) create=Err(ReservedNamespace { item: "create:deployer" }) minecraft=Err(ReservedNamespace { item: "minecraft:stick" })`.
+- **Non-sneaking fall-through:** clicking the turning deployer with the pattern item logged
+  `use item=patternprobe:pattern_schematic count=1 hand=Main sneaking=false state=create:deployer[axis_along_first=true,facing=east] local=[0, 1, 0]`
+  and `not sneaking: false, let the click continue`; the hand was emptied into the deployer's
+  hand (normal `click_deployer`), and an empty-hand click took it back with no callback line.
+- **Sneaking apply:** a shift-click (client sneaking true) logged `sneaking=true`, the actor
+  list of the three deployers (the stone omitted), `applied=3` and
+  `locals=[[0, 1, 0], [0, 1, -1], [1, 1, 0]]`; the action bar read
+  `Pattern probe applied to 3 deployers`; the item stayed in hand with count 1. `create_debug
+  carried 12 202 22` showed for all three deployers
+  `Filter: {count: Int(1), id: "patternprobe:pattern_schematic"}`,
+  `FilterShown: "patternprobe:pattern_schematic"` in `own` and `Filter: {…}` in `engine`;
+  `/data get block 12 202 22 Contraption.Entities` showed the same filter and shown id in
+  `Carried` and the block entity data. The next server tick logged
+  `outside callback stale actors_none=true set_returned=0`.
+- **Clear:** clicking with `clear_schematic` logged `cleared=3` and action bar
+  `Pattern probe cleared 3 deployers`; `create_debug carried` showed empty `own`/`engine`
+  compounds with no `Filter` or `FilterShown`, the hand kept the clear item, and the stale
+  reference again returned `None`/`0`.
+- **Panic:** clicking with `panic_schematic` logged the callback line and Create logged
+  `create: the mod \`patternprobe\` panicked in \`use\` of its contraption item use \`patternprobe:panic_schematic\`: patternprobe deliberate panic. That registration is dropped until the game restarts; Create goes on without it.`
+  The click fell through to the deployer swap; a second shift-click with a fresh panic
+  schematic produced no second callback or panic line (the registration stayed dropped).
+- **Landing and hopper:** a fresh rig at (20,202,30) with three glued deployers at (20,203,30),
+  (21,203,30), (20,203,29) and stone at (21,203,29), motor at (20,201,30) with `ScrollValue:1`,
+  was clicked sneaking at (20.5, 204, 30.5) from (17.5, 204, 30.5): `applied=3`, action bar
+  `Pattern probe applied to 3 deployers`. Removing the motor landed the blocks at the same
+  cells; `/data get block` on the main deployer and the other two showed
+  `Filter: {count: 1, id: "patternprobe:pattern_schematic"}` and
+  `FilterShown: "patternprobe:pattern_schematic"` in the standing block entity data. A hopper
+  above (20,203,30) received 2 sticks and held them through 40 ticks with the deployer's
+  `HeldItem` empty; inserting one `patternprobe:pattern_schematic` moved it into the deployer's
+  hand (`HeldItem: "patternprobe:pattern_schematic"`) while the sticks stayed in the hopper.
+- **Screenshots and logs:** `/work/.tmp/opencode/pattern-probe-run/applied.png` shows the turning deployer rig with the applied filter shown, `landed-filter.png` the landed hopper/deployer check, and `game-latest-before-rebase.log` the probe run. The in-game probe ran on the same API and glue code before this branch was rebased onto `f239df95`; the rebase touched only upstream mounted-menu files and docs/tests, and all gates below were re-run after the rebase.
+
+Not tested in game: the cart path (covered by the glue test, which checks `with_cart_held`
+persistence and set/clear), a dedicated server or second player, a filter stack whose NBT
+cannot be saved, `FilterAmount`/`UpTo` preserved on a live deployer (the write does not touch
+those keys), and pattern printing/blueprints, the schematicannon/table, clone tool or quill
+upload (left out of the API as documented).
+
+## Addon API: mounted fluid storage and portable fluid interfaces (`create::api::trains::fluids`, branch `feat/api-portable-fuel`), in game on Dev `814d486`
+
+`create::api::trains::fluids` lets any plain addon block with a `FLUIDS` capability
+(`Registrar::block_fluids`, `ModFluidTanks`) ride contraptions, carts and trains with its fluid,
+and lets an addon block already acting as Create's `create:portable_fluid_interface` dock only
+with the same block id and reach one storage kind:
+
+- `register_mounted_fluid(r, block, MountedFluidOptions)` registers the block as mounted fluid
+  storage and refuses malformed/reserved ids and kinds (`InvalidId`, `ReservedNamespace`,
+  `InvalidKind`, `ReservedKind`), blocks acting as one of Create's (`ActsAsCreate`) and a block
+  registered as an interface (`ConflictingRole`). Re-registering replaces its options.
+  `MountedFluidOptions` carries an optional `filter` (`FluidFilterFn`, asked through
+  `Role::FluidFilter` before a fluid enters a carried tank through a pump, pipe or portable
+  fluid interface; a panic drops that filter until restart or re-registration while existing
+  contents can still drain and land) and an optional storage `kind` (`with_kind`). Fluids with
+  components are refused before the filter, matching a standing mod tank's `FLUIDS` handler.
+- With no kind, registered tanks join Create's mounted fluid storage (`DEFAULT_KIND`): Create's
+  own `create:portable_fluid_interface`, pumps, pipes, observers/comparators and train fluid
+  conditions see them alongside Create's fluid tanks. A custom kind is reached only by
+  interfaces registered for that kind, and Create's interface/train reads do not see it.
+- The block entity's `fluids` list stays in its carried data while its tanks are mounted;
+  transfers update only changed `Amount`/`Fluid` entries, shown block-entity data has the
+  current list, and landing or refused removal writes the saved block-entity data back with
+  `replace_data` instead of inserting through the capability. Unreadable fluids stay in their
+  opaque tanks and are not reached by interfaces; output-only tanks keep their fluid with
+  reported capacity zero; over-capacity amounts and capacities lowered while riding are kept,
+  not clamped. Tests for each requested loss row:
+  `an_output_only_tank_keeps_its_saved_fluid_through_a_ride`,
+  `a_two_tank_blocks_output_tank_keeps_its_saved_fluid_through_a_ride`,
+  `a_removed_mods_fluid_keeps_its_saved_data_through_a_ride`,
+  `a_potion_without_contents_keeps_its_saved_data_through_a_ride`,
+  `an_over_capacity_tank_keeps_its_saved_amount_through_a_ride`,
+  `a_lowered_capacity_while_riding_keeps_the_saved_fluid_through_landing`.
+  `component_carrying_potion_is_refused_by_a_pump_and_interface` covers pump and fixed-interface
+  refusal; `a_default_kind_tank_is_reached_by_create_interface_pumps_and_train_fluids` and
+  `a_default_kind_tank_is_read_by_a_trains_fluid_condition` cover Create's interface, pump,
+  pipe handler and train fluid reads; custom-kind exclusion is also covered by
+  `a_fuel_interface_reaches_only_fuel_tanks_and_asks_its_filter` and the train save/load test.
+- `register_fluid_interface(r, block, FluidInterfaceOptions)` after `blocks::acts_as(r, block,
+  &kind, "create:portable_fluid_interface")` registers a portable fluid interface; it refuses
+  non-aliases (`NotPortableFluidInterface`), a block registered as mounted storage
+  (`ConflictingRole`), and malformed/reserved ids and kinds. `with_kind` selects the storage
+  kind it reaches; with no kind it reaches Create's fluid tanks and default-kind registered
+  storage. It pairs only with the same registered block id (`Interface { fluid, identity, kind }`
+  in `engine/src/fuel.rs`) while keeping Create's facing, contraption stalling, slow-carriage
+  connection without stalling a train (speed `<= 0.25` blocks/tick), redstone disconnect,
+  comparator 15 and alias validation. A disconnected interface reports one tank of capacity
+  zero and accepts a valid fluid at index 0
+  (`a_disconnected_fluid_interface_reports_one_valid_tank`).
+- Engine `fuel.rs` holds `MountedTank` (capacity, kind, opaque), storage `Interface` kind and
+  reach rules; glue `contraptions/fuel.rs` holds the registry, raw `fluids` sync,
+  snapshot/save/landing, matching and tests; `contraptions/actors.rs`, `interface.rs`,
+  `trains/cargo.rs`, `carts.rs` and `test_server.rs` wire carrying, interface scope, cart/train
+  persistence and the game's saved `fluids` reload; `glue/addon_calls.rs` has
+  `Role::FluidFilter`. Docs `docs/addon-fuel-docking.md` (compiled guide example with
+  `std::array::from_fn` and captured `block_key`), `docs/addon-api.md` §20/table/interface notes
+  and `docs/addon-contraptions.md` document the API; `API_GAPS.md` keeps only the Sunrise
+  standing `block_fluids` validity-callback gap. The previous draft's standalone fuel-only API
+  and all upstream addon internal names/product framing were removed from docs, comments and
+  VALIDATION.
+
+Checks on this worktree off `origin/main` `045221bb` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1768 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (`.sunrise` copied, then symlink restored) | Pass; Create uses 6394 API items, made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2143 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; 3674 data overlays, 726 verified item definitions and 451 visual assets; registry check clean |
+| throwaway check crate | `cargo +1.99.1 check` against this branch, including the exact `docs/addon-fuel-docking.md` example | Pass |
+
+Single player creative, world `FuelProbeSP`, client on the ports profile (build
+`native-814d486-b419c3fff820`) with a throwaway `fuelprobe` mod (not committed; files in
+`/work/.tmp/opencode/fuel-probe`, logs in `/work/.tmp/opencode/fuel-probe-run/game.log` and
+`game-reopen.log`). The mod registers `fuelprobe:fuel_tank` with custom kind
+`fuelprobe:fuel` and lava-only filter, a default-kind `fuelprobe:tank`, and two aliased
+interfaces `fuelprobe:fuel_interface` / `fuelprobe:fuel_interface_two` with kind
+`fuelprobe:fuel`; probe code logs registration results, reads public `FLUIDS` capabilities and
+drives marker-block inserts/extracts:
+
+- **Registration:** logged `register tank=Ok(()) default=Ok(()) invalid=Err(InvalidId ...)
+  reserved=Err(ReservedNamespace ...) invalid_kind=Err(InvalidKind ...)
+  reserved_kind=Err(ReservedKind ...) conflict=Err(ConflictingRole ...)
+  not_iface=Err(ConflictingRole ...)` and both interface `acts_as`/register calls `Ok(())`.
+- **Bearing rig, saved NBT and over-capacity:** a tank at (18,205,14) with `fluids` lava 9,000
+  and `Custom:42` rode a bearing; `data get block 18 204 14` showed carried `held.data` with
+  `Custom:42` and `fluids:[{Fluid:"minecraft:lava", Amount:9000}]` beside `mounted:{kind:
+  "fuelprobe:fuel", tanks:[{amount:9000, opaque:0b, fluid:"minecraft:lava", capacity:8000}]}`
+  and shown `Contraption.Entities` with the same `Custom:42`/`fluids` list. Removing the motor
+  landed it at (18,205,14) with `Custom:42, fluids:[{Fluid:"minecraft:lava", Amount:9000}]`
+  intact (not clamped to 8,000).
+- **Custom-kind filter, fill and drain:** piston lane z=10 with a matching custom interface
+  (`fuelprobe:fuel_interface`) showed stationary capability `size=1 [0:lava 1000/8000]` and
+  called the filter (`filter amount=1 components=false -> true`) before every lava insert
+  `Ok(1000)` while filling toward 8,000; a water marker logged `marker insert water 1000 ->
+  Ok(0)` (tank single-fluid refusal); an emerald marker logged `marker extract lava 1000 ->
+  Ok(1000)` and the capability scan showed lava 4,000/8,000 afterward. Later marker loops
+  refilled it to 8,000; the tank landed at (13,205,10) with `Custom:11` and lava 8,000.
+- **Empty custom tank, filter refusal:** piston lane z=18 with an empty tank and matching
+  custom interface logged `filter amount=1 components=false -> false` and `marker insert water
+  1000 at [14,204,18] -> Ok(0)`; the stationary capability stayed `size=1 [0:empty 0/8000]`
+  and the tank landed at (13,205,18) with `Custom:13, fluids:[{Fluid:"minecraft:empty",
+  Amount:0}]`.
+- **Cross-block pairing refusal:** piston lane z=21 carried `fuelprobe:fuel_interface`
+  against stationary `fuelprobe:fuel_interface_two`; the scan showed `size=1 [0:empty 0/0]`,
+  gold inserts logged `disconnected (capacity 0), skipped`, and the tank landed at
+  (13,205,21) with `Custom:14, fluids:[{Fluid:"minecraft:lava", Amount:1000}]`.
+- **Default-kind storage seen by Create's own interface:** piston lane z=26 carried
+  default-kind `fuelprobe:tank` with Create's own `create:portable_fluid_interface` pair;
+  stationary Create PFI capability scans changed from `size=1 [0:empty 0/0]` to
+  `[0:lava 2000/8000]`, `[0:lava 4000/8000]`, `[0:lava 6000/8000]` and marker inserts logged
+  `marker insert lava 1000 at [14, 204, 26] -> Ok(1000)`. The tank landed at (13,205,26)
+  with `Custom:15, fluids:[{Fluid:"minecraft:lava", Amount:6000}]` (verified on reopening the
+  saved world).
+- **Custom-kind storage not seen by Create's own interface:** piston lane z=30 carried
+  custom-kind `fuelprobe:fuel_tank` with Create's own interface pair; stationary Create PFI
+  capability reported `size=0` while connected, marker inserts logged `marker insert lava 1000
+  at [14, 204, 30]: disconnected (capacity 0), skipped`, and the tank landed at (13,205,30)
+  with `Custom:16, fluids:[{Fluid:"minecraft:lava", Amount:1000}]` unchanged.
+
+Not played in game: component-carrying potion pump/interface refusal (glue test), the
+panicking filter (glue test), refused landing cells (glue test), the six loss-row fixtures
+(unit tests), cart/train save and reopen (NBT unit tests), a dedicated server or second player,
+and the standing tank's bucket-use handler.

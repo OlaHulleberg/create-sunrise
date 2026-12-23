@@ -35,6 +35,7 @@ moving::register_moving_interaction(r, "example:panel", use_panel).unwrap();
 moving::register_attachment(r, "example:panel", |_, face| face == Direction::Down).unwrap();
 moving::register_seat(r, "example:bench").unwrap();
 moving::register_simple_storage(r, "example:crate").unwrap();
+moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
 ```
 
 - `StartMoving` comes on the first active tick, again after a reload, and again after
@@ -62,10 +63,107 @@ moving::register_simple_storage(r, "example:crate").unwrap();
   seated, though players and mobs are not. Storage uses the existing simple mounted storage
   path: provide a block entity exposing an unsided `ITEMS` handler that allows exact
   extraction and reinsertion. Its stacks join the structure's shared inventory and may
-  be used while moving. Only 27 and 54 slots open a mounted menu today; any other count
-  opens nothing and the click is used up. Any slot count still works for actor storage and
-  restoration. On landing, a stack goes back to its own slot first, then to any other slot
-  of the block; only what fits none drops, rather than disappearing.
+  be used while moving. Only 27 and 54 slots open a generic mounted menu; give the
+  block a custom menu with [`create::api::mounted_menus`](addon-mounted-menus.md) for another
+  count or a custom screen.
+  Without one, another count opens nothing and the click is used up. Any slot count still works
+  for actor storage and restoration. On landing, a stack goes back to its own slot first, then
+  to any other slot of the block; only what fits none drops, rather than disappearing.
+
+## Mounted fluids and portable fluid interfaces
+
+A plain addon block with a `FLUIDS` capability (`Registrar::block_fluids`) can ride any
+contraption, cart or train with its fluid: register it with
+`create::api::trains::fluids::register_mounted_fluid(r, block, options)` in `Hooks::register`,
+with an optional filter and optional storage kind. When the structure assembles its tanks are
+snapshotted, saved with the structure, shown to clients in the carried block entity's `fluids`
+data and written back with `replace_data` when it lands or is refused; unreadable fluids,
+component fluids and over-capacity amounts stay in that saved data. By default its tanks join
+Create's mounted fluid storage; a custom kind is reached only by interfaces registered for
+that kind. An addon block acting as `create:portable_fluid_interface` can be registered with
+`fluids::register_fluid_interface(r, block, options)` after `blocks::acts_as`: it pairs only
+with the same block id and reaches only its chosen kind. See [Mounted fluids and portable
+fluid interfaces](addon-fuel-docking.md) for the contract and limits, and the actors and
+storage below for the shared mounted-storage rules.
+
+## Item use, actors and deployer filters
+
+`register_contraption_use(r, item, callback)` registers an item's use on any moving
+structure, beside blocks' own click handlers. Register it on both sides: the callback runs on
+the server, but a client only sends clicks on blocks with no use of their own (stone, a drill)
+for an item it knows. On a player's click on any moving block, train carriages included, before
+seats, train conductors and controls, addon interactions, Create's block uses and mounted menus
+open, Create asks the callback registered for the item in the main hand; the off hand is never
+asked. The click has already passed Create's reach and spectator checks.
+
+```rust
+use create::api::contraptions::{self as moving, ContraptionUse};
+
+fn use_pattern(host: &mut dyn ServerHost, q: &ContraptionUse<'_>) -> bool {
+    if q.player.entity().is_shift_key_down(host) != Some(true) {
+        return false;
+    }
+    let Some(actors) = moving::actors(host, q.contraption) else {
+        return false;
+    };
+    // Flood-fill the connected same-facing deployers from the clicked actor (at most 512).
+    let connected = connected_deployers(host, q, &actors);
+    let Some(applied) =
+        moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack))
+    else {
+        return false;
+    };
+    // Show `applied` in the action bar.
+    let _ = applied;
+    true
+}
+
+// In Hooks::register:
+moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
+```
+
+- The callback receives `ContraptionUse`: level, player, hand, the held `stack` (the item
+  registered for, with its components), the clicked block's `state` and `local` offset on the
+  structure, and a `ContraptionRef` for `actors` and `set_deployer_filters`. Return `true` to
+  consume the click and swing the hand; return `false` to let the click continue as if the
+  registration were absent. Only an item whose id is registered triggers it; an empty hand
+  does not. Sneaking and item components are read from the query and host (`EntityRef`'s
+  shift-key read, `ItemStack` components); the item is not consumed or changed.
+- `actors(host, contraption)` lists the structure's actors in the structure's order, each
+  with its `local` offset and block `state`: drills, saws, harvesters, ploughs, rollers,
+  deployers, redstone contacts, portable storage and fluid interfaces, lit campfires, and addon
+  blocks that act as one of these or are registered with `register_movement_behaviour`. This is
+  shorter than Java's `Contraption.getActors`, which also has, among others, seats,
+  contraption and train controls, funnels, bells, sliding doors, dispensers, droppers, basins,
+  blaze burners, fluid tanks, stabilized bearings and unlit campfires. It works on anchored structures (pistons, bearings, gantries,
+  pulleys, elevators, clocks...), carts and train carriages alike. `actors` returns `None`
+  when the structure is gone, outside the callback that handed out the reference, or inside
+  one of Create's own writes.
+- `set_deployer_filters(host, contraption, locals, filter)` sets the filter slot of every
+  carried deployer actor at an offset in `locals`, in one batch: `Some(stack)` sets the filter
+  to that item with its components without consuming anything or changing the hand, and
+  `None` or an empty stack clears it. Other offsets and blocks are ignored; it returns `Some` of
+  how many offsets named a carried deployer. `None` means nothing was changed: the stack can't be
+  saved, the structure is gone, or the call came outside the callback or inside one of Create's
+  own writes. The filter becomes the carried `Filter` block-entity data and the filter its
+  movement reads while riding (what an empty hand takes from moving storage must pass it, and a
+  held item that doesn't goes back into the storage, or drops, after its next use); when the
+  structure lands the standing deployer gets the filter in its block data and filter slot, with
+  `FilterShown` for its renderer. `FilterAmount` and `UpTo` are untouched. The structure's save
+  is marked and its clients told once for the batch.
+- A `ContraptionRef` is a copyable handle for the callback that handed it out only: a copy
+  kept after the callback names no structure (`actors` and `set_deployer_filters` return
+  `None`). `register_contraption_use` accepts item ids outside
+  `create:` and `minecraft:`, replaces an earlier callback for the same item, and drops a
+  callback that panics until the game restarts or the item is registered again, like the
+  other hooks in [the API guide](addon-api.md).
+
+Not exposed: Create's deployer movement behaviour as a blueprint/schematic printer (a moving
+deployer repeating a pattern), the schematicannon's printer and blueprint, the schematic
+table's pattern slot and source tracking, the clone tool and quill upload handler. The
+connected-deployer search is the addon's (using `actors`); this API only supplies the click
+hook, actor list and filter write bulk-applying a pattern schematic needs, as an addon doing
+the same in Java through `AbstractContraptionEntity` and `MovementContext` does.
 
 This is a server behaviour subset, not a virtual level, a saved per-actor data API,
 custom rendering, arbitrary active offsets, stalling or mounted kinetic networks.

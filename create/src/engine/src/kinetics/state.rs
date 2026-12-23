@@ -47,6 +47,8 @@ pub(super) struct KineticState {
     pub(super) lifecycle: Lifecycle,
     /// KineticBlockEntity.updateSpeed: attach on the next server tick.
     pub(super) update_speed: bool,
+    /// Saved with `NeedsSpeedUpdate`: cleared, it was to attach again on its next tick.
+    pub(super) saved_waiting: bool,
     /// `KineticBlockEntity.validationCountdown` ran out: the entity's next tick validates.
     pub(super) validate_pending: bool,
     pub(super) source: Option<[i32; 3]>,
@@ -71,6 +73,7 @@ impl Default for KineticState {
             net: None,
             lifecycle: Lifecycle::New,
             update_speed: true,
+            saved_waiting: false,
             validate_pending: false,
             source: None,
             reactivate_source: false,
@@ -97,7 +100,7 @@ pub struct SavedNetwork {
     pub added_capacity: f32,
 }
 /// KineticBlockEntity.write/read's persistent kinetic fields. Displayed speed is derived.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SavedKineticState {
     pub speed: f32,
     pub sequence: Option<(Context, f32)>,
