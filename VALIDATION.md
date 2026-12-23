@@ -255,6 +255,20 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
 
+## Packages from gauges of 0.2.7 (branch `fix/unpacking-old-gauges`), in game on Dev `814d486`
+
+Follow-up to #1408, played in survival at 20 health with a script. SP is single player, DS a server with a joined client.
+
+| Case | Result |
+| --- | --- |
+| A world made in 0.2.7 with crafter lines for a pickaxe, bucket, axe and shovel, slot covers on the unused crafters (SP) | all four go on; on #1408 all four stop with their package stuck |
+| Ten gauge lines to the made item, 3 times each, with and without covers (DS) | made; a grid set in the gauge's screen keeps its empty slots |
+| Repackager, frogports over a chain, packages by hand (DS) | made, every ingot and stick accounted for |
+| 27 packagers offered a package that doesn't fit a full 3x3x9 vault (DS, machine shared) | about 22 ms a tick, as before #1408; 41 ms on it |
+| 54 containers behind a packager (SP) | as before #1408 but for the basin, which takes several stacks of one item |
+
+Not played: the 0.2.7 world on a server, mechanical arms and belt funnels.
+
 ## Addon package unpacking (branch `feat/addon-package-unpacking`), in game on Dev `814d486`
 
 Played with a throwaway addon (`unpackprobe`, in `/work/.tmp/opencode/unpacking-probe`) in single-player creative on a
