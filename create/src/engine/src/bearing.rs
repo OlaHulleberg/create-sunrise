@@ -169,11 +169,112 @@ impl Turn {
         self.since = now;
         self.rpm = rpm;
     }
+
+    /// An addon hinge heads for `target` degrees (`create::api::contraptions::hinge::turn_to`):
+    /// from where it stands at `now`, the short way round, at `rpm` (a magnitude), as a sequenced
+    /// gearshift's turn does: its speed signed toward the target and its limit the degrees to
+    /// go, so it stops there by itself, on its clients too. Its angle is kept in `(-180, 180]`.
+    /// The signed speed it turns at, 0 when it is there or `rpm` is 0.
+    pub fn head_for(&mut self, now: i64, target: f32, rpm: f32) -> f32 {
+        self.rebase(now, 0.0);
+        self.angle = normalize_angle(self.angle);
+        let delta = shortest_turn(self.angle, target);
+        let signed = if delta == 0.0 || rpm == 0.0 {
+            0.0
+        } else {
+            rpm.abs().copysign(delta)
+        };
+        self.rpm = signed;
+        self.limit = Some(delta.abs());
+        signed
+    }
+}
+
+/// `angle` degrees brought into `(-180, 180]`, the same way round.
+pub fn normalize_angle(angle: f32) -> f32 {
+    let a = angle % 360.0;
+    let a = if a > 180.0 {
+        a - 360.0
+    } else if a <= -180.0 {
+        a + 360.0
+    } else {
+        a
+    };
+    // No negative zero.
+    a + 0.0
+}
+
+/// The turn from `from` to `to` degrees the short way round, in `(-180, 180]`: half a turn
+/// goes the positive way.
+pub fn shortest_turn(from: f32, to: f32) -> f32 {
+    normalize_angle(to - from)
+}
+
+/// What an addon hinge's structure keeps of its own (`create::api::contraptions::hinge`) beside
+/// a mechanical bearing's: the way its block faced as it assembled, which it turns about and
+/// lands by (an addon block has no Create state to read it from), and the signed speed it turns
+/// toward its target at while no actor holds it, so it goes on after a stall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hinge {
+    pub facing: crate::kinetics::Dir,
+    pub rpm: f32,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angles_normalize_into_a_half_turn_either_way() {
+        for (a, n) in [
+            (0.0, 0.0),
+            (-0.0, 0.0),
+            (180.0, 180.0),
+            (-180.0, 180.0),
+            (190.0, -170.0),
+            (-190.0, 170.0),
+            (360.0, 0.0),
+            (540.0, 180.0),
+            (-725.0, -5.0),
+        ] {
+            let got = normalize_angle(a);
+            assert_eq!(got, n, "{a}");
+            assert!(got.is_sign_positive() || got != 0.0, "{a}");
+        }
+        assert_eq!(shortest_turn(170.0, -170.0), 20.0);
+        assert_eq!(shortest_turn(-170.0, 170.0), -20.0);
+        assert_eq!(shortest_turn(0.0, 180.0), 180.0);
+        assert_eq!(shortest_turn(0.0, -180.0), 180.0);
+        assert_eq!(shortest_turn(10.0, 370.0), 0.0);
+    }
+
+    #[test]
+    fn a_hinge_heads_for_its_target_the_short_way_and_stops_there() {
+        let mut t = Turn::default();
+        // 10 rpm, 3 degrees a tick, 90 degrees to go.
+        assert_eq!(t.head_for(0, 90.0, 10.0), 10.0);
+        assert_eq!(t.limit, Some(90.0));
+        assert!((t.angle_at(10) - 30.0).abs() < 1e-4);
+        assert_eq!(t.angle_at(30), 90.0);
+        assert_eq!(t.angle_at(1000), 90.0, "holds there");
+        // Again on the way: from where it stands, the other way.
+        assert_eq!(t.head_for(10, -30.0, 20.0), -20.0);
+        assert!((t.angle - 30.0).abs() < 1e-4);
+        assert!((t.limit.unwrap() - 60.0).abs() < 1e-4);
+        assert!((t.angle_at(1000) + 30.0).abs() < 1e-4);
+        // Across the half turn: 170 to -170 is 20 the positive way.
+        let mut t = Turn {
+            angle: 170.0,
+            ..Default::default()
+        };
+        assert_eq!(t.head_for(0, -170.0, 10.0), 10.0);
+        assert_eq!(t.limit, Some(20.0));
+        assert_eq!(normalize_angle(t.angle_at(100)), -170.0);
+        // There already, or at no speed: it holds.
+        assert_eq!(t.head_for(100, 190.0, 10.0), 0.0);
+        assert_eq!(t.head_for(100, 0.0, 0.0), 0.0);
+        assert_eq!(t.angle_at(200), t.angle);
+    }
 
     #[test]
     fn stopping_a_turning_bearing_is_a_sign_change() {

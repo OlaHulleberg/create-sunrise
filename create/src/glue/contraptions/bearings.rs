@@ -544,7 +544,7 @@ fn disassemble_bearing(
 
 /// `MechanicalBearingBlockEntity.disassemble`: what the bearing at `pos`, which faced `facing` as
 /// it assembled, turns goes back, a windmill's at angle 0. False where it turns nothing.
-fn take_apart(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
+pub(super) fn take_apart(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
     let Some(w) = disassemble_bearing(lv, pos) else {
         return false;
     };
@@ -577,8 +577,10 @@ fn land(
     w: create_engine::world::Windmill,
     written: &HashSet<[i32; 3]>,
 ) {
+    // An addon hinge lands by the facing it kept: its block has no Create state to read.
+    let facing = w.hinge.map(|h| h.facing).or(facing);
     match (w.kind, facing) {
-        (BearingKind::Mechanical, Some(facing)) => {
+        (BearingKind::Mechanical | BearingKind::Hinge, Some(facing)) => {
             let quarter = contraption::quarter(w.turn.angle);
             put_back_turned(lv, pos, facing, quarter, w, written);
         }
@@ -843,6 +845,7 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         clockwise,
         kind: BearingKind::Windmill,
         extras,
+        hinge: None,
     };
     with_world(|world| {
         world.windmill_assembled(dim, pos, state, w);
@@ -862,8 +865,11 @@ fn show_windmill(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         draw::hide(lv, pos);
         return;
     };
-    let facing = super::create_info(lv.block(pos))
-        .and_then(|(_, i)| i.facing)
+    // An addon hinge turns about the facing it kept.
+    let facing = w
+        .hinge
+        .map(|h| h.facing)
+        .or_else(|| super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing))
         .unwrap_or(Dir::Up);
     draw::show_turn(lv, pos, &w.blocks, facing.axis(), w.turn);
 }
@@ -913,19 +919,38 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
     }
     let keys: Vec<[i32; 3]> =
         BEARING_CARRIED.with_borrow(|c| c.keys().filter(|k| k.0 == dim).map(|k| k.1).collect());
+    let now = lv.game_time();
     for pos in keys {
-        let facing = super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing);
         let Some(mut carried) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) else {
             continue;
         };
-        // The structure's turn, which the engine keeps for both kinds (`angle`).
-        let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
+        // The structure's turn, which the engine keeps for every kind (`angle`), and an addon
+        // hinge's facing, which it kept: its block has no Create state to read.
+        let (hinge_facing, turn) = with_world(|w| {
+            w.dims[dim]
+                .windmills
+                .get(&pos)
+                .map(|m| (m.hinge.map(|h| h.facing), m.turn))
+        })
+        .flatten()
+        .map_or((None, None), |(facing, turn)| (facing, Some(turn)));
+        let facing = match hinge_facing {
+            Some(facing) if super::hinge::is_block_at(lv, pos) => Some(facing),
+            Some(_) => None,
+            None => super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing),
+        };
         let (Some(facing), Some(turn)) = (facing, turn) else {
             actors::cancel_actors(lv, pos, &mut carried);
             continue;
         };
         let rpm = speed(dim, pos);
-        let deg = f64::from(turn.angle);
+        // A Create bearing's turn steps each tick at its block entity's turn; a hinge's is
+        // only set again when it is asked to turn or stalls, so it stands where it turned to.
+        let deg = if hinge_facing.is_some() {
+            f64::from(turn.angle_at(now))
+        } else {
+            f64::from(turn.angle)
+        };
         let was = carried.stalled;
         let stalled = actors::tick_turning_actors(lv, pos, &mut carried, pos, facing.axis(), deg);
         carried.stalled = stalled;
@@ -935,7 +960,13 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
             with_world(|w| {
                 if let Some(m) = w.dims[dim].windmills.get_mut(&pos) {
                     m.stalled = stalled;
-                    m.turn.rpm = if stalled { 0.0 } else { m.angular_speed(rpm) };
+                    let turning = if stalled { 0.0 } else { m.angular_speed(rpm) };
+                    if m.kind == BearingKind::Hinge {
+                        // Held where it stands, and on from there with what is left of its turn.
+                        m.turn.rebase(now, turning);
+                    } else {
+                        m.turn.rpm = turning;
+                    }
                 }
                 w.dims[dim].windmill_changes.push(pos);
             });
@@ -954,7 +985,10 @@ pub(super) fn take_turning(
     let dim = lv.dim;
     let now = lv.game_time();
     let w = with_world(|w| w.dims[dim].windmills.get(&pos).cloned()).flatten()?;
-    let facing = super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing)?;
+    let facing = w
+        .hinge
+        .map(|h| h.facing)
+        .or_else(|| super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing))?;
     let carried = BEARING_CARRIED
         .with_borrow(|c| c.get(&(dim, pos)).cloned())
         .unwrap_or_else(|| {
@@ -1079,6 +1113,7 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
             limit: sequence_limit(dim, pos, false),
         },
         stalled: false,
+        hinge: None,
     };
     with_world(|world| world.bearing_assembled(dim, pos, w));
     super::log::touch(dim, [pos]);
@@ -2296,6 +2331,30 @@ pub(super) fn gantries_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Co
     }
 }
 
+/// An addon hinge's own (`hinge`): the facing it kept and the signed speed it turns at.
+fn hinge_to_nbt(h: &bearing::Hinge) -> Compound {
+    Compound::from([
+        ("facing".into(), Tag::Int(h.facing.index())),
+        ("rpm".into(), Tag::Float(h.rpm.to_bits())),
+    ])
+}
+
+/// [`hinge_to_nbt`] read back: None for a damaged one.
+fn hinge_from_nbt(c: &Compound) -> Option<bearing::Hinge> {
+    let Some(Tag::Compound(h)) = c.get(&"hinge".into()) else {
+        return None;
+    };
+    let facing = match h.get(&"facing".into()) {
+        Some(Tag::Int(i)) => Dir::from_index(*i)?,
+        _ => return None,
+    };
+    let rpm = match h.get(&"rpm".into()) {
+        Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)).filter(|v| v.is_finite())?,
+        _ => return None,
+    };
+    Some(bearing::Hinge { facing, rpm })
+}
+
 pub(super) fn windmills_to_nbt(
     lv: &dyn Names,
     all: &[([i32; 3], create_engine::world::Windmill)],
@@ -2316,17 +2375,20 @@ pub(super) fn windmills_to_nbt(
                 // at the save's game time. A windmill's as much as a mechanical bearing's
                 // (`write` saves `Angle` for either). The game time is two words, low then high.
                 turn_numbers(&mut c, w.turn);
-                // Its kind of bearing (`isWindmill`) with its sails; the angle slot is the
-                // `turn` tag's now.
+                // Its kind of bearing: 0 windmill, 1 mechanical bearing, 2 addon hinge
+                // (`sails[3]`, an older save's `isWindmill` bool).
+                let kind = match w.kind {
+                    BearingKind::Windmill => 0,
+                    BearingKind::Mechanical => 1,
+                    BearingKind::Hinge => 2,
+                };
                 c.insert(
                     "sails".into(),
-                    Tag::IntArray(vec![
-                        w.sails as i32,
-                        i32::from(w.clockwise),
-                        0,
-                        i32::from(w.kind == BearingKind::Mechanical),
-                    ]),
+                    Tag::IntArray(vec![w.sails as i32, i32::from(w.clockwise), 0, kind]),
                 );
+                if let Some(h) = &w.hinge {
+                    c.insert("hinge".into(), Tag::Compound(hinge_to_nbt(h)));
+                }
                 Tag::Compound(c)
             })
             .collect(),
@@ -2636,14 +2698,15 @@ pub(super) fn windmills_from_nbt(
                 actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
             }
             let limit = super::saved_limit(c);
-            // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
-            // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the
-            // `Speed` its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
-            // `getSpeed`), until an `onSpeedChanged`.
-            let kind = if mechanical == 1 {
-                BearingKind::Mechanical
-            } else {
-                BearingKind::Windmill
+            // Which bearing it turns on (`isWindmill`), or an addon hinge (2) with the facing
+            // and speed it kept, which it needs. It turns on at the speed it was saved turning
+            // at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the `Speed`
+            // its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
+            // `getSpeed`), until an `onSpeedChanged`; a hinge's until it is asked again.
+            let (kind, hinge) = match mechanical {
+                1 => (BearingKind::Mechanical, None),
+                2 => (BearingKind::Hinge, Some(hinge_from_nbt(c)?)),
+                _ => (BearingKind::Windmill, None),
             };
             let turn = match saved_turn {
                 Some([angle, lo, hi, rpm]) => {
@@ -2672,6 +2735,7 @@ pub(super) fn windmills_from_nbt(
                     turn,
                     stalled: false,
                     extras: actors::extras_from_nbt(&*lv.host, c),
+                    hinge,
                 },
             ))
         })
@@ -3228,6 +3292,7 @@ mod nbt_tests {
                     },
                     stalled: false,
                     extras: Default::default(),
+                    hinge: None,
                 };
                 let tag = windmills_to_nbt(&lv, &[(key, saved.clone())]);
                 let Tag::List(list) = &tag else {
