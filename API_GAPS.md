@@ -401,7 +401,7 @@ API, and remove it once the API has it and the port uses it.
   pot's item is reached through the `ITEMS` capability, so a structure carries that. Its sherds are not reached, so a pot
   that rode lands plain, and drops as a plain one. Create carries the whole block entity
   ([`Contraption.java:707`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L707)).
-  Still to be asked of Sunrise.
+  Asked in sunrise-org/sunrise#8519.
 - **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
   `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and
   data read as nothing). Create's crafter, ejector and deployer are no `Clearable`, or clear their filter only, so they
