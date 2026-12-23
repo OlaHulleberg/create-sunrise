@@ -690,7 +690,9 @@ pub fn decode_seen(data: &[u8], resolve: impl Fn(&str) -> Option<Kind>) -> Optio
             },
         });
     }
-    (at == data.len()).then_some(fans)
+    let whole = at == data.len();
+    fans.retain(|f| crate::sane::place(f.pos) && crate::sane::finite([f.speed, f.current.max]));
+    whole.then_some(fans)
 }
 
 #[cfg(test)]

@@ -177,6 +177,7 @@ impl Hooks for Create {
                 if world::is_open() {
                     glue::items::refresh_item_groups(host);
                     glue::entity_data::arrive(host);
+                    glue::interaction::begin_tick();
                     glue::net::begin_tick(host, SUBSYSTEMS);
                 }
             }
@@ -401,6 +402,7 @@ impl Hooks for Create {
         glue::contraptions::log::tick_ended(&mut lv);
         glue::told::level_tick(&mut lv);
         glue::nearby::level_tick(&mut lv, SUBSYSTEMS);
+        glue::trains::send_coming(&mut lv);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {

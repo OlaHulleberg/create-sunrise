@@ -21,6 +21,8 @@ pub(super) struct Kept<V> {
     map: HashMap<Pos, V>,
     sizes: HashMap<Pos, usize>,
     bytes: usize,
+    /// Something was refused for room, and logged.
+    refused: bool,
 }
 
 impl<V> Default for Kept<V> {
@@ -29,6 +31,7 @@ impl<V> Default for Kept<V> {
             map: HashMap::new(),
             sizes: HashMap::new(),
             bytes: 0,
+            refused: false,
         }
     }
 }
@@ -47,6 +50,11 @@ impl<V> Kept<V> {
         let old = self.sizes.get(&pos).copied();
         let total = (self.bytes - old.unwrap_or(0)).saturating_add(bytes);
         if total > MAX_BYTES || (old.is_none() && self.map.len() >= MAX_PLACES) {
+            if !std::mem::replace(&mut self.refused, true) {
+                log::warn!(
+                    "create: the server tells of more machines of a kind than this client keeps, so some aren't shown"
+                );
+            }
             return false;
         }
         self.bytes = total;

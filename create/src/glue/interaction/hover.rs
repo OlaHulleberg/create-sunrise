@@ -13,12 +13,25 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::hover::{Entry, Facts, Hover, Piece, Stack, Target, asks, has_hovering, hover};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 pub(super) const CHANNEL: &str = "create:hover";
 /// The ticks between two questions about the same thing.
 const AGAIN: u32 = 5;
 /// How far from a player a block may be that they ask about.
 const RANGE: f64 = 64.0;
+/// The most of a player's questions answered in a tick; their client asks again for the rest.
+const MOST_A_TICK: u32 = 2;
+
+thread_local! {
+    /// The questions answered in this tick, by player.
+    static ANSWERED: RefCell<HashMap<u128, u32>> = RefCell::default();
+}
+
+/// The server tick starts.
+pub(crate) fn begin_tick() {
+    ANSWERED.with_borrow_mut(HashMap::clear);
+}
 
 // The server
 
@@ -126,6 +139,14 @@ pub(super) fn from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[
     let Some(target) = Target::decode(data) else {
         return;
     };
+    let answered = ANSWERED.with_borrow_mut(|a| {
+        let n = a.entry(player.uuid()).or_default();
+        *n += 1;
+        *n
+    });
+    if answered > MOST_A_TICK {
+        return;
+    }
     let told = match target {
         Target::Train(id) => with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == id)?;
@@ -315,6 +336,7 @@ mod tests {
     /// What the server answers `PLAYER` about `target`.
     fn answer(s: &mut TestServer, target: Target) -> Option<Hover> {
         s.sent.clear();
+        begin_tick();
         s.standing.push((PLAYER, POS.map(f64::from)));
         let player = crate::glue::player_of(s, PLAYER).unwrap();
         from_client(s, player, &target.encode());
@@ -323,6 +345,28 @@ mod tests {
         let (about, told) = Hover::decode(&data)?;
         assert_eq!(about, target);
         Some(told)
+    }
+
+    #[test]
+    fn a_player_is_answered_twice_a_tick() {
+        run(
+            "glue::interaction::hover::tests::a_player_is_answered_twice_a_tick",
+            &[(DEPLOYER, 0)],
+            &[],
+            |s| {
+                place(s, POS, DEPLOYER);
+                let target = Target::Block(POS);
+                assert!(answer(s, target).is_some());
+                let player = crate::glue::player_of(s, PLAYER).unwrap();
+                for _ in 0..5 {
+                    from_client(s, player, &target.encode());
+                }
+                assert_eq!(s.sent.len(), 1);
+                begin_tick();
+                from_client(s, player, &target.encode());
+                assert_eq!(s.sent.len(), 2);
+            },
+        );
     }
 
     #[test]

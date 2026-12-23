@@ -5984,8 +5984,8 @@ impl CreateWorld {
             || saved.length as usize > crate::belt::MAX_CHAIN_LENGTH
             || saved.index < 0
             || saved.index >= saved.length
-            || !crate::belt::in_world_bounds(pos)
-            || !crate::belt::in_world_bounds(saved.controller)
+            || !crate::sane::place(pos)
+            || !crate::sane::place(saved.controller)
         {
             return;
         }

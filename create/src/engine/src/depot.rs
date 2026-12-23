@@ -454,7 +454,9 @@ pub fn decode(mut d: &[u8]) -> Vec<Contents> {
             c.stacks
                 .push((s[0], String::from_utf8_lossy(&name).into_owned(), s[1]));
         }
-        out.push(c);
+        if crate::sane::place(c.pos) && crate::sane::finite([c.held.position, c.held.side_offset]) {
+            out.push(c);
+        }
     }
     out
 }

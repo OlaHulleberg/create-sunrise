@@ -24,6 +24,7 @@ use create_engine::Block;
 use create_engine::network::Place;
 use create_engine::trains::{Crash, Event, Motion, SignalState, WAY_TICKS, Way};
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
 pub const TRAIN_CHANNEL: &str = create_engine::trains::CHANNEL;
@@ -56,6 +57,11 @@ thread_local! {
     static SENT: RefCell<std::collections::HashMap<u32, Vec<usize>>> =
         RefCell::new(std::collections::HashMap::new());
     static CHANGES: RefCell<Changes> = RefCell::default();
+    /// The trains each player who came into a level is still to be sent whole, by level and player.
+    static COMING: RefCell<BTreeMap<(usize, u128), VecDeque<u32>>> =
+        const { RefCell::new(BTreeMap::new()) };
+    /// The levels whose trains were found to be more than a client keeps.
+    static OVER: RefCell<HashSet<usize>> = RefCell::default();
     /// The tick the trains last moved in.
     static MOVED: Cell<u64> = const { Cell::new(0) };
 }
@@ -157,6 +163,8 @@ impl Subsystem for Trains {
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
         CHANGES.take();
+        COMING.take();
+        OVER.take();
     }
 
     fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
@@ -697,25 +705,106 @@ fn send_level_trains(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
+    let ids = present(lv.dim);
+    let key = (lv.dim, player.uuid());
+    COMING.with_borrow_mut(|c| c.insert(key, ids.into()));
+    send_coming_to(&mut lv, player);
+}
+
+/// The trains in level `dim`. Logs once when they are more than its clients keep.
+fn present(dim: usize) -> Vec<u32> {
+    let (ids, blocks) = with_world(|w| {
+        let here = || w.railway.present_in(dim);
+        let blocks = here().flat_map(|t| &t.cars).map(Vec::len).sum::<usize>();
+        (here().map(|t| t.id).collect::<Vec<_>>(), blocks)
+    })
+    .unwrap_or_default();
+    if !create_engine::trains::keeps(ids.len(), blocks) && OVER.with_borrow_mut(|o| o.insert(dim)) {
+        log::warn!(
+            "create: {} trains of {blocks} blocks in {}: more than a client keeps, so players won't see all of them",
+            ids.len(),
+            level_id(dim).unwrap_or_default()
+        );
+    }
+    ids
+}
+
+/// The most trains and blocks of trains a player who came into a level is sent in a tick. A client
+/// takes only so much at once: 32 trains of 40,000 blocks in one tick disconnected it.
+const TRAINS_A_TICK: usize = 64;
+const BLOCKS_A_TICK: usize = 1 << 15;
+
+/// How many of the trains in `sizes` go in one tick: always one, whatever its size.
+fn in_one_tick(sizes: impl IntoIterator<Item = usize>) -> usize {
+    let mut blocks = 0;
+    let fits = |&(i, size): &(usize, usize)| {
+        blocks += size;
+        i == 0 || (i < TRAINS_A_TICK && blocks <= BLOCKS_A_TICK)
+    };
+    sizes.into_iter().enumerate().take_while(fits).count()
+}
+
+/// How many of `ids`, from the first, go in one tick.
+fn first_of(ids: &VecDeque<u32>) -> usize {
+    with_world(|w| {
+        let size = |id: &u32| {
+            let t = w.railway.trains.iter().find(|t| t.id == *id);
+            t.map_or(0, |t| t.cars.iter().map(Vec::len).sum())
+        };
+        in_one_tick(ids.iter().map(size))
+    })
+    .unwrap_or_default()
+}
+
+/// Sends `player` the next of the trains still to come.
+fn send_coming_to(lv: &mut ServerLevel<'_>, player: PlayerRef) {
+    let key = (lv.dim, player.uuid());
+    let Some(mut ids) = COMING.with_borrow_mut(|c| c.remove(&key)) else {
+        return;
+    };
+    let now: Vec<u32> = ids.drain(..first_of(&ids)).collect();
+    send_trains_to(lv, &[player], &now, true, false);
+    if !ids.is_empty() {
+        COMING.with_borrow_mut(|c| c.insert(key, ids));
+    }
+}
+
+/// The level's tick ends: who is still to be sent trains of it gets the next ones.
+pub(crate) fn send_coming(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let ids: Vec<u32> =
-        with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-    send_trains_to(&mut lv, &[player], &ids, true, false);
+    let waiting: Vec<u128> = COMING.with_borrow(|c| {
+        let here = c.range((dim, 0)..=(dim, u128::MAX));
+        here.map(|((_, player), _)| *player).collect()
+    });
+    if waiting.is_empty() {
+        return;
+    }
+    let players = lv.players();
+    for uuid in waiting {
+        match players.iter().find(|p| p.uuid() == uuid) {
+            Some(&player) => send_coming_to(lv, player),
+            None => COMING.with_borrow_mut(|c| {
+                c.remove(&(dim, uuid));
+            }),
+        }
+    }
 }
 
 /// Sends every train in the players' level, for a load that put trains back after a player
 /// joined.
 pub fn send_all_trains(lv: &mut ServerLevel<'_>) {
-    let players = lv.players();
-    let dim = lv.dim;
-    let ids: Vec<u32> =
-        with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-    send_trains_to(lv, &players, &ids, true, true);
+    let ids = present(lv.dim);
+    send_trains(lv, &ids, true);
 }
 
 /// Tells `player`, who came to track train `id`, where it is and how it moves.
 pub fn send_motion(lv: &mut ServerLevel<'_>, player: PlayerRef, id: u32) {
-    send_trains_to(lv, &[player], &[id], false, false);
+    let key = (lv.dim, player.uuid());
+    let coming = COMING.with_borrow_mut(|c| {
+        let ids = c.get_mut(&key)?;
+        ids.remove(ids.iter().position(|i| *i == id)?)
+    });
+    send_trains_to(lv, &[player], &[id], coming.is_some(), false);
 }
 
 /// Tells `player`, who no longer tracks train `id`, that it is nowhere they see.
@@ -741,7 +830,20 @@ fn send_where(lv: &mut ServerLevel<'_>, players: &[PlayerRef], m: &Motion) {
 /// clients that don't know them yet; else to the players who track one of their carriages.
 pub fn send_trains(lv: &mut ServerLevel<'_>, ids: &[u32], full: bool) {
     let players = lv.players();
-    send_trains_to(lv, &players, ids, full, true);
+    let all: VecDeque<u32> = ids.iter().copied().collect();
+    if !full || first_of(&all) == ids.len() {
+        return send_trains_to(lv, &players, ids, full, true);
+    }
+    // Too many for one tick.
+    send_trains_to(lv, &[], ids, true, true);
+    for player in players {
+        let key = (lv.dim, player.uuid());
+        COMING.with_borrow_mut(|c| {
+            let coming = c.entry(key).or_default();
+            coming.retain(|id| !ids.contains(id));
+            coming.extend(ids);
+        });
+    }
 }
 
 fn send_trains_to(
@@ -1928,6 +2030,70 @@ mod tests {
                 s.online = vec![1];
                 let player = s.player(1).unwrap();
                 super::Trains.player_joined(s, player);
+            },
+        );
+    }
+
+    #[test]
+    fn a_tick_s_trains_are_bounded_and_never_none() {
+        use super::{BLOCKS_A_TICK, TRAINS_A_TICK, in_one_tick};
+        assert_eq!(in_one_tick([]), 0);
+        assert_eq!(in_one_tick([10; 3]), 3);
+        assert_eq!(in_one_tick([1; 200]), TRAINS_A_TICK);
+        assert_eq!(in_one_tick([BLOCKS_A_TICK * 3, 1]), 1);
+        assert_eq!(in_one_tick([BLOCKS_A_TICK / 2; 5]), 2);
+    }
+
+    /// A player who comes into a level of many trains is sent each once, over several ticks, and
+    /// one they come to track at once.
+    #[test]
+    fn many_trains_come_over_several_ticks() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::{TRAINS_A_TICK, send_coming, send_level_trains, send_motion};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::trains::Motion;
+        isolated_assembly(
+            "glue::trains::railway::tests::many_trains_come_over_several_ticks",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                s.join(1);
+                s.online = vec![1];
+                with_test_world(world, || {
+                    const TRAINS: usize = 2 * TRAINS_A_TICK + 5;
+                    let ids: Vec<u32> = (0..TRAINS).map(|_| straight(0.0)).collect();
+                    let present = with_world(|w| w.railway.present_in(0).count());
+                    assert_eq!(present, Some(TRAINS));
+                    let whole = |s: &mut TestServer| -> Vec<u32> {
+                        std::mem::take(&mut s.sent)
+                            .iter()
+                            .filter(|m| m.1 == super::TRAIN_CHANNEL)
+                            .map(|m| Motion::decode(&m.2).unwrap())
+                            .filter(|m| m.blocks.is_some())
+                            .map(|m| m.id)
+                            .collect()
+                    };
+                    let player = crate::glue::player_of(&s, 1).unwrap();
+                    send_level_trains(&mut s, player);
+                    let mut all = whole(&mut s);
+                    assert_eq!(all.len(), TRAINS_A_TICK);
+                    send_motion(&mut s.level(), player, ids[TRAINS - 1]);
+                    let tracked = whole(&mut s);
+                    assert_eq!(tracked, [ids[TRAINS - 1]]);
+                    all.extend(tracked);
+                    send_coming(&mut s.level());
+                    let next = whole(&mut s);
+                    assert_eq!(next.len(), TRAINS_A_TICK);
+                    all.extend(next);
+                    send_coming(&mut s.level());
+                    all.extend(whole(&mut s));
+                    send_coming(&mut s.level());
+                    assert!(whole(&mut s).is_empty());
+                    let mut want = ids.clone();
+                    want.sort_unstable();
+                    all.sort_unstable();
+                    assert_eq!(all, want);
+                });
             },
         );
     }
