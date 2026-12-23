@@ -16456,9 +16456,11 @@ this change before the review:
 - **`/clone … move` of the last link to the Nether and back.** Owner and lock stay; broken there, the network ends. The same on main; at first they were lost.
 - **Portals.** A train with the last link through a Nether portal, taken apart and put together there, and back; a cart with one into the
   Nether. Owner and lock stay all the way, and the network ends with the link.
-- **An explosion** and **a schematicannon** printing stone over the last link end the network. A link printed over a link keeps it. **A piston**
+- **An explosion** and **a schematicannon** printing stone over the last link end the network. A turned link printed over the link keeps it. **A piston**
   can't push a link; with its support pushed away the link stays, and so does the network.
-- **By hand.** A requester takes 3 iron of 40, then the last link is broken: the network is gone.
+- **By hand.** A requester takes 3 iron of 40, then the last link is broken: the network is gone. With both
+  players online (server), Bob then places a link tuned to it: the network is his and unlocked.
+- **`/clone`** with a save sent at once keeps the network; another network's link cloned over the last link ends it (server, one player).
 - **A repaired 0.2.0 block** (server, one player). The player goes away at once after coming to the chunk: repaired again at the next visit
   2 of 2 times at first, 0 of 2 now.
 
