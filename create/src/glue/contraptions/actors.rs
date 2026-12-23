@@ -564,6 +564,32 @@ fn take_container(
     })
 }
 
+const POT: &str = "minecraft:decorated_pot";
+
+fn is_pot(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.block_name(pos).as_deref() == Some(POT)
+}
+
+/// The stack taken out of a decorated pot at `pos`. The API shows no block entity for one, only
+/// its item handler.
+pub(super) fn take_pot(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Slots> {
+    if !is_pot(lv, pos) {
+        return None;
+    }
+    let kind = create_engine::mounted_menu::Storage::Simple;
+    let slots = take_container(lv, pos, kind, true).ok()?.slots;
+    slots.iter().any(Option::is_some).then_some(slots)
+}
+
+/// `slots` of [`take_pot`] back into the pot at `pos`; the stacks it refused.
+pub(super) fn put_pot(lv: &mut ServerLevel<'_>, pos: [i32; 3], slots: Slots) -> Vec<ItemStack> {
+    if !is_pot(lv, pos) {
+        return slots.into_iter().flatten().collect();
+    }
+    let kind = create_engine::mounted_menu::Storage::Simple;
+    restore_storage_to(lv, StorageTarget::Container(pos, kind, true), slots)
+}
+
 /// The indices of `items` (the container's handler as reached at `pos`) that are the slots of
 /// the block at `pos` itself, by its own slot number (`ResourceHandler::backing`): half of a
 /// double chest, which the handler shows whole. A handler that names no backing is all its own.
@@ -1958,6 +1984,8 @@ fn take_block_data(
                 out.engine = (!engine.is_empty()).then_some(engine);
             }
         }
+    } else if let Some(slots) = take_pot(lv, pos) {
+        out.slots = slots;
     }
     // Its rest is read anew where it lands, so it goes along even with nothing saved.
     if block == Some(Block::RopePulley) {
@@ -2145,6 +2173,8 @@ trait HeldRelease<T> {
     /// Merges `own` into `entity`, the block entity of the `block` at `p`, and reads it as it
     /// loads.
     fn merge_own(&mut self, p: [i32; 3], entity: Self::Entity, block: Block, own: &Compound);
+    /// Puts the stack a decorated pot held into the one at `p`; what it refused.
+    fn restore_pot(&mut self, p: [i32; 3], slots: Vec<Option<T>>) -> Vec<T>;
     /// Writes `slots` into the slots of `entity`; the stacks it refused.
     fn restore_slots(&mut self, entity: Self::Entity, slots: Vec<Option<T>>) -> Vec<T>;
 }
@@ -2269,6 +2299,10 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
             let hangs = super::lifts::hanging_rope(lv, p);
             super::draw::set_pulley_rest(lv, p, hangs);
         }
+    }
+
+    fn restore_pot(&mut self, p: [i32; 3], slots: Slots) -> Vec<ItemStack> {
+        put_pot(&mut *self.0, p, slots)
     }
 
     fn restore_slots(
@@ -2414,6 +2448,8 @@ fn release_held_data<T>(
         let left = if let Some(e) = entity.filter(|e| back.is_some() && world.is_create_entity(*e))
         {
             world.restore_slots(e, data.slots)
+        } else if was_placed && data.block.is_none() {
+            world.restore_pot(p, data.slots)
         } else {
             data.slots.into_iter().flatten().collect()
         };
@@ -6529,6 +6565,10 @@ mod tests {
             self.merged_at.push(p);
         }
 
+        fn restore_pot(&mut self, _: [i32; 3], slots: Vec<Option<Stack>>) -> Vec<Stack> {
+            slots.into_iter().flatten().collect()
+        }
+
         fn restore_slots(&mut self, (p, _): Self::Entity, slots: Vec<Option<Stack>>) -> Vec<Stack> {
             self.restores += 1;
             let left = rejected_slots(&slots, slots.len(), identical);
@@ -7826,6 +7866,33 @@ mod tests {
                     assert_eq!(stored[299], Some(stack.clone()));
                     assert!(restore_storage(&mut s.level(), pos, stored.slots).is_empty());
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_decorated_pot_rides_with_its_stack() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_decorated_pot_rides_with_its_stack",
+            || {
+                let (key, from, to) = ([5, 64, 5], [5, 64, 5], [9, 64, 5]);
+                let pot = [(POT, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &pot, |r| {
+                    r.block_key(POT);
+                });
+                let stack = s.pot(from, 3);
+                s.pot(to, 0);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    carry_storage(&mut lv, key, from, &[([0, 0, 0], 0)]);
+                    assert_eq!(take_pot(&mut lv, from), None, "it would spill");
+                    release_held(&mut lv, key, |_| to, |_| true);
+                    assert_eq!(take_pot(&mut lv, to), Some(vec![stack]));
+                });
+                assert!(s.dropped.is_empty());
             },
         );
     }

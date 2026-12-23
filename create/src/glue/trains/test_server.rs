@@ -460,6 +460,8 @@ pub(in crate::glue) struct TestServer {
     entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
+    /// Cells whose block entity the host doesn't show ([`Self::pot`]).
+    hidden_entities: HashSet<[i32; 3]>,
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
@@ -665,6 +667,7 @@ impl TestServer {
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
+            hidden_entities: HashSet::new(),
             whole_transactions: false,
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
@@ -1142,6 +1145,17 @@ impl TestServer {
             .as_mut()
             .unwrap()
             .slots[0] = Some(stack.clone());
+        stack
+    }
+
+    /// A decorated pot with `count` diamonds, which has an item handler but shows no block entity.
+    pub(in crate::glue) fn pot(&mut self, pos: [i32; 3], count: u32) -> Option<ItemStack> {
+        self.place(pos, "minecraft:decorated_pot");
+        let item = self.item_key(&Identifier::parse(DIAMOND).unwrap()).unwrap();
+        let stack = ItemStack::new(item, count);
+        let entity = self.fake.level.block_entity(pos).with_items(1);
+        entity.items.as_mut().unwrap().slots[0] = stack.clone();
+        self.hidden_entities.insert(pos);
         stack
     }
 
@@ -2658,6 +2672,9 @@ impl BlockStatesBackend for TestServer {
 
 impl BlockEntitiesHost for TestServer {
     fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+        if self.hidden_entities.contains(&pos) {
+            return None;
+        }
         BlockEntitiesHost::block_entity(&self.fake, level, pos)
     }
 }
