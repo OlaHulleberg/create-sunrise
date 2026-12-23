@@ -403,6 +403,7 @@ impl Subsystem for Trains {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        super::changes::land_left(lv);
         run_trains(lv);
         apply_changes(lv);
         super::actors::tick(lv);

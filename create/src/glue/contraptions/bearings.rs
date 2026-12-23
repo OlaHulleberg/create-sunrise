@@ -2038,7 +2038,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         super::poles::is_stock_pole_aligned(state, facing.axis())
             .then(|| super::poles::empty_sleeve_state(lv, p, facing.axis()))
             .flatten()
-            .unwrap_or_else(|| super::emptied(lv, p, air))
+            .unwrap_or_else(|| super::emptied_at(lv, p, air))
     });
     super::drop_refused_for(
         lv,

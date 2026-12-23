@@ -96,7 +96,7 @@ pub struct Log<T, R> {
     columns: BTreeMap<Column, Left<T, R>>,
     /// The last change each column has that has any, on disk or not.
     names: HashMap<Column, i64>,
-    /// The changes to several columns the log on disk hasn't got.
+    /// The changes to several columns and those of trains that the log on disk hasn't got.
     unfiled: BTreeSet<i64>,
 }
 
@@ -135,17 +135,15 @@ impl<T, R> Log<T, R> {
                 let left = self.columns.entry(*c).or_default();
                 left.shared.insert(id, columns.len() as i64);
             }
+        }
+        if columns.len() > 1 || change.names.iter().any(|n| *n > 0) {
             self.unfiled.insert(id);
         }
     }
 
-    /// `name` goes with the last change to each of `columns`.
-    pub fn named(&mut self, columns: impl IntoIterator<Item = Column>, name: i64) {
-        for c in columns {
-            if let Some(left) = self.columns.get_mut(&c) {
-                left.names.insert((left.last(), name));
-            }
-        }
+    /// Whether the log on disk lacks a change to several columns or one of a train.
+    pub fn is_unfiled(&self) -> bool {
+        !self.unfiled.is_empty()
     }
 
     /// What is at `cells` is written with something the log knows nothing of.
@@ -220,6 +218,26 @@ impl<T, R> Log<T, R> {
     pub fn read(&mut self, column: Column, mut left: Left<T, R>) {
         left.unread = true;
         self.columns.insert(column, left);
+    }
+
+    /// Column `column` is to be looked at like those read back, though the log may have nothing of
+    /// it.
+    pub fn expect(&mut self, column: Column) {
+        self.columns.entry(column).or_insert_with(|| Left {
+            unread: true,
+            ..Left::default()
+        });
+    }
+
+    /// The last change column `column`, on disk naming the changes `trains` of trains, has by
+    /// those: an older version names them there and not as its last.
+    pub fn last_by_trains(&self, column: Column, trains: &[i64]) -> i64 {
+        let names = self.columns.get(&column).map(|left| &left.names);
+        let has = names
+            .into_iter()
+            .flatten()
+            .filter(|n| trains.contains(&n.1));
+        has.map(|n| n.0).max().unwrap_or(0)
     }
 
     /// The columns read back that weren't compared with the log yet.
@@ -470,13 +488,41 @@ mod tests {
     #[test]
     fn names_go_with_the_change_and_forgotten_cells_don_t() {
         let mut log = Log::default();
-        log.changed(5, change(&[(IN_A, "air"), (IN_B, "x")]));
-        log.named([A, [9, 9]], 3);
+        let of_train = |cells| Change {
+            names: BTreeSet::from([3]),
+            ..change(cells)
+        };
+        log.changed(5, of_train(&[(IN_A, "air"), (IN_B, "x")]));
         log.forget([IN_A, [500, 0, 0]]);
-        // The other file has the change named 3, whatever the columns on disk have.
+        // The railway's file has the change named 3, whatever the columns on disk have.
         let (torn, _) = opened(&log, &[(A, 0), (B, 0)]);
         assert!(torn[&A].cells.is_empty());
         assert_eq!(torn[&A].names, BTreeSet::from([(5, 3)]));
         assert!(!opened(&log, &[(A, 5), (B, 0)]).0.contains_key(&A));
+        assert_eq!(log.last_by_trains(A, &[2, 3]), 5);
+        assert_eq!(log.last_by_trains(A, &[2]), 0);
+        // One to a single column goes with the railway's file too.
+        log.filed();
+        assert!(!log.is_unfiled());
+        log.changed(6, of_train(&[(IN_A, "x")]));
+        assert!(log.is_unfiled());
+    }
+
+    #[test]
+    fn a_column_expected_is_unread_until_it_was_looked_at() {
+        let mut log = Log::default();
+        log.changed(5, change(&[(IN_A, "air"), (IN_B, "x")]));
+        let mut next = reopened(&log);
+        next.expect(A);
+        next.expect([7, 7]);
+        assert_eq!(next.unread(), [A, B, [7, 7]]);
+        let on_disk = BTreeMap::from([(A, 0), (B, 5), ([7, 7], 0)]);
+        let (torn, left_out) = next.compare(&on_disk);
+        assert_eq!(
+            torn.keys().collect::<Vec<_>>(),
+            [&A],
+            "it keeps what it had"
+        );
+        assert!(!left_out && next.unread().is_empty());
     }
 }

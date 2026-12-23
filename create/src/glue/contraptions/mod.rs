@@ -1615,17 +1615,20 @@ pub(crate) fn remove_cells(
     air: BlockState,
     standing: &HashSet<[i32; 3]>,
 ) -> HashSet<[i32; 3]> {
-    remove_cells_leaving(lv, cells, standing, |lv, p, _| emptied(lv, p, air))
+    remove_cells_leaving(lv, cells, standing, |lv, p, _| emptied_at(lv, p, air))
 }
 
 /// What a structure leaves at `p`: the water a waterlogged block stood in, or `air`.
-pub(crate) fn emptied(lv: &ServerLevel<'_>, p: [i32; 3], air: BlockState) -> BlockState {
-    let wet = lv.block_state(p).is_some_and(|s| {
-        let states = lv.host.block_states();
-        let wet = s.property(&states, "waterlogged");
-        matches!(wet, Ok(Some(v)) if v == "true")
-    });
-    wet.then(|| lv.host.block_state_id("minecraft:water"))
+pub(crate) fn emptied_at(lv: &ServerLevel<'_>, p: [i32; 3], air: BlockState) -> BlockState {
+    lv.block_state(p).map_or(air, |s| emptied(lv, s, air))
+}
+
+/// What a structure leaves in place of `state`.
+pub(crate) fn emptied(lv: &ServerLevel<'_>, state: BlockState, air: BlockState) -> BlockState {
+    let states = lv.host.block_states();
+    let wet = state.property(&states, "waterlogged");
+    matches!(wet, Ok(Some(v)) if v == "true")
+        .then(|| lv.host.block_state_id("minecraft:water"))
         .flatten()
         .unwrap_or(air)
 }

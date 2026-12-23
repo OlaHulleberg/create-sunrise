@@ -414,7 +414,10 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
             let schedule = (has_schedule, lies);
             changes::gave_back(lv, train, lands, columns, pos, schedule, waiting);
         }
-        None => changes::mobs_wait_unrecorded(dim, waiting, &lands),
+        None => {
+            changes::mobs_wait_unrecorded(dim, waiting, &lands);
+            crate::glue::contraptions::log::publish_landed(lv);
+        }
     }
     true
 }
@@ -466,8 +469,6 @@ pub(super) fn land(lv: &mut ServerLevel<'_>, t: &TrainOnTrack, lands: &[Landing]
             }
         }
     }
-    // The game may write the columns before this tick ends, with the change named as in them.
-    crate::glue::contraptions::log::publish_landed(lv);
 }
 
 /// Whether the station is in assembly mode.
@@ -1624,7 +1625,7 @@ pub(super) mod tests {
     pub(in crate::glue::trains) const SIGN: &str = "minecraft:oak_sign";
     pub(in crate::glue::trains) const PLACARD: &str = "create:placard";
     const HATCH: &str = "create:item_hatch";
-    const COPYCAT: &str = "create:copycat_panel";
+    const COPYCAT: &str = "create:copycat_panel[facing=up,waterlogged=false]";
     pub(in crate::glue::trains) const SIGN_AT: [i32; 3] = [15, 67, 0];
     const CLOTH: &str = "create:white_table_cloth";
     pub(in crate::glue::trains) const KEPT: [([i32; 3], &str, Block); 4] = [
@@ -1638,6 +1639,14 @@ pub(super) mod tests {
     static OWN_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
         std::sync::OnceLock::new();
 
+    pub(in crate::glue::trains) fn sign_kind() -> crate::platform::BlockEntityTypeKey {
+        *SIGN_KIND.get().unwrap()
+    }
+
+    pub(in crate::glue::trains) fn own_kind() -> crate::platform::BlockEntityTypeKey {
+        *OWN_KIND.get().unwrap()
+    }
+
     pub(in crate::glue::trains) fn sign_text() -> Compound {
         Compound::from([("front_text".into(), Tag::String("Platform 9".into()))])
     }
@@ -1645,6 +1654,8 @@ pub(super) mod tests {
     /// What the subsystems keep for each block of [`KEPT`], as a structure takes it.
     pub(in crate::glue::trains) fn kept(i: usize) -> Compound {
         let stack = || Tag::Compound(diamonds(1));
+        let mut stone = diamonds(1);
+        stone.insert("id".into(), Tag::String("minecraft:stone".into()));
         match i {
             0 => Compound::from([("PlacardItem".into(), stack())]),
             1 => Compound::from([("HatchFilter".into(), stack())]),
@@ -1654,7 +1665,7 @@ pub(super) mod tests {
                     "CopycatMaterial".into(),
                     Tag::String("minecraft:stone".into()),
                 ),
-                ("CopycatItem".into(), stack()),
+                ("CopycatItem".into(), Tag::Compound(stone)),
             ]),
         }
     }
@@ -1693,7 +1704,7 @@ pub(super) mod tests {
                 (COPYCAT, 0),
                 (CLOTH, 0),
             ],
-            &["create:schedule"],
+            &["create:schedule", "minecraft:stone"],
             |r| {
                 crate::glue::persist::register(r);
                 r.block_key(SIGN);
@@ -1771,7 +1782,7 @@ pub(super) mod tests {
 
                     assert!(disassemble(&mut lv, TARGET.station, None));
                     for (i, (p, name, _)) in KEPT.into_iter().enumerate() {
-                        assert_eq!(lv.block_name(p).as_deref(), Some(name));
+                        assert_eq!(lv.block_name(p).as_deref(), Some(states::split(name).0));
                         assert_eq!(take_kept(&mut lv)[i], kept(i), "{name}");
                         give_kept(&mut lv);
                     }
