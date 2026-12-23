@@ -16193,7 +16193,7 @@ with the same block id and reach one storage kind:
   snapshot/save/landing, matching and tests; `contraptions/actors.rs`, `interface.rs`,
   `trains/cargo.rs`, `carts.rs` and `test_server.rs` wire carrying, interface scope, cart/train
   persistence and the game's saved `fluids` reload; `glue/addon_calls.rs` has
-  `Role::FluidFilter`. Docs `docs/addon-fuel-docking.md` (compiled guide example with
+  `Role::FluidFilter`. Docs `docs/addon-mounted-fluids.md` (compiled guide example with
   `std::array::from_fn` and captured `block_key`), `docs/addon-api.md` §20/table/interface notes
   and `docs/addon-contraptions.md` document the API; `API_GAPS.md` keeps only the Sunrise
   standing `block_fluids` validity-callback gap. The previous draft's standalone fuel-only API
@@ -16210,7 +16210,7 @@ Checks on this worktree off `origin/main` `045221bb` (Linux x86_64, Rust 1.99.1;
 | `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2143 + 1 passed |
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
 | `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; 3674 data overlays, 726 verified item definitions and 451 visual assets; registry check clean |
-| throwaway check crate | `cargo +1.99.1 check` against this branch, including the exact `docs/addon-fuel-docking.md` example | Pass |
+| throwaway check crate | `cargo +1.99.1 check` against this branch, including the exact `docs/addon-mounted-fluids.md` example | Pass |
 
 Single player creative, world `FuelProbeSP`, client on the ports profile (build
 `native-814d486-b419c3fff820`) with a throwaway `fuelprobe` mod (not committed; files in

@@ -281,8 +281,8 @@ fn dir_of(v: [i32; 3]) -> Option<Dir> {
 /// block facing them (`PortableStorageInterfaceMovement.visitNewPosition`, `findInterface`,
 /// `tick`).
 pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
-    use crate::glue::contraptions::fuel;
-    use create_engine::fuel::Interface;
+    use crate::glue::contraptions::mounted_fluids;
+    use create_engine::mounted_fluids::Interface;
     let dim = lv.dim;
     // Each slow carriage's interfaces: carriage key, world position of the block's centre,
     // facing, and which interface block it is.
@@ -307,7 +307,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                             };
                             let interface = if fluid {
                                 super::car_state(*s)
-                                    .map(|st| fuel::interface_of_state(host, st, true))
+                                    .map(|st| mounted_fluids::interface_of_state(host, st, true))
                                     .unwrap_or(Interface::FLUID)
                             } else {
                                 Interface::ITEM
@@ -382,7 +382,7 @@ fn stationary_interface(
     lv: &ServerLevel<'_>,
     centre: [f64; 3],
     facing: Dir,
-    interface: create_engine::fuel::Interface,
+    interface: create_engine::mounted_fluids::Interface,
 ) -> Option<([i32; 3], f32)> {
     let f = facing.offset();
     let ahead: [i32; 3] = std::array::from_fn(|a| {
@@ -401,7 +401,7 @@ fn stationary_interface(
             return None;
         }
         let stationary =
-            crate::glue::contraptions::fuel::interface_of_state(&*lv.host, state, fluid);
+            crate::glue::contraptions::mounted_fluids::interface_of_state(&*lv.host, state, fluid);
         if stationary != interface {
             return None;
         }
@@ -746,7 +746,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            create_engine::fuel::Interface::FLUID,
+                            create_engine::mounted_fluids::Interface::FLUID,
                         )
                         .unwrap();
                         assert_eq!(p, fluid);
@@ -757,7 +757,7 @@ mod tests {
                                 &lv,
                                 centre,
                                 Dir::South,
-                                create_engine::fuel::Interface::ITEM
+                                create_engine::mounted_fluids::Interface::ITEM
                             ),
                             None
                         );
@@ -770,7 +770,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            create_engine::fuel::Interface::FLUID
+                            create_engine::mounted_fluids::Interface::FLUID
                         ),
                         None
                     );
@@ -779,7 +779,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            create_engine::fuel::Interface::ITEM
+                            create_engine::mounted_fluids::Interface::ITEM
                         )
                         .map(|f| f.0),
                         Some(item)
@@ -815,7 +815,7 @@ mod tests {
                             &lv,
                             centre,
                             Dir::South,
-                            create_engine::fuel::Interface::FLUID
+                            create_engine::mounted_fluids::Interface::FLUID
                         )
                         .map(|f| f.0),
                         Some(far)
@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn a_fuel_tank_survives_a_trains_save_and_load() {
         use crate::glue::contraptions::actors as a;
-        use crate::glue::contraptions::fuel::fixture::{self, TANK, with_server};
+        use crate::glue::contraptions::mounted_fluids::fixture::{self, TANK, with_server};
         use crate::glue::world::with_test_world;
         use create_engine::tank::Fluid;
 
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn a_default_kind_tank_is_read_by_a_trains_fluid_condition() {
         use crate::glue::contraptions::actors as a;
-        use crate::glue::contraptions::fuel::fixture::{self, DEFAULT_TANK, with_server};
+        use crate::glue::contraptions::mounted_fluids::fixture::{self, DEFAULT_TANK, with_server};
         use crate::glue::world::with_test_world;
         use create_engine::tank::Fluid;
 

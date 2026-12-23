@@ -20,7 +20,7 @@ use crate::platform::{
     BlockState, Compound, FLUIDS, FluidResource, FluidStack, Host, ResourceHandler, Tag,
 };
 use create_engine::Block;
-use create_engine::fuel::{DEFAULT_KIND, Interface, MountedTank};
+use create_engine::mounted_fluids::{DEFAULT_KIND, Interface, MountedTank};
 use create_engine::tank::{Fluid, Tank};
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -597,14 +597,12 @@ pub(in crate::glue) mod fixture {
     pub(in crate::glue) const DEFAULT_TANK: &str = "example:tank";
     pub(in crate::glue) const TWO_TANK: &str = "example:two_tank";
     pub(in crate::glue) const FUEL_KIND: &str = "example:fuel";
-    pub(crate) const IFACE: &str = "example:portable_fuel_interface";
-    pub(crate) const IFACE_NORTH: &str =
-        "example:portable_fuel_interface[facing=north,powered=false]";
-    pub(crate) const IFACE_SOUTH: &str =
-        "example:portable_fuel_interface[facing=south,powered=false]";
-    pub(crate) const IFACE2: &str = "example:fuel_interface_two";
-    pub(crate) const IFACE2_NORTH: &str = "example:fuel_interface_two[facing=north,powered=false]";
-    pub(crate) const IFACE2_SOUTH: &str = "example:fuel_interface_two[facing=south,powered=false]";
+    pub(crate) const IFACE: &str = "example:docking_port";
+    pub(crate) const IFACE_NORTH: &str = "example:docking_port[facing=north,powered=false]";
+    pub(crate) const IFACE_SOUTH: &str = "example:docking_port[facing=south,powered=false]";
+    pub(crate) const IFACE2: &str = "example:docking_port_two";
+    pub(crate) const IFACE2_NORTH: &str = "example:docking_port_two[facing=north,powered=false]";
+    pub(crate) const IFACE2_SOUTH: &str = "example:docking_port_two[facing=south,powered=false]";
     pub(crate) const NOT_FLUID: &str = "example:not_fluid";
     pub(crate) const NOT_FLUID_NORTH: &str = "example:not_fluid[facing=north,powered=false]";
     pub(crate) const CREATE_PFI_NORTH: &str =
@@ -700,7 +698,7 @@ pub(in crate::glue) mod fixture {
 
             let iface = r.block_key(IFACE);
             let iface_kind = r
-                .block_entity_type("example:portable_fuel_interface")
+                .block_entity_type("example:docking_port")
                 .blocks(&[IFACE])
                 .build();
             assert!(
@@ -724,7 +722,7 @@ pub(in crate::glue) mod fixture {
 
             let _ = r.block_key(IFACE2);
             let iface2_kind = r
-                .block_entity_type("example:fuel_interface_two")
+                .block_entity_type("example:docking_port_two")
                 .blocks(&[IFACE2])
                 .build();
             assert!(
@@ -991,7 +989,7 @@ mod tests {
     use crate::platform::testing::FakeHost;
 
     const TANK: &str = "example:fuel_tank";
-    const INTERFACE: &str = "example:portable_fuel_interface";
+    const INTERFACE: &str = "example:docking_port";
 
     fn any(_: &dyn Host, _: &FluidStack) -> bool {
         true
@@ -1044,7 +1042,7 @@ mod tests {
             );
             assert_eq!(
                 register_fluid_interface(
-                    "example:portable_fuel_interface",
+                    "example:docking_port",
                     FluidInterfaceOptions::new().with_kind(reserved_kind),
                 ),
                 Err(RegisterError::ReservedKind {
@@ -1158,7 +1156,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_fuel_tank_mounts_rides_saves_and_lands_with_its_fluid",
+            "glue::contraptions::mounted_fluids::tests::a_fuel_tank_mounts_rides_saves_and_lands_with_its_fluid",
             |mut s, world| {
                 with_test_world(world, || {
                     let origin = [5, 64, 5];
@@ -1261,7 +1259,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_fuel_interface_reaches_only_fuel_tanks_and_asks_its_filter",
+            "glue::contraptions::mounted_fluids::tests::a_fuel_interface_reaches_only_fuel_tanks_and_asks_its_filter",
             |mut s, world| {
                 with_test_world(world, || {
                     let create_iface = [9, 64, 9];
@@ -1386,7 +1384,7 @@ mod tests {
         use create_engine::psi::Stationary;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_moving_interface_pairs_only_with_its_own_block_identity",
+            "glue::contraptions::mounted_fluids::tests::a_moving_interface_pairs_only_with_its_own_block_identity",
             |mut s, world| {
                 with_test_world(world, || {
                     let state = |name: &str| s.state(name);
@@ -1525,7 +1523,7 @@ mod tests {
         use super::fixture::*;
 
         with_server(
-            "glue::contraptions::fuel::tests::registration_with_real_aliases_validates_roles",
+            "glue::contraptions::mounted_fluids::tests::registration_with_real_aliases_validates_roles",
             |s, _world| {
                 // A block registered as a fluid interface cannot also be mounted storage; one
                 // acting as a Create block cannot be mounted storage at all.
@@ -1640,7 +1638,7 @@ mod tests {
         use std::collections::HashSet;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_refused_fuel_tank_keeps_its_fluid_when_left_standing",
+            "glue::contraptions::mounted_fluids::tests::a_refused_fuel_tank_keeps_its_fluid_when_left_standing",
             |mut s, world| {
                 with_test_world(world, || {
                     let origin = [5, 64, 5];
@@ -1695,7 +1693,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::an_aborted_fuel_transfer_restores_the_tank",
+            "glue::contraptions::mounted_fluids::tests::an_aborted_fuel_transfer_restores_the_tank",
             |mut s, world| {
                 with_test_world(world, || {
                     let key = [3, 64, 3];
@@ -1744,7 +1742,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_panicking_fuel_filter_drops_the_filter_but_drains_stay",
+            "glue::contraptions::mounted_fluids::tests::a_panicking_fuel_filter_drops_the_filter_but_drains_stay",
             |mut s, world| {
                 with_test_world(world, || {
                     let key = [3, 64, 3];
@@ -1798,7 +1796,7 @@ mod tests {
         use create_engine::trains::{Train, TrainOnTrack};
 
         with_server(
-            "glue::contraptions::fuel::tests::a_fuel_interface_on_a_train_pairs_by_block_and_only_moves_slow_enough",
+            "glue::contraptions::mounted_fluids::tests::a_fuel_interface_on_a_train_pairs_by_block_and_only_moves_slow_enough",
             |mut s, world| {
                 with_test_world(world, || {
                     let iface = crate::glue::contraptions::num(s.state(IFACE_SOUTH));
@@ -1908,7 +1906,7 @@ mod tests {
         use create_engine::psi::Stationary;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_fuel_interface_reads_redstone_and_lets_go_of_its_contraption",
+            "glue::contraptions::mounted_fluids::tests::a_fuel_interface_reads_redstone_and_lets_go_of_its_contraption",
             |mut s, world| {
                 with_test_world(world, || {
                     let pos = [9, 64, 9];
@@ -2028,7 +2026,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::an_output_only_tank_keeps_its_saved_fluid_through_a_ride",
+            "glue::contraptions::mounted_fluids::tests::an_output_only_tank_keeps_its_saved_fluid_through_a_ride",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, other, dest) =
@@ -2070,7 +2068,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_two_tank_blocks_output_tank_keeps_its_saved_fluid_through_a_ride",
+            "glue::contraptions::mounted_fluids::tests::a_two_tank_blocks_output_tank_keeps_its_saved_fluid_through_a_ride",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, other, dest) =
@@ -2141,7 +2139,7 @@ mod tests {
         use crate::platform::FluidIdentity;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_removed_mods_fluid_keeps_its_saved_data_through_a_ride",
+            "glue::contraptions::mounted_fluids::tests::a_removed_mods_fluid_keeps_its_saved_data_through_a_ride",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, other, dest) =
@@ -2199,7 +2197,7 @@ mod tests {
         use crate::glue::world::with_test_world;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_potion_without_contents_keeps_its_saved_data_through_a_ride",
+            "glue::contraptions::mounted_fluids::tests::a_potion_without_contents_keeps_its_saved_data_through_a_ride",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, other, dest) =
@@ -2233,7 +2231,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::an_over_capacity_tank_keeps_its_saved_amount_through_a_ride",
+            "glue::contraptions::mounted_fluids::tests::an_over_capacity_tank_keeps_its_saved_amount_through_a_ride",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, other, dest) =
@@ -2278,7 +2276,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_lowered_capacity_while_riding_keeps_the_saved_fluid_through_landing",
+            "glue::contraptions::mounted_fluids::tests::a_lowered_capacity_while_riding_keeps_the_saved_fluid_through_landing",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, other, dest) =
@@ -2337,7 +2335,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_default_kind_tank_is_reached_by_create_interface_pumps_and_train_fluids",
+            "glue::contraptions::mounted_fluids::tests::a_default_kind_tank_is_reached_by_create_interface_pumps_and_train_fluids",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, iface) = ([5, 64, 5], [33, 0, 0], [9, 64, 10]);
@@ -2411,7 +2409,7 @@ mod tests {
         use create_engine::tank::{Bottle, Fluid, Potion};
 
         with_server(
-            "glue::contraptions::fuel::tests::component_carrying_potion_is_refused_by_a_pump_and_interface",
+            "glue::contraptions::mounted_fluids::tests::component_carrying_potion_is_refused_by_a_pump_and_interface",
             |mut s, world| {
                 with_test_world(world, || {
                     let (origin, key, iface) = ([5, 64, 5], [34, 0, 0], [9, 64, 10]);
@@ -2464,7 +2462,7 @@ mod tests {
         use create_engine::tank::Fluid;
 
         with_server(
-            "glue::contraptions::fuel::tests::a_disconnected_fluid_interface_reports_one_valid_tank",
+            "glue::contraptions::mounted_fluids::tests::a_disconnected_fluid_interface_reports_one_valid_tank",
             |mut s, world| {
                 with_test_world(world, || {
                     let pos = [9, 64, 9];

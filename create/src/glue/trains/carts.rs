@@ -6197,7 +6197,7 @@ mod tests {
 
     #[test]
     fn a_fuel_tank_survives_a_carts_save_and_load() {
-        use crate::glue::contraptions::fuel::fixture;
+        use crate::glue::contraptions::mounted_fluids::fixture;
         use create_engine::tank::Fluid;
 
         isolated_assembly(

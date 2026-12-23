@@ -36,10 +36,10 @@ impl At {
         let source = Source::of(self.dim, key)?;
         let storage_kind = if kind == Block::PortableFluidInterface {
             crate::glue::states::state(id)
-                .map(|s| super::fuel::interface_kind_state(host, s))
-                .unwrap_or(create_engine::fuel::DEFAULT_KIND)
+                .map(|s| super::mounted_fluids::interface_kind_state(host, s))
+                .unwrap_or(create_engine::mounted_fluids::DEFAULT_KIND)
         } else {
-            create_engine::fuel::DEFAULT_KIND
+            create_engine::mounted_fluids::DEFAULT_KIND
         };
         Some(Shared {
             dim: self.dim,
@@ -234,7 +234,7 @@ impl Shared {
             if view.tank.amount >= view.capacity || view.tank.fluid.is_some_and(|f| f != fluid) {
                 return 0;
             }
-            if !super::fuel::accepts_tank(host, t, fluid) {
+            if !super::mounted_fluids::accepts_tank(host, t, fluid) {
                 return 0;
             }
             t.fill(fluid, amount, true)
@@ -340,7 +340,7 @@ impl InterfaceFluids {
     }
 
     /// The shared storage, its carried tanks, and the carried index of the interface's tank
-    /// `index` (a registered fuel interface hides the tanks it does not reach).
+    /// `index` (an interface hides the tanks it does not reach).
     fn locate(
         &self,
         host: &mut dyn ServerHost,
@@ -366,7 +366,7 @@ impl InterfaceFluids {
 
 impl ResourceHandler<FluidResource> for InterfaceFluids {
     /// One tank of no capacity while it is connected to nothing (`createEmptyHandler`); a
-    /// connected fuel interface reports only the tanks it reaches.
+    /// connected interface reports only the tanks it reaches.
     fn size(&self, host: &mut dyn ServerHost) -> usize {
         self.visible_len(host).unwrap_or(1)
     }
@@ -401,7 +401,7 @@ impl ResourceHandler<FluidResource> for InterfaceFluids {
         };
         tanks
             .get(actual)
-            .is_some_and(|t| super::fuel::accepts_tank(&*host, t, fluid))
+            .is_some_and(|t| super::mounted_fluids::accepts_tank(&*host, t, fluid))
     }
     fn insert_at(
         &self,

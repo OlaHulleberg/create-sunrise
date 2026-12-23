@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn an_addon_fuel_interface_reads_fifteen_while_connected() {
-        use crate::glue::contraptions::fuel::fixture::{self, IFACE_NORTH};
+        use crate::glue::contraptions::mounted_fluids::fixture::{self, IFACE_NORTH};
         use crate::glue::world::with_test_world;
 
         fixture::with_server(
