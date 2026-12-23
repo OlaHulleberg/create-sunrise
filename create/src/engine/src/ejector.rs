@@ -331,6 +331,18 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Ejector {
+    /// What a print gives an ejector of this one (`writeSafe`): its target and stack size, as far
+    /// as a player can set them.
+    pub fn printed(&self) -> Ejector {
+        let mut launcher = Launcher::new(self.launcher.h.max(0), self.launcher.v);
+        launcher.clamp(MAX_DISTANCE);
+        Ejector {
+            launcher,
+            max_stack: self.max_stack.min(64),
+            ..Default::default()
+        }
+    }
+
     /// `getWindUpSpeed` at kinetic speed `speed`.
     pub fn wind_up(&self, speed: f32) -> f32 {
         let (hd, vd) = (self.launcher.h, self.launcher.v);
@@ -1298,5 +1310,23 @@ mod tests {
         // The cell the segment ends inside is visited: a box before its end still stops it.
         let (at, _, _) = clip([1.6, 0.5, 0.5], [2.4, 0.5, 0.5], cube).unwrap();
         assert!((at[0] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_print_keeps_an_ejectors_target_and_stack_size() {
+        let of = |h, v, max_stack| {
+            let printed = Ejector {
+                launcher: Launcher::new(h, v),
+                max_stack,
+                powered: true,
+                ..Default::default()
+            }
+            .printed();
+            assert!(!printed.powered);
+            (printed.launcher.h, printed.launcher.v, printed.max_stack)
+        };
+        assert_eq!(of(5, -3, 16), (5, -3, 16));
+        assert_eq!(of(i32::MAX, i32::MIN + 1, 255), (32, -32, 64));
+        assert_eq!(of(-4, 0, 0), (0, 0, 0));
     }
 }

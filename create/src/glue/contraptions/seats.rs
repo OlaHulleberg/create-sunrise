@@ -153,20 +153,6 @@ pub(crate) fn rider_name(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> 
     rider.name(&*lv.host)
 }
 
-/// The mob (not a player) sitting on the seat block at `pos`, if any: a train assembled with
-/// the seat takes it along (`Contraption.addPassengersToWorld` / `getSeatMapping`).
-pub fn seated_mob(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef> {
-    let seat = SEATS.with_borrow(|s| s.get(&(lv.dim, pos)).map(|s| (s.id, s.player)))?;
-    if seat.1 {
-        return None;
-    }
-    let stand = lv.host.entity(seat.0)?;
-    let riders = crate::glue::passengers(stand, &*lv.host)?;
-    riders
-        .into_iter()
-        .find(|r| kind_of(lv, *r) != "minecraft:player")
-}
-
 /// `SeatBlock.getLeashed`: a mob within 10 blocks of the player's box that the player holds on
 /// a leash and that may sit (`canBePickedUp`), which sits in the player's place.
 pub(crate) fn leashed(lv: &ServerLevel<'_>, player: EntityRef) -> Option<EntityRef> {
@@ -641,7 +627,7 @@ pub(in crate::glue) fn use_seat(
 }
 
 #[cfg(test)]
-pub(super) fn seat_for_test(dim: usize, pos: [i32; 3], stand: EntityRef, player: bool) {
+pub(in crate::glue) fn seat_for_test(dim: usize, pos: [i32; 3], stand: EntityRef, player: bool) {
     SEATS.with_borrow_mut(|s| {
         s.insert(
             (dim, pos),

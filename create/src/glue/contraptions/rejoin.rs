@@ -9,7 +9,7 @@ use super::super::server::ServerLevel;
 use super::super::world::{known_level_index, level_id, with_world};
 use super::colliders::{self, Owner};
 use super::contacts::Placing;
-use super::{footing, moving_seats};
+use super::{footing, moving_seats, seats};
 use crate::glue::names::Named as _;
 use crate::glue::trains::riding;
 use crate::platform::{
@@ -68,6 +68,8 @@ struct Back {
     /// Where the server put them last.
     put: [f64; 3],
     answered: bool,
+    /// Their client has the level around them: seated before, it would not show them so.
+    loaded: bool,
     footing: Option<EntityRef>,
     /// It was logged why they can't be put where they respawn yet.
     refused: bool,
@@ -85,6 +87,8 @@ thread_local! {
     /// The players on structures, how many ticks ago one last carried them, and their level.
     static ON: RefCell<HashMap<u128, (Place, u32, usize)>> = RefCell::new(HashMap::new());
     static BACK: RefCell<HashMap<u128, Back>> = RefCell::new(HashMap::new());
+    /// The seats trains saved players on who have not logged in since, and where each stood.
+    static SEATED: RefCell<HashMap<u128, (Target, [f64; 3])>> = RefCell::new(HashMap::new());
     /// The players' entities who are back, and for how many ticks more no fall counts: the one
     /// they left in, or the way to where their client has the structure by now. Those put on its
     /// blocks as it stopped only until they stand there, and where that is.
@@ -124,6 +128,7 @@ pub fn world_closed() {
     STOOD.with_borrow_mut(HashMap::clear);
     ON.with_borrow_mut(HashMap::clear);
     BACK.with_borrow_mut(HashMap::clear);
+    SEATED.with_borrow_mut(HashMap::clear);
     SPARED.with_borrow_mut(HashMap::clear);
     RESTS.with_borrow_mut(HashMap::clear);
     HERE.with_borrow_mut(HashSet::clear);
@@ -249,6 +254,12 @@ pub fn said(host: &dyn ServerHost, player: PlayerRef, data: &[u8]) {
         (Some((carrier, at)), Some(dim)) => s.insert(uuid, Said { carrier, at, dim }),
         _ => s.remove(&uuid),
     });
+}
+
+/// Whether `player`'s client has them on the structure `carrier` carries. After a stutter the server
+/// may still have them on their way back to it.
+pub fn says_on(player: u128, carrier: u32) -> bool {
+    SAID.with_borrow(|s| s.get(&player).is_some_and(|s| s.carrier == carrier))
 }
 
 /// The place in blocks' space `at` of a structure, in the frame of its boxes.
@@ -416,6 +427,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         let seen = feet
             .filter(|_| e.is_passenger(&*lv.host) != Some(true))
             .and_then(|feet| touches(lv.dim, placed, feet, said));
+        let sees = seen.is_some();
         TOUCHED.with_borrow_mut(|t| match seen {
             Some(seen) => {
                 t.insert(uuid, seen);
@@ -431,11 +443,15 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         });
         // After a stutter their client is ahead of the structure here, or behind it.
         let touched = TOUCHED.with_borrow(|t| t.get(&uuid).map(|t| t.carrier));
-        let stands = touched.is_some() && touched == said;
+        let stands = match said {
+            None if sees => None,
+            _ => Some(touched.is_some() && touched == said),
+        };
         let no_fall = RESTS.with_borrow_mut(|r| {
             let mut rest = r.remove(&uuid).unwrap_or_default().1;
-            rest.tick(stands);
-            if rest != Rest::default() {
+            let feet = feet.map(|at| (at, e.on_ground(&*lv.host) == Some(true)));
+            rest.tick(stands, feet);
+            if sees || !rest.over() {
                 r.insert(uuid, (e.id(), rest));
             }
             rest.no_fall()
@@ -526,11 +542,18 @@ pub fn logged_in(host: &mut dyn ServerHost, player: PlayerRef) {
     let kept = player
         .persistent_data(&*host)
         .and_then(|d| d.get(&KEY.into()).cloned());
+    let seated = SEATED.with_borrow_mut(|s| s.remove(&player.uuid()));
+    let there = player.entity().position(&*host);
     let Some(kept) = kept else {
+        // Who got off and left before the game was killed is elsewhere.
+        if let (Some((at, stood)), Some(there)) = (seated, there)
+            && rejoin::came_back_there(stood, there)
+        {
+            seated_on(host, player, at);
+        }
         return;
     };
     let _ = player.set_persistent_data_key(host, &KEY.into(), None);
-    let there = player.entity().position(&*host);
     if let (Some(place), Some(at)) = (load(&kept), there)
         && rejoin::came_back_there(place.left, at)
     {
@@ -556,6 +579,11 @@ pub fn seated_on(host: &mut dyn ServerHost, player: PlayerRef, at: Target) {
     }
 }
 
+/// A train saved a player on its seat `at`, which stands at `stood`, and they are not here yet.
+pub fn seat_kept(player: u128, at: Target, stood: [f64; 3]) {
+    SEATED.with_borrow_mut(|s| s.insert(player, (at, stood)));
+}
+
 fn waits(host: &mut dyn ServerHost, player: PlayerRef, place: Place, put: [f64; 3]) {
     tell(host, player, 0, place.at);
     let back = Back {
@@ -563,6 +591,7 @@ fn waits(host: &mut dyn ServerHost, player: PlayerRef, place: Place, put: [f64; 
         waiting: Waiting::default(),
         put,
         answered: false,
+        loaded: false,
         footing: None,
         refused: false,
     };
@@ -615,6 +644,15 @@ pub fn beside_blocks(lv: &ServerLevel<'_>, platform: &[Aabb], at: [f64; 3]) -> [
     ];
     let blocks = crate::glue::collision_boxes(lv.level, &*lv.host, near).unwrap_or_default();
     create_engine::collider::beside(platform, &blocks, at, BODY)
+}
+
+/// A player's client finished loading the level around them.
+pub fn client_loaded(player: u128) {
+    BACK.with_borrow_mut(|b| {
+        if let Some(b) = b.get_mut(&player) {
+            b.loaded = true;
+        }
+    });
 }
 
 /// A client's player is on the structure they come back to.
@@ -724,6 +762,16 @@ fn comes_back(lv: &mut ServerLevel<'_>, player: PlayerRef, mut back: Back) -> Op
         return None;
     }
     if step == Step::Down {
+        let seat = back.place.seat;
+        if let Some(block) = seat.and_then(|_| seat_block(lv, back.place.left)) {
+            if !back.loaded {
+                back.footing = held(lv, last, back.put);
+                return Some(back);
+            }
+            done(lv);
+            seats::sit_down(lv, block, e);
+            return None;
+        }
         if put_down(lv, player, at, &mut back.refused) {
             done(lv);
             return None;
@@ -784,6 +832,12 @@ fn comes_back(lv: &mut ServerLevel<'_>, player: PlayerRef, mut back: Back) -> Op
 fn held(lv: &mut ServerLevel<'_>, last: Option<EntityRef>, at: [f64; 3]) -> Option<EntityRef> {
     let kicks = lv.host.dist() == Dist::DedicatedServer;
     kicks.then(|| footing::hold(lv, last, at)).flatten()
+}
+
+/// The free seat block in the world where the seat a player `left` on was.
+fn seat_block(lv: &ServerLevel<'_>, left: [f64; 3]) -> Option<[i32; 3]> {
+    let block = [left[0], left[1] + 0.5, left[2]].map(|v| v.floor() as i32);
+    (seats::is_seat(lv, block) && !seats::occupied(lv.dim, block)).then_some(block)
 }
 
 /// The player's structure is no more: they stand on the ground below `at`, or go to where they
@@ -990,8 +1044,13 @@ mod tests {
         }
     }
 
+    const BENCH: &str = "example:bench";
+
     fn riding(test: impl FnOnce(&mut Ride)) {
-        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+        let (mut s, mut world) = TestServer::with_extra_states(&[], &[(BENCH, 0)], |r| {
+            r.block_key(BENCH);
+            crate::api::contraptions::register_seat(r, BENCH).unwrap();
+        });
         let train = one_car_train(&mut world);
         world.railway.trains[0].key = TRAIN;
         s.fake.join(1, 101);
@@ -1218,15 +1277,31 @@ mod tests {
                         assert_eq!(reset.is_empty(), fell == 9.0);
                         fell == 9.0
                     };
+                    let ground = |r: &mut Ride, on| {
+                        let player = r.s.player(1).unwrap().entity();
+                        player.set_on_ground(&mut r.s, on).unwrap();
+                    };
+                    ground(r, false);
                     assert!((0..8).all(|_| falls(r)), "their client says nothing");
                     r.says([0.5, 1.0, 0.5]);
                     let first = (0..8).position(|_| !falls(r));
                     assert_eq!(first, Some(4), "their landing comes first");
                     assert!((0..20).all(|_| !falls(r)));
                     r.tells(&[]);
-                    let spared = (0..20).take_while(|_| !falls(r)).count();
+                    assert!((0..20).all(|_| !falls(r)), "not heard from");
+                    let jumps = |r: &mut Ride| {
+                        r.s.standing[0].1[1] += 0.01;
+                        falls(r)
+                    };
+                    let spared = (0..20).take_while(|_| !jumps(r)).count();
                     assert!((1..=5).contains(&spared), "they jump: {spared}");
-                    assert!((0..20).all(|_| falls(r)));
+                    assert!((0..20).all(|_| jumps(r)));
+                    r.s.standing[0].1 = on;
+                    ground(r, true);
+                    let first = (0..8).position(|_| !falls(r));
+                    assert_eq!(first, Some(5), "it left before their client knew");
+                    r.tells(&[]);
+                    assert!((0..20).map(|_| jumps(r)).last().unwrap());
                     r.says([0.5, 1.0, 0.5]);
                     r.s.standing[0].1 = [on[0], on[1] - 1.0, on[2] + 1.0];
                     assert!((0..4).all(|_| falls(r)), "beside it: a landing");
@@ -1567,6 +1642,38 @@ mod tests {
                     assert_eq!(r.at(), [40.5, 70.0, 40.5]);
                     assert_eq!(r.told(), Some(Vec::new()), "let go");
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn who_left_seated_on_a_train_taken_apart_sits_on_the_seat_block() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_left_seated_on_a_train_taken_apart_sits_on_the_seat_block",
+            || {
+                for (seat, sits) in [(None, false), (Some([0; 3]), true)] {
+                    riding(|r| {
+                        let left = [40.5, 71.9, 40.5];
+                        r.s.place([40, 69, 40], crate::glue::trains::test_server::STONE);
+                        r.s.place([40, 72, 40], BENCH);
+                        r.s.rider = None;
+                        r.s.standing[0].1 = left;
+                        let place = Place {
+                            left,
+                            seat,
+                            ..there(On::Carriage(TRAIN + 1, 0))
+                        };
+                        r.s.player_data.insert(KEY.into(), save(&place));
+                        let player = r.s.player(1).unwrap();
+                        logged_in(&mut r.s, player);
+                        r.tick();
+                        assert!(!seats::occupied(0, [40, 72, 40]), "not in the level yet");
+                        client_loaded(1);
+                        (0..10).for_each(|_| r.tick());
+                        assert_eq!(seats::occupied(0, [40, 72, 40]), sits);
+                        assert_eq!(r.told(), Some(Vec::new()), "let go");
+                    });
+                }
             },
         );
     }

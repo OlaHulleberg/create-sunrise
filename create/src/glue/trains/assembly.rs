@@ -405,7 +405,7 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     super::actors::disassembled(lv, t.id);
     // One put away with its carriage is only the train's (Create takes no train apart then).
     let waiting = super::riding::riders_of(t.id);
-    super::riding::train_gone(lv, t.id);
+    super::riding::landed(lv, t.id, |car, o| Some(lands.get(car)?.place(o)));
     send_train_clear(lv, t.id);
     match kept {
         Some(train) => {
@@ -758,16 +758,16 @@ fn commit_assembly(
     ) else {
         return false;
     };
-    // `Contraption.addPassengersToWorld`: mobs sitting on the carriages' seats ride along.
+    // `Contraption.moveSeat`: whoever sits on one of the carriages' seats rides along.
     let mut riders = Vec::new();
     for (c, (shape, car)) in laid.carriages.iter().zip(&cars).enumerate() {
         let b = bogeys[shape.first].pos;
         for (o, s) in car {
             let p = [b[0] + o[0], b[1] + o[1], b[2] + o[2]];
             if super::car_state(*s).is_some_and(|st| super::riding::is_seat(&*lv.host, st))
-                && let Some(mob) = crate::glue::contraptions::seats::seated_mob(lv, p)
+                && let Some(rider) = crate::glue::contraptions::seats::rider_on(lv, p)
             {
-                riders.push((c, *o, mob));
+                riders.push((c, *o, rider));
             }
         }
     }
@@ -847,13 +847,13 @@ fn commit_assembly(
     crate::glue::redstone::analog_touched(dim, pos);
     super::super::persist::mark_pos_unsaved(dim, pos);
     send_trains(lv, &[id], true);
-    for (c, local, mob) in riders {
+    for (c, local, rider) in riders {
         let at = create_engine::train_controls::Target {
             train: id,
             car: c as u16,
             local,
         };
-        super::riding::sit_entity(lv.host, dim, mob, at);
+        super::riding::sit_entity(lv.host, dim, rider, at);
     }
     let taken = laid.carriages.iter().zip(&cars).flat_map(|(shape, car)| {
         let b = bogeys[shape.first].pos;
@@ -1366,6 +1366,51 @@ pub(super) mod tests {
             assert_eq!(s.blocks[&[19, 65, 0]], air);
             assert_eq!(s.blocks[&[20, 65, 0]], stone);
         });
+    }
+
+    #[test]
+    fn who_sits_on_a_seat_a_train_takes_along_sits_on_the_train() {
+        use crate::glue::contraptions::seats;
+        use crate::platform::prelude::PlayersHost as _;
+
+        let _state = AssemblyState::new();
+        let AssemblyFixture {
+            world,
+            server: mut s,
+            laid,
+            cars,
+            ..
+        } = assembly_fixture();
+        s.tag_block("create:seats", "minecraft:stone");
+        s.fake.join(7, 107);
+        s.standing.push((7, [20.5, 65.5, 0.5]));
+        let player = s.player(7).unwrap().entity();
+        with_test_world(world, || {
+            let lv = s.level();
+            let seat = lv
+                .level
+                .summon(
+                    &mut *lv.host,
+                    seats::ENTITY_TYPE,
+                    [20.5, 65.0, 0.5],
+                    crate::platform::Compound::new(),
+                )
+                .unwrap()
+                .unwrap();
+            player.start_riding(&mut *lv.host, seat, true).unwrap();
+            seats::seat_for_test(0, [20, 65, 0], seat, true);
+            assert!(commit_assembly(
+                &mut s.level(),
+                TARGET,
+                &laid,
+                &BOGEYS,
+                cars
+            ));
+            let id = with_world(|w| w.railway.trains[0].id).unwrap();
+            let riders = super::super::riding::riders_of(id);
+            assert_eq!(riders, vec![(1, [1, 0, 0], 7, None)]);
+        });
+        super::super::riding::forget();
     }
 
     #[test]

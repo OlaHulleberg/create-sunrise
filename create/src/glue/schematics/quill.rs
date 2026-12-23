@@ -681,9 +681,13 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
         .enumerate()
         .filter(|(_, b)| {
             let name = structure.palette[b.state].name();
-            name.strip_prefix("create:")
-                .and_then(create_engine::Block::from_name)
-                .is_some_and(super::saved_data::has_settings)
+            let block = name.strip_prefix("create:");
+            let block = block.and_then(create_engine::Block::from_name).or_else(|| {
+                let state = host.block_state_id(name)?;
+                crate::glue::states::aliased_key(state.block())
+            });
+            block.is_some_and(super::saved_data::has_settings)
+                || !super::saved_data::addon_keys(name).is_empty()
         })
         .map(|(i, b)| (i, [0, 1, 2].map(|k| b.pos[k] + corner[k])))
         .collect();

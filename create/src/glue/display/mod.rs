@@ -3092,6 +3092,47 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
     });
 }
 
+/// What a print turned by `turn` keeps of what a display link saved
+/// (`DisplayLinkBlockEntity.writeSafe`, `transform`), if it could have been aimed there.
+pub(crate) fn printed_link(
+    saved: &Compound,
+    turn: create_engine::printed::Turn,
+) -> Option<Compound> {
+    let Some(Tag::IntArray(target)) = saved.get(&"TargetOffset".into()) else {
+        return None;
+    };
+    let target = <[i32; 3]>::try_from(target.as_slice()).ok()?;
+    link_item::reaches(target).then_some(())?;
+    let mut kept = Compound::from([(
+        "TargetOffset".into(),
+        Tag::IntArray(turn.offset(target).to_vec()),
+    )]);
+    for (key, value) in saved {
+        let known = match value {
+            Tag::Int(_) => &PRINTED_INTS[..],
+            Tag::String(_) => &["Source", "Label", "Filter", "Objective"],
+            Tag::Long(_) => &["StartTime"],
+            _ => &[],
+        };
+        if known.contains(&&*key.to_string_lossy()) {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+    Some(kept)
+}
+
+const PRINTED_INTS: [&str; 9] = [
+    "TargetLine",
+    "Directional",
+    "Mode",
+    "Cycle",
+    "Format",
+    "Collected",
+    "Interval",
+    "NameColumn",
+    "PlatformColumn",
+];
+
 /// A display link's joined gauges as saved and carried (`LinkedGauges`): each a position and a
 /// slot, 0 to 3.
 fn panels_of(gauges: &[i32]) -> Vec<([i32; 3], u8)> {

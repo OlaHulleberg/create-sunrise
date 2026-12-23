@@ -5,6 +5,7 @@
 //! taking turns, in parts of about [`PART`] bytes, and rests after a larger one.
 
 use super::{block_of, quill, saved_data};
+use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::platform::{Compound, Tag};
@@ -156,12 +157,19 @@ fn part(lv: &ServerLevel<'_>, player: u128, blocks: &[[i32; 3]]) -> (Vec<Tag>, u
 
 /// The settings of the block at `pos`, if any; None when they are over [`LARGEST`].
 fn settings(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
-    let block = block_of(lv.block(pos)).filter(|b| saved_data::has_settings(*b));
-    match block {
-        Some(block) if lv.host.block_entity(lv.level, pos).is_some() => {
+    if lv.host.block_entity(lv.level, pos).is_none() {
+        return Some(Compound::new());
+    }
+    match block_of(lv.block(pos)) {
+        Some(block) if saved_data::has_settings(block) => {
             saved_data::client_settings(lv, pos, block, LARGEST)
         }
-        _ => Some(Compound::new()),
+        Some(_) => Some(Compound::new()),
+        None => {
+            let state = lv.level.block_state(&*lv.host, pos)?;
+            let name = state.block().name(&*lv.host);
+            saved_data::addon_client_settings(lv, pos, &name, LARGEST)
+        }
     }
 }
 

@@ -128,6 +128,29 @@ impl Kind {
         Kind::RespawnAnchor,
     ];
 
+    /// The type's name in Create's registry (`AllArmInteractionPointTypes`), without its namespace.
+    pub fn named(name: &str) -> Option<Kind> {
+        Some(match name {
+            "basin" => Kind::Basin,
+            "belt" => Kind::Belt,
+            "blaze_burner" => Kind::BlazeBurner,
+            "campfire" => Kind::Campfire,
+            "chute" => Kind::Chute,
+            "composter" => Kind::Composter,
+            "crafter" => Kind::Crafter,
+            "crushing_wheels" => Kind::CrushingWheels,
+            "deployer" => Kind::Deployer,
+            "depot" => Kind::Depot,
+            "funnel" => Kind::Funnel,
+            "jukebox" => Kind::Jukebox,
+            "millstone" => Kind::Millstone,
+            "packager" => Kind::Packager,
+            "respawn_anchor" => Kind::RespawnAnchor,
+            "saw" => Kind::Saw,
+            _ => return None,
+        })
+    }
+
     pub fn index(self) -> u8 {
         Self::ALL
             .iter()
@@ -495,6 +518,22 @@ impl Arm {
             ceiling,
             lazy: crate::block_entity::SmartBlockEntity::new(i32::from(LAZY_RATE)),
             ..Default::default()
+        }
+    }
+
+    /// What a print gives an arm at `pos` of this one (`writeSafe`): its selection and its points,
+    /// each once and in the range a player could pick it from.
+    pub fn printed(&self, pos: [i32; 3]) -> Arm {
+        let mut seen = std::collections::HashSet::new();
+        let mut kept = |points: &[Point]| -> Vec<Point> {
+            let near = points.iter().filter(|p| in_range(p.pos, pos));
+            near.filter(|p| seen.insert(p.pos)).copied().collect()
+        };
+        Arm {
+            inputs: kept(&self.inputs),
+            outputs: kept(&self.outputs),
+            selection: self.selection,
+            ..Arm::new(false)
         }
     }
 
@@ -2282,5 +2321,24 @@ mod tests {
         }
         assert_eq!(world.deposited, Some(("minecraft:dirt".into(), 2)));
         assert_eq!(arm.held, None);
+    }
+
+    #[test]
+    fn a_print_keeps_an_arms_points_in_reach_and_its_selection() {
+        let at = |pos| Point {
+            pos,
+            kind: Kind::Depot,
+            facing: None,
+        };
+        let mut arm = Arm::new(false);
+        arm.inputs = vec![at([12, 64, 0]), at([12, 64, 0]), at([99, 64, 0])];
+        arm.outputs = vec![at([12, 64, 0]), at([10, 64, 3])];
+        arm.selection = Selection::PreferFirst;
+        arm.held = Some(("minecraft:diamond".into(), 64));
+        let printed = arm.printed([10, 64, 0]);
+        assert_eq!(printed.inputs, [at([12, 64, 0])]);
+        assert_eq!(printed.outputs, [at([10, 64, 3])]);
+        assert_eq!(printed.selection, Selection::PreferFirst);
+        assert_eq!(printed.held, None);
     }
 }
