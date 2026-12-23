@@ -264,14 +264,12 @@ pub struct Dimension {
     /// Segments to replace because their neighbour broke, and items a broken belt drops (with
     /// the controller and segment they were on, the belt's length and the speed it turned at).
     pub belt_breaks: Vec<[i32; 3]>,
-    /// Segments a copy put in place of another's since the last breaks (`/clone`): the belts those
-    /// were in don't break them.
-    belt_copied: HashSet<[i32; 3]>,
     /// Where a belt was cut and the rest of it was not loaded: the cell that broke, and the segment
     /// after it, which breaks once its column is there ([`CreateWorld::cut_belts_came`]). Kept with
     /// the column of the first.
     belt_cuts: std::collections::BTreeSet<BeltCut>,
-    /// Those whose second cell breaks now: that doesn't reach back to the first.
+    /// Those whose second cell breaks now: that doesn't reach back to the first. So is a segment
+    /// placed since, by a command or a structure, beside one still to break.
     belt_cuts_due: HashSet<BeltCut>,
     /// A column loaded since the cut belts were last looked at.
     belts_came: bool,
@@ -435,8 +433,19 @@ pub struct Dimension {
     pub crafting: Vec<[i32; 3]>,
     pub crafter_checks: Vec<[i32; 3]>,
     pub crafter_drops: Vec<([i32; 3], crate::crafter::Stack)>,
-    /// Crafters a broken crafter's chain threw out and left idle, for their clients to be told.
-    pub crafter_ejected: Vec<[i32; 3]>,
+    /// Crafters of a broken one's chain: they threw out their grids and are idle; what waits in
+    /// their slots goes too (`eject`), and their clients are told.
+    pub crafter_ejected: HashSet<[i32; 3]>,
+    /// Crafters at work that were left idle, for their clients to be told.
+    pub crafter_shown: Vec<[i32; 3]>,
+    /// A crafter was placed since the first of those was listed, which may join another chain.
+    crafter_joined: bool,
+    /// Crafters of a chain of which `/clone move` took some: those left at the next tick throw
+    /// out theirs, as the copies have the others'.
+    crafter_left: HashSet<[i32; 3]>,
+    crafter_cuts: HashSet<crate::crafter::Cut>,
+    /// A column loaded since the cut chains were last looked at.
+    chains_came: bool,
     /// Crafters that went (broken, carried away or unloaded with their chunk), for what was
     /// kept of them to be forgotten.
     pub crafter_removed: Vec<[i32; 3]>,
@@ -1986,6 +1995,7 @@ impl CreateWorld {
         }
         if block == Block::MechanicalCrafter && !d.crafters.contains_key(&pos) {
             d.crafters.insert(pos, crate::crafter::Crafter::default());
+            d.crafter_joined = true;
             d.crafter_checks.push(pos);
             // Its first tick finds out whether it is powered.
             d.crafter_power_checks.push(pos);
@@ -2936,6 +2946,9 @@ impl CreateWorld {
                 schedule_large_wheel(d, pos);
             }
             self.place(dim, pos, new, skip_shape_updates);
+            if new_block == Some(Block::Belt) && old_block != new_block {
+                self.belt_placed(dim, pos);
+            }
         } else {
             if let Some(c) = self.engine_of(Some(old)) {
                 self.engine_removed(dim, pos, c);
@@ -3051,8 +3064,6 @@ impl CreateWorld {
     /// with its controller, also where the copy of another segment broke it first.
     pub fn belt_copied_over(&mut self, dim: usize, pos: [i32; 3]) {
         let d = &mut self.dims[dim];
-        d.belt_breaks.retain(|p| *p != pos);
-        d.belt_copied.insert(pos);
         if d.belt_copied_over.remove(&pos) {
             d.belt_drops.retain(|(controller, ..)| *controller != pos);
         } else if let Some(&controller) = d.belt_of.get(&pos) {
@@ -3063,7 +3074,6 @@ impl CreateWorld {
     /// The belts copied over since the last call have broken.
     pub fn settle_belt_copies(&mut self, dim: usize) {
         let d = &mut self.dims[dim];
-        d.belt_copied.clear();
         d.belt_copied_over.clear();
         d.belt_cuts_due.clear();
     }
@@ -3279,47 +3289,27 @@ impl CreateWorld {
             // Its work was saved with its block: the column is saved again without it, so a
             // crafter placed here later starts empty.
             d.unsaved.push(column);
-            // `onRemove` → `ejectWholeGrid` when it breaks: every crafter of its chain throws out
-            // its grid and goes idle (`eject`), as it would at work, so none is left waiting on
-            // it. Its own grid drops here (its slot drops with its block entity). The chain is
-            // found as it stood, this crafter still in it.
-            let table = &self.table;
-            let at = |p: [i32; 3]| {
-                let info = if p == pos {
-                    table.get(old).map(|(_, i)| i)
-                } else {
-                    d.states
-                        .get(&p)
-                        .and_then(|s| table.get(*s))
-                        .filter(|(b, _)| *b == Block::MechanicalCrafter)
-                        .map(|(_, i)| i)
-                };
-                Some((info?.facing?, info?.pointing?))
-            };
-            // One moved away (`isMoving`) throws nothing out: the copies have the chain's grids.
-            let chain = if d.moved_away.contains_key(&pos) {
-                Vec::new()
-            } else {
-                crate::crafter::chain(pos, at, |_| true, true).unwrap_or_default()
-            };
             d.crafter_drops
                 .extend(c.grid.into_iter().map(|(_, stack)| (pos, stack)));
-            for p in chain.into_iter().filter(|p| *p != pos) {
-                let Some(other) = d.crafters.get_mut(&p) else {
-                    continue;
-                };
-                if other.phase == crate::crafter::Phase::Idle && other.grid.is_empty() {
-                    continue;
+            // `onRemove` → `ejectWholeGrid`: the chain as it stood, this crafter still in it. Its
+            // own slot drops with its block entity.
+            let thrown = d.crafter_ejected.remove(&pos) && !d.crafter_joined;
+            let left = d.crafter_left.remove(&pos);
+            let moved = d.moved_away.contains_key(&pos);
+            if !(thrown || left && moved) {
+                let info = self.table.get(old).map(|(_, i)| i);
+                let was = info.and_then(|i| Some((i.facing?, i.pointing?)));
+                let chain = self.crafter_chain(dim, pos, was, None);
+                self.cut_chain(dim, &chain, was, true);
+                if moved {
+                    let others = chain.into_iter().filter(|p| *p != pos);
+                    self.dims[dim].crafter_left.extend(others);
+                } else {
+                    self.throw_out(dim, chain.into_iter().filter(|p| *p != pos), true);
                 }
-                other.phase = crate::crafter::Phase::Idle;
-                let grid = std::mem::take(&mut other.grid);
-                d.crafter_drops
-                    .extend(grid.into_iter().map(|(_, stack)| (p, stack)));
-                d.crafting.retain(|q| *q != p);
-                d.crafter_ejected.push(p);
-                d.unsaved.push((p[0] >> 4, p[2] >> 4));
             }
         }
+        let d = &mut self.dims[dim];
         if let Some(dp) = d.deployers.remove(&pos) {
             d.deployer_changes.push(pos);
             d.unsaved.push(column);
@@ -3549,6 +3539,7 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         d.kinetics.column_loaded(cx, cz);
         d.belts_came = true;
+        d.chains_came = true;
     }
 
     /// A column left the level: invalidate entities without detaching their networks.
@@ -3801,6 +3792,8 @@ impl CreateWorld {
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_waiting
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.crafter_cuts
+                .retain(|c| (c.from[0] >> 4, c.from[2] >> 4) != (cx, cz));
             d.belt_cuts
                 .retain(|(cut, _)| (cut[0] >> 4, cut[2] >> 4) != (cx, cz));
             d.belt_stale
@@ -5191,7 +5184,7 @@ impl CreateWorld {
             if refused.as_ref().is_some_and(|r| r.contains(&next)) {
                 continue;
             }
-            if d.belt_copied.contains(&next) || d.belt_cuts_due.remove(&(next, pos)) {
+            if d.belt_cuts_due.remove(&(next, pos)) {
                 continue;
             }
             if d.states
@@ -5205,6 +5198,177 @@ impl CreateWorld {
                 d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
             }
         }
+    }
+
+    /// A segment placed where one was to break, or beside one: `BeltBlock.onRemove` had broken
+    /// those already, so they don't take this one along.
+    fn belt_placed(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        d.belt_cuts_due.retain(|(_, next)| *next != pos);
+        d.belt_breaks.retain(|p| *p != pos);
+        for &p in &d.belt_breaks {
+            let segment = d.states.get(&p).and_then(|s| self.table.belt_segment(*s));
+            if segment.is_some_and(|s| [true, false].iter().any(|f| s.next(p, *f) == Some(pos))) {
+                d.belt_cuts_due.insert((pos, p));
+            }
+        }
+    }
+
+    /// `getAllCraftersOfChain` of the crafter at `root`, which `was` there before it went, without
+    /// what is reached through `hidden`; none for a loop.
+    fn crafter_chain(
+        &self,
+        dim: usize,
+        root: [i32; 3],
+        was: Option<(crate::kinetics::Dir, crate::crafter::Pointing)>,
+        hidden: Option<[i32; 3]>,
+    ) -> Vec<[i32; 3]> {
+        let at = |p| match was {
+            Some(was) if p == root => Some(was),
+            _ if hidden == Some(p) => None,
+            _ => self.crafter_facing(dim, p),
+        };
+        crate::crafter::chain(root, at, |_| true, true).unwrap_or_default()
+    }
+
+    /// How the crafter at `pos` faces and points.
+    fn crafter_facing(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+    ) -> Option<(crate::kinetics::Dir, crate::crafter::Pointing)> {
+        let state = self.dims[dim].states.get(&pos)?;
+        match self.table.get(*state)? {
+            (Block::MechanicalCrafter, info) => Some((info.facing?, info.pointing?)),
+            _ => None,
+        }
+    }
+
+    /// `eject` of each of `crafters`: its grid drops, with `slots` also what waits in its slot, and
+    /// it is idle.
+    fn throw_out(&mut self, dim: usize, crafters: impl Iterator<Item = [i32; 3]>, slots: bool) {
+        let d = &mut self.dims[dim];
+        if d.crafter_ejected.is_empty() {
+            d.crafter_joined = false;
+        }
+        let mut worked = HashSet::new();
+        for p in crafters {
+            let Some(c) = d.crafters.get_mut(&p) else {
+                continue;
+            };
+            if slots {
+                d.crafter_ejected.insert(p);
+            }
+            if c.phase == crate::crafter::Phase::Idle && c.grid.is_empty() {
+                continue;
+            }
+            c.phase = crate::crafter::Phase::Idle;
+            let grid = std::mem::take(&mut c.grid);
+            d.crafter_drops
+                .extend(grid.into_iter().map(|(_, stack)| (p, stack)));
+            worked.insert(p);
+            d.unsaved.push((p[0] >> 4, p[2] >> 4));
+        }
+        if !worked.is_empty() {
+            d.crafting.retain(|p| !worked.contains(p));
+            d.crafter_shown.extend(worked);
+        }
+    }
+
+    /// Keeps where `chain`, thrown out now, may go on in columns that are not loaded: Create loads
+    /// them. `was`: how its first crafter stood, if it is gone.
+    pub fn cut_chain(
+        &mut self,
+        dim: usize,
+        chain: &[[i32; 3]],
+        was: Option<(crate::kinetics::Dir, crate::crafter::Pointing)>,
+        slots: bool,
+    ) {
+        let column = |p: [i32; 3]| (p[0] >> 4, p[2] >> 4);
+        for (i, &from) in chain.iter().enumerate() {
+            let info = was.filter(|_| i == 0);
+            let Some((facing, pointing)) = info.or_else(|| self.crafter_facing(dim, from)) else {
+                continue;
+            };
+            let own = crate::crafter::target(facing, pointing);
+            for toward in crate::kinetics::Dir::ALL {
+                let cut = crate::crafter::Cut {
+                    from,
+                    toward,
+                    facing,
+                    points: toward == own,
+                    slots,
+                };
+                let d = &mut self.dims[dim];
+                if toward.axis() != facing.axis()
+                    && column(cut.next()) != column(from)
+                    && !d.is_loaded(cut.next())
+                {
+                    d.crafter_cuts.insert(cut);
+                    d.unsaved.push(column(from));
+                }
+            }
+        }
+    }
+
+    /// The rest of chains cut where it was not loaded, thrown out once it came. `there`: the state
+    /// the level has at a cell and whether the block entity there is read; None where its column is
+    /// not loaded.
+    pub fn cut_chains_came(&mut self, dim: usize, there: impl Fn([i32; 3]) -> Option<(u32, bool)>) {
+        let d = &mut self.dims[dim];
+        if !std::mem::take(&mut d.chains_came) || d.crafter_cuts.is_empty() {
+            return;
+        }
+        let cuts: Vec<_> = d.crafter_cuts.iter().copied().collect();
+        for cut in cuts {
+            let next = cut.next();
+            let Some((state, _)) = there(next) else {
+                continue;
+            };
+            let crafter = |s| matches!(self.table.get(s), Some((Block::MechanicalCrafter, _)));
+            // The level may have a column's blocks before they are told of here.
+            let untold = crafter(state) && self.crafter_facing(dim, next).is_none();
+            let chain = match self.crafter_facing(dim, next) {
+                Some(is) if cut.joins(is) => self.crafter_chain(dim, next, None, Some(cut.from)),
+                _ => Vec::new(),
+            };
+            if untold || (chain.iter()).any(|p| there(*p).is_some_and(|(_, read)| !read)) {
+                self.dims[dim].chains_came = true;
+                continue;
+            }
+            let d = &mut self.dims[dim];
+            d.crafter_cuts.remove(&cut);
+            d.unsaved.push((cut.from[0] >> 4, cut.from[2] >> 4));
+            self.cut_chain(dim, &chain, None, cut.slots);
+            self.throw_out(dim, chain.into_iter(), cut.slots);
+        }
+    }
+
+    /// What `/clone move` left of chains throws out what it holds.
+    pub fn settle_chains(&mut self, dim: usize) {
+        let left = std::mem::take(&mut self.dims[dim].crafter_left);
+        self.throw_out(dim, left.into_iter(), true);
+    }
+
+    /// The cut chains to save with column `chunk`.
+    pub fn crafter_cuts(
+        &self,
+        dim: usize,
+        chunk: [i32; 2],
+    ) -> impl Iterator<Item = crate::crafter::Cut> + '_ {
+        let cuts = self.dims[dim].crafter_cuts.iter().copied();
+        cuts.filter(move |c| [c.from[0] >> 4, c.from[2] >> 4] == chunk)
+    }
+
+    /// What [`Self::crafter_cuts`] saved.
+    pub fn load_crafter_cuts(
+        &mut self,
+        dim: usize,
+        saved: impl Iterator<Item = crate::crafter::Cut>,
+    ) {
+        let d = &mut self.dims[dim];
+        d.crafter_cuts.extend(saved);
+        d.chains_came = true;
     }
 
     /// `BeltBlock.onRemove` loads the next segment and breaks it at once. The port cannot, so the
@@ -5327,7 +5491,9 @@ impl CreateWorld {
                 if d.belt_breaks.contains(&p) {
                     return true;
                 }
-                at = seg.next(p, forward);
+                at = seg
+                    .next(p, forward)
+                    .filter(|next| !d.belt_cuts_due.contains(&(p, *next)));
             }
             false
         })
@@ -10393,6 +10559,52 @@ mod tests {
             },
         ));
         w.settle_belt_copies(0);
+    }
+
+    /// A structure or `/clone` writes a belt cell by cell over another: `BeltBlock.onRemove` has
+    /// taken the whole old one away at its first cell, so none of the new one goes with it.
+    #[test]
+    fn a_belt_placed_over_another_stands_and_the_other_goes() {
+        let parts = [BELT_START, BELT_MIDDLE, BELT_MIDDLE, BELT_END];
+        for by in -4..=4 {
+            for backwards in [false, true] {
+                // `/clone move` clears all it takes first.
+                for first in [false, true] {
+                    let mut w = belt_states_world();
+                    for (z, part) in (4..).zip(parts) {
+                        w.block_changed(0, [0, 8, z], 0, part);
+                    }
+                    transport_walk(&mut w);
+                    if first {
+                        for (z, part) in (4..).zip(parts) {
+                            w.block_changed(0, [0, 8, z], part, 0);
+                        }
+                    }
+                    let mut new: Vec<_> = (4 + by..).zip(parts).collect();
+                    if backwards {
+                        new.reverse();
+                    }
+                    for (z, part) in &new {
+                        let pos = [0, 8, *z];
+                        if let Some(&old) = w.dims[0].states.get(&pos) {
+                            w.block_changed(0, pos, old, 0);
+                        }
+                        w.block_changed(0, pos, 0, *part);
+                        assert!(!w.belt_breaking(0, pos), "{by} {backwards} {first}");
+                    }
+                    run_breaks(&mut w);
+                    if by.abs() == 4 && !first {
+                        // Beside it, not over it.
+                        new.extend((4..).zip(parts));
+                    }
+                    new.sort_unstable();
+                    let mut left: Vec<_> =
+                        w.dims[0].states.iter().map(|(p, s)| (p[2], *s)).collect();
+                    left.sort_unstable();
+                    assert_eq!(left, new, "{by} {backwards} {first}");
+                }
+            }
+        }
     }
 
     fn cut(w: &mut CreateWorld, x: i32) {
@@ -20594,9 +20806,8 @@ mod tests {
         let mut drops = d.crafter_drops.clone();
         drops.sort_by_key(|(p, _)| *p);
         assert_eq!(drops, [(b, wheat(1)), (b, wheat(1)), (c, wheat(1))]);
-        let mut ejected = d.crafter_ejected.clone();
-        ejected.sort();
-        assert_eq!(ejected, [a, c]);
+        assert_eq!(d.crafter_ejected, [a, c].into());
+        assert_eq!(d.crafter_shown.len(), 2);
         assert_eq!(d.crafter_removed, [b]);
         let mut unsaved = w.take_unsaved(0);
         unsaved.sort();
@@ -20608,5 +20819,142 @@ mod tests {
             assert_eq!(w.dims[0].crafters[&p].phase, Phase::Idle, "{p:?}");
             assert!(w.dims[0].crafters[&p].grid.is_empty(), "{p:?}");
         }
+    }
+
+    /// Crafters pointing east along x, with their columns loaded.
+    fn crafter_row(w: &mut CreateWorld, xs: std::ops::Range<i32>) {
+        use crate::crafter::{Phase, Stack};
+        for x in xs {
+            w.column_loaded(0, x >> 4, 0);
+            w.block_changed(0, [x, 64, 0], 0, 10);
+            let c = w.dims[0].crafters.get_mut(&[x, 64, 0]).unwrap();
+            c.phase = Phase::Accepting;
+            c.grid = vec![((0, 0), Stack::plain("minecraft:wheat", 1))];
+        }
+    }
+
+    fn crafter_states_world() -> CreateWorld {
+        let crafter = |pointing| {
+            let state = vec![("facing", "south"), ("pointing", pointing)];
+            ("create:mechanical_crafter", state)
+        };
+        let names = ["right", "up"].map(crafter);
+        CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ))
+    }
+
+    fn working(w: &CreateWorld) -> Vec<i32> {
+        let at_work =
+            |(_, c): &(_, &crate::crafter::Crafter)| c.phase != crate::crafter::Phase::Idle;
+        let mut xs: Vec<i32> = (w.dims[0].crafters.iter())
+            .filter(at_work)
+            .map(|(p, _)| p[0])
+            .collect();
+        xs.sort_unstable();
+        xs
+    }
+
+    /// `eject` empties the slots too, of idle crafters as well: the glue takes what waits there.
+    #[test]
+    fn an_idle_chain_throws_out_what_waits() {
+        let mut w = crafter_states_world();
+        for x in 0..4 {
+            w.block_changed(0, [x, 64, 0], 0, 10);
+        }
+        w.block_changed(0, [0, 64, 0], 10, 0);
+        let thrown = [1, 2, 3].map(|x| [x, 64, 0]);
+        assert_eq!(w.dims[0].crafter_ejected, thrown.into());
+        assert!(w.dims[0].crafter_shown.is_empty());
+        // One gone and another placed there in the same tick keeps what it is given.
+        w.block_changed(0, [2, 64, 0], 10, 0);
+        w.block_changed(0, [2, 64, 0], 0, 10);
+        assert!(!w.dims[0].crafter_ejected.contains(&[2, 64, 0]));
+        // It joins a chain that was not of the first.
+        crafter_row(&mut w, 4..6);
+        w.block_changed(0, [3, 64, 0], 10, 0);
+        assert!(working(&w).is_empty());
+    }
+
+    #[test]
+    fn what_a_move_leaves_of_a_chain_is_thrown_out() {
+        let mut w = crafter_states_world();
+        crafter_row(&mut w, 0..4);
+        for x in [1, 2] {
+            cleared(&mut w, [x, 64, 0], 10, true);
+        }
+        w.settle_chains(0);
+        w.settle_moves();
+        assert!(working(&w).is_empty());
+        let from: Vec<i32> = w.dims[0].crafter_drops.iter().map(|(p, _)| p[0]).collect();
+        assert_eq!(from.len(), 2);
+        assert!(from.contains(&0) && from.contains(&3));
+    }
+
+    /// `CrafterHelper.getCrafter` loads the columns a chain goes on in. Here what was not loaded
+    /// goes once it is there, with nothing that was no part of the chain.
+    #[test]
+    fn the_rest_of_a_broken_chain_goes_once_it_is_loaded() {
+        for (broken, near, far) in [(8, 0..16, 16..48), (40, 32..48, 0..32)] {
+            let mut w = crafter_states_world();
+            crafter_row(&mut w, near.clone());
+            w.take_unsaved(0);
+            w.block_changed(0, [broken, 64, 0], 10, 0);
+            assert!(working(&w).is_empty());
+            let edge = near.start >> 4;
+            assert!(w.take_unsaved(0).contains(&(edge, 0)));
+            let cuts: Vec<_> = w.crafter_cuts(0, [edge, 0]).collect();
+            let kept: Vec<_> = cuts.iter().map(|c| c.to_ints()).collect();
+            let read = kept
+                .iter()
+                .map(|c| crate::crafter::Cut::from_ints(*c).unwrap());
+            assert_eq!(read.collect::<Vec<_>>(), cuts);
+            // Saved and loaded again.
+            let mut w = crafter_states_world();
+            w.column_loaded(0, edge, 0);
+            w.load_crafter_cuts(0, cuts.into_iter());
+            let loaded = |p: [i32; 3]| p[0] >> 4 == edge;
+            w.cut_chains_came(0, |p| loaded(p).then_some((10, true)));
+            assert!(w.crafter_cuts(0, [edge, 0]).count() > 0);
+            // The nearer of the two columns comes: first the level alone has its blocks, then its
+            // block entities are not read yet.
+            let next = 16..32;
+            let there = |p: [i32; 3]| loaded(p) || next.contains(&p[0]);
+            w.column_loaded(0, 1, 0);
+            w.cut_chains_came(0, |p| there(p).then_some((10, false)));
+            crafter_row(&mut w, next.clone());
+            w.block_changed(0, [20, 65, 0], 0, 11);
+            w.cut_chains_came(0, |p| there(p).then_some((10, loaded(p))));
+            assert_eq!(working(&w).len(), 16);
+            w.cut_chains_came(0, |p| there(p).then_some((10, true)));
+            assert!(working(&w).is_empty());
+            assert_eq!(w.dims[0].crafter_drops.len(), 16);
+            assert!(!w.dims[0].crafter_ejected.contains(&[20, 65, 0]));
+            // The last goes with the one between.
+            let last = if broken == 8 { 32..48 } else { 0..16 };
+            assert!(last.clone().all(|x| far.contains(&x)));
+            crafter_row(&mut w, last);
+            w.column_loaded(0, -1, 0);
+            w.column_loaded(0, 3, 0);
+            let state = |p: [i32; 3]| if (0..48).contains(&p[0]) { 10 } else { 0 };
+            w.cut_chains_came(0, |p| Some((state(p), true)));
+            w.cut_chains_came(0, |p| Some((state(p), true)));
+            assert!(working(&w).is_empty());
+            assert!((0..3).all(|cx| w.crafter_cuts(0, [cx, 0]).count() == 0));
+        }
+    }
+
+    #[test]
+    fn a_crafter_that_does_not_belong_stays_as_a_column_comes() {
+        let mut w = crafter_states_world();
+        crafter_row(&mut w, 16..18);
+        w.block_changed(0, [16, 64, 0], 10, 0);
+        // It points up, not at the one that broke.
+        crafter_row(&mut w, 15..16);
+        w.block_changed(0, [15, 64, 0], 10, 11);
+        w.cut_chains_came(0, |_| Some((10, true)));
+        assert_eq!(working(&w), [15]);
+        assert_eq!(w.crafter_cuts(0, [1, 0]).count(), 0);
     }
 }

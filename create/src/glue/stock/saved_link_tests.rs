@@ -1004,3 +1004,87 @@ fn a_block_reads_its_own_data_only() {
         }
     });
 }
+
+fn panels(s: &mut TestServer, list: Vec<Tag>) {
+    let data = Compound::from([("GaugePanels".into(), Tag::List(list))]);
+    Stock.load_entity(&mut s.level(), POS, Block::FactoryGauge, &data);
+}
+
+fn saved_panels(s: &mut TestServer) -> Vec<Tag> {
+    let mut entities = entities(&s.level(), &|p| *p == POS);
+    match entities
+        .remove(&POS)
+        .and_then(|mut c| c.remove(&"GaugePanels".into()))
+    {
+        Some(Tag::List(l)) => l,
+        _ => Vec::new(),
+    }
+}
+
+/// `FactoryPanelBehaviour.read`: a panel the data does not name is gone, and drops nothing.
+#[test]
+fn a_gauge_has_the_panels_its_data_names() {
+    in_world("a_gauge_has_the_panels_its_data_names", |s| {
+        let panel = |slot| Tag::compound([freq_of(NET), ("Slot", Tag::Byte(slot))]);
+        let slots = || {
+            let mut slots = with(0, |n| gauge::panels_at(n, POS));
+            slots.sort_unstable();
+            slots
+        };
+        s.place(POS, GAUGE);
+        panels(s, vec![panel(0), panel(1), panel(3)]);
+        assert_eq!(slots(), [0, 1, 3]);
+        panels(s, vec![panel(1)]);
+        assert_eq!(slots(), [1]);
+        Stock.load_entity(&mut s.level(), POS, Block::FactoryGauge, &Compound::new());
+        assert!(slots().is_empty());
+        assert!(with(0, |n| n.left.is_empty()));
+    });
+}
+
+/// What a panel has of a mod that is not there now is saved as it was, until a player sets it anew.
+#[test]
+fn a_gauge_keeps_what_the_game_does_not_know() {
+    in_world("a_gauge_keeps_what_the_game_does_not_know", |s| {
+        let item =
+            |id: &str| Tag::compound([("id", Tag::String(id.into())), ("count", Tag::Int(1))]);
+        let (gone, known) = (item("gone:gear"), item("minecraft:diamond"));
+        let promise = Tag::compound([("Item", gone.clone()), ("Count", Tag::IntArray(vec![7, 2]))]);
+        let panel = Tag::compound([
+            freq_of(NET),
+            ("Slot", Tag::Byte(1)),
+            ("Filter", gone.clone()),
+            (
+                "Craft",
+                Tag::List(vec![gone.clone(), known, Tag::Compound(Compound::new())]),
+            ),
+            ("Promises", Tag::List(vec![promise.clone()])),
+        ]);
+        s.place(POS, GAUGE);
+        panels(s, vec![panel]);
+        let field = |s: &mut TestServer, key: &str| match &saved_panels(s)[..] {
+            [Tag::Compound(c)] => c.get(&key.into()).cloned(),
+            _ => None,
+        };
+        for _ in 0..2 {
+            assert_eq!(field(s, "Filter"), Some(gone.clone()));
+            assert_eq!(field(s, "Promises"), Some(Tag::List(vec![promise.clone()])));
+            let Some(Tag::List(craft)) = field(s, "Craft") else {
+                panic!("no recipe");
+            };
+            assert_eq!(craft.len(), 3);
+            assert_eq!(craft[0], gone);
+            assert_eq!(craft[2], Tag::Compound(Compound::new()));
+            // Saved, unloaded and loaded again.
+            let saved = saved_panels(s);
+            chunk_unload(0, [0, 0]);
+            assert!(with(0, |n| n.unknown.is_empty()));
+            panels(s, saved);
+        }
+        let diamond = Key::of(&s.stack("minecraft:diamond", 1));
+        gauge::set_filter(&mut s.level(), (POS, 1), Some(diamond));
+        gauge::set_filter(&mut s.level(), (POS, 1), None);
+        assert_eq!(field(s, "Filter"), None);
+        assert!(matches!(field(s, "Craft"), Some(Tag::List(l)) if l[0] == gone));
+    });
+}

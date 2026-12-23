@@ -20,15 +20,41 @@ pub fn load(dim: usize, data: &Compound) {
     let basins = basins_from_nbt(data);
     let inputs = inputs_from_nbt(data);
     let covers = covers_from_nbt(data);
+    let cuts = crafter_cuts_from_nbt(data);
     with_world(|w| {
         w.load_deployers(dim, deployers.into_iter());
         w.load_crushers(dim, crushers.into_iter());
         w.load_burners(dim, burners.into_iter());
+        w.load_crafter_cuts(dim, cuts.into_iter());
         let d = &mut w.dims[dim];
         d.crafter_inputs.extend(inputs);
         d.crafter_covers.extend(covers);
         d.basin_fluids.extend(basins);
     });
+}
+
+/// The column's key for the crafter chains cut in it ([`crafter::Cut`]), four numbers each.
+const CRAFTER_CUTS: &str = "crafter_cuts";
+
+pub fn save_crafter_cuts(dim: usize, chunk: [i32; 2], data: &mut Compound) {
+    let mut cuts: Vec<[i32; 4]> = with_world(|w| {
+        let cuts = w.crafter_cuts(dim, chunk);
+        cuts.map(crafter::Cut::to_ints).collect()
+    })
+    .unwrap_or_default();
+    cuts.sort_unstable();
+    if !cuts.is_empty() {
+        data.insert(CRAFTER_CUTS.into(), Tag::IntArray(cuts.concat()));
+    }
+}
+
+fn crafter_cuts_from_nbt(data: &Compound) -> Vec<crafter::Cut> {
+    let Some(Tag::IntArray(v)) = data.get(&CRAFTER_CUTS.into()) else {
+        return Vec::new();
+    };
+    let cuts = crate::glue::records::<4, _>(v).unwrap_or_default();
+    let cuts = cuts.iter().copied();
+    cuts.filter_map(crafter::Cut::from_ints).collect()
 }
 
 const DEPLOYER: &str = "DeployerState";

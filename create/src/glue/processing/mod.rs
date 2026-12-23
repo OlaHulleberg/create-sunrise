@@ -705,6 +705,11 @@ impl Subsystem for Processing {
         fan::air_sources_loaded(lv, chunk);
     }
 
+    /// Crafter chains cut here whose other part was not loaded.
+    fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+        persist::save_crafter_cuts(lv.dim, chunk, data);
+    }
+
     /// A column's basins take their `recipeBackupCheck` with them: it is not saved, so a block
     /// entity that loads starts at 20 again.
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {

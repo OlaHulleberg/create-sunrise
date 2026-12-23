@@ -9,6 +9,42 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Belts, crafters, gauges and cannons under commands (branch `fix/commands-batch5`, #1106, #1120, #1131, #1032, #1260, #1409), in game on Dev `814d486`
+
+Played in single player and on a dedicated server with a joined client, with main (`ff244dc8`) beside it, mostly in one of the two modes. Crafters
+and gauges broken by hand in survival, the rest by commands in creative. Items counted by id. Scripts in `/root/orch/rig-b5`.
+
+| Case | Main | Now, the same in both modes unless said |
+| --- | --- | --- |
+| A structure block's belt over a loaded one, both directions, with and without `strict`, also shifted by two | both belts break | the new belt stands with its item; the old one's item drops, rides on the new belt, or goes with its controller |
+| A belt cloned with `replace move` onto itself, 1 to 5 cells either way | breaks at 1, 2 and 4; at -1 its item is gone | whole, with its item |
+| A chain that waits for items loses a crafter: by hand first, middle, last, by `/setblock` | the other slots keep their items | all come out |
+| `/clone` of a crafter turned another way over one of a working chain, 4 wheat | 2 wheat, two crafters stuck | 4 wheat, the chain works again |
+| Two of six working crafters moved away by `/clone … move` | the other four stuck | 4 wheat lie, 2 in the copies |
+| The same two removed with `/fill … air strict` | the other four stuck | 4 wheat lie; the two removed ones' are gone, as `strict` does |
+| 140 working crafters over nine chunks, one broken with five of them loaded | the far part stays stuck | 80 wheat at once, the other 60 once their chunks load: 140, also after `kill -9` |
+| `/data remove` of one gauge panel, or a list without it | it stays | gone |
+| `/data remove` of all panels, or an empty list | they stay | the empty gauge is gone, nothing drops |
+| `/data remove … Schematicannon`, `/setblock` with `{}` | keeps the settings | a new cannon's settings |
+| A gauge asks for, crafts with or was promised an item of a mod that is gone; then touched, its chunk reloaded, the mod put back | forgotten once touched | kept, works again |
+
+`/fill` with air over a working chain, server, seconds: 1,024 crafters 0.25 to 0.30, now 0.15; 4,096 crafters 3.7 to 4.3, now 0.2. The machine
+wasn't idle for these or the shafts below (load 3 to 8 on 14 cores); the two builds were timed one after the other.
+
+**A world of 0.2.7** (18 gauges, two curves, 40 crafters at work) opened with this build in both modes: gauges and curves equal
+as opened, after a column reload, after `kill -9` and after a second one without a save between. The chain then ran to
+its end and all 40 wheat came out.
+
+**The same on main and now, left alone.** `/data remove` of a track's `Connections` takes the curve, at both ends and after
+a restart; the other end's data has none to remove. A cannon landing on another from a bearing keeps its own settings and
+the other drops. `/clone` of a cannon brings the source's settings. A belt moved to another level by two commands breaks
+at the first, as in Create, and its item lies there. A whole working chain moved or copied works on.
+
+**13,824 shafts with brackets**, cleared or overwritten on the server: 2.5 to 2.7 s on main and now, 0.3 to 0.4 without
+brackets. The game takes 2.0 s for `/fill … air destroy` of as many stone, which drops as many items: the time goes into the items.
+
+Not played: a schematic printing a cannon over another, brackets and the timings in single player, more than one player.
+
 ## Addon hinges to ride, whole after a crash (branch `fix/hinge-riding`, after #1396), in game on Dev `814d486`
 
 Played with a throwaway addon in survival with 20 health and no effects, in single player and on a dedicated server with a
@@ -5936,8 +5972,8 @@ A placard or bracket written over with `strict` drops nothing: that write looks 
 doesn't name where it came from.
 
 With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
-have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
-working chain leaves the rest waiting.
+have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. What a move or a `strict` write leaves of a working chain is thrown out
+since `fix/commands-batch5`.
 
 A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
 
@@ -5999,7 +6035,7 @@ Checked against Create's source at the pin, `b62e837`:
 | Upstream (at `b62e837`) | Here |
 |---|---|
 | `MechanicalCrafterBlockEntity` holds `ItemStack`s in a one-item `Inventory` and in `GroupedItems.grid`; `write`/`read` save `GroupedItems`, `Phase`, `CountDown`, `GroupedItems.write` with `stack.saveOptional`; its `Inventory` takes any item | Same: the grid keeps each stack's id, count and item NBT bytes; old id-only saves load as plain items; the three keys are saved/read, `CountDown` is current at save, and mid-craft or blocked grids survive reload |
-| `MechanicalCrafterBlock.onRemove` → `ejectWholeGrid`: removing one crafter ejects its whole chain's grids and returns it idle | Same: removing a crafter marks its column unsaved, drops its own grid and ejects the chain's other crafters (their grids drop in front, they leave `crafting`, go idle and tell clients); a loop or a carried crafter differs as below |
+| `MechanicalCrafterBlock.onRemove` → `ejectWholeGrid`: removing one crafter ejects its whole chain's grids and returns it idle | Same: removing a crafter marks its column unsaved, drops its own grid and ejects the chain's other crafters (their grids and, since `fix/commands-batch5`, the items waiting in their slots drop in front, they leave `crafting`, go idle and tell clients); a loop or a carried crafter differs as below |
 | `MechanicalCrafterBlock.useItemOn`: a non-empty hand that isn't the wrench goes to the inventory; retrieval with a held item needs `ItemStack.isSameItemSameComponents` | Same: component stacks go into the slot, an empty hand retrieves whole, a held item retrieves only the same item with the same components |
 | `RecipeGridHandler.tryToApplyRecipe`: `CRAFTING` first (`MechanicalCraftingInput` of the real stacks), then `MECHANICAL_CRAFTING`, each `assemble`d; `tick` uses `getCraftingRemainingItem`, merged left | Same: ordinary crafting gets the real stacks and keeps the result stack; mechanical recipe result is the file's stack; remainders keep their components and merge to the right of the result |
 | `tryInsert` inserts each cell whole and keeps its remainder count; `eject` drops each cell's stack | Same: per-cell container/belt/depot output with exact leftovers; ejection and breaking spawn each exact stack |
