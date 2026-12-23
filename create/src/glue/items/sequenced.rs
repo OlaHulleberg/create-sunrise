@@ -3,7 +3,8 @@
 //! cyan (`getBarWidth`, `getBarColor`).
 
 use super::custom;
-use crate::platform::{ClientHost, ItemBarEvent, ItemPart, Tag};
+use crate::platform::{ClientHost, ItemBarEvent, ItemPart, Registrar, Tag};
+use std::sync::RwLock;
 
 /// The transitional items, as `AllItems.sequencedIngredient` registers them.
 pub(super) const IDS: [&str; 3] = [
@@ -12,7 +13,27 @@ pub(super) const IDS: [&str; 3] = [
     "create:incomplete_track",
 ];
 
+/// The addon items given the bar in this registration (`create::api::sequenced`).
+static ADDON: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
 pub(super) struct Transitional;
+
+/// A new registration starts: no addon item has its bar yet.
+pub(super) fn reset_addon() {
+    ADDON.write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The bar for the addon item `item`, once a registration.
+pub(crate) fn register_addon(r: &mut dyn Registrar, item: &str) {
+    let mut done = ADDON.write().unwrap_or_else(|e| e.into_inner());
+    if done.iter().any(|known| known == item) {
+        return;
+    }
+    done.push(item.to_owned());
+    drop(done);
+    let key = r.item_key(item);
+    r.item_part(key, Transitional);
+}
 
 #[crate::platform::sunrise_part]
 impl ItemPart for Transitional {
@@ -26,7 +47,7 @@ impl ItemPart for Transitional {
 }
 
 /// `getProgress`: the `progress` of the stack's `create:sequenced_assembly` (0 without one).
-fn progress(custom: &crate::platform::Compound) -> f32 {
+pub(crate) fn progress(custom: &crate::platform::Compound) -> f32 {
     let Some(Tag::Compound(c)) = custom.get(&"create:sequenced_assembly".into()) else {
         return 0.0;
     };

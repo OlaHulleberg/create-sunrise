@@ -1162,6 +1162,7 @@ fn a_depot_with_an_unknown_item_loses_nothing() {
             fluid: None,
             keep_held: false,
             time: 0,
+            made: None,
         };
         let assembly = Assembly {
             id: "test:sheet".into(),
@@ -1218,6 +1219,7 @@ fn a_deployer_uses_its_item_up_only_for_a_step_done() {
                 fluid: None,
                 keep_held: false,
                 time: 0,
+                made: None,
             };
             let assembly = Assembly {
                 id: "test:assembly".into(),
@@ -1267,6 +1269,75 @@ fn a_deployer_uses_its_item_up_only_for_a_step_done() {
                     assert_eq!(left, done, "{case}");
                     assert!(s.unknown_slots.contains(&(BELT_AT, 1)), "{case}");
                 }
+            }
+        },
+    );
+}
+
+/// `DeployerBlockEntity.getRecipe`: sand paper polishes before it does a sequenced assembly's step,
+/// on a depot too.
+#[test]
+fn sand_paper_polishes_before_it_does_an_assembly_s_step() {
+    over_a_belt(
+        "sand_paper_polishes_before_it_does_an_assembly_s_step",
+        DEPLOYER,
+        |s| {
+            use create_engine::deployer::{Deployer, State};
+            use create_engine::processing::{Book, Output, Recipe};
+            use create_engine::sequenced::{Assembly, Step};
+            let polishing = Recipe {
+                id: "test:polishing".into(),
+                ingredients: vec![vec![IRON.into()]],
+                results: vec![Output {
+                    item: COAL.into(),
+                    count: 1,
+                    chance: 1.0,
+                }],
+                time: 0,
+            };
+            let step = Step {
+                kind: "create:deploying".into(),
+                with: Some(vec![PAPER.into()]),
+                fluid: None,
+                keep_held: false,
+                time: 0,
+                made: None,
+            };
+            let assembly = Assembly {
+                id: "test:assembly".into(),
+                ingredient: vec![IRON.into()],
+                transitional: FLOUR.into(),
+                steps: vec![step.clone(), step],
+                loops: 1,
+                results: Vec::new(),
+            };
+            for (polished, expected) in [(true, COAL), (false, FLOUR)] {
+                super::recipes::set_test_recipes(super::recipes::Recipes {
+                    polishing: Book::new(polished.then(|| polishing.clone()).into_iter().collect()),
+                    sequenced: vec![assembly.clone()],
+                    ..Default::default()
+                });
+                s.container(BELT_AT, "minecraft:barrel", create_engine::depot::SLOTS);
+                s.put_slot(BELT_AT, 0, Some(s.stack(IRON, 1)));
+                let at_top = Deployer {
+                    state: State::Retracting,
+                    timer: 1000,
+                    held: Some((PAPER.into(), 1)),
+                    initialized: true,
+                    ..Default::default()
+                };
+                let mut held = create_engine::depot::Held::new(0, false);
+                held.locked = true;
+                with_world(|w| {
+                    w.dims[0].deployers.insert(OVER, at_top);
+                    w.dims[0].depots.insert(BELT_AT, Some(held));
+                });
+                super::deployer::deployer_on_depot(&mut s.level(), BELT_AT);
+                let made = (0..create_engine::depot::SLOTS)
+                    .filter_map(|i| s.level().slot(BELT_AT, i))
+                    .collect::<Vec<_>>();
+                let made: Vec<_> = made.iter().map(|stack| stacks::id(&*s, stack)).collect();
+                assert_eq!(made, [expected], "polished {polished}");
             }
         },
     );

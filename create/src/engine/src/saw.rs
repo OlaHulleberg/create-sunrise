@@ -167,7 +167,7 @@ impl Saw {
         };
         let mut list: Vec<Stack> = Vec::new();
         for _ in 0..input.count {
-            let stack = match a.advance(input.progress.as_ref(), rng.next_float()) {
+            let stack = match a.advance(input.progress.as_ref(), || rng.next_float()) {
                 Advanced::Next { item, progress, .. } => Stack {
                     item: item.into(),
                     count: 1,
@@ -316,6 +316,7 @@ mod tests {
             fluid: None,
             keep_held: false,
             time: 50,
+            made: None,
         };
         let a = Assembly {
             id: "x:cut".into(),

@@ -17,6 +17,7 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
+[sequenced assembly](addon-sequenced-assembly.md),
 [settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
 
 ## Setup
@@ -72,6 +73,8 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   nothing is made, and the item goes on.
 - **A block's unpacking callback** counts as not registered: the package goes in through the block's `ITEMS` capability,
   or stays (or drops, once taken) when it has none.
+- **A sequenced assembly's step type** stays one: its recipes load and its machine goes on, and its steps read "Invalid"
+  in the tooltip.
 - **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that
   client only. In single player both are one game, so a drop counts for both.
 - **Registering the same id again** brings it back.

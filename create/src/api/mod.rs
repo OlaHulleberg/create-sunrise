@@ -31,6 +31,7 @@ pub mod packages;
 pub mod processing;
 pub mod recipes;
 pub mod schematics;
+pub mod sequenced;
 pub mod settings;
 pub mod spouting;
 pub mod trains;

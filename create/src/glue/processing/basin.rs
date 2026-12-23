@@ -1941,6 +1941,7 @@ mod addon_basin_tests {
             emptying: Vec::new(),
             filling: Vec::new(),
             sequenced: Vec::new(),
+            sequenced_json: HashMap::new(),
             mechanical_crafting: Vec::new(),
             polishing: Book::default(),
             firework_rockets: Vec::new(),
