@@ -16180,3 +16180,136 @@ persistence and set/clear), a dedicated server or second player, a filter stack 
 cannot be saved, `FilterAmount`/`UpTo` preserved on a live deployer (the write does not touch
 those keys), and pattern printing/blueprints, the schematicannon/table, clone tool or quill
 upload (left out of the API as documented).
+
+## Addon API: mounted fluid storage and portable fluid interfaces (`create::api::trains::fluids`, branch `feat/api-portable-fuel`), in game on Dev `814d486`
+
+`create::api::trains::fluids` lets any plain addon block with a `FLUIDS` capability
+(`Registrar::block_fluids`, `ModFluidTanks`) ride contraptions, carts and trains with its fluid,
+and lets an addon block already acting as Create's `create:portable_fluid_interface` dock only
+with the same block id and reach one storage kind:
+
+- `register_mounted_fluid(r, block, MountedFluidOptions)` registers the block as mounted fluid
+  storage and refuses malformed/reserved ids and kinds (`InvalidId`, `ReservedNamespace`,
+  `InvalidKind`, `ReservedKind`), blocks acting as one of Create's (`ActsAsCreate`) and a block
+  registered as an interface (`ConflictingRole`). Re-registering replaces its options.
+  `MountedFluidOptions` carries an optional `filter` (`FluidFilterFn`, asked through
+  `Role::FluidFilter` before a fluid enters a carried tank through a pump, pipe or portable
+  fluid interface; a panic drops that filter until restart or re-registration while existing
+  contents can still drain and land) and an optional storage `kind` (`with_kind`). Fluids with
+  components are refused before the filter, matching a standing mod tank's `FLUIDS` handler.
+- With no kind, registered tanks join Create's mounted fluid storage (`DEFAULT_KIND`): Create's
+  own `create:portable_fluid_interface`, pumps, pipes, observers/comparators and train fluid
+  conditions see them alongside Create's fluid tanks. A custom kind is reached only by
+  interfaces registered for that kind, and Create's interface/train reads do not see it.
+- The block entity's `fluids` list stays in its carried data while its tanks are mounted;
+  transfers update only changed `Amount`/`Fluid` entries, shown block-entity data has the
+  current list, and landing or refused removal writes the saved block-entity data back with
+  `replace_data` instead of inserting through the capability. Unreadable fluids stay in their
+  opaque tanks and are not reached by interfaces; output-only tanks keep their fluid with
+  reported capacity zero; over-capacity amounts and capacities lowered while riding are kept,
+  not clamped. Tests for each requested loss row:
+  `an_output_only_tank_keeps_its_saved_fluid_through_a_ride`,
+  `a_two_tank_blocks_output_tank_keeps_its_saved_fluid_through_a_ride`,
+  `a_removed_mods_fluid_keeps_its_saved_data_through_a_ride`,
+  `a_potion_without_contents_keeps_its_saved_data_through_a_ride`,
+  `an_over_capacity_tank_keeps_its_saved_amount_through_a_ride`,
+  `a_lowered_capacity_while_riding_keeps_the_saved_fluid_through_landing`.
+  `component_carrying_potion_is_refused_by_a_pump_and_interface` covers pump and fixed-interface
+  refusal; `a_default_kind_tank_is_reached_by_create_interface_pumps_and_train_fluids` and
+  `a_default_kind_tank_is_read_by_a_trains_fluid_condition` cover Create's interface, pump,
+  pipe handler and train fluid reads; custom-kind exclusion is also covered by
+  `a_fuel_interface_reaches_only_fuel_tanks_and_asks_its_filter` and the train save/load test.
+- `register_fluid_interface(r, block, FluidInterfaceOptions)` after `blocks::acts_as(r, block,
+  &kind, "create:portable_fluid_interface")` registers a portable fluid interface; it refuses
+  non-aliases (`NotPortableFluidInterface`), a block registered as mounted storage
+  (`ConflictingRole`), and malformed/reserved ids and kinds. `with_kind` selects the storage
+  kind it reaches; with no kind it reaches Create's fluid tanks and default-kind registered
+  storage. It pairs only with the same registered block id (`Interface { fluid, identity, kind }`
+  in `engine/src/fuel.rs`) while keeping Create's facing, contraption stalling, slow-carriage
+  connection without stalling a train (speed `<= 0.25` blocks/tick), redstone disconnect,
+  comparator 15 and alias validation. A disconnected interface reports one tank of capacity
+  zero and accepts a valid fluid at index 0
+  (`a_disconnected_fluid_interface_reports_one_valid_tank`).
+- Engine `fuel.rs` holds `MountedTank` (capacity, kind, opaque), storage `Interface` kind and
+  reach rules; glue `contraptions/fuel.rs` holds the registry, raw `fluids` sync,
+  snapshot/save/landing, matching and tests; `contraptions/actors.rs`, `interface.rs`,
+  `trains/cargo.rs`, `carts.rs` and `test_server.rs` wire carrying, interface scope, cart/train
+  persistence and the game's saved `fluids` reload; `glue/addon_calls.rs` has
+  `Role::FluidFilter`. Docs `docs/addon-mounted-fluids.md` (compiled guide example with
+  `std::array::from_fn` and captured `block_key`), `docs/addon-api.md` §20/table/interface notes
+  and `docs/addon-contraptions.md` document the API; `API_GAPS.md` keeps only the Sunrise
+  standing `block_fluids` validity-callback gap. The previous draft's standalone fuel-only API
+  and all upstream addon internal names/product framing were removed from docs, comments and
+  VALIDATION.
+
+Checks on this worktree off `origin/main` `045221bb` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`), all passed:
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1768 unit tests + 4 doctests (8 ignored) passed |
+| `create/` | `cargo +1.99.1 sunrise-mod check` (`.sunrise` copied, then symlink restored) | Pass; Create uses 6394 API items, made for `814d486` |
+| `create/src/engine/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2143 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 77 passed; 3674 data overlays, 726 verified item definitions and 451 visual assets; registry check clean |
+| throwaway check crate | `cargo +1.99.1 check` against this branch, including the exact `docs/addon-mounted-fluids.md` example | Pass |
+
+Single player creative, world `FuelProbeSP`, client on the ports profile (build
+`native-814d486-b419c3fff820`) with a throwaway `fuelprobe` mod (not committed; files in
+`/work/.tmp/opencode/fuel-probe`, logs in `/work/.tmp/opencode/fuel-probe-run/game.log` and
+`game-reopen.log`). The mod registers `fuelprobe:fuel_tank` with custom kind
+`fuelprobe:fuel` and lava-only filter, a default-kind `fuelprobe:tank`, and two aliased
+interfaces `fuelprobe:fuel_interface` / `fuelprobe:fuel_interface_two` with kind
+`fuelprobe:fuel`; probe code logs registration results, reads public `FLUIDS` capabilities and
+drives marker-block inserts/extracts:
+
+- **Registration:** logged `register tank=Ok(()) default=Ok(()) invalid=Err(InvalidId ...)
+  reserved=Err(ReservedNamespace ...) invalid_kind=Err(InvalidKind ...)
+  reserved_kind=Err(ReservedKind ...) conflict=Err(ConflictingRole ...)
+  not_iface=Err(ConflictingRole ...)` and both interface `acts_as`/register calls `Ok(())`.
+- **Bearing rig, saved NBT and over-capacity:** a tank at (18,205,14) with `fluids` lava 9,000
+  and `Custom:42` rode a bearing; `data get block 18 204 14` showed carried `held.data` with
+  `Custom:42` and `fluids:[{Fluid:"minecraft:lava", Amount:9000}]` beside `mounted:{kind:
+  "fuelprobe:fuel", tanks:[{amount:9000, opaque:0b, fluid:"minecraft:lava", capacity:8000}]}`
+  and shown `Contraption.Entities` with the same `Custom:42`/`fluids` list. Removing the motor
+  landed it at (18,205,14) with `Custom:42, fluids:[{Fluid:"minecraft:lava", Amount:9000}]`
+  intact (not clamped to 8,000).
+- **Custom-kind filter, fill and drain:** piston lane z=10 with a matching custom interface
+  (`fuelprobe:fuel_interface`) showed stationary capability `size=1 [0:lava 1000/8000]` and
+  called the filter (`filter amount=1 components=false -> true`) before every lava insert
+  `Ok(1000)` while filling toward 8,000; a water marker logged `marker insert water 1000 ->
+  Ok(0)` (tank single-fluid refusal); an emerald marker logged `marker extract lava 1000 ->
+  Ok(1000)` and the capability scan showed lava 4,000/8,000 afterward. Later marker loops
+  refilled it to 8,000; the tank landed at (13,205,10) with `Custom:11` and lava 8,000.
+- **Empty custom tank, filter refusal:** piston lane z=18 with an empty tank and matching
+  custom interface logged `filter amount=1 components=false -> false` and `marker insert water
+  1000 at [14,204,18] -> Ok(0)`; the stationary capability stayed `size=1 [0:empty 0/8000]`
+  and the tank landed at (13,205,18) with `Custom:13, fluids:[{Fluid:"minecraft:empty",
+  Amount:0}]`.
+- **Cross-block pairing refusal:** piston lane z=21 carried `fuelprobe:fuel_interface`
+  against stationary `fuelprobe:fuel_interface_two`; the scan showed `size=1 [0:empty 0/0]`,
+  gold inserts logged `disconnected (capacity 0), skipped`, and the tank landed at
+  (13,205,21) with `Custom:14, fluids:[{Fluid:"minecraft:lava", Amount:1000}]`.
+- **Default-kind storage seen by Create's own interface:** piston lane z=26 carried
+  default-kind `fuelprobe:tank` with Create's own `create:portable_fluid_interface` pair;
+  stationary Create PFI capability scans changed from `size=1 [0:empty 0/0]` to
+  `[0:lava 2000/8000]`, `[0:lava 4000/8000]`, `[0:lava 6000/8000]` and marker inserts logged
+  `marker insert lava 1000 at [14, 204, 26] -> Ok(1000)`. The tank landed at (13,205,26)
+  with `Custom:15, fluids:[{Fluid:"minecraft:lava", Amount:6000}]` (verified on reopening the
+  saved world).
+- **Custom-kind storage not seen by Create's own interface:** piston lane z=30 carried
+  custom-kind `fuelprobe:fuel_tank` with Create's own interface pair; stationary Create PFI
+  capability reported `size=0` while connected, marker inserts logged `marker insert lava 1000
+  at [14, 204, 30]: disconnected (capacity 0), skipped`, and the tank landed at (13,205,30)
+  with `Custom:16, fluids:[{Fluid:"minecraft:lava", Amount:1000}]` unchanged.
+
+Not played in game: component-carrying potion pump/interface refusal (glue test), the
+panicking filter (glue test), refused landing cells (glue test), the six loss-row fixtures
+(unit tests), cart/train save and reopen (NBT unit tests), a dedicated server or second player,
+and the standing tank's bucket-use handler.
+
+**Mounted fluids share the engine's rules** (`fad77afa` against main `5b2a047a`). Survival, 20 health, no effects, in single
+player and on a server with a joined client: 32 piston docks with real pumps, on both builds. Create's tank, default-kind and
+own-kind tanks out and in, a refusing filter, two tanks with the first full or holding another fluid, over-capacity,
+output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
+filter calls (517). Not played again: carts, trains, saving while docked.

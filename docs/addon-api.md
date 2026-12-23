@@ -15,7 +15,8 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
-[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
+[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [settings widgets](addon-settings.md)
+and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -433,7 +434,10 @@ deployer's overflow slots; don't register another container or store other data 
   connect and renders the fluid interface as fluid, rather than requiring the original block as Java's connection
   handler and renderer do. Boards of both kinds join, display links write to an addon board, addon and Create
   interfaces pair up, addon interfaces work on moving structures, and a packager refuses an addon storage interface
-  as it does Create's.
+  as it does Create's. A fluid interface registered through
+  `trains::fluids::register_fluid_interface` is the exception: it pairs only with its own block id and reaches only
+  the storage kind it was registered for ([Mounted fluids and portable fluid
+  interfaces](addon-mounted-fluids.md)).
   As a subclass would, your conveyor gives back the chains that joined it: dropped when it is destroyed, to the player
   when a sneaking wrench takes it, none in creative. Your loot table only holds the conveyor itself.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
@@ -729,6 +733,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
 | `track::register_material(r, id, kind, Material)` | `Result<(), RegisterError>` | `TrackMaterial` — an addon block acting as `create:track`, its laying/refunding item, optional curve tie and rail blocks (`Material::with_curve_models`, `TrackModelHolder`) and the material id its curves keep |
 | `track::material_at(host, level, pos)` | `Option<String>` | `TrackBlock.getMaterial` — the loaded block's material id (`create:andesite` for stock), not curves crossing the cell |
+| `fluids::register_mounted_fluid(r, block, MountedFluidOptions)` / `fluids::register_fluid_interface(r, block, FluidInterfaceOptions)` | `Result<(), RegisterError>` | Mounted fluid storage and portable fluid interfaces on contraptions, carts and trains; see §20 and [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -1288,3 +1293,58 @@ schematic table internals, the clone tool and quill upload handler, and a connec
 search (done by the addon over `actors`). See
 [Addon blocks on contraptions](addon-contraptions.md#item-use-actors-and-deployer-filters) for
 the contracts, persistence and full limits.
+
+---
+
+## 20. Mounted fluids and portable fluid interfaces (`create::api::trains::fluids`)
+
+`trains::fluids::register_mounted_fluid(r, block, options)` registers a plain addon block with
+a `FLUIDS` capability (`Registrar::block_fluids`, `ModFluidTanks`) as mounted fluid storage on
+contraptions, carts and trains. The block may be any addon block not acting as one of Create's;
+it does not call `blocks::acts_as`. `MountedFluidOptions` carries an optional filter, asked
+through `Role::FluidFilter` before mounted fluid enters a carried tank through a pump or fluid
+interface (`FluidFilterFn`; a panic drops it until restart or re-registration, while what the
+tank holds can still be drained and lands), and an optional storage kind (`with_kind`, such as
+`mymod:fuel`). With no kind, the tanks join Create's mounted fluid storage
+(`DEFAULT_KIND`): Create's `create:portable_fluid_interface`, pumps, smart observers and train
+fluid conditions see them alongside Create's fluid tanks. With a kind, only fluid interfaces
+registered for that kind reach them; Create's fluid interface and train fluid reads do not. A
+`MountedFluidOptions::with_filter` callback is asked only for fluids without components;
+fluids carrying components are refused before the filter, as a standing mod tank's `FLUIDS`
+handler refuses them.
+
+When the block rides, its capability's tanks are snapshotted into the structure's mounted
+storage (capacity, fluid, amount) while the block entity's own `fluids` list stays in its
+carried data. Transfers through a reached interface update only the `Amount` and `Fluid`
+entries that changed, and shown block-entity data carries the current list to clients. On
+landing or a refused removal the block entity's saved data is written back with `replace_data`
+instead of inserting through the capability, so a fluid whose mod is gone, a componentless
+potion, an unreadable or component-carrying value, an output-only tank, and amounts above a
+lowered capacity survive unchanged. Tanks whose contents the engine cannot map are opaque:
+interfaces do not reach, fill or drain them. Output-only tanks keep their fluid with reported
+capacity zero (refusing fills), and over-capacity amounts are not clamped. The block's standing
+`FLUIDS` handler remains what decides standing pipes, pumps and buckets; the filter is for
+mounted transfers.
+
+`trains::fluids::register_fluid_interface(r, block, options)` registers a block already acting
+as Create's `create:portable_fluid_interface` with
+`blocks::acts_as(r, block, &kind, "create:portable_fluid_interface")?`. Its
+`FluidInterfaceOptions::with_kind` selects the storage kind it reaches; with no kind it reaches
+Create's fluid tanks and default-kind registered storage. While connected, its `FLUIDS`
+handler, pumps, pipes, observers and comparator see only the reached tanks; disconnected it
+reports Create's one-tank-of-capacity-zero handler. It pairs only with the same registered
+block id (Create's interface and other registered interfaces do not pair with it; plain
+unregistered aliases keep the port's existing pairing) and otherwise behaves as Create's
+interface: facing, stalling a contraption, slow-carriage connection without stalling a train
+(speed `<= 0.25` blocks/tick), redstone disconnect, comparator and alias validation.
+
+Registration refuses malformed ids and kinds (`InvalidId`, `InvalidKind`), the `create:` and
+`minecraft:` namespaces (`ReservedNamespace`, `ReservedKind`), an interface block not acting
+as Create's fluid interface (`NotPortableFluidInterface`), mounted storage that acts as one of
+Create's blocks (`ActsAsCreate`), and a block already registered as the other role
+(`ConflictingRole`). Registering a block again replaces its options (and an interface keeps its
+pairing identity).
+
+See [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) for the example,
+persistence, validation and limits (no standing validity filter, no custom renderer, one role
+per block, no train fuel consumption).

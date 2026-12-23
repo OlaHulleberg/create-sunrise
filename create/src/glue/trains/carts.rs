@@ -634,9 +634,9 @@ pub(crate) fn with_cart_storage<R>(
 pub(crate) fn cart_tanks(
     host: &mut dyn ServerHost,
     rider: EntityRef,
-) -> Option<Vec<create_engine::tank::Multi>> {
+) -> Option<Vec<crate::glue::contraptions::actors::CarriedTank>> {
     let on = payload(host, rider)?;
-    Some(crate::glue::contraptions::actors::held_tanks(
+    Some(crate::glue::contraptions::actors::held_carried_tanks(
         on.held.as_ref(),
     ))
 }
@@ -645,7 +645,7 @@ pub(crate) fn cart_tanks(
 pub(crate) fn set_cart_tanks(
     host: &mut dyn ServerHost,
     rider: EntityRef,
-    tanks: &[create_engine::tank::Multi],
+    tanks: &[crate::glue::contraptions::actors::CarriedTank],
 ) {
     let dim = CARTS.with_borrow(|c| {
         c.known
@@ -5919,7 +5919,7 @@ mod tests {
                             let held = actors::storage_stacks(0, key);
                             let held = held.iter().map(ItemStack::count).collect::<Vec<_>>();
                             assert_eq!(held, [3, 1, 6], "the lent storage took the writes");
-                            assert_eq!(actors::carried_tanks(0, key)[0].tank.amount, 300);
+                            assert_eq!(actors::carried_tanks(0, key)[0].mounted().tank.amount, 300);
                             Carts.write_entities(&mut s.level());
                         }
                     }
@@ -5931,7 +5931,7 @@ mod tests {
                         .collect();
                     assert_eq!(left, [Some(3), Some(1), Some(6)]);
                     let tanks = cart_tanks(&mut s, rider).unwrap();
-                    assert_eq!(tanks[0].tank.amount, 300);
+                    assert_eq!(tanks[0].mounted().tank.amount, 300);
                 });
             },
         );
@@ -6190,6 +6190,57 @@ mod tests {
                     assert_eq!(cart_use_probe::take_log()[0].count, None);
                     let hand = crate::glue::items::held(&s, player, Hand::Main).unwrap();
                     assert_eq!(stacks::id(&s, &hand), cart_use_probe::ITEM);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_fuel_tank_survives_a_carts_save_and_load() {
+        use crate::glue::contraptions::mounted_fluids::fixture;
+        use create_engine::tank::Fluid;
+
+        isolated_assembly(
+            "glue::trains::carts::tests::a_fuel_tank_survives_a_carts_save_and_load",
+            || {
+                let (mut s, world) = fixture::cart_server(&[[0.5, 64.0, 0.5]]);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], STONE);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    let key = held_key(nc.uuid);
+                    actors::storage_from_nbt(
+                        &s.level(),
+                        key,
+                        Some(&fixture::mixed_carried(4_000, 1_000)),
+                    );
+                    on.held = actors::held_to_nbt(&s.level(), key);
+                    assert!(on.held.is_some());
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    let tanks = cart_tanks(&mut s, rider).unwrap();
+                    assert_eq!(tanks.len(), 2);
+                    assert_eq!(tanks[0].mounted().tank.fluid, Some(Fluid::Water));
+                    assert_eq!(tanks[0].mounted().tank.amount, 4_000);
+                    assert_eq!(tanks[1].mounted().tank.fluid, Some(Fluid::Lava));
+                    assert_eq!(tanks[1].mounted().tank.amount, 1_000);
+                    assert_eq!(tanks[1].block(), Some(fixture::TANK));
+
+                    let mut changed = tanks;
+                    if let actors::CarriedTank::Addon { block, tank } = &changed[1] {
+                        let mut tank = *tank;
+                        tank.tank.amount = 800;
+                        changed[1] = actors::CarriedTank::Addon {
+                            block: block.clone(),
+                            tank,
+                        };
+                    }
+                    set_cart_tanks(&mut s, rider, &changed);
+                    let now = cart_tanks(&mut s, rider).unwrap();
+                    assert_eq!(now[0].mounted().tank.amount, 4_000);
+                    assert_eq!(now[1].mounted().tank.amount, 800);
                 });
             },
         );

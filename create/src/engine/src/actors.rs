@@ -32,9 +32,13 @@ pub enum Kind {
     /// A redstone contact (`ContactMovementBehaviour`): it powers a stationary contact facing
     /// it as it passes.
     Contact,
-    /// A portable storage interface (`fluid`: the fluid one).
+    /// A portable storage interface (`fluid`: the fluid one; `identity`: the interface block's
+    /// pairing identity, 0 for Create's and its plain aliases, nonzero for a registered one;
+    /// `kind`: the storage kind it reaches, [`crate::mounted_fluids::DEFAULT_KIND`] for Create's own).
     Interface {
         fluid: bool,
+        identity: u32,
+        kind: u32,
     },
     /// A lit campfire (`CampfireMovementBehaviour`): it smokes where it is.
     Campfire {
@@ -54,8 +58,16 @@ impl Kind {
             crate::Block::MechanicalRoller => Kind::Roller,
             crate::Block::Deployer => Kind::Deployer,
             crate::Block::RedstoneContact => Kind::Contact,
-            crate::Block::PortableStorageInterface => Kind::Interface { fluid: false },
-            crate::Block::PortableFluidInterface => Kind::Interface { fluid: true },
+            crate::Block::PortableStorageInterface => Kind::Interface {
+                fluid: false,
+                identity: 0,
+                kind: crate::mounted_fluids::DEFAULT_KIND,
+            },
+            crate::Block::PortableFluidInterface => Kind::Interface {
+                fluid: true,
+                identity: 0,
+                kind: crate::mounted_fluids::DEFAULT_KIND,
+            },
             _ => return None,
         })
     }
@@ -97,8 +109,8 @@ impl Kind {
             Kind::Roller => "create:mechanical_roller",
             Kind::Deployer => "create:deployer",
             Kind::Contact => "create:redstone_contact",
-            Kind::Interface { fluid: false } => "create:portable_storage_interface",
-            Kind::Interface { fluid: true } => "create:portable_fluid_interface",
+            Kind::Interface { fluid: false, .. } => "create:portable_storage_interface",
+            Kind::Interface { fluid: true, .. } => "create:portable_fluid_interface",
             Kind::Campfire { soul: false, .. } => "minecraft:campfire",
             Kind::Campfire { soul: true, .. } => "minecraft:soul_campfire",
         }
@@ -561,9 +573,18 @@ impl Actor {
             return false;
         }
         let facing = facing_if_valid(self.facing, &self.turns);
+        let Kind::Interface {
+            fluid,
+            identity,
+            kind,
+        } = self.kind
+        else {
+            return false;
+        };
+        let interface = crate::mounted_fluids::Interface::scoped(fluid, identity, kind);
         if visit {
             self.interface
-                .visit(world, contraption, grid, position, facing);
+                .visit(world, contraption, grid, position, facing, interface);
             self.first_movement = false;
         }
         self.stall = self.interface.tick(
@@ -572,6 +593,7 @@ impl Actor {
             position,
             self.motion,
             facing,
+            interface,
             self.stall,
         );
         self.stall
@@ -2260,8 +2282,16 @@ mod tests {
     /// A stationary interface at `[3, 0, 0]` facing west.
     struct Interfaces(crate::psi::Stationary);
     impl crate::psi::World for Interfaces {
-        fn interface_at(&self, pos: [i32; 3], facing: Dir) -> bool {
-            pos == [3, 0, 0] && facing == Dir::East && !self.0.powered
+        fn interface_at(
+            &self,
+            pos: [i32; 3],
+            facing: Dir,
+            interface: crate::mounted_fluids::Interface,
+        ) -> bool {
+            interface == crate::mounted_fluids::Interface::ITEM
+                && pos == [3, 0, 0]
+                && facing == Dir::East
+                && !self.0.powered
         }
         fn stationary(&mut self, pos: [i32; 3]) -> Option<&mut crate::psi::Stationary> {
             (pos == [3, 0, 0]).then_some(&mut self.0)
@@ -2273,7 +2303,16 @@ mod tests {
         use crate::kinetics::Axis;
         let key = [7, 7, 7];
         let mut world = Interfaces(crate::psi::Stationary::default());
-        let mut a = Actor::new([1, 0, 0], Kind::Interface { fluid: false }, Dir::East, -1);
+        let mut a = Actor::new(
+            [1, 0, 0],
+            Kind::Interface {
+                fluid: false,
+                identity: 0,
+                kind: 0,
+            },
+            Dir::East,
+            -1,
+        );
         let mut deg = 300.0f64;
         let mut stalled_at = None;
         let mut connected = false;
@@ -2304,7 +2343,16 @@ mod tests {
     fn an_interface_at_rest_connects_on_its_first_movement() {
         let key = [7, 7, 7];
         let mut world = Interfaces(crate::psi::Stationary::default());
-        let mut a = Actor::new([1, 0, 0], Kind::Interface { fluid: false }, Dir::East, -1);
+        let mut a = Actor::new(
+            [1, 0, 0],
+            Kind::Interface {
+                fluid: false,
+                identity: 0,
+                kind: 0,
+            },
+            Dir::East,
+            -1,
+        );
         let rest = [2.5, 0.5, 0.5];
         // The first tick only notes where it is; the second has no motion and still visits.
         a.tick_interface(rest, &mut world, key);
@@ -2319,6 +2367,56 @@ mod tests {
             !still.trigger(rest, [2, 0, 0]),
             "only an interface ignores motion"
         );
+    }
+
+    #[test]
+    fn an_interface_meets_only_its_own_block_identity() {
+        struct Fuel(crate::psi::Stationary);
+        impl crate::psi::World for Fuel {
+            fn interface_at(
+                &self,
+                pos: [i32; 3],
+                facing: Dir,
+                interface: crate::mounted_fluids::Interface,
+            ) -> bool {
+                interface == crate::mounted_fluids::Interface::new(true, 5)
+                    && pos == [3, 0, 0]
+                    && facing == Dir::East
+                    && !self.0.powered
+            }
+            fn stationary(&mut self, pos: [i32; 3]) -> Option<&mut crate::psi::Stationary> {
+                (pos == [3, 0, 0]).then_some(&mut self.0)
+            }
+        }
+        let mut world = Fuel(crate::psi::Stationary::default());
+        let key = [7, 7, 7];
+        let rest = [2.5, 0.5, 0.5];
+        let mut fuel = Actor::new(
+            [1, 0, 0],
+            Kind::Interface {
+                fluid: true,
+                identity: 5,
+                kind: 0,
+            },
+            Dir::East,
+            -1,
+        );
+        fuel.tick_interface(rest, &mut world, key);
+        fuel.tick_interface(rest, &mut world, key);
+        assert_eq!(world.0.connected, Some(key));
+        let mut other = Actor::new(
+            [1, 0, 0],
+            Kind::Interface {
+                fluid: true,
+                identity: 6,
+                kind: 0,
+            },
+            Dir::East,
+            -1,
+        );
+        other.tick_interface(rest, &mut world, key);
+        assert_eq!(other.interface.working, None);
+        assert_eq!(world.0.connected, Some(key));
     }
 
     #[test]
@@ -2396,7 +2494,16 @@ mod tests {
         assert!(!tick(&mut a, 0.9).0);
         assert!(tick(&mut a, 1.0).0);
 
-        let mut held = Actor::new([0, 0, 0], Kind::Interface { fluid: false }, Dir::East, -1);
+        let mut held = Actor::new(
+            [0, 0, 0],
+            Kind::Interface {
+                fluid: false,
+                identity: 0,
+                kind: 0,
+            },
+            Dir::East,
+            -1,
+        );
         held.interface.working = Some([1, 0, 0]);
         held.stall = true;
         let mut contact = Actor::new([0, 0, 0], Kind::Contact, Dir::East, -1);

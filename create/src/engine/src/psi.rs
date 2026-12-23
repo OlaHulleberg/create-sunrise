@@ -7,6 +7,7 @@
 //! A stationary interface ticks only while connected, connecting or letting go.
 
 use crate::kinetics::Dir;
+use crate::mounted_fluids::Interface;
 
 /// `PortableStorageInterfaceBlockEntity.ANIMATION`.
 pub const ANIMATION: i32 = 4;
@@ -99,9 +100,9 @@ impl Stationary {
 
 /// What a moving interface reads of the world, and does to the stationary ones.
 pub trait World {
-    /// `getStationaryInterfaceAt`: an interface of the same kind at `pos` facing `facing`'s
-    /// opposite, not powered.
-    fn interface_at(&self, pos: [i32; 3], facing: Dir) -> bool;
+    /// `getStationaryInterfaceAt`: an interface of the same sort, pairing identity and storage
+    /// kind at `pos` facing `facing`'s opposite, not powered.
+    fn interface_at(&self, pos: [i32; 3], facing: Dir, interface: Interface) -> bool;
     /// The stationary interface at `pos`.
     fn stationary(&mut self, pos: [i32; 3]) -> Option<&mut Stationary>;
 }
@@ -132,6 +133,7 @@ impl Moving {
         pos: [i32; 3],
         position: [f64; 3],
         facing: Option<Dir>,
+        interface: Interface,
     ) {
         let Some(facing) = facing else {
             self.working = None;
@@ -140,7 +142,7 @@ impl Moving {
         let o = facing.offset();
         let found = (0..2)
             .map(|i| [pos[0] + o[0] * i, pos[1] + o[1] * i, pos[2] + o[2] * i])
-            .find(|p| world.interface_at(*p, facing));
+            .find(|p| world.interface_at(*p, facing, interface));
         let Some(at) = found else {
             self.working = None;
             return;
@@ -161,6 +163,7 @@ impl Moving {
     /// `tick` on the server: the contraption stalls once it has come closest to the stationary
     /// interface, which it keeps alive; it moves on once that one's timer has run down to
     /// `ANIMATION`. Returns the actor's `stall`.
+    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         world: &mut impl World,
@@ -168,6 +171,7 @@ impl Moving {
         position: [f64; 3],
         motion: [f64; 3],
         facing: Option<Dir>,
+        interface: Interface,
         mut stall: bool,
     ) -> bool {
         let Some(at) = self.working else {
@@ -179,7 +183,7 @@ impl Moving {
         if !stall && distance(position, target) < distance(target, next) {
             stall = true;
         }
-        if !facing.is_some_and(|f| world.interface_at(at, f)) {
+        if !facing.is_some_and(|f| world.interface_at(at, f, interface)) {
             self.working = None;
             return false;
         }
@@ -208,10 +212,12 @@ mod tests {
     struct Interfaces(HashMap<[i32; 3], (Dir, Stationary)>);
 
     impl World for Interfaces {
-        fn interface_at(&self, pos: [i32; 3], facing: Dir) -> bool {
-            self.0
-                .get(&pos)
-                .is_some_and(|(f, s)| *f == facing.opposite() && !s.powered)
+        fn interface_at(&self, pos: [i32; 3], facing: Dir, interface: Interface) -> bool {
+            interface == Interface::ITEM
+                && self
+                    .0
+                    .get(&pos)
+                    .is_some_and(|(f, s)| *f == facing.opposite() && !s.powered)
         }
         fn stationary(&mut self, pos: [i32; 3]) -> Option<&mut Stationary> {
             self.0.get_mut(&pos).map(|e| &mut e.1)
@@ -283,7 +289,14 @@ mod tests {
             let g = position.map(|v| v.floor() as i32);
             if grid != Some(g) {
                 grid = Some(g);
-                m.visit(&mut world, key, g, position, Some(Dir::East));
+                m.visit(
+                    &mut world,
+                    key,
+                    g,
+                    position,
+                    Some(Dir::East),
+                    Interface::ITEM,
+                );
             }
             let was = stall;
             stall = m.tick(
@@ -292,6 +305,7 @@ mod tests {
                 position,
                 [speed, 0.0, 0.0],
                 Some(Dir::East),
+                Interface::ITEM,
                 stall,
             );
             if stall && !was && stalled_at.is_none() {

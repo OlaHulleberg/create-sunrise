@@ -477,4 +477,26 @@ mod tests {
             assert_eq!(read(1, [4, 64, 1]), 0);
         });
     }
+
+    #[test]
+    fn an_addon_fuel_interface_reads_fifteen_while_connected() {
+        use crate::glue::contraptions::mounted_fluids::fixture::{self, IFACE_NORTH};
+        use crate::glue::world::with_test_world;
+
+        fixture::with_server(
+            "glue::redstone::analog::tests::an_addon_fuel_interface_reads_fifteen_while_connected",
+            |mut s, world| {
+                with_test_world(world, || {
+                    let pos = [9, 64, 9];
+                    s.place(pos, IFACE_NORTH);
+                    let mut lv = s.level();
+                    assert_eq!(analog_level(&mut lv, pos, |_| false), Some(0));
+                    let mut st = create_engine::psi::Stationary::default();
+                    st.start_transferring_to([1, 2, 3], 1.0);
+                    with_world(|w| w.dims[0].psis.insert(pos, st));
+                    assert_eq!(analog_level(&mut lv, pos, |_| false), Some(15));
+                });
+            },
+        );
+    }
 }

@@ -196,6 +196,12 @@ API, and remove it once the API has it and the port uses it.
 
 ## Contraptions
 
+- **A fluid validity filter on a block's own `FLUIDS` handler**: `Registrar::block_fluids` registers
+  `ModFluidTanks` with no per-block validity callback, so a standing addon fluid tank accepts every fluid a
+  pipe, pump or bucket inserts. An addon cannot refuse a fluid offered by another mod's pipe or
+  pump at the standing block; only the block's own use handler can decide bucket clicks. A per-block
+  callback when the game validates a `FLUIDS` fill would let it refuse fluids as Create's own handlers do.
+  Asked in sunrise-org/sunrise#5956.
 - **The step moment of a body walking on collider boxes** (`Entity.move`'s `moveDist` passing `nextStep`): walking on
   a moving structure plays no step sound of its blocks. No read gives a body's walked distance or its next step, and
   no hook fires at the step check: `entity_move` gives a move's delta before collision, and the `Collider` docs say a

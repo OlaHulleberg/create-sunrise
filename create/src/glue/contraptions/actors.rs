@@ -139,6 +139,8 @@ struct BlockData<T = ItemStack> {
     entity_kind: Option<String>,
     deployer: Option<create_engine::deployer::Deployer>,
     tank: Option<create_engine::tank::Multi>,
+    /// A registered addon block's snapshotted `FLUIDS` tanks (with its block id).
+    mounted: Option<MountedFluid>,
     /// The Create block it was, its block entity's data (but what the kinetics and the
     /// structure's drawing write again), and what the subsystems keep for it (for another mod's
     /// edge point, whose data is `data`, which way its pick pointed).
@@ -159,6 +161,7 @@ impl<T> Default for BlockData<T> {
             entity_kind: None,
             deployer: None,
             tank: None,
+            mounted: None,
             block: None,
             own: None,
             engine: None,
@@ -174,8 +177,101 @@ impl<T> BlockData<T> {
             && self.data.is_none()
             && self.deployer.is_none()
             && self.tank.is_none()
+            && self.mounted.is_none()
             && self.own.is_none()
             && self.engine.is_none()
+    }
+}
+
+/// One registered mounted fluid block's live tanks while it rides a moving structure: the
+/// block id it came from, its kind name (None for Create's scope) and its `FLUIDS` tanks.
+/// Its saved `fluids` list is kept and updated in the block entity data it came with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MountedFluid {
+    pub block: String,
+    pub kind: Option<String>,
+    pub tanks: Vec<create_engine::mounted_fluids::MountedTank>,
+}
+
+/// A fluid tank a moving structure carries (`MountedStorageManager.getFluids`): Create's
+/// multiblock tank, or one tank of registered addon mounted fluid storage.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CarriedTank {
+    Create(create_engine::tank::Multi),
+    Addon {
+        block: String,
+        tank: create_engine::mounted_fluids::MountedTank,
+    },
+}
+
+impl CarriedTank {
+    /// The engine view: its contents, capacity, storage kind and whether its contents are
+    /// readable.
+    pub(crate) fn mounted(&self) -> create_engine::mounted_fluids::MountedTank {
+        match self {
+            CarriedTank::Create(m) => create_engine::mounted_fluids::MountedTank {
+                tank: m.tank,
+                capacity: m.capacity(),
+                kind: create_engine::mounted_fluids::DEFAULT_KIND,
+                opaque: false,
+            },
+            CarriedTank::Addon { tank, .. } => *tank,
+        }
+    }
+
+    /// Whether a portable fluid interface of storage kind `kind` reaches it.
+    pub(crate) fn reached(&self, kind: u32) -> bool {
+        self.mounted().reached(kind)
+    }
+
+    /// The addon block it came from; None for Create's own fluid tank.
+    #[cfg(test)]
+    pub(crate) fn block(&self) -> Option<&str> {
+        match self {
+            CarriedTank::Create(_) => None,
+            CarriedTank::Addon { block, .. } => Some(block),
+        }
+    }
+
+    /// `FluidTank.fill`: as much of `amount` of `fluid` as fits, if `accepts` passes; what went
+    /// in. Create's tank takes every fluid; registered storage's filter is asked by the caller.
+    pub(crate) fn fill(
+        &mut self,
+        fluid: create_engine::tank::Fluid,
+        amount: u32,
+        accepts: bool,
+    ) -> u32 {
+        match self {
+            CarriedTank::Create(m) => {
+                if !accepts {
+                    return 0;
+                }
+                let cap = m.capacity();
+                m.tank.fill_amount(fluid, amount, cap)
+            }
+            CarriedTank::Addon { tank, .. } => tank.fill(fluid, amount, accepts),
+        }
+    }
+
+    /// Its contents, written.
+    fn set_contents(&mut self, to: create_engine::tank::Tank) {
+        match self {
+            CarriedTank::Create(m) => m.tank = to,
+            CarriedTank::Addon { tank, .. } => tank.tank = to,
+        }
+    }
+
+    /// Drains up to `amount` of `fluid`; what came out.
+    pub(crate) fn drain(&mut self, fluid: create_engine::tank::Fluid, amount: u32) -> u32 {
+        match self {
+            CarriedTank::Create(m) => {
+                if m.tank.fluid != Some(fluid) {
+                    return 0;
+                }
+                m.tank.drain_amount(amount).map_or(0, |d| d.1)
+            }
+            CarriedTank::Addon { tank, .. } => tank.drain(fluid, amount),
+        }
     }
 }
 
@@ -1617,7 +1713,7 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
             return HashMap::new();
         };
         list.iter()
-            .filter(|(_, d)| d.block.is_some() || d.data.is_some())
+            .filter(|(_, d)| d.block.is_some() || d.data.is_some() || d.mounted.is_some())
             .map(|(o, d)| (*o, shown_data(host, d)))
             .collect()
     })
@@ -1966,19 +2062,26 @@ fn take_block_data(
             {
                 out.slots.clear();
             }
-        } else if block.is_none()
-            && let Some(data) = e.data(&*lv.host)
-        {
-            // Emptied, so its block leaving spills nothing (`removeBlocksFromWorld` clears
-            // containers first).
-            let _ = e.replace_data(&mut *lv.host, Compound::new());
-            out.data = Some(data);
+        } else if block.is_none() {
+            let state = lv.block_state(pos);
+            let raw = e.data(&*lv.host);
+            let mut data = raw.clone().unwrap_or_default();
+            // Read the registered block's `FLUIDS` tanks before the block entity's data is
+            // cleared (the game's capability reads that data); the saved `fluids` list stays in
+            // `data` and is restored with `replace_data` at landing.
+            let mounted = state
+                .filter(|s| super::mounted_fluids::is_mounted_fluid_state(&*lv.host, *s))
+                .and_then(|_| super::mounted_fluids::take_mounted(lv, pos, &mut data));
             out.entity_kind = entity_kind(lv, e);
+            if raw.is_some() || mounted.is_some() {
+                // Emptied, so its block leaving spills nothing (`removeBlocksFromWorld` clears
+                // containers first).
+                let _ = e.replace_data(&mut *lv.host, Compound::new());
+                out.data = Some(data);
+            }
+            out.mounted = mounted;
             // Another mod's edge point: which way its pick points, as for Create's observers.
-            if lv
-                .block_state(pos)
-                .is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s))
-            {
+            if state.is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s)) {
                 let mut engine = Compound::new();
                 crate::glue::trains::tracks::carry_pick(dim, pos, &mut engine);
                 out.engine = (!engine.is_empty()).then_some(engine);
@@ -2784,15 +2887,17 @@ pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
     })
 }
 
-/// What each fluid tank contraption `key` carries holds (`MountedStorageManager.getFluids`).
+/// What each fluid tank contraption `key` carries holds (`MountedStorageManager.getFluids`):
+/// Create's tanks and registered tanks of the default kind, not those of a kind of their own.
 pub(crate) fn storage_fluids(dim: usize, key: [i32; 3]) -> Vec<(create_engine::tank::Fluid, u32)> {
-    with_carried_tanks(dim, key, |tanks| {
-        tanks
-            .iter()
-            .filter_map(|m| Some((m.tank.fluid?, m.tank.amount)))
-            .collect()
-    })
-    .unwrap_or_default()
+    carried_tanks(dim, key)
+        .into_iter()
+        .filter_map(|m| {
+            let view = m.mounted();
+            view.reached(create_engine::mounted_fluids::DEFAULT_KIND)
+                .then_some((view.tank.fluid?, view.tank.amount))
+        })
+        .collect()
 }
 
 /// What contraptions no longer kept (`keep(key)` false) carried is forgotten: their mounted
@@ -2922,6 +3027,9 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
                     ]),
                 );
             }
+            if let Some(mounted) = &d.mounted {
+                super::mounted_fluids::put_mounted_nbt(&mut held, mounted);
+            }
             c.insert("held".into(), Tag::Compound(held));
             blocks.push(Tag::Compound(c));
         }
@@ -2952,6 +3060,7 @@ fn tank_from_nbt(h: &Compound) -> Option<create_engine::tank::Multi> {
 }
 
 /// The tanks among what [`storage_to_nbt`] saved.
+#[cfg(test)]
 pub(crate) fn held_tanks(tag: Option<&Tag>) -> Vec<create_engine::tank::Multi> {
     let Some(Tag::List(list)) = tag else {
         return Vec::new();
@@ -2965,6 +3074,33 @@ pub(crate) fn held_tanks(tag: Option<&Tag>) -> Vec<create_engine::tank::Multi> {
             _ => None,
         })
         .collect()
+}
+
+/// Every tank among what [`storage_to_nbt`] saved: Create's multiblock tanks and
+/// registered addon tanks, in save order.
+pub(crate) fn held_carried_tanks(tag: Option<&Tag>) -> Vec<CarriedTank> {
+    let Some(Tag::List(list)) = tag else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for b in list {
+        let Tag::Compound(b) = b else { continue };
+        let Some(Tag::Compound(h)) = b.get(&"held".into()) else {
+            continue;
+        };
+        if let Some(multi) = tank_from_nbt(h) {
+            out.push(CarriedTank::Create(multi));
+        }
+        if let Some(mounted) = super::mounted_fluids::mounted_from_nbt(h) {
+            for tank in mounted.tanks {
+                out.push(CarriedTank::Addon {
+                    block: mounted.block.clone(),
+                    tank,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The deployer contraption `key` carries at offset `local`.
@@ -3056,6 +3192,7 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
             ));
         }
         d.tank = tank_from_nbt(h);
+        d.mounted = super::mounted_fluids::mounted_from_nbt(h);
         held.push(([x, y, z], d));
     }
     if !stored.is_empty() {
@@ -3516,8 +3653,17 @@ pub(crate) fn structure_actors(
 /// one with no item has the empty stack, so only controls without a filter turn it off.
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
     let (kind, facing) = if let Some((block, info)) = states::id(state).and_then(create_info)
-        && let Some(kind) = Kind::of(block)
+        && let Some(mut kind) = Kind::of(block)
     {
+        if let Kind::Interface {
+            fluid: true,
+            identity,
+            kind: scope,
+        } = &mut kind
+        {
+            *identity = super::mounted_fluids::interface_identity_state(host, state);
+            *scope = super::mounted_fluids::interface_kind_state(host, state);
+        }
         (kind, info.facing?)
     } else if super::addon::of(host, state).movement.is_some() {
         (
@@ -3708,8 +3854,8 @@ fn tick_each(
             super::addon::tick(lv, a, position);
             continue;
         }
-        if let Kind::Interface { fluid } = a.kind {
-            stalled |= tick_interface(lv, key, a, position, fluid);
+        if let Kind::Interface { .. } = a.kind {
+            stalled |= tick_interface(lv, key, a, position);
             continue;
         }
         let mut stall = a.tick(
@@ -4315,55 +4461,76 @@ pub(super) fn pave(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 
 // Portable storage interfaces
 
 /// The stationary interfaces a moving one may reach this tick, read out of the world: each one's
-/// block (its kind and facing) and timer; written back after.
+/// interface kind and identity, facing and timer; written back after.
 struct Interfaces {
-    fluid: bool,
-    found: Vec<([i32; 3], Dir, bool, create_engine::psi::Stationary)>,
+    interface: create_engine::mounted_fluids::Interface,
+    found: Vec<(
+        [i32; 3],
+        Dir,
+        create_engine::mounted_fluids::Interface,
+        create_engine::psi::Stationary,
+    )>,
 }
 
 impl create_engine::psi::World for Interfaces {
-    fn interface_at(&self, pos: [i32; 3], facing: Dir) -> bool {
-        self.found.iter().any(|(p, f, fluid, s)| {
-            *p == pos && *f == facing.opposite() && *fluid == self.fluid && !s.powered
+    fn interface_at(
+        &self,
+        pos: [i32; 3],
+        facing: Dir,
+        interface: create_engine::mounted_fluids::Interface,
+    ) -> bool {
+        self.found.iter().any(|(p, f, kind, s)| {
+            *p == pos
+                && *f == facing.opposite()
+                && *kind == interface
+                && *kind == self.interface
+                && !s.powered
         })
     }
     fn stationary(&mut self, pos: [i32; 3]) -> Option<&mut create_engine::psi::Stationary> {
-        let fluid = self.fluid;
         self.found
             .iter_mut()
-            .find(|(p, _, f, _)| *p == pos && *f == fluid)
+            .find(|(p, _, kind, _)| *p == pos && *kind == self.interface)
             .map(|e| &mut e.3)
     }
 }
 
 /// A moving interface's tick (`PortableStorageInterfaceMovement`) against the stationary
 /// interfaces at its block, the one beyond and the one it works with; whether it stalls.
-fn tick_interface(
-    lv: &ServerLevel<'_>,
-    key: [i32; 3],
-    a: &mut Actor,
-    position: [f64; 3],
-    fluid: bool,
-) -> bool {
+fn tick_interface(lv: &ServerLevel<'_>, key: [i32; 3], a: &mut Actor, position: [f64; 3]) -> bool {
+    use create_engine::mounted_fluids::Interface;
     let dim = lv.dim;
+    let Kind::Interface {
+        fluid,
+        identity,
+        kind,
+    } = a.kind
+    else {
+        return false;
+    };
+    let interface = Interface::scoped(fluid, identity, kind);
     let grid = position.map(|v| v.floor() as i32);
     let mut near = vec![grid];
     near.extend(actors::facing_if_valid(a.facing, &a.turns).map(|f| add(grid, f.offset())));
     near.extend(a.interface.working);
     let mut world = Interfaces {
-        fluid,
+        interface,
         found: Vec::new(),
     };
     for p in near {
         let state = lv.block(p);
+        let actual = states::state(state);
         let found = with_world(|w| {
             let (b, info) = w.table.get(state)?;
-            let f = match b {
+            let fluid = match b {
                 Block::PortableStorageInterface => false,
                 Block::PortableFluidInterface => true,
                 _ => return None,
             };
-            Some((p, info.facing?, f, *w.dims[dim].psis.get(&p)?))
+            let interface = actual
+                .map(|s| super::mounted_fluids::interface_of_state(&*lv.host, s, fluid))
+                .unwrap_or_else(|| Interface::new(fluid, 0));
+            Some((p, info.facing?, interface, *w.dims[dim].psis.get(&p)?))
         })
         .flatten();
         if let Some(e) = found
@@ -4405,35 +4572,74 @@ fn interface_connected(lv: &ServerLevel<'_>, pos: [i32; 3], kind: Block) -> Opti
     with_world(|w| w.dims[lv.dim].psis.get(&pos)?.can_transfer()).flatten()
 }
 
-/// The fluid tanks contraption `key` carries (`MountedStorageManager.getFluids`: its tanks'
-/// contents, controller by controller), changed by `f`.
-fn with_carried_tanks<R>(
-    dim: usize,
-    key: [i32; 3],
-    f: impl FnOnce(&mut [&mut create_engine::tank::Multi]) -> R,
-) -> Option<R> {
-    HELD.with_borrow_mut(|m| {
-        let list = m.get_mut(&home(dim, key))?;
-        let mut tanks: Vec<&mut create_engine::tank::Multi> = list
-            .iter_mut()
-            .filter_map(|(_, d)| d.tank.as_mut())
-            .collect();
-        Some(f(&mut tanks))
+/// The fluid tanks contraption `key` carries (`MountedStorageManager.getFluids`: Create's
+/// multiblock tanks and registered addon tanks, in carried order), copied.
+pub(crate) fn carried_tanks(dim: usize, key: [i32; 3]) -> Vec<CarriedTank> {
+    carried_tanks_option(dim, key).unwrap_or_default()
+}
+
+/// As [`carried_tanks`], None when the contraption has no carried block data at all.
+fn carried_tanks_option(dim: usize, key: [i32; 3]) -> Option<Vec<CarriedTank>> {
+    HELD.with_borrow(|m| {
+        let list = m.get(&home(dim, key))?;
+        let mut out = Vec::new();
+        for (_, d) in list {
+            if let Some(multi) = d.tank {
+                out.push(CarriedTank::Create(multi));
+            }
+            if let Some(mounted) = &d.mounted {
+                for tank in &mounted.tanks {
+                    out.push(CarriedTank::Addon {
+                        block: mounted.block.clone(),
+                        tank: *tank,
+                    });
+                }
+            }
+        }
+        Some(out)
     })
 }
 
-/// The tanks contraption `key` carries, copied.
-pub(crate) fn carried_tanks(dim: usize, key: [i32; 3]) -> Vec<create_engine::tank::Multi> {
-    with_carried_tanks(dim, key, |tanks| tanks.iter().map(|t| **t).collect()).unwrap_or_default()
-}
-
 /// The tanks contraption `key` carries, written.
-pub(crate) fn set_carried_tanks(dim: usize, key: [i32; 3], to: &[create_engine::tank::Multi]) {
-    with_carried_tanks(dim, key, |tanks| {
-        for (tank, to) in tanks.iter_mut().zip(to) {
-            **tank = *to;
+pub(crate) fn set_carried_tanks(dim: usize, key: [i32; 3], to: &[CarriedTank]) {
+    HELD.with_borrow_mut(|m| {
+        let Some(list) = m.get_mut(&home(dim, key)) else {
+            return;
+        };
+        let mut i = 0;
+        for (_, d) in list.iter_mut() {
+            if d.tank.is_some() {
+                if let Some(CarriedTank::Create(multi)) = to.get(i) {
+                    d.tank = Some(*multi);
+                }
+                i += 1;
+            }
+            if let Some(mounted) = &mut d.mounted {
+                for tank in &mut mounted.tanks {
+                    if let Some(CarriedTank::Addon { tank: now, .. }) = to.get(i) {
+                        *tank = *now;
+                    }
+                    i += 1;
+                }
+            }
+            if let Some(mounted) = &d.mounted {
+                let data = d.data.get_or_insert_with(Compound::new);
+                super::mounted_fluids::sync_fluids(data, mounted);
+            }
         }
     });
+}
+
+/// The storage kind a fluid interface at `pos` (Create's or an alias) reaches, None for any
+/// other block.
+fn pfi_scope(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<u32> {
+    if lv.create_block(pos) != Some(Block::PortableFluidInterface) {
+        return None;
+    }
+    let state = lv.block_state(pos)?;
+    Some(super::mounted_fluids::interface_kind_state(
+        &*lv.host, state,
+    ))
 }
 
 /// A portable fluid interface at `pos` as a smart observer's or threshold switch's fluid handler
@@ -4445,20 +4651,26 @@ pub fn pfi_tanks(
     pos: [i32; 3],
 ) -> Option<Vec<create_engine::observe::TankSlot>> {
     use create_engine::observe::TankSlot;
-    if lv.create_block(pos) != Some(Block::PortableFluidInterface) {
-        return None;
-    }
+    let kind = pfi_scope(lv, pos)?;
     let empty = || vec![TankSlot::of(None, 0)];
     let Some(key) = interface_connected(lv, pos, Block::PortableFluidInterface) else {
         return Some(empty());
     };
-    let tanks = with_carried_tanks(lv.dim, key, |tanks| {
-        tanks
-            .iter()
-            .map(|m| TankSlot::of(m.tank.fluid.map(|f| (f, m.tank.amount)), m.capacity()))
-            .collect::<Vec<_>>()
-    });
-    Some(tanks.unwrap_or_else(empty))
+    Some(
+        carried_tanks_option(lv.dim, key).map_or_else(empty, |tanks| {
+            tanks
+                .iter()
+                .filter(|m| m.reached(kind))
+                .map(|m| {
+                    let view = m.mounted();
+                    TankSlot::of(
+                        view.tank.fluid.map(|f| (f, view.tank.amount)),
+                        view.capacity,
+                    )
+                })
+                .collect::<Vec<_>>()
+        }),
+    )
 }
 
 /// A portable fluid interface at `pos` as a pump's end (`InterfaceFluidHandler.drain`, simulated):
@@ -4470,28 +4682,21 @@ pub fn pfi_offer(
     amount: u32,
     only: Option<create_engine::tank::Fluid>,
 ) -> Option<Option<(create_engine::tank::Fluid, u32)>> {
-    if lv.create_block(pos) != Some(Block::PortableFluidInterface) {
-        return None;
-    }
+    let kind = pfi_scope(lv, pos)?;
     let Some(key) = interface_connected(lv, pos, Block::PortableFluidInterface) else {
         return Some(None);
     };
-    let offer = with_carried_tanks(lv.dim, key, |tanks| {
-        let fluid = tanks
-            .iter()
-            .find_map(|t| t.tank.fluid.filter(|f| only.is_none_or(|want| want == *f)))?;
-        let have = tanks
-            .iter()
-            .filter(|t| t.tank.fluid == Some(fluid))
-            .fold(0u32, |n, t| n.saturating_add(t.tank.amount));
-        Some((fluid, have.min(amount)))
+    let offer = carried_tanks_option(lv.dim, key).and_then(|tanks| {
+        let view: Vec<create_engine::mounted_fluids::MountedTank> =
+            tanks.iter().map(CarriedTank::mounted).collect();
+        create_engine::mounted_fluids::offer(&view, only, amount, kind)
     });
-    Some(offer.flatten())
+    Some(offer)
 }
 
 /// FluidNetwork keeps a portable source engaged while its frontier is live.
 pub fn pfi_keep_flow(lv: &ServerLevel<'_>, pos: [i32; 3]) {
-    if lv.create_block(pos) == Some(Block::PortableFluidInterface)
+    if pfi_scope(lv, pos).is_some()
         && interface_connected(lv, pos, Block::PortableFluidInterface).is_some()
     {
         psi_transferred(lv.dim, pos);
@@ -4506,23 +4711,26 @@ pub fn pfi_drain(
     amount: u32,
     fluid: create_engine::tank::Fluid,
 ) -> u32 {
+    let Some(kind) = pfi_scope(lv, pos) else {
+        return 0;
+    };
     let Some(key) = interface_connected(lv, pos, Block::PortableFluidInterface) else {
         return 0;
     };
-    let mut left = amount;
-    with_carried_tanks(lv.dim, key, |tanks| {
-        for t in tanks.iter_mut().filter(|t| t.tank.fluid == Some(fluid)) {
-            if left == 0 {
-                break;
-            }
-            left -= t.tank.drain_amount(left).map_or(0, |d| d.1);
+    let Some(mut tanks) = carried_tanks_option(lv.dim, key) else {
+        return 0;
+    };
+    let mut views: Vec<_> = tanks.iter().map(CarriedTank::mounted).collect();
+    let took = create_engine::mounted_fluids::drain(&mut views, fluid, amount, kind);
+    if took > 0 {
+        for (tank, view) in tanks.iter_mut().zip(&views) {
+            tank.set_contents(view.tank);
         }
-    });
-    if left < amount {
+        set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
         psi_transferred(lv.dim, pos);
     }
-    amount - left
+    took
 }
 
 /// A pump filling a portable fluid interface (`InterfaceFluidHandler.fill`): into the tanks of
@@ -4544,29 +4752,22 @@ pub fn pfi_fill_action(
     amount: u32,
     execute: bool,
 ) -> Option<u32> {
-    if lv.create_block(pos) != Some(Block::PortableFluidInterface) {
-        return None;
-    }
+    let kind = pfi_scope(lv, pos)?;
     let Some(key) = interface_connected(lv, pos, Block::PortableFluidInterface) else {
         return Some(0);
     };
-    let took = with_carried_tanks(lv.dim, key, |tanks| {
-        let mut left = amount;
-        for t in tanks.iter_mut() {
-            if left == 0 {
-                break;
-            }
-            let capacity = t.capacity();
-            left -= if execute {
-                t.tank.fill_amount(fluid, left, capacity)
-            } else {
-                t.tank.clone().fill_amount(fluid, left, capacity)
-            };
-        }
-        amount - left
-    })
-    .unwrap_or(0);
+    let Some(mut tanks) = carried_tanks_option(lv.dim, key) else {
+        return Some(0);
+    };
+    let mut views: Vec<_> = tanks.iter().map(CarriedTank::mounted).collect();
+    let took = create_engine::mounted_fluids::fill(&mut views, fluid, amount, kind, |i| {
+        super::mounted_fluids::accepts_tank(&*lv.host, &tanks[i], fluid)
+    });
     if execute && took > 0 {
+        for (tank, view) in tanks.iter_mut().zip(&views) {
+            tank.set_contents(view.tank);
+        }
+        set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
         psi_transferred(lv.dim, pos);
     }
@@ -4648,6 +4849,7 @@ pub(crate) fn add_controlled(item: &str) {
 /// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
 pub(crate) fn reset_controlled() {
     super::addon::reset();
+    super::mounted_fluids::reset();
     CONTROLLED
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -7107,8 +7309,10 @@ mod tests {
                 .copied()
                 .collect();
             return_refused_cargo(&mut lv, key, origin, &cleared, &taken_parts, &refused);
-            let carried =
-                with_carried_tanks(0, key, |t| t.iter().map(|m| m.tank.amount).sum()).unwrap_or(0);
+            let carried = carried_tanks(0, key)
+                .iter()
+                .map(|m| m.mounted().tank.amount)
+                .sum::<u32>();
             let standing = with_world(|w| {
                 let tanks = &w.dims[0].tanks;
                 cells
@@ -7256,9 +7460,10 @@ mod tests {
                         &taken_parts,
                         &HashSet::from(loaded),
                     );
-                    let carried =
-                        with_carried_tanks(0, origin, |t| t.iter().map(|m| m.tank.amount).sum())
-                            .unwrap_or(0);
+                    let carried = carried_tanks(0, origin)
+                        .iter()
+                        .map(|m| m.mounted().tank.amount)
+                        .sum::<u32>();
                     assert_eq!(carried, 0);
                     with_world(|w| {
                         let tanks = &mut w.dims[0].tanks;

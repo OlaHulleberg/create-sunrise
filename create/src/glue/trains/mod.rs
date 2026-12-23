@@ -110,6 +110,8 @@ pub(in crate::glue) mod tracks;
 pub(crate) use actors::{
     carriage_kinds, carriage_switched, put_carriage_carried, take_carriage_carried,
 };
+#[cfg(test)]
+pub(crate) use cargo::tick_interfaces;
 pub(crate) use cargo::{carriage_of, key as cargo_key};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 #[cfg(test)]

@@ -430,6 +430,21 @@ pub fn is_alias_name(name: &str) -> bool {
     aliases.iter().any(|a| a.name == name)
 }
 
+/// The Create block `name` was registered to act as, if any (`create::api::blocks::acts_as`).
+pub fn registered_alias(name: &str) -> Option<Block> {
+    let aliases = ALIASES.read().unwrap_or_else(|e| e.into_inner());
+    aliases.iter().find(|a| a.name == name).map(|a| a.block)
+}
+
+/// The registered name of the block `key` acts as, if it is one of the blocks acting as Create's.
+pub fn alias_name(key: crate::platform::BlockKey) -> Option<String> {
+    let aliases = ALIASES.read().unwrap_or_else(|e| e.into_inner());
+    aliases
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| a.name.clone())
+}
+
 /// Requests the key of every block the engine knows (`create:<name>`).
 pub fn register(r: &mut dyn Registrar) {
     // A second registration (a second game in the process) records its parts anew; the mods

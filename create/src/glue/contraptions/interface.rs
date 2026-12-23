@@ -2,7 +2,7 @@
 //! `PortableFluidInterfaceBlockEntity`): the shared storage of the contraption it is connected
 //! to, as the hoppers, chutes, funnels and pipes round it reach it.
 
-use super::actors::{self, Mounted, Stored};
+use super::actors::{self, CarriedTank, Mounted, Stored};
 use super::carried::{self, Source};
 use crate::glue::fluids::handler::{fluid_of, stack_of};
 use crate::glue::world::with_world;
@@ -11,7 +11,7 @@ use crate::platform::{
     RootCommitJournal, ServerHost, SnapshotJournal as _, TransactionContext, TransactionError,
 };
 use create_engine::Block;
-use create_engine::tank::{Fluid, Multi};
+use create_engine::tank::Fluid;
 use create_engine::toolbox;
 
 /// Where a fixed interface is.
@@ -34,11 +34,19 @@ impl At {
         })
         .flatten()?;
         let source = Source::of(self.dim, key)?;
+        let storage_kind = if kind == Block::PortableFluidInterface {
+            crate::glue::states::state(id)
+                .map(|s| super::mounted_fluids::interface_kind_state(host, s))
+                .unwrap_or(create_engine::mounted_fluids::DEFAULT_KIND)
+        } else {
+            create_engine::mounted_fluids::DEFAULT_KIND
+        };
         Some(Shared {
             dim: self.dim,
             pos: self.pos,
             key,
             source,
+            kind: storage_kind,
         })
     }
 }
@@ -104,6 +112,8 @@ pub(crate) struct Shared {
     pos: [i32; 3],
     key: [i32; 3],
     source: Source,
+    /// The storage kind this interface reaches.
+    kind: u32,
 }
 
 type Moved = Result<u32, TransactionError<Overanswered>>;
@@ -196,7 +206,18 @@ impl Shared {
         self.transferred(host, tx, wrote.flatten().unwrap_or(0))
     }
 
-    /// `FluidTank.fill`: how much of `amount` of `fluid` went into tank `index`.
+    /// The carried tank indices this interface reaches, in carried order.
+    fn reached_indices(&self, tanks: &[CarriedTank]) -> Vec<usize> {
+        tanks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.reached(self.kind))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// `FluidTank.fill`: how much of `amount` of `fluid` went into tank `index` (the carried
+    /// index, not the interface's visible one).
     pub(crate) fn fill(
         self,
         host: &mut dyn ServerHost,
@@ -205,9 +226,18 @@ impl Shared {
         fluid: Fluid,
         amount: u32,
     ) -> Moved {
-        let filled = carried::change_tank(host, tx, self.source, index, |t| {
-            let capacity = t.capacity();
-            t.tank.fill_amount(fluid, amount, capacity)
+        let filled = carried::change_tank(host, tx, self.source, index, |host, t| {
+            if !t.reached(self.kind) {
+                return 0;
+            }
+            let view = t.mounted();
+            if view.tank.amount >= view.capacity || view.tank.fluid.is_some_and(|f| f != fluid) {
+                return 0;
+            }
+            if !super::mounted_fluids::accepts_tank(host, t, fluid) {
+                return 0;
+            }
+            t.fill(fluid, amount, true)
         })?;
         self.transferred(host, tx, filled.unwrap_or(0))
     }
@@ -221,11 +251,11 @@ impl Shared {
         fluid: Fluid,
         amount: u32,
     ) -> Moved {
-        let drained = carried::change_tank(host, tx, self.source, index, |t| {
-            if t.tank.fluid != Some(fluid) {
+        let drained = carried::change_tank(host, tx, self.source, index, |_, t| {
+            if !t.reached(self.kind) {
                 return 0;
             }
-            t.tank.drain_amount(amount).map_or(0, |d| d.1)
+            t.drain(fluid, amount)
         })?;
         self.transferred(host, tx, drained.unwrap_or(0))
     }
@@ -309,35 +339,69 @@ impl InterfaceFluids {
         self.0.connected(host, Block::PortableFluidInterface)
     }
 
-    fn tanks(&self, host: &mut dyn ServerHost) -> Option<Vec<Multi>> {
+    /// The shared storage, its carried tanks, and the carried index of the interface's tank
+    /// `index` (an interface hides the tanks it does not reach).
+    fn locate(
+        &self,
+        host: &mut dyn ServerHost,
+        index: usize,
+    ) -> Option<(Shared, Vec<CarriedTank>, usize)> {
         let shared = self.shared(&*host)?;
-        Some(carried::tanks(host, shared.source))
+        let tanks = carried::tanks(host, shared.source);
+        let actual = *shared.reached_indices(&tanks).get(index)?;
+        Some((shared, tanks, actual))
     }
 
-    fn tank(&self, host: &mut dyn ServerHost, index: usize) -> Option<Multi> {
-        self.tanks(host)?.get(index).copied()
+    fn visible_len(&self, host: &mut dyn ServerHost) -> Option<usize> {
+        let shared = self.shared(&*host)?;
+        let tanks = carried::tanks(host, shared.source);
+        Some(shared.reached_indices(&tanks).len())
+    }
+
+    fn tank(&self, host: &mut dyn ServerHost, index: usize) -> Option<CarriedTank> {
+        let (_, tanks, actual) = self.locate(host, index)?;
+        tanks.get(actual).cloned()
     }
 }
 
 impl ResourceHandler<FluidResource> for InterfaceFluids {
-    /// One tank of no capacity while it is connected to nothing (`createEmptyHandler`).
+    /// One tank of no capacity while it is connected to nothing (`createEmptyHandler`); a
+    /// connected interface reports only the tanks it reaches.
     fn size(&self, host: &mut dyn ServerHost) -> usize {
-        self.tanks(host).map_or(1, |t| t.len())
+        self.visible_len(host).unwrap_or(1)
     }
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<FluidResource> {
-        let t = self.tank(host, index)?.tank;
+        let t = self.tank(host, index)?.mounted().tank;
         Some(FluidResource::of(&stack_of(&*host, t.fluid?, t.amount)?))
     }
     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
         self.tank(host, index)
-            .filter(|t| t.tank.fluid.is_some())
-            .map_or(0, |t| t.tank.amount)
+            .map(|t| t.mounted().tank)
+            .filter(|t| t.fluid.is_some())
+            .map_or(0, |t| t.amount)
     }
     fn capacity(&self, host: &mut dyn ServerHost, index: usize, _: Option<&FluidResource>) -> u32 {
-        self.tank(host, index).map_or(0, |t| t.capacity())
+        self.tank(host, index).map_or(0, |t| t.mounted().capacity)
     }
     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &FluidResource) -> bool {
-        index < self.size(host) && fluid_of(&*host, resource).is_some()
+        if fluid_of(&*host, resource).is_none() {
+            return false;
+        }
+        // A disconnected fluid interface answers through one tank of capacity zero (Create's
+        // empty handler), which accepts any fluid it can name.
+        let Some(shared) = self.shared(&*host) else {
+            return index == 0;
+        };
+        let tanks = carried::tanks(host, shared.source);
+        let Some(actual) = shared.reached_indices(&tanks).get(index).copied() else {
+            return false;
+        };
+        let Some(fluid) = fluid_of(&*host, resource) else {
+            return false;
+        };
+        tanks
+            .get(actual)
+            .is_some_and(|t| super::mounted_fluids::accepts_tank(&*host, t, fluid))
     }
     fn insert_at(
         &self,
@@ -350,8 +414,11 @@ impl ResourceHandler<FluidResource> for InterfaceFluids {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        match (self.shared(&*host), fluid_of(&*host, resource)) {
-            (Some(s), Some(fluid)) if amount > 0 => s.fill(host, tx, index, fluid, amount),
+        let Some((shared, _, actual)) = self.locate(host, index) else {
+            return Ok(0);
+        };
+        match fluid_of(&*host, resource) {
+            Some(fluid) if amount > 0 => shared.fill(host, tx, actual, fluid, amount),
             _ => Ok(0),
         }
     }
@@ -366,8 +433,11 @@ impl ResourceHandler<FluidResource> for InterfaceFluids {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        match (self.shared(&*host), fluid_of(&*host, resource)) {
-            (Some(s), Some(fluid)) if amount > 0 => s.drain(host, tx, index, fluid, amount),
+        let Some((shared, _, actual)) = self.locate(host, index) else {
+            return Ok(0);
+        };
+        match fluid_of(&*host, resource) {
+            Some(fluid) if amount > 0 => shared.drain(host, tx, actual, fluid, amount),
             _ => Ok(0),
         }
     }
@@ -382,7 +452,7 @@ mod tests {
     use crate::glue::world::with_test_world;
     use crate::platform::HostTransaction as _;
     use create_engine::psi::Stationary;
-    use create_engine::tank::Tank;
+    use create_engine::tank::{Multi, Tank};
 
     const ITEMS: [i32; 3] = [9, 64, 9];
     const OTHER: [i32; 3] = [9, 64, 5];

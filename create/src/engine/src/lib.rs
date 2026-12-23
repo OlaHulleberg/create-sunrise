@@ -84,6 +84,7 @@ pub mod lost_hands;
 pub mod machine_fx;
 pub mod math;
 pub mod mounted;
+pub mod mounted_fluids;
 pub mod mounted_menu;
 pub mod movement_checks;
 pub mod moving_use;
