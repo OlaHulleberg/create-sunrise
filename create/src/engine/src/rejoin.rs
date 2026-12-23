@@ -115,21 +115,40 @@ const OFF: u32 = 5;
 /// going down fast few of their moves are on the ground, and the server would count its whole way
 /// down as one fall. Create zeroes `fallDistance` with each `ClientMotionPacket`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rest(u32);
+pub struct Rest {
+    ticks: u32,
+    feet: Option<V>,
+}
 
 impl Rest {
-    /// A tick on, in which they stood on one or not.
-    pub fn tick(&mut self, stands: bool) {
-        self.0 = if stands {
-            (self.0 + 1).min(LANDED + OFF)
-        } else {
-            self.0.saturating_sub(1)
+    /// A tick on, in which they stood on one or not, their feet there, on the ground or not. None
+    /// if the server has them on one and their client says nothing: feet that didn't move are then
+    /// of a client not heard from, as one of the two sides stutters, and stand if they did last.
+    /// Who falls moves.
+    pub fn tick(&mut self, stands: Option<bool>, feet: Option<(V, bool)>) {
+        let at = feet.map(|f| f.0);
+        let still = at.is_some() && self.feet == at;
+        self.feet = at;
+        let stands = match stands {
+            None if still && feet.is_some_and(|f| !f.1) => return,
+            None => still,
+            Some(stands) => stands,
         };
+        self.ticks = if stands {
+            (self.ticks + 1).min(LANDED + OFF)
+        } else {
+            self.ticks.saturating_sub(1)
+        };
+    }
+
+    /// Whether nothing is left of it.
+    pub fn over(self) -> bool {
+        self.ticks == 0
     }
 
     /// Whether they have no fall.
     pub fn no_fall(self) -> bool {
-        self.0 >= LANDED
+        self.ticks >= LANDED
     }
 }
 
@@ -646,7 +665,7 @@ mod tests {
         let mut run = |stands: bool, ticks: u32| {
             let mut had = Vec::new();
             for _ in 0..ticks {
-                rest.tick(stands);
+                rest.tick(Some(stands), None);
                 had.push(rest.no_fall());
             }
             had
@@ -658,6 +677,35 @@ mod tests {
         let off = run(false, 20);
         assert_eq!(off.iter().filter(|r| **r).count(), 5, "off it");
         assert_eq!(run(true, 5), [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn who_is_not_heard_from_stands_where_they_stood() {
+        let at = |i: u32| [0.5, 70.0 - f64::from(i), 0.5];
+        let ticks = |rest: &mut Rest, said, ground, still| {
+            for i in 0..14 {
+                let feet = at(if still { 0 } else { i });
+                rest.tick(said, Some((feet, ground)));
+            }
+            rest.no_fall()
+        };
+        let stood = || {
+            let mut rest = Rest::default();
+            assert!(ticks(&mut rest, Some(true), true, true));
+            rest
+        };
+        let new = Rest::default;
+        assert!(ticks(&mut new(), None, true, true), "it left as they froze");
+        assert!(!ticks(&mut new(), None, false, true), "froze as they land");
+        assert!(!ticks(&mut new(), None, true, false), "they fall past it");
+        assert!(!ticks(&mut new(), Some(false), true, true), "off it");
+        assert!(ticks(&mut stood(), None, false, true), "the server froze");
+        assert!(!ticks(&mut stood(), None, false, false), "they fell off");
+        let mut gone = stood();
+        for _ in 0..14 {
+            gone.tick(Some(false), Some((at(0), true)));
+        }
+        assert!(!gone.no_fall());
     }
 
     #[test]

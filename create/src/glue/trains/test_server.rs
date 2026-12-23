@@ -4189,6 +4189,10 @@ impl PlayerModesBackend for TestServer {
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
         Some(self.sneaking)
     }
+
+    fn player_abilities(&self, _: PlayerRef) -> Option<crate::platform::PlayerAbilities> {
+        None
+    }
 }
 
 impl crate::platform::prelude::PlayerInteractionBackend for TestServer {
