@@ -11,7 +11,7 @@
 
 use super::super::items::filters;
 use super::super::persist::{mark_pos_unsaved, mark_unsaved};
-use super::super::processing::stacks::write_slot;
+use super::super::processing::{saw, stacks::write_slot};
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states;
 use super::super::world::with_world;
@@ -3451,7 +3451,7 @@ impl actors::Probe for Reader<'_, '_> {
         }
         let ok = match kind {
             Kind::Drill => !no_collision && !track,
-            Kind::Saw => sawable(lv, state, &name),
+            Kind::Saw => saw::sawable(lv, pos),
             // RollerMovementBehaviour.canBreak: nothing beside a portal, not track, not without
             // collision.
             Kind::Roller => {
@@ -3469,28 +3469,14 @@ impl actors::Probe for Reader<'_, '_> {
     fn falling(&self, pos: [i32; 3]) -> bool {
         self.lv.block_name(pos).is_some_and(|n| is_falling(&n))
     }
-}
 
-/// `SawBlockEntity.isSawable`: logs, leaves, roots, bamboo, cactus, sugar cane, kelp, chorus
-/// plants and Create's solid crops; not saplings.
-fn sawable(lv: &ServerLevel<'_>, state: crate::platform::BlockState, name: &str) -> bool {
-    if lv.state_in_tag(state, "minecraft:saplings") {
-        return false;
+    fn tree_cell(&self, pos: [i32; 3]) -> create_engine::tree::Cell {
+        saw::cell(self.lv, pos)
     }
-    lv.state_in_tag(state, "minecraft:logs")
-        || lv.state_in_tag(state, "minecraft:leaves")
-        || lv.state_in_tag(state, "create:solid_crops")
-        || matches!(
-            name,
-            "minecraft:mangrove_roots"
-                | "minecraft:muddy_mangrove_roots"
-                | "minecraft:bamboo"
-                | "minecraft:cactus"
-                | "minecraft:sugar_cane"
-                | "minecraft:kelp"
-                | "minecraft:kelp_plant"
-                | "minecraft:chorus_plant"
-        )
+
+    fn leaves(&self, pos: [i32; 3]) -> bool {
+        self.lv.block_tagged(pos, "minecraft:leaves")
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3570,9 +3556,8 @@ fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>)
     drops
 }
 
-/// `collectOrDropItem`: into the contraption's storage (`moveItemsToStorage`), what is left
-/// dropped at the actor with `(motion + (0, .5, 0)) × random × .3`.
-fn collect(lv: &mut ServerLevel<'_>, key: [i32; 3], actor: &Actor, stack: ItemStack) {
+/// `ItemHandlerHelper.insertItem` into contraption `key`'s storage: what is left of `stack`.
+fn store(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Option<ItemStack> {
     let limit = slot_limit(lv, &stack);
     let dim = lv.dim;
     let count = stack.count();
@@ -3607,11 +3592,18 @@ fn collect(lv: &mut ServerLevel<'_>, key: [i32; 3], actor: &Actor, stack: ItemSt
         (left, left != count)
     })
     .unwrap_or(count);
-    if left == 0 {
+    (left > 0).then(|| {
+        let _ = stack.set_count(left);
+        stack
+    })
+}
+
+/// `collectOrDropItem`: into the contraption's storage (`moveItemsToStorage`), what is left
+/// dropped at the actor with `(motion + (0, .5, 0)) × random × .3`.
+fn collect(lv: &mut ServerLevel<'_>, key: [i32; 3], actor: &Actor, stack: ItemStack) {
+    let Some(stack) = store(lv, key, stack) else {
         return;
-    }
-    let mut stack = stack;
-    let _ = stack.set_count(left);
+    };
     let Some(at) = actor.position else {
         return;
     };
@@ -3862,7 +3854,7 @@ fn tick_each(
         let mut stall = a.tick(
             position,
             facing,
-            actors::CONTROLLED_LOWER,
+            actors::lowest_speed(CARRIER.get()),
             &Reader { lv, key },
             &mut effects,
         );
@@ -3930,6 +3922,19 @@ fn apply(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, e: Effect) -> Optio
                 collect(lv, key, a, stack);
             }
         }
+        Effect::Fell { at, broken } => {
+            // `dropItemFromCutTree`: into the storage first, the rest flung the way the saw moves.
+            saw::fell(lv, at, broken, |lv, from, stack| {
+                if let Some(left) = store(lv, key, stack) {
+                    let to = create_engine::tree::flung(
+                        a.relative_motion,
+                        a.position.unwrap_or(from),
+                        from,
+                    );
+                    lv.drop_stack(from, to, left, 0);
+                }
+            });
+        }
         Effect::Pave(p) => pave(lv, key, a, p),
         Effect::Harvest(p) => harvest(lv, key, a, p),
         Effect::Till(p) => till(lv, p),
@@ -3992,7 +3997,7 @@ thread_local! {
     static EXEMPT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     /// The actors ticking ride a cart or a train (`MountedContraption`, `CarriageContraption`).
     static ON_VEHICLE: Cell<bool> = const { Cell::new(false) };
-    /// What carries the actors ticking, for a deployer's look.
+    /// What carries the actors ticking, for a deployer's look and a breaker's lowest speed.
     static CARRIER: Cell<Carrier> = const { Cell::new(Carrier::Controlled) };
 }
 
@@ -5980,7 +5985,7 @@ fn click_depot(
 /// range, plus 10 and the larger of the structure's x and y size, of its entity (3 less
 /// without a line of sight to it). A bearing's or cart's size is the circle it sweeps
 /// (`Contraption.expandBoundsAroundAxis`).
-fn in_click_reach(
+pub(super) fn in_click_reach(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     clicked: Clicked,
@@ -6006,7 +6011,7 @@ fn in_click_reach(
             .unwrap_or_default()
     };
     let (origin, blocks, swept) = if turning {
-        let Some(facing) = super::create_info(lv.block(key)).and_then(|(_, i)| i.facing) else {
+        let Some(facing) = super::anchor_facing(lv, key) else {
             return false;
         };
         let Some(blocks) = with_structure_blocks(dim, key, offsets) else {
@@ -9277,6 +9282,192 @@ mod tests {
                         list[9..].iter().all(Option::is_none),
                         "other half: {list:?}"
                     );
+                });
+            },
+        );
+    }
+
+    const SAW_EAST: &str =
+        "create:mechanical_saw[axis_along_first=false,facing=east,flipped=false]";
+    const LOG: &str = "minecraft:oak_log[axis=y]";
+    const LEAF_1: &str = "minecraft:oak_leaves[distance=1]";
+    const LEAF_2: &str = "minecraft:oak_leaves[distance=2]";
+
+    /// A level with a saw's, a log's and leaves' states, one diamond from each log, one coal from
+    /// each leaf.
+    fn wood_server() -> (
+        crate::glue::trains::test_server::TestServer,
+        create_engine::world::CreateWorld,
+    ) {
+        let (mut s, world) = crate::glue::trains::test_server::TestServer::with_extra_states(
+            &[],
+            &[(SAW_EAST, 0), (LOG, 0), (LEAF_1, 0), (LEAF_2, 1)],
+            |r| {
+                r.block_key("minecraft:oak_log");
+                r.block_key("minecraft:oak_leaves");
+            },
+        );
+        s.tag_block("minecraft:logs", LOG);
+        s.tag_block("minecraft:leaves", LEAF_1);
+        for (state, item) in [
+            (LOG, "minecraft:diamond"),
+            (LEAF_1, "minecraft:coal"),
+            (LEAF_2, "minecraft:coal"),
+        ] {
+            let stack = s.stack(item, 1);
+            s.block_loot.insert(s.state(state), stack);
+        }
+        (s, world)
+    }
+
+    /// A trunk of `logs` at `foot` with a leaf of distance 1 and one of distance 2 east of its top
+    /// and one on top.
+    fn plant(
+        s: &mut crate::glue::trains::test_server::TestServer,
+        foot: [i32; 3],
+        logs: i32,
+    ) -> Vec<[i32; 3]> {
+        let top = foot[1] + logs - 1;
+        let mut all: Vec<_> = (0..logs)
+            .map(|y| ([foot[0], foot[1] + y, foot[2]], LOG))
+            .collect();
+        all.push(([foot[0] + 1, top, foot[2]], LEAF_1));
+        all.push(([foot[0] + 2, top, foot[2]], LEAF_2));
+        all.push(([foot[0], top + 1, foot[2]], LEAF_1));
+        for (p, name) in &all {
+            s.place(*p, name);
+        }
+        all.into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// Saws at the offsets `saws` from [5, 64, 5], pushed east for `ticks` ticks.
+    fn push_saws(
+        s: &mut crate::glue::trains::test_server::TestServer,
+        saws: &[[i32; 3]],
+        ticks: i32,
+    ) {
+        let key = [5, 64, 5];
+        let state = super::super::num(s.state(SAW_EAST));
+        let blocks: Vec<_> = saws.iter().map(|&o| (o, state)).collect();
+        let mut lv = s.level();
+        let mut carried = structure_actors(&*lv.host, &blocks, super::super::unnum);
+        let (mut at, mut stalled) = (key.map(f64::from), false);
+        for _ in 0..ticks {
+            if !stalled {
+                at[0] += 0.125;
+            }
+            stalled = tick_actors(&mut lv, key, &mut carried, at);
+        }
+    }
+
+    #[test]
+    fn a_moving_saw_fells_the_tree_into_its_storage_and_flings_the_rest() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_moving_saw_fells_the_tree_into_its_storage_and_flings_the_rest",
+            || {
+                let (mut s, world) = wood_server();
+                let (key, foot) = ([5, 64, 5], [6, 64, 5]);
+                let tree = plant(&mut s, foot, 5);
+                let other = [7, 64, 9];
+                s.place(other, LOG);
+                with_test_world(world, || {
+                    // One slot, with room for four diamonds.
+                    let held = s.stack("minecraft:diamond", 60);
+                    set_carried_storage(0, key, vec![([0, 1, 0], vec![Some(held)].into())]);
+                    push_saws(&mut s, &[[0; 3]], 200);
+                    assert!(tree.iter().all(|p| s.blocks[p] == s.state("minecraft:air")));
+                    assert_eq!(s.blocks[&other], s.state(LOG), "another tree stands");
+                    // The foot, the logs, then the leaves; no block twice.
+                    let order: Vec<_> = s.destroyed.iter().map(|d| d.0).collect();
+                    assert_eq!(order[..5], tree[..5]);
+                    assert_eq!(order.len(), tree.len());
+                    let stored = carried_storage(0, key).unwrap();
+                    assert_eq!(stored[0].1.slots[0].as_ref().unwrap().count(), 64);
+                    // The last log and three leaves, each at its own block.
+                    let at: Vec<_> = s.dropped.iter().map(|d| d.0).collect();
+                    let blocks = order[4..].iter().map(|p| center(*p)).collect::<Vec<_>>();
+                    assert_eq!(at, blocks);
+                    assert!(s.dropped.iter().all(|d| d.1 == 1));
+                    for (v, p) in s.dropped_motions.iter().zip(&at) {
+                        let far = (p[1] - 64.5).hypot(p[0] - 6.4);
+                        assert!((v[0] - 0.125 * far / 20.0).abs() < 1.0e-6, "{v:?} {p:?}");
+                        assert_eq!(v[1..], [0.0, 0.0]);
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_saw_on_a_cart_cuts_faster_and_on_a_train_faster_still() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_saw_on_a_cart_cuts_faster_and_on_a_train_faster_still",
+            || {
+                let (mut s, world) = wood_server();
+                with_test_world(world, || {
+                    let mut ticks = |carrier: Option<Carrier>| {
+                        s.place([6, 64, 5], LOG);
+                        s.destroyed.clear();
+                        (1..400)
+                            .find(|&n| {
+                                match carrier {
+                                    Some(c) => {
+                                        on_vehicle(&[], c, || push_saws(&mut s, &[[0; 3]], n));
+                                    }
+                                    None => push_saws(&mut s, &[[0; 3]], n),
+                                }
+                                !s.destroyed.is_empty()
+                            })
+                            .unwrap()
+                    };
+                    let bearing = ticks(None);
+                    let cart = ticks(Some(Carrier::Cart {
+                        initial: create_engine::kinetics::Dir::East,
+                    }));
+                    let train = ticks(Some(Carrier::Carriage { heading: [1, 0] }));
+                    assert!(train < cart && cart < bearing, "{train} {cart} {bearing}");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_moving_saw_leaves_what_leaves_hold_and_what_is_not_loaded() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_moving_saw_leaves_what_leaves_hold_and_what_is_not_loaded",
+            || {
+                let (mut s, world) = wood_server();
+                s.place([6, 64, 5], LEAF_1);
+                let above = plant(&mut s, [6, 65, 5], 3);
+                // Two saws at the foot of one tree; its farther leaves lie over a chunk border.
+                let tree = plant(&mut s, [14, 64, 5], 4);
+                with_test_world(world, || {
+                    push_saws(&mut s, &[[0; 3]], 60);
+                    assert_eq!(s.destroyed, [([6, 64, 5], true)]);
+                    assert!(
+                        above
+                            .iter()
+                            .all(|p| s.blocks[p] != s.state("minecraft:air"))
+                    );
+                    s.destroyed.clear();
+                    s.dropped.clear();
+                    s.unloaded.insert([1, 0]);
+                    push_saws(&mut s, &[[8, 0, 0], [8, 1, 0]], 200);
+                    let far = [16, 67, 5];
+                    let gone = |p: &&[i32; 3]| s.blocks[*p] == s.state("minecraft:air");
+                    assert_eq!(tree.iter().filter(gone).count(), tree.len() - 1);
+                    assert_eq!(s.blocks[&far], s.state(LEAF_2), "out of the loaded chunk");
+                    assert_eq!(s.destroyed.len(), tree.len() - 1);
+                    assert_eq!(s.dropped.len(), tree.len() - 1);
                 });
             },
         );

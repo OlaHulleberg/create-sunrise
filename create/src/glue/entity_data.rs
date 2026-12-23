@@ -323,6 +323,8 @@ pub fn saved(lv: &ServerLevel<'_>, pos: [i32; 3], entity: BlockEntityRef) -> Opt
     let mut data = entity.data(&*lv.host)?;
     if let Some(block) = lv.create_block(pos) {
         write_record(SUBSYSTEMS, lv.level, pos, Some(block), &mut data);
+    } else {
+        super::contraptions::hinge::saved(lv, pos, &mut data);
     }
     Some(data)
 }
@@ -442,6 +444,12 @@ pub fn coming(dimension: &str, chunk: [i32; 2]) {
     COMING.with_borrow_mut(|c| c.insert((dimension.to_owned(), chunk)));
 }
 
+/// Whether column `chunk` of level `dim` was read and [`arrive`] has not seen it in the level.
+pub(crate) fn is_coming(dim: usize, chunk: [i32; 2]) -> bool {
+    super::world::level_id(dim)
+        .is_some_and(|id| COMING.with_borrow(|c| c.contains(&(id.as_str().to_owned(), chunk))))
+}
+
 /// What the block entities hold of the columns that came and that the mod is yet to be told of,
 /// before what runs now changes them. Data without the marker may be an older version's, whose
 /// column says what it holds: it is left to that.
@@ -487,6 +495,7 @@ fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]
         let state = level.block_state(host, pos);
         let entity = host.block_entity(level, pos);
         note_arrived(dim, pos, state, entity, |entity| entity.data(host));
+        super::contraptions::hinge::arrived(host, dim, pos, state, entity);
     }
 }
 

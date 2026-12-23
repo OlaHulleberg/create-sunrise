@@ -208,12 +208,8 @@ impl Run {
             if self.at(p) == AIR {
                 continue;
             }
-            let distance = (0..3)
-                .map(|i| f64::from(p[i] - at[i]).powi(2))
-                .sum::<f64>()
-                .sqrt();
             let centre = p.map(|v| f64::from(v) + 0.5);
-            let v = push.map(|c| c * distance / 20.0);
+            let v = tree::flung(push, at.map(|v| f64::from(v) + 0.5), centre);
             for (item, count) in self.destroy_collect(p) {
                 self.spawn_item(centre, v, &item, count);
             }

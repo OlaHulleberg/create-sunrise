@@ -103,10 +103,65 @@ pub fn deployer_above(lv: &ServerLevel<'_>, depot: [i32; 3]) -> Option<(Deployer
     Some((d, lv.speed(above)))
 }
 
-/// The deployer's recipe for `item` with what it holds (`DeployerBlockEntity.getRecipe`): sand
-/// paper polishes first (`SANDPAPER_POLISHING`), then a sequenced assembly's deploying step,
-/// else a deploying or item application recipe.
+/// The recipe the deployer `d` at `at` finds for one of `stack` (`DeployerBlockEntity.getRecipe`):
+/// Create's own ([`own_recipe`]), unless an addon answers its search (`DeployerRecipeSearchEvent`).
+/// Sand paper polishing is not searched for.
 fn recipe_for(
+    lv: &ServerLevel<'_>,
+    at: [i32; 3],
+    d: &Deployer,
+    item: &str,
+    progress: Option<&create_engine::sequenced::Progress>,
+    stack: impl FnOnce() -> Option<ItemStack>,
+) -> (
+    Option<create_engine::sequenced::Assembly>,
+    Option<deployer::Recipe>,
+) {
+    use super::addon_recipes::{self, Found, Searched};
+    let tool = d.held.as_ref().map_or("", |h| &*h.0);
+    if let Some(polishing) = polishing_for(item, tool) {
+        return (None, Some(polishing));
+    }
+    let own = own_recipe(item, progress, tool);
+    if !addon_recipes::searched() {
+        return own;
+    }
+    let (Some(stack), Some(held)) = (stack(), held_of(lv, d)) else {
+        return own;
+    };
+    let found = match &own {
+        (Some(_), _) => Found::Sequenced,
+        (None, Some(_)) => Found::Deploying,
+        (None, None) => Found::Nothing,
+    };
+    match addon_recipes::search(&*lv.host, lv.level, at, &stack, &held, found) {
+        Searched::Kept => own,
+        Searched::Instead(recipe) => (None, Some(recipe)),
+        Searched::Cancelled => (None, None),
+    }
+}
+
+/// `SANDPAPER_POLISHING`, which a deployer holding sand paper looks for first.
+fn polishing_for(item: &str, tool: &str) -> Option<deployer::Recipe> {
+    if !matches!(tool, "create:sand_paper" | "create:red_sand_paper") {
+        return None;
+    }
+    recipes::with(|r| {
+        let id = r.polishing.find_single(item)?;
+        let p = r.polishing.get(id);
+        Some(deployer::Recipe {
+            id: p.id.clone(),
+            target: p.ingredients.first().cloned().unwrap_or_default(),
+            tool: vec![tool.to_owned()],
+            results: p.results.clone(),
+            keep_held: false,
+        })
+    })
+    .flatten()
+}
+
+/// A sequenced assembly's deploying step, else a deploying or item application recipe.
+fn own_recipe(
     item: &str,
     progress: Option<&create_engine::sequenced::Progress>,
     tool: &str,
@@ -114,23 +169,6 @@ fn recipe_for(
     Option<create_engine::sequenced::Assembly>,
     Option<deployer::Recipe>,
 ) {
-    if matches!(tool, "create:sand_paper" | "create:red_sand_paper") {
-        let polishing = recipes::with(|r| {
-            let id = r.polishing.find_single(item)?;
-            let p = r.polishing.get(id);
-            Some(deployer::Recipe {
-                id: p.id.clone(),
-                target: p.ingredients.first().cloned().unwrap_or_default(),
-                tool: vec![tool.to_owned()],
-                results: p.results.clone(),
-                keep_held: false,
-            })
-        })
-        .flatten();
-        if polishing.is_some() {
-            return (None, polishing);
-        }
-    }
     let sequenced = press::sequenced_for(item, progress, "create:deploying", Some(tool));
     let recipe = match &sequenced {
         Some((a, s)) => Some(deployer::Recipe {
@@ -145,7 +183,7 @@ fn recipe_for(
     (sequenced.map(|(a, _)| a), recipe)
 }
 
-/// `RecipeApplier.applyRecipeOn` on one of the stack, `getMaxOutputCount` 4.
+/// `RecipeApplier.applyRecipeOn` on one of the stack.
 fn rolled(lv: &ServerLevel<'_>, at: [i32; 3], r: &deployer::Recipe) -> Vec<(String, u8)> {
     let seed = lv.game_time() as u64 ^ (at[0] as u64).wrapping_mul(0x9E37_79B9);
     let p = processing::Recipe {
@@ -155,9 +193,6 @@ fn rolled(lv: &ServerLevel<'_>, at: [i32; 3], r: &deployer::Recipe) -> Vec<(Stri
         time: 0,
     };
     processing::roll(&p, &mut processing::Rng::new(seed))
-        .into_iter()
-        .take(4)
-        .collect()
 }
 
 /// How far `start`'s ray ([`deployer::start_ray`]) from the deployer at `pos` facing `facing`
@@ -218,9 +253,8 @@ pub fn deployer_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     if !recipes::ready() {
         return;
     }
-    let tool = d.held.as_ref().map(|h| h.0.clone()).unwrap_or_default();
-    let sequenced = press::sequenced_on_depot(lv, depot, "create:deploying", Some(&tool));
-    let (_, recipe) = recipe_for(&item, stacks::sequenced_progress(&stack).as_ref(), &tool);
+    let progress = stacks::sequenced_progress(&stack);
+    let (sequenced, recipe) = recipe_for(lv, above, &d, &item, progress.as_ref(), || Some(stack));
     match deployer::on_depot(&d, rpm, held.locked, recipe.is_some()) {
         Depot::Pass => held.locked = false,
         Depot::Hold => held.locked = true,
@@ -233,7 +267,7 @@ pub fn deployer_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
                 return;
             };
             let done = match &sequenced {
-                Some((a, progress, _)) => {
+                Some(a) => {
                     press::sequenced_step_on_depot(lv, depot, count, held, a, progress.as_ref())
                 }
                 None => {
@@ -275,11 +309,19 @@ pub fn deployer_on_belt(
     if !recipes::ready() {
         return Process::Pass;
     }
-    let tool = d.held.as_ref().map(|h| h.0.clone()).unwrap_or_default();
     let (sequenced, recipe) = recipe_for(
+        lv,
+        above,
+        &d,
         crate::glue::logistics::items::base(&item.item),
         item.progress.as_ref(),
-        &tool,
+        || {
+            let mut stack = stacks::stack(&*lv.host, &item.item, item.count.into())?;
+            if let Some(progress) = &item.progress {
+                stacks::mark(&mut stack, progress);
+            }
+            Some(stack)
+        },
     );
     match deployer::on_depot(&d, rpm, locked, recipe.is_some()) {
         Depot::Pass => Process::Pass,
@@ -338,7 +380,9 @@ fn deployer_used(
     recipe: &deployer::Recipe,
     pos: [i32; 3],
 ) {
-    crate::glue::advancements::deployer_applied(lv, pos, recipe.results.first().map(|o| &*o.item));
+    let made = recipe.results.first();
+    let made = made.map(|o| crate::glue::logistics::items::base(&o.item));
+    crate::glue::advancements::deployer_applied(lv, pos, made);
     let held = held_of(lv, d);
     let host = &*lv.host;
     let max_damage = held

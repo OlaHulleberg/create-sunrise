@@ -3592,6 +3592,9 @@ impl CreateWorld {
         if !d.link_shown.is_empty() {
             d.link_shown.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         }
+        // Addon hinges are not in `columns`.
+        d.windmills
+            .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         // Other mods' air sources are not in `columns`: theirs go here; the glue asks their
         // block entities again when the column loads.
         if !d.addon_fans.is_empty() {
@@ -3793,8 +3796,6 @@ impl CreateWorld {
             d.engine_shafts
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.shaft_engine
-                .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            d.windmills
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_saved
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
@@ -6565,11 +6566,9 @@ impl CreateWorld {
     }
 
     /// An addon hinge's structure was read with its block entity: it goes on as saved, without
-    /// marking the column unsaved. A structure already live at `pos` (its column never unloaded)
-    /// keeps its turn: the save may precede a turn asked for after it.
+    /// marking the column unsaved. One already live at `pos` stays as it is.
     pub fn hinge_loaded(&mut self, dim: usize, pos: [i32; 3], w: Windmill) {
         let d = &mut self.dims[dim];
-        d.windmill_saved.remove(&pos);
         if d.windmills.contains_key(&pos) {
             return;
         }
@@ -6577,47 +6576,16 @@ impl CreateWorld {
         d.windmill_changes.push(pos);
     }
 
-    /// An addon hinge loaded with no structure in its block entity: the one live at `pos`, else
-    /// the one only its column saved, adopted. None for none, or another bearing's.
-    pub fn hinge_waiting(&mut self, dim: usize, pos: [i32; 3]) -> Option<Windmill> {
-        let d = &mut self.dims[dim];
-        if let Some(w) = d.windmills.get(&pos) {
-            if w.kind != BearingKind::Hinge {
-                return None;
-            }
-            d.windmill_saved.remove(&pos);
-            return d.windmills.get(&pos).cloned();
-        }
-        let w = d.windmill_saved.remove(&pos)?;
-        if w.kind != BearingKind::Hinge {
-            d.windmill_saved.insert(pos, w);
-            return None;
-        }
-        d.windmills.insert(pos, w.clone());
-        d.windmill_changes.push(pos);
-        Some(w)
-    }
-
-    /// The addon block of a hinge at `pos` went at game time `now` while it held a structure (or
-    /// while one waited in its column's save): the structure is put back at the next safe turn,
-    /// as a Create bearing's is, by the facing it kept and from where it stands now. False when
-    /// it held none.
+    /// The addon block of a hinge at `pos` went at game time `now` while it held a structure:
+    /// the structure is put back at the next safe turn, as a Create bearing's is, by the facing
+    /// it kept and from where it stands now. False when it held none.
     pub fn hinge_removed(&mut self, dim: usize, pos: [i32; 3], now: i64) -> bool {
         let d = &mut self.dims[dim];
-        let hinge = |w: &Windmill| w.kind == BearingKind::Hinge;
-        let waited = d
-            .windmill_saved
-            .get(&pos)
-            .is_some_and(hinge)
-            .then(|| d.windmill_saved.remove(&pos))
-            .flatten();
-        let live = d
-            .windmills
-            .get(&pos)
-            .is_some_and(hinge)
-            .then(|| d.windmills.remove(&pos))
-            .flatten();
-        let Some(mut w) = live.or(waited) else {
+        let is_hinge = |w: &Windmill| w.kind == BearingKind::Hinge;
+        if !d.windmills.get(&pos).is_some_and(is_hinge) {
+            return false;
+        }
+        let Some(mut w) = d.windmills.remove(&pos) else {
             return false;
         };
         w.turn.settle(now);
@@ -12105,10 +12073,10 @@ mod tests {
         assert!(w.dims[0].windmill_saved.contains_key(&unloaded));
     }
 
-    /// An addon hinge's structure: loaded from its block entity or adopted from its column's
-    /// save, it is put back from where it stands when its block goes, by the facing it kept.
+    /// An addon hinge's structure, loaded from its block entity, is put back from where it stands
+    /// when its block goes, by the facing it kept, and leaves with its column.
     #[test]
-    fn a_hinge_loads_adopts_and_lands_by_its_own_facing_and_live_angle() {
+    fn a_hinge_loads_unloads_and_lands_by_its_own_facing_and_live_angle() {
         use crate::kinetics::Dir;
         let mut w = world();
         let hinge = |angle: f32, rpm: f32| Windmill {
@@ -12132,27 +12100,24 @@ mod tests {
         // A hinge turns at the speed it was asked to, whatever turns its block.
         assert_eq!(hinge(0.0, -8.0).angular_speed(64.0), -8.0);
         let pos = [0, 8, 0];
-        w.dims[0].windmill_saved.insert(pos, hinge(0.0, 10.0));
         w.hinge_loaded(0, pos, hinge(5.0, 10.0));
-        assert!(!w.dims[0].windmill_saved.contains_key(&pos));
         assert_eq!(w.dims[0].windmills[&pos].turn.angle, 5.0);
         // A live one keeps its turn over an older save.
         w.hinge_loaded(0, pos, hinge(1.0, 10.0));
         assert_eq!(w.dims[0].windmills[&pos].turn.angle, 5.0);
-        assert_eq!(w.hinge_waiting(0, pos).map(|m| m.turn.angle), Some(5.0));
-        // Another bearing's waiting structure is not a hinge's.
+        // Another bearing's structure is not a hinge's.
         let other = [4, 8, 0];
         let mut mechanical = hinge(0.0, 0.0);
         mechanical.kind = BearingKind::Mechanical;
-        w.dims[0].windmill_saved.insert(other, mechanical);
-        assert_eq!(w.hinge_waiting(0, other), None);
+        w.dims[0].windmills.insert(other, mechanical);
         assert!(!w.hinge_removed(0, other, 10));
-        assert!(w.dims[0].windmill_saved.contains_key(&other));
-        // One only its column saved is adopted.
-        let column = [8, 8, 0];
-        w.dims[0].windmill_saved.insert(column, hinge(0.0, 10.0));
-        assert!(w.hinge_waiting(0, column).is_some());
-        assert!(w.dims[0].windmills.contains_key(&column));
+        assert!(w.dims[0].windmills.contains_key(&other));
+        // One in a column with no block of Create's leaves with it.
+        let away = [40, 8, 0];
+        w.hinge_loaded(0, away, hinge(0.0, 10.0));
+        w.column_unloaded(0, 2, 0);
+        assert!(!w.dims[0].windmills.contains_key(&away));
+        assert!(w.dims[0].windmills.contains_key(&pos));
         // Removed at tick 10, 10 rpm: 30 degrees on from 5, by its own facing.
         w.dims[0].windmill_changes.clear();
         assert!(w.hinge_removed(0, pos, 10));

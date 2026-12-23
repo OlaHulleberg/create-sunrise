@@ -16,6 +16,7 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
+[recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
 
 ## Setup
@@ -49,10 +50,10 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
 - **What was in hand stays:** the spout keeps its fluid, the arm, depot and belt their stack, the block its last
   setting, the link its frequency, the schedule its progress.
 - **What your callback wrote before it panicked** is undone where Create holds goods for it: a spouting target's commit,
-  an arm point's `insert` and `extract`, and a belt machine's `process`. That covers blocks, block entity data, items,
-  fluids, spawned items, and `apply_recipe` in a basin. Create runs these in a transaction of the host, so what the host
-  refuses in one (`player_touch_item`, a fake player's `perform_action`) is refused there. Elsewhere it stands, so check
-  first and write last.
+  an arm point's `insert` and `extract`, a belt machine's `process`, and a package's unpacking. That covers blocks,
+  block entity data, items, fluids, spawned items, and `apply_recipe` in a basin. Create runs these in a transaction of
+  the host, so what the host refuses in one (`player_touch_item`, a fake player's `perform_action`) is refused there.
+  Elsewhere it stands, so check first and write last.
 - **Not undone, there either:** what your mod keeps in its own memory, and calls that change what Create knows but no
   goods (a link's `set_frequency`, `refresh` and virtual transmitters, `refresh` of a kinetic part or an edge point).
 - **Create hears of block changes made in such a callback only once it returned.** A cogwheel set there has no speed yet.
@@ -69,6 +70,8 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
 - **An air current source** counts as `None`: its block stops blowing at once and holds no nozzle.
 - **A spout's item-filling callback** counts as `None`: the callbacks after it are asked. At a commit nothing drains and
   nothing is made, and the item goes on.
+- **A block's unpacking callback** counts as not registered: the package goes in through the block's `ITEMS` capability,
+  or stays (or drops, once taken) when it has none.
 - **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that
   client only. In single player both are one game, so a drop counts for both.
 - **Registering the same id again** brings it back.
@@ -1366,6 +1369,29 @@ pos, angle, rpm)` turns it the short way toward `angle` at `rpm` and stops there
 told once per target and interpolate the turn themselves, and an actor stall holds it.
 `disassemble` puts it back into the world at the nearest quarter turn. `state` reads
 `HingeState { assembled, angle, stalled }`. Create saves the structure under the block entity's
-`HingeContraption` and with its column, and lands it when the block goes. A block entity with
+`HingeContraption`, and lands it when the block goes. A block entity with
 its own update tag puts `hinge::synced_keys` in it. See [Addon hinges](addon-hinge.md) for the
 example, the errors, turning, persistence and limits.
+
+---
+
+## 22. Recipe types and recipes for Create's saw and deployer (`create::api::recipes`)
+
+`recipes::register_recipe_type(r, "mymod:magnetizing", RecipeLimits::new(1, 4).with_duration())`
+registers an addon machine's processing recipe type from `Hooks::register` on both sides. Create
+registers its type and raw JSON serializer, reads its files as Create's `ProcessingRecipe`s
+(item and fluid ingredients and results, optional `processing_time` and `heat_requirement`, own
+fields in `ProcessingRecipe::json`) and leaves out files over `RecipeLimits`, with an unknown
+item or fluid, a chance not above 0 or an unknown heat. `recipes` lists a type's loaded
+recipes, `find` finds the first whose one item ingredient takes a stack, and `roll` rolls its
+results.
+
+`recipes::register_conversion(id, source_type, convert)` runs `convert` for every recipe of
+`source_type` each time data loads, joining what it answers as `Converted::Cutting` or
+`Converted::Deploying` to Create's saw and deployer after their own recipes. Made recipes keep
+the source recipe's id, and so its `_manual_only` exclusion, and keep result components.
+`recipes::register_deployer_search(id, search)` is the deployer's
+`DeployerRecipeSearchEvent`, asked in registration order after Create's own recipe; only a
+recipe above the priority found so far is taken, and `DeployerAnswer::Cancel` ends the search.
+See [Addon recipe types and recipes for Create's saw and deployer](addon-recipes.md) for the
+JSON, callbacks, priorities and limits.

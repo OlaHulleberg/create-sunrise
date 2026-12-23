@@ -3,6 +3,7 @@
 //! stripped wood, a sturdy sheet on a brass casing...) turns the block into the recipe's block.
 
 use super::{recipes, stacks};
+use crate::glue::logistics::items::base;
 use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{EquipmentSlot, InteractionResult, RightClickBlockEvent, ServerHost};
@@ -91,7 +92,7 @@ pub fn apply_in_world(host: &mut dyn ServerHost, event: &mut RightClickBlockEven
     let host = &*lv.host;
     let first = recipe.results.first();
     let to_block = first
-        .and_then(|o| stacks::key(host, &o.item))
+        .and_then(|o| stacks::key(host, base(&o.item)))
         .and_then(|i| host.item_block(i));
     let new_state = to_block.and_then(|b| crate::glue::blocks::copied_state(host, old, b));
     if let Some(s) = new_state {
@@ -111,7 +112,7 @@ pub fn apply_in_world(host: &mut dyn ServerHost, event: &mut RightClickBlockEven
         lv.spawn_moving(at, &item, u32::from(n), [0.0; 3]);
     }
 
-    let placed = first.filter(|_| new_state.is_some()).map(|o| &*o.item);
+    let placed = first.filter(|_| new_state.is_some()).map(|o| base(&o.item));
     crate::glue::advancements::award_casing(lv.host, player, placed);
     true
 }

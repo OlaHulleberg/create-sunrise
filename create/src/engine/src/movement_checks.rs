@@ -77,6 +77,8 @@ pub struct Facts {
     /// `isRunning()` of a mechanical or clockwork bearing's block entity, `running` of a
     /// rope pulley's; None for any other block, which Create's rule then asks on.
     pub running: Option<bool>,
+    /// An addon's hinge that holds a structure, which stays as a running bearing does.
+    pub holding_hinge: bool,
 }
 
 fn path(name: &str) -> &str {
@@ -171,6 +173,9 @@ pub fn allowed(name: &str, props: &impl Properties, facts: &Facts) -> bool {
     ) && props.property("state") != Some("moving")
     {
         return true;
+    }
+    if facts.holding_hinge {
+        return false;
     }
     if matches!(
         name,
@@ -578,6 +583,12 @@ mod tests {
         };
         assert!(allowed_with("create:windmill_bearing", running));
         assert!(allowed_with("create:elevator_pulley", running));
+        let holding = Facts {
+            holding_hinge: true,
+            ..Facts::default()
+        };
+        assert!(!allowed_with("mymod:turret", holding));
+        assert!(allowed_with("mymod:turret", Facts::default()));
     }
 
     #[test]

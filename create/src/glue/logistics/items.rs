@@ -320,7 +320,7 @@ pub fn items_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], side: Option<Direction>
 
 /// `ItemHandlerHelper.insertItemStacked` into `to`, in `tx`: onto the same items first, then
 /// into empty indices. How much went in.
-fn insert_stacked(
+pub(crate) fn insert_stacked(
     host: &mut dyn ServerHost,
     tx: &crate::platform::TransactionContext,
     to: &Items,

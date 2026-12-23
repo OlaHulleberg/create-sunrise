@@ -19,7 +19,7 @@ use create_engine::journal::Store;
 use create_engine::kinetics::Dir;
 use create_engine::processing::{Output, Rng, Slot};
 use create_engine::{Block, burner};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 thread_local! {
@@ -29,12 +29,34 @@ thread_local! {
     /// `canCompress` answers by item: its 3×3 and 2×2 crafting recipes of only it. Forgotten
     /// with the recipes (a data reload or the world closing).
     static COMPRESSED: RefCell<HashMap<String, Vec<basin::Recipe>>> = RefCell::new(HashMap::new());
+    /// Whether a packager is unpacking into a basin ([`PackagerMode`]).
+    static PACKAGER_MODE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `BasinInventory.insertItem`: the inputs take a stack only in their first empty slot, and
 /// none while another input holds the same item and components; the outputs take nothing.
 pub(crate) fn admits(slots: &[Option<ItemStack>], slot: usize, stack: &ItemStack) -> bool {
+    if PACKAGER_MODE.get() {
+        return basin::INPUTS.contains(&slot);
+    }
     basin::admits_slot(slots, slot, stack, |a, b| a.is_stackable_with(b))
+}
+
+/// `BasinInventory.packagerMode`, while this lives: the inputs take a stack whatever the others
+/// hold, so a package with several stacks of one item fits (`BasinUnpackingHandler`).
+pub(crate) struct PackagerMode(());
+
+impl PackagerMode {
+    pub(crate) fn on() -> PackagerMode {
+        PACKAGER_MODE.set(true);
+        PackagerMode(())
+    }
+}
+
+impl Drop for PackagerMode {
+    fn drop(&mut self) {
+        PACKAGER_MODE.set(false);
+    }
 }
 
 /// Forgets what was kept for the world.
@@ -1908,6 +1930,7 @@ mod addon_basin_tests {
             compacting,
             basin_types,
             addon_basin: HashMap::new(),
+            addon_processing: HashMap::new(),
             splashing: Book::default(),
             haunting: Book::default(),
             smoking: Book::default(),

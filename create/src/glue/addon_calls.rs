@@ -23,6 +23,7 @@ pub(crate) enum Role {
     Condition,
     Conductor,
     ContraptionUse,
+    DeployerSearch,
     DisplaySource,
     DisplayTarget,
     EdgePoint,
@@ -38,11 +39,13 @@ pub(crate) enum Role {
     Movement,
     MovingInteraction,
     OverlayIcon,
+    RecipeConversion,
     ScrollValue,
     SpoutBasin,
     SpoutBlock,
     SpoutEntity,
     SpoutItem,
+    Unpacking,
     WearingPredicate,
 }
 
@@ -57,6 +60,7 @@ impl Role {
             Self::Condition => "schedule condition",
             Self::Conductor => "train conductor",
             Self::ContraptionUse => "contraption item use",
+            Self::DeployerSearch => "deployer recipe search",
             Self::DisplaySource => "display source",
             Self::DisplayTarget => "display target",
             Self::EdgePoint => "railway edge point",
@@ -72,11 +76,13 @@ impl Role {
             Self::Movement => "contraption movement behaviour",
             Self::MovingInteraction => "contraption interaction",
             Self::OverlayIcon => "overlay icon",
+            Self::RecipeConversion => "recipe conversion",
             Self::ScrollValue => "scroll value setting",
             Self::SpoutBasin => "basin spouting behaviour",
             Self::SpoutBlock => "spouting block",
             Self::SpoutEntity => "spouting block entity",
             Self::SpoutItem => "spout item filling",
+            Self::Unpacking => "package unpacking",
             Self::WearingPredicate => "goggles wearing predicate",
         }
     }

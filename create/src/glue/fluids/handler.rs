@@ -177,7 +177,11 @@ pub(crate) fn learn_others(host: &dyn Host) {
 
 /// `amount` of the engine's `fluid` as the game's stack (`PotionFluid.of` for a potion, another
 /// fluid with its components).
-pub(crate) fn stack_of(host: &dyn Host, fluid: Fluid, amount: u32) -> Option<FluidStack> {
+pub(crate) fn stack_of(
+    host: &dyn crate::platform::prelude::BlockStatesHost,
+    fluid: Fluid,
+    amount: u32,
+) -> Option<FluidStack> {
     let mut stack = FluidStack::new(host.fluid_key(fluid.id())?, amount);
     if let Fluid::Potion(p) = fluid {
         let mut c = Compound::new();

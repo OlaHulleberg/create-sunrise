@@ -6,8 +6,10 @@
 use crate::glue::server::ServerLevel;
 use crate::platform::prelude::RecipesHost;
 use crate::platform::serde_json::Value;
-use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeMatch, RecipeRule, ReloadContext};
-use create_engine::processing::{Book, Output, Recipe, Slot, can_be_automated};
+use crate::platform::{
+    Compound, Identifier, ItemStack, RecipeInput, RecipeMatch, RecipeRule, ReloadContext, Tag,
+};
+use create_engine::processing::{Book, Limits, Output, Recipe, Slot, can_be_automated};
 use create_engine::{basin, deployer, drain, fan, runtime_data, sequenced, spout, tank};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -36,6 +38,8 @@ pub struct Recipes {
     /// file as JSON text. A recipe of an addon press type is in `compacting` as well, and is still
     /// its own type's here.
     pub addon_basin: HashMap<String, AddonRecipe>,
+    /// The recipes of addons' own machines, by type (`create::api::recipes`).
+    pub addon_processing: HashMap<String, Vec<crate::api::recipes::ProcessingRecipe>>,
     /// The fan's: Create's washing and haunting, vanilla's cooking.
     pub splashing: Book,
     pub haunting: Book,
@@ -141,8 +145,6 @@ pub(crate) fn register_addon_basin_type(
     id: &str,
     press: bool,
 ) {
-    let address = registrar_id(&*r);
-    let mut with = REGISTERED_WITH.lock().unwrap_or_else(|e| e.into_inner());
     {
         let mut types = ADDON_BASIN_TYPES.write().unwrap_or_else(|e| e.into_inner());
         match types.iter_mut().find(|entry| entry.id == id) {
@@ -153,6 +155,13 @@ pub(crate) fn register_addon_basin_type(
             }),
         }
     }
+    declare_type(r, id);
+}
+
+/// Registers recipe type `id` and its raw JSON serializer with `r`, once per registrar.
+pub(super) fn declare_type(r: &mut dyn crate::platform::Registrar, id: &str) {
+    let address = registrar_id(&*r);
+    let mut with = REGISTERED_WITH.lock().unwrap_or_else(|e| e.into_inner());
     if with.iter().any(|(name, a)| name == id && *a == address) {
         return;
     }
@@ -170,6 +179,7 @@ pub(crate) fn addon_basin_types() -> Vec<AddonBasinType> {
 
 /// Declares Create's recipe types and their serializers, which read a file as its JSON.
 pub fn register(r: &mut dyn crate::platform::Registrar) {
+    super::addon_recipes::reset();
     ADDON_BASIN_TYPES
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -258,6 +268,7 @@ pub fn install_empty() {
         compacting: Vec::new(),
         basin_types: HashMap::new(),
         addon_basin: HashMap::new(),
+        addon_processing: HashMap::new(),
         splashing: book(),
         haunting: book(),
         smoking: book(),
@@ -482,7 +493,11 @@ pub fn publish(host: &dyn ReloadContext) {
         .collect();
     let mut cutting = read_book(host, "create:cutting").recipes;
     cutting.extend(runtime_data::cutting(&items));
+    let made = super::addon_recipes::convert(host);
+    cutting.extend(made.cutting);
     cutting.extend(read_stonecutting(host));
+    // `SawBlockEntity.getRecipes`: `shouldIgnoreInAutomation`.
+    cutting.retain(|r| can_be_automated(&r.id));
     let mut splashing = read_book(host, "create:splashing").recipes;
     splashing.extend(runtime_data::splashing(&items));
     let create_compacting = read_basin(host, "create:compacting");
@@ -530,14 +545,16 @@ pub fn publish(host: &dyn ReloadContext) {
         compacting,
         basin_types,
         addon_basin,
+        addon_processing: super::addon_recipes::read_types(host),
         splashing: Book::new(splashing),
         haunting: read_book(host, "create:haunting"),
         smoking: read_cooking(host, "minecraft:smoking"),
         smelting: read_cooking(host, "minecraft:smelting"),
         blasting: read_cooking(host, "minecraft:blasting"),
-        deploying: ["create:deploying", "create:item_application"]
+        deploying: read_application(host, "create:deploying", false)
             .into_iter()
-            .flat_map(|k| read_application(host, k, false))
+            .chain(made.deploying)
+            .chain(read_application(host, "create:item_application", false))
             .collect(),
         manual_application: read_application(host, "create:item_application", true),
         emptying: read_emptying(host),
@@ -557,7 +574,7 @@ pub fn publish(host: &dyn ReloadContext) {
 /// them (the game's reading), or a `neoforge:block_tag` as Create's data writes it (the items
 /// of the tag's blocks, in the host's block order), which the game reads only in its own recipe
 /// types.
-fn ingredient(host: &dyn ReloadContext, json: &Value) -> Option<Vec<String>> {
+pub(super) fn ingredient(host: &dyn ReloadContext, json: &Value) -> Option<Vec<String>> {
     if json["type"].as_str() == Some("neoforge:block_tag") {
         let tag = json["tag"].as_str()?;
         let items: Vec<String> = host
@@ -575,20 +592,106 @@ fn ingredient(host: &dyn ReloadContext, json: &Value) -> Option<Vec<String>> {
 }
 
 /// A result stack from recipe-file JSON.
-fn result(host: &dyn ReloadContext, json: &Value) -> Option<ItemStack> {
+pub(super) fn result(host: &dyn ReloadContext, json: &Value) -> Option<ItemStack> {
     host.recipe_result(&json.to_string()).ok()?
 }
 
 fn output(host: &dyn ReloadContext, o: &Value) -> Option<Output> {
     let stack = result(host, o)?;
     Some(Output {
-        item: item_name(host, stack.item()),
+        item: stack_name(host, &stack),
         count: stack.count().min(255) as u8,
-        chance: o["chance"]
-            .as_f64()
-            .filter(|c| c.is_finite())
-            .unwrap_or(1.0) as f32,
+        chance: chance(o)?,
     })
+}
+
+/// A result as the engine names a stack (`items::key_of`), its components with it: what is made
+/// has them.
+fn stack_name(host: &dyn ReloadContext, stack: &ItemStack) -> String {
+    let id = item_name(host, stack.item());
+    let mut components = stack
+        .components()
+        .map(|c| c.as_nbt().clone())
+        .unwrap_or_default();
+    if stack.is_damaged() {
+        components.insert("minecraft:damage".into(), Tag::Int(stack.damage() as i32));
+    }
+    if components.is_empty() {
+        return id;
+    }
+    // In the order `ItemStack::to_nbt` puts them, which the name is of.
+    let mut nbt = Compound::new();
+    nbt.insert("id".into(), Tag::String(id.as_str().into()));
+    nbt.insert("count".into(), Tag::Int(1));
+    nbt.insert("components".into(), Tag::Compound(components));
+    crate::glue::logistics::names::from_nbt(&nbt)
+}
+
+/// A result's `chance`, 1 when it has none; None for one that isn't above 0, whose file Create
+/// refuses (`ExtraCodecs.POSITIVE_FLOAT`).
+pub(super) fn chance(o: &Value) -> Option<f32> {
+    match &o["chance"] {
+        Value::Null => Some(1.0),
+        chance => chance
+            .as_f64()
+            .map(|c| c as f32)
+            .filter(|c| c.is_finite() && *c > 0.0),
+    }
+}
+
+/// Whether recipe file `r` keeps to its type's `limits`; one that doesn't isn't loaded, and the
+/// log says why (`ProcessingRecipe.validate`).
+pub(super) fn within(limits: &Limits, r: &crate::platform::Recipe) -> bool {
+    let json = &*r.json;
+    let count = |list: &str, fluids: bool| {
+        json[list].as_array().map_or(0, |l| {
+            l.iter()
+                .filter(|v| v.get("amount").is_some() == fluids)
+                .count()
+        })
+    };
+    let heat = json["heat_requirement"].as_str();
+    let errors = limits.errors(&Limits {
+        inputs: count("ingredients", false),
+        outputs: count("results", false),
+        fluid_inputs: count("ingredients", true),
+        fluid_outputs: count("results", true),
+        duration: processing_time(json) > 0,
+        heat: heat.is_some_and(|h| h != "none"),
+    });
+    if !errors.is_empty() {
+        log::warn!(
+            "create: recipe `{}` isn't loaded: it has {}",
+            r.id,
+            errors.join(", ")
+        );
+    }
+    errors.is_empty()
+}
+
+/// The files of `kind`, one of Create's types, that keep to its limits.
+fn files_of<'a>(
+    kind: &str,
+    files: &'a [crate::platform::Recipe],
+) -> impl Iterator<Item = &'a crate::platform::Recipe> {
+    let limits = Limits::of_create(kind);
+    files
+        .iter()
+        .filter(move |r| limits.is_none_or(|limits| within(&limits, r)))
+}
+
+/// A recipe file's `processing_time`, 0 when it has none.
+pub(super) fn processing_time(json: &Value) -> i32 {
+    json["processing_time"].as_i64().unwrap_or(0) as i32
+}
+
+/// A recipe file's `ingredients`, each the items it takes; None with one that isn't of items.
+pub(super) fn ingredients(host: &dyn ReloadContext, json: &Value) -> Option<Vec<Vec<String>>> {
+    json["ingredients"]
+        .as_array()?
+        .iter()
+        .map(|i| ingredient(host, i))
+        .collect()
 }
 
 /// A recipe's fluid ingredient (`SizedFluidIngredient`): a fluid by id, or a tag, any fluid in
@@ -704,30 +807,31 @@ pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
 }
 
 fn read_book(host: &dyn ReloadContext, kind: &str) -> Book {
-    let recipes = host
-        .recipes_of_type(kind)
+    let files = host.recipes_of_type(kind);
+    Book::new(
+        files_of(kind, &files)
+            .filter_map(|r| processing_of(host, r))
+            .collect(),
+    )
+}
+
+/// A `ProcessingRecipe` file of items alone.
+pub(super) fn processing_of(
+    host: &dyn ReloadContext,
+    r: &crate::platform::Recipe,
+) -> Option<Recipe> {
+    let json = &*r.json;
+    let results = json["results"]
+        .as_array()?
         .iter()
-        .filter_map(|r| {
-            let json = &*r.json;
-            let ingredients = json["ingredients"]
-                .as_array()?
-                .iter()
-                .map(|i| ingredient(host, i))
-                .collect::<Option<Vec<_>>>()?;
-            let results = json["results"]
-                .as_array()?
-                .iter()
-                .map(|o| output(host, o))
-                .collect::<Option<Vec<_>>>()?;
-            Some(Recipe {
-                id: r.id.clone(),
-                ingredients,
-                results,
-                time: json["processing_time"].as_i64().unwrap_or(0) as i32,
-            })
-        })
-        .collect();
-    Book::new(recipes)
+        .map(|o| output(host, o))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Recipe {
+        id: r.id.clone(),
+        ingredients: ingredients(host, json)?,
+        results,
+        time: processing_time(json),
+    })
 }
 
 /// A vanilla cooking recipe type (`minecraft:smelting`) as a book: its one ingredient, its one
@@ -743,7 +847,7 @@ fn read_cooking(host: &dyn ReloadContext, kind: &str) -> Book {
                 id: r.id.clone(),
                 ingredients: vec![input.order.clone()],
                 results: vec![Output {
-                    item: item_name(host, out.item()),
+                    item: stack_name(host, out),
                     count: out.count().min(255) as u8,
                     chance: 1.0,
                 }],
@@ -768,7 +872,7 @@ fn read_stonecutting(host: &dyn ReloadContext) -> Vec<Recipe> {
                 id: r.id.clone(),
                 ingredients: vec![input.order.clone()],
                 results: vec![Output {
-                    item: item_name(host, result.item()),
+                    item: stack_name(host, result),
                     count: result.count().min(64) as u8,
                     chance: 1.0,
                 }],
@@ -799,7 +903,7 @@ fn read_shapeless_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
             id: r.id.clone(),
             ingredients,
             results: vec![Output {
-                item: item_name(host, out.item()),
+                item: stack_name(host, out),
                 count: out.count().min(64) as u8,
                 chance: 1.0,
             }],
@@ -926,31 +1030,36 @@ fn parse_basin_recipe(
 /// `ItemApplicationRecipe`s: the item worked on, the one held, the results; `_manual_only`
 /// ones left out (`CAN_BE_AUTOMATED`).
 fn read_application(host: &dyn ReloadContext, kind: &str, manual: bool) -> Vec<deployer::Recipe> {
-    host.recipes_of_type(kind)
-        .iter()
+    files_of(kind, &host.recipes_of_type(kind))
         .filter(|r| manual || can_be_automated(&r.id))
-        .filter_map(|r| {
-            let json = &*r.json;
-            let mut ingredients = json["ingredients"]
-                .as_array()?
-                .iter()
-                .map(|i| ingredient(host, i));
-            let target = ingredients.next()??;
-            let tool = ingredients.next()??;
-            let results = json["results"]
-                .as_array()?
-                .iter()
-                .map(|o| output(host, o))
-                .collect::<Option<Vec<_>>>()?;
-            Some(deployer::Recipe {
-                id: r.id.clone(),
-                target,
-                tool,
-                results,
-                keep_held: json["keep_held_item"].as_bool().unwrap_or(false),
-            })
-        })
+        .filter_map(|r| application_of(host, r))
         .collect()
+}
+
+/// An `ItemApplicationRecipe` file.
+pub(super) fn application_of(
+    host: &dyn ReloadContext,
+    r: &crate::platform::Recipe,
+) -> Option<deployer::Recipe> {
+    let json = &*r.json;
+    let mut ingredients = json["ingredients"]
+        .as_array()?
+        .iter()
+        .map(|i| ingredient(host, i));
+    let target = ingredients.next()??;
+    let tool = ingredients.next()??;
+    let results = json["results"]
+        .as_array()?
+        .iter()
+        .map(|o| output(host, o))
+        .collect::<Option<Vec<_>>>()?;
+    Some(deployer::Recipe {
+        id: r.id.clone(),
+        target,
+        tool,
+        results,
+        keep_held: json["keep_held_item"].as_bool().unwrap_or(false),
+    })
 }
 
 /// `create:emptying`: each item its fluid and what is left of it.
@@ -969,7 +1078,7 @@ fn read_emptying(host: &dyn ReloadContext) -> Vec<(String, drain::Emptying)> {
             .iter()
             .find(|o| o.get("amount").is_none())
             .and_then(|o| result(host, o))
-            .map(|s| item_name(host, s.item()));
+            .map(|s| stack_name(host, &s));
         for item in items {
             out.push((
                 item,
@@ -1001,7 +1110,7 @@ fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
         let Some(made) = json["results"].get(0).and_then(|o| result(host, o)) else {
             continue;
         };
-        let made = item_name(host, made.item());
+        let made = stack_name(host, &made);
         for item in items {
             out.push(spout::Filling {
                 item,
@@ -1055,7 +1164,7 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
                 .map(|o| {
                     let stack = result(host, o)?;
                     Some(Outcome {
-                        item: item_name(host, stack.item()),
+                        item: stack_name(host, &stack),
                         count: stack.count().min(255) as u8,
                         weight: o["chance"].as_f64().unwrap_or(1.0) as f32,
                     })
@@ -1398,6 +1507,7 @@ mod tests {
                         ("create:compacting".into(), Vec::new()),
                     ]),
                     addon_basin: HashMap::new(),
+                    addon_processing: HashMap::new(),
                     splashing: Book::default(),
                     haunting: Book::default(),
                     smoking: Book::default(),

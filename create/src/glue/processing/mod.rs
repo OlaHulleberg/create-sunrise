@@ -25,6 +25,7 @@
 //! (`burner_draw::draw_moving`): its blaze looks along a train's way or at the player.
 
 pub(crate) mod addon;
+pub(crate) mod addon_recipes;
 mod air;
 mod application;
 pub(crate) mod basin;
@@ -33,7 +34,7 @@ mod carried;
 pub(crate) mod client;
 mod containers;
 pub(super) use containers::deployer_overflow;
-mod crafter;
+pub(crate) mod crafter;
 pub(crate) mod crusher;
 #[cfg(test)]
 mod data_tests;

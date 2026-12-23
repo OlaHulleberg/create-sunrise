@@ -9,6 +9,95 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon hinges to ride, whole after a crash (branch `fix/hinge-riding`, after #1396), in game on Dev `814d486`
+
+Played with a throwaway addon in survival with 20 health and no effects, in single player and on a dedicated server with a
+joined client, beside a mechanical bearing with the same beam and, where it says so, main `477775b4`. Items counted by id.
+
+| Case | Result, the same in both modes unless said |
+| --- | --- |
+| Stand on a held structure | stands on top, as on a bearing (main, single player: falls through) |
+| Stand at 16 rpm, sit at 8, walk to the middle at 8 | same radius and height as on a bearing, 20 health |
+| Two players on one beam at 4 and 16 rpm, then it lands under both (server) | both keep their places, unhurt |
+| It lands under one who stands or sits | whole, unhurt, on top, as a bearing |
+| Chest and seat clicked at rest; the chest at 2 and 4 rpm | open and seat (main, single player, at rest: nothing) |
+| Assembled, saved, opened again, taken apart, then carried by a bearing and taken apart again | nothing doubled (main, single player: a second chest with 37 emeralds and 21 diamonds) |
+| A bearing assembles beside a hinge that holds a structure | goes without it; both land whole |
+| `/clone` live and reopened, `/setblock` with its data, a structure block's template | at another place, the copy holds nothing, as a bearing's |
+| `kill -9` over a chunk border, 14 rounds a mode, 8 hinges and 8 bearings | server 49 torn on disk (15 hinges), single player 47 (16 hinges), 0 wrong (main, server, 6 rounds: 2 hinges wrong of 11 torn) |
+| Its chunk three from a loaded one its structure reaches, nobody near | the game keeps the chunk, so it stays held, as a bearing's does; solid and whole after |
+| Nether and End, called from `Hooks::server_tick` | `assemble` says `LevelParked`, `disassemble` false, nothing changes; a turn reaches clients; it lands whole from the level's own tick (main: `Refused(Empty)`) |
+| The guide's functions, two targets in a tick, replaced by another hinge, broken, drill and deployer, a kinetic hinge | work, all whole |
+| Everybody leaves in mid turn and comes back | nothing of it stays behind, it comes back and lands whole, as a bearing |
+| What a server sends each client for 512 equal blocks | held 2.7 kB/s, the same target or `turn_to(x, 0)` every tick 1.6, a new target every tick 36.3 |
+
+The turn goes on while its chunk is unloaded, so it has moved on when it comes back; a bearing's does too (single player).
+A structure stalled at 8 rpm as the world closed had turned 4.8 degrees further when it was opened again, one on a bearing 2.4 (#1403).
+
+Not settled: the chest clicked while a bearing turns, to compare (the script couldn't aim there). Not played: a crash in the
+End, a released addon.
+
+**After the review.** The hinge's own data put back at its own place still brought a second structure: `/setblock` with
+what `/data get` showed, a structure block's template, `/data merge` and then a bearing carrying the block, and a
+schematic printed there by a survival cannon where the addon tags its block `create:safe_nbt` (main too). A hinge now
+takes a saved structure only with its chunk or from the crash log. Played again on that build in both modes: these cases
+whole; `kill -9` in the Nether, 16 rounds, 44 torn on disk, 0 wrong. In 12 more rounds that also broke the hinge or
+bearing and placed it again, 43 were torn and every structure was whole, but in 3 the block placed again (2 hinges, 1
+bearing) was gone, all killed before a save.
+
+## A saw on a moving structure fells the tree (branch `fix/moving-saw`, #1395), in game on Dev `814d486`
+
+On main such a saw broke the one log it touched and the rest of the tree stayed. Played in survival with 20 health, in single player and on a dedicated server with a joined client, with main (`969aa7ef`) beside it for
+the oak (single player), the 975 logs below and snow (server), and kelp (server). Blocks and items counted by id. Every case starts from the same copy of one tree; the two worlds grew different trees, so the first number is single player, the second the server. Scripts in `/root/orch/rig-msaw`.
+
+Saws on a mechanical piston, logs (or what the plant is made of) that came out of those that stood, without a chest and with one. No log or leaf was left standing but where said:
+
+| Plant | Without storage, on the ground | With a chest, all of it in the chest |
+| --- | --- | --- |
+| Oak | 6 of 6, 5 of 5 (main: 1, four logs and 56 leaves stay) | 6 of 6, 5 of 5 (main: 1) |
+| Big oak | 4 of 4, 20 of 20 | 4 of 4, 20 of 20 |
+| Dark oak, two by two, two saws | 36 of 36, 35 of 35 | 36 of 36, 35 of 35 |
+| Mega spruce, two saws | 69 of 69, 61 of 61 | 69 of 69, 93 of 93 (another tree) |
+| Cherry | 8 of 8, 12 of 12 | 8 of 8, 12 of 12 |
+| Mangrove, logs | 5 of 5, 9 of 9 | 5 of 5, 6 of 6 (another tree) |
+| Mangrove, roots | 10 of 12, 27 of 27 | 10 of 12, 25 of 25 (another tree) |
+| Bamboo, cactus, sugar cane | 12, 3, 3 of as many, both modes | the same |
+| Kelp | 9 of 9, both modes | 9 of 9, both modes |
+| Chorus | all gone, both modes; its fruit is random | the same |
+
+Of the 12 roots in single player one stayed and one was not found. Played again there on another tree, counted once the saw was in place: 13 of 13, three times. Most likely the scene covered it: natural roots reach the cells where the piston and the saw are built, as seen on 4 of 13 other trees in the review. A standing saw at the same trees takes the same. In its two by two scenes
+three logs are gone beforehand, and at the mangrove the saw itself stands in for a root. Kelp comes down whole on main too, as it can't stand without its foot.
+
+| Other cases | Result, both modes |
+| --- | --- |
+| Oak, chest full of dirt | every log on the ground, the 1728 dirt still there |
+| Oak, chest with room for 3 logs | 3 in the chest, the rest on the ground |
+| Oak, turning bearing: no chest, chest, full chest | every log out, where it belongs |
+| Oak, gantry with a chest, train with a chest, minecart with and without | every log out, where it belongs |
+| Three saws in one tick, five logs in the structure itself | the tree once, its own five logs stay |
+| Saw facing up on a piston moving sideways; an arm turning so that the saw trails | cuts nothing (Create's `isActive`) |
+| Farm: a bearing at 8 rpm among three trees, planted again as they fall, 4 minutes | 60 trees, 300 of 300 logs in the chest, nothing on the ground |
+
+**Time.** A tree of 975 logs and 450 leaves falls in one tick. The P99 of the last 100 ticks on the server, three times each: standing saw 54 to 59 ms, moving saw without storage 56 to 70 ms, with a chest 44 to 46 ms (load 3 to 6,
+other games beside it). An earlier round under more load (8 to 14) gave 66 to 70, 82 to 114 and 48 to 55 ms; main's standing saw then took 70 ms (once), and its moving saw left 974 of the 975 logs.
+
+**Also different from Create's saw, and changed:** the moving saw had its own, shorter list of what it cuts, and now shares the standing saw's (mushroom stems, slimy logs, roots). On a minecart no breaker is slower than speed 1 and on
+a train than 2; the lower limit of a bearing was used for all. The standing saw's rules and speeds are unchanged, only moved so that both use them.
+
+**Seen and left alone.** A mechanical plough gives no snowballs for snow, on main too (Create's `onBlockBroken`): the snow goes, nothing drops. The harvester has no such part in Create. What of a tree lies in a chunk that isn't loaded
+stays, as with the standing saw.
+
+By tests only: leaves cut by a saw fell nothing; a tree over the border of an unloaded chunk; the speed drops fly at; sand on a log. With the felling and the limits taken out both engine tests and
+the two mod tests of the tree fail; with the limits not used for the structure, a third;
+with the rule for leaves taken out, one of each. 
+
+Played in the review, in both modes: mushrooms, fungi, slimy logs and mangrove roots; a full chest with bamboo, cactus and cane; log houses, which lose what `TreeCutter` says and no more; the structure broken in the middle of a cut; a
+train through six trees. A drill on a train takes stone in 28 to 42 ticks a block (main 46 to 60), a drill on a cart pushed at 0.1 in 62 to 69 (main 116 to 122), on a cart at 0.4 as on main.
+
+Not played: a gantry in the review, an addon's breaker, a save and reload in the middle of a cut. The fuzzer has no moving structures, so it doesn't cover this; it was not run against a server.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1778 and 4 (8 ignored), engine 2146 and 1, create-data 77, create-fuzz 173 and 1.
+
 ## Walking over the gaps of a train, coming back to it, and falls on fast lifts (branch `fix/riders-slopes`, #1228, #1317, #1263), in game on Dev `814d486`
 
 The causes, each logged on both sides first:
@@ -165,6 +254,93 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 `create/` fmt/clippy/test — 1787 unit tests and 4 doctests (8 ignored); engine fmt/clippy/test — 2146 + 1; fuzz
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
+
+## Packages from gauges of 0.2.7 (branch `fix/unpacking-old-gauges`), in game on Dev `814d486`
+
+Follow-up to #1408, played in survival at 20 health with a script. SP is single player, DS a server with a joined client.
+
+| Case | Result |
+| --- | --- |
+| A world made in 0.2.7 with crafter lines for a pickaxe, bucket, axe and shovel, slot covers on the unused crafters (SP) | all four go on; on #1408 all four stop with their package stuck |
+| Ten gauge lines to the made item, 3 times each, with and without covers (DS) | made; a grid set in the gauge's screen keeps its empty slots |
+| Repackager, frogports over a chain, packages by hand (DS) | made, every ingot and stick accounted for |
+| 27 packagers offered a package that doesn't fit a full 3x3x9 vault (DS, machine shared) | about 22 ms a tick, as before #1408; 41 ms on it |
+| 54 containers behind a packager (SP) | as before #1408 but for the basin, which takes several stacks of one item |
+
+Not played: the 0.2.7 world on a server, mechanical arms and belt funnels.
+
+## Addon package unpacking (branch `feat/addon-package-unpacking`), in game on Dev `814d486`
+
+Played with a throwaway addon (`unpackprobe`, in `/work/.tmp/opencode/unpacking-probe`) in single-player creative on a
+private display (`run-local.sh`). `register_unpacking` returned `Ok(())` for `unpackprobe:pot` twice (second replacing
+the first; the first handler never logged), `unpackprobe:refuser`, `unpackprobe:late`, `unpackprobe:panic_commit`,
+`unpackprobe:panic_sim` and `minecraft:chest`; `"Bad Id"` returned `InvalidId` and `"create:basin"`
+`ReservedNamespace`. The prepared log is `/work/.tmp/opencode/unpacking-probe-run/fresh.log` (client log
+`fresh-client.log`). A hopper above each packager put a package into it through the hopper's normal item transfer;
+the probe logged callback arguments, `/data get block` of hoppers, targets and packagers, and entity checks.
+
+| Case | Result |
+| --- | --- |
+| registered block, simulate and commit | `unpackprobe:pot` behind a packager was asked with side `East`, state `unpackprobe:pot[axis=y]`, items `carrot x12, bowl x1`, and order `stacks=2 crafts=1 craft=[carrot x1, -, bowl x1]`: `simulate=true`, `simulate=true` (the automation's second ask at settle), then `simulate=false`. Its block entity held `Commit:1 Items:2 Slots:3 Stacks:2 Crafts:1`; hopper empty; the packager's `Tray` held the package with `State [0, 19, 1, 0]` at tick 24 (19 ticks, inward) and `[0, 0, 1, 0]` at tick 61 |
+| empty package | hopper emptied with no callback for `unpackprobe:pot` at z=8; target had no written fields and packager `Tray [2L, 1b, ""]` / `State [0, 0, 1, 0]`: unpacked without asking and with no tray slide |
+| handler says no when simulated | `unpackprobe:refuser` was asked `simulate=true` repeatedly, never `false`; hopper still held its `carrot x5` package at tick 61; target empty; no package entity near it |
+| handler says no on commit | `unpackprobe:late` answered `simulate=true`, wrote its block entity, then answered `simulate=false` with `false`; hopper emptied; target held `Commit:1 Items:1`; packager `Tray [2L, 1b, ""]` / `State [0, 0, 1, 0]` (no tray slide) and no package entity: package lost, write kept |
+| panic when simulated | `unpackprobe:panic_sim` panicked on its first `simulate=true`, logged as `the mod unpackprobe panicked in unpack of its package unpacking unpackprobe:panic_sim`; hopper still held its `carrot x4` package at tick 61; target empty |
+| panic on commit | `unpackprobe:panic_commit` passed both simulations, wrote `Commit:1` on `false` and panicked (`... panicked in unpack of its package unpacking unpackprobe:panic_commit`); the write was undone (target held only id/position), hopper emptied, and a `create:package` entity existed near the packager at ticks 61 and 76; a second package put in the same hopper at tick 61 stayed there to tick 76 with no callback, the registration dropped |
+| panic falls back to the capability | `minecraft:chest` registered with the panicking callback panicked when simulated (`... package unpacking minecraft:chest`), dropped its registration, and the package went in normally: chest held `apple x5`, hopper empty, no package entity, packager tray `Tray [22L, 1b, "create:cardboard_package_12x12"]` |
+| mechanical crafter | an ordered package for one craft with `[carrot x1]` and an unordered `bowl x1` package each went into the crafter behind the packager and emptied their hoppers; the crafter held `Items: [{count:1, id:"minecraft:carrot"}]` (and `bowl`) with `Crafter.I` set to the item, and the packager tray held the package |
+| basin | a package of `carrot x64` and `carrot x40` emptied its hopper and the basin held both in `BasinItems` and `Items` (slot 0 `64`, slot 1 `40`) |
+| creative crate | a package of `apple x3` emptied its hopper; the crate held nothing and its data had no items; the packager tray held the package |
+
+Not played in game (covered by tests): a joined multi-crafter group with a recipe's empty slot and a taken crafter, a
+package that no longer fits after earlier automation filled the target (dropped once settled), a repackager bypassing
+unpacking, a hand click / mechanical arm / frogport / packager-to-packager transfer, multiple-craft or empty order
+contexts, commit-panic fallback through a target's `ITEMS` capability, and the dedicated-server path. Only the server
+block data and entity existence were read; client drawing of the packager tray was not compared.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1833 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2170 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
+## Addon recipe types, conversions and deployer search (branch `feat/addon-recipe-types`), in game on Dev `814d486`
+
+Played with a throwaway addon (`recipesprobe`, in `/work/.tmp/opencode/recipe-probe`) in single-player creative on a
+private display (`run-local.sh`). It registered `recipesprobe:magnetizing` twice (first `Ok(())`, then with limits one
+item input, two outputs and a duration `Ok(())`), `recipesprobe:soaking` with fluids and heat `Ok(())`, and
+`recipesprobe:board` `Ok(())`; `"Bad Id"` returned `InvalidId` and `"create:magnetizing"` `ReservedNamespace`.
+`register_conversion` returned `Ok(())`, refused invalid id/source type with `InvalidId` and `"create:board_conversion"`
+with `ReservedNamespace`; `register_deployer_search` returned `Ok(())`, refused `"Bad Id"` with `InvalidId` and
+`"create:search"` with `ReservedNamespace`. Data files under `data/recipesprobe/recipe/` supplied one valid recipe per
+type plus over-limit, zero-chance and unknown-result files. The prepared log is
+`/work/.tmp/opencode/recipe-probe-run/fresh.log` (client log `fresh-client.log`); the probe read recipe data through
+`recipes::recipes`/`find`/`roll`/`FluidIngredient::test` and the machines' block data through `/data get block`.
+
+| Case | Result |
+| --- | --- |
+| own recipe type files at load | four `recipesprobe:magnetizing` files were under `data/recipesprobe/recipe/`; `recipes::recipes("recipesprobe:magnetizing")` gave only `recipesprobe:magnetize`. The log warned `recipesprobe:bad_over` had 2 item inputs over the limit 1; the zero-chance and unknown-result files were left out. `find` on an iron ingot returned `recipesprobe:magnetize`, type `recipesprobe:magnetizing`, time 20, with the file's own `field_strength: 3` in `json` |
+| `roll` 40 times | every call returned a gold ingot count 1; the 0.5-chance redstone came out in 18 of 40 calls (count 1 each), examples with and without it in the log, and each call rolled again |
+| fluid and heat type | `recipesprobe:soaking` loaded only `recipesprobe:soak` with heat `Heated`, item ingredient `minecraft:iron_ingot`, fluid ingredient `minecraft:water` 250 mB, fluid result water 10 mB and `own_field` in `json`; its `test` answered true for 250 mB water, false for 249 mB and false for 250 mB lava |
+| converted cutting recipe | the conversion callback was asked once for `recipesprobe:board` (its `own_field` seen). A saw at 64 rpm took an apple summoned on it (tick 20: inventory held the apple, `ProcessingTime` 17.33 of 20) and by tick 60/140 an item entity `minecraft:gold_nugget` count 2 lay within 10 blocks of the saw, with no apple item entity left: the converted `create:cutting` recipe ran |
+| converted deploying recipe | a deployer holding 5 sticks over a depot with a summoned apple processed it by tick 60: the depot held `minecraft:gold_ingot` count 1 and the deployer still held 5 sticks (`keep_held_item: true`), apple gone |
+| search equal priority | the callback answered `DeployerRecipe` priority 50 (equal to the converted deploying recipe's 50) with one diamond; it was ignored, the depot held `minecraft:gold_ingot` count 1 and the deployer kept 5 sticks |
+| search higher priority | the callback answered priority 51 with two diamonds; the depot held `minecraft:diamond` count 2 and the deployer's 5 sticks became 4 (not `keep_held`) |
+| search cancel | the callback answered `DeployerAnswer::Cancel`; the apple stayed on the depot, nothing was made, and the deployer kept its 5 sticks |
+
+Not played in game (covered by tests): a conversion callback panicking (its made recipes lost and registration dropped),
+a deployer search panicking (dropped, Create's own recipe stands), `_manual_only` source recipes left out, result
+component data kept through conversion, offer results with a chance and more than four results, an actual `/reload`
+command (the load path is run twice through `tags_updated`), and the dedicated-server path.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1800 unit tests and 5 doctests (8 ignored); engine fmt/clippy/test — 2158 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
+**After #1402** (branch `fix/recipe-components`). Results name their data since #1402, and three readers didn't take that: sand paper by hand made nothing of such a result, a blasting fan compared the smoker's and the smelter's result with
+their data (Java's `isSameItem` doesn't), and a sequenced assembly's result still lost it. Each has a test that fails without its fix. Played with a data pack, in single player and on a server
+with a joined client: three nautilus shells and sand paper by hand (survival) give a sword with its name, damage and enchantment, and plain rose quartz polishes as before; a fan over lava leaves nothing of an item a smoker cooks to the
+same item under a name; an assembly's swords keep all their data on a depot. Checks: mod 1823 and 5 (8 ignored), engine 2169 and 1, create-data 77, create-fuzz 173 and 1.
 
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 

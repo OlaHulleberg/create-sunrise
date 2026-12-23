@@ -42,6 +42,16 @@ impl Tree {
     }
 }
 
+/// `dropItemFromCutTree`'s speed for the drops of a fallen block at `at`: `way`, the faster the
+/// farther the block is from `from`.
+pub fn flung(way: [f64; 3], from: [f64; 3], at: [f64; 3]) -> [f64; 3] {
+    let distance = (0..3)
+        .map(|i| (at[i] - from[i]).powi(2))
+        .sum::<f64>()
+        .sqrt() as f32;
+    way.map(|c| c * f64::from(distance / 20.0))
+}
+
 /// `BlockPos.betweenClosed` from `pos + (-1, min_y, -1)` to `pos + (1, max_y, 1)`, x fastest,
 /// then y, then z, as Java walks it.
 fn around(pos: [i32; 3], min_y: i32, max_y: i32) -> impl Iterator<Item = [i32; 3]> {
@@ -258,6 +268,13 @@ mod tests {
             [[0, 5, 0], [1, 4, 0], [2, 4, 0]],
             "a leaf nearer another log stays"
         );
+    }
+
+    #[test]
+    fn drops_fly_faster_from_farther_up() {
+        let v = flung([0.0, 0.0, 2.0], [0.5; 3], [0.5, 10.5, 0.5]);
+        assert_eq!(v, [0.0, 0.0, 1.0]);
+        assert_eq!(flung([1.0; 3], [0.5; 3], [0.5; 3]), [0.0; 3]);
     }
 
     #[test]

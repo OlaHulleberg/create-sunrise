@@ -13,7 +13,7 @@
 //! packages now. A broken port drops what its slots hold, so the engine drops only what is not
 //! in them.
 
-use super::{Block, ServerLevel, body, center, drop_stack, unwrap, with};
+use super::{Block, ServerLevel, body, drop_stack, unwrap, with};
 use crate::glue::processing::stacks::{holds_unknown, is_free, write_slot};
 use crate::glue::world::{level_id, with_world};
 use crate::platform::{
@@ -85,11 +85,11 @@ pub(super) fn reconcile(lv: &mut ServerLevel<'_>) {
 }
 
 /// `insertItem` (not simulated): the package unpacked; one that no longer fits drops.
-fn unpack(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3], incoming: ItemStack) {
-    if with(dim, |pk| pk.packager(pos).can_unwrap()) && unwrap(lv, dim, pos, &incoming, false) {
+pub(super) fn unpack(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3], incoming: ItemStack) {
+    if super::no_longer_fits(lv, dim, pos, &incoming) {
+        drop_stack(lv, super::center(pos), incoming);
+    } else if super::unwrap_taken(lv, dim, pos, &incoming) {
         super::stock::stock_check(lv, dim, pos);
-    } else {
-        drop_stack(lv, center(pos), incoming);
     }
 }
 

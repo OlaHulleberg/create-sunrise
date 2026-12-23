@@ -43,14 +43,14 @@ fn polishing(host: &dyn crate::platform::Host, stack: &ItemStack) -> Option<Item
 }
 
 /// `SandPaperPolishingRecipe.applyPolish`'s result for `item`.
-fn polished(host: &dyn crate::platform::Host, item: &ItemStack) -> Option<ItemStack> {
+pub(crate) fn polished(host: &dyn crate::platform::Host, item: &ItemStack) -> Option<ItemStack> {
     let id = item.item().name(host);
     let (out, n) = crate::glue::processing::recipes::with(|r| {
         let i = r.polishing.find_single(&id)?;
         let o = r.polishing.recipes[i as usize].results.first()?;
         Some((o.item.clone(), o.count))
     })??;
-    crate::glue::packages::body::new_stack(host, &out, u32::from(n.max(1)))
+    crate::glue::processing::stacks::stack(host, &out, u32::from(n.max(1)))
 }
 
 #[crate::platform::sunrise_part]

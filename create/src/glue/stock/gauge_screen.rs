@@ -141,11 +141,16 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let mut craft = Vec::new();
             let mut left = names::WHOLE_BYTES;
             for _ in 0..n {
+                let Some(filled) = r.u8() else { return };
+                if filled == 0 {
+                    craft.push(None);
+                    continue;
+                }
                 let Some((s, _)) = r.named_stack(&*lv.host, &mut left) else {
                     names::tell_unknown(lv.host, player);
                     return;
                 };
-                craft.push(Key::of(&s));
+                craft.push(Some(Key::of(&s)));
             }
             let (Some(output), Some(clearing), Some(flags)) = (r.i32(), r.i32(), r.u8()) else {
                 return;
@@ -678,14 +683,17 @@ fn settings(host: &dyn ClientHost, c: &ConfigScreen) -> Vec<u8> {
         };
         put_i32(&mut m, n);
     }
-    let craft: Vec<&ItemStack> = match (&c.recipe, c.crafting) {
-        (Some((grid, _)), true) => grid.iter().flatten().collect(),
-        _ => Vec::new(),
+    let craft: &[Option<ItemStack>] = match (&c.recipe, c.crafting) {
+        (Some((grid, _)), true) => grid,
+        _ => &[],
     };
-    // An empty cell is sent as nothing; the order keeps its place with the grid's own.
+    // Each cell of the grid, an empty one as a 0: mechanical crafters are filled by its places.
     m.push(craft.len() as u8);
     for s in craft {
-        put_named(host, &mut m, s, 1);
+        m.push(u8::from(s.is_some()));
+        if let Some(s) = s {
+            put_named(host, &mut m, s, 1);
+        }
     }
     put_i32(&mut m, c.output as i32);
     put_i32(&mut m, c.clearing);
