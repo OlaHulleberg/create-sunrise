@@ -166,6 +166,40 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
 
+## Addon recipe types, conversions and deployer search (branch `feat/addon-recipe-types`), in game on Dev `814d486`
+
+Played with a throwaway addon (`recipesprobe`, in `/work/.tmp/opencode/recipe-probe`) in single-player creative on a
+private display (`run-local.sh`). It registered `recipesprobe:magnetizing` twice (first `Ok(())`, then with limits one
+item input, two outputs and a duration `Ok(())`), `recipesprobe:soaking` with fluids and heat `Ok(())`, and
+`recipesprobe:board` `Ok(())`; `"Bad Id"` returned `InvalidId` and `"create:magnetizing"` `ReservedNamespace`.
+`register_conversion` returned `Ok(())`, refused invalid id/source type with `InvalidId` and `"create:board_conversion"`
+with `ReservedNamespace`; `register_deployer_search` returned `Ok(())`, refused `"Bad Id"` with `InvalidId` and
+`"create:search"` with `ReservedNamespace`. Data files under `data/recipesprobe/recipe/` supplied one valid recipe per
+type plus over-limit, zero-chance and unknown-result files. The prepared log is
+`/work/.tmp/opencode/recipe-probe-run/fresh.log` (client log `fresh-client.log`); the probe read recipe data through
+`recipes::recipes`/`find`/`roll`/`FluidIngredient::test` and the machines' block data through `/data get block`.
+
+| Case | Result |
+| --- | --- |
+| own recipe type files at load | four `recipesprobe:magnetizing` files were under `data/recipesprobe/recipe/`; `recipes::recipes("recipesprobe:magnetizing")` gave only `recipesprobe:magnetize`. The log warned `recipesprobe:bad_over` had 2 item inputs over the limit 1; the zero-chance and unknown-result files were left out. `find` on an iron ingot returned `recipesprobe:magnetize`, type `recipesprobe:magnetizing`, time 20, with the file's own `field_strength: 3` in `json` |
+| `roll` 40 times | every call returned a gold ingot count 1; the 0.5-chance redstone came out in 18 of 40 calls (count 1 each), examples with and without it in the log, and each call rolled again |
+| fluid and heat type | `recipesprobe:soaking` loaded only `recipesprobe:soak` with heat `Heated`, item ingredient `minecraft:iron_ingot`, fluid ingredient `minecraft:water` 250 mB, fluid result water 10 mB and `own_field` in `json`; its `test` answered true for 250 mB water, false for 249 mB and false for 250 mB lava |
+| converted cutting recipe | the conversion callback was asked once for `recipesprobe:board` (its `own_field` seen). A saw at 64 rpm took an apple summoned on it (tick 20: inventory held the apple, `ProcessingTime` 17.33 of 20) and by tick 60/140 an item entity `minecraft:gold_nugget` count 2 lay within 10 blocks of the saw, with no apple item entity left: the converted `create:cutting` recipe ran |
+| converted deploying recipe | a deployer holding 5 sticks over a depot with a summoned apple processed it by tick 60: the depot held `minecraft:gold_ingot` count 1 and the deployer still held 5 sticks (`keep_held_item: true`), apple gone |
+| search equal priority | the callback answered `DeployerRecipe` priority 50 (equal to the converted deploying recipe's 50) with one diamond; it was ignored, the depot held `minecraft:gold_ingot` count 1 and the deployer kept 5 sticks |
+| search higher priority | the callback answered priority 51 with two diamonds; the depot held `minecraft:diamond` count 2 and the deployer's 5 sticks became 4 (not `keep_held`) |
+| search cancel | the callback answered `DeployerAnswer::Cancel`; the apple stayed on the depot, nothing was made, and the deployer kept its 5 sticks |
+
+Not played in game (covered by tests): a conversion callback panicking (its made recipes lost and registration dropped),
+a deployer search panicking (dropped, Create's own recipe stands), `_manual_only` source recipes left out, result
+component data kept through conversion, offer results with a chance and more than four results, an actual `/reload`
+command (the load path is run twice through `tags_updated`), and the dedicated-server path.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1800 unit tests and 5 doctests (8 ignored); engine fmt/clippy/test — 2158 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
 An addon's item use was asked only where Create's own client sent the click, and never on a train. Played with a throwaway addon that logs each call and does what a file tells it, in survival with full health, in single player and on a

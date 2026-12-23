@@ -25,6 +25,7 @@
 //! (`burner_draw::draw_moving`): its blaze looks along a train's way or at the player.
 
 pub(crate) mod addon;
+pub(crate) mod addon_recipes;
 mod air;
 mod application;
 pub(crate) mod basin;
