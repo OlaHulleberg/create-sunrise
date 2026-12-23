@@ -5,7 +5,7 @@
 //! by the kinetic block entity's renderer every frame, between the last tick and the next.
 
 use super::super::kept::Kept;
-use super::super::states;
+use super::super::{nearby, states};
 use super::items::stack_of;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -113,6 +113,26 @@ pub fn reset_logistics() {
         c.speeds.clear();
         c.flaps.clear();
         c.flapped.clear();
+    });
+}
+
+/// Depots and belts in `columns` left this client's view, or are told anew.
+pub fn forget_columns(columns: &nearby::Columns) {
+    CLIENT.with_borrow_mut(|c| {
+        c.depots.forget_columns(columns);
+        c.belts.forget_columns(columns);
+        c.riders.forget_columns(columns);
+        c.sliding.retain(|p| !columns.contains(&nearby::column(*p)));
+        c.segments
+            .retain(|_, c| !columns.contains(&nearby::column(*c)));
+    });
+}
+
+/// As [`forget_columns`], for arms and ejectors.
+pub fn forget_arms(columns: &nearby::Columns) {
+    CLIENT.with_borrow_mut(|c| {
+        c.arms.forget_columns(columns);
+        c.ejectors.forget_columns(columns);
     });
 }
 

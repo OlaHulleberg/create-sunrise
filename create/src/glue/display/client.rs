@@ -7,7 +7,7 @@
 use crate::glue::kept::Kept;
 use crate::glue::pipelines::{Pose, Textured};
 use crate::glue::redstone::pose;
-use crate::glue::{client_state, kinetics, models, states};
+use crate::glue::{client_state, kinetics, models, nearby, states};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
     ClientHost, Registrar, SoundPlay, Tag, Text,
@@ -61,6 +61,15 @@ thread_local! {
 
 pub(super) fn reset() {
     DISPLAYS.with_borrow_mut(|d| *d = ClientDisplays::default());
+}
+
+/// `columns` left this client's view, or are told anew.
+pub(super) fn forget_columns(columns: &nearby::Columns) {
+    DISPLAYS.with_borrow_mut(|d| {
+        d.nixies.forget_columns(columns);
+        d.boards.forget_columns(columns);
+        d.active.retain(|p| !columns.contains(&nearby::column(*p)));
+    });
 }
 
 /// Each cycle's flap options, in the client's language.

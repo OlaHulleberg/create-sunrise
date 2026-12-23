@@ -38,6 +38,7 @@ Core glue modules:
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
 | `glue/entityless.rs` | Blocks that 0.2.0 saved without the block entity they have since: given one once, as their column loads. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
+| `glue/nearby.rs` | Who is told of a machine: the players who have its block entity's column in view (`by_watchers`). One who comes to see a column is told all of it once the game has sent it to them (`Subsystem::show_columns`), and their client drops what it kept of a column that leaves (`forget_columns`). A machine a client follows by messages takes part in all three. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_calls.rs` | The one way to call another mod's callback (`Role::call`): a panic in it is caught, logged once with the mod, and drops that registration; `Role::commit` also undoes what it wrote ([addon-api.md](addon-api.md#a-callback-that-panics)). Every new callback in `create::api` goes through it. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |

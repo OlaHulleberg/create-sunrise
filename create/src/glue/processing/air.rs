@@ -9,6 +9,7 @@
 //!   (`morphAirFlow`), by the processing type of the segment they cross.
 
 use crate::glue::addon_calls::Role;
+use crate::glue::nearby;
 use crate::platform::{
     ClientHost, CustomParticle, ParticleKey, ParticleOptions, ParticleProvider, ParticleSpawn,
     ParticleTickView, Registrar, SoundPlay, SoundRef, SoundSource, SoundState,
@@ -171,11 +172,31 @@ pub(super) fn reset() {
     CAUGHT.with_borrow_mut(Vec::clear);
 }
 
-/// The server's `create:air`: the fans of the level this client shows, all of them.
+/// `create:air`: a column and its turning fans.
+pub(super) fn encode(column: [i32; 2], fans: &[Seen]) -> Vec<u8> {
+    let mut out = column.map(i32::to_le_bytes).concat();
+    out.extend(fan::encode_seen(fans));
+    out
+}
+
+/// The server's `create:air`: all the turning fans of one column.
 pub(super) fn from_server(data: &[u8]) {
-    if let Some(fans) = fan::decode_seen(data, crate::api::fan::resolve) {
-        shared(|s| s.fans = fans);
+    let Some((column, data)) = data.split_first_chunk::<8>() else {
+        return;
+    };
+    let [x, z] = [0, 4].map(|i| i32::from_le_bytes(std::array::from_fn(|k| column[i + k])));
+    if let Some(mut fans) = fan::decode_seen(data, crate::api::fan::resolve) {
+        fans.retain(|f| nearby::column(f.pos) == [x, z]);
+        forget_columns(&[[x, z]].into());
+        shared(|s| s.fans.extend(fans));
     }
+}
+
+/// `columns` left this client's view, or are told anew.
+pub(super) fn forget_columns(columns: &nearby::Columns) {
+    shared(|s| {
+        s.fans.retain(|f| !columns.contains(&nearby::column(f.pos)));
+    });
 }
 
 /// `AirCurrent.tickAffectedEntities` for the local player, at the start of its tick: each fan

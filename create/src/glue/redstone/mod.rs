@@ -44,6 +44,7 @@ pub(crate) use detectors::{observed_fluids, observed_items, slot_stack};
 pub(crate) use parts::with_properties;
 pub(crate) use ticks::show_diode;
 
+use super::nearby;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::{try_with_world, with_world};
@@ -343,12 +344,12 @@ impl Subsystem for Redstone {
         analog::take_touched(lv);
     }
 
-    fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        send_level_links(host, player);
+    fn show_columns(&self, lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
+        show_links(lv, player, columns);
     }
 
-    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        send_level_links(host, player);
+    fn forget_columns(&self, columns: &nearby::Columns) {
+        client::forget_columns(columns);
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
@@ -449,30 +450,22 @@ impl Subsystem for Redstone {
     }
 }
 
-/// A client in a level (joined, or came into it) gets its redstone links and levers: it keeps
-/// them per level, where Create's block entities sync with the chunk.
-fn send_level_links(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
-        return;
-    };
-    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return;
-    };
+/// The links set to a frequency and the levers in `columns`, to `player` who came to see them.
+fn show_links(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
     let dim = lv.dim;
-    let links: Vec<[i32; 3]> = with_world(|w| {
-        w.dims[dim]
-            .links
-            .links
-            .iter()
-            .filter(|(_, l)| l.key != create_engine::link::Key::default())
-            .map(|(p, _)| *p)
-            .collect()
-    })
-    .unwrap_or_default();
-    ticks::send_links(&mut lv, &[player], &links);
-    let levers: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].levers.levers.keys().copied().collect()).unwrap_or_default();
-    detectors::send_levers(&mut lv, &[player], &levers);
+    let Some((links, levers)) = with_world(|w| {
+        let d = &w.dims[dim];
+        let set =
+            (d.links.links.iter()).filter(|(_, l)| l.key != create_engine::link::Key::default());
+        (
+            nearby::within(columns, set.map(|(p, _)| p)),
+            nearby::within(columns, d.levers.levers.keys()),
+        )
+    }) else {
+        return;
+    };
+    ticks::send_links(lv, &[player], &links);
+    detectors::send_levers(lv, &[player], &levers);
 }
 
 /// The engine block at `pos` of this client's level, for Create's blocks.

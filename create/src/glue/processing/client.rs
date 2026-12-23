@@ -607,6 +607,12 @@ pub fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) ->
     false
 }
 
+/// `columns` left this client's view, or are told anew.
+pub fn forget_columns(columns: &crate::glue::nearby::Columns) {
+    PRESSES.with_borrow_mut(|p| p.forget_columns(columns));
+    DEPLOYERS.with_borrow_mut(|d| d.forget_columns(columns));
+}
+
 /// The client left its world.
 pub fn reset() {
     super::burner_draw::reset();

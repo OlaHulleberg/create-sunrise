@@ -3,9 +3,9 @@
 //! ejector's stacks merging onto what it holds (`insert`, `incoming`), and the contents clients
 //! draw (`create:depot`).
 
-use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use super::super::{nearby, net};
 use super::arms::arms_touched;
 use super::items::{self, random_angle, upright};
 use super::names;
@@ -386,8 +386,9 @@ pub fn send_changed_depots(lv: &mut ServerLevel<'_>) {
             });
         }
     }
-    let players = lv.players();
-    send_depots(lv, &players, &changed);
+    for (players, seen) in nearby::by_watchers(lv, &changed) {
+        send_depots(lv, &players, &seen);
+    }
     // Ejectors are drawn every frame; a depot's kept drawing is redrawn.
     for &pos in &changed {
         if super::info_at(lv, pos).is_some_and(|(b, _)| b == create_engine::Block::Depot) {

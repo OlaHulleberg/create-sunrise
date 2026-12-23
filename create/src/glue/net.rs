@@ -24,7 +24,7 @@ use std::sync::Arc;
 pub const PAYLOAD: &str = "create:net";
 
 /// Its schema version: bump when a message's layout changes or one side needs an answer an older one does not give.
-const VERSION: &str = "4";
+const VERSION: &str = "5";
 
 /// The largest message body.
 const MAX_BODY: usize = 1 << 20;
@@ -176,7 +176,11 @@ impl PayloadWork for Arrived {
             }
         } else {
             let host = cx.client_host().map_err(|e| format!("{e:?}"))?;
-            let _ = (self.0.iter()).any(|s| s.server_message(host, &channel, &data));
+            if channel == super::nearby::CHANNEL {
+                super::nearby::server_message(self.0, &data);
+            } else {
+                let _ = (self.0.iter()).any(|s| s.server_message(host, &channel, &data));
+            }
         }
         Ok(())
     }

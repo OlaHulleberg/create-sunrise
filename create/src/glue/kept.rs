@@ -1,6 +1,6 @@
 //! What a client keeps of the blocks the server tells it of, by place. Create's clients read it from
-//! block entities, which go with their chunks; here it stays until the server takes it back or the
-//! client leaves the level, so each kind has room for a bounded number of places and bytes. What
+//! block entities, which go with their chunks; here it stays until the server takes it back, its
+//! column leaves the view (`nearby`) or the client leaves the level, and each kind has room for a bounded number of places and bytes. What
 //! comes over that is left out and what is known stays.
 
 use std::collections::HashMap;
@@ -75,6 +75,14 @@ impl<V> Kept<V> {
     pub fn remove(&mut self, pos: &Pos) -> Option<V> {
         self.bytes -= self.sizes.remove(pos).unwrap_or(0);
         self.map.remove(pos)
+    }
+
+    /// Drops what is in `columns`.
+    pub fn forget_columns(&mut self, columns: &super::nearby::Columns) {
+        let gone = super::nearby::within(columns, self.map.keys());
+        for pos in gone {
+            self.remove(&pos);
+        }
     }
 
     pub fn clear(&mut self) {
