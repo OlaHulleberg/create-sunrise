@@ -5643,7 +5643,14 @@ fn click_simple(
         .filter_map(|f| {
             let (_, s) = blocks.iter().find(|(o, _)| *o == f.at)?;
             let value = if f.value { "true" } else { "false" };
-            Some((f.at, s.with(&block_states, f.property, value).ok()?))
+            let mut to = s.with(&block_states, f.property, value).ok()?;
+            // A moving sliding door is as wide as it is open, whatever its `visible`
+            // (`SlidingDoorBlock.getShape`); here a closed one that isn't visible is slid away.
+            if f.property == "open" {
+                let visible = if f.value { "false" } else { "true" };
+                to = to.with(&block_states, "visible", visible).unwrap_or(to);
+            }
+            Some((f.at, to))
         })
         .collect();
     set_clicked_blocks(lv, clicked, &changed);

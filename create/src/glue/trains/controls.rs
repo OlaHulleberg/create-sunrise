@@ -1141,6 +1141,24 @@ mod tests {
             "minecraft:oak_trapdoor[open=false]",
             "minecraft:oak_trapdoor[open=true]",
         ];
+        // As a station opened it.
+        const DOOR: [[&str; 2]; 2] = [
+            [
+                "create:train_door[facing=north,half=lower,hinge=left,open=true,powered=false,visible=false]",
+                "create:train_door[facing=north,half=upper,hinge=left,open=true,powered=false,visible=false]",
+            ],
+            [
+                "create:train_door[facing=north,half=lower,hinge=left,open=false,powered=false,visible=true]",
+                "create:train_door[facing=north,half=upper,hinge=left,open=false,powered=false,visible=true]",
+            ],
+        ];
+        // What a door is between the two properties a click sets.
+        const HIDDEN: [&str; 4] = [
+            "create:train_door[facing=north,half=lower,hinge=left,open=false,powered=false,visible=false]",
+            "create:train_door[facing=north,half=upper,hinge=left,open=false,powered=false,visible=false]",
+            "create:train_door[facing=north,half=lower,hinge=left,open=true,powered=false,visible=true]",
+            "create:train_door[facing=north,half=upper,hinge=left,open=true,powered=false,visible=true]",
+        ];
         const STICK: &str = "minecraft:stick";
         struct Plain;
 
@@ -1164,11 +1182,20 @@ mod tests {
                         (LEVER[1], 1),
                         (TRAPDOOR[0], 0),
                         (TRAPDOOR[1], 1),
+                        (DOOR[0][0], 0),
+                        (DOOR[0][1], 1),
+                        (DOOR[1][0], 2),
+                        (DOOR[1][1], 3),
+                        (HIDDEN[0], 4),
+                        (HIDDEN[1], 5),
+                        (HIDDEN[2], 6),
+                        (HIDDEN[3], 7),
                     ],
                     &[STICK],
                     Some(crate::platform::ModEntry::new("plain", Box::new(Plain))),
                 );
                 s.tag_block("minecraft:wooden_trapdoors", "minecraft:oak_trapdoor");
+                s.tag_block("minecraft:wooden_doors", "create:train_door");
                 s.join(7);
                 s.online = vec![7];
                 s.standing.push((7, [2.5, 65.0, 1.5]));
@@ -1177,8 +1204,15 @@ mod tests {
                 with_test_world(world, || {
                     crate::glue::world::note_level(TestServer::level(&mut s).level, 0);
                     let at = |z| [0, 1, z];
-                    let blocks = [(at(0), LEVER[0]), (at(1), TRAPDOOR[0]), (at(2), DEPLOYER)]
-                        .map(|(at, name)| (at, super::super::car_of_text(&s, name).unwrap()));
+                    let upper = [0, 2, 3];
+                    let blocks = [
+                        (at(0), LEVER[0]),
+                        (at(1), TRAPDOOR[0]),
+                        (at(2), DEPLOYER),
+                        (at(3), DOOR[0][0]),
+                        (upper, DOOR[0][1]),
+                    ]
+                    .map(|(at, name)| (at, super::super::car_of_text(&s, name).unwrap()));
                     with_world(|w| {
                         let r = &mut w.railway;
                         r.trains[0].cars[0].extend(blocks);
@@ -1213,6 +1247,14 @@ mod tests {
                                         == [(local, want)]
                             };
                             assert!(s.sent.iter().any(told), "the players are told");
+                        }
+                    }
+
+                    // One that is closed but not visible lets players through.
+                    for want in [DOOR[1], DOOR[0]] {
+                        use_on(&mut s, at(3));
+                        for (local, want) in [(at(3), want[0]), (upper, want[1])] {
+                            assert_eq!(now(local), super::super::car_of_text(&s, want).unwrap());
                         }
                     }
 
