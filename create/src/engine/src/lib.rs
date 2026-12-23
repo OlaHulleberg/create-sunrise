@@ -111,6 +111,7 @@ pub mod postbox;
 pub mod potato;
 pub mod potion;
 pub mod press;
+pub mod printed;
 pub mod processing;
 pub mod psi;
 pub mod pulley;

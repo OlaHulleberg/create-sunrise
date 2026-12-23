@@ -2338,6 +2338,29 @@ pub(crate) fn printed_panels(panels: &Tag) -> Vec<Tag> {
     }
 }
 
+/// What a print keeps of what a link, a ticker or a requester saved
+/// (`LogisticallyLinkedBehaviour.writeSafe`, `RedstoneRequesterBlockEntity.writeSafe`), if that
+/// names a network: one without gets its own as it is placed.
+pub(crate) fn printed_linked(saved: &Tag) -> Option<Tag> {
+    let Tag::List(all) = saved else { return None };
+    let Some(Tag::Compound(c)) = all.first() else {
+        return None;
+    };
+    let network = st::network_from_ints(&ints(c.get(&"Freq".into())))?;
+    let mut kept = Compound::from([("Freq".into(), freq(Some(network)))]);
+    if let Some(partial) = ints(c.get(&"State".into())).get(2) {
+        let state = vec![0, 0, i32::from(*partial != 0)];
+        kept.insert("State".into(), Tag::IntArray(state));
+    }
+    if let Some(address @ Tag::String(_)) = c.get(&"EncodedAddress".into()) {
+        kept.insert("EncodedAddress".into(), address.clone());
+    }
+    if let Some(request @ Tag::Compound(_)) = c.get(&"EncodedRequest".into()) {
+        kept.insert("EncodedRequest".into(), request.clone());
+    }
+    Some(Tag::List(vec![Tag::Compound(kept)]))
+}
+
 /// `LogisticallyLinkedBlockItem`s.
 fn linked_item(id: &str) -> bool {
     matches!(

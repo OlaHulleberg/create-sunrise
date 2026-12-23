@@ -139,9 +139,9 @@ motor-like speed) or beside a `LinkBehaviour`: each of those roles owns its bloc
 combining their parts, saved data and syncing with a setting's isn't designed yet. Such a block is refused with
 `ConflictingRole`, either way round.
 
-Printing an addon block with a setting from a schematic currently leaves out its `ScrollValue`, so the printed block
-starts on `default` until that is fixed; Create's own creative motor has the same gap on main (tracked in
-[#1285](https://github.com/OlaHulleberg/create-sunrise/issues/1285)).
+A schematic keeps the setting: a printed block has the `ScrollValue` it was saved with, clamped to the spec, as
+`SmartBlockEntity.writeSafe` does for Create's own blocks. Nothing else in the block entity's data is printed unless the
+block is tagged `create:safe_nbt`. `on_change` doesn't run for a print.
 
 Also not exposed: option boards and icons boards (`ScrollOptionBehaviour`), multiple rows or custom row labels, dynamic
 milestone intervals, custom `ValueBox` contents such as item icons, arbitrary `ValueBoxTransform` geometry beyond a

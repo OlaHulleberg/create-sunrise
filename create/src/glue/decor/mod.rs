@@ -47,7 +47,7 @@ pub(crate) mod ladders;
 mod pillars;
 mod placard;
 mod place;
-mod saved;
+pub(crate) mod saved;
 mod scaffolding;
 mod souls;
 mod sounds;
@@ -187,7 +187,7 @@ pub(in crate::glue) fn has_block_entity(host: &dyn Host, state: BlockState) -> b
 
 /// Blocks a bracket goes on (`BracketedBlockEntityBehaviour`: shafts and cogs,
 /// `AbstractSimpleShaftBlock`; fluid pipes).
-fn bracketed(b: Block) -> bool {
+pub(in crate::glue) fn bracketed(b: Block) -> bool {
     matches!(
         b,
         Block::Shaft | Block::Cogwheel | Block::LargeCogwheel | Block::FluidPipe

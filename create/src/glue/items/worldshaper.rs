@@ -13,6 +13,7 @@ use super::super::states;
 use super::worldshaper_screen::{self as screen, Configure};
 use super::{Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
 use crate::glue::block_in_tag;
+use crate::glue::contraptions::own_item;
 use crate::glue::decor::has_block_entity;
 use crate::glue::names::Named as _;
 use crate::glue::outline::{Lines, cluster_faces};
@@ -228,7 +229,7 @@ fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
     }
     let (hit, _) = aimed(lv, player)?;
     let state = lv.block_state(hit)?;
-    if lv.host.block_item(state.block()).is_none() || !block_entity_allows(&*lv.host, state) {
+    if own_item(&*lv.host, state).is_none() || !block_entity_allows(&*lv.host, state) {
         return None;
     }
     let text = lv.host.block_state_string(picked(&*lv.host, state)?)?;

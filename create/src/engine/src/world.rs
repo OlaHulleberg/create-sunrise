@@ -6121,6 +6121,23 @@ impl CreateWorld {
         d.plumbing.creative_changes.push(pos);
     }
 
+    /// `FluidTankBlockEntity.read` of a placed creative tank's `Window`: the tank it leads shows
+    /// its windows or hides them.
+    pub fn read_creative_window(&mut self, dim: usize, pos: [i32; 3], window: bool) {
+        let d = &mut self.dims[dim];
+        if let Some(part) = d.creative_tanks.parts.get_mut(&pos) {
+            part.window = window;
+        }
+        if let Some(m) = d.creative_tanks.multis.get_mut(&pos)
+            && m.window != window
+        {
+            m.window = window;
+            let blocks = crate::tank::blocks(pos, m.width, m.height);
+            d.tank_states.extend(blocks);
+            d.plumbing.creative_changes.push(pos);
+        }
+    }
+
     /// `MechanicalMixerBlockEntity.read`: a constructed mixer takes `running`, `runningTicks` and
     /// its `basinChecker`'s `NeedsUpdate` at once and keeps `processingTicks`, `currentRecipe` and
     /// `basinRemoved`, which `read` never touches; until its block loads, what it read.
@@ -7203,16 +7220,21 @@ impl CreateWorld {
         self.dims[dim].tank_saved.extend(saved);
     }
 
-    /// `FluidTankBlockEntity.read` of a placed tank: a controller's contents change at once
-    /// (its shape is the world's); a tank not found yet takes all of `saved` when it is.
+    /// `FluidTankBlockEntity.read` of a placed tank: its windows and a controller's contents
+    /// change at once (its shape is the world's); a tank not found yet takes all of `saved` when
+    /// it is.
     pub fn read_tank(&mut self, dim: usize, pos: [i32; 3], saved: crate::tank::SavedTank) {
         let d = &mut self.dims[dim];
-        if !d.tanks.parts.contains_key(&pos) {
+        let Some(part) = d.tanks.parts.get_mut(&pos) else {
             d.tank_saved.insert(pos, saved);
             return;
-        }
-        if let (Some(m), Some(live)) = (saved.multi, d.tanks.multis.get_mut(&pos)) {
-            live.tank = m.tank;
+        };
+        part.window = saved.part.window;
+        if let Some(live) = d.tanks.multis.get_mut(&pos) {
+            live.window = saved.part.window;
+            if let Some(m) = saved.multi {
+                live.tank = m.tank;
+            }
             d.tank_changes.push(pos);
         }
     }
@@ -15490,6 +15512,38 @@ mod tests {
         assert_eq!(w.dims[0].plumbing.creative.get(&tank), Some(&None));
         w.block_changed(0, tank, 13, 0);
         assert!(w.dims[0].plumbing.creative.is_empty());
+    }
+
+    /// `FluidTankBlockEntity.read` of a tank already standing: a print's windows are taken.
+    #[test]
+    fn a_standing_tank_reads_its_windows() {
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            ["create:fluid_tank", "create:creative_fluid_tank"]
+                .into_iter()
+                .map(|n| (n, std::iter::empty())),
+        ));
+        let blocks = [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]];
+        for p in blocks {
+            w.block_changed(0, p, 0, 10);
+            let part = crate::tank::Part {
+                controller: p,
+                window: false,
+                update_connectivity: false,
+            };
+            w.read_tank(0, p, crate::tank::SavedTank { part, multi: None });
+        }
+        w.tick_fluid_entities(0, |_| None);
+        let (_, m) = w.dims[0].tanks.get(blocks[3]).unwrap();
+        assert_eq!((m.width, m.window), (2, false));
+        let creative = blocks.map(|[x, y, z]| [x + 5, y, z]);
+        for p in creative {
+            w.block_changed(0, p, 0, 11);
+            w.read_creative_window(0, p, false);
+        }
+        w.tick_fluid_entities(0, |_| None);
+        let (_, m) = w.creative_tank(0, creative[3]).unwrap();
+        assert_eq!((m.width, m.window), (2, false));
     }
 
     #[test]
