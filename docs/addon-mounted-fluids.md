@@ -86,7 +86,7 @@ snapshotted with its capacity, fluid and amount into the structure's mounted sto
 entity's saved `fluids` list stays in the carried block-entity data. While it rides:
 
 - A reaching interface, pipe, pump, observer or comparator sees the live carried tanks of its
-  kind. A fill asks the tank's filter first; a tank takes one fluid at a time and fills only up
+  kind. A fill asks the filter of each tank with room that holds no other fluid; a tank takes one fluid at a time and fills only up
   to its capacity, and a reached tank's contents can always be drained.
 - Each transfer updates only the saved `fluids` entries whose `Amount` or `Fluid` changed;
   other entries and their other keys stay untouched. Shown block-entity data carries the

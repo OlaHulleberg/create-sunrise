@@ -423,7 +423,7 @@ fn plain_fluid_of(host: &dyn Host, resource: &FluidResource) -> Option<Fluid> {
 
 /// Reads the registered mounted fluid storage at `pos` into mounted storage (`take_block_data`),
 /// leaving and updating its saved `fluids` list in `data`: entries of tanks the engine can read
-/// follow the capability, while entries it cannot map (output-only, a removed mod's fluid, a
+/// follow the capability, while entries it cannot map (a removed mod's fluid, a
 /// potion without contents, a component-carrying fluid) are kept as they are. Returns `None` for
 /// any other block or one whose capability reports no tanks.
 pub(crate) fn take_mounted(
@@ -455,8 +455,8 @@ pub(crate) fn take_mounted(
             None
         };
         let tank = if saved_had_fluid && (raw == 0 || mapped.is_none()) {
-            // The capability does not expose or cannot map what the saved data holds (an
-            // output-only tank, a fluid whose mod is gone, a componentless potion): keep the
+            // The capability does not expose or cannot map what the saved data holds (a
+            // fluid whose mod is gone, a componentless potion): keep the
             // raw entry and hide the tank from mounted interfaces.
             MountedTank::opaque(capacity, kind_id)
         } else if raw == 0 {

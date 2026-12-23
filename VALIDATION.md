@@ -16265,3 +16265,9 @@ Not played in game: component-carrying potion pump/interface refusal (glue test)
 panicking filter (glue test), refused landing cells (glue test), the six loss-row fixtures
 (unit tests), cart/train save and reopen (NBT unit tests), a dedicated server or second player,
 and the standing tank's bucket-use handler.
+
+**Mounted fluids share the engine's rules** (`fad77afa` against main `5b2a047a`). Survival, 20 health, no effects, in single
+player and on a server with a joined client: 32 piston docks with real pumps, on both builds. Create's tank, default-kind and
+own-kind tanks out and in, a refusing filter, two tanks with the first full or holding another fluid, over-capacity,
+output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
+filter calls (517). Not played again: carts, trains, saving while docked.

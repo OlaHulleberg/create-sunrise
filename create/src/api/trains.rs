@@ -1401,8 +1401,9 @@ pub mod fluids {
     ///   can't map stay in that saved data and land unchanged; interfaces don't see those tanks;
     /// - an output-only tank and one holding more than its capacity take nothing, but can be
     ///   drained, and what is left lands unchanged;
-    /// - a fill asks `options.filter` first (if given) and refuses fluids with components; a
-    ///   false answer refuses the fluid and the capability goes on to the next reachable tank;
+    /// - a fill refuses fluids with components and asks `options.filter` (if given) for a tank
+    ///   with room that holds no other fluid; a false answer refuses the fluid and the next reachable
+    ///   tank is tried;
     ///   what a tank holds can still be drained;
     /// - carried block entity data shown to clients includes the current `fluids` list;
     /// - with `options.kind` unset, the tanks join Create's mounted fluid storage, which
