@@ -34,7 +34,7 @@ pub enum Kind {
     Contact,
     /// A portable storage interface (`fluid`: the fluid one; `identity`: the interface block's
     /// pairing identity, 0 for Create's and its plain aliases, nonzero for a registered one;
-    /// `kind`: the storage kind it reaches, [`crate::fuel::DEFAULT_KIND`] for Create's own).
+    /// `kind`: the storage kind it reaches, [`crate::mounted_fluids::DEFAULT_KIND`] for Create's own).
     Interface {
         fluid: bool,
         identity: u32,
@@ -61,12 +61,12 @@ impl Kind {
             crate::Block::PortableStorageInterface => Kind::Interface {
                 fluid: false,
                 identity: 0,
-                kind: crate::fuel::DEFAULT_KIND,
+                kind: crate::mounted_fluids::DEFAULT_KIND,
             },
             crate::Block::PortableFluidInterface => Kind::Interface {
                 fluid: true,
                 identity: 0,
-                kind: crate::fuel::DEFAULT_KIND,
+                kind: crate::mounted_fluids::DEFAULT_KIND,
             },
             _ => return None,
         })
@@ -581,7 +581,7 @@ impl Actor {
         else {
             return false;
         };
-        let interface = crate::fuel::Interface::scoped(fluid, identity, kind);
+        let interface = crate::mounted_fluids::Interface::scoped(fluid, identity, kind);
         if visit {
             self.interface
                 .visit(world, contraption, grid, position, facing, interface);
@@ -2286,9 +2286,9 @@ mod tests {
             &self,
             pos: [i32; 3],
             facing: Dir,
-            interface: crate::fuel::Interface,
+            interface: crate::mounted_fluids::Interface,
         ) -> bool {
-            interface == crate::fuel::Interface::ITEM
+            interface == crate::mounted_fluids::Interface::ITEM
                 && pos == [3, 0, 0]
                 && facing == Dir::East
                 && !self.0.powered
@@ -2377,9 +2377,9 @@ mod tests {
                 &self,
                 pos: [i32; 3],
                 facing: Dir,
-                interface: crate::fuel::Interface,
+                interface: crate::mounted_fluids::Interface,
             ) -> bool {
-                interface == crate::fuel::Interface::new(true, 5)
+                interface == crate::mounted_fluids::Interface::new(true, 5)
                     && pos == [3, 0, 0]
                     && facing == Dir::East
                     && !self.0.powered

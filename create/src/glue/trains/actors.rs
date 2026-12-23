@@ -154,6 +154,129 @@ fn carriage_actors(
     carried
 }
 
+/// What clients draw carriage `car` of train `train`'s actors by (`actor_draw::carriage_rows`).
+pub(super) fn client_rows(
+    lv: &ServerLevel<'_>,
+    train: u32,
+    car: usize,
+) -> (&'static str, crate::platform::Tag) {
+    let key = super::cargo::key(train, car);
+    CARRIED.with_borrow(|m| {
+        let found;
+        let carried = match m.get(&(lv.dim, train, car)) {
+            Some(carried) => carried,
+            None => {
+                let blocks = super::carriage_blocks(train, car).unwrap_or_default();
+                found = carriage_actors(&*lv.host, train, car, &blocks);
+                &found
+            }
+        };
+        crate::glue::contraptions::actor_draw::carriage_rows(lv.dim, key, carried)
+    })
+}
+
+/// What the carriage kept under `key` carries in level `lv`, taken out to be changed, and where
+/// each of its blocks is now; put back with [`put_carriage_carried`].
+pub(crate) fn take_carriage_carried(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+) -> Option<(Carried, actors::Place)> {
+    let (train, car) = super::carriage_of(key)?;
+    let blocks = super::carriage_blocks(train, car)?;
+    let frame = super::controls::frame(lv.dim, train, u16::try_from(car).ok()?)?;
+    let carried = CARRIED
+        .with_borrow_mut(|m| m.remove(&(lv.dim, train, car)))
+        .unwrap_or_else(|| carriage_actors(&*lv.host, train, car, &blocks));
+    let place = move |o: [i32; 3]| {
+        frame
+            .to_world(o.map(|v| f64::from(v) + 0.5))
+            .map(|v| v.floor() as i32)
+    };
+    Some((carried, Box::new(place)))
+}
+
+pub(crate) fn put_carriage_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: Carried) {
+    let Some((train, car)) = super::carriage_of(key) else {
+        return;
+    };
+    super::cargo::set_disabled(lv.dim, key, carried.disabled.clone());
+    CARRIED.with_borrow_mut(|m| m.insert((lv.dim, train, car), carried));
+}
+
+/// The items that turn off the blocks of the carriage kept under `key` (`canBeDisabledVia`), its
+/// interfaces and sliding doors among them, which `cargo` and `doors` run. None for a key that is
+/// no carriage's.
+pub(crate) fn carriage_kinds(
+    host: &dyn crate::platform::Host,
+    key: [i32; 3],
+) -> Option<Vec<String>> {
+    let (train, car) = super::carriage_of(key)?;
+    let blocks = super::carriage_blocks(train, car)?;
+    let actors = actors::structure_actors(host, &blocks, super::car_state).actors;
+    let doors = blocks
+        .iter()
+        .filter_map(|(_, s)| Some(super::car_state(*s)?.block().name(host)))
+        .filter(|name| super::doors::is_sliding_door(name));
+    let kinds = actors.iter().map(|a| a.disabled_via().to_owned());
+    Some(kinds.chain(doors).collect())
+}
+
+/// `ContraptionControlsMovingInteraction` for controls on the carriage kept under `key`, which
+/// turned `filter`'s actors off (`disable`) or on there in level `lv`: so do the carriage's in
+/// any other level it is in, and for a door every carriage's of the train. Create only tells the
+/// other carriages' clients that the door is off; here their own controls know it too.
+pub(crate) fn carriage_switched(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    filter: &create_engine::actors::Filter,
+    disable: bool,
+) {
+    let Some((train, car)) = super::carriage_of(key) else {
+        return;
+    };
+    let doors = filter.as_ref().is_some_and(|f| {
+        crate::glue::processing::stacks::item_tagged(&*lv.host, f.id(), "minecraft:doors")
+    });
+    let cars = with_world(|w| {
+        let t = w.railway.trains.iter().find(|t| t.id == train)?;
+        Some(t.cars.len())
+    });
+    for c in 0..cars.flatten().unwrap_or(0) {
+        if c != car && !doors {
+            continue;
+        }
+        let key = super::cargo::key(train, c);
+        let mut off = super::cargo::disabled(key);
+        if create_engine::actors::stays_disabled(&off, filter) != disable {
+            let kinds = carriage_kinds(&*lv.host, key).unwrap_or_default();
+            let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+            create_engine::actors::toggle(&mut off, filter, &kinds);
+            super::cargo::set_disabled(lv.dim, key, off.clone());
+        }
+        let levels: Vec<usize> = CARRIED.with_borrow(|m| {
+            let of = m.keys().filter(|k| (k.1, k.2) == (train, c));
+            of.map(|k| k.0)
+                .filter(|dim| (*dim, c) != (lv.dim, car))
+                .collect()
+        });
+        for dim in levels {
+            let Some(id) = crate::glue::world::level_id(dim) else {
+                continue;
+            };
+            let Some(mut at) = ServerLevel::new(&mut *lv.host, &id) else {
+                continue;
+            };
+            let Some(mut carried) = CARRIED.with_borrow_mut(|m| m.remove(&(dim, train, c))) else {
+                continue;
+            };
+            carried.disabled.clone_from(&off);
+            let stopped = actors::set_actors_active(&mut at, &mut carried, filter, !disable);
+            CARRIED.with_borrow_mut(|m| m.insert((dim, train, c), carried));
+            stopped(&mut at);
+        }
+    }
+}
+
 /// Train `train` was put elsewhere: the way there hits nobody (`nonDamageTicks`,
 /// `TrainRelocationPacket.java:74`).
 pub fn relocated(train: u32) {

@@ -52,7 +52,7 @@ pub struct MovingInteraction {
 pub struct ContraptionRef {
     pub(crate) level: LevelRef,
     pub(crate) dim: usize,
-    pub(crate) clicked: crate::glue::contraptions::actors::Used,
+    pub(crate) clicked: crate::glue::contraptions::actors::Clicked,
     /// The [`register_contraption_use`] callback that handed this reference out.
     pub(crate) call: u64,
 }

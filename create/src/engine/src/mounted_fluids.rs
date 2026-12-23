@@ -118,16 +118,6 @@ impl Interface {
             kind,
         }
     }
-
-    /// `getStationaryInterfaceAt`: same kind, same identity and same reach.
-    pub fn pairs(self, other: Self) -> bool {
-        self == other
-    }
-
-    /// Whether the connected interface reaches a tank of storage `kind`.
-    pub fn reaches(self, kind: u32) -> bool {
-        self.kind == kind
-    }
 }
 
 /// What `amount` of `fluid` the reached tanks can give, the first fluid among them that `only`
@@ -150,7 +140,7 @@ pub fn offer(
 }
 
 /// Fills the reached tanks in order from `amount` of `fluid` (`CombinedTankWrapper.fill`):
-/// `accepts(i)` is tank `i`'s own filter, asked before any enters it. Returns how much went in.
+/// `accepts(i)` is tank `i`'s own filter, asked only for a tank that could take some. Returns how much went in.
 pub fn fill(
     tanks: &mut [MountedTank],
     fluid: Fluid,
@@ -163,7 +153,12 @@ pub fn fill(
         if left == 0 {
             break;
         }
-        if !tank.reached(kind) || !accepts(i) {
+        let has_room = tank.tank.amount < tank.capacity;
+        if !tank.reached(kind)
+            || !has_room
+            || tank.tank.fluid.is_some_and(|held| held != fluid)
+            || !accepts(i)
+        {
             continue;
         }
         left -= tank.fill(fluid, left, true);
@@ -232,17 +227,15 @@ mod tests {
         let addon_a = Interface::scoped(true, 1, DEFAULT_KIND);
         let addon_b = Interface::scoped(true, 2, DEFAULT_KIND);
         let other_scope = Interface::scoped(true, 1, 7);
-        assert!(create.pairs(Interface::FLUID));
-        assert!(create.pairs(Interface::new(true, 0)));
-        assert!(!create.pairs(Interface::ITEM));
-        assert!(!create.pairs(addon_a));
-        assert!(addon_a.pairs(Interface::scoped(true, 1, DEFAULT_KIND)));
-        assert!(!addon_a.pairs(addon_b));
-        assert!(!addon_a.pairs(other_scope));
-        assert!(!Interface::ITEM.pairs(addon_a));
-        assert!(!Interface::new(false, 1).pairs(addon_a));
-        assert!(Interface::scoped(true, 1, 7).reaches(7));
-        assert!(!Interface::scoped(true, 1, 7).reaches(DEFAULT_KIND));
+        assert_eq!(create, Interface::FLUID);
+        assert_eq!(create, Interface::new(true, 0));
+        assert_ne!(create, Interface::ITEM);
+        assert_ne!(create, addon_a);
+        assert_eq!(addon_a, Interface::scoped(true, 1, DEFAULT_KIND));
+        assert_ne!(addon_a, addon_b);
+        assert_ne!(addon_a, other_scope);
+        assert_ne!(Interface::ITEM, addon_a);
+        assert_ne!(Interface::new(false, 1), addon_a);
     }
 
     #[test]
@@ -282,7 +275,7 @@ mod tests {
             true
         });
         assert_eq!(took, 0);
-        assert_eq!(asked, vec![0]);
+        assert!(asked.is_empty());
         assert_eq!(
             (all[0].tank.fluid, all[0].tank.amount),
             (Some(Fluid::Water), 7_000)

@@ -83,7 +83,7 @@ Create's mounted fluid storage; a custom kind is reached only by interfaces regi
 that kind. An addon block acting as `create:portable_fluid_interface` can be registered with
 `fluids::register_fluid_interface(r, block, options)` after `blocks::acts_as`: it pairs only
 with the same block id and reaches only its chosen kind. See [Mounted fluids and portable
-fluid interfaces](addon-fuel-docking.md) for the contract and limits, and the actors and
+fluid interfaces](addon-mounted-fluids.md) for the contract and limits, and the actors and
 storage below for the shared mounted-storage rules.
 
 ## Item use, actors and deployer filters

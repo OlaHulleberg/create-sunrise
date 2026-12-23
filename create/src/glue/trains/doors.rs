@@ -5,14 +5,59 @@
 //! station's block entity data (`DoorControl`, Create's key), set from its screen. Doors are
 //! looked at every 4 ticks, not every tick as Create's movement behaviour does.
 //!
-//! A door that changed has its carriage's blocks sent again, and its panel slides on the clients
-//! (`decor::doors`).
+//! A door is moved only as that answer changes (`shouldUpdate`), so one a player opened or closed
+//! by hand stays until its train next stops or leaves. Doors that contraption controls turned
+//! off are to be closed. A door that changed slides its panel on the clients (`decor::doors`).
 
 use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use crate::platform::{Compound, LevelRef, ServerHost, Tag};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// Per carriage key, each door's offset and whether it was asked to be open.
+type Asked = HashMap<[i32; 3], HashMap<[i32; 3], bool>>;
+
+thread_local! {
+    /// What each sliding door of a carriage (by its key and the door's offset) was last asked to
+    /// be (`SlidingDoorMovementBehaviour`'s `Open`), saved with the train's cargo.
+    static ASKED: RefCell<Asked> = RefCell::new(HashMap::new());
+}
+
+/// What the doors of the carriages `gone` names were asked is forgotten.
+pub(super) fn forget(gone: impl Fn([i32; 3]) -> bool) {
+    ASKED.with_borrow_mut(|m| m.retain(|k, _| !gone(*k)));
+}
+
+/// `shouldUpdate`: the door at `at` of carriage `key` is asked to be `open`; whether it was not
+/// asked that before.
+fn asked(key: [i32; 3], at: [i32; 3], open: bool) -> bool {
+    ASKED.with_borrow_mut(|m| m.entry(key).or_default().insert(at, open) != Some(open))
+}
+
+/// What carriage `key`'s doors were last asked: each one's offset, and 1 for open.
+pub(super) fn to_nbt(key: [i32; 3]) -> Option<Tag> {
+    ASKED.with_borrow(|m| {
+        let mut doors: Vec<_> = m.get(&key)?.iter().collect();
+        doors.sort_unstable();
+        let row = |(at, open): (&[i32; 3], &bool)| [at[0], at[1], at[2], i32::from(*open)];
+        Some(Tag::IntArray(doors.into_iter().flat_map(row).collect()))
+    })
+}
+
+/// What [`to_nbt`] saved.
+pub(super) fn from_nbt(key: [i32; 3], saved: Option<&Tag>) {
+    let Some(Tag::IntArray(v)) = saved else {
+        return;
+    };
+    let doors = v.as_chunks::<4>().0.iter();
+    let doors = doors
+        .map(|&[x, y, z, open]| ([x, y, z], open != 0))
+        .collect();
+    ASKED.with_borrow_mut(|m| m.insert(key, doors));
+}
 
 /// `DoorControlBehaviour`'s data key.
 pub const KEY: &str = "DoorControl";
@@ -67,19 +112,19 @@ fn dir_named(name: &str) -> Option<Dir> {
         .find(|d| super::super::kinetics::dir_name(*d) == name)
 }
 
-/// A door to open or close: train, carriage, its block's offset, its state now, the state it
-/// takes, where it stands in the world and the way it faces there.
-type Change = (u32, usize, [i32; 3], u32, [i32; 3], Dir, bool);
+/// A door to open or close: its carriage's key, its block's offset, its state now, where it
+/// stands in the world, the way it faces there and whether it opens.
+type Change = ([i32; 3], [i32; 3], u32, [i32; 3], Dir, bool);
 
 /// Each standing train's doors follow its station's door control; moving trains' close.
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let host = &*lv.host;
     // Each train: its id, the station it stands still at, and each carriage's doors (offset,
-    // state, open now, local facing) with the carriage's centre, turn and pivot.
+    // state, open now, turned off, local facing) with the carriage's centre, turn and pivot.
     type CarDoors = (
         usize,
-        Vec<([i32; 3], u32, bool, Dir)>,
+        Vec<([i32; 3], u32, bool, bool, Dir)>,
         [f64; 3],
         i32,
         [f64; 3],
@@ -93,7 +138,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     .iter()
                     .enumerate()
                     .filter_map(|(c, car)| {
-                        let doors: Vec<([i32; 3], u32, bool, Dir)> = car
+                        let doors: Vec<([i32; 3], u32, bool, bool, Dir)> = car
                             .iter()
                             .filter_map(|(o, s)| {
                                 let st = super::car_state(*s)?;
@@ -105,7 +150,9 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                                     props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
                                 };
                                 let facing = prop("facing").and_then(dir_named)?;
-                                Some((*o, *s, prop("open") == Some("true"), facing))
+                                let off =
+                                    super::cargo::is_disabled(super::cargo_key(t.id, c), &name);
+                                Some((*o, *s, prop("open") == Some("true"), off, facing))
                             })
                             .collect();
                         if doors.is_empty() {
@@ -145,7 +192,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             Some(mode_in(&*lv.host, level, p.pos))
         });
         for (c, doors, centre, quarter, pivot) in cars {
-            for (o, s, open, facing) in doors {
+            let key = super::cargo_key(id, c);
+            for (o, s, open, off, facing) in doors {
                 // `getDoorFacing`: the positive way along its axis, turned outward from the
                 // carriage's centre, then turned with the carriage.
                 let axis = facing.axis();
@@ -168,7 +216,11 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 let Some(world) = Dir::ALL.into_iter().find(|d| d.offset() == turned) else {
                     continue;
                 };
-                let should = mode.is_some_and(|m| matches(m, world));
+                let should = !off && mode.is_some_and(|m| matches(m, world));
+                if !asked(key, o, should) {
+                    continue;
+                }
+                super::railway_data::mark_unsaved();
                 if should == open {
                     continue;
                 }
@@ -178,15 +230,14 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     (pivot[1] + f64::from(o[1]) + 1.0).round() as i32,
                     (pivot[2] + f64::from(r[2])).floor() as i32,
                 ];
-                changes.push((id, c, o, s, block, world, should));
+                changes.push((key, o, s, block, world, should));
             }
         }
     }
     if changes.is_empty() {
         return;
     }
-    let mut touched: Vec<(u32, usize)> = Vec::new();
-    for (id, c, o, s, block, world, open) in changes {
+    for (key, o, s, block, world, open) in changes {
         let Some(st) = super::car_state(s) else {
             continue;
         };
@@ -198,21 +249,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let Some(next) = super::with_props(&*lv.host, st, &[("open", o_), ("visible", v)]) else {
             continue;
         };
-        let next = super::car_id(next);
-        let found = with_world(|w| {
-            let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
-            if let Some(b) = t.cars.get_mut(c)?.iter_mut().find(|(p, _)| *p == o) {
-                b.1 = next;
-            }
-            Some(())
-        })
-        .flatten();
-        if found.is_some() {
-            super::railway_data::mark_unsaved();
-        }
-        if !touched.contains(&(id, c)) {
-            touched.push((id, c));
-        }
+        super::set_carriage_states(lv, key, &[(o, next)]);
         // A door in the world in front of it, along the same axis, opens and closes with it.
         let f = world.offset();
         let front = [block[0] + f[0], block[1] + f[1], block[2] + f[2]];
@@ -244,7 +281,51 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             );
         }
     }
-    for (id, c) in touched {
-        super::structure_renderer::refresh(id, c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `shouldUpdate`: a door is moved as its answer changes, so a player's click on it stays;
+    /// what it was asked is kept by a save.
+    #[test]
+    fn a_train_s_save_keeps_what_its_doors_were_asked() {
+        use crate::glue::trains::cargo;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        isolated_assembly(
+            "glue::trains::doors::tests::a_train_s_save_keeps_what_its_doors_were_asked",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let at = [0, 1, 0];
+                    asked(cargo::key(3, 1), at, true);
+                    let saved = cargo::to_nbt(&lv, 3, 2);
+                    forget(|_| true);
+                    cargo::from_nbt(&lv, 5, saved.as_ref());
+                    assert!(!asked(cargo::key(5, 1), at, true));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_door_is_only_moved_as_its_answer_changes() {
+        let (car, other) = ([i32::MIN, 3, 0], [i32::MIN, 3, 1]);
+        let (a, b) = ([0, 1, 0], [2, 1, 0]);
+        assert!(asked(car, a, false), "never asked");
+        assert!(!asked(car, a, false));
+        assert!(asked(car, a, true));
+        assert!(asked(car, b, false) && asked(other, a, true));
+        let saved = to_nbt(car).unwrap();
+        forget(|k| k == car);
+        assert_eq!(to_nbt(car), None);
+        assert!(!asked(other, a, true), "another carriage's stay");
+        from_nbt(car, Some(&saved));
+        assert!(!asked(car, a, true) && !asked(car, b, false));
+        assert_eq!(to_nbt(car), Some(saved));
+        forget(|_| true);
     }
 }

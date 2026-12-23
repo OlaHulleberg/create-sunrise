@@ -20,7 +20,7 @@
 //! Their display boards' text is drawn in the world each frame, in its alpha
 //! (`submit_carried_boards`).
 
-use super::super::contraptions::actor_draw::{self, Drawing, Motion, View};
+use super::super::contraptions::actor_draw::{self, Drawing, Motion};
 use super::super::contraptions::actors;
 use super::super::contraptions::colliders::{self, Owner};
 use super::super::contraptions::draw::{self, Drawn, Lighting, WorldPose};
@@ -112,14 +112,19 @@ impl Shown {
     /// and far up).
     fn anchor(&self, entity: u32) -> [i32; 3] {
         match self.subject {
-            Subject::Carriage { train, car } => [
-                (train % 400_000) as i32 * 4096,
-                (car % 400_000) as i32 * 4096,
-                0,
-            ],
+            Subject::Carriage { train, car } => carriage_anchor(train, car),
             Subject::Cart => [-((entity % 400_000) as i32 + 1) * 4096, 0, 0],
         }
     }
+}
+
+/// [`Shown::anchor`] of a carriage.
+pub fn carriage_anchor(train: u32, car: usize) -> [i32; 3] {
+    [
+        (train % 400_000) as i32 * 4096,
+        (car % 400_000) as i32 * 4096,
+        0,
+    ]
 }
 
 /// Where a cart's structure stands for its rider, as `OrientedContraptionEntity` has it: the
@@ -308,6 +313,8 @@ pub fn sync(
         &blocks(),
         super::car_text,
     );
+    let (rows, actors) = super::actors::client_rows(lv, train, car);
+    data.insert(rows.into(), actors);
     data.insert("Train".into(), Tag::Int(train.cast_signed()));
     data.insert(
         "Car".into(),
@@ -436,12 +443,6 @@ pub fn prune_carts(dim: usize, now: i64) {
 /// Carriages that are no longer posed in level `dim` (`live`) are forgotten.
 pub fn prune(dim: usize, live: impl Fn(u32, usize) -> bool) {
     SYNCED.with_borrow_mut(|s| s.retain(|k, _| k.0 != dim || live(k.1, k.2)));
-}
-
-/// Carriage `car` of train `train` changed a block (a door opened): its stand-ins are given its
-/// blocks again next tick.
-pub fn refresh(train: u32, car: usize) {
-    SYNCED.with_borrow_mut(|s| s.retain(|k, _| (k.1, k.2) != (train, car)));
 }
 
 /// A carriage manages an entity in level `dim` while its stand-in is there
@@ -716,7 +717,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             let cell = pivot.map(|v| v.floor() as i32);
             let light = WorldPose::translated(cell, [0.0; 3]).light(host, level.as_ref(), [0.0; 3]);
             let mut recorder = Recorder::new(host, light, game_time, game_time as f64);
-            let view = View::default();
+            let view = actor_draw::carriage_view(&p.shown.data);
             let frame = actor_draw::Frame {
                 anchor: p.anchor,
                 key: p.anchor,

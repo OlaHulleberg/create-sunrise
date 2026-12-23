@@ -746,34 +746,8 @@ pub(super) fn show_actors(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, c
     let mut sent = SENT
         .with_borrow_mut(|m| m.remove(&(dim, key)))
         .unwrap_or_default();
-    let mut c = Compound::new();
+    let mut c = switched_rows(dim, key, carried);
     c.insert("S".into(), Tag::Byte(i8::from(carried.stalled)));
-    let locals = |f: &dyn Fn(&actors::Actor) -> bool| {
-        Tag::IntArray(
-            carried
-                .actors
-                .iter()
-                .filter(|a| f(a))
-                .flat_map(|a| a.local)
-                .collect(),
-        )
-    };
-    c.insert("Off".into(), locals(&|a| a.disabled));
-    c.insert(
-        "CtlOff".into(),
-        Tag::IntArray(
-            carried
-                .controls
-                .iter()
-                .filter(|c| actors::stays_disabled(&carried.disabled, &c.1.filter))
-                .flat_map(|c| c.0)
-                .collect(),
-        ),
-    );
-    c.insert(
-        "Punch".into(),
-        locals(&|a| a.kind == Kind::Deployer && super::actors::deployer_punches(dim, key, a.local)),
-    );
     let mut chases = Vec::new();
     for a in carried
         .actors
@@ -816,6 +790,45 @@ pub(super) fn show_actors(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, c
         });
     }
     SENT.with_borrow_mut(|m| m.insert((dim, key), sent));
+}
+
+/// Which of the actors and contraption controls of `carried` are off, and which of its deployers
+/// punch, as [`view_of`] reads them.
+fn switched_rows(dim: usize, key: [i32; 3], carried: &Carried) -> Compound {
+    let mut c = Compound::new();
+    let locals = |f: &dyn Fn(&actors::Actor) -> bool| {
+        Tag::IntArray(
+            carried
+                .actors
+                .iter()
+                .filter(|a| f(a))
+                .flat_map(|a| a.local)
+                .collect(),
+        )
+    };
+    c.insert("Off".into(), locals(&|a| a.disabled));
+    c.insert(
+        "CtlOff".into(),
+        Tag::IntArray(
+            carried
+                .controls
+                .iter()
+                .filter(|c| actors::stays_disabled(&carried.disabled, &c.1.filter))
+                .flat_map(|c| c.0)
+                .collect(),
+        ),
+    );
+    c.insert(
+        "Punch".into(),
+        locals(&|a| a.kind == Kind::Deployer && super::actors::deployer_punches(dim, key, a.local)),
+    );
+    c
+}
+
+/// What the clients drawing carriage `key` are told of its actors, beside its blocks: how
+/// they are switched. How it moves and stalls they know from the train.
+pub(crate) fn carriage_rows(dim: usize, key: [i32; 3], carried: &Carried) -> (&'static str, Tag) {
+    (ACTORS, Tag::Compound(switched_rows(dim, key, carried)))
 }
 
 /// The structure of `anchor` is gone: its actors' state with it.
@@ -864,9 +877,21 @@ fn locals(c: &Compound, key: &str) -> Vec<[i32; 3]> {
 
 /// The actors' state in an anchor's data, if its structure has actors.
 pub fn view(nbt: &Compound) -> Option<View> {
-    let Some(Tag::Compound(c)) = super::super::kinetics::synced(nbt, ACTORS) else {
-        return None;
-    };
+    match super::super::kinetics::synced(nbt, ACTORS) {
+        Some(Tag::Compound(c)) => Some(view_of(c)),
+        _ => None,
+    }
+}
+
+/// The actors' state a carriage's blocks came with ([`carriage_rows`]).
+pub fn carriage_view(data: &Compound) -> View {
+    match data.get(&ACTORS.into()) {
+        Some(Tag::Compound(c)) => view_of(c),
+        _ => View::default(),
+    }
+}
+
+fn view_of(c: &Compound) -> View {
     let float = |c: &Compound, k: &str| match c.get(&k.into()) {
         Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
@@ -886,13 +911,13 @@ pub fn view(nbt: &Compound) -> Option<View> {
             .collect(),
         _ => Vec::new(),
     };
-    Some(View {
+    View {
         stalled: matches!(c.get(&"S".into()), Some(Tag::Byte(1))),
         off: locals(c, "Off"),
         punch: locals(c, "Punch"),
         chases,
         controls_off: locals(c, "CtlOff"),
-    })
+    }
 }
 
 /// How a structure moves this frame, for its actors.

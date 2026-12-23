@@ -15,7 +15,7 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
-[mounted fluids and portable fluid interfaces](addon-fuel-docking.md), [settings widgets](addon-settings.md)
+[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [settings widgets](addon-settings.md)
 and [wrench items](addon-wrench.md).
 
 ## Setup
@@ -437,7 +437,7 @@ deployer's overflow slots; don't register another container or store other data 
   as it does Create's. A fluid interface registered through
   `trains::fluids::register_fluid_interface` is the exception: it pairs only with its own block id and reaches only
   the storage kind it was registered for ([Mounted fluids and portable fluid
-  interfaces](addon-fuel-docking.md)).
+  interfaces](addon-mounted-fluids.md)).
   As a subclass would, your conveyor gives back the chains that joined it: dropped when it is destroyed, to the player
   when a sneaking wrench takes it, none in creative. Your loot table only holds the conveyor itself.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
@@ -733,7 +733,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
 | `track::register_material(r, id, kind, Material)` | `Result<(), RegisterError>` | `TrackMaterial` — an addon block acting as `create:track`, its laying/refunding item, optional curve tie and rail blocks (`Material::with_curve_models`, `TrackModelHolder`) and the material id its curves keep |
 | `track::material_at(host, level, pos)` | `Option<String>` | `TrackBlock.getMaterial` — the loaded block's material id (`create:andesite` for stock), not curves crossing the cell |
-| `fluids::register_mounted_fluid(r, block, MountedFluidOptions)` / `fluids::register_fluid_interface(r, block, FluidInterfaceOptions)` | `Result<(), RegisterError>` | Mounted fluid storage and portable fluid interfaces on contraptions, carts and trains; see §20 and [Mounted fluids and portable fluid interfaces](addon-fuel-docking.md) |
+| `fluids::register_mounted_fluid(r, block, MountedFluidOptions)` / `fluids::register_fluid_interface(r, block, FluidInterfaceOptions)` | `Result<(), RegisterError>` | Mounted fluid storage and portable fluid interfaces on contraptions, carts and trains; see §20 and [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -1345,6 +1345,6 @@ Create's blocks (`ActsAsCreate`), and a block already registered as the other ro
 (`ConflictingRole`). Registering a block again replaces its options (and an interface keeps its
 pairing identity).
 
-See [Mounted fluids and portable fluid interfaces](addon-fuel-docking.md) for the example,
+See [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) for the example,
 persistence, validation and limits (no standing validity filter, no custom renderer, one role
 per block, no train fuel consumption).

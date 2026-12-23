@@ -121,7 +121,7 @@ pub(crate) fn use_item(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     hand: Hand,
-    clicked: super::actors::Used,
+    clicked: super::actors::Clicked,
     state: BlockState,
     local: [i32; 3],
 ) -> bool {

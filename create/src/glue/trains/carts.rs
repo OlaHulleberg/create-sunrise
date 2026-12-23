@@ -5995,8 +5995,8 @@ mod tests {
             let stack = stacks::id(host, q.stack);
             let state = host.block_state_string(q.state).unwrap_or_default();
             if mode == Mode::Kill {
-                use crate::glue::contraptions::actors::{Clicked, Used};
-                let Used::Clicked(Clicked::Cart { rider, .. }) = q.contraption.clicked else {
+                use crate::glue::contraptions::actors::Clicked;
+                let Clicked::Cart { rider, .. } = q.contraption.clicked else {
                     panic!("not a cart: {:?}", q.contraption.clicked);
                 };
                 assert!(rider.discard(host));
@@ -6197,7 +6197,7 @@ mod tests {
 
     #[test]
     fn a_fuel_tank_survives_a_carts_save_and_load() {
-        use crate::glue::contraptions::fuel::fixture;
+        use crate::glue::contraptions::mounted_fluids::fixture;
         use create_engine::tank::Fluid;
 
         isolated_assembly(

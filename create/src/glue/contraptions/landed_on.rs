@@ -3,7 +3,7 @@
 //! tick's writes are done and only where another block stands then, which a second landing in the
 //! cell can undo, so these stacks drop here and nothing is left for it to drop.
 
-use super::actors::{empty_slots, put_slots};
+use super::actors::{empty_slots, put_pot, put_slots, take_pot};
 use super::{center, in_tag};
 use crate::glue::names::Named as _;
 use crate::glue::processing::{put_spout, stacks, take_spout};
@@ -27,8 +27,6 @@ const IN_LOOT: [&str; 2] = [
     crate::glue::processing::TOOLBOX_TYPE,
 ];
 
-const POT: &str = "minecraft:decorated_pot";
-
 /// Where vanilla block entities keep the stacks they drop: a container's, campfire's or
 /// bookshelf's, a jukebox's record and a lectern's book.
 const STACKS: [&str; 3] = ["Items", "RecordItem", "Book"];
@@ -39,6 +37,8 @@ enum Source {
     Slots(Vec<Option<ItemStack>>),
     /// One of the game's, its data as it was and the stacks in it.
     Data(Compound, Vec<ItemStack>),
+    /// A decorated pot's stack.
+    Pot(Vec<Option<ItemStack>>),
     Nothing,
 }
 
@@ -55,7 +55,13 @@ pub(super) struct Held {
 /// another kind of block lands on (`again` false) is left to the host, which knows whether its
 /// slots drop.
 pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], again: bool) -> Option<Held> {
-    let e = lv.host.block_entity(lv.level, pos)?;
+    let Some(e) = lv.host.block_entity(lv.level, pos) else {
+        return take_pot(lv, pos).map(|slots| Held {
+            from: Source::Pot(slots),
+            spout: Vec::new(),
+            unrolled: None,
+        });
+    };
     let id = e.kind(&*lv.host)?;
     let kind = id.name(&*lv.host);
     let known = kind.starts_with("minecraft:") || kind.starts_with("create:");
@@ -70,7 +76,7 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], again: bool) -> Opti
     let from = if !slots.is_empty() {
         empty_slots(lv, e, &slots).map_or(Source::Nothing, |()| Source::Slots(slots))
     } else if kind.starts_with("minecraft:") {
-        take_data(lv, e, kind.as_str() == POT)
+        take_data(lv, e)
     } else {
         Source::Nothing
     };
@@ -92,13 +98,13 @@ fn readable_slots(host: &dyn Host, e: BlockEntityRef) -> Vec<Option<ItemStack>> 
 
 /// Takes the stacks the game can read out of the data of `e`. The others stay in it, for the host
 /// to drop.
-fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef, pot: bool) -> Source {
+fn take_data(lv: &mut ServerLevel<'_>, e: BlockEntityRef) -> Source {
     let Some(data) = e.data(&*lv.host) else {
         return Source::Nothing;
     };
     let mut stacks = Vec::new();
     let mut left = data.clone();
-    for key in STACKS.into_iter().chain(pot.then_some("item")) {
+    for key in STACKS {
         let key = key.into();
         match left.get_mut(&key) {
             Some(Tag::List(list)) => list.retain(|t| match readable(&*lv.host, t) {
@@ -134,7 +140,7 @@ impl Held {
     /// The block is gone: its stacks drop where it stood.
     pub(super) fn drop(self, lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         let mut stacks: Vec<ItemStack> = match self.from {
-            Source::Slots(slots) => slots.into_iter().flatten().collect(),
+            Source::Slots(slots) | Source::Pot(slots) => slots.into_iter().flatten().collect(),
             Source::Data(_, stacks) => stacks,
             Source::Nothing => Vec::new(),
         };
@@ -147,6 +153,12 @@ impl Held {
 
     /// The block could not be broken: it holds them again.
     pub(super) fn put_back(self, lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+        if let Source::Pot(slots) = self.from {
+            for refused in put_pot(lv, pos, slots) {
+                lv.drop_stack(center(pos), [0.0; 3], refused, 10);
+            }
+            return;
+        }
         let Some(e) = lv.host.block_entity(lv.level, pos) else {
             return;
         };
@@ -163,7 +175,7 @@ impl Held {
             Source::Data(data, _) => {
                 let _ = e.replace_data(&mut *lv.host, data);
             }
-            Source::Nothing => {}
+            Source::Pot(_) | Source::Nothing => {}
         }
         put_spout(lv, pos, self.spout);
     }
@@ -286,6 +298,28 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn a_decorated_pot_landed_on_drops_its_stack_and_keeps_it_where_it_stays() {
+        const POT: &str = "minecraft:decorated_pot";
+        let name = "a_decorated_pot_landed_on_drops_its_stack_and_keeps_it_where_it_stays";
+        let name = format!("glue::contraptions::landed_on::tests::{name}");
+        isolated_assembly(&name, || {
+            let (mut s, world) = TestServer::with_extra_states(&[], &[(POT, 0)], |r| {
+                r.block_key(POT);
+            });
+            with_test_world(world, || {
+                let stack = s.pot(AT, 3).unwrap();
+                let held = take(&mut s.level(), AT, true).unwrap();
+                assert!(take(&mut s.level(), AT, true).is_none(), "taken twice");
+                held.put_back(&mut s.level(), AT);
+                let held = take(&mut s.level(), AT, true).unwrap();
+                assert!(matches!(&held.from, Source::Pot(p) if *p == [Some(stack)]));
+                held.drop(&mut s.level(), AT);
+                assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), [3]);
+            });
+        });
     }
 
     #[test]

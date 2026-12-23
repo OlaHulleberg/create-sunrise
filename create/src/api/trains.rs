@@ -1247,9 +1247,9 @@ pub mod conductors {
 /// reached only by interfaces registered for that kind. The block's saved `fluids` data stays
 /// in the carried block entity data and is restored with `replace_data` at landing, so fluids
 /// whose mod is gone, output-only tanks and amounts beyond capacity survive a ride unchanged.
-/// See `docs/addon-fuel-docking.md`.
+/// See `docs/addon-mounted-fluids.md`.
 pub mod fluids {
-    use crate::glue::contraptions::fuel as glue;
+    use crate::glue::contraptions::mounted_fluids as glue;
     use crate::platform::{FluidStack, Host, Registrar};
 
     /// Why [`register_mounted_fluid`] or [`register_fluid_interface`] refused a block or kind.
@@ -1397,11 +1397,13 @@ pub mod fluids {
     ///   transfers through a reaching interface update only the entries whose amount or fluid
     ///   changed, and landing or a refused removal writes the carried block entity data back
     ///   with `replace_data`;
-    /// - fluids whose mod is gone, componentless potions, output-only tanks, amounts above a
-    ///   lowered capacity and other contents the capability can't map stay in that saved data
-    ///   and land unchanged; those tanks are not seen by interfaces while riding;
-    /// - a fill asks `options.filter` first (if given) and refuses fluids with components; a
-    ///   false answer refuses the fluid and the capability goes on to the next reachable tank;
+    /// - fluids whose mod is gone, potions without contents and other contents the capability
+    ///   can't map stay in that saved data and land unchanged; interfaces don't see those tanks;
+    /// - an output-only tank and one holding more than its capacity take nothing, but can be
+    ///   drained, and what is left lands unchanged;
+    /// - a fill refuses fluids with components and asks `options.filter` (if given) for a tank
+    ///   with room that holds no other fluid; a false answer refuses the fluid and the next reachable
+    ///   tank is tried;
     ///   what a tank holds can still be drained;
     /// - carried block entity data shown to clients includes the current `fluids` list;
     /// - with `options.kind` unset, the tanks join Create's mounted fluid storage, which

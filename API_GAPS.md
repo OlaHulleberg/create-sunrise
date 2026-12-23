@@ -198,9 +198,10 @@ API, and remove it once the API has it and the port uses it.
 
 - **A fluid validity filter on a block's own `FLUIDS` handler**: `Registrar::block_fluids` registers
   `ModFluidTanks` with no per-block validity callback, so a standing addon fluid tank accepts every fluid a
-  pipe, pump or bucket inserts. An addon cannot refuse a non-fuel fluid offered by another mod's pipe or
+  pipe, pump or bucket inserts. An addon cannot refuse a fluid offered by another mod's pipe or
   pump at the standing block; only the block's own use handler can decide bucket clicks. A per-block
   callback when the game validates a `FLUIDS` fill would let it refuse fluids as Create's own handlers do.
+  Asked in sunrise-org/sunrise#5956.
 - **The step moment of a body walking on collider boxes** (`Entity.move`'s `moveDist` passing `nextStep`): walking on
   a moving structure plays no step sound of its blocks. No read gives a body's walked distance or its next step, and
   no hook fires at the step check: `entity_move` gives a move's delta before collision, and the `Collider` docs say a
@@ -401,6 +402,12 @@ API, and remove it once the API has it and the port uses it.
   drop, which the host only does where another kind of block stands at the tick's end. A block entity's
   `set_keep_contents(true)` can't be read back either, so another mod's block that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
+- **A decorated pot's block entity**: `block_entity` answers `None` at a standing `minecraft:decorated_pot` (Dev `814d486`; 12
+  other vanilla kinds tried in the same cell, chest to banner, answer with theirs, and `/data get block` shows the pot's). The
+  pot's item is reached through the `ITEMS` capability, so a structure carries that. Its sherds are not reached, so a pot
+  that rode lands plain, and drops as a plain one. Create carries the whole block entity
+  ([`Contraption.java:707`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L707)).
+  Asked in sunrise-org/sunrise#8519.
 - **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
   `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and
   data read as nothing). Create's crafter, ejector and deployer are no `Clearable`, or clear their filter only, so they
