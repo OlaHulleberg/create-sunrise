@@ -634,6 +634,13 @@ struct Stood {
     height: Option<f64>,
 }
 
+impl Stood {
+    fn standing<'a>(&'a self, surface: &'a dyn Fn([i32; 3]) -> Option<Surface>) -> Structure<'a> {
+        let here = (self.at, self.rotation);
+        self.shape.structure(self.at, self.rotation, here, surface)
+    }
+}
+
 /// A body `set_pos` took out of the section the server files it in.
 struct Astray {
     /// Where it was in that section.
@@ -1421,7 +1428,10 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 && level
                     .block_state(&*host, feet)
                     .is_some_and(|st| super::in_tag(&*host, st, "minecraft:climbable"));
-            left_at = Some((carrier.id(), on.left));
+            let others = near.iter().filter(|(_, s)| s.is_fellow(source));
+            let train = matches!(source, Source::Carriage(..))
+                .then(|| others.map(|(c, _)| c.id()).collect::<Vec<_>>());
+            left_at = Some((carrier.id(), on.left, train));
             let surface = |_| None;
             let s = p.standing(&surface);
             let mut sweep = |bounds, delta| sweep(&*host, level, bounds, delta);
@@ -1611,27 +1621,31 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     }
     // The end of the next carriage may have lifted them a little off the one that took them along,
     // or they walked off its edge.
-    if let Some((id, left)) = left_at
-        && let Some(s) = seen.get_mut(&id)
+    if let Some((id, left, train)) = left_at
+        && let Some(s) = seen.get(&id)
         && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
     {
         b.walks = own == me && walks;
-        let here = (s.at, s.rotation);
-        let surface = |_| None;
-        let structure = s.shape.structure(s.at, s.rotation, here, &surface);
+        let surface = |o: [i32; 3]| s.shape.surfaces.get(&o).copied();
+        let structure = s.standing(&surface);
         let mut on = taker.is_some() && structure.keeps(b.bounds);
         if !on && HELD.get().is_none() {
             let took = taker.is_some();
-            on = contact::take_over(&structure, &mut b, left, took, &mut |bounds, delta| {
-                sweep(&*host, level, bounds, delta)
+            let train = train.map(|ids| {
+                let others = ids.iter().filter_map(|id| seen.get(id));
+                others.map(|s| s.standing(&|_| None)).collect::<Vec<_>>()
             });
+            let mut sweep = |bounds, delta| sweep(&*host, level, bounds, delta);
+            on = contact::take_over(&structure, &mut b, left, took, train.as_deref(), &mut sweep);
             if on && !took {
                 let _ = own.set_pos(&mut *host, b.position);
             }
         }
         if on {
             let spot = structure.spot_of(b.position);
-            s.touching.insert(own.id(), 0);
+            if let Some(s) = seen.get_mut(&id) {
+                s.touching.insert(own.id(), 0);
+            }
             HELD.set(Some(id));
             if own == me {
                 stands = Some((id, spot));
@@ -2103,9 +2117,9 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::contacts::tests::a_player_who_walks_off_a_carriage_by_the_keys_is_taken_on_over_the_gap",
             || {
-                assert!(leaves_the_rear(3.4, [3.0, 0.0], [0.0, 1.0]).0, "walks");
-                assert!(leaves_the_rear(3.4, [3.0, 0.0], [1.0, 0.0]).0, "sideways");
-                assert!(!leaves_the_rear(3.4, [3.0, 0.0], [0.0, 0.0]).0, "stands");
+                assert!(leaves_the_rear(3.4, [1.0, 0.0], [0.0, 1.0]).0, "walks");
+                assert!(leaves_the_rear(3.4, [1.0, 0.0], [1.0, 0.0]).0, "sideways");
+                assert!(!leaves_the_rear(3.4, [1.0, 0.0], [0.0, 0.0]).0, "stands");
             },
         );
     }
