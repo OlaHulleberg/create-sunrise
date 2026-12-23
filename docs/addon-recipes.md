@@ -119,5 +119,6 @@ fn slice(search: &DeployerSearch<'_>) -> Option<DeployerAnswer> {
   stroke: answer cheaply, change nothing, and answer the same each time.
 - **Not asked** when the deployer is empty-handed, or holds sand paper over an item it polishes: in Create, polishing
   comes before the event.
-- **All its results come out.** The limit of four is on Create's recipe files only, as in Java.
+- **All its results come out.** The limit of four is on Create's recipe files only, as in Java. A single result is cut to
+  255 items: give more as several results.
 - **A panic** drops the registration, and Create's own recipe stands.
