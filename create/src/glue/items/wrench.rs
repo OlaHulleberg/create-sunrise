@@ -497,6 +497,7 @@ mod tests {
                             limit: None,
                         },
                         stalled: false,
+                        hinge: None,
                     };
                     w.dims[0].windmills.insert(AT, turning);
                 });

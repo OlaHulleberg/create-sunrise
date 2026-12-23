@@ -1441,12 +1441,19 @@ impl TestServer {
                     new_state,
                 }),
             },
-            None if self.tells_all => {
-                crate::glue::block_changed(self.dim, pos, old, new, flags);
-            }
             None => {
-                use crate::glue::subsystem::Subsystem as _;
-                crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
+                if let Some(old_state) = old_state {
+                    let view = LevelView(self);
+                    crate::glue::contraptions::hinge::block_changed(
+                        &view, self.dim, pos, old_state, new_state,
+                    );
+                }
+                if self.tells_all {
+                    crate::glue::block_changed(self.dim, pos, old, new, flags);
+                } else {
+                    use crate::glue::subsystem::Subsystem as _;
+                    crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
+                }
             }
         }
     }
@@ -1464,6 +1471,12 @@ impl TestServer {
                 );
                 crate::glue::contraptions::ropes::changed(
                     &view, self.dim, n.pos, old_state, new_state, n.flags,
+                );
+            }
+            if let Some((old_state, new_state)) = addon {
+                let view = LevelView(self);
+                crate::glue::contraptions::hinge::block_changed(
+                    &view, self.dim, n.pos, old_state, new_state,
                 );
             }
             if n.old != n.new {

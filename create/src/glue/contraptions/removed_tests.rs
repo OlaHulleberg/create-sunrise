@@ -76,6 +76,7 @@ fn moving(s: &mut TestServer, anchor: &str, pos: [i32; 3]) -> [i32; 3] {
         },
         stalled: false,
         extras: Default::default(),
+        hinge: None,
     };
     with_world(|w| {
         let d = &mut w.dims[0];
@@ -766,6 +767,7 @@ fn a_column_written_after_the_landing_gets_nothing_twice() {
                     glue: vec![glue([0, 1, 0]), glue([1, 1, 0])],
                     ..Default::default()
                 },
+                hinge: None,
             };
             with_world(|d| d.dims[0].windmills.insert(START, w));
             hold_at(s, START, &[[0, 1, 0], [1, 1, 0]], 1);

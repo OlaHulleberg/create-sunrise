@@ -267,6 +267,7 @@ impl Hooks for Create {
             return;
         }
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
+        glue::contraptions::hinge::block_changed(level, dim, pos, event.old, event.new);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::trains::points::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::processing::air_source_removed(level, dim, pos, event.old, event.new);

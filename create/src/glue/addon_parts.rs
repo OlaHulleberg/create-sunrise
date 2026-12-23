@@ -489,6 +489,20 @@ pub(crate) fn entity_came(
     });
 }
 
+/// The keys a part's update tag tells: Create's speeds, and an addon hinge's where its block
+/// entity type is one too. The game sends the first update tag of a type's parts, so whichever
+/// of the two parts was attached first tells both
+/// ([`crate::glue::contraptions::hinge::update_keys`] does the same).
+pub(crate) fn update_keys(kind: Option<BlockEntityTypeKey>) -> impl Iterator<Item = &'static str> {
+    let hinge = kind.is_some_and(|k| super::contraptions::hinge::has_type(&k));
+    super::kinetics::SPEED_KEYS.into_iter().chain(
+        hinge
+            .then_some(super::contraptions::hinge::SYNCED_KEYS)
+            .into_iter()
+            .flatten(),
+    )
+}
+
 /// Create's part on a registered block's block entity type.
 struct AddonKinetics;
 
@@ -506,7 +520,8 @@ impl BlockEntityPart for AddonKinetics {
         entity_came(host, entity);
     }
 
-    /// `KineticBlockEntity.getUpdateTag`: the speeds its clients read and draw with.
+    /// `KineticBlockEntity.getUpdateTag`: the speeds its clients read and draw with, and an addon
+    /// hinge's keys on a type that is one too.
     fn block_entity_update_tag(
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
@@ -514,7 +529,7 @@ impl BlockEntityPart for AddonKinetics {
         super::told::update_tag(
             event.pos,
             event.entity.nbt(),
-            super::kinetics::SPEED_KEYS.into_iter(),
+            update_keys(event.entity.kind()),
         )
     }
 
