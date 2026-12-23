@@ -37,12 +37,12 @@ use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
     BlockPart, BlockState, CanFitInsideContainerItemsEvent, ClientHost, CodecContext, Compound,
-    EntityInteractEvent, EntityJoinLevelEvent, EntityMoveEvent, EntityPart, EntityRef, EntitySpawn,
-    EntityUuid, Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder,
-    Host, HostSide, HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack, LoopContext,
-    LoopSide, MinecartPassEvent, MoveCause, Registrar, RegistrationContext, RemovalReason,
-    ServerHost, SoundSource, SpawnBody, SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent,
-    UseOnEvent,
+    Direction, DispenseItemEvent, Dispensed, EntityInteractEvent, EntityJoinLevelEvent,
+    EntityMoveEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow, GeneralEntityCategory,
+    GeneralEntityTickEvent, GeneralSavePolicy, Hand, Holder, Host, HostSide, HostTransaction,
+    InteractionResult, ItemKey, ItemPart, ItemStack, LoopContext, LoopSide, MinecartPassEvent,
+    MoveCause, Registrar, RegistrationContext, RemovalReason, ServerHost, SoundSource, SpawnBody,
+    SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::cart::{self, Assembler, RailType};
@@ -55,6 +55,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 pub const CONTRAPTION: &str = "create:contraption";
+const COUPLING_ITEM: &str = "create:minecart_coupling";
 
 /// The issued attachment keys of the rider's structure, motion and pending drops.
 #[derive(Clone)]
@@ -1049,6 +1050,19 @@ impl Subsystem for Carts {
             };
             c.known.retain(|_, k| k.dim != dim || !inside(k.pos));
         });
+    }
+
+    /// A cart teleported to where nothing is loaded keeps its contraption, which the game would
+    /// take off while neither is in the level.
+    fn entity_mount(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityMountEvent<'_>,
+    ) -> Flow {
+        if !event.mounting && on_its_way(host, event.kind, event.entity, event.vehicle) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
@@ -2661,7 +2675,7 @@ fn item_contraption(stack: &ItemStack) -> Option<Compound> {
 }
 
 /// `MinecartContraptionItem.useOn`: on a rail, a cart of the item's kind with its contraption,
-/// facing the player's way (`createAtYaw`); elsewhere nothing (`FAIL`).
+/// facing the player's way; elsewhere nothing (`FAIL`).
 struct ContraptionItem;
 
 #[crate::platform::sunrise_part]
@@ -2686,78 +2700,151 @@ impl ItemPart for ContraptionItem {
             .id(&*host)
             .map(str::to_owned)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
-        let item = event.stack.item().name(&*lv.host);
-        let kind = cart::item_cart(&item)?;
+        cart::item_cart(&event.stack.item().name(&*lv.host))?;
         let Some((shape, ..)) = rail_at(&lv, event.pos) else {
             return Some(InteractionResult::Fail);
         };
-        let on = match item_contraption(event.stack) {
-            Some(c) => Some(contraption_of(&*lv.host, &c, |name| {
-                super::car_of_text(&*lv.host, name)
-            })),
-            None => None,
-        };
-        if matches!(on, Some(None)) {
-            return Some(InteractionResult::Fail);
-        }
-        let on = on.flatten();
         let yaw = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[0]);
         let facing = create_engine::place::horizontal_direction(yaw);
         let at = mounted::placed_cart(event.pos, Some(shape));
-        let mut nbt = Compound::new();
-        nbt.insert(
-            "Rotation".into(),
-            Tag::List(vec![
-                Tag::Float(mounted::y_rot(facing).to_bits()),
-                Tag::Float(0f32.to_bits()),
-            ]),
-        );
-        let entity = lv.level.summon(&mut *lv.host, kind, at, nbt).ok()??;
-        if let Ok(Some(name)) = event.stack.custom_name(&*lv.host) {
-            let _ = entity.set_custom_name(lv.host, Some(name));
-        }
-        let nc = Cart::read(lv.host, entity)?;
-        let dim = lv.dim;
-        let rider = if let Some(mut on) = on {
-            let Some(rider) = board_contraption(&mut lv, &nc) else {
-                entity.discard(lv.host);
-                return Some(InteractionResult::Fail);
-            };
-            let m = on.m;
-            on.m = Mounted::placed_at(m.blocks, m.mode, m.initial, mounted::y_rot(facing));
-            on.cart = nc.uuid;
-            if !save_rider(lv.host, rider, Arc::new(on)) {
-                rider.remove(lv.host, RemovalReason::Discarded);
-                entity.discard(lv.host);
-                return Some(InteractionResult::Fail);
-            }
-            Some(rider)
-        } else {
-            None
+        let Some(placed) = place_item_cart(&mut lv, event.stack, at, facing) else {
+            return Some(InteractionResult::Fail);
         };
         if !crate::glue::items::use_one(lv.host, player, event.hand) {
-            if let Some(rider) = rider {
-                rider.remove(lv.host, RemovalReason::Discarded);
-            }
-            entity.discard(lv.host);
+            placed.undo(lv.host);
             return Some(InteractionResult::Fail);
         }
-        if let Some(rider) = rider {
-            CARTS.with_borrow_mut(|c| {
-                c.known.insert(
-                    nc.uuid,
-                    Known {
-                        dim,
-                        entity,
-                        rider: Some(rider),
-                        pos: nc.pos,
-                        prev: nc.pos,
-                    },
-                )
-            });
-        }
+        placed.follow(lv.dim);
         Some(InteractionResult::SuccessServer)
     }
+
+    fn dispense_item(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut DispenseItemEvent<'_>,
+    ) -> Option<Dispensed> {
+        let mut lv = ServerLevel::new(host, event.dimension)?;
+        dispense(&mut lv, event.pos, event.facing, event.stack)
+    }
+}
+
+/// `MinecartContraptionItem.DISPENSER_BEHAVIOR`: the cart of `stack` on the rail before the
+/// dispenser, or on the one below that; dropped as any item elsewhere.
+fn dispense(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Direction,
+    stack: &ItemStack,
+) -> Option<Dispensed> {
+    /// `LevelEvent.SOUND_DISPENSER_DISPENSE`.
+    const DISPENSED: i32 = 1000;
+    let toward = Dir::ALL[facing as usize];
+    let front = create_engine::pos::saturating_add(pos, toward.offset());
+    let below = [front[0], front[1].saturating_sub(1), front[2]];
+    let shape = |p| rail_at(lv, p).map(|(shape, ..)| shape);
+    let on_front = shape(front);
+    let rail = on_front.or_else(|| {
+        crate::glue::is_air(&lv.block_name(front)?)
+            .then(|| shape(below))
+            .flatten()
+    });
+    let at = rail.map(|rail| mounted::dispensed_cart(pos, toward, rail, on_front.is_some()));
+    // `Direction.toYRot` of up and down is east's.
+    let heading = if toward.axis() == Axis::Y {
+        Dir::East
+    } else {
+        toward
+    };
+    if let Some(placed) = at.and_then(|at| place_item_cart(lv, stack, at, heading)) {
+        placed.follow(lv.dim);
+        let mut left = stack.clone();
+        let left = (stack.count() > 1 && left.set_count(stack.count() - 1).is_ok()).then_some(left);
+        return Some((left, DISPENSED));
+    }
+    let left = lv
+        .level
+        .dispense_default(lv.host, pos, facing, stack.clone())
+        .ok()?;
+    Some((left, DISPENSED))
+}
+
+/// A cart an item put down, with the contraption the item held, if any.
+struct PlacedCart {
+    cart: Cart,
+    rider: Option<EntityRef>,
+}
+
+impl PlacedCart {
+    fn undo(self, host: &mut dyn ServerHost) {
+        if let Some(rider) = self.rider {
+            rider.remove(host, RemovalReason::Discarded);
+        }
+        self.cart.entity.discard(host);
+    }
+
+    fn follow(self, dim: usize) {
+        let Some(rider) = self.rider else {
+            return;
+        };
+        CARTS.with_borrow_mut(|c| {
+            c.known.insert(
+                self.cart.uuid,
+                Known {
+                    dim,
+                    entity: self.cart.entity,
+                    rider: Some(rider),
+                    pos: self.cart.pos,
+                    prev: self.cart.pos,
+                },
+            )
+        });
+    }
+}
+
+/// `MinecartContraptionItem.addContraptionToMinecart` with the cart it goes on: the cart of
+/// `stack` at `at`, its contraption facing `facing` (`createAtYaw`). None leaves nothing behind.
+fn place_item_cart(
+    lv: &mut ServerLevel<'_>,
+    stack: &ItemStack,
+    at: [f64; 3],
+    facing: Dir,
+) -> Option<PlacedCart> {
+    let kind = cart::item_cart(&stack.item().name(&*lv.host))?;
+    let on = match item_contraption(stack) {
+        Some(c) => Some(contraption_of(&*lv.host, &c, |name| {
+            super::car_of_text(&*lv.host, name)
+        })?),
+        None => None,
+    };
+    let yaw = mounted::y_rot(facing);
+    let mut nbt = Compound::new();
+    nbt.insert(
+        "Rotation".into(),
+        Tag::List(vec![Tag::Float(yaw.to_bits()), Tag::Float(0f32.to_bits())]),
+    );
+    let entity = lv.level.summon(&mut *lv.host, kind, at, nbt).ok()??;
+    if let Ok(Some(name)) = stack.custom_name(&*lv.host) {
+        let _ = entity.set_custom_name(lv.host, Some(name));
+    }
+    let Some(cart) = Cart::read(lv.host, entity) else {
+        entity.discard(lv.host);
+        return None;
+    };
+    let mut placed = PlacedCart { cart, rider: None };
+    if let Some(mut on) = on {
+        placed.rider = board_contraption(lv, &placed.cart);
+        let m = on.m;
+        on.m = Mounted::placed_at(m.blocks, m.mode, m.initial, yaw);
+        on.cart = placed.cart.uuid;
+        let kept = placed
+            .rider
+            .is_some_and(|rider| save_rider(lv.host, rider, Arc::new(on)));
+        if !kept {
+            placed.undo(lv.host);
+            return None;
+        }
+    }
+    Some(placed)
 }
 
 /// `MinecartContraptionItem.create`: `item` holding the structure `on`, named as its cart is.
@@ -2885,6 +2972,50 @@ fn take_up(
     Ok(on.m.blocks.len())
 }
 
+/// Whether `rider` is a contraption between two places, in none of them, on a `cart` that still
+/// exists: one that is gone (`MissingHolder`) isn't saved, and its contraption would go with it.
+fn on_its_way(host: &mut dyn ServerHost, kind: &str, rider: u32, cart: u32) -> bool {
+    kind == CONTRAPTION
+        && host.entity(rider).is_none()
+        && keys().is_some_and(|keys| keys.payload.has(host, Holder::Entity(cart)).is_ok())
+}
+
+/// The hand and the wrench or coupling a click on `cart` is made with. `Minecart.interact` passes
+/// on a cart that carries something, so there the click is the off hand's when the main hand is
+/// empty or holds what does nothing in the air (a block, a cart to place); the client doesn't
+/// send that one, unless it sneaks.
+fn clicked_with(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    (kind, cart): (&str, EntityRef),
+    hand: Hand,
+    stack: Option<&ItemStack>,
+) -> Option<(Hand, String)> {
+    let tool = |host: &dyn Host, stack: &ItemStack| {
+        let item = stack.item().name(host);
+        (item == COUPLING_ITEM || crate::glue::items::is_wrench_id(&item)).then_some(item)
+    };
+    if let Some(item) = stack.and_then(|stack| tool(host, stack)) {
+        return Some((hand, item));
+    }
+    let idle = stack.is_none_or(|stack| {
+        let item = stack.item();
+        cart::item_cart(&item.name(host)).is_some() || host.item_block(item).is_some()
+    });
+    if !idle
+        || hand != Hand::Main
+        || kind != "minecraft:minecart"
+        || player.entity().is_shift_key_down(host) != Some(false)
+    {
+        return None;
+    }
+    let held = tool(host, &crate::glue::items::held(host, player, Hand::Off)?)?;
+    crate::glue::passengers(cart, host)?
+        .into_iter()
+        .any(|rider| payload(host, rider).is_some())
+        .then_some((Hand::Off, held))
+}
+
 /// A coupling on a cart (`MinecartCouplingItem`), or a wrench on one: both links go
 /// (`onWrenchInteractOnMinecart`), or an uncoupled cart is picked up with its contraption.
 fn interact_entity(
@@ -2894,22 +3025,19 @@ fn interact_entity(
     if !event.kind.ends_with("minecart") {
         return None;
     }
-    let item = event.stack?.item().name(&*host);
-    let coupling = item == "create:minecart_coupling";
-    if !coupling && !crate::glue::items::is_wrench_id(&item) {
-        return None;
-    }
     let player = host.players().acting_player()?;
+    let entity = host.entity(event.entity as u32)?;
+    let at = (event.kind, entity);
+    let (hand, item) = clicked_with(host, player, at, event.hand, event.stack)?;
     let dimension = player
         .level(&*host)?
         .dimension()
         .id(&*host)
         .map(str::to_owned)?;
     let mut lv = ServerLevel::new(host, &dimension)?;
-    let entity = lv.host.entity(event.entity as u32)?;
     let nc = Cart::read(lv.host, entity)?;
-    if coupling {
-        click_coupling(&mut lv, player, event.hand, &nc);
+    if item == COUPLING_ITEM {
+        click_coupling(&mut lv, player, hand, &nc);
         return Some(InteractionResult::SuccessServer);
     }
     let ordinary = CARTS.with_borrow_mut(|c| {
@@ -5552,6 +5680,104 @@ mod tests {
                     assert_eq!(back.glue, on.glue);
                     assert_eq!(back.held, on.held);
                     assert_eq!(back.carried.disabled, on.carried.disabled);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_dispensed_item_is_a_cart_on_the_rail_and_dropped_elsewhere() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_dispensed_item_is_a_cart_on_the_rail_and_dropped_elsewhere",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let on = payload(s, rider).unwrap();
+                    let mut got = None;
+                    let taken = take_up(&mut s.level(), &nc, |_, stack| {
+                        got = Some(stack);
+                        true
+                    });
+                    assert!(taken.is_ok());
+                    let mut stack = got.unwrap();
+                    stack.set_count(2).unwrap();
+                    let from = [5, 64, 0];
+                    let _ = s.dispenser(from, 1);
+
+                    let answer = dispense(&mut s.level(), from, Direction::East, &stack);
+                    assert!(s.summons.is_empty(), "no rail, no cart");
+                    assert_eq!(answer.unwrap().0.unwrap().count(), 1, "one is dropped");
+
+                    s.place([6, 64, 0], ASSEMBLER_EAST_WEST);
+                    let answer = dispense(&mut s.level(), from, Direction::East, &stack);
+                    let (left, event) = answer.unwrap();
+                    assert_eq!((left.unwrap().count(), event), (1, 1000));
+                    let [(kind, at, _)] = &s.summons[..] else {
+                        panic!("{:?}", s.summons)
+                    };
+                    assert_eq!((kind.as_str(), *at), (MINECART, [6.625, 64.1, 0.5]));
+                    let rider = s.rider.unwrap();
+                    let back = payload(s, rider).unwrap();
+                    assert_eq!(back.m.blocks, on.m.blocks);
+                    assert_eq!(back.storage, on.storage);
+                    assert_eq!(Some(back.cart), s.carts.last().map(|c| c.uuid));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_empty_hand_on_a_carrying_cart_clicks_with_the_off_hand() {
+        isolated_assembly(
+            "glue::trains::carts::tests::an_empty_hand_on_a_carrying_cart_clicks_with_the_off_hand",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let coupling = s.stack(COUPLING_ITEM, 4);
+                    let other = s.stack("minecraft:diamond", 1);
+                    s.join(1);
+                    s.standing.push((1, nc.pos));
+                    let player = crate::glue::player_of(s, 1).unwrap();
+                    let held = Some(coupling.clone());
+                    assert!(crate::glue::items::set_held(s, player, Hand::Off, held));
+                    let on = |kind| (kind, nc.entity);
+                    let (main, off) = (Hand::Main, Hand::Off);
+                    let with = |hand| Some((hand, COUPLING_ITEM.to_owned()));
+                    let click = |s: &mut TestServer, kind, hand, stack| {
+                        clicked_with(s, player, on(kind), hand, stack)
+                    };
+                    assert_eq!(click(s, MINECART, main, Some(&coupling)), with(main));
+                    assert_eq!(click(s, MINECART, off, Some(&coupling)), with(off));
+                    assert_eq!(click(s, MINECART, main, Some(&other)), None);
+                    assert_eq!(click(s, MINECART, main, None), with(off));
+                    let picked = s.stack(ITEM, 1);
+                    assert_eq!(click(s, MINECART, main, Some(&picked)), with(off));
+                    let stone = s.state(STONE).block();
+                    s.block_items.push((stone, other.item()));
+                    assert_eq!(click(s, MINECART, main, Some(&other)), with(off));
+                    let chest = "minecraft:chest_minecart";
+                    assert_eq!(click(s, chest, main, None), None, "it opens");
+                    s.sneaking = true;
+                    assert_eq!(click(s, MINECART, main, None), None, "the off hand's comes");
+                    s.sneaking = false;
+                    rider.stop_riding(s);
+                    assert_eq!(click(s, MINECART, main, None), None, "one gets on");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_contraption_is_let_off_only_while_it_is_in_the_level() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_contraption_is_let_off_only_while_it_is_in_the_level",
+            || {
+                riding(STONE, |s, nc, _| {
+                    let resident = nc.entity.id();
+                    assert!(!on_its_way(s, CONTRAPTION, resident, resident));
+                    s.saves_apart = true;
+                    assert!(on_its_way(s, CONTRAPTION, 9999, resident));
+                    let gone = super::super::test_server::GONE;
+                    assert!(!on_its_way(s, CONTRAPTION, 9999, gone), "its cart is gone");
+                    assert!(!on_its_way(s, "minecraft:zombie", 9999, resident));
                 });
             },
         );

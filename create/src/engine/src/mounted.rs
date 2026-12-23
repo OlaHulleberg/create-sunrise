@@ -342,6 +342,23 @@ pub fn placed_cart(pos: [i32; 3], shape: Option<RailShape>) -> [f64; 3] {
     ]
 }
 
+/// `MinecartContraptionItem.DISPENSER_BEHAVIOR`: where the dispenser at `pos` puts a cart on a
+/// rail of `shape` before it (`on_front`) or below that.
+pub fn dispensed_cart(pos: [i32; 3], facing: Dir, shape: RailShape, on_front: bool) -> [f64; 3] {
+    let up = match (on_front, shape.ascending()) {
+        (true, true) => 0.6,
+        (true, false) => 0.1,
+        (false, true) if facing != Dir::Down => -0.4,
+        (false, _) => -0.9,
+    };
+    let step = facing.offset().map(f64::from);
+    [
+        f64::from(pos[0]) + 0.5 + step[0] * 1.125,
+        f64::from(pos[1]) + step[1] + up,
+        f64::from(pos[2]) + 0.5 + step[2] * 1.125,
+    ]
+}
+
 /// A contraption on a cart: its blocks (offset from the anchor, which the cart is in), its
 /// assembler's mode, the way it faced when assembled (`InitialOrientation`), how it is turned
 /// now and whether a player placed it (`Placed`).
@@ -645,6 +662,18 @@ mod tests {
             placed_cart([1, 2, 3], Some(RailShape::AscendingEast)),
             [1.5, 2.5625, 3.5]
         );
+    }
+
+    #[test]
+    fn a_dispenser_puts_a_cart_on_the_rail_before_it_or_the_one_below() {
+        use RailShape::{AscendingEast, EastWest};
+        let at = |facing, shape, front| dispensed_cart([1, 2, 3], facing, shape, front);
+        assert_eq!(at(Dir::East, EastWest, true), [2.625, 2.1, 3.5]);
+        assert_eq!(at(Dir::North, AscendingEast, true), [1.5, 2.6, 2.375]);
+        assert_eq!(at(Dir::East, EastWest, false), [2.625, 1.1, 3.5]);
+        assert_eq!(at(Dir::East, AscendingEast, false), [2.625, 1.6, 3.5]);
+        assert_eq!(at(Dir::Down, AscendingEast, false), [1.5, 1.0 - 0.9, 3.5]);
+        assert_eq!(at(Dir::Up, EastWest, true), [1.5, 3.1, 3.5]);
     }
 
     #[test]

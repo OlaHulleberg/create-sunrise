@@ -122,6 +122,10 @@ API, and remove it once the API has it and the port uses it.
   server). Create uses: `level.mayInteract(player, clickedPos)` before a punch does anything to a block
   ([`DeployerHandler.java:243`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L243)).
   sunrise-org/sunrise#8009
+- **An entity click handed on to the off hand**: whatever a client answers in `entity_interact` (`Pass` and `Fail` tried on
+  Dev `814d486`), the game's own cart interaction still takes a main-hand click, so the off hand's is never sent. The
+  server acts for an off-hand wrench or coupling while the main hand is empty or holds a block or a cart; with a stick or
+  sword there the off hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234

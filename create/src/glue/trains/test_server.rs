@@ -927,7 +927,9 @@ impl TestServer {
                 pos,
             });
         }
-        // The kinds seat tests put in the level, declared before the table is frozen.
+        // A spawned cart contraption's kind, and the kinds seat tests put in the level, declared
+        // before the table is frozen.
+        server.fake.level.entity(10, super::carts::CONTRAPTION);
         server.fake.level.entity(SEAT_KINDS_FROM, VILLAGER);
         server.fake.level.entity(SEAT_KINDS_FROM + 1, ITEM_DISPLAY);
         // And the kind of the item entities spawned with `item_entities` set.
@@ -2672,6 +2674,9 @@ impl LevelBlockUpdatesBackendMut for TestServer {
 #[derive(Default)]
 struct ColumnData(HashMap<Option<[i32; 2]>, crate::platform::Attachments>);
 
+/// An entity that isn't there any more, for `saves_apart`.
+pub(super) const GONE: u32 = 9998;
+
 impl crate::platform::AttachmentHost for ColumnData {
     fn validate_attachment(&self, _: &str, _: &str, _: bool) -> Result<(), AttachmentError> {
         Ok(())
@@ -2684,6 +2689,7 @@ impl crate::platform::AttachmentHost for ColumnData {
     ) -> Result<&mut crate::platform::Attachments, AttachmentError> {
         let column = match holder {
             crate::platform::Holder::Chunk(at) => Some(at),
+            crate::platform::Holder::Entity(GONE) => return Err(AttachmentError::MissingHolder),
             _ => None,
         };
         Ok(self.0.entry(column).or_default())
@@ -3839,6 +3845,17 @@ impl LevelBlocksBackend for TestServer {
 }
 
 impl LevelBlocksBackendMut for TestServer {
+    fn level_dispense_default(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: crate::platform::Direction,
+        mut stack: ItemStack,
+    ) -> Result<Option<ItemStack>, LevelWriteError> {
+        let left = stack.count() - 1;
+        Ok((left > 0 && stack.set_count(left).is_ok()).then_some(stack))
+    }
+
     /// The test level has no block shapes: a state fits unless a test says otherwise (`fitted`).
     fn level_update_from_neighbour_shapes(
         &mut self,
@@ -4304,7 +4321,11 @@ impl LevelSpawningBackendMut for TestServer {
         if self.mobs.iter().any(|m| m.uuid == uuid && !m.gone) {
             return Ok(None);
         }
-        Ok(Some(self.mob(kind, uuid, nbt)))
+        let entity = self.mob(kind, uuid, nbt);
+        if kind == MINECART {
+            self.carts.push(FakeCart { entity, uuid, pos });
+        }
+        Ok(Some(entity))
     }
 
     fn level_spawn_entity(
@@ -4931,7 +4952,12 @@ impl EntityRidingBackend for TestServer {
             }
         }
         Ok(match self.mounted {
-            Some((rider, on)) if on == entity && self.standing(rider).is_some() => visit(rider),
+            Some((rider, on))
+                if on == entity
+                    && (self.standing(rider).is_some() || self.rider == Some(rider)) =>
+            {
+                visit(rider)
+            }
             _ => ControlFlow::Continue(()),
         })
     }

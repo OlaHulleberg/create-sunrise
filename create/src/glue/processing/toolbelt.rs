@@ -910,31 +910,28 @@ fn equip(
     {
         // Back into the toolbox, else the main inventory (`ItemReturnInvWrapper`: not the
         // hotbar).
-        let before = stack.count();
+        let count = |s: &Option<ItemStack>| s.as_ref().map_or(0, ItemStack::count);
         let mut left = insert_limited(&mut lv, pos, stack.clone(), true);
         let mut moved = Vec::new();
         if let Some(rest) = left.take() {
             (moved, left) = inventory_plan(&lv, player, rest);
         }
-        if left.as_ref().map_or(0, ItemStack::count) != before {
-            // The hotbar slot first: when it refuses, nothing moves and nothing is equipped.
-            if player
-                .set_inventory_slot(lv.host, hotbar as u32, left)
-                .is_err()
-            {
+        if count(&left) != stack.count() {
+            // All of it or nothing: when one refuses, nothing moves and nothing is equipped.
+            let rest = moved.iter().map(|m| m.2).sum::<u32>() + count(&left);
+            let done = together(&mut lv, |lv| {
+                count(&insert_limited(lv, pos, stack, false)) == rest
+                    && moved
+                        .into_iter()
+                        .map(|(slot, written, _)| (slot, Some(written)))
+                        .chain([(hotbar as u32, left)])
+                        .all(|(slot, stack)| {
+                            player.set_inventory_slot(lv.host, slot, stack).is_ok()
+                        })
+            });
+            if !done {
                 sync(lv.host, player);
                 return;
-            }
-            insert_limited(&mut lv, pos, stack.clone(), false);
-            for (slot, written, count) in moved {
-                if player
-                    .set_inventory_slot(lv.host, slot, Some(written))
-                    .is_err()
-                {
-                    let mut back = stack.clone();
-                    let _ = back.set_count(count);
-                    crate::glue::items::give_back(lv.host, player, back);
-                }
             }
         }
     }
@@ -2591,6 +2588,27 @@ mod tests {
                     distribute(lv, BOX, 3, s, false)
                 });
                 assert_eq!((held(s, 1), boxed(s)), (32, 28));
+            },
+        );
+    }
+
+    #[test]
+    fn equipping_a_box_that_refuses_the_item_moves_nothing() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::equipping_a_box_that_refuses_the_item_moves_nothing",
+            20,
+            &[(1, 10)],
+            |s, _| {
+                let player = crate::glue::player_of(s, 1).unwrap();
+                set_equipped(s, player, &[]);
+                s.refuse_slots.insert(BOX);
+                equip(s, player, Some(BOX), 1, 0);
+                assert_eq!((held(s, 1), boxed(s)), (10, 20));
+                assert!(equipped(s, player).is_empty());
+                s.refuse_slots.clear();
+                equip(s, player, Some(BOX), 1, 0);
+                assert_eq!((held(s, 1), boxed(s)), (0, 30));
+                assert_eq!(equipped(s, player), [(0, BOX, 1)]);
             },
         );
     }
