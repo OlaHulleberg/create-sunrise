@@ -107,6 +107,9 @@ mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;
 
+pub(crate) use actors::{
+    carriage_kinds, carriage_switched, put_carriage_carried, take_carriage_carried,
+};
 #[cfg(test)]
 pub(crate) use cargo::tick_interfaces;
 pub(crate) use cargo::{carriage_of, key as cargo_key};
@@ -123,11 +126,14 @@ pub(crate) use carts::{
 pub(crate) use carts::{held_move, hold_stalled, rider_logged_out};
 pub(crate) use client::{looked_at, standing as carriage_standing};
 pub use controls::TrainControls;
-pub(crate) use controls::drivers;
+pub(crate) use controls::{
+    click_carriage, drivers, in_carriage_reach, send_click, wrench_carriage,
+};
 pub use railway::Trains;
+pub(crate) use railway::set_carriage_states;
 pub use riding::seats_of;
 pub(crate) use structure::turned_state;
-pub(crate) use structure_renderer::cart_facing;
+pub(crate) use structure_renderer::{carriage_anchor, cart_facing};
 pub(crate) use tracks::signal_state_of;
 
 pub(crate) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {

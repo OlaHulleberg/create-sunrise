@@ -15,7 +15,6 @@ use super::super::states;
 use super::super::subsystem::Subsystem;
 use super::super::world::with_world;
 use super::client;
-use crate::glue::owned::OwnedInventory as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     BlockState, ClientHost, Flow, Hand, Host, InteractionKey, InteractionKeyMappingTriggeredEvent,
@@ -155,8 +154,8 @@ fn colored(text: impl Into<String>, rgb: u32) -> Text {
 
 /// `ContraptionHandlerClient.rightClickingOnContraptionsGetsHandledLocally`: a use click by a
 /// player who isn't a spectator, along their look as far as their reach or the block the
-/// crosshair is on, that hits a carriage's block is the carriage's: it goes to the server and
-/// nothing else happens, without a swing. Nothing is looked at without trains known.
+/// crosshair is on, that hits a carriage's block is the carriage's, as `contraptions::draw`
+/// handles one on any moving structure. Nothing is looked at without trains known.
 fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTriggeredEvent) -> Flow {
     if event.key != InteractionKey::Use
         || event.hand != Hand::Main
@@ -165,7 +164,7 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
     {
         return Flow::Continue;
     }
-    let Some((player, eye, target)) = crate::glue::contraptions::draw::ray_inputs(&*host) else {
+    let Some((_, eye, target)) = crate::glue::contraptions::draw::ray_inputs(&*host) else {
         return Flow::Continue;
     };
     // The eye is the last frame's, as what the player aimed at.
@@ -173,15 +172,13 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
     let Some((at, _)) = client::carriage_hit(&*host, eye, target, partial) else {
         return Flow::Continue;
     };
-    let wrench = player
-        .selected_slot(&*host)
-        .and_then(|slot| player.inventory(&*host)?.into_iter().nth(slot))
-        .is_some_and(|s| crate::glue::items::is_wrench_stack(&*host, Some(&s)));
-    let click = ToServer::Click { target: at, wrench };
-    net::send_to_server(host, tc::CHANNEL, &click.encode());
-    event.cancelled = true;
-    event.swing_hand = false;
-    Flow::Cancel
+    let blocks = client::carriage_states(at.train, usize::from(at.car));
+    crate::glue::contraptions::draw::use_carriage(host, event, at, blocks)
+}
+
+/// A click on a carriage's block goes to the server.
+pub(crate) fn send_click(host: &mut dyn ClientHost, target: Target, unheard: bool) {
+    send_server(host, vec![ToServer::Click { target, unheard }]);
 }
 
 fn send_server(host: &mut dyn ClientHost, packets: Vec<ToServer>) {
@@ -363,7 +360,7 @@ fn inverted(host: &dyn Host, state: BlockState, heading: [i32; 2]) -> bool {
 
 /// A carriage's pose in level `dim` (`Carriage`'s entity there): its frame, none
 /// while it is not in `dim`.
-fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
+pub(super) fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
     with_world(|w| {
         let r = &w.railway;
         let t = r.trains.iter().find(|t| t.id == train)?;
@@ -375,22 +372,20 @@ fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
     .flatten()
 }
 
-/// The state of a carriage's block, and the carriage's size along x and up
-/// (`getBoundingBox`'s widest sides, for the click's reach).
-fn carriage_block(at: Target) -> Option<(u32, f64)> {
-    with_world(|w| {
-        let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
-        let car = t.cars.get(usize::from(at.car))?;
-        let state = car.iter().find(|(o, _)| *o == at.local)?.1;
-        let size = |k: usize| {
-            let (lo, hi) = car.iter().fold((i32::MAX, i32::MIN), |(lo, hi), (o, _)| {
-                (lo.min(o[k]), hi.max(o[k]))
-            });
-            f64::from(hi - lo + 1)
-        };
-        Some((state, size(0).max(size(2)).max(size(1))))
-    })
-    .flatten()
+/// The state of a carriage's block.
+fn carriage_block(at: Target) -> Option<BlockState> {
+    let car = super::carriage_blocks(at.train, usize::from(at.car))?;
+    super::car_state(car.iter().find(|(o, _)| *o == at.local)?.1)
+}
+
+/// The widest side of the carriage of `at` (`getBoundingBox`'s, for the click's reach).
+fn carriage_size(at: Target) -> Option<f64> {
+    let car = super::carriage_blocks(at.train, usize::from(at.car))?;
+    let side = |k: usize| {
+        let of = || car.iter().map(|(o, _)| o[k]);
+        Some(f64::from(of().max()? - of().min()? + 1))
+    };
+    Some(side(0)?.max(side(1)?).max(side(2)?))
 }
 
 /// A server player: their level's index, where they stand, and whether they are a spectator
@@ -424,12 +419,12 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         return;
     };
     match message {
-        ToServer::Click { target, wrench } => {
+        ToServer::Click { target, unheard } => {
             let level = player
                 .level(&*host)
                 .and_then(|l| l.dimension().id(&*host).map(str::to_owned));
             if let Some(mut lv) = level.as_deref().and_then(|id| ServerLevel::new(host, id)) {
-                click(&mut lv, uuid, target, wrench);
+                click(&mut lv, player, target, unheard);
             }
         }
         ToServer::Input { target, stop, .. } if stop => stop_controlling(host, target),
@@ -495,22 +490,16 @@ fn stop_controlling(host: &mut dyn ServerHost, at: Target) {
     }
 }
 
-/// The state numbered `id`, as a host's handle.
-fn state(id: u32) -> Option<BlockState> {
-    super::car_state(id)
-}
-
 /// `ControlsInteractionBehaviour.handlePlayerInteraction`: not with a wrench; whoever holds
 /// the carriage's controls lets go (a second click of the same player only does that); else
-/// the player takes them (`startControlling`: not a spectator, the train on the graph) and is
+/// the player takes them (`startControlling`: the train on the graph) and is
 /// told.
 fn use_controls(
     host: &mut dyn ServerHost,
     dim: usize,
     player: u128,
-    spectator: bool,
     at: Target,
-    id: u32,
+    state: BlockState,
 ) {
     let holder = CONTROLLING.with_borrow(|c| {
         c.iter()
@@ -523,9 +512,6 @@ fn use_controls(
             return;
         }
     }
-    if spectator {
-        return;
-    }
     let Some(heading) = with_world(|w| {
         let r = &mut w.railway;
         let heading = r.trains.iter().find(|t| t.id == at.train)?.heading;
@@ -534,7 +520,7 @@ fn use_controls(
     .flatten() else {
         return;
     };
-    let inverted = state(id).is_some_and(|s| inverted(&*host, s, heading));
+    let inverted = inverted(&*host, state, heading);
     CONTROLLING.with_borrow_mut(|c| {
         c.push(Controlling {
             dim,
@@ -553,106 +539,94 @@ fn use_controls(
     }
 }
 
-/// `ContraptionInteractionPacket.handle`: the clicking player within their reach, 10 and the
-/// carriage's widest side of it (Create takes 3 off without a line of sight; not here), then
-/// the held item's own use, then the carriage's block: a burner that conducts (a wrench is an
-/// item in hand like any other), its controls (not with a wrench), else a seat to sit on, else
-/// carried storage to open (`handlePlayerStorageInteraction`).
-pub(super) fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
-    let (host, dim) = (&mut *lv.host, lv.dim);
-    let Some((_, pos, spectator, creative)) = server_player(&*host, player) else {
-        return;
+/// `ContraptionInteractionPacket.handle` for a carriage's block: the click any moving structure's
+/// block takes (`contraptions::actors::click_moving`), with what only a carriage has in
+/// [`click_carriage`] and [`wrench_carriage`].
+pub(super) fn click(lv: &mut ServerLevel<'_>, player: PlayerRef, at: Target, unheard: bool) {
+    use crate::glue::contraptions::{actors, draw};
+    let key = super::cargo_key(at.train, usize::from(at.car));
+    let press = draw::Press {
+        hand: Hand::Main,
+        unheard,
     };
-    let (Some((id, size)), Some(f)) = (carriage_block(at), frame(dim, at.train, at.car)) else {
-        return;
+    let carriage = actors::Clicked::Carriage { key };
+    actors::click_moving(lv, player, press, carriage, at.local, None);
+}
+
+/// The block at offset `local` of the carriage kept under `key`.
+fn target(key: [i32; 3], local: [i32; 3]) -> Option<Target> {
+    let (train, car) = super::carriage_of(key)?;
+    let car = u16::try_from(car).ok()?;
+    Some(Target { train, car, local })
+}
+
+/// `ContraptionInteractionPacket.handle`'s reach for the carriage kept under `key`: the player's,
+/// 10 and the carriage's widest side (Create takes 3 off without a line of sight; not here).
+pub(crate) fn in_carriage_reach(lv: &ServerLevel<'_>, player: PlayerRef, key: [i32; 3]) -> bool {
+    let Some(at) = target(key, [0; 3]) else {
+        return false;
+    };
+    let (Some((_, pos, _, creative)), Some(size), Some(f)) = (
+        server_player(&*lv.host, player.uuid()),
+        carriage_size(at),
+        frame(lv.dim, at.train, at.car),
+    ) else {
+        return false;
     };
     let reach = eye_and_reach(pos, creative).1 + 10.0 + size;
     let d2: f64 = (0..3).map(|i| (f.pivot[i] - pos[i]).powi(2)).sum();
-    if d2 > reach * reach {
-        return;
-    }
-    if !spectator
-        && let (Some(p), Some(block)) = (host.player(player), state(id))
-        && crate::glue::contraptions::addon::use_item(
-            lv,
-            p,
-            Hand::Main,
-            crate::glue::contraptions::actors::Used::Carriage(super::cargo_key(
-                at.train,
-                usize::from(at.car),
-            )),
-            block,
-            at.local,
-        )
-    {
-        return;
-    }
-    // The item's use may have changed the train.
-    let (Some((id, _)), Some(f)) = (carriage_block(at), frame(dim, at.train, at.car)) else {
-        return;
-    };
-    let host = &mut *lv.host;
-    if !spectator
-        && let (Some(p), Some(block)) = (host.player(player), state(id))
-        && let Some(taken) = super::conductor::click_block(host, p, at, block)
-    {
-        if taken && let Some(l) = host.living(p.entity()) {
-            let _ = l.swing(host, Hand::Main, true);
-        }
-        return;
-    }
-    // `handleSpecialInteractions`: the wrench picks the train to move (`carriageWrenched`).
-    if wrench {
-        if let Some(p) = host.player(player) {
-            // `relocatingOrigin`: the block clicked.
-            let middle = std::array::from_fn(|i| f64::from(at.local[i]) + 0.5);
-            let origin = f.to_world(middle).map(|v| v.floor() + 0.5);
-            super::relocate::wrenched(host, dim, p, at.train, origin);
-        }
-        return;
-    }
-    let controls = state(id).is_some_and(|s| s.block() == states::key(Block::Controls));
-    if controls && !wrench {
-        use_controls(host, dim, player, spectator, at, id);
-        return;
-    }
-    // `handlePlayerInteraction`'s seat: the player sits on it (not a spectator).
-    if !spectator && state(id).is_some_and(|s| super::riding::is_seat(&*host, s)) {
-        super::riding::sit(host, dim, player, at);
-        return;
-    }
-    if !spectator {
-        if let (Some(player), Some(block)) = (host.player(player), state(id))
-            && crate::glue::contraptions::addon::interact(lv, player, Hand::Main, block, at.local)
-        {
-            return;
-        }
-        open_storage(lv, player, at);
-    }
+    d2 <= reach * reach
 }
 
-/// A click on a carriage's carried storage block: its menu, the player swinging when it opened.
-fn open_storage(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
-    use crate::glue::contraptions::colliders::{self, Owner};
-    let (Some(p), Some(blocks)) = (
-        lv.host.player(player),
-        super::carriage_blocks(at.train, usize::from(at.car)),
-    ) else {
-        return;
-    };
-    let owner = Owner::Carriage(at.train, usize::from(at.car));
-    let Some(carrier) = colliders::carrier(lv.dim, owner) else {
-        return;
-    };
-    let blocks: Vec<([i32; 3], BlockState)> = blocks
-        .into_iter()
-        .filter_map(|(o, s)| Some((o, super::car_state(s)?)))
-        .collect();
-    if crate::glue::contraptions::open_carried(lv, p, owner, carrier, at.local, &blocks)
-        && let Some(l) = lv.host.living(p.entity())
-    {
-        let _ = l.swing(&mut *lv.host, Hand::Main, true);
+/// A click on the block `state` at `local` of the carriage kept under `key`, where only a train has
+/// an answer: a burner that conducts (a wrench is an item in hand like any other), its controls
+/// (not with a wrench) or a seat to sit on (nor there). None for any other block, else whether
+/// the player swings.
+pub(crate) fn click_carriage(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    key: [i32; 3],
+    local: [i32; 3],
+    state: BlockState,
+    wrench: bool,
+) -> Option<bool> {
+    let at = target(key, local)?;
+    let dim = lv.dim;
+    let host = &mut *lv.host;
+    if let Some(taken) = super::conductor::click_block(host, player, at, state) {
+        return Some(taken);
     }
+    if wrench {
+        return None;
+    }
+    if state.block() == states::key(Block::Controls) {
+        use_controls(host, dim, player.uuid(), at, state);
+        return Some(false);
+    }
+    if super::riding::is_seat(&*host, state) {
+        super::riding::sit(host, dim, player.uuid(), at);
+        return Some(false);
+    }
+    None
+}
+
+/// `handleSpecialInteractions`: a wrench on a block of the carriage kept under `key` that has no use
+/// for it picks the train to move (`carriageWrenched`), from that block (`relocatingOrigin`).
+pub(crate) fn wrench_carriage(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    key: [i32; 3],
+    local: [i32; 3],
+) {
+    let Some(at) = target(key, local) else {
+        return;
+    };
+    let Some(f) = frame(lv.dim, at.train, at.car) else {
+        return;
+    };
+    let middle = local.map(|v| f64::from(v) + 0.5);
+    let origin = f.to_world(middle).map(|v| v.floor() + 0.5);
+    super::relocate::wrenched(&mut *lv.host, lv.dim, player, at.train, origin);
 }
 
 /// What the train tells its driver: the HUD's prompt (`TrainPromptPacket`), or the approach
@@ -753,8 +727,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
                 .flatten();
                 let facing = carriage_block(at)
                     .zip(heading)
-                    .and_then(|((id, _), h)| Some(inverted(&*lv.host, state(id)?, h)))
-                    .unwrap_or(false);
+                    .is_some_and(|(s, h)| inverted(&*lv.host, s, h));
                 (facing, Driving::default())
             }
         };
@@ -1034,7 +1007,7 @@ mod tests {
                     };
                     let click = ToServer::Click {
                         target,
-                        wrench: false,
+                        unheard: false,
                     };
                     let player = s.player(7).unwrap();
                     net_from_client(&mut s, player, &click.encode());
@@ -1121,7 +1094,7 @@ mod tests {
                         };
                         let click = ToServer::Click {
                             target,
-                            wrench: false,
+                            unheard: false,
                         };
                         net_from_client(s, player, &click.encode());
                         CONTROLLING.with_borrow(|c| c.iter().any(|c| c.at == target))
@@ -1143,6 +1116,265 @@ mod tests {
                     click(&mut s, [0, 1, 2]);
                     assert_eq!(SEEN.take(), [None]);
                     assert_eq!(PRESSED.get(), 0, "the train is gone");
+                });
+            },
+        );
+    }
+
+    /// Issue #975: the blocks a player uses on a carriage answer as on any moving structure, and
+    /// what they are now is saved and told to the players.
+    #[test]
+    fn a_carriage_s_blocks_answer_a_click() {
+        use crate::glue::contraptions::actors;
+        use crate::glue::processing::stacks;
+        use crate::glue::trains::riding::tests::one_car_train;
+        use crate::glue::trains::test_server::{DEPLOYER, TestServer, isolated_assembly};
+        use crate::glue::trains::{cargo_key, railway, take_railway_unsaved};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        const LEVER: [&str; 2] = [
+            "minecraft:lever[powered=false]",
+            "minecraft:lever[powered=true]",
+        ];
+        const TRAPDOOR: [&str; 2] = [
+            "minecraft:oak_trapdoor[open=false]",
+            "minecraft:oak_trapdoor[open=true]",
+        ];
+        // As a station opened it.
+        const DOOR: [[&str; 2]; 2] = [
+            [
+                "create:train_door[facing=north,half=lower,hinge=left,open=true,powered=false,visible=false]",
+                "create:train_door[facing=north,half=upper,hinge=left,open=true,powered=false,visible=false]",
+            ],
+            [
+                "create:train_door[facing=north,half=lower,hinge=left,open=false,powered=false,visible=true]",
+                "create:train_door[facing=north,half=upper,hinge=left,open=false,powered=false,visible=true]",
+            ],
+        ];
+        // What a door is between the two properties a click sets.
+        const HIDDEN: [&str; 4] = [
+            "create:train_door[facing=north,half=lower,hinge=left,open=false,powered=false,visible=false]",
+            "create:train_door[facing=north,half=upper,hinge=left,open=false,powered=false,visible=false]",
+            "create:train_door[facing=north,half=lower,hinge=left,open=true,powered=false,visible=true]",
+            "create:train_door[facing=north,half=upper,hinge=left,open=true,powered=false,visible=true]",
+        ];
+        const STICK: &str = "minecraft:stick";
+        struct Plain;
+
+        #[crate::platform::__subscriptions]
+        impl crate::platform::Hooks for Plain {
+            fn register(
+                &self,
+                r: &mut dyn crate::platform::Registrar,
+                _: &crate::platform::RegistrationContext,
+            ) {
+                r.block_key("minecraft:lever");
+                r.block_key("minecraft:oak_trapdoor");
+            }
+        }
+        isolated_assembly(
+            "glue::trains::controls::tests::a_carriage_s_blocks_answer_a_click",
+            || {
+                let (mut s, mut world) = TestServer::with_create_and_addon(
+                    &[
+                        (LEVER[0], 0),
+                        (LEVER[1], 1),
+                        (TRAPDOOR[0], 0),
+                        (TRAPDOOR[1], 1),
+                        (DOOR[0][0], 0),
+                        (DOOR[0][1], 1),
+                        (DOOR[1][0], 2),
+                        (DOOR[1][1], 3),
+                        (HIDDEN[0], 4),
+                        (HIDDEN[1], 5),
+                        (HIDDEN[2], 6),
+                        (HIDDEN[3], 7),
+                    ],
+                    &[STICK],
+                    Some(crate::platform::ModEntry::new("plain", Box::new(Plain))),
+                );
+                s.tag_block("minecraft:wooden_trapdoors", "minecraft:oak_trapdoor");
+                s.tag_block("minecraft:wooden_doors", "create:train_door");
+                s.join(7);
+                s.online = vec![7];
+                s.standing.push((7, [2.5, 65.0, 1.5]));
+                let train = one_car_train(&mut world);
+                let key = cargo_key(train, 0);
+                with_test_world(world, || {
+                    crate::glue::world::note_level(TestServer::level(&mut s).level, 0);
+                    let at = |z| [0, 1, z];
+                    let upper = [0, 2, 3];
+                    let blocks = [
+                        (at(0), LEVER[0]),
+                        (at(1), TRAPDOOR[0]),
+                        (at(2), DEPLOYER),
+                        (at(3), DOOR[0][0]),
+                        (upper, DOOR[0][1]),
+                    ]
+                    .map(|(at, name)| (at, super::super::car_of_text(&s, name).unwrap()));
+                    with_world(|w| {
+                        let r = &mut w.railway;
+                        r.trains[0].cars[0].extend(blocks);
+                        r.trains[0].train.manage(&r.net.graph);
+                    });
+                    let player = s.player(7).unwrap();
+                    let use_on = |s: &mut TestServer, local| {
+                        s.sent.clear();
+                        take_railway_unsaved();
+                        let target = Target {
+                            train,
+                            car: 0,
+                            local,
+                        };
+                        let unheard = true;
+                        net_from_client(s, player, &ToServer::Click { target, unheard }.encode());
+                    };
+                    let now = |local: [i32; 3]| {
+                        let blocks = super::super::carriage_blocks(train, 0).unwrap();
+                        blocks.iter().find(|b| b.0 == local).unwrap().1
+                    };
+                    for (local, [off, on]) in [(at(0), LEVER), (at(1), TRAPDOOR)] {
+                        for want in [on, off] {
+                            let want = super::super::car_of_text(&s, want).unwrap();
+                            use_on(&mut s, local);
+                            assert_eq!(now(local), want);
+                            assert!(take_railway_unsaved(), "saved with the train");
+                            let told = |(to, channel, d): &(u128, String, Vec<u8>)| {
+                                *to == 7
+                                    && channel == railway::BLOCKS_CHANNEL
+                                    && railway::Changed::decode(d).unwrap().blocks
+                                        == [(local, want)]
+                            };
+                            assert!(s.sent.iter().any(told), "the players are told");
+                        }
+                    }
+
+                    // One that is closed but not visible lets players through.
+                    for want in [DOOR[1], DOOR[0]] {
+                        use_on(&mut s, at(3));
+                        for (local, want) in [(at(3), want[0]), (upper, want[1])] {
+                            assert_eq!(now(local), super::super::car_of_text(&s, want).unwrap());
+                        }
+                    }
+
+                    // A deployer swaps with the hand, and shows it.
+                    let deployer = (at(2), create_engine::deployer::Deployer::default());
+                    let held = Compound::from([
+                        ("block".into(), Tag::String("deployer".into())),
+                        (
+                            "deployer".into(),
+                            crate::glue::processing::deployers_to_nbt(&[deployer]),
+                        ),
+                    ]);
+                    let record = Compound::from([
+                        ("pos".into(), Tag::IntArray(at(2).to_vec())),
+                        ("size".into(), Tag::Int(0)),
+                        ("items".into(), Tag::List(Vec::new())),
+                        ("held".into(), Tag::Compound(held)),
+                    ]);
+                    let saved = Tag::List(vec![Tag::Compound(record)]);
+                    actors::storage_from_nbt(&TestServer::level(&mut s), key, Some(&saved));
+                    let stick = s.stack(STICK, 5);
+                    s.act(7, Some(&stick));
+                    let hand = |s: &TestServer| {
+                        crate::glue::items::held(s, player, Hand::Main)
+                            .map(|i| (stacks::id(s, &i), i.count()))
+                    };
+                    let shown = actors::dirty_serial(0, key);
+                    use_on(&mut s, at(2));
+                    assert_eq!(hand(&s), None);
+                    assert!(take_railway_unsaved(), "saved with the train");
+                    assert!(actors::dirty_serial(0, key) > shown, "clients are told");
+                    use_on(&mut s, at(2));
+                    assert_eq!(hand(&s), Some((STICK.into(), 5)));
+
+                    s.spectators.push(player.entity());
+                    let before = now(at(0));
+                    use_on(&mut s, at(0));
+                    assert_eq!(now(at(0)), before, "a spectator changes nothing");
+                });
+            },
+        );
+    }
+
+    /// Issue #975: contraption controls on a carriage turn off what it carries, a door's kind on
+    /// every carriage (`ContraptionControlsMovingInteraction`).
+    #[test]
+    fn contraption_controls_switch_their_carriage_and_doors_the_whole_train() {
+        use crate::glue::trains::riding::tests::one_car_train;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::trains::{cargo, cargo_key, take_railway_unsaved};
+        use crate::glue::world::with_test_world;
+        use create_engine::actors::{Carried, Controls};
+        use create_engine::filter::Filter;
+
+        const CONTROLS: &str =
+            "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+        const DOOR: &str = "create:train_door";
+        const DRILL: &str = "create:mechanical_drill[facing=north,waterlogged=false]";
+        isolated_assembly(
+            "glue::trains::controls::tests::contraption_controls_switch_their_carriage_and_doors_the_whole_train",
+            || {
+                let (mut s, mut world) = TestServer::with_create(
+                    &[(CONTROLS, 0), (DRILL, 0)],
+                    &[DOOR, "create:mechanical_drill"],
+                );
+                s.tag_item("minecraft:doors", DOOR);
+                s.join(7);
+                s.standing.push((7, [2.5, 65.0, 1.5]));
+                let train = one_car_train(&mut world);
+                with_test_world(world, || {
+                    crate::glue::world::note_level(TestServer::level(&mut s).level, 0);
+                    let at = |z| [0, 1, z];
+                    let blocks = [(at(0), CONTROLS), (at(1), CONTROLS), (at(2), DRILL)]
+                        .map(|(at, name)| (at, super::super::car_of_text(&s, name).unwrap()));
+                    with_world(|w| {
+                        let cars = &mut w.railway.trains[0].cars;
+                        cars[0].extend(blocks);
+                        cars.push(vec![blocks[2]]);
+                    });
+                    let filter = |item: &str| Some(Filter::item(item));
+                    let set = |item: &str| Controls {
+                        filter: filter(item),
+                        disabled: false,
+                        powered: false,
+                    };
+                    let of = |car| cargo_key(train, car);
+                    cargo::keep_extras(
+                        of(0),
+                        Carried {
+                            controls: vec![
+                                (at(0), set("create:mechanical_drill")),
+                                (at(1), set(DOOR)),
+                            ],
+                            ..Carried::default()
+                        },
+                    );
+                    let player = s.player(7).unwrap();
+                    let mut press = |local| {
+                        take_railway_unsaved();
+                        let target = Target {
+                            train,
+                            car: 0,
+                            local,
+                        };
+                        let unheard = true;
+                        let click = ToServer::Click { target, unheard };
+                        net_from_client(&mut s, player, &click.encode());
+                        assert!(take_railway_unsaved(), "saved with the train");
+                        [0, 1].map(|car| cargo::disabled(of(car)))
+                    };
+                    let drill = filter("create:mechanical_drill");
+                    let door = filter(DOOR);
+                    assert_eq!(press(at(0)), [vec![drill.clone()], vec![]]);
+                    assert_eq!(
+                        press(at(1)),
+                        [vec![drill, door.clone()], vec![door.clone()]]
+                    );
+                    assert!(cargo::is_disabled(of(1), DOOR));
+                    assert_eq!(press(at(0)), [vec![door.clone()], vec![door]]);
+                    assert_eq!(press(at(1)), [vec![], vec![]]);
                 });
             },
         );

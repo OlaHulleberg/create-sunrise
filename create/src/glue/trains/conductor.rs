@@ -1115,8 +1115,10 @@ mod tests {
                             car: 0,
                             local,
                         };
-                        let wrench = stack.is_some_and(|k| k.item().name(&s) == "create:wrench");
-                        super::super::controls::click(&mut s.level(), 7, at, wrench);
+                        {
+                            let player = s.level().host.player(7).unwrap();
+                            super::super::controls::click(&mut s.level(), player, at, false);
+                        }
                         let player = s.fake.players.get(7).unwrap();
                         let said = format!("{:?}", s.action_bars);
                         let key = said
@@ -1304,9 +1306,10 @@ mod tests {
                                 car: 0,
                                 local,
                             };
-                            let wrench =
-                                stack.is_some_and(|k| k.item().name(&s) == "create:wrench");
-                            super::super::controls::click(&mut s.level(), 7, at, wrench);
+                            {
+                                let player = s.level().host.player(7).unwrap();
+                                super::super::controls::click(&mut s.level(), player, at, false);
+                            }
                             let player = s.fake.players.get(7).unwrap();
                             let said = format!("{:?}", s.action_bars);
                             let key = said
@@ -1549,7 +1552,10 @@ mod tests {
                             car: 0,
                             local,
                         };
-                        super::super::controls::click(&mut s.level(), 7, at, false);
+                        {
+                            let player = s.level().host.player(7).unwrap();
+                            super::super::controls::click(&mut s.level(), player, at, false);
+                        }
                         let player = s.fake.players.get(7).unwrap();
                         let said = format!("{:?}", s.action_bars);
                         let key = said
@@ -1784,7 +1790,10 @@ mod tests {
                         car: 0,
                         local: [0, 0, 0],
                     };
-                    super::super::controls::click(&mut s.level(), 7, at, false);
+                    {
+                        let player = s.level().host.player(7).unwrap();
+                        super::super::controls::click(&mut s.level(), player, at, false);
+                    }
                     assert_eq!(
                         with_world(|w| w.railway.trains[0].schedule.clone()).unwrap(),
                         Some(two_stops()),
@@ -1799,7 +1808,10 @@ mod tests {
                     // Dropped: a click no longer takes the schedule back.
                     s.act(7, None);
                     s.action_bars.clear();
-                    super::super::controls::click(&mut s.level(), 7, at, false);
+                    {
+                        let player = s.level().host.player(7).unwrap();
+                        super::super::controls::click(&mut s.level(), player, at, false);
+                    }
                     assert!(s.action_bars.is_empty());
                     assert_eq!(
                         with_world(|w| w.railway.trains[0].schedule.clone()).unwrap(),
@@ -1808,7 +1820,10 @@ mod tests {
                     // Registering again brings it back.
                     register_addon_conductor("condtest:panic_update", always_valid, None).unwrap();
                     s.action_bars.clear();
-                    super::super::controls::click(&mut s.level(), 7, at, false);
+                    {
+                        let player = s.level().host.player(7).unwrap();
+                        super::super::controls::click(&mut s.level(), player, at, false);
+                    }
                     assert!(
                         format!("{:?}", s.action_bars)
                             .contains("create.schedule.removed_from_train")

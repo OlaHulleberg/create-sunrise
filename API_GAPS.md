@@ -402,6 +402,12 @@ API, and remove it once the API has it and the port uses it.
   drop, which the host only does where another kind of block stands at the tick's end. A block entity's
   `set_keep_contents(true)` can't be read back either, so another mod's block that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
+- **A decorated pot's block entity**: `block_entity` answers `None` at a standing `minecraft:decorated_pot` (Dev `814d486`; 12
+  other vanilla kinds tried in the same cell, chest to banner, answer with theirs, and `/data get block` shows the pot's). The
+  pot's item is reached through the `ITEMS` capability, so a structure carries that. Its sherds are not reached, so a pot
+  that rode lands plain, and drops as a plain one. Create carries the whole block entity
+  ([`Contraption.java:707`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L707)).
+  Asked in sunrise-org/sunrise#8519.
 - **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
   `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and
   data read as nothing). Create's crafter, ejector and deployer are no `Clearable`, or clear their filter only, so they
