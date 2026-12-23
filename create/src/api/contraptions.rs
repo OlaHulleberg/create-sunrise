@@ -1,5 +1,7 @@
 //! Create's contraptions, for other mods.
 
+pub mod hinge;
+
 use crate::glue::addon_calls::Role;
 use crate::glue::contraptions::addon;
 use crate::platform::{
@@ -166,9 +168,10 @@ fn validate(item: &str) -> Result<(), ContraptionUseError> {
     Ok(())
 }
 
-/// The game's registrations start anew: no addon item use is registered yet.
+/// The game's registrations start anew: no addon item use or hinge is registered yet.
 pub(crate) fn reset() {
     USES.write().unwrap_or_else(|e| e.into_inner()).clear();
+    hinge::reset();
 }
 
 pub(crate) fn use_callback(item: &str) -> Option<ContraptionUseFn> {

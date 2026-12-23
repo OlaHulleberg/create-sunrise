@@ -22,6 +22,7 @@ pub mod display;
 pub(crate) mod drawn;
 pub(crate) mod drops;
 pub mod entity_data;
+pub mod entityless;
 pub mod equipment;
 pub mod fluids;
 pub mod gauges;
@@ -633,6 +634,7 @@ fn column_loaded(chunk: [i32; 2]) -> bool {
 pub fn forget_columns() {
     COLUMNS.with_borrow_mut(HashSet::clear);
     told::forget();
+    entityless::forget();
     BROKEN.with_borrow_mut(HashMap::clear);
     kinetics::forget_all_written();
 }

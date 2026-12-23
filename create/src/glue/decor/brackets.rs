@@ -91,6 +91,13 @@ pub(crate) fn is_registered_bracket(id: &str) -> bool {
     item_bracket(id).is_some()
 }
 
+/// Whether bracket block `id` has a number in `BracketBlock::Other`.
+#[cfg(test)]
+pub(super) fn is_remembered(id: &str) -> bool {
+    let others = OTHERS.read().unwrap_or_else(|e| e.into_inner());
+    others.iter().any(|(o, _)| o == id)
+}
+
 /// Whether item `id` is a bracket's (`AllItemTags.INVALID_FOR_TRACK_PAVING`, which Create's
 /// brackets and other mods' bracket items carry).
 pub(crate) fn is_bracket_item(id: &str) -> bool {

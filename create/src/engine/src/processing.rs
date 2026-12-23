@@ -23,6 +23,63 @@ pub struct Recipe {
     pub time: i32,
 }
 
+/// What the files of a recipe type may hold (`ProcessingRecipe.getMaxInputCount` and its likes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub inputs: usize,
+    pub outputs: usize,
+    pub fluid_inputs: usize,
+    pub fluid_outputs: usize,
+    /// `canSpecifyDuration`.
+    pub duration: bool,
+    /// `canRequireHeat`.
+    pub heat: bool,
+}
+
+impl Limits {
+    /// Those of Create's own types of items alone.
+    pub fn of_create(kind: &str) -> Option<Limits> {
+        let (inputs, outputs, duration) = match kind.strip_prefix("create:")? {
+            "crushing" => (1, 7, true),
+            "milling" | "cutting" => (1, 4, true),
+            "pressing" => (1, 2, false),
+            "splashing" | "haunting" => (1, 12, false),
+            "sandpaper_polishing" => (1, 1, false),
+            "deploying" | "item_application" => (2, 4, false),
+            _ => return None,
+        };
+        Some(Limits {
+            inputs,
+            outputs,
+            duration,
+            ..Limits::default()
+        })
+    }
+
+    /// `ProcessingRecipe.validate`: what keeps a file that holds `used` from loading. A file
+    /// with a duration or a heat has it `true`.
+    pub fn errors(&self, used: &Limits) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (what, used, most) in [
+            ("item inputs", used.inputs, self.inputs),
+            ("item outputs", used.outputs, self.outputs),
+            ("fluid inputs", used.fluid_inputs, self.fluid_inputs),
+            ("fluid outputs", used.fluid_outputs, self.fluid_outputs),
+        ] {
+            if used > most {
+                errors.push(format!("more {what} ({used}) than supported ({most})"));
+            }
+        }
+        if used.duration && !self.duration {
+            errors.push("a duration, which has no impact on this type of recipe".into());
+        }
+        if used.heat && !self.heat {
+            errors.push("a heat condition, which has no impact on this type of recipe".into());
+        }
+        errors
+    }
+}
+
 /// The recipes of one type, indexed by the items their first ingredient takes.
 #[derive(Clone, Debug, Default)]
 pub struct Book {
@@ -89,19 +146,22 @@ impl Rng {
     }
 }
 
+/// `ProcessingOutput.rollOutput`: how many of `count` are made, each by `chance`, `next` a random
+/// number in 0..1.
+pub fn rolled_count(count: u32, chance: f32, mut next: impl FnMut() -> f32) -> u32 {
+    if chance >= 1.0 {
+        return count;
+    }
+    (0..count).filter(|_| next() <= chance).count() as u32
+}
+
 /// `ProcessingRecipe.rollResults`: each output's count, less one for each roll above its chance.
 pub fn roll(recipe: &Recipe, rng: &mut Rng) -> Vec<(String, u8)> {
     recipe
         .results
         .iter()
         .filter_map(|o| {
-            let count = if o.chance < 1.0 {
-                (0..o.count)
-                    .filter(|_| rng.next_float() <= o.chance)
-                    .count() as u8
-            } else {
-                o.count
-            };
+            let count = rolled_count(o.count.into(), o.chance, || rng.next_float()) as u8;
             (count > 0).then(|| (o.item.clone(), count))
         })
         .collect()
@@ -279,6 +339,36 @@ pub fn add_to_list(list: &mut Vec<Stack>, mut stack: Stack, max: &impl Fn(&str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_over_its_types_limits_says_each_reason() {
+        let pressing = Limits::of_create("create:pressing").unwrap();
+        let used = Limits {
+            inputs: 1,
+            outputs: 2,
+            ..Limits::default()
+        };
+        assert!(pressing.errors(&used).is_empty());
+        let over = Limits {
+            inputs: 2,
+            outputs: 3,
+            fluid_inputs: 1,
+            fluid_outputs: 1,
+            duration: true,
+            heat: true,
+        };
+        assert_eq!(pressing.errors(&over).len(), 6);
+        assert_eq!(over.errors(&over), Vec::<String>::new());
+        assert!(
+            !Limits::of_create("create:cutting")
+                .unwrap()
+                .errors(&over)
+                .iter()
+                .any(|e| e.contains("duration"))
+        );
+        assert_eq!(Limits::of_create("create:mixing"), None);
+        assert_eq!(Limits::of_create("mymod:pressing"), None);
+    }
 
     #[test]
     fn an_applied_inventory_keeps_its_results_after_the_input_slot() {

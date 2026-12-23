@@ -62,6 +62,77 @@ Not played: a gantry in the review, an addon's breaker, a save and reload in the
 
 Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1778 and 4 (8 ignored), engine 2146 and 1, create-data 77, create-fuzz 173 and 1.
 
+## Walking over the gaps of a train, coming back to it, and falls on fast lifts (branch `fix/riders-slopes`, #1228, #1317, #1263), in game on Dev `814d486`
+
+The causes, each logged on both sides first:
+
+- **#1228.** Nobody is carried in the air, as in Create, which carries only who stands on a surface (`ContraptionCollider.collideEntities`, `surfaceCollision`). A train goes up to 1.4 blocks a tick and a step is 0.2, so over the one block between
+  two carriages a walker was left behind by the train. Who walks by the keys off a carriage's edge now goes on with it, but only where the next carriage's floor is within a block, their own carriage's floor is under them, or its ladder is beside them (`contact::take_over`). In Create they fall there. Off its side, off the train's end, and off a piston or gantry they fall as before.
+  A ladder on the train lost its player on slopes for the same reason: between two rungs they were in the air.
+- **#1317, coming back to a train.** Three things in the tick the server lets go of them. The client neither held them in their place nor let the carriage carry them; the slope's climb stayed with them as speed of their own; and the next carriage
+  pushed them while they were still being put.
+- **#1317, seats.** A player on a seat block was left out as the train was assembled, on purpose, and nobody was seated again as it was taken apart. Create does both, for players too (`Contraption.moveSeat`, `addPassengersToWorld`).
+  Killed just after, the railway is newer than the player's own file, which Create can't have, as it loads both from one save. A server dropped the train's saved seat after 40 ticks, before anybody could have joined; it now keeps it for their
+  login, if they are where it stood. If the train is taken apart while they are away, they are on the ground under it, as on main. Who sat on a train that became blocks sits on the seat block; before, they were put on the ground beside the rails. The seat waits until their client has loaded: seated sooner, it doesn't show them so.
+- **#1317, 4 to 12 health on an elevator going down at 256 rpm with freezes.** The server spares a rider's fall once it has had them stand on the lift for five ticks, as their client says too. A client frozen as the lift sets off says nothing, and
+  its first move after it was one fall of 14 blocks. A server that was frozen makes up for its ticks at once, in which no client can say anything either, and they counted as ticks off the lift. Now a tick without a word or a move changes nothing for who
+  stands there. Who falls moves, so a fall onto a lift still hurts.
+- **#1263, hangs of about five seconds.** The client takes its rider the train's whole way at once, 69 blocks along and 16 down in one case. A sweep through the world goes down first and then sideways, so the ground beside the track stopped them
+  2.8 blocks down and left them 13 blocks above their carriage. Over more than a tick of a slope or a bend they are now put where the train has them, if no block is there (`contact::take_along`). Create's carriages collide tick by tick and have no such way.
+  On the way back to its place the server's player could also be run over by the train, seen once (`run_over`, 20 damage). A train spares whom their client has on it now.
+
+Survival, 20 health, no effects. "Server" is a dedicated server with a joined client. Freezes are SIGSTOP of the game and the server for 0.15 to 1.2 s. The first table is of the last build, side by side with main `969aa7ef`, at load 2 to 17 on 14 cores:
+
+| Scene | Main | Fix |
+| --- | --- | --- |
+| Walking, stopping and turning along a train on slopes and bends, server | 10 of 38 lost | 4 of 38 |
+| The same, single player | 10 of 38 | 5 of 38 |
+| Sprinting and jumping on it as it goes into a bend, both | 4 of 4 lost | 4 of 4 |
+| Two players walking on one train at once, server | 3 of 16 lost | 1 of 16 |
+| Climbing the train's ladder on the way down a slope, both | 6 of 6 fell to their death | 0 of 6 |
+| Walked off the side of a train at 0.94 a tick, 10 blocks down, both | 6 damage, 6 of 6 | 6 damage four times, 5 twice |
+| Walked off the end of its last carriage, both | carried on for 0 ticks, 6 of 6 | 0 ticks, 6 of 6 |
+| Walked off a piston at 64 rpm, 13 blocks down, both | 10 damage, 4 of 4 | 10 damage, 4 of 4 |
+| Walked off a gantry at 64 rpm, 14 blocks down, both | 12, 12 | 12, 11 |
+
+The 5 damage off the side: the server spared the fall for one tick more, by when its tick came. They were carried on for 0 ticks there too.
+
+This table is of the builds before the rule for walkers was narrowed, with main `dd018ce4`, and was not played again. In it nobody walks on a train. Lost, hurt or off their place, which is by more than half a block:
+
+| Scene | Main | Fix |
+| --- | --- | --- |
+| Left a moving train and came back while both froze five times, server | 3 of 14 off by 0.8 to 1.5 | 3 of 112: one 16 blocks back, two off the train |
+| The same with the game frozen, single player | 3 of 14 off by 0.6 to 2.1 | 0 of 14 |
+| Stood on a train on slopes and bends, both frozen, server | 0 of 16 off | 0 of 16 |
+| The same with the game frozen, single player | 0 of 8 off | 0 of 8 |
+| The same, no freezes, server | 0 of 4 | 0 of 4 |
+| Came back to a bearing at 4 rpm, server, 9 rounds quiet and 12 with freezes | 0 of 21 off | 0 of 21 |
+| Sat on a seat block, train assembled, killed 0.3 or 3 s later, both | 6 of 6 back standing | 0 of 8 |
+| Sat on a train, taken apart, killed 0.3 or 3 s later, both | 6 of 6 on the ground beside it | 0 of 8, all on the seat block |
+| Elevator down at 256 rpm, both frozen, server | 2 of 21 hurt by 11 or 12 | 0 of 26 |
+| All other lifts, pistons and gantries at 256 rpm, frozen, both modes | not played | 0 of 98 |
+| Fell 12 blocks: off a platform as it docked, off it on its way, onto a moving one, both | | 9 damage, 18 of 18 |
+| Stood on a train, the game hanging three times for 4.5 to 5.5 s, server | 10 of 24 not in place: 4 kicked, 3 left behind, 3 slid 4 to 13 blocks | 3 of 24, all kicked |
+| The same, single player | 0 of 8 | 0 of 8 |
+| Docked over the platform's edge against a door, a trapdoor or a wall at 256 rpm, both | | near side, 12 of 12 |
+| Holding a world's ladder beside a lift going down at 32 and 256 rpm, server | | held, 4 of 4 |
+| Another player walks through a rider on a lift at 256 rpm, server | | 3 of 3, stuck for 0.03 s at most |
+
+Most of the gain is on their own carriage, not at the gap. By the log of each ride, main lost 8 walkers who came off their own carriage's floor for a moment, mostly at a step or a half-high block, and this branch none. At the gaps, mostly in bends and on slopes, main lost 8 and this branch 7: they stopped in one, stepped off a corner as the next carriage swung aside,
+or slid down between the two. The others walked off the end or the side of the train (4 and 2) or jumped (4 and 4). Walkers vary from run to run. The wider rule before this one, which took on everybody who walked off any edge, lost 6 of 74 in the rides played with both, without the jumps, against 9 of 74 now. That was at another time and is within the spread.
+
+**As in Create, and left so:** who stops in the middle of a gap falls through it; a slope lifts a walker onto a block that stands in their way (`collideMany` with `maxUpStep`).
+
+**Not changed:**
+
+- #1263, the kick: 3 of 24, all "floating too long". The server had the rider's last move come in one tick with another, just after a slope, so the footing under them was out of its reach and it counted on through the hang. A mod can't set that count back; Create does (`API_GAPS.md`, sunrise#5073).
+- After such a hang on a slope the server counts a fall for the way down: 1 to 6 health in 6 of 24 rides, 1 to 12 in 6 of 24 on main.
+- Who comes back while the game and the server keep freezing can still lose their place: the server refuses their moves, and the client gives up after 40 on purpose, as they would be kicked. That was so in the two of the 3 in 112 that were read. It is no work of the hang fix: 1 of 56 were lost before it and 2 of 56 after, 1 and 0 of 28 side by side.
+- Not seen again: 1 or 2 health lost on a train without a cause, rounds that began at 17 or 19.5 health, 19 of 20 health after a train was taken apart and the game killed, and "in wall" on a lift going up. Two players on one lift for minutes were not played.
+- Not played: walking off a bearing or a cart's contraption. The rule asks for a train's carriage, as for pistons and gantries.
+
+In the second table the return rows add up two or more builds of this branch. The seats, the bearing and the quiet returns were played before the last two changes. Of the hangs, 16 of 24 are of the last of those builds and 8 of the one before it, which differs only in whom a train hurts; 10 more rides on that one, not in the table, ended in 2 kicks and the one run over.
+
 ## Clicks on a train's blocks, and a pot's item (branch `fix/train-clicks`, #975), in game on Dev `814d486`
 
 On main no block of a carriage but seats, storage, train controls and conductors answered a click. Played in survival with 20 health, in single player and on a dedicated server with a joined client, on a train of two carriages, with
@@ -110,6 +181,77 @@ station opens the ones it controls, they shut as the train leaves, also over a s
 and work by hand. Sliding and double doors taken along open by a bearing and a cart assembler do the same and land as they were. A second client sees,
 is stopped by and clicks the train's doors and a bearing's. Not played: elevators, a turning bearing, a rolling cart. Jumping on a driving train still
 leaves the rider on the rails (single player), with solid stone for doors too.
+## Addon hinges (branch `feat/addon-servo-controller`), in game on Dev `814d486`
+
+Played with a throwaway addon (`hingeprobe:motor` and `hingeprobe:kinetic`, in `/work/.tmp/opencode/hinge-probe`) in
+single-player creative on a private display (`run-local.sh`). `motor` registered as a hinge first and then a kinetic
+part (`hinge::register` twice: `Ok`, second no-op; `kinetics::register_part`: `Ok`); `kinetic` registered its kinetic
+part first and then as a hinge (`Ok`, `Ok`). Invalid `hingeprobe:bad id` returned `InvalidId` and `create:shaft`
+returned `ReservedNamespace`. The probe called the API from `level_tick_post`, read `hinge::state`, the block
+entity's data and `/data get block`, and read the synced `Contraption` and kinetic speed through the client host.
+Both blocks kept their own `Own` data and reported kinetic speed 16.0 from the server (`kinetics::speed`) and the
+client (`kinetics::client::speed`); the primary turned at the requested 10 rpm (3 degrees a tick), not at its
+kinetic part's 16 rpm.
+
+| Case | Result |
+| --- | --- |
+| assemble primary facing up with glued casing, shaft and glass | `Ok`; the three blocks left the world; `state` `{assembled:true, angle:0, stalled:false}`; `Contraption` Rev 1, Angle 0, Rpm 0; `/data get` showed `HingeContraption` with `hinge {facing:1, rpm:0}`, `turn`, the three block states and glue beside `Own:42`, `KineticState`, `Speeds` and `create:part`; a second `assemble` returned `AlreadyAssembled` |
+| `turn_to(90, 10)` | `Ok`; one client update (Rev 1 -> 2; raw `Angle 0, Since 21, Rpm 10, Limit 90`) and no further Rev while the server state advanced 3 degrees a tick (0, 3, ..., 15); the client's read of `Contraption` gave displayed angles 6, 9, 12, ... with Rev 2 held |
+| mid-turn `turn_to(-30, 20)` at 15 degrees (tick 26) | `Ok`; one update (Rev 2 -> 3; raw `Angle 15, Since 26, Rpm -20, Limit 45`); server advanced -6 degrees a tick to -30 with Rev 3 held; client displayed 3, -3, -9, ..., -30; on arrival no-op `turn_to(-30, 20)` and `turn_to(-30, 5)` left Rev 3 unchanged |
+| `turn_to(170, 30)` from -30 | `Ok`; signed speed -30 rpm, Limit 160 (the short way through -180); server states -39 ... -174, 177, 170; Rev 3 -> 4 only; no further updates on arrival |
+| `turn_to(90, 0)` at 170 | `Ok`; `Rpm 0`, `Limit 80`; state held at 170.000 for 5 ticks with Rev 5 unchanged; `turn_to(90, 30)` then set Rpm -30, Limit 80 and reached 90 (Rev 6) |
+| `turn_to(45, 15)` then no-op at 45 | reached 45 (Rev 7), repeated `turn_to(45, 15)` left Rev 7; held 5 ticks; `disassemble` returned `true`, state unassembled, client primary status none; landed casing at `[0,201,8]`, shaft `axis=z` at `[0,202,8]`, glass at `[0,201,7]` (quarter turned) |
+| refusals | empty front returned `Refused(Empty)` with no `LastException`; obsidian front returned `Refused(Unmovable { pos:[8,201,8], block: Some("minecraft:obsidian") })` and `LastException` key `unmovableBlock`; replacing it with casing assembled (`Ok`, exception cleared), disassembled `true`; stone calls returned `NotRegistered`/`false`/`None`; unassembled turn returned `NotAssembled`; NaN angle returned `InvalidAngle`; -1 rpm returned `InvalidSpeed` |
+| reassemble after disassemble, then remove the block while turning | reassembled `Ok`; `turn_to(120, 10)`; at live 57 degrees `/setblock 0 200 8 minecraft:air` made `state` `None` and the client's status none; the structure landed once at the nearest quarter (casing `[0,201,8]`, shaft `axis=x` `[0,202,8]`, glass `[-1,201,8]`) with no duplicates after five more ticks |
+| secondary hinge (`kinetic`, facing west) | assembled `Ok`, `turn_to(30, 10)` one update (Rev 11 -> 12; `Rpm 10, Limit 30`), reached and held 30, no-op at 30 left Rev 12; server and client kinetic speed 16.0 |
+| actor stall | drill in front, obsidian walls at both sides, `turn_to(180, 8)`; server stalled at 50.400 degrees (tick 142) with state `stalled:true`, raw `Rpm 0, Limit 129.6` and one draw update (Rev 16); angle stayed 50.400 and Rev 16 for 250 ticks (walls cleared at tick 152; the drill's breaking countdown kept it stalled until tick 393); it resumed at 50.400 with Rev 17 and `Rpm 8`, advanced 2.4 degrees a tick to 180 (tick 447) and reported `stalled:false` |
+| save, quit, reopen same world | primary was saved mid-turn (`turn_to(90, 1)`: raw `Rpm 1, Limit 90`; `HingeContraption` `hinge {facing:1, rpm:1}`, `SequencedLimit: 90`, `turn` at tick 449) and secondary held at 30 (`hinge {facing:4, rpm:10}`, `SequencedLimit: 30`). On reopen both were `assembled:true` with `Own:42`/`7`, `HingeContraption`, `Contraption`, `KineticState`, `Speeds` and kinetic speed 16.0 on server and client; primary resumed from 7.2 degrees at 0.3 degrees a tick to 90 at tick 296 with one Rev 3 and no per-tick sends, then `disassemble` returned `true` and landed quarter-turned (`[0,201,7]` glass, `[0,202,8]` shaft `axis=z`); secondary stayed at 30.000; removing its block made state `None` and landed it (casing `[-7,200,8]`, glass `[-7,200,9]`), with no duplicates after five ticks |
+| client sync | client `Contraption` read on both blocks matched server raw fields (Rev and interpolation fields); displayed angles from the client's `Contraption` advanced smoothly between Rev changes, and went to none when a block was removed; `kinetics::client::speed` read 16.0 on both blocks |
+
+Not played in game (covered by tests): `Busy`, `WorldClosed`, `NotLoaded`, unloaded-block state `None`, the
+`TooLarge`/`Unloaded`/`PistonMoving` refusal kinds, malformed `HingeContraption` skip and column-waiting restore,
+conflicting-role registrations (only invalid id/reserved namespace checked in game), the dedicated-server path,
+and rendering pixels beyond the client data the renderer reads. The probe and logs are
+`/work/.tmp/opencode/hinge-probe` and `/work/.tmp/opencode/hinge-probe-run/{fresh,reopen}.log`.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1787 unit tests and 4 doctests (8 ignored); engine fmt/clippy/test — 2146 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
+## Addon recipe types, conversions and deployer search (branch `feat/addon-recipe-types`), in game on Dev `814d486`
+
+Played with a throwaway addon (`recipesprobe`, in `/work/.tmp/opencode/recipe-probe`) in single-player creative on a
+private display (`run-local.sh`). It registered `recipesprobe:magnetizing` twice (first `Ok(())`, then with limits one
+item input, two outputs and a duration `Ok(())`), `recipesprobe:soaking` with fluids and heat `Ok(())`, and
+`recipesprobe:board` `Ok(())`; `"Bad Id"` returned `InvalidId` and `"create:magnetizing"` `ReservedNamespace`.
+`register_conversion` returned `Ok(())`, refused invalid id/source type with `InvalidId` and `"create:board_conversion"`
+with `ReservedNamespace`; `register_deployer_search` returned `Ok(())`, refused `"Bad Id"` with `InvalidId` and
+`"create:search"` with `ReservedNamespace`. Data files under `data/recipesprobe/recipe/` supplied one valid recipe per
+type plus over-limit, zero-chance and unknown-result files. The prepared log is
+`/work/.tmp/opencode/recipe-probe-run/fresh.log` (client log `fresh-client.log`); the probe read recipe data through
+`recipes::recipes`/`find`/`roll`/`FluidIngredient::test` and the machines' block data through `/data get block`.
+
+| Case | Result |
+| --- | --- |
+| own recipe type files at load | four `recipesprobe:magnetizing` files were under `data/recipesprobe/recipe/`; `recipes::recipes("recipesprobe:magnetizing")` gave only `recipesprobe:magnetize`. The log warned `recipesprobe:bad_over` had 2 item inputs over the limit 1; the zero-chance and unknown-result files were left out. `find` on an iron ingot returned `recipesprobe:magnetize`, type `recipesprobe:magnetizing`, time 20, with the file's own `field_strength: 3` in `json` |
+| `roll` 40 times | every call returned a gold ingot count 1; the 0.5-chance redstone came out in 18 of 40 calls (count 1 each), examples with and without it in the log, and each call rolled again |
+| fluid and heat type | `recipesprobe:soaking` loaded only `recipesprobe:soak` with heat `Heated`, item ingredient `minecraft:iron_ingot`, fluid ingredient `minecraft:water` 250 mB, fluid result water 10 mB and `own_field` in `json`; its `test` answered true for 250 mB water, false for 249 mB and false for 250 mB lava |
+| converted cutting recipe | the conversion callback was asked once for `recipesprobe:board` (its `own_field` seen). A saw at 64 rpm took an apple summoned on it (tick 20: inventory held the apple, `ProcessingTime` 17.33 of 20) and by tick 60/140 an item entity `minecraft:gold_nugget` count 2 lay within 10 blocks of the saw, with no apple item entity left: the converted `create:cutting` recipe ran |
+| converted deploying recipe | a deployer holding 5 sticks over a depot with a summoned apple processed it by tick 60: the depot held `minecraft:gold_ingot` count 1 and the deployer still held 5 sticks (`keep_held_item: true`), apple gone |
+| search equal priority | the callback answered `DeployerRecipe` priority 50 (equal to the converted deploying recipe's 50) with one diamond; it was ignored, the depot held `minecraft:gold_ingot` count 1 and the deployer kept 5 sticks |
+| search higher priority | the callback answered priority 51 with two diamonds; the depot held `minecraft:diamond` count 2 and the deployer's 5 sticks became 4 (not `keep_held`) |
+| search cancel | the callback answered `DeployerAnswer::Cancel`; the apple stayed on the depot, nothing was made, and the deployer kept its 5 sticks |
+
+Not played in game (covered by tests): a conversion callback panicking (its made recipes lost and registration dropped),
+a deployer search panicking (dropped, Create's own recipe stands), `_manual_only` source recipes left out, result
+component data kept through conversion, offer results with a chance and more than four results, an actual `/reload`
+command (the load path is run twice through `tags_updated`), and the dedicated-server path.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1800 unit tests and 5 doctests (8 ignored); engine fmt/clippy/test — 2158 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
 
 ## Item use on every moving block (branch `fix/contraption-use`, after #1386), in game on Dev `814d486`
 
@@ -16373,3 +16515,66 @@ player and on a server with a joined client: 32 piston docks with real pumps, on
 own-kind tanks out and in, a refusing filter, two tanks with the first full or holding another fluid, over-capacity,
 output-only and input-only tanks, a standing creative tank. Every amount was the same as on main, and so was the number of
 filter calls (517). Not played again: carts, trains, saving while docked.
+
+**Stock links and networks** (batch 3 of #1363, against main `969aa7ef`). Survival, in single player and on a server with a joined
+client, on both builds unless said:
+
+- **The last link** (server). Kari owns and locks a network, and its only link is broken. A link Bob had tuned to it was still locked by Kari on
+  main; now it is Bob's and unlocked. A link in an unloaded column keeps the network until it is broken too.
+- **Orders and a shop.** A requester takes 3 iron of 40, a shop sells 2 iron for 3 diamonds, and an order at the ticker takes 4 (server). The
+  payment and the lock were kept over a restart and paid out once. The same as on main, and in a world made by 0.2.7 (server).
+- **Rides** (server). Links, a gauge with two panels, a ticker holding 7 diamonds and a requester rode a bearing (killed with `kill -9`
+  while riding, and opened again), a cart and a train: all landed with their data, nothing dropped or doubled. The train was not
+  played on main. In single player a link on a bearing, with the `kill -9`.
+- **`/clone`** of a ticker holding diamonds, replaced or landed on: paid out once, on main too.
+- **A world of 0.2.0.** Two links, a requester, three chassis and two bogeys had no block entity on main; each got one as the world
+  opened. The network kept its owner and lock. The requester opens empty: 0.2.0 never saved its order. Two networks naming one lost
+  link both kept their owner and lock over a restart and until the link was placed again (server).
+- **What clients are sent** at a save for a gauge with an open order: a unit test only. All packets beside a clocked requester were counted
+  through a proxy too, but 2,900 to 3,600 in 10 s with and without the gauge is too noisy to tell.
+
+Played again after a review, with main `b4da1fe1` merged, on a server with two players online and in single player. "At first" is
+this change before the review:
+
+- **Two carts take a link from the same place.** Both rides are counted. One lands and its link is broken; the other keeps the network
+  with its owner and lock, also over a restart (single player: `kill -9`), until its own link is broken, as on main. At first the
+  network ended with the link that had landed, and the other came back without an owner. A link that can't land leaves its place, and another link of the network
+  set there and broken frees that place and no other.
+- **`/clone … move` of the last link to the Nether and back.** Owner and lock stay; broken there, the network ends. The same on main; at first they were lost.
+- **Portals.** A train with the last link through a Nether portal, taken apart and put together there, and back; a cart with one into the
+  Nether. Owner and lock stay all the way, and the network ends with the link.
+- **An explosion** and **a schematicannon** printing stone over the last link end the network. A turned link printed over the link keeps it. **A piston**
+  can't push a link; with its support pushed away the link stays, and so does the network.
+- **By hand.** A requester takes 3 iron of 40, then the last link is broken: the network is gone. With both
+  players online (server), Bob then places a link tuned to it: the network is his and unlocked.
+- **`/clone`** with a save sent at once keeps the network; another network's link cloned over the last link ends it (server, one player).
+- **A repaired 0.2.0 block** (server, one player). The player goes away at once after coming to the chunk: repaired again at the next visit
+  2 of 2 times at first, 0 of 2 now.
+
+Not played: the outline of a repaired link with a tuned link in hand, a chassis whose range was set in 0.2.0 (unit test only), how long
+the look through a loading column takes.
+
+**What a schematic print keeps** (#1105, #1067, #1285, #864, #1023). Survival and creative, single player and a server
+with a joined client. A scene with every block below was saved with the schematic and quill by clicks, printed by four
+cannons (plain, turned, mirrored, both) and by the creative tool, then killed and reopened: ejector, valve handle, steam
+engine, stock link, ticker and requester, chain conveyors, a fluid tank and a creative one with their windows hidden by a
+wrench, arm, display link, crafters, lectern with a controller, water wheel, station, signal, observer, bracketed shaft.
+316 of 316 checks in each mode; main (`969aa7ef`) fails 288 of them in single player. The chests paid each block once, and
+one bracket and one linked controller; main leaves the bracket unpaid and unprinted.
+
+- **A 0.2.7 world** with an arm, a frogport, a postbox and their `/clone`s opened with their targets right, was cloned
+  again and reopened. The 0.2.7 server's own schematic file printed the arm's points, turned and mirrored, and on the
+  server the printed arm moved items to its output.
+- **A throwaway addon** (not committed): its scroll value and its edge point's pick were printed plain, turned and
+  mirrored; a block it didn't register kept nothing.
+- **A hostile file** with stacks, payments, an owner, a lock, fluid and packages in and beside each setting printed the
+  settings alone, and what broke out was what was paid.
+- **The worldshaper** picked a lit blaze burner, which has no item, on main and doesn't now.
+- **`/setblock` of a ticker facing another way** keeps its contents, and so does the game's own chest.
+- **A 0.2.7 curve** and its `/clone` opened right, were cloned again and reopened, in both modes; breaking one copy's end
+  left the others.
+- **The symmetry wand** copied stone and not fire, on main and now (single player, survival and creative). **A toolbox**
+  in reach gave its diamond block to a pick and nothing for a lit blaze burner.
+
+Not played: a printed station or signal with a train on it, an ejector's throw after a print, a Java client's own file
+(unit tests), another mod's bracket.

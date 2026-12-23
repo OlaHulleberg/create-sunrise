@@ -2527,8 +2527,6 @@ fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         chain_status(lv, player, "create.chain_conveyor.selection_cleared", false);
         return;
     }
-    let diff = [0, 1, 2].map(|i| f64::from(pos[i] - first[i]));
-    let d2: f64 = diff.iter().map(|v| v * v).sum();
     let fail = |lv: &mut ServerLevel<'_>, key: &str| {
         chain_status(lv, player, key, true);
         let at = pos.map(|v| f64::from(v) + 0.5);
@@ -2542,18 +2540,9 @@ fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
             None,
         );
     };
-    if d2 >= MAX_CHAIN_LENGTH * MAX_CHAIN_LENGTH {
-        return fail(lv, "create.chain_conveyor.too_far");
-    }
-    if d2 < 2.5 * 2.5 {
-        return fail(lv, "create.chain_conveyor.too_close");
-    }
-    let horizontal = (diff[0] * diff[0] + diff[2] * diff[2]).sqrt() - 1.5;
-    if horizontal <= 0.0 {
-        return fail(lv, "create.chain_conveyor.cannot_connect_vertically");
-    }
-    if diff[1].abs() / horizontal > 1.0 {
-        return fail(lv, "create.chain_conveyor.too_steep");
+    let diff = [0, 1, 2].map(|i| pos[i].wrapping_sub(first[i]));
+    if let Some(key) = chain::refused(diff) {
+        return fail(lv, key);
     }
     let (target, joined) = with(dim, |pk| {
         let back = [first[0] - pos[0], first[1] - pos[1], first[2] - pos[2]];
@@ -2604,9 +2593,8 @@ fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     );
 }
 
-/// `maxChainConveyorLength` and `maxChainConveyorConnections` (Create's defaults).
-const MAX_CHAIN_LENGTH: f64 = 32.0;
-const MAX_CHAIN_CONNECTIONS: usize = 4;
+const MAX_CHAIN_LENGTH: f64 = chain::MAX_LENGTH;
+const MAX_CHAIN_CONNECTIONS: usize = chain::MAX_CONNECTIONS;
 
 /// `ChainConveyorConnectionHandler`'s connection (the chain item's, after its checks; the
 /// command's, with none) or its removal.
@@ -3355,6 +3343,24 @@ fn own_data(lv: &ServerLevel<'_>, inside: &dyn Fn(&[i32; 3]) -> bool) -> Option<
         ("conveyors".into(), Tag::List(conveyors)),
     ]))
 }
+
+/// What a print turned by `turn` keeps of what a chain conveyor saved
+/// (`ChainConveyorBlockEntity.writeSafe`, `transform`).
+pub(crate) fn printed_chains(saved: &Tag, turn: create_engine::printed::Turn) -> Tag {
+    let all = match saved {
+        Tag::List(l) => l.first(),
+        _ => None,
+    };
+    let connections = match all {
+        Some(Tag::Compound(c)) => ints(c.get(&CONNECTIONS.into())),
+        _ => Vec::new(),
+    };
+    let kept = chain::printed(connections.as_chunks::<3>().0).into_iter();
+    let kept = kept.flat_map(|c| turn.offset(c)).collect();
+    Tag::List(vec![Tag::compound([(CONNECTIONS, Tag::IntArray(kept))])])
+}
+
+const CONNECTIONS: &str = "Connections";
 
 pub fn ints(t: Option<&Tag>) -> Vec<i32> {
     match t {

@@ -16,7 +16,7 @@ use create_engine::decor::{Bracket, BracketBlock, BracketKind};
 use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 
-const BRACKET: &str = "BracketState";
+pub(crate) const BRACKET: &str = "BracketState";
 /// Another mod's bracket's block id, in a saved or carried bracket.
 pub(super) const BLOCK: &str = "Block";
 const PLACARD: &str = "PlacardItem";
@@ -70,6 +70,34 @@ pub(super) fn saved_block(wooden: bool, id: Option<&Tag>) -> Option<BracketBlock
     }
 }
 
+fn bracket_tag(b: Bracket) -> Compound {
+    let wooden = b.block == BracketBlock::Wooden;
+    let mut c = Compound::from([
+        ("Wooden".into(), Tag::Byte(i8::from(wooden))),
+        ("Facing".into(), Tag::Int(b.facing.index())),
+        ("AlongFirst".into(), Tag::Byte(i8::from(b.along_first))),
+        ("Kind".into(), Tag::Int(bracket_kind(b.kind))),
+    ]);
+    if let BracketBlock::Other(_) = b.block
+        && let Some(id) = super::brackets::bracket_id(b.block)
+    {
+        c.insert(BLOCK.into(), Tag::String(id.as_str().into()));
+    }
+    c
+}
+
+/// What [`bracket_tag`] wrote.
+fn bracket_in(c: &Compound) -> Option<Bracket> {
+    let int = |k: &str| match c.get(&k.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let flag = |k: &str| matches!(c.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
+    let block = saved_block(flag("Wooden"), c.get(&BLOCK.into()))?;
+    let along_first = flag("AlongFirst");
+    Some(bracket_of(block, int("Facing"), along_first, int("Kind")))
+}
+
 /// `BracketedBlockEntityBehaviour.write`, `PlacardBlockEntity.write`,
 /// `ClipboardBlockEntity.write`, `CreativeCrateBlockEntity`'s filter and the hatch's
 /// `FilteringBehaviour.write` of column `chunk`.
@@ -81,23 +109,9 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
             return;
         };
         for (p, b) in d.brackets.iter().filter(|(p, _)| inside(p)) {
-            let mut c = Compound::from([
-                (
-                    "Wooden".into(),
-                    Tag::Byte(i8::from(b.block == BracketBlock::Wooden)),
-                ),
-                ("Facing".into(), Tag::Int(b.facing.index())),
-                ("AlongFirst".into(), Tag::Byte(i8::from(b.along_first))),
-                ("Kind".into(), Tag::Int(bracket_kind(b.kind))),
-            ]);
-            if let BracketBlock::Other(_) = b.block
-                && let Some(id) = super::brackets::bracket_id(b.block)
-            {
-                c.insert(BLOCK.into(), Tag::String(id.as_str().into()));
-            }
             out.entry(*p)
                 .or_default()
-                .insert(BRACKET.into(), Tag::Compound(c));
+                .insert(BRACKET.into(), Tag::Compound(bracket_tag(*b)));
         }
         for (key, stacks) in [(PLACARD, &d.placards), (CLIPBOARD, &d.clipboards)] {
             for (p, stack) in stacks.iter().filter(|(p, _)| inside(p)) {
@@ -161,15 +175,9 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
                 }
                 return;
             };
-            let int = |k: &str| match c.get(&k.into()) {
-                Some(Tag::Int(v)) => *v,
-                _ => 0,
-            };
-            let flag = |k: &str| matches!(c.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
-            let Some(block) = saved_block(flag("Wooden"), c.get(&BLOCK.into())) else {
+            let Some(bracket) = bracket_in(c) else {
                 return;
             };
-            let bracket = bracket_of(block, int("Facing"), flag("AlongFirst"), int("Kind"));
             d.brackets.insert(pos, bracket);
             d.shown.push(pos);
         }
@@ -188,6 +196,23 @@ fn pos_of(c: &Compound) -> Option<[i32; 3]> {
         Some(Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
         _ => None,
     }
+}
+
+/// What a print turned by `turn` keeps of a saved bracket
+/// (`BracketedBlockEntityBehaviour.write`, `transformBracket`), and the item it costs. None for a
+/// block that is no bracket in this game (`isBracketValid`).
+pub(crate) fn printed_bracket(
+    saved: &Compound,
+    turn: create_engine::printed::Turn,
+) -> Option<(Compound, String)> {
+    // Asked first: reading a bracket remembers an id nobody registered, and a file may name any.
+    if let Some(Tag::String(id)) = saved.get(&BLOCK.into())
+        && !super::brackets::is_registered_bracket(&id.to_string_lossy())
+    {
+        return None;
+    }
+    let b = turn.bracket(bracket_in(saved)?);
+    Some((bracket_tag(b), super::brackets::bracket_id(b.block)?))
 }
 
 /// The `create_decor` an older version saved with the column, back, each bracket and placard
@@ -285,5 +310,25 @@ mod tests {
         assert_eq!((low.facing, low.kind), (Dir::ALL[0], BracketKind::Pipe));
         let high = bracket_of(BracketBlock::Metal, i32::MAX, true, i32::MAX);
         assert_eq!((high.facing, high.kind), (Dir::ALL[5], BracketKind::Shaft));
+    }
+
+    #[test]
+    fn a_print_takes_only_brackets_the_game_knows() {
+        let saved = |id: Option<&str>| {
+            let mut c = bracket_tag(bracket_of(BracketBlock::Wooden, 1, true, 2));
+            if let Some(id) = id {
+                c.insert(BLOCK.into(), Tag::String(id.into()));
+            }
+            c
+        };
+        let print = |id| printed_bracket(&saved(id), Default::default()).map(|(_, item)| item);
+        for id in ["madeup:by_a_file", "minecraft:diamond_block", ""] {
+            assert_eq!(print(Some(id)), None, "{id}");
+            assert!(!super::super::brackets::is_remembered(id), "{id}");
+        }
+        assert_eq!(print(None).as_deref(), Some("create:wooden_bracket"));
+        for id in ["create:wooden_bracket", "create:metal_bracket"] {
+            assert_eq!(print(Some(id)).as_deref(), Some(id));
+        }
     }
 }

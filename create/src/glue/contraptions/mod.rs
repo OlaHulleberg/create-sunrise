@@ -115,6 +115,7 @@ pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
 pub mod footing;
+pub(crate) mod hinge;
 pub(crate) mod interface;
 pub(crate) mod kept;
 mod landed_on;
@@ -210,6 +211,7 @@ impl Subsystem for Contraptions {
         mounted_menu::forget();
         carried::forget();
         kept::forget();
+        hinge::forget();
         log::forget();
         lost_hands::forget();
     }
@@ -432,6 +434,7 @@ impl Subsystem for Contraptions {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         actors::settle_arriving_tanks(lv);
         actors::stop_turned(lv);
+        hinge::level_tick(lv);
         bearings::tick_bearing_actors(lv);
         bearings::tick_gantries(lv);
         bearings::gantry_carriages_survive(lv);
@@ -1104,7 +1107,7 @@ impl ServerLevel<'_> {
 }
 
 /// The item of the block of `state`; the game answers air for a block with none (`Block.asItem`).
-fn own_item(host: &dyn Host, state: BlockState) -> Option<crate::platform::ItemKey> {
+pub(crate) fn own_item(host: &dyn Host, state: BlockState) -> Option<crate::platform::ItemKey> {
     host.block_item(state.block())
         .filter(|i| i.name(host) != "minecraft:air")
 }
@@ -2209,6 +2212,8 @@ mod carried_parts_tests;
 mod carried_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod hinge_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]

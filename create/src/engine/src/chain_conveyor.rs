@@ -262,6 +262,40 @@ pub fn destroy_particles(connection: [i32; 3]) -> usize {
     (l.sqrt() * 8.0).round() as usize
 }
 
+/// `maxChainConveyorLength` and `maxChainConveyorConnections` (Create's defaults).
+pub const MAX_LENGTH: f64 = 32.0;
+pub const MAX_CONNECTIONS: usize = 4;
+
+/// Why no player can lay a chain that goes `diff` from its conveyor
+/// (`ChainConveyorConnectionHandler.validateAndConnect`), by the key of what it says.
+pub fn refused(diff: [i32; 3]) -> Option<&'static str> {
+    let diff = diff.map(f64::from);
+    let d2: f64 = diff.iter().map(|v| v * v).sum();
+    let horizontal = (diff[0] * diff[0] + diff[2] * diff[2]).sqrt() - 1.5;
+    if d2 >= MAX_LENGTH * MAX_LENGTH {
+        Some("create.chain_conveyor.too_far")
+    } else if d2 < 2.5 * 2.5 {
+        Some("create.chain_conveyor.too_close")
+    } else if horizontal <= 0.0 {
+        Some("create.chain_conveyor.cannot_connect_vertically")
+    } else if diff[1].abs() / horizontal > 1.0 {
+        Some("create.chain_conveyor.too_steep")
+    } else {
+        None
+    }
+}
+
+/// The `connections` of a conveyor in a print: those a player could lay, each once.
+pub fn printed(connections: &[[i32; 3]]) -> Vec<[i32; 3]> {
+    let mut kept: Vec<[i32; 3]> = Vec::new();
+    for c in connections {
+        if kept.len() < MAX_CONNECTIONS && refused(*c).is_none() && !kept.contains(c) {
+            kept.push(*c);
+        }
+    }
+    kept
+}
+
 /// `getChainCost`: chains a connection takes.
 pub fn chain_cost(connection: [i32; 3]) -> i32 {
     let l = connection
@@ -1637,5 +1671,21 @@ mod tests {
         ch.conveyors.remove(&[4, 0, 0]);
         ch.set_speed([0, 0, 0], 32.0);
         assert_eq!(ch.conveyors[&[0, 0, 0]].travelling[0].1.len(), 1);
+    }
+
+    #[test]
+    fn a_print_keeps_the_chains_a_player_could_lay() {
+        let good = [[5, 0, 1], [0, 3, -9], [-31, 0, 0], [4, 1, 4]];
+        let mut file = vec![
+            [0, 9, 0],
+            [32, 0, 0],
+            [1, 0, 1],
+            [3, 8, 0],
+            good[0],
+            good[0],
+        ];
+        file.extend(good);
+        file.push([7, 0, 0]);
+        assert_eq!(printed(&file), good);
     }
 }

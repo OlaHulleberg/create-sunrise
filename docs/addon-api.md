@@ -15,8 +15,9 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
-[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [settings widgets](addon-settings.md)
-and [wrench items](addon-wrench.md).
+[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
+[recipe types and deployer recipes](addon-recipes.md),
+[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -1161,8 +1162,8 @@ the id, reserved namespace, roles of the block and its type both ways (`ActsAsCr
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
 limits (one integer setting per block, one addon role per block so no setting on a kinetic part or Redstone Link, one
-row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents,
-schematic printing leaves out the value for now).
+row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents).
+A printed schematic keeps the value, as with Create's own blocks.
 
 ---
 
@@ -1348,3 +1349,47 @@ pairing identity).
 See [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) for the example,
 persistence, validation and limits (no standing validity filter, no custom renderer, one role
 per block, no train fuel consumption).
+
+---
+
+## 21. Hinges (`create::api::contraptions::hinge`)
+
+`hinge::register(r, block, &kind)` lets an addon block outside `create:` and `minecraft:` hold
+a mechanical bearing's structure, called on both sides after declaring its block entity type.
+It refuses malformed or reserved ids, blocks acting as Create's and other addon roles its block
+entity can't share (`RegisterError`). A kinetic part (`kinetics::register_part`) on the same
+block and type is allowed, in either order.
+
+On the server, `assemble(host, level, pos, facing)` gathers the structure in front of the block
+on `facing` as `MechanicalBearingBlockEntity.assemble` does. It returns Create's refusal as
+`AssembleError::Refused(AssemblyRefused)` and writes `LastException`. `turn_to(host, level,
+pos, angle, rpm)` turns it the short way toward `angle` at `rpm` and stops there: clients are
+told once per target and interpolate the turn themselves, and an actor stall holds it.
+`disassemble` puts it back into the world at the nearest quarter turn. `state` reads
+`HingeState { assembled, angle, stalled }`. Create saves the structure under the block entity's
+`HingeContraption` and with its column, and lands it when the block goes. A block entity with
+its own update tag puts `hinge::synced_keys` in it. See [Addon hinges](addon-hinge.md) for the
+example, the errors, turning, persistence and limits.
+
+---
+
+## 22. Recipe types and recipes for Create's saw and deployer (`create::api::recipes`)
+
+`recipes::register_recipe_type(r, "mymod:magnetizing", RecipeLimits::new(1, 4).with_duration())`
+registers an addon machine's processing recipe type from `Hooks::register` on both sides. Create
+registers its type and raw JSON serializer, reads its files as Create's `ProcessingRecipe`s
+(item and fluid ingredients and results, optional `processing_time` and `heat_requirement`, own
+fields in `ProcessingRecipe::json`) and leaves out files over `RecipeLimits`, with an unknown
+item or fluid, a chance not above 0 or an unknown heat. `recipes` lists a type's loaded
+recipes, `find` finds the first whose one item ingredient takes a stack, and `roll` rolls its
+results.
+
+`recipes::register_conversion(id, source_type, convert)` runs `convert` for every recipe of
+`source_type` each time data loads, joining what it answers as `Converted::Cutting` or
+`Converted::Deploying` to Create's saw and deployer after their own recipes. Made recipes keep
+the source recipe's id, and so its `_manual_only` exclusion, and keep result components.
+`recipes::register_deployer_search(id, search)` is the deployer's
+`DeployerRecipeSearchEvent`, asked in registration order after Create's own recipe; only a
+recipe above the priority found so far is taken, and `DeployerAnswer::Cancel` ends the search.
+See [Addon recipe types and recipes for Create's saw and deployer](addon-recipes.md) for the
+JSON, callbacks, priorities and limits.

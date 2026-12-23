@@ -437,7 +437,7 @@ pub(in crate::glue) struct TestServer {
     /// The level's day time (`getDayTime`).
     pub(in crate::glue) day_time: i64,
     pub(in crate::glue) spawned: Vec<String>,
-    pub(super) rider: Option<EntityRef>,
+    pub(in crate::glue) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     /// The motion each entity was given, in order.
@@ -464,11 +464,15 @@ pub(in crate::glue) struct TestServer {
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
     /// The blocks that stand with a block entity of their own, as they are written too
     /// ([`Self::with_entity`]).
-    entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
+    pub(in crate::glue) entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
     /// Cells whose block entity the host doesn't show ([`Self::pot`]).
     hidden_entities: HashSet<[i32; 3]>,
+    /// The block entities marked for their chunk's next save.
+    pub(in crate::glue) set_changed: Vec<[i32; 3]>,
+    /// The columns sent whole again.
+    pub(in crate::glue) resent: Vec<[i32; 2]>,
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
@@ -505,6 +509,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) reshaped: usize,
     /// The players a test placed, by UUID, and where they stand: living entities with hands.
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
+    /// Whose client it is, by UUID.
+    pub(in crate::glue) me: Option<u128>,
     /// Placed players the level's entity searches find too, with a player's box.
     pub(in crate::glue) in_reach: Vec<EntityRef>,
     /// Where `entity_set_pos` took these from: the level goes on looking for them in that section.
@@ -678,6 +684,8 @@ impl TestServer {
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
             hidden_entities: HashSet::new(),
+            set_changed: Vec::new(),
+            resent: Vec::new(),
             whole_transactions: false,
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
@@ -693,6 +701,7 @@ impl TestServer {
             held_shapes: Vec::new(),
             reshaped: 0,
             standing: Vec::new(),
+            me: None,
             in_reach: Vec::new(),
             left: Vec::new(),
             velocity: [0.0; 3],
@@ -982,6 +991,20 @@ impl TestServer {
             .map(|(id, json)| crate::platform::Recipe::new(*id, kind, json.clone().into()))
             .collect();
         self.recipes.insert(kind.to_owned(), recipes);
+    }
+
+    /// Puts `more` in the fluid registry with the fluids the whole mod asks for, which the error
+    /// lists.
+    pub(in crate::glue) fn resolve_fluids(&mut self, more: &[&str]) {
+        let mut ids: Vec<String> = more.iter().map(|id| (*id).to_owned()).collect();
+        let registries = &mut self.fake.registries;
+        if let Err(unknown) = registries.resolve_fluids(ids.iter().map(String::as_str)) {
+            ids.extend(unknown.into_iter().map(|e| e.id));
+            registries
+                .resolve_fluids(ids.iter().map(String::as_str))
+                .unwrap();
+        }
+        self.fluids = ids;
     }
 
     /// Puts the block of state `name` in the block tag `tag`.
@@ -1444,12 +1467,19 @@ impl TestServer {
                     new_state,
                 }),
             },
-            None if self.tells_all => {
-                crate::glue::block_changed(self.dim, pos, old, new, flags);
-            }
             None => {
-                use crate::glue::subsystem::Subsystem as _;
-                crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
+                if let Some(old_state) = old_state {
+                    let view = LevelView(self);
+                    crate::glue::contraptions::hinge::block_changed(
+                        &view, self.dim, pos, old_state, new_state,
+                    );
+                }
+                if self.tells_all {
+                    crate::glue::block_changed(self.dim, pos, old, new, flags);
+                } else {
+                    use crate::glue::subsystem::Subsystem as _;
+                    crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
+                }
             }
         }
     }
@@ -1467,6 +1497,12 @@ impl TestServer {
                 );
                 crate::glue::contraptions::ropes::changed(
                     &view, self.dim, n.pos, old_state, new_state, n.flags,
+                );
+            }
+            if let Some((old_state, new_state)) = addon {
+                let view = LevelView(self);
+                crate::glue::contraptions::hinge::block_changed(
+                    &view, self.dim, n.pos, old_state, new_state,
                 );
             }
             if n.old != n.new {
@@ -1630,6 +1666,7 @@ crate::platform::__mod_api_impl_server_host_areas!(
 crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
     except(
+        entity_air_fluids,
         block_entities,
         block_states,
         entity_identity,
@@ -1832,9 +1869,19 @@ impl RecipesHost for TestServer {
     ) -> Result<Option<crate::platform::Ingredient>, crate::platform::RecipeJsonError> {
         let json: crate::platform::serde_json::Value =
             crate::platform::serde_json::from_str(json).unwrap();
-        Ok(Some(crate::platform::Ingredient::of(vec![
-            json["item"].as_str().unwrap().to_owned(),
-        ])))
+        // The game reads an item id or list of them; older test fixtures write `{"item": id}`.
+        let items: Vec<String> = match &json {
+            crate::platform::serde_json::Value::String(item) => vec![item.clone()],
+            crate::platform::serde_json::Value::Array(list) => list
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => json["item"]
+                .as_str()
+                .map(|item| vec![item.to_owned()])
+                .unwrap_or_default(),
+        };
+        Ok((!items.is_empty()).then(|| crate::platform::Ingredient::of(items)))
     }
 
     fn recipe_result(
@@ -1843,10 +1890,34 @@ impl RecipesHost for TestServer {
     ) -> Result<Option<ItemStack>, crate::platform::RecipeJsonError> {
         let json: crate::platform::serde_json::Value =
             crate::platform::serde_json::from_str(json).unwrap();
-        Ok(Some(self.stack(
-            json["id"].as_str().unwrap(),
-            json["count"].as_u64().unwrap_or(1) as u32,
-        )))
+        let id = json["id"].as_str().unwrap();
+        // An item the game doesn't have makes no stack.
+        let known = self.item_key(&Identifier::parse(id).unwrap()).is_some();
+        let count = json["count"].as_u64().unwrap_or(1) as u32;
+        let Tag::Compound(components) = tag_of(&json["components"]) else {
+            return Ok(known.then(|| self.stack(id, count)));
+        };
+        let mut nbt = Compound::new();
+        nbt.insert("id".into(), Tag::String(id.into()));
+        nbt.insert("count".into(), Tag::Int(count as i32));
+        nbt.insert("components".into(), Tag::Compound(components));
+        Ok(known.then(|| ItemStack::from_nbt(self, &nbt).unwrap()))
+    }
+}
+
+/// Recipe-file JSON as the game's data, its whole numbers ints; nothing is an empty string.
+fn tag_of(json: &crate::platform::serde_json::Value) -> Tag {
+    use crate::platform::serde_json::Value;
+    match json {
+        Value::Object(o) => {
+            let entries = o.iter().map(|(k, v)| (k.as_str().into(), tag_of(v)));
+            Tag::Compound(entries.collect())
+        }
+        Value::Array(l) => Tag::List(l.iter().map(tag_of).collect()),
+        Value::Number(n) => Tag::Int(n.as_i64().unwrap() as i32),
+        Value::Bool(b) => Tag::Byte(i8::from(*b)),
+        Value::String(s) => Tag::String(s.as_str().into()),
+        Value::Null => Tag::String("".into()),
     }
 }
 
@@ -2179,6 +2250,16 @@ impl ServicesServerHost for TestServer {
     }
 }
 
+impl crate::platform::prelude::EntityAirFluidsBackend for TestServer {
+    fn entity_is_in_water(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
+    }
+
+    fn entity_is_in_lava(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
+    }
+}
+
 impl EntityStanceBackend for TestServer {
     fn entity_spectator(&self, entity: EntityRef) -> Option<bool> {
         Some(self.spectators.contains(&entity))
@@ -2186,6 +2267,14 @@ impl EntityStanceBackend for TestServer {
 
     fn entity_is_shift_key_down(&self, _: EntityRef) -> Option<bool> {
         Some(self.sneaking)
+    }
+
+    fn entity_is_crouching(&self, _: EntityRef) -> Option<bool> {
+        Some(self.sneaking)
+    }
+
+    fn entity_is_sprinting(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -3326,8 +3415,9 @@ impl BlockEntitiesBackendMut for TestServer {
 
     fn block_entity_set_changed(
         &mut self,
-        _: BlockEntityRef,
+        entity: BlockEntityRef,
     ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.set_changed.push(entity.fields().position);
         Ok(true)
     }
 
@@ -3530,10 +3620,58 @@ impl LevelChunksBackend for TestServer {
     }
 }
 
-/// Its client has no player.
+/// Its client's player is `me`.
 impl crate::platform::prelude::MenusClientHost for TestServer {
     fn local_player(&self) -> Option<PlayerRef> {
-        None
+        PlayersHost::player(self, self.me?)
+    }
+}
+
+/// Its client runs.
+impl crate::platform::prelude::ClientViewClientHost for TestServer {
+    fn is_paused(&self) -> bool {
+        false
+    }
+}
+
+crate::platform::__mod_api_impl_client_backend_mut_areas!(
+    TestServer,
+    except(entity_physics, entity_position)
+);
+impl crate::platform::ClientBackendMut for TestServer {}
+
+impl EntityPositionClientBackendMut for TestServer {
+    fn entity_set_pos(&mut self, entity: EntityRef, pos: [f64; 3]) -> Result<(), MoveWriteError> {
+        EntityPositionBackendMut::entity_set_pos(self, entity, pos)
+    }
+
+    fn entity_set_on_ground(&mut self, e: EntityRef, on: bool) -> Result<(), MoveWriteError> {
+        EntityPositionBackendMut::entity_set_on_ground(self, e, on)
+    }
+}
+
+impl EntityPhysicsClientBackendMut for TestServer {
+    fn entity_set_delta_movement(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        EntityPhysicsBackendMut::entity_set_delta_movement(self, entity, velocity)
+    }
+
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError> {
+        EntityPhysicsBackendMut::entity_reset_fall_distance(self, entity)
+    }
+}
+
+/// Its client is on no server.
+impl crate::platform::prelude::PayloadsClientHost for TestServer {
+    fn send_payload_to_server(
+        &mut self,
+        _: &crate::platform::PayloadId,
+        _: crate::platform::PayloadBytes,
+    ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
+        Err(crate::platform::PayloadSendError::Disconnected)
     }
 }
 
@@ -3606,6 +3744,14 @@ impl LevelDimensionBackendMut for TestServer {
 }
 
 impl LevelChunksBackendMut for TestServer {
+    fn chunk_resend(
+        &mut self,
+        chunk: crate::platform::ChunkRef,
+    ) -> Result<(), crate::platform::ChunkRefusal> {
+        self.resent.push(chunk.pos());
+        Ok(())
+    }
+
     fn level_load_chunk(
         &mut self,
         _: LevelRef,
@@ -4363,8 +4509,8 @@ impl LivingBackend for TestServer {
         Some(true)
     }
 
-    fn living_attribute_value(&self, _: crate::platform::LivingRef, _: &str) -> Option<f64> {
-        None
+    fn living_attribute_value(&self, _: crate::platform::LivingRef, id: &str) -> Option<f64> {
+        (id == "minecraft:step_height").then_some(0.6)
     }
 
     fn living_hand_item(
@@ -4503,6 +4649,10 @@ impl PlayerModesBackend for TestServer {
 
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
         Some(self.sneaking)
+    }
+
+    fn player_abilities(&self, _: PlayerRef) -> Option<crate::platform::PlayerAbilities> {
+        None
     }
 }
 
@@ -4747,12 +4897,15 @@ impl EntityRidingBackend for TestServer {
                 return Ok(ControlFlow::Break(()));
             }
         }
-        Ok(ControlFlow::Continue(()))
+        Ok(match self.mounted {
+            Some((rider, on)) if on == entity && self.standing(rider).is_some() => visit(rider),
+            _ => ControlFlow::Continue(()),
+        })
     }
 }
 
 impl EntityRidingBackendMut for TestServer {
-    /// Every seat test mob riding `entity` gets off. False when none rode it.
+    /// Everyone riding `entity` gets off. False when none rode it.
     fn entity_eject_passengers(&mut self, entity: EntityRef) -> bool {
         let mut any = false;
         for m in self
@@ -4761,6 +4914,10 @@ impl EntityRidingBackendMut for TestServer {
             .filter(|m| m.vehicle == Some(entity) && !m.gone)
         {
             m.vehicle = None;
+            any = true;
+        }
+        if self.mounted.is_some_and(|(_, on)| on == entity) {
+            self.mounted = None;
             any = true;
         }
         any

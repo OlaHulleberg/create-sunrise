@@ -2137,6 +2137,7 @@ fn restore_engine_data(
         } else {
             for s in super::super::SUBSYSTEMS {
                 drops.extend(s.carry_drops(lv, engine).into_iter().map(|i| (p, i)));
+                s.carry_lost(engine);
             }
         }
     }

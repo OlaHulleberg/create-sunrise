@@ -36,14 +36,17 @@ Core glue modules:
 | `glue/world_data.rs` | What Create keeps as the overworld's `SavedData`: a file each in `<world>/sunrise-mod-data/create/`. Worlds from before 0.2.1 keep it in the overworld's attachment, read when there is no file. |
 | `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), which loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
+| `glue/entityless.rs` | Blocks that 0.2.0 saved without the block entity they have since: given one once, as their column loads. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_calls.rs` | The one way to call another mod's callback (`Role::call`): a panic in it is caught, logged once with the mod, and drops that registration; `Role::commit` also undoes what it wrote ([addon-api.md](addon-api.md#a-callback-that-panics)). Every new callback in `create::api` goes through it. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
+| `glue/contraptions/hinge.rs` | Other mods' blocks registered with `create::api::contraptions::hinge::register`: assembling a bearing's structure, turning it to a target (`create_engine::bearing::Turn::head_for`, `create_engine::world::BearingKind::Hinge`), disassembly, `HingeContraption` save and load, the update tag beside a kinetic part, and landing when the block goes. |
 | `glue/templates.rs` | How Create's blocks turn in a structure the game places itself (`BlockPart::rotate` and `mirror`, asked on its worldgen threads too). |
 | `glue/chain_drives.rs` | The shape of encased chain drives and chain gearshifts (`part`, `axis_along_first`): as they are placed, and when a neighbour changes. The game asks for that inside a player's, a command's or its own `setBlock`, but only after the mod's pass for one the mod makes. So the mod's own writes (`ServerLevel::set_state`, `replace_state`, `destroy_block`) shape the drives beside them themselves and give the engine both as they are made. |
 | `glue/outline.rs` | Catnip's outlines (`Outliner.showCluster`, `showAABB`) as world quads, shared by the worldshaper, the chassis range and the linked blocks; when one shows and fades is `create_engine::outline`. |
 | `glue/fluids/heaters.rs` | Other mods' blocks registered with `create::api::boiler::register_heater`: asked for their heat when a boiler reads its heat, before Create's burner rule and the passive tag (`BoilerHeater.REGISTRY`). |
+| `glue/processing/addon_recipes.rs` | `create::api::recipes`: the recipe types of addons' own machines, recipes made from other types' for the saw and deployer as data loads, and addons' answers to a deployer's search ([addon-recipes.md](addon-recipes.md)). |
 | `glue/processing/addon.rs` | Other mods' blocks registered with `create::api::processing::register_belt_processing`: asked about the item on the belt segment or depot two below them after Create's own machines, and their answers applied as Create's `TransportedResult`. |
 
 ## Subsystems

@@ -19,6 +19,11 @@ const DATA: &str = "create:click_to_link_data";
 /// `AllConfigs.server().logistics.displayLinkRange`.
 const RANGE: i32 = 64;
 
+/// Whether a link can be placed that shows on the block `target` from it.
+pub(super) fn reaches(target: [i32; 3]) -> bool {
+    closer_than(target, [0; 3], RANGE)
+}
+
 pub(super) fn register(r: &mut dyn Registrar) {
     let key = r.item_key("create:display_link");
     r.item_part(key, LinkItem);

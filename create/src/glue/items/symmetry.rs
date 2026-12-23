@@ -21,6 +21,7 @@ use super::{
     Item, Slot, creative, custom, debit, held, is, refund, set_custom, set_held, sneaking,
 };
 use crate::glue::clients::PerClient;
+use crate::glue::contraptions::own_item;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -326,7 +327,7 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) {
 fn mirror(lv: &mut ServerLevel<'_>, placed: &Waiting) -> Option<()> {
     let player = lv.host.player(placed.player)?;
     // `BlockItem.BY_BLOCK`: the block has an item of its own.
-    lv.host.block_item(placed.state.block())?;
+    own_item(&*lv.host, placed.state)?;
     for w in &placed.wands {
         for copy in w.copies(placed.pos) {
             let to = turned(&*lv.host, placed.state, &copy.turns);
@@ -351,10 +352,8 @@ fn mirror(lv: &mut ServerLevel<'_>, placed: &Waiting) -> Option<()> {
                     continue;
                 }
                 // What the image became is paid for: air, where it can't stand, has no item.
-                let Some(taken) = lv
-                    .host
-                    .block_item(to.block())
-                    .and_then(|item| pay(lv.host, player, item, to))
+                let Some(taken) =
+                    own_item(&*lv.host, to).and_then(|item| pay(lv.host, player, item, to))
                 else {
                     continue;
                 };

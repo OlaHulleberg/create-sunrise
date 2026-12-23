@@ -688,6 +688,17 @@ pub fn unread(dim: usize, pos: [i32; 3]) -> bool {
     })
 }
 
+/// Gives `f` the level, position and fields of each `block` that loaded data nothing read yet.
+pub fn each_unread(block: Block, mut f: impl FnMut(usize, [i32; 3], &Compound)) {
+    PENDING.with_borrow(|p| {
+        for (level, pos, record, _) in p.iter().filter(|(_, _, r, _)| r.block == block) {
+            if let Some(dim) = super::world::level_of(*level) {
+                f(dim, *pos, &record.fields);
+            }
+        }
+    });
+}
+
 /// Whether the data a block entity at `pos` of level `dim` loaded names `key`; None once it is read.
 pub fn unread_names(dim: usize, pos: [i32; 3], key: &str) -> Option<bool> {
     PENDING.with_borrow(|p| {
@@ -1592,6 +1603,11 @@ mod tests {
         };
         let burner = |left: i32| [("burnTimeRemaining", Tag::Int(left))];
         let timer = |left: i32| [("Timer", Tag::Int(left))];
+        let gauge = |count: i32, age: i32| {
+            let promise = nested(&[("Count", Tag::IntArray(vec![count, age]))]);
+            let panel = nested(&[("Promises", Tag::List(vec![promise]))]);
+            [("GaugePanels", Tag::List(vec![panel]))]
+        };
         for (block, was, now, writes) in [
             (Block::Belt, belt(1, 3), belt(2, 3), false),
             (Block::Belt, belt(1, 3), belt(1, 2), true),
@@ -1602,6 +1618,8 @@ mod tests {
             (Block::BlazeBurner, burner(300), burner(299), false),
             (Block::BlazeBurner, burner(201), burner(200), true),
             (Block::Millstone, timer(9), timer(8), false),
+            (Block::FactoryGauge, gauge(3, 40), gauge(3, 41), false),
+            (Block::FactoryGauge, gauge(3, 40), gauge(2, 40), true),
         ] {
             let [was, now] = [was, now].map(|entries| Record {
                 block,

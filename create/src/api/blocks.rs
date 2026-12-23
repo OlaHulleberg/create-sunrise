@@ -246,6 +246,8 @@ pub fn acts_as_with(
     }
     if crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
+        || crate::glue::contraptions::hinge::is_registered_id(block)
+        || crate::glue::contraptions::hinge::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)

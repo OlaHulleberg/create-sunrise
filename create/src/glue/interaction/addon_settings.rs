@@ -680,6 +680,8 @@ pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
 fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
     crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
+        || crate::glue::contraptions::hinge::is_registered_id(block)
+        || crate::glue::contraptions::hinge::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)
@@ -757,7 +759,7 @@ pub fn spec_of(block: &str) -> Option<ScrollValueSpec> {
     entry_of(block).map(|entry| entry.spec.clone())
 }
 
-fn numeric_int(tag: &Tag) -> Option<i32> {
+pub(in crate::glue) fn numeric_int(tag: &Tag) -> Option<i32> {
     Some(match tag {
         Tag::Byte(n) => i32::from(*n),
         Tag::Short(n) => i32::from(*n),

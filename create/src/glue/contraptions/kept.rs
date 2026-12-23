@@ -332,7 +332,12 @@ fn place(r: &RemovedAnchor) -> Box<dyn Fn([i32; 3]) -> [i32; 3]> {
             let facing = m.facing.unwrap_or(Dir::Up);
             return Box::new(move |o| bearings::piston_world(anchor, o, facing, grid));
         }
-        Structure::Bearing(Some(facing), w) if w.kind == BearingKind::Mechanical => {
+        Structure::Bearing(facing, w)
+            if matches!(w.kind, BearingKind::Mechanical | BearingKind::Hinge)
+                && w.hinge.map(|h| h.facing).or(*facing).is_some() =>
+        {
+            // An addon hinge lands by the facing it kept.
+            let facing = w.hinge.map(|h| h.facing).or(*facing).unwrap_or(Dir::Up);
             let (f, axis) = (facing.offset(), facing.axis());
             let quarter = contraption::quarter(w.turn.angle);
             return Box::new(move |o| {
