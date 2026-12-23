@@ -140,15 +140,15 @@ pub fn insert_items(
     stack.shrink(went)
 }
 
-/// Whether every one of `stacks` would go into `items` (`insertItemStacked(.., simulate)`):
-/// inserted in a transaction that is then aborted.
+/// Whether every one of `stacks` would go into `items` (`DefaultUnpackingHandler` simulated: slot
+/// after slot, an empty one before a stack of the same item further on): inserted in a
+/// transaction that is then aborted.
 pub fn fits(lv: &mut ServerLevel<'_>, items: &Items, stacks: &[ItemStack]) -> bool {
     matches!(
         lv.host.transaction(|h, tx| -> Result<(), bool> {
             for s in stacks {
                 let r = ItemResource::of(s);
-                let limit = max_stack(&*h, s);
-                if insert_stacked(h, tx, items, &r, s.count(), limit).unwrap_or(0) < s.count() {
+                if items.insert(h, tx, &r, s.count()).unwrap_or(0) < s.count() {
                     return Err(false);
                 }
             }

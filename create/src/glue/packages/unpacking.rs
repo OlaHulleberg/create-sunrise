@@ -74,6 +74,10 @@ pub(super) fn unpack(
         .map(context);
     if crafters {
         let pattern = order.as_ref()?.crafting_information()?;
+        // Up to 0.2.8 gauges kept a grid without its empty slots, so its places say nothing.
+        if pattern.len() < create_engine::package::SLOTS {
+            return None;
+        }
         let went = crafter::unpack_order(lv, at, items, pattern, simulate);
         return Some(if went { Own::Unpacked } else { Own::Refused });
     }
@@ -431,7 +435,14 @@ mod tests {
                     context: Some(Order::single_recipe(pattern)),
                 };
                 let mut package = plain.clone();
-                let laid = vec![Some(s.stack(CARROT, 1)), None, Some(s.stack(BOWL, 1))];
+                // A grid saved without its empty slots (up to 0.2.8) fills the crafters in order.
+                let short = vec![Some(s.stack(BOWL, 1)), Some(s.stack(CARROT, 1))];
+                body::set_order(&*s, &mut package, &order(short));
+                assert!(arm_insert(&mut s.level(), AT, &package, false));
+                assert_eq!(held(s), [bowl.clone(), carrot.clone(), None]);
+                empty(s);
+                let mut laid = vec![Some(s.stack(CARROT, 1)), None, Some(s.stack(BOWL, 1))];
+                laid.resize(create_engine::package::SLOTS, None);
                 body::set_order(&*s, &mut package, &order(laid));
                 assert!(arm_insert(&mut s.level(), AT, &package, true));
                 assert_eq!(held(s), [None, None, None]);
