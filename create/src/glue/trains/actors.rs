@@ -8,7 +8,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use crate::glue::contraptions::{actors, colliders, contacts, footing};
+use crate::glue::contraptions::{actors, colliders, contacts, footing, rejoin};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use create_engine::actors::Carried;
@@ -304,7 +304,8 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
 /// thrown along the carriage's way and up; one it kills gives the driver `TRAIN_ROADKILL`.
 /// Hurts with Create's `run_over` damage type. One that rides any carriage of the train is spared
 /// (`EntityContraptionInteractionMixin`'s `ContraptionGrounded`), and a player on it lately until
-/// they stand on the level's ground ([`footing::rides`]). So is a rider taken across a portal, who
+/// they stand on the level's ground ([`footing::rides`]), or as long as their client has them on it
+/// ([`rejoin::says_on`]). So is a rider taken across a portal, who
 /// waits on the track for their seat ([`super::riding::crosses`]).
 fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let dim = lv.dim;
@@ -399,15 +400,17 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             if !(on_ground || grounded.contains(&e.id()))
                 || carriers.iter().any(|c| contacts::rides(dim, *c, e))
                 || footing::rides(dim, e.id())
+                || e.uuid(&mut *lv.host)
+                    .is_some_and(|u| carriers.iter().any(|c| rejoin::says_on(u, c.id())))
                 || super::riding::crosses(lv, train, e)
             {
                 continue;
             }
             now_touching.push(e.id());
             let player = e
-                .kind(host)
-                .is_some_and(|k| k.name(host) == "minecraft:player");
-            let mut v = e.delta_movement(host).unwrap_or_default();
+                .kind(&*lv.host)
+                .is_some_and(|k| k.name(&*lv.host) == "minecraft:player");
+            let mut v = e.delta_movement(&*lv.host).unwrap_or_default();
             if player {
                 v = create_engine::trains::unpushed(v, motion);
             }
@@ -469,6 +472,7 @@ mod tests {
     use crate::glue::world::with_test_world;
     use crate::platform::prelude::{PlayersHost as _, PlayersServerHost as _};
     use create_engine::actors::{Controls, Kind};
+    use create_engine::collider::Pose;
 
     #[test]
     fn carriage_actors_are_turned_off_by_the_controls_it_carries() {
@@ -685,6 +689,51 @@ mod tests {
                 });
                 let hurt: Vec<_> = s.hurts.iter().map(|(e, kind, _)| (*e, &**kind)).collect();
                 assert_eq!(hurt, [(people[0], "create:run_over")]);
+            },
+        );
+    }
+
+    #[test]
+    fn whom_a_client_has_on_the_train_is_not_run_over_on_their_way_back_to_it() {
+        isolated_assembly(
+            "glue::trains::actors::tests::whom_a_client_has_on_the_train_is_not_run_over_on_their_way_back_to_it",
+            || {
+                let hurt = |says: bool| {
+                    let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                    let id = super::super::riding::tests::one_car_train(&mut world);
+                    let stone = num(s.state(STONE));
+                    world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
+                    let at = |x: f64| Frame::new([x, 65.0, 0.5], [1.0, 0.0, 0.0], [1, 0]);
+                    s.fake.join(1, 101);
+                    s.standing.push((1, at(21.0).to_world([0.5, 1.2, 0.5])));
+                    let player = s.player(1).unwrap();
+                    s.in_reach = vec![player.entity()];
+                    let owner = colliders::Owner::Carriage(id, 0);
+                    with_test_world(world, || {
+                        let blocks = vec![([0, 1, 0], stone)];
+                        let hash = colliders::blocks_hash(&blocks);
+                        colliders::place(
+                            &mut s.level(),
+                            owner,
+                            colliders::Carrier::Own(colliders::CARRIAGE),
+                            Pose::translated([20.0, 65.0, 0.5]),
+                            hash,
+                            || blocks,
+                            crate::glue::contraptions::unnum,
+                        );
+                        let carrier = colliders::carrier(0, owner).unwrap();
+                        if says {
+                            let word = rejoin::encode(carrier.id(), [0.5, 1.0, 0.5]);
+                            rejoin::said(&s, player, &word);
+                        }
+                        run_over(&mut s.level(), id, 0, &at(20.0));
+                        run_over(&mut s.level(), id, 0, &at(21.0));
+                    });
+                    rejoin::world_closed();
+                    crate::glue::Subsystem::world_closed(&colliders::Colliders);
+                    s.hurts.len()
+                };
+                assert_eq!([hurt(false), hurt(true)], [1, 0]);
             },
         );
     }

@@ -23,7 +23,7 @@ use crate::platform::{
     HostBlockStates as _, HostSideMut, LevelRef, LoopSide, MoveCause, PlayerRef, PushReaction,
     Registrar, ServerHost, SoundPlay, SoundSource, Tag,
 };
-use create_engine::collider::Aabb;
+use create_engine::collider::{self, Aabb};
 use create_engine::contact::{
     self, Body, Candidate, Contact, Ridden, Seat, Spot, Structure, Surface, Taker,
 };
@@ -632,6 +632,13 @@ struct Stood {
     touching: Touching,
     /// How far above it the player stood on it (`safetyLock`).
     height: Option<f64>,
+}
+
+impl Stood {
+    fn standing<'a>(&'a self, surface: &'a dyn Fn([i32; 3]) -> Option<Surface>) -> Structure<'a> {
+        let here = (self.at, self.rotation);
+        self.shape.structure(self.at, self.rotation, here, surface)
+    }
 }
 
 /// A body `set_pos` took out of the section the server files it in.
@@ -1352,6 +1359,10 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     };
     let told = hold_back(host, me, told);
     let hopped = HOPPED.take();
+    let vehicle = me.vehicle(&*host);
+    let walks = vehicle.is_none() && crate::glue::equipment::player_steering();
+    // Before anything takes them along: in this tick already their structure does.
+    BACK.set(BACK.get().filter(|b| !b.puts.over(walks)));
     // Sent back along their way since they were put on it, they go on along it.
     let rides = BACK.get().is_none_or(|b| b.puts.begun() && hopped);
     let onward = ONWARD.take().filter(|_| rides);
@@ -1383,7 +1394,6 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let kinds = kinds(&*host);
     let projectile =
         |_, kind: Option<EntityTypeKey>| kind.is_some_and(|k| kinds.projectiles.contains(&k));
-    let vehicle = me.vehicle(&*host);
     let own = vehicle.unwrap_or(me);
     if own.on_ground(&*host) == Some(true)
         && let Some(at) = own.position(&*host)
@@ -1391,11 +1401,11 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         GROUND.set(Some((own.id(), at, now)));
     }
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
-    let walks = vehicle.is_none() && crate::glue::equipment::player_steering();
     let mut stood = STOOD.take();
     let held = HELD.take();
     let held = held.and_then(|id| near.iter().position(|(c, _)| c.id() == id));
     let mut taker = None;
+    let mut left_at = None;
     if let Some(i) = held {
         let (carrier, source) = near[i];
         let drawn = stood.get(&carrier.id()).filter(|l| l.drawn).and_then(|l| {
@@ -1418,11 +1428,18 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 && level
                     .block_state(&*host, feet)
                     .is_some_and(|st| super::in_tag(&*host, st, "minecraft:climbable"));
+            let others = near.iter().filter(|(_, s)| s.is_fellow(source));
+            let train = matches!(source, Source::Carriage(..))
+                .then(|| others.map(|(c, _)| c.id()).collect::<Vec<_>>());
+            left_at = Some((carrier.id(), on.left, train));
             let surface = |_| None;
             let s = p.standing(&surface);
-            let went = contact::take_along(&s, &mut b, &on, hopped, &mut |bounds, delta| {
-                sweep(&*host, level, bounds, delta)
-            });
+            let mut sweep = |bounds, delta| sweep(&*host, level, bounds, delta);
+            let free = |bounds| {
+                crate::glue::collision_boxes(level, &*host, bounds)
+                    .is_some_and(|all| !all.iter().any(|b| collider::overlaps(b, &bounds)))
+            };
+            let went = contact::take_along(&s, &mut b, &on, hopped, &mut sweep, &free);
             if went.is_some() {
                 let _ = own.set_pos(&mut *host, b.position);
                 taker = Some((carrier.id(), source));
@@ -1494,6 +1511,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let _ = me.set_on_ground(&mut *host, true);
             touching.insert(me.id(), 0);
             HELD.set(Some(carrier.id()));
+            taker = Some((carrier.id(), source));
             stands = Some((carrier.id(), s.spot_of(put)));
             if first {
                 TRAIL.take();
@@ -1601,17 +1619,33 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     if stood.values().any(|s| s.touching.contains_key(&me.id())) {
         TRAIL.take();
     }
-    // The end of the next carriage may have lifted them a little off the one that took them along.
-    if let Some((id, _)) = taker
-        && let Some(s) = seen.get_mut(&id)
-        && let Some(b) = body(&*host, own, &kinds, true, own == me)
+    // The end of the next carriage may have lifted them a little off the one that took them along,
+    // or they walked off its edge.
+    if let Some((id, left, train)) = left_at
+        && let Some(s) = seen.get(&id)
+        && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
     {
-        let here = (s.at, s.rotation);
-        let surface = |_| None;
-        let structure = s.shape.structure(s.at, s.rotation, here, &surface);
-        if structure.keeps(b.bounds) {
+        b.walks = own == me && walks;
+        let surface = |o: [i32; 3]| s.shape.surfaces.get(&o).copied();
+        let structure = s.standing(&surface);
+        let mut on = taker.is_some() && structure.keeps(b.bounds);
+        if !on && HELD.get().is_none() {
+            let took = taker.is_some();
+            let train = train.map(|ids| {
+                let others = ids.iter().filter_map(|id| seen.get(id));
+                others.map(|s| s.standing(&|_| None)).collect::<Vec<_>>()
+            });
+            let mut sweep = |bounds, delta| sweep(&*host, level, bounds, delta);
+            on = contact::take_over(&structure, &mut b, left, took, train.as_deref(), &mut sweep);
+            if on && !took {
+                let _ = own.set_pos(&mut *host, b.position);
+            }
+        }
+        if on {
             let spot = structure.spot_of(b.position);
-            s.touching.insert(own.id(), 0);
+            if let Some(s) = seen.get_mut(&id) {
+                s.touching.insert(own.id(), 0);
+            }
             HELD.set(Some(id));
             if own == me {
                 stands = Some((id, spot));
@@ -1970,6 +2004,136 @@ mod tests {
         ]);
         let sent = encode_carriers(&carriers, &ctx, true).unwrap().unwrap();
         assert_eq!(decode_carriers(&sent, &ctx).unwrap(), carriers);
+    }
+
+    const TRAIN: u32 = 0x00C0_FFE1;
+
+    /// A client whose player stands on the first of a train's two carriages, which goes `by` a tick,
+    /// and the entities of the two. The other is `gap` behind it and `up` higher.
+    fn aboard(
+        [gap, up]: [f64; 2],
+        by: [f32; 3],
+    ) -> (crate::glue::trains::test_server::TestServer, [u32; 2]) {
+        use crate::glue::trains::client_tests::{goes_on, knows};
+        use crate::glue::trains::test_server::TestServer;
+        use crate::platform::prelude::PlayersHost as _;
+
+        let (mut s, _) = TestServer::with_carts(&[], register);
+        for (uuid, id) in [(1, 101), (2, 102), (3, 103)] {
+            s.fake.join(uuid, id);
+        }
+        s.me = Some(1);
+        let me = s.player(1).unwrap().entity();
+        s.in_reach = vec![me];
+        let player = me.kind(&s);
+        KINDS.set(Some(Rc::new(Kinds {
+            player,
+            ..Default::default()
+        })));
+        // The carriages face along x: their own z.
+        let floor = vec![[-1.5, -0.5, -3.0, 1.5, 0.5, 3.0]];
+        let shape = Arc::new(Shape::new(floor, [0.0; 3], HashMap::new(), HashMap::new()));
+        let (shapes, _, carriers, ..) = super::keys().unwrap();
+        let ids = [2, 3].map(|uuid| s.player(uuid).unwrap().entity().id());
+        for id in ids {
+            let holder = Holder::Entity(id);
+            shapes.set(&mut s, holder, Some(shape.clone())).unwrap();
+        }
+        let list = vec![
+            (ids[0], Source::Carriage(TRAIN, 0)),
+            (ids[1], Source::Carriage(TRAIN, 1)),
+        ];
+        carriers.set(&mut s, Holder::Level, Carriers(list)).unwrap();
+        let at = [100.0, 64.0, 0.0];
+        knows(TRAIN, &[at, [at[0] - 6.0 - gap, at[1] + up, at[2]]], by);
+        goes_on(TRAIN);
+        crate::glue::equipment::sample_movement(&Default::default());
+        s.standing = vec![(1, on_the_front(0.0))];
+        s.standing
+            .extend([2, 3].map(|uuid| (uuid, on_the_front(0.0))));
+        s.velocity = [0.0, -0.0784, 0.0];
+        (s, ids)
+    }
+
+    /// The point `x` from the middle of the front carriage's floor.
+    fn on_the_front(x: f64) -> [f64; 3] {
+        let c = Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
+        [c[0] + x, c[1] + 0.5, c[2]]
+    }
+
+    /// A client's player over the rear end of a carriage going along x, beside another one's, after
+    /// they stood on it: whether it has them still a tick later, and whether they stepped up onto the other.
+    fn leaves_the_rear(back: f64, next: [f64; 2], keys: [f32; 2]) -> (bool, bool) {
+        use crate::glue::trains::client_tests::goes_on;
+
+        let (mut s, ids) = aboard(next, [0.5, 0.0, 0.0]);
+        client_pass(&mut s);
+        assert_eq!(HELD.get(), Some(ids[0]), "stands on it");
+        let [x, y, z] = on_the_front(-back);
+        s.standing[0].1 = [x, y - 0.0784, z];
+        goes_on(TRAIN);
+        crate::glue::equipment::sample_movement(&crate::platform::MovementInput {
+            move_vector: keys,
+            ..Default::default()
+        });
+        client_pass(&mut s);
+        let up = s.standing[0].1[1] - on_the_front(0.0)[1];
+        (HELD.get() == Some(ids[0]), up > 0.2)
+    }
+
+    #[test]
+    fn who_came_back_to_a_train_keeps_their_place_as_the_server_lets_go() {
+        use crate::glue::trains::client_tests::goes_on;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::who_came_back_to_a_train_keeps_their_place_as_the_server_lets_go",
+            || {
+                // At the rear end, which the next carriage comes over the place of.
+                let (mut s, ids) = aboard([0.0, 0.0], [0.8, 0.3, 0.0]);
+                let place = [0.5, 1.0, -2.2];
+                let mut data = ids[0].to_le_bytes().to_vec();
+                data.extend(place.map(f64::to_le_bytes).concat());
+                comes_back(&data);
+                for tick in 0..30 {
+                    goes_on(TRAIN);
+                    s.left.clear();
+                    let feet = &mut s.standing[0].1;
+                    *feet = [0, 1, 2].map(|i| feet[i] + s.velocity[i]);
+                    client_pass(&mut s);
+                    let [at, on] = [s.standing[0].1, on_the_front(-2.7)];
+                    let off = [0, 1, 2].map(|i| at[i] - on[i]);
+                    assert!(off.iter().all(|v| v.abs() < 0.01), "{tick}: {off:?}");
+                    if tick == 5 {
+                        comes_back(&[]);
+                    }
+                }
+                assert!(BACK.get().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn a_player_who_walks_off_a_carriage_by_the_keys_is_taken_on_over_the_gap() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_player_who_walks_off_a_carriage_by_the_keys_is_taken_on_over_the_gap",
+            || {
+                assert!(leaves_the_rear(3.4, [1.0, 0.0], [0.0, 1.0]).0, "walks");
+                assert!(leaves_the_rear(3.4, [1.0, 0.0], [1.0, 0.0]).0, "sideways");
+                assert!(!leaves_the_rear(3.4, [1.0, 0.0], [0.0, 0.0]).0, "stands");
+            },
+        );
+    }
+
+    #[test]
+    fn only_who_walks_by_the_keys_goes_on_to_the_next_carriage() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::only_who_walks_by_the_keys_goes_on_to_the_next_carriage",
+            || {
+                assert!(leaves_the_rear(3.1, [0.1, 0.3], [0.0, 1.0]).1, "walks");
+                assert!(leaves_the_rear(3.1, [0.1, 0.3], [1.0, 0.0]).1, "sideways");
+                assert!(!leaves_the_rear(3.1, [0.1, 0.3], [0.0, 0.0]).1, "stands");
+            },
+        );
     }
 
     #[test]

@@ -1023,6 +1023,11 @@ pub enum BearingKind {
     /// turns at (`getGeneratedSpeed`), and it takes back at no turn (`disassemble` zeroes its
     /// angle before placing them).
     Windmill,
+    /// An addon block holding a bearing's structure (`create::api::contraptions::hinge`): it
+    /// turns where and as fast as the addon asks ([`crate::bearing::Turn::head_for`]), not at a
+    /// network's speed, and goes back into the world as a mechanical bearing's does, turned to
+    /// the quarter of its angle about the facing it kept ([`crate::bearing::Hinge`]).
+    Hinge,
 }
 
 /// An assembled windmill or mechanical bearing's structure: its blocks (offset from the
@@ -1043,13 +1048,20 @@ pub struct Windmill {
     /// What it carries besides its blocks, storage and actors (its actors are found again from
     /// its blocks): its contraption controls, the kinds they turned off and its glue.
     pub extras: crate::actors::Carried,
+    /// An addon hinge's facing and speed, on a [`BearingKind::Hinge`].
+    pub hinge: Option<crate::bearing::Hinge>,
 }
 
 impl Windmill {
     /// `getAngularSpeed` ([`crate::bearing::angular_speed`]) at the bearing's `speed`.
     pub fn angular_speed(&self, speed: f32) -> f32 {
         let generated = crate::contraption::windmill_speed(self.sails, self.clockwise);
-        crate::bearing::angular_speed(self.kind == BearingKind::Windmill, generated, speed)
+        match self.kind {
+            BearingKind::Windmill => crate::bearing::angular_speed(true, generated, speed),
+            BearingKind::Mechanical => crate::bearing::angular_speed(false, generated, speed),
+            // An addon hinge turns at the speed it was asked to, whatever turns its block.
+            BearingKind::Hinge => self.hinge.map_or(0.0, |h| h.rpm),
+        }
     }
 
     /// `MechanicalBearingBlockEntity.tick` turns whatever no actor holds, each tick at the speed
@@ -6534,8 +6546,9 @@ impl CreateWorld {
         d.windmill_changes.push(pos);
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
         // A mechanical bearing turns at its network's speed, which goes on; a windmill's sails
-        // stop generating (`updateGeneratedRotation` with none running).
-        if w.kind == BearingKind::Mechanical {
+        // stop generating (`updateGeneratedRotation` with none running). An addon hinge's
+        // structure never set a network's speed.
+        if matches!(w.kind, BearingKind::Mechanical | BearingKind::Hinge) {
             return Some(w);
         }
         let old = d.settings.get(&pos).copied().unwrap_or_default();
@@ -6549,6 +6562,70 @@ impl CreateWorld {
             },
         );
         Some(w)
+    }
+
+    /// An addon hinge's structure was read with its block entity: it goes on as saved, without
+    /// marking the column unsaved. A structure already live at `pos` (its column never unloaded)
+    /// keeps its turn: the save may precede a turn asked for after it.
+    pub fn hinge_loaded(&mut self, dim: usize, pos: [i32; 3], w: Windmill) {
+        let d = &mut self.dims[dim];
+        d.windmill_saved.remove(&pos);
+        if d.windmills.contains_key(&pos) {
+            return;
+        }
+        d.windmills.insert(pos, w);
+        d.windmill_changes.push(pos);
+    }
+
+    /// An addon hinge loaded with no structure in its block entity: the one live at `pos`, else
+    /// the one only its column saved, adopted. None for none, or another bearing's.
+    pub fn hinge_waiting(&mut self, dim: usize, pos: [i32; 3]) -> Option<Windmill> {
+        let d = &mut self.dims[dim];
+        if let Some(w) = d.windmills.get(&pos) {
+            if w.kind != BearingKind::Hinge {
+                return None;
+            }
+            d.windmill_saved.remove(&pos);
+            return d.windmills.get(&pos).cloned();
+        }
+        let w = d.windmill_saved.remove(&pos)?;
+        if w.kind != BearingKind::Hinge {
+            d.windmill_saved.insert(pos, w);
+            return None;
+        }
+        d.windmills.insert(pos, w.clone());
+        d.windmill_changes.push(pos);
+        Some(w)
+    }
+
+    /// The addon block of a hinge at `pos` went at game time `now` while it held a structure (or
+    /// while one waited in its column's save): the structure is put back at the next safe turn,
+    /// as a Create bearing's is, by the facing it kept and from where it stands now. False when
+    /// it held none.
+    pub fn hinge_removed(&mut self, dim: usize, pos: [i32; 3], now: i64) -> bool {
+        let d = &mut self.dims[dim];
+        let hinge = |w: &Windmill| w.kind == BearingKind::Hinge;
+        let waited = d
+            .windmill_saved
+            .get(&pos)
+            .is_some_and(hinge)
+            .then(|| d.windmill_saved.remove(&pos))
+            .flatten();
+        let live = d
+            .windmills
+            .get(&pos)
+            .is_some_and(hinge)
+            .then(|| d.windmills.remove(&pos))
+            .flatten();
+        let Some(mut w) = live.or(waited) else {
+            return false;
+        };
+        w.turn.settle(now);
+        let facing = w.hinge.map(|h| h.facing);
+        d.anchor_removed(pos, Structure::Bearing(facing, w));
+        d.windmill_changes.push(pos);
+        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        true
     }
 
     /// The end of `MechanicalBearingBlockEntity.tick` at game time `now`, the tick that assembled
@@ -12012,6 +12089,7 @@ mod tests {
             },
             stalled: false,
             extras: Default::default(),
+            hinge: None,
         };
         let running = [0, 8, 0];
         w.dims[0].windmills.insert(running, saved(10.0));
@@ -12025,6 +12103,70 @@ mod tests {
         let unloaded = [8, 8, 0];
         w.read_windmill(0, unloaded, saved(45.0));
         assert!(w.dims[0].windmill_saved.contains_key(&unloaded));
+    }
+
+    /// An addon hinge's structure: loaded from its block entity or adopted from its column's
+    /// save, it is put back from where it stands when its block goes, by the facing it kept.
+    #[test]
+    fn a_hinge_loads_adopts_and_lands_by_its_own_facing_and_live_angle() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        let hinge = |angle: f32, rpm: f32| Windmill {
+            blocks: vec![([0, 0, 1], 2)],
+            sails: 0,
+            clockwise: true,
+            kind: BearingKind::Hinge,
+            turn: crate::bearing::Turn {
+                angle,
+                since: 0,
+                rpm,
+                limit: Some(90.0),
+            },
+            stalled: false,
+            extras: Default::default(),
+            hinge: Some(crate::bearing::Hinge {
+                facing: Dir::South,
+                rpm,
+            }),
+        };
+        // A hinge turns at the speed it was asked to, whatever turns its block.
+        assert_eq!(hinge(0.0, -8.0).angular_speed(64.0), -8.0);
+        let pos = [0, 8, 0];
+        w.dims[0].windmill_saved.insert(pos, hinge(0.0, 10.0));
+        w.hinge_loaded(0, pos, hinge(5.0, 10.0));
+        assert!(!w.dims[0].windmill_saved.contains_key(&pos));
+        assert_eq!(w.dims[0].windmills[&pos].turn.angle, 5.0);
+        // A live one keeps its turn over an older save.
+        w.hinge_loaded(0, pos, hinge(1.0, 10.0));
+        assert_eq!(w.dims[0].windmills[&pos].turn.angle, 5.0);
+        assert_eq!(w.hinge_waiting(0, pos).map(|m| m.turn.angle), Some(5.0));
+        // Another bearing's waiting structure is not a hinge's.
+        let other = [4, 8, 0];
+        let mut mechanical = hinge(0.0, 0.0);
+        mechanical.kind = BearingKind::Mechanical;
+        w.dims[0].windmill_saved.insert(other, mechanical);
+        assert_eq!(w.hinge_waiting(0, other), None);
+        assert!(!w.hinge_removed(0, other, 10));
+        assert!(w.dims[0].windmill_saved.contains_key(&other));
+        // One only its column saved is adopted.
+        let column = [8, 8, 0];
+        w.dims[0].windmill_saved.insert(column, hinge(0.0, 10.0));
+        assert!(w.hinge_waiting(0, column).is_some());
+        assert!(w.dims[0].windmills.contains_key(&column));
+        // Removed at tick 10, 10 rpm: 30 degrees on from 5, by its own facing.
+        w.dims[0].windmill_changes.clear();
+        assert!(w.hinge_removed(0, pos, 10));
+        assert!(!w.dims[0].windmills.contains_key(&pos));
+        assert_eq!(w.dims[0].windmill_changes, vec![pos]);
+        let removed = w.dims[0].removed_anchors.last().expect("lands");
+        match &removed.structure {
+            super::Structure::Bearing(facing, m) => {
+                assert_eq!(*facing, Some(Dir::South));
+                assert!((m.turn.angle - 35.0).abs() < 1e-4, "{:?}", m.turn);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!w.hinge_removed(0, pos, 11), "once");
     }
 
     /// #1270: a command can take a bearing between its column coming in and its block being told of.
@@ -12044,6 +12186,7 @@ mod tests {
             turn: Default::default(),
             stalled: false,
             extras: Default::default(),
+            hinge: None,
         };
         w.read_windmill(0, pos, saved.clone());
         w.apply_block_change(0, pos, 2, 0, false);
@@ -12081,6 +12224,7 @@ mod tests {
                 },
                 stalled: false,
                 extras: Default::default(),
+                hinge: None,
             },
         );
         w.apply_block_change(0, pos, bearing, 0, false);
@@ -12632,6 +12776,7 @@ mod tests {
                 },
                 stalled: false,
                 extras: Default::default(),
+                hinge: None,
             };
             w.bearing_assembled(0, ANCHOR, running);
             let mut turns = w.block_entity_ticks(0, 10);
@@ -16690,6 +16835,7 @@ mod tests {
             turn,
             stalled: false,
             extras: Default::default(),
+            hinge: None,
         };
         let turn = |angle, since, rpm, limit| crate::bearing::Turn {
             angle,
@@ -16808,6 +16954,7 @@ mod tests {
                 },
                 stalled: false,
                 extras: Default::default(),
+                hinge: None,
             },
         );
         w.tick(0, &mut Vec::new());
@@ -16890,6 +17037,7 @@ mod tests {
             turn,
             stalled: false,
             extras: Default::default(),
+            hinge: None,
         };
         let turn = |angle, since, rpm| crate::bearing::Turn {
             angle,
@@ -17001,6 +17149,7 @@ mod tests {
                 },
                 stalled: false,
                 extras: Default::default(),
+                hinge: None,
             },
         );
         w.tick(0, &mut Vec::new());
@@ -17127,6 +17276,7 @@ mod tests {
                 },
                 stalled: false,
                 extras: Default::default(),
+                hinge: None,
             },
         );
         w.tick(0, &mut Vec::new());
@@ -17168,6 +17318,7 @@ mod tests {
                 },
                 stalled,
                 extras: Default::default(),
+                hinge: None,
             };
             assert_eq!(w.goes_on(500, speed), rpm != 0.0, "{kind:?} {speed}");
             assert_eq!(w.turn.angle_at(499), 90.0);

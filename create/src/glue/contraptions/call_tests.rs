@@ -229,6 +229,7 @@ fn ropes_a_bearing_lands_turned_over_break() {
                 },
                 stalled: false,
                 extras: Default::default(),
+                hinge: None,
             };
             with_world(|world| world.dims[0].windmills.insert(bearing, w));
             set(s, bearing, AIR);
