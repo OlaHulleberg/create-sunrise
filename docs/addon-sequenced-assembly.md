@@ -24,19 +24,19 @@ Then write the step in a recipe's `sequence` with that `type`:
 ```json
 {
   "type": "create:sequenced_assembly",
-  "ingredient": { "item": "mymod:wire" },
+  "ingredient": "mymod:wire",
   "transitional_item": { "id": "mymod:incomplete_coil" },
   "sequence": [
     {
       "type": "mymod:charging",
-      "ingredients": [{ "item": "mymod:incomplete_coil" }],
+      "ingredients": ["mymod:incomplete_coil"],
       "results": [{ "id": "mymod:incomplete_coil" }],
       "energy": 4000,
       "processing_time": 30
     },
     {
       "type": "create:pressing",
-      "ingredients": [{ "item": "mymod:incomplete_coil" }],
+      "ingredients": ["mymod:incomplete_coil"],
       "results": [{ "id": "mymod:incomplete_coil" }]
     }
   ],
@@ -46,7 +46,8 @@ Then write the step in a recipe's `sequence` with that `type`:
 ```
 
 - **A step may be of Create's `create:pressing`, `create:cutting`, `create:deploying` and `create:filling`, or of a type
-  registered here.** A recipe with any other isn't loaded, and the server's log names it.
+  registered here.** A recipe with any other isn't loaded, nor is one with a mistake in it, such as an item that
+  doesn't exist. The server's log names it and says why.
 - **Ids in `create:` and `minecraft:` are refused.** A second call for the same type replaces `describe`.
 - **`describe` runs on a client.** An item part way through an assembly lists the steps before it: "Next: Process in
   Press", then the rest of the sequence. `step.json` has your own fields there too.
@@ -107,7 +108,8 @@ create::api::sequenced::register_transitional_item(r, "mymod:incomplete_coil")?;
 ```
 
 This adds the bar alone (`SequencedAssemblyItem`): any item can be a recipe's `transitional_item`. Ids in `create:`
-and `minecraft:` are refused. A second call for the same item does nothing.
+and `minecraft:` are refused. A second call for the same item does nothing. An item that isn't registered stops the game
+as it starts, as any unknown item a mod asks for does.
 
 ## Create's own machines
 
@@ -115,8 +117,9 @@ Create's press, deployer, spout and saw choose between assemblies as in Java whe
 
 - **A press** takes the first with a pressing step.
 - **A deployer** takes the first whose step takes the item it holds.
-- **A spout** takes the first whose fluid it holds enough of, and else its own filling recipes. An empty spout holds the
-  item until it has a fluid.
+- **A spout** takes the first whose fluid it holds enough of, and else its own filling recipes. With neither, an empty
+  spout, or one with too little of a step's fluid, holds the item until it has enough (Create lets it pass in the
+  second case).
 - **A saw** takes the first with a cutting step if the step's own `results` pass the saw's filter, and else its own
   cutting recipes.
 

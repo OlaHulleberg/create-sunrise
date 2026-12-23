@@ -255,6 +255,19 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
 
+## Spouts wait for an assembly's fluid (branch `fix/sequenced-followup`), in game on Dev `814d486`
+
+Follow-up to #1411, played in survival at 20 health with a script. SP is single player, DS a server with a joined client.
+
+| Case | Result |
+| --- | --- |
+| 8 sturdy sheets under a spout on a pump at 4, 8 and 16 rpm (SP) | 8 of 8 each; on #1411 1, 3 and 5; 8 on main before it and in 0.2.7 |
+| A factory made in 0.2.7 with half-made items on belts, depots and in a chest | SP all 7 lines; DS 6, a spout on a slow pump among them. The seventh: a saw whose filter names the final product lets the item through, as in Create |
+| `/reload` twice and `kill -9` twice in a running factory (DS) | all lines go on |
+| An addon built from the guide with its own charger block (SP and DS) | half-made items and coils come out right |
+
+The log lines for refused assemblies are a unit test only.
+
 ## Addon sequenced assembly (branch `feat/addon-sequenced-assembly`), in game on Dev `814d486`
 
 Played with a throwaway addon (`sequencedprobe`, in `/work/.tmp/opencode/sequenced-probe`) in single-player
