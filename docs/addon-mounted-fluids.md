@@ -37,18 +37,18 @@ fluids::register_mounted_fluid(
 )?;
 
 let iface_kind = r
-    .block_entity_type("example:portable_fuel_interface")
-    .blocks(&["example:portable_fuel_interface"])
+    .block_entity_type("example:docking_port")
+    .blocks(&["example:docking_port"])
     .build();
 blocks::acts_as(
     r,
-    "example:portable_fuel_interface",
+    "example:docking_port",
     &iface_kind,
     "create:portable_fluid_interface",
 )?;
 fluids::register_fluid_interface(
     r,
-    "example:portable_fuel_interface",
+    "example:docking_port",
     FluidInterfaceOptions::new().with_kind("example:fuel"),
 )?;
 ```
@@ -86,7 +86,7 @@ snapshotted with its capacity, fluid and amount into the structure's mounted sto
 entity's saved `fluids` list stays in the carried block-entity data. While it rides:
 
 - A reaching interface, pipe, pump, observer or comparator sees the live carried tanks of its
-  kind. A fill asks the tank's filter first; a tank takes one fluid at a time and fills only up
+  kind. A fill asks the filter of each tank with room that holds no other fluid; a tank takes one fluid at a time and fills only up
   to its capacity, and a reached tank's contents can always be drained.
 - Each transfer updates only the saved `fluids` entries whose `Amount` or `Fluid` changed;
   other entries and their other keys stay untouched. Shown block-entity data carries the
@@ -136,8 +136,8 @@ moved `fluids` updates reach clients.
 - **Pairs only with its own block id.** A moving interface meets a stationary one only when
   both are the same registered interface block id. Create's `create:portable_fluid_interface`
   and another registered fluid interface do not pair with it, and it does not pair with them,
-  for anchored contraptions, carts and trains alike. Its pairing identity is derived from the
-  registered block id, so it survives a reload. Plain blocks acting as
+  for anchored contraptions, carts and trains alike. The block id decides
+  this, so it holds after a reload. Plain blocks acting as
   `create:portable_fluid_interface` without a registration keep the port's existing pairing
   with Create's interface and one another.
 - **Carriages use Create's carriage rule.** While a train is running faster than `0.25`
@@ -146,6 +146,10 @@ moved `fluids` updates reach clients.
 
 ## Limits
 
+- The kind is saved with a structure. If an update of your addon changes a block's kind, what already rides keeps the old
+  one until it is taken apart.
+- A block also registered with `register_simple_storage` carries its fluid safely, but no interface reaches it.
+- While riding, a tank that is input-only when it stands can be drained through an interface.
 - Only blocks holding their fluid in the `FLUIDS` capability declared with
   `Registrar::block_fluids` and saved under `fluids` are supported. A block with another fluid
   capability or a multiblock controller whose fluid is not in that capability is not

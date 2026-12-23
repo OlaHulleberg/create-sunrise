@@ -6,8 +6,8 @@
 //! connection for `TIMEOUT` ticks more; once none came for that long the contraption goes on.
 //! A stationary interface ticks only while connected, connecting or letting go.
 
-use crate::fuel::Interface;
 use crate::kinetics::Dir;
+use crate::mounted_fluids::Interface;
 
 /// `PortableStorageInterfaceBlockEntity.ANIMATION`.
 pub const ANIMATION: i32 = 4;
