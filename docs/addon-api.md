@@ -1231,8 +1231,7 @@ in `copy_from`; the stack in that cell lends its components to the result, as Cr
 ## 19. Item use, actors and deployer filters on moving structures (`create::api::contraptions`)
 
 For a port that acts on a moving structure when a player clicks with an item (such as applying
-a pattern schematic to connected deployers), in `Hooks::register` on the server (or both
-sides):
+a pattern schematic to connected deployers), in `Hooks::register` on both sides:
 
 ```rust
 use create::api::contraptions::{self as moving, ContraptionUse};
@@ -1245,8 +1244,7 @@ fn use_pattern(host: &mut dyn ServerHost, q: &ContraptionUse<'_>) -> bool {
         return false;
     };
     let connected = connected_deployers(host, q, &actors);
-    let _applied = moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack));
-    true
+    moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack)).is_some()
 }
 
 moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
@@ -1254,28 +1252,31 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
 
 `register_contraption_use(r, item, callback)` registers a `ContraptionUseFn` for an item id
 outside `create:` and `minecraft:`; re-registering the item replaces its callback, and a
-panicking callback is dropped until the game restarts or the item is registered again. On a
-player's click on a block of a moving structure (anchored or cart), after Create's reach and
-spectator checks and before seats, addon interactions, Create block uses and mounted menus,
-Create calls the callback for the item in the clicked hand with a `ContraptionUse`: level,
-player, hand, the held `stack` (components included), the clicked block's `state` and `local`
+panicking callback is dropped until the game restarts or the item is registered again. Register
+on the client too: it only sends clicks on blocks with no use of their own (stone, a drill) for
+an item it knows. On a player's click on any block of a moving structure (anchored, cart or
+train carriage), after Create's reach and spectator checks and before seats, train conductors
+and controls, addon interactions, Create block uses and mounted menus, Create calls the callback
+for the item in the main hand (the off hand is never asked) with a `ContraptionUse`: level, player, hand, the held `stack` (components included), the clicked block's `state` and `local`
 offset, and a `ContraptionRef` for the two reads/writes below.
 Return `true` to consume the click and swing the hand; `false` lets the click continue as if
 unregistered. An empty hand does not trigger it, and nothing is consumed or changed in the
 hand. A `ContraptionRef` is valid only during the callback that handed it out; a copy kept
-after it names no structure (`actors` returns `None`, `set_deployer_filters` returns `0`).
+after it names no structure (`actors` and `set_deployer_filters` return `None`).
 
 `actors(host, contraption) -> Option<Vec<ContraptionActor>>` lists the structure's actors in its
-order, each with `local` and `state`: Create's actors and addon blocks registered with
-`register_movement_behaviour`; blocks without a movement behaviour are omitted. It returns
-`None` when the structure is gone, outside the callback, or inside Create's own writes.
+order, each with `local` and `state`: drills, saws, harvesters, ploughs, rollers, deployers,
+redstone contacts, portable storage and fluid interfaces, lit campfires, and addon blocks that act
+as one of these or are registered with `register_movement_behaviour`. Java's
+`Contraption.getActors` lists more, such as seats, controls, funnels and bells. It returns `None` when the structure is gone, outside the callback, or inside Create's own writes.
 `ContraptionActor` has `local: [i32; 3]` and `state: BlockState`.
 
-`set_deployer_filters(host, contraption, locals, filter) -> usize` batch-sets the filter slot
+`set_deployer_filters(host, contraption, locals, filter) -> Option<usize>` batch-sets the filter slot
 of every carried deployer actor at an offset in `locals`: `Some(stack)` sets it to that item
-and its components (not consuming or changing the hand), `None` clears it; other offsets and
-blocks are ignored, and the return is how many offsets named a carried deployer. A stack whose
-NBT can't be saved changes nothing and returns `0`. It writes the deployer's carried `Filter`
+and its components (not consuming or changing the hand), `None` or an empty stack clears it; other
+offsets and blocks are ignored, and `Some(n)` is how many offsets named a carried deployer. `None`
+means nothing was changed: the stack can't be saved, the structure is gone, or the call came
+outside the callback or inside Create's own writes. It writes the deployer's carried `Filter`
 block-entity data and the filter its movement reads while riding (what an empty hand takes
 from moving storage must pass it); when the structure lands the standing deployer gets the
 filter in its block data and filter slot, with `FilterShown` for its renderer. `FilterAmount`

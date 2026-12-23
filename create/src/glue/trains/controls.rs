@@ -555,9 +555,9 @@ fn use_controls(
 
 /// `ContraptionInteractionPacket.handle`: the clicking player within their reach, 10 and the
 /// carriage's widest side of it (Create takes 3 off without a line of sight; not here), then
-/// the carriage's block: a burner that conducts (a wrench is an item in hand like any other),
-/// its controls (not with a wrench), else a seat to sit on, else carried storage to open
-/// (`handlePlayerStorageInteraction`).
+/// the held item's own use, then the carriage's block: a burner that conducts (a wrench is an
+/// item in hand like any other), its controls (not with a wrench), else a seat to sit on, else
+/// carried storage to open (`handlePlayerStorageInteraction`).
 pub(super) fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
     let (host, dim) = (&mut *lv.host, lv.dim);
     let Some((_, pos, spectator, creative)) = server_player(&*host, player) else {
@@ -571,6 +571,27 @@ pub(super) fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: 
     if d2 > reach * reach {
         return;
     }
+    if !spectator
+        && let (Some(p), Some(block)) = (host.player(player), state(id))
+        && crate::glue::contraptions::addon::use_item(
+            lv,
+            p,
+            Hand::Main,
+            crate::glue::contraptions::actors::Used::Carriage(super::cargo_key(
+                at.train,
+                usize::from(at.car),
+            )),
+            block,
+            at.local,
+        )
+    {
+        return;
+    }
+    // The item's use may have changed the train.
+    let (Some((id, _)), Some(f)) = (carriage_block(at), frame(dim, at.train, at.car)) else {
+        return;
+    };
+    let host = &mut *lv.host;
     if !spectator
         && let (Some(p), Some(block)) = (host.player(player), state(id))
         && let Some(taken) = super::conductor::click_block(host, p, at, block)
@@ -1019,6 +1040,109 @@ mod tests {
                     net_from_client(&mut s, player, &click.encode());
                     let held = CONTROLLING.with_borrow(|c| c.iter().any(|c| c.at == target));
                     assert!(held);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_item_used_on_a_carriage_sets_its_deployers_and_may_take_the_train() {
+        use crate::api::contraptions as api;
+        use crate::glue::contraptions::actors;
+        use crate::glue::trains::riding::tests::one_car_train;
+        use crate::glue::trains::test_server::{DEPLOYER, TestServer, isolated_assembly};
+        use crate::glue::trains::{cargo_key, take_railway_unsaved};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        const ITEM: &str = "example:pattern";
+        const CONTROLS: &str =
+            "create:controls[facing=east,open=false,virtual=false,waterlogged=false]";
+        const PANEL: &str = "example:panel";
+        const AT: [i32; 3] = [0, 1, 0];
+        thread_local! {
+            static ANSWER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+            static PRESSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+            static SEEN: RefCell<Vec<Option<usize>>> = const { RefCell::new(Vec::new()) };
+        }
+        fn used(host: &mut dyn ServerHost, q: &api::ContraptionUse<'_>) -> bool {
+            let listed = api::actors(host, q.contraption).unwrap();
+            assert_eq!(listed.iter().map(|a| a.local).collect::<Vec<_>>(), [AT]);
+            if !ANSWER.get() {
+                with_world(|w| w.railway.trains.clear());
+                assert!(api::actors(host, q.contraption).is_none());
+            }
+            let set = api::set_deployer_filters(host, q.contraption, &[AT], Some(q.stack));
+            SEEN.with_borrow_mut(|s| s.push(set));
+            ANSWER.get()
+        }
+        isolated_assembly(
+            "glue::trains::controls::tests::an_item_used_on_a_carriage_sets_its_deployers_and_may_take_the_train",
+            || {
+                let (mut s, mut world) = TestServer::with_extra_states_and_items(
+                    &[(CONTROLS, 0), (PANEL, 0)],
+                    &[ITEM],
+                    |r| {
+                        r.block_key(PANEL);
+                        api::register_moving_interaction(r, PANEL, |_, _| {
+                            PRESSED.set(PRESSED.get() + 1);
+                            true
+                        })
+                        .unwrap();
+                        api::register_contraption_use(r, ITEM, used).unwrap();
+                    },
+                );
+                s.join(7);
+                s.standing.push((7, [2.5, 65.0, 1.5]));
+                let item = s.stack(ITEM, 1);
+                s.act(7, Some(&item));
+                let train = one_car_train(&mut world);
+                let key = cargo_key(train, 0);
+                with_test_world(world, || {
+                    crate::glue::world::note_level(TestServer::level(&mut s).level, 0);
+                    let states = [(AT, DEPLOYER), ([0, 1, 1], CONTROLS), ([0, 1, 2], PANEL)]
+                        .map(|(at, name)| (at, super::super::car_of_text(&s, name).unwrap()));
+                    with_world(|w| w.railway.trains[0].cars[0].extend(states));
+                    let held = Compound::from([("block".into(), Tag::String("deployer".into()))]);
+                    let record = Compound::from([
+                        ("pos".into(), Tag::IntArray(AT.to_vec())),
+                        ("size".into(), Tag::Int(0)),
+                        ("items".into(), Tag::List(Vec::new())),
+                        ("held".into(), Tag::Compound(held)),
+                    ]);
+                    let saved = Tag::List(vec![Tag::Compound(record)]);
+                    actors::storage_from_nbt(&TestServer::level(&mut s), key, Some(&saved));
+                    let player = s.player(7).unwrap();
+                    let click = |s: &mut TestServer, local| {
+                        let target = Target {
+                            train,
+                            car: 0,
+                            local,
+                        };
+                        let click = ToServer::Click {
+                            target,
+                            wrench: false,
+                        };
+                        net_from_client(s, player, &click.encode());
+                        CONTROLLING.with_borrow(|c| c.iter().any(|c| c.at == target))
+                    };
+                    take_railway_unsaved();
+                    let told = actors::dirty_serial(0, key);
+                    // The controls stay untouched when the item takes the click.
+                    assert!(!click(&mut s, [0, 1, 1]));
+                    assert_eq!(SEEN.take(), [Some(1)]);
+                    assert!(take_railway_unsaved(), "saved with the train");
+                    assert!(actors::dirty_serial(0, key) > told, "clients are told");
+                    let shown = actors::shown_entities(&TestServer::level(&mut s), key);
+                    assert_eq!(
+                        shown[&AT].get(&crate::glue::logistics::FILTER_SHOWN.into()),
+                        Some(&Tag::String(ITEM.into()))
+                    );
+
+                    ANSWER.set(false);
+                    click(&mut s, [0, 1, 2]);
+                    assert_eq!(SEEN.take(), [None]);
+                    assert_eq!(PRESSED.get(), 0, "the train is gone");
                 });
             },
         );

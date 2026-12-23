@@ -254,6 +254,7 @@ impl Hooks for CartRegistration {
         states::register(r);
         crate::glue::contraptions::actors::reset_controlled();
         crate::api::arms::reset();
+        crate::api::contraptions::reset();
         (self.attachments)(r);
         plain_blocks(r);
         let kind = r
@@ -550,6 +551,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
     /// The volume and pitch each of `sounds` played at.
     pub(in crate::glue) sounds_volume: Vec<(f32, f32)>,
+    /// The player each of `sounds` left out.
+    pub(in crate::glue) sounds_except: Vec<Option<u128>>,
     /// The particles sent to the level: the position of each burst and its count.
     pub(in crate::glue) particles: Vec<([f64; 3], i32)>,
 }
@@ -705,6 +708,7 @@ impl TestServer {
             block_sound: None,
             sounds_at: Vec::new(),
             sounds_volume: Vec::new(),
+            sounds_except: Vec::new(),
             particles: Vec::new(),
         }
     }
@@ -2259,8 +2263,9 @@ impl LevelEffectsBackendMut for TestServer {
         _: crate::platform::SoundSource,
         volume: f32,
         pitch: f32,
-        _: Option<PlayerRef>,
+        except: Option<PlayerRef>,
     ) -> bool {
+        self.sounds_except.push(except.map(|p| p.uuid()));
         self.sounds.push(sound.to_owned());
         self.sounds_at.push(at);
         self.sounds_volume.push((volume, pitch));
@@ -4584,11 +4589,12 @@ impl EntityRidingBackendMut for TestServer {
 
 impl EntityLifetimeBackend for TestServer {
     fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
-        if self.dead.contains(&entity) {
+        if self.dead.contains(&entity) || self.removed.iter().any(|(e, _)| *e == entity) {
             return Some(false);
         }
         Some(
-            self.carts.iter().any(|c| c.entity == entity)
+            self.rider == Some(entity)
+                || self.carts.iter().any(|c| c.entity == entity)
                 || self.mobs.iter().any(|m| m.entity == entity && !m.gone)
                 || self.standing_at(entity).is_some(),
         )

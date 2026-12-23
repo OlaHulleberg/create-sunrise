@@ -257,6 +257,18 @@ pub(crate) fn carriage_blocks(train: u32, car: usize) -> Option<Vec<([i32; 3], u
     .flatten()
 }
 
+/// The blocks (offsets and states) of the carriage kept under `key`.
+pub(crate) fn carriage_states(key: [i32; 3]) -> Option<Vec<([i32; 3], BlockState)>> {
+    let (train, car) = carriage_of(key)?;
+    let blocks = carriage_blocks(train, car)?;
+    Some(
+        blocks
+            .into_iter()
+            .filter_map(|(o, s)| Some((o, car_state(s)?)))
+            .collect(),
+    )
+}
+
 /// The state numbered `id` on this side.
 pub fn car_state(id: u32) -> Option<BlockState> {
     if id >= states::FIRST {

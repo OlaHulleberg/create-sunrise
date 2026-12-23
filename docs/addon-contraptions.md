@@ -73,10 +73,12 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
 ## Item use, actors and deployer filters
 
 `register_contraption_use(r, item, callback)` registers an item's use on any moving
-structure, on the server (or both sides), beside blocks' own click handlers. On a player's
-click on a moving block, before seats, addon interactions, Create's block uses and mounted
-menus open, Create asks the callback registered for the item in the clicked hand. The click
-has already passed Create's reach and spectator checks.
+structure, beside blocks' own click handlers. Register it on both sides: the callback runs on
+the server, but a client only sends clicks on blocks with no use of their own (stone, a drill)
+for an item it knows. On a player's click on any moving block, train carriages included, before
+seats, train conductors and controls, addon interactions, Create's block uses and mounted menus
+open, Create asks the callback registered for the item in the main hand; the off hand is never
+asked. The click has already passed Create's reach and spectator checks.
 
 ```rust
 use create::api::contraptions::{self as moving, ContraptionUse};
@@ -90,7 +92,11 @@ fn use_pattern(host: &mut dyn ServerHost, q: &ContraptionUse<'_>) -> bool {
     };
     // Flood-fill the connected same-facing deployers from the clicked actor (at most 512).
     let connected = connected_deployers(host, q, &actors);
-    let applied = moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack));
+    let Some(applied) =
+        moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack))
+    else {
+        return false;
+    };
     // Show `applied` in the action bar.
     let _ = applied;
     true
@@ -108,25 +114,30 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   does not. Sneaking and item components are read from the query and host (`EntityRef`'s
   shift-key read, `ItemStack` components); the item is not consumed or changed.
 - `actors(host, contraption)` lists the structure's actors in the structure's order, each
-  with its `local` offset and block `state`: Create's actors and addon blocks registered with
-  `register_movement_behaviour`. A block without a movement behaviour (stone, a shaft, a
-  mounted storage block...) is not an actor. It works on anchored structures (pistons,
-  bearings, gantries, pulleys, elevators, clocks...) and carts alike. `actors` returns `None`
+  with its `local` offset and block `state`: drills, saws, harvesters, ploughs, rollers,
+  deployers, redstone contacts, portable storage and fluid interfaces, lit campfires, and addon
+  blocks that act as one of these or are registered with `register_movement_behaviour`. This is
+  shorter than Java's `Contraption.getActors`, which also has, among others, seats,
+  contraption and train controls, funnels, bells, sliding doors, dispensers, droppers, basins,
+  blaze burners, fluid tanks, stabilized bearings and unlit campfires. It works on anchored structures (pistons, bearings, gantries,
+  pulleys, elevators, clocks...), carts and train carriages alike. `actors` returns `None`
   when the structure is gone, outside the callback that handed out the reference, or inside
   one of Create's own writes.
 - `set_deployer_filters(host, contraption, locals, filter)` sets the filter slot of every
   carried deployer actor at an offset in `locals`, in one batch: `Some(stack)` sets the filter
   to that item with its components without consuming anything or changing the hand, and
-  `None` clears it. Other offsets and blocks are ignored; it returns how many offsets named a
-  carried deployer. A stack whose NBT can't be saved changes nothing and returns `0`. The
+  `None` or an empty stack clears it. Other offsets and blocks are ignored; it returns `Some` of
+  how many offsets named a carried deployer. `None` means nothing was changed: the stack can't be
+  saved, the structure is gone, or the call came outside the callback or inside one of Create's
+  own writes. The
   filter becomes the carried `Filter` block-entity data and the filter its movement reads
   while riding (what an empty hand takes from moving storage must pass it); when the structure
   lands the standing deployer gets the filter in its block data and filter slot, with
   `FilterShown` for its renderer. `FilterAmount` and `UpTo` are untouched. The structure's save
   is marked and its clients told once for the batch.
 - A `ContraptionRef` is a copyable handle for the callback that handed it out only: a copy
-  kept after the callback names no structure (`actors` returns `None`,
-  `set_deployer_filters` returns `0`). `register_contraption_use` accepts item ids outside
+  kept after the callback names no structure (`actors` and `set_deployer_filters` return
+  `None`). `register_contraption_use` accepts item ids outside
   `create:` and `minecraft:`, replaces an earlier callback for the same item, and drops a
   callback that panics until the game restarts or the item is registered again, like the
   other hooks in [the API guide](addon-api.md).

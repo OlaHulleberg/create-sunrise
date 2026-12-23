@@ -475,11 +475,11 @@ impl Subsystem for Contraptions {
             return true;
         };
         if channel == draw::CART_CHANNEL {
-            if let Some((hand, rider, local)) = draw::decode_cart_click(data) {
-                actors::click_cart(&mut lv, player, hand, rider, local);
+            if let Some((press, rider, local)) = draw::decode_cart_click(data) {
+                actors::click_cart(&mut lv, player, press, rider, local);
             }
         } else if let Some(c) = draw::decode_click(data) {
-            actors::click_moving_controls(&mut lv, player, c.hand, c.anchor, c.local, c.target);
+            actors::click_moving_controls(&mut lv, player, c.press, c.anchor, c.local, c.target);
         }
         true
     }
