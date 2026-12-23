@@ -3991,18 +3991,24 @@ fn deployer_should_use(lv: &ServerLevel<'_>, held: Option<&(String, u8)>, at: [i
 /// stack in contraption `key`'s storage that the deployer's filter (`getFilterFromBE`, carried
 /// with its block) passes.
 fn take_one(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<ItemStack> {
-    let dim = lv.dim;
-    let host = &*lv.host;
-    let filter = HELD.with_borrow(|m| {
-        let (_, d) = m.get(&home(dim, key))?.iter().find(|(o, _)| *o == local)?;
-        let tag = d
-            .engine
-            .as_ref()?
-            .get(&crate::glue::logistics::carried::FILTER.into())?;
-        filters::filter_from_nbt(host, tag)
-    });
-    extract_one(dim, key, |stack| {
-        filters::passes(host, filter.as_ref(), stack)
+    let filter = riding_filter(lv, key, local);
+    extract_one(lv.dim, key, |stack| {
+        filters::passes(&*lv.host, filter.as_ref(), stack)
+    })
+}
+
+/// `getFilterFromBE` of the block at offset `local` of contraption `key`: None when it is empty.
+fn riding_filter(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> Option<create_engine::filter::Filter> {
+    HELD.with_borrow(|m| {
+        let list = m.get(&home(lv.dim, key))?;
+        let (_, d) = list.iter().find(|(o, _)| *o == local)?;
+        let engine = d.engine.as_ref()?;
+        let tag = engine.get(&crate::glue::logistics::carried::FILTER.into())?;
+        filters::filter_from_nbt(&*lv.host, tag)
     })
 }
 
@@ -4049,11 +4055,12 @@ fn with_held<R>(
 
 /// A deployer riding contraption `key` (`DeployerMovementBehaviour`): at a block it reaches
 /// (`at`), or (None) at the block its fake player breaks, 20 ticks after its last punch
-/// (`tick`). An empty hand takes an item from the contraption's storage (`tryGrabbingItem`); a
-/// using deployer does nothing where `shouldActivate` says no; its fake player acts as a
-/// standing deployer's from where the deployer is now (`activate`), and what it ended with
-/// besides its hand goes into the storage or drops (`tryDisposeOfExcess`). Whether it stalls
-/// the contraption (its fake player breaks a block).
+/// (`tick`). At a block it reaches, an empty hand takes an item from the contraption's storage
+/// (`tryGrabbingItem`); a using deployer does nothing where `shouldActivate` says no; its fake
+/// player acts as a standing deployer's from where the deployer is now (`activate`), and then
+/// what it holds that its filter refuses, and what it ended with besides, goes into the storage
+/// or drops (`tryDisposeOfExcess`). Whether it stalls the contraption (its fake player breaks a
+/// block).
 fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3]>) -> bool {
     use create_engine::deployer::Mode;
     let dim = lv.dim;
@@ -4077,7 +4084,8 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         put_back(d);
         return false;
     };
-    if d.held.is_none()
+    if at.is_some()
+        && d.held.is_none()
         && let Some(s) = take_one(lv, key, a.local)
     {
         crate::glue::processing::set_deployer_held(&*lv.host, &mut d, Some(&s));
@@ -4099,8 +4107,11 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         d.yaw = create_engine::deployer::riding_yaw(a.facing, &a.turns, CARRIER.get());
         other =
             crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
-        // `tryDisposeOfExcess`: the fake player's inventory past its hand.
-        for (_, s) in std::mem::take(&mut d.inventory) {
+        let make = |id: &str, n| crate::glue::processing::stacks::stack(&*lv.host, id, n);
+        let filter = riding_filter(lv, key, a.local);
+        let refused = crate::glue::processing::deployer_held_stack(&d, make)
+            .is_some_and(|s| !filters::passes(&*lv.host, filter.as_ref(), &s));
+        for s in d.dispose_of_excess(!refused) {
             other.extend(crate::glue::processing::deployer_item_stack(&s, |id, n| {
                 crate::glue::processing::stacks::stack(&*lv.host, id, n)
             }));
@@ -9765,6 +9776,126 @@ mod tests {
                     assert_eq!(click(Mode::Gone), None);
                     let hand = crate::glue::items::held(&s, player, Hand::Main).unwrap();
                     assert_eq!(stacks::id(&s, &hand), use_probe::ITEM);
+                });
+            },
+        );
+    }
+
+    /// Stacks by item and count, for [`a_riding_deployer_is_rid_of_what_its_filter_refuses`].
+    type Counts = Vec<(String, u32)>;
+
+    #[test]
+    fn a_riding_deployer_is_rid_of_what_its_filter_refuses() {
+        use crate::glue::processing::stacks;
+        use crate::glue::trains::cargo_key;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::deployer::Mode;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_riding_deployer_is_rid_of_what_its_filter_refuses",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &["minecraft:stick"]);
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let local = [0, 1, 0];
+                    let mut a = Actor::new(local, Kind::Deployer, Dir::East, -1);
+                    a.position = Some([5.5, 70.5, 5.5]);
+                    let coal = s.stack("minecraft:coal", 5);
+                    let stick = s.stack("minecraft:stick", 3);
+                    let counts = |s: &TestServer, l: &[ItemStack]| -> Counts {
+                        l.iter().map(|i| (stacks::id(s, i), i.count())).collect()
+                    };
+                    let run = |s: &mut TestServer,
+                               key: [i32; 3],
+                               filter: Option<&ItemStack>,
+                               storage: Option<Vec<Option<ItemStack>>>,
+                               at: Option<[i32; 3]>| {
+                        let mut d = create_engine::deployer::Deployer {
+                            mode: Mode::Use,
+                            breaking: at.is_none().then_some(([7, 70, 5], 0.5)),
+                            ..Default::default()
+                        };
+                        crate::glue::processing::set_deployer_held(s, &mut d, Some(&coal));
+                        let engine = filter.map(|f| {
+                            let tag = filters::filter_to_nbt(s, &filters::filter_of(s, f));
+                            Compound::from([(
+                                crate::glue::logistics::carried::FILTER.into(),
+                                tag.unwrap(),
+                            )])
+                        });
+                        let data = BlockData {
+                            block: Some(Block::Deployer),
+                            deployer: Some(d),
+                            engine,
+                            ..BlockData::default()
+                        };
+                        HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![(local, data)]));
+                        STORAGE.with_borrow_mut(|m| m.remove(&home(0, key)));
+                        if let Some(slots) = storage {
+                            set_carried_storage(0, key, vec![([0; 3], slots.into())]);
+                        }
+                        s.dropped_stacks.clear();
+                        deploy(&mut s.level(), key, &a, at);
+                        let hand = with_held(0, key, local, |d| {
+                            d.deployer.as_ref().and_then(|d| d.held.clone())
+                        })
+                        .flatten()
+                        .map(|(i, n)| (i, u32::from(n)));
+                        let kept = carried_storage(0, key).unwrap_or_default();
+                        let kept: Vec<ItemStack> = kept
+                            .iter()
+                            .flat_map(|(_, s)| s.iter().flatten().cloned())
+                            .collect();
+                        let dropped = std::mem::take(&mut s.dropped_stacks);
+                        (hand, counts(s, &kept), counts(s, &dropped))
+                    };
+                    let c = |n| ("minecraft:coal".to_owned(), n);
+                    let st = |n| ("minecraft:stick".to_owned(), n);
+                    let full = || Some(vec![Some(stick.clone())]);
+                    let reached = Some([7, 70, 5]);
+                    for key in [[5, 63, 5], cargo_key(3, 0)] {
+                        let kept = (Some(c(5)), vec![], vec![]);
+                        assert_eq!(run(&mut s, key, None, None, reached), kept, "no filter");
+                        assert_eq!(
+                            run(&mut s, key, Some(&coal), None, reached),
+                            kept,
+                            "it passes"
+                        );
+                        assert_eq!(
+                            run(&mut s, key, Some(&stick), None, reached),
+                            (None, vec![], vec![c(5)]),
+                            "no storage"
+                        );
+                        assert_eq!(
+                            run(
+                                &mut s,
+                                key,
+                                Some(&stick),
+                                full().map(|mut v| {
+                                    v.push(None);
+                                    v
+                                }),
+                                reached
+                            ),
+                            (None, vec![st(3), c(5)], vec![])
+                        );
+                        assert_eq!(
+                            run(&mut s, key, Some(&stick), full(), reached),
+                            (None, vec![st(3)], vec![c(5)]),
+                            "full storage"
+                        );
+                        // At the block it breaks it takes nothing for its empty hand.
+                        run(&mut s, key, Some(&stick), full(), None);
+                        with_held(0, key, local, |d| {
+                            d.deployer.as_mut().unwrap().breaking = Some(([7, 70, 5], 0.5));
+                        });
+                        deploy(&mut s.level(), key, &a, None);
+                        let held = with_held(0, key, local, |d| {
+                            d.deployer.as_ref().and_then(|d| d.held.clone())
+                        });
+                        assert_eq!(held.flatten(), None);
+                    }
                 });
             },
         );

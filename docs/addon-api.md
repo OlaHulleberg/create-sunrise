@@ -1278,9 +1278,10 @@ offsets and blocks are ignored, and `Some(n)` is how many offsets named a carrie
 means nothing was changed: the stack can't be saved, the structure is gone, or the call came
 outside the callback or inside Create's own writes. It writes the deployer's carried `Filter`
 block-entity data and the filter its movement reads while riding (what an empty hand takes
-from moving storage must pass it); when the structure lands the standing deployer gets the
-filter in its block data and filter slot, with `FilterShown` for its renderer. `FilterAmount`
-and `UpTo` stay as they were. The structure's save is marked and clients told once per batch.
+from moving storage must pass it, and a held item that doesn't goes back into the storage, or
+drops, after its next use); when the structure lands the standing deployer gets the filter in its
+block data and filter slot, with `FilterShown` for its renderer. `FilterAmount` and `UpTo` stay as
+they were. The structure's save is marked and clients told once per batch.
 
 Not exposed: changing a moving deployer's blueprint or repeating print, the schematicannon and
 schematic table internals, the clone tool and quill upload handler, and a connected-deployer

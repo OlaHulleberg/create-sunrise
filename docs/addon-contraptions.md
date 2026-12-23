@@ -129,10 +129,10 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   `None` or an empty stack clears it. Other offsets and blocks are ignored; it returns `Some` of
   how many offsets named a carried deployer. `None` means nothing was changed: the stack can't be
   saved, the structure is gone, or the call came outside the callback or inside one of Create's
-  own writes. The
-  filter becomes the carried `Filter` block-entity data and the filter its movement reads
-  while riding (what an empty hand takes from moving storage must pass it); when the structure
-  lands the standing deployer gets the filter in its block data and filter slot, with
+  own writes. The filter becomes the carried `Filter` block-entity data and the filter its
+  movement reads while riding (what an empty hand takes from moving storage must pass it, and a
+  held item that doesn't goes back into the storage, or drops, after its next use); when the
+  structure lands the standing deployer gets the filter in its block data and filter slot, with
   `FilterShown` for its renderer. `FilterAmount` and `UpTo` are untouched. The structure's save
   is marked and its clients told once for the batch.
 - A `ContraptionRef` is a copyable handle for the callback that handed it out only: a copy
