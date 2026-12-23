@@ -16736,7 +16736,8 @@ Survival, in single player and on a server with a joined client, unless said:
 - **A teleport** 3,000 blocks away to where nothing is loaded. The structure is still on the cart there, and after a
   restart; on main it came off as blocks. A restart while the cart was away (7,000 blocks), and back again. `kill -9` with
   the cart 11,000 blocks away: saved there, cart and structure are there and nothing is left behind; not saved, both are
-  back where they were. A cart killed while away gives its blocks back once the area loads.
+  back where they were. A cart killed while away gives its blocks and items back once the area loads, also after a
+  restart (review, both modes).
 - **A toolbox** whose plain swap from a full hotbar moves what the hand held into the box or the inventory: nothing lost. A
   box that refuses is a unit test only.
 - **Gone on main already:** an empty hand on a mechanical and a clockwork bearing; a crashed train, seen by a player who joins
@@ -16744,5 +16745,7 @@ Survival, in single player and on a server with a joined client, unless said:
   middle click after 16 starts; a clockwork bearing's old error; a barrel's name; the assembler's reason (bedrock); items,
   a zombie and a boat on a cart that starts.
 - **Two trains without a conductor:** 20 rebuilds of two trains, assembled at once; every train had its conductor.
+- **The review** played it again in both modes: 100 dispensers at once on five kinds of rail, 12 quick teleports, the Nether
+  by command and by portal, a cart too big to pick up, and two players at one toolbox. Nothing was lost or doubled.
 
-Not played: another mod's rail before a dispenser, a teleport to another dimension.
+Not played: another mod's rail before a dispenser, a player riding into the Nether.

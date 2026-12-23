@@ -1059,7 +1059,7 @@ impl Subsystem for Carts {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::EntityMountEvent<'_>,
     ) -> Flow {
-        if !event.mounting && on_its_way(host, event.kind, event.entity) {
+        if !event.mounting && on_its_way(host, event.kind, event.entity, event.vehicle) {
             return Flow::Cancel;
         }
         Flow::Continue
@@ -2972,9 +2972,12 @@ fn take_up(
     Ok(on.m.blocks.len())
 }
 
-/// Whether `rider` is a contraption between two places, in none of them.
-fn on_its_way(host: &dyn ServerHost, kind: &str, rider: u32) -> bool {
-    kind == CONTRAPTION && host.entity(rider).is_none()
+/// Whether `rider` is a contraption between two places, in none of them, on a `cart` that still
+/// exists: one that is gone (`MissingHolder`) isn't saved, and its contraption would go with it.
+fn on_its_way(host: &mut dyn ServerHost, kind: &str, rider: u32, cart: u32) -> bool {
+    kind == CONTRAPTION
+        && host.entity(rider).is_none()
+        && keys().is_some_and(|keys| keys.payload.has(host, Holder::Entity(cart)).is_ok())
 }
 
 /// The hand and the wrench or coupling a click on `cart` is made with. `Minecart.interact` passes
@@ -5769,9 +5772,12 @@ mod tests {
             || {
                 riding(STONE, |s, nc, _| {
                     let resident = nc.entity.id();
-                    assert!(!on_its_way(s, CONTRAPTION, resident));
-                    assert!(on_its_way(s, CONTRAPTION, 9999));
-                    assert!(!on_its_way(s, "minecraft:zombie", 9999));
+                    assert!(!on_its_way(s, CONTRAPTION, resident, resident));
+                    s.saves_apart = true;
+                    assert!(on_its_way(s, CONTRAPTION, 9999, resident));
+                    let gone = super::super::test_server::GONE;
+                    assert!(!on_its_way(s, CONTRAPTION, 9999, gone), "its cart is gone");
+                    assert!(!on_its_way(s, "minecraft:zombie", 9999, resident));
                 });
             },
         );

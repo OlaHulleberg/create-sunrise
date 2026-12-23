@@ -2674,6 +2674,9 @@ impl LevelBlockUpdatesBackendMut for TestServer {
 #[derive(Default)]
 struct ColumnData(HashMap<Option<[i32; 2]>, crate::platform::Attachments>);
 
+/// An entity that isn't there any more, for `saves_apart`.
+pub(super) const GONE: u32 = 9998;
+
 impl crate::platform::AttachmentHost for ColumnData {
     fn validate_attachment(&self, _: &str, _: &str, _: bool) -> Result<(), AttachmentError> {
         Ok(())
@@ -2686,6 +2689,7 @@ impl crate::platform::AttachmentHost for ColumnData {
     ) -> Result<&mut crate::platform::Attachments, AttachmentError> {
         let column = match holder {
             crate::platform::Holder::Chunk(at) => Some(at),
+            crate::platform::Holder::Entity(GONE) => return Err(AttachmentError::MissingHolder),
             _ => None,
         };
         Ok(self.0.entry(column).or_default())
