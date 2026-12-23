@@ -1,11 +1,19 @@
 //! Saved data accepted by Create's schematic processor and final safe block preparation.
 
+use crate::glue::contraptions::controller::{CONTROLLER_DATA, printed_frequencies};
+use crate::glue::decor::bracketed;
+use crate::glue::decor::saved::{BRACKET, printed_bracket};
+use crate::glue::interaction::addon_settings;
 use crate::glue::items::filters;
+use crate::glue::logistics::arms::{self, ARM_STATE, EJECTOR_STATE};
 use crate::glue::names::Named as _;
+use crate::glue::processing::persist::{self, INPUT};
 use crate::glue::server::ServerLevel;
+use crate::glue::sources::{handles, waterwheels};
 use crate::glue::trains::saved::{
     curves_of, curves_to_nbt, list_far_copies, secondaries_of, secondary_to_nbt,
 };
+use crate::glue::trains::{points, tracks};
 use crate::glue::{
     block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer, states,
 };
@@ -13,9 +21,11 @@ use crate::platform::{
     BlockKey, BlockState, Compound, Host, Identifier, ItemStack, NbtDataType, Tag, Text,
 };
 use create_engine::Block;
+use create_engine::printed::{self, Turn};
 use create_engine::schematic::{Mirror, Nbt, Packed, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
 use create_engine::tank::{Bottle, Fluid};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
@@ -86,8 +96,12 @@ pub(super) fn prepare_block(
             .find(|b| states::key(*b) == block)
             .or_else(|| states::aliased_key(block))
     };
-    let data = if tagged || own().is_some_and(partly_safe) {
+    let data = if tagged || own().is_some_and(has_settings) {
         data
+    } else if let keys = addon_keys(&block.name(host))
+        && !keys.is_empty()
+    {
+        addon_settings(&block.name(host), &keys, data)
     } else {
         copycat::schematic_safe_data(block, data)?
     };
@@ -99,10 +113,36 @@ pub(super) fn prepare_block(
     })
 }
 
-/// Blocks not tagged whose settings print all the same (`SmartBlockEntity.writeSafe`: a filter; a
-/// track's curves and a gauge's panels too): what else their data holds [`keep_printed`] takes out.
-pub(super) fn partly_safe(block: Block) -> bool {
-    matches!(block, Block::Track | Block::FactoryGauge) || filter_keys(block).next().is_some()
+/// The `keys` ([`addon_keys`]) of an addon's block named `name` in its block entity's `data`.
+fn addon_settings(name: &str, keys: &[&str], mut data: Compound) -> Compound {
+    data.retain(|key, _| keys.contains(&&*key.to_string_lossy()));
+    tracks::trim_pick(&mut data);
+    if let Some(value) = data.remove(&addon_settings::DATA_KEY.into())
+        && let Some(value) = addon_settings::numeric_int(&value)
+        && let Some(spec) = addon_settings::spec_of(name)
+    {
+        let value = Tag::Int(spec.clamp(value));
+        data.insert(addon_settings::DATA_KEY.into(), value);
+    }
+    data
+}
+
+/// Whether a block's printed `data` says which track it picks.
+pub(super) fn has_pick(data: &Compound) -> bool {
+    data.contains_key(&tracks::PRINTED_PICK[0].into())
+}
+
+/// The keys a print gives an addon's block named `name`: those of the behaviours it has from
+/// Create, its scroll value and its railway pick (`SmartBlockEntity.writeSafe`).
+pub(super) fn addon_keys(name: &str) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    if addon_settings::is_registered_id(name) {
+        keys.push(addon_settings::DATA_KEY);
+    }
+    if points::is_registered_id(name) {
+        keys.extend(tracks::PRINTED_PICK);
+    }
+    keys
 }
 
 /// The keys a `FilteringBehaviour` is saved under here, whichever block has it.
@@ -171,12 +211,19 @@ const SMART_PIPE: &str = "SmartPipe";
 const BRASS_TUNNEL: &str = "BrassTunnel";
 const DEPLOYER: &str = "DeployerState";
 const PANELS: &str = "GaugePanels";
+const STOCK_LINK: &str = "StockLink";
+const STOCK_TICKER: &str = "StockTicker";
+const REQUESTER: &str = "Requester";
+pub(super) const CHAINS: &str = "ChainConveyor";
+const TANK: &str = "FluidTank";
+const DISPLAY_LINK: &str = "DisplayLink";
 
-/// The fields a print gives `block`, besides its [`OWNER`] and its filter ([`filter_keys`]): what Create's `read` takes from a
-/// block entity saved elsewhere. A file may hold any key, so nothing else of Create's is read: no
-/// structure a block held, no network's state, and no `Transmit`, which a link at a new position
-/// doesn't take (`newPosition`).
-fn printed_keys(block: Block) -> &'static [&'static str] {
+/// The fields a print gives `block`, besides its filter ([`filter_keys`]) and the [`OWNER`] of one
+/// tagged `create:safe_nbt`: what Create's `read` takes from a tagged block's saved elsewhere, and
+/// what any other's `writeSafe` and its behaviours that are safe (`isSafeNBT`) write. A file may
+/// hold any key, so nothing else of Create's is read: no structure a block held, no network's
+/// state, and no `Transmit`, which a link at a new position doesn't take (`newPosition`).
+pub(super) fn printed_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::CreativeMotor | Block::RotationSpeedController => &["ScrollValue"],
         Block::SequencedGearshift => &[
@@ -214,6 +261,46 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
             &["ChassisRange"]
         }
         Block::CopycatPanel | Block::CopycatStep => &[COPYCAT, COPYCAT_MATERIAL],
+        Block::SteamEngine => &["ScrollOption"],
+        Block::MechanicalArm => &[ARM_STATE],
+        Block::WeightedEjector => &[EJECTOR_STATE],
+        Block::StockLink => &[STOCK_LINK],
+        Block::StockTicker => &[STOCK_TICKER],
+        Block::RedstoneRequester => &[REQUESTER],
+        Block::ChainConveyor => &[CHAINS],
+        Block::FluidTank => &[TANK],
+        Block::DisplayLink => &[DISPLAY_LINK],
+        Block::MechanicalCrafter => &[INPUT],
+        Block::LecternController => &[CONTROLLER_DATA],
+        b if bracketed(b) => &[BRACKET],
+        b => entity_keys(b),
+    }
+}
+
+/// The settings that are one number.
+const NUMBERS: [&str; 14] = [
+    "ScrollValue",
+    "ScrollOption",
+    "ChassisRange",
+    "State",
+    "ChangeTimer",
+    "TransferCooldown",
+    "OnAboveAmount",
+    "OffBelowAmount",
+    "Inverted",
+    "InstructionIndex",
+    "InstructionDuration",
+    "InstructionProgress",
+    "Timer",
+    "PrevPowered",
+];
+
+/// Those of [`printed_keys`] in the block entity's data alone, not in Create's record of it.
+fn entity_keys(block: Block) -> &'static [&'static str] {
+    match block {
+        Block::WaterWheel | Block::LargeWaterWheel => &[waterwheels::MATERIAL],
+        Block::TrackStation | Block::TrackSignal | Block::TrackObserver => &tracks::PRINTED_PICK,
+        b if create_engine::dye::is_valve_handle(b) => &[handles::SCROLL_VALUE],
         _ => &[],
     }
 }
@@ -221,6 +308,10 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
 /// Leaves the settings alone in the fields of `block` that hold its contents or state too: what
 /// its `writeSafe` writes.
 fn trim(block: Block, data: &mut Compound) {
+    data.retain(|key, tag| {
+        !NUMBERS.contains(&&*key.to_string_lossy())
+            || !matches!(tag, Tag::Compound(_) | Tag::List(_))
+    });
     let mut keep = |key: &str, printed: &dyn Fn(&Compound) -> Compound| {
         if let Some(tag) = data.get_mut(&key.into()) {
             *tag = Tag::Compound(compound(Some(tag)).map(printed).unwrap_or_default());
@@ -238,7 +329,55 @@ fn trim(block: Block, data: &mut Compound) {
                 *tag = Tag::List(crate::glue::stock::printed_panels(tag));
             }
         }
-        _ => {}
+        Block::FluidTank => keep(TANK, &crate::glue::fluids::saved::printed_tank),
+        Block::WeightedEjector => keep(EJECTOR_STATE, &arms::printed_ejector),
+        Block::LecternController => {
+            if let Some(tag) = data.get_mut(&CONTROLLER_DATA.into()) {
+                *tag = printed_frequencies(tag);
+            }
+        }
+        Block::TrackStation | Block::TrackSignal | Block::TrackObserver => {
+            tracks::trim_pick(data);
+        }
+        _ => turn(block, data, Turn::default()),
+    }
+}
+
+/// Leaves the settings alone, turned by `by`, in the fields of `block` that say a place or a way
+/// (`TransformableBlockEntity.transform`).
+fn turn(block: Block, data: &mut Compound, by: Turn) {
+    let [key] = printed_keys(block) else {
+        return;
+    };
+    let Some(tag) = data.get_mut(&(*key).into()) else {
+        return;
+    };
+    let fields = compound(Some(tag));
+    let kept = match block {
+        Block::MechanicalArm => fields.map(|c| Tag::Compound(arms::printed_arm(c, by))),
+        Block::DisplayLink => fields
+            .and_then(|c| crate::glue::display::printed_link(c, by))
+            .map(Tag::Compound),
+        Block::MechanicalCrafter => fields.map(|c| {
+            let mut input = persist::crafter_input(c);
+            input.data.iter_mut().for_each(|o| *o = by.offset(*o));
+            Tag::Compound(persist::crafter_input_tag(&input))
+        }),
+        Block::ChainConveyor => Some(crate::glue::packages::printed_chains(tag, by)),
+        Block::StockLink | Block::StockTicker | Block::RedstoneRequester => {
+            crate::glue::stock::printed_linked(tag)
+        }
+        Block::WaterWheel | Block::LargeWaterWheel => fields
+            .and_then(waterwheels::printed_material)
+            .map(Tag::Compound),
+        b if bracketed(b) => fields
+            .and_then(|c| printed_bracket(c, by))
+            .map(|(c, _)| Tag::Compound(c)),
+        _ => return,
+    };
+    match kept {
+        Some(kept) => *tag = kept,
+        None => _ = data.remove(&(*key).into()),
     }
 }
 
@@ -250,7 +389,8 @@ pub(super) fn panels(data: &Compound) -> usize {
 }
 
 /// What a client holds of the settings a schematic keeps for the `block` at `pos` (`write` with
-/// `clientPacket`). None when they encode to more than `limit` bytes.
+/// `clientPacket`), and which way its pick points. None when they encode to more than `limit`
+/// bytes.
 pub(super) fn client_settings(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
@@ -263,6 +403,14 @@ pub(super) fn client_settings(
     if block == Block::SequencedGearshift {
         data.extend(sequencer::written(lv.dim, pos));
     }
+    let entity = lv.host.block_entity(lv.level, pos);
+    if !entity_keys(block).is_empty()
+        && let Some(own) = entity.and_then(|e| e.data(&*lv.host))
+    {
+        let kept = |key: &&'static str| Some(((*key).into(), own.get(&(*key).into())?.clone()));
+        data.extend(entity_keys(block).iter().filter_map(kept));
+        tracks::carry_pick(lv.dim, pos, &mut data);
+    }
     trim(block, &mut data);
     if block == Block::Track {
         list_far_copies(lv.dim, pos, &mut data);
@@ -272,6 +420,25 @@ pub(super) fn client_settings(
         }
     }
     Some(data)
+}
+
+/// [`client_settings`] of an addon's block named `name`.
+pub(super) fn addon_client_settings(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    name: &str,
+    limit: usize,
+) -> Option<Compound> {
+    let keys = addon_keys(name);
+    if keys.is_empty() {
+        return Some(Compound::new());
+    }
+    let own = lv.host.block_entity(lv.level, pos)?.data(&*lv.host)?;
+    let mut data = addon_settings(name, &keys, own);
+    tracks::carry_pick(lv.dim, pos, &mut data);
+    let mut left = limit;
+    let fits = data.values().all(|tag| entity_data::fits(tag, &mut left));
+    fits.then_some(data)
 }
 
 pub(super) fn has_settings(block: Block) -> bool {
@@ -292,6 +459,13 @@ pub(super) fn adopt(
     create_engine::schematic_java::adopt(block, data);
     if block == Block::Track {
         return turn_curves(pos, (mirror, rotation), data);
+    }
+    let by = Turn { mirror, rotation };
+    if turns(block) {
+        return changed(printed_keys(block), data, |own| turn(block, own, by));
+    }
+    if tracks::PRINTED_PICK == *printed_keys(block) {
+        return turn_pick(by, data);
     }
     if block == Block::BrassTunnel {
         return open_sides(state, data);
@@ -323,6 +497,92 @@ pub(super) fn adopt(
     if let Some((item, material)) = read {
         c.insert(COPYCAT.into(), item);
         c.insert(COPYCAT_MATERIAL.into(), material);
+    }
+}
+
+/// Whether [`turn`] has something to do for `block`.
+fn turns(block: Block) -> bool {
+    let own = [
+        Block::MechanicalArm,
+        Block::DisplayLink,
+        Block::MechanicalCrafter,
+        Block::ChainConveyor,
+    ];
+    own.contains(&block) || bracketed(block)
+}
+
+/// Hands the `keys` a template's `data` has to `change`, and puts back what it makes of them.
+fn changed(keys: &[&str], data: &mut Nbt, change: impl FnOnce(&mut Compound)) {
+    let Nbt::Compound(c) = data else { return };
+    let own = |key: &&str| Some(((*key).into(), super::body::to_game(&c.remove(*key)?)));
+    let mut own: Compound = keys.iter().filter_map(own).collect();
+    change(&mut own);
+    if let Nbt::Compound(own) = super::body::to_engine(&Tag::Compound(own)) {
+        c.extend(own);
+    }
+}
+
+/// The railway pick in a template's `data`, turned with it.
+pub(super) fn turn_pick(by: Turn, data: &mut Nbt) {
+    changed(&tracks::PRINTED_PICK, data, |own| {
+        tracks::print_pick(own, by);
+    });
+}
+
+/// What the mechanical crafters and fluid tanks (creative ones too) of a print, `blocks` by where the file has each
+/// and where it is once turned, say of one another: [`printed::crafter_groups`], which are turned
+/// already, and [`printed::tank_windows`], of the file's corners.
+pub(super) fn settle_groups(blocks: Vec<([[i32; 3]; 2], Block, &mut Nbt)>) {
+    let (mut crafters, mut tanks) = (BTreeMap::new(), BTreeMap::new());
+    let own = |data: &Nbt, key: &str| match super::body::to_game(data.get(key)?) {
+        Tag::Compound(c) => Some(c),
+        _ => None,
+    };
+    for ([pos, at], block, data) in &blocks {
+        match block {
+            Block::MechanicalCrafter => {
+                let input = own(data, INPUT).map(|c| persist::crafter_input(&c));
+                crafters.extend(input.map(|i| (*at, i)));
+            }
+            Block::FluidTank => {
+                let part = own(data, TANK).map(|c| crate::glue::fluids::saved::printed_tank(&c));
+                let part = part.map(|c| crate::glue::fluids::saved::tank_window(&c));
+                tanks.insert(*pos, part.unwrap_or((true, None)));
+            }
+            Block::CreativeFluidTank => {
+                let part = own(data, CREATIVE_TANK);
+                let part = part.map(|c| crate::glue::fluids::saved::creative_window(&c));
+                tanks.insert(*pos, part.unwrap_or((true, None)));
+            }
+            _ => {}
+        }
+    }
+    printed::crafter_groups(&mut crafters);
+    printed::tank_windows(&mut tanks);
+    for ([pos, at], block, data) in blocks {
+        let Nbt::Compound(data) = data else { continue };
+        let window = tanks.get(&pos).map(|(window, _)| *window);
+        let window = window.map(|w| ("Window", Tag::Byte(i8::from(w))));
+        let (key, tag) = match block {
+            Block::MechanicalCrafter => {
+                let input = crafters.get(&at).map(persist::crafter_input_tag);
+                (INPUT, input.map(Tag::Compound))
+            }
+            Block::FluidTank => (TANK, window.map(|w| Tag::compound([w]))),
+            // Beside the fluid each block has.
+            _ => {
+                if let Some(Nbt::Compound(own)) = data.get_mut(CREATIVE_TANK)
+                    && let Some((key, window)) = window
+                {
+                    own.insert(key.into(), super::body::to_engine(&window));
+                    continue;
+                }
+                (CREATIVE_TANK, window.map(|w| Tag::compound([w])))
+            }
+        };
+        if let Some(tag) = tag {
+            data.insert(key.into(), super::body::to_engine(&tag));
+        }
     }
 }
 
@@ -371,21 +631,24 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }
 
-/// Leaves in `data` what a print gives a Create block; one of another mod's acting as it that the
-/// mod tags `create:safe_nbt` (`alias`) keeps that mod's own keys too. `fluid` says whether the
-/// game has a fluid id.
+/// Leaves in `data` what a print gives a Create block, its [`OWNER`] when it is `tagged`
+/// `create:safe_nbt`; one of another mod's acting as it (`alias`) that the mod tags keeps that
+/// mod's own keys too. `fluid` says whether the game has a fluid id.
 pub(super) fn keep_printed(
     block: Block,
-    alias: bool,
+    (tagged, alias): (bool, bool),
     data: &mut Compound,
     fluid: impl Fn(&str) -> bool,
 ) {
     data.retain(|key, _| {
         let key = &*key.to_string_lossy();
-        key == OWNER
+        (tagged && key == OWNER)
             || printed_keys(block).contains(&key)
             || filter_keys(block).any(|k| k == key)
-            || (alias && !entity_data::owned_key(block, key) && !kinetics::network_key(key))
+            || (tagged
+                && alias
+                && !entity_data::owned_key(block, key)
+                && !kinetics::network_key(key))
     });
     trim(block, data);
     if block == Block::Clipboard {
@@ -398,6 +661,7 @@ pub(super) fn keep_printed(
             Tag::String(name) if *key == "FluidName".into() => {
                 fluid_exists(&name.to_string_lossy(), &fluid)
             }
+            Tag::Byte(_) => *key == "Window".into(),
             _ => false,
         });
     }
@@ -414,7 +678,7 @@ fn fluid_exists(key: &str, registered: impl Fn(&str) -> bool) -> bool {
 }
 
 /// What `data` puts in a printed `block` and gives back when it goes: `PlacardBlock`'s,
-/// `CopycatBlockEntity`'s and `FilteringBehaviour`'s `getRequiredItems`, the same filter on two
+/// `CopycatBlockEntity`'s, `BracketedBlockEntityBehaviour`'s and `FilteringBehaviour`'s `getRequiredItems`, the same filter on two
 /// sides as two of it.
 pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Vec<Held> {
     let mut all: Vec<Held> = Vec::new();
@@ -453,6 +717,11 @@ fn held_item(host: &dyn Host, block: Block, data: &Compound) -> Option<Held> {
             let s = stack(PLACARD)?;
             let like = Like::Exact(nbt(&s)?);
             (s, like)
+        }
+        b if bracketed(b) => {
+            let saved = compound(data.get(&BRACKET.into()))?;
+            let (_, item) = printed_bracket(saved, Turn::default())?;
+            return Some(Held::any(&item, 1));
         }
         Block::CopycatPanel | Block::CopycatStep => {
             let mut item = compound(data.get(&COPYCAT.into()))?.clone();
@@ -813,9 +1082,12 @@ mod tests {
                 let mut systems = crate::glue::SUBSYSTEMS.iter();
                 systems.any(|s| s.saved_keys(block).contains(key))
             };
-            // `sequencer::written` gives its own.
-            let gearshift = block == Block::SequencedGearshift;
-            assert!(saved(&OWNER) && (gearshift || printed_keys(block).iter().all(saved)));
+            // `sequencer::written` gives its own, and `client_settings` those kept elsewhere.
+            let own = block == Block::SequencedGearshift || !entity_keys(block).is_empty();
+            assert!(
+                saved(&OWNER) && (own || printed_keys(block).iter().all(saved)),
+                "{block:?}"
+            );
         }
         assert!(!has_settings(Block::Depot) && !has_settings(Block::ItemVault));
     }
@@ -844,8 +1116,6 @@ mod tests {
         for &block in Block::ALL.iter() {
             let filtered = filter_keys(block).next().is_some();
             assert_eq!(filtered, FILTERED.contains(&block), "{block:?}");
-            let more = matches!(block, Block::Track | Block::FactoryGauge);
-            assert_eq!(partly_safe(block), filtered || more, "{block:?}");
         }
     }
 
@@ -879,12 +1149,145 @@ mod tests {
             (Block::SmartFluidPipe, &["SmartPipe"]),
             (Block::BrassTunnel, &["Filters", "BrassTunnel"]),
             (Block::FactoryGauge, &["GaugePanels"]),
+            (Block::SteamEngine, &["ScrollOption"]),
+            (Block::CopperValveHandle, &["ScrollValue"]),
+            (Block::MechanicalArm, &[]),
+            (Block::PackageFrogport, &[]),
         ] {
             let mut data: Compound = keys.iter().map(|k| ((*k).into(), Tag::Int(1))).collect();
-            data.remove(&OWNER.into());
-            keep_printed(block, false, &mut data, |_| false);
+            keep_printed(block, (false, false), &mut data, |_| false);
             assert_eq!(data.len(), kept.len(), "{block:?}");
             assert!(kept.iter().all(|k| data.contains_key(&(*k).into())));
+        }
+    }
+
+    /// The blocks Create prints with settings without tagging them `create:safe_nbt`: a `writeSafe`
+    /// of their own, or a behaviour whose `isSafeNBT` is true.
+    #[test]
+    fn a_block_prints_settings_when_create_has_safe_ones_for_it() {
+        for block in [
+            Block::Shaft,
+            Block::Cogwheel,
+            Block::LargeCogwheel,
+            Block::FluidPipe,
+            Block::WaterWheel,
+            Block::LargeWaterWheel,
+            Block::SteamEngine,
+            Block::MechanicalArm,
+            Block::WeightedEjector,
+            Block::StockLink,
+            Block::StockTicker,
+            Block::RedstoneRequester,
+            Block::ChainConveyor,
+            Block::FluidTank,
+            Block::DisplayLink,
+            Block::MechanicalCrafter,
+            Block::LecternController,
+            Block::TrackStation,
+            Block::TrackSignal,
+            Block::TrackObserver,
+        ] {
+            assert!(!printed_keys(block).is_empty(), "{block:?}");
+        }
+        for &b in Block::ALL.iter() {
+            assert!(!create_engine::dye::is_valve_handle(b) || has_settings(b));
+        }
+        for block in [
+            Block::PackageFrogport,
+            Block::ItemVault,
+            Block::ElevatorPulley,
+            Block::HosePulley,
+            Block::NixieTube,
+            Block::Depot,
+        ] {
+            assert!(!has_settings(block), "{block:?}");
+        }
+    }
+
+    /// A file may put anything in and beside the settings: contents, a held item, an owner, a
+    /// lock, payments. Only the settings come through.
+    #[test]
+    fn a_file_brings_nothing_but_settings_into_a_print() {
+        let stack = || {
+            Tag::compound([
+                ("id", Tag::String("minecraft:diamond_block".into())),
+                ("count", Tag::Int(6464)),
+            ])
+        };
+        let hostile = [
+            "Items",
+            "Item",
+            "Held",
+            "HeldItem",
+            "Stack",
+            "Inventory",
+            "Payments",
+            "Received",
+            "Owner",
+            "Lock",
+            "Locked",
+            "Buffer",
+            "Orders",
+            "Contents",
+            "Fluid",
+            "Tank",
+            "Boiler",
+            "Travelling",
+            "Looping",
+            "Depot",
+            "Network",
+            "Book",
+            "User",
+            "Slots",
+            "Filters",
+        ];
+        for &block in Block::ALL.iter().filter(|b| has_settings(**b)) {
+            let filters: Vec<_> = filter_keys(block).collect();
+            let mut data = Compound::new();
+            for key in printed_keys(block) {
+                let net = Tag::IntArray(vec![1, 2, 3, 4]);
+                let mut inner = Compound::from([("Freq".into(), net)]);
+                for k in hostile {
+                    inner.insert(k.into(), stack());
+                }
+                let inner = Tag::Compound(inner);
+                let listed = matches!(
+                    *key,
+                    STOCK_LINK | STOCK_TICKER | REQUESTER | CHAINS | PANELS | CONTROLLER_DATA
+                );
+                let value = if listed {
+                    Tag::List(vec![inner])
+                } else {
+                    inner
+                };
+                data.insert((*key).into(), value);
+            }
+            for k in hostile {
+                if !printed_keys(block).contains(&k) && !filters.contains(&k) {
+                    data.insert(k.into(), stack());
+                }
+            }
+            keep_printed(block, (false, false), &mut data, |_| true);
+            // What these hold is a stack the print charges (`held`), a filter or a frequency.
+            // A gearshift's instructions are read whole, as numbers; `adopt` makes a track's
+            // curves anew.
+            let charged = matches!(
+                block,
+                Block::Placard
+                    | Block::CopycatPanel
+                    | Block::CopycatStep
+                    | Block::Clipboard
+                    | Block::SmartFluidPipe
+                    | Block::StockpileSwitch
+                    | Block::CreativeCrate
+                    | Block::BrassTunnel
+                    | Block::ItemHatch
+                    | Block::RedstoneLink
+                    | Block::SequencedGearshift
+                    | Block::Track
+            );
+            let text = format!("{data:?}");
+            assert!(charged || !text.contains("Int(6464)"), "{block:?}: {text}");
         }
     }
 

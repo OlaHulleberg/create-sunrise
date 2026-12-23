@@ -1161,8 +1161,8 @@ the id, reserved namespace, roles of the block and its type both ways (`ActsAsCr
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
 limits (one integer setting per block, one addon role per block so no setting on a kinetic part or Redstone Link, one
-row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents,
-schematic printing leaves out the value for now).
+row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents).
+A printed schematic keeps the value, as with Create's own blocks.
 
 ---
 

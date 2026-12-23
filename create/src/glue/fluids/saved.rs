@@ -334,6 +334,38 @@ pub(crate) fn printed_pipe(saved: &Compound) -> Compound {
     Compound::from_iter(item.map(|item| ("Item".into(), item)))
 }
 
+/// What a print keeps of a tank's block (`FluidTankBlockEntity.writeSafe`): its windows, and the
+/// size of the tank it leads.
+pub(crate) fn printed_tank(saved: &Compound) -> Compound {
+    // A wrench turns the windows of the tank, which its leading block's contents say.
+    let tank = match saved.get(&"Contents".into()) {
+        Some(Tag::Compound(contents)) => contents,
+        _ => saved,
+    };
+    let size = |k: &'static str| {
+        let own = tank.contains_key(&k.into());
+        own.then(|| (k, Tag::Int(int(tank, k))))
+    };
+    let window = Some(("Window", byte(flag(tank, "Window"))));
+    let all = [window, size("Size"), size("Height")].into_iter().flatten();
+    all.map(|(k, v)| (k.into(), v)).collect()
+}
+
+/// [`tank_window`] of what a creative tank's block saved, which tells only a tank bigger than a
+/// block or without windows.
+pub(crate) fn creative_window(saved: &Compound) -> (bool, Option<[i32; 2]>) {
+    let (window, size) = tank_window(saved);
+    (window || !saved.contains_key(&"Window".into()), size)
+}
+
+/// The windows of a printed tank's block and the size of the tank it leads, for
+/// [`create_engine::printed::tank_windows`].
+pub(crate) fn tank_window(printed: &Compound) -> (bool, Option<[i32; 2]>) {
+    let led = printed.contains_key(&"Size".into());
+    let size = led.then(|| [int(printed, "Size"), int(printed, "Height")]);
+    (flag(printed, "Window"), size)
+}
+
 /// A smart pipe's filter as [`save`] wrote it, or as an older version did (its item's name).
 fn pipe_filter_of(host: &dyn Host, c: &Compound) -> Option<Filter> {
     match c.get(&"Item".into())? {
@@ -403,6 +435,9 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
                 ..multi_of(c)
             });
             w.read_creative_tank(dim, pos, fluid_of(c), multi);
+            if c.contains_key(&"Window".into()) {
+                w.read_creative_window(dim, pos, flag(c, "Window"));
+            }
         }
         let p = &mut w.dims[dim].plumbing;
         if let Some(f) = filter {
@@ -426,6 +461,23 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
 mod tests {
     use super::*;
     use create_engine::tank::Codes;
+
+    /// A wrench changes the contents' `Window` alone, which the leading block's own then isn't.
+    #[test]
+    fn a_print_takes_a_tanks_windows_from_its_contents() {
+        let of = |window| Compound::from([("Window".into(), byte(window))]);
+        let mut contents = of(false);
+        contents.insert("Size".into(), Tag::Int(2));
+        contents.insert("Height".into(), Tag::Int(3));
+        contents.insert("Amount".into(), Tag::Int(9000));
+        let mut saved = of(true);
+        saved.insert("Contents".into(), Tag::Compound(contents));
+        let printed = printed_tank(&saved);
+        assert_eq!(tank_window(&printed), (false, Some([2, 3])));
+        assert_eq!(printed.len(), 3);
+        assert_eq!(printed_tank(&printed), printed);
+        assert_eq!(tank_window(&printed_tank(&of(false))), (false, None));
+    }
 
     fn drain_with(position: Tag, ticks: i32) -> Compound {
         Compound::from([

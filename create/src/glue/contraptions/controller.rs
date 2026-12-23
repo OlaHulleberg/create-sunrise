@@ -1639,7 +1639,15 @@ fn show_users(lv: &mut ServerLevel<'_>) {
 // ---------------------------------------------------------------------------------------------
 // Saved with the block entity
 
-const CONTROLLER_DATA: &str = "ControllerData";
+pub(crate) const CONTROLLER_DATA: &str = "ControllerData";
+
+/// What a print keeps of a lectern's `ControllerData` (`LecternControllerBlockEntity.writeSafe`):
+/// an item's name for each of the controller's slots.
+pub(crate) fn printed_frequencies(saved: &Tag) -> Tag {
+    let mut items = items_of(Some(saved));
+    items.truncate(ct::SLOTS);
+    items_to_tag(&items)
+}
 
 /// `LecternControllerBlockEntity.write` of column `chunk`'s lecterns: `ControllerData`; the user
 /// is not kept, as Create's leaves it once its player is gone.

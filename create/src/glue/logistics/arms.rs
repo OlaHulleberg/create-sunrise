@@ -2325,6 +2325,51 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     Some((pos, a))
 }
 
+/// What a print turned by `turn` keeps of an arm's `ArmState` (`ArmBlockEntity.writeSafe`,
+/// `transform`).
+pub(in crate::glue) fn printed_arm(
+    saved: &Compound,
+    turn: create_engine::printed::Turn,
+) -> Compound {
+    let mut a = arm_from_tag(saved).map(|(was, a)| (was, a.printed(was)));
+    if let Some((was, a)) = &mut a {
+        for p in a.inputs.iter_mut().chain(&mut a.outputs) {
+            let offset = std::array::from_fn(|i| p.pos[i].wrapping_sub(was[i]));
+            p.pos = turn.offset(offset);
+            p.facing = p.facing.map(|f| turn.dir(f));
+        }
+    }
+    let a = a.map_or_else(|| arm::Arm::new(false), |(_, a)| a);
+    arm_to_tag([0; 3], &a)
+}
+
+/// The points a printed arm's `ArmState` has without a facing, which Java's file doesn't say, take
+/// that of the block standing there.
+pub(in crate::glue) fn face_printed(lv: &ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
+    let Some(Tag::Compound(saved)) = data.get_mut(&ARM_STATE.into()) else {
+        return;
+    };
+    let Some((was, mut a)) = arm_from_tag(saved) else {
+        return;
+    };
+    for p in a.inputs.iter_mut().chain(&mut a.outputs) {
+        let offset = std::array::from_fn(|i| p.pos[i].wrapping_sub(was[i]));
+        if p.facing.is_none()
+            && let Some(at) = checked_add(pos, offset)
+            && let Some(now) = arm_point(lv, at).filter(|now| now.kind == p.kind)
+        {
+            p.facing = now.facing;
+        }
+    }
+    *saved = arm_to_tag(was, &a);
+}
+
+/// What a print keeps of an ejector's `EjectorState` (`EjectorBlockEntity.writeSafe`).
+pub(in crate::glue) fn printed_ejector(saved: &Compound) -> Compound {
+    let e = ejector_from_tag(saved).map(|(_, e)| e).unwrap_or_default();
+    ejector_to_tag([0; 3], &e.printed())
+}
+
 /// The `arms` and `ejectors` an older version saved with the column, waiting for their blocks.
 fn arms_from_nbt(dim: usize, data: &Compound) {
     let mut arms = Vec::new();
@@ -2357,8 +2402,8 @@ pub(crate) fn player_logged_out(uuid: u128) {
     EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&uuid));
 }
 
-const ARM_STATE: &str = "ArmState";
-const EJECTOR_STATE: &str = "EjectorState";
+pub(in crate::glue) const ARM_STATE: &str = "ArmState";
+pub(in crate::glue) const EJECTOR_STATE: &str = "EjectorState";
 
 thread_local! {
     /// The points each player chose with the arm item in hand (`ArmInteractionPointHandler`'s
