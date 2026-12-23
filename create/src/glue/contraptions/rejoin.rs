@@ -256,6 +256,12 @@ pub fn said(host: &dyn ServerHost, player: PlayerRef, data: &[u8]) {
     });
 }
 
+/// Whether `player`'s client has them on the structure `carrier` carries. After a stutter the server
+/// may still have them on their way back to it.
+pub fn says_on(player: u128, carrier: u32) -> bool {
+    SAID.with_borrow(|s| s.get(&player).is_some_and(|s| s.carrier == carrier))
+}
+
 /// The place in blocks' space `at` of a structure, in the frame of its boxes.
 fn framed(at: [f64; 3], shift: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| at[i] - 0.5 + shift[i])
