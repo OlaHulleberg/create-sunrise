@@ -262,6 +262,9 @@ impl Hooks for Create {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
+        if glue::contraptions::log::was_put_right(dim, pos, event.new) {
+            return;
+        }
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::trains::points::removed(level, dim, pos, event.old, event.new, event.flags);
@@ -358,6 +361,7 @@ impl Hooks for Create {
         let Some(mut lv) = ServerLevel::new(host, &dimension) else {
             return;
         };
+        glue::contraptions::log::tick_begins();
         // Data a placement or a command gave a block entity during the tick is read before the
         // entity's first tick, as `loadWithComponents` reads it at once.
         glue::load_entities(&mut lv);
@@ -374,6 +378,7 @@ impl Hooks for Create {
             }
         }
         persist::publish(&mut lv);
+        glue::contraptions::log::tick_ended(&mut lv);
         glue::told::level_tick(&mut lv);
     }
 

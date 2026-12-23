@@ -162,14 +162,21 @@ fn keep_legacy(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
 /// The game writes column `chunk` of level `dim`, whose saved data is `saved`: what it holds only
 /// on disk goes in (`contraptions::kept`).
 pub fn written(dim: usize, chunk: [i32; 2], saved: &mut crate::platform::ChunkDiskData) {
-    let Some(change) = super::contraptions::kept::written(dim, chunk) else {
+    let kept = super::contraptions::kept::written(dim, chunk);
+    let log = super::contraptions::log::written(dim, chunk);
+    if kept.is_none() && log.is_none() {
         return;
-    };
+    }
     let Some(key) = column_key() else {
         return;
     };
     let result = saved.get(&key).and_then(|mut data| {
-        change(&mut data);
+        if let Some(change) = kept {
+            change(&mut data);
+        }
+        if let Some(change) = log {
+            change(&mut data);
+        }
         if data.is_empty() {
             saved.remove(&key).map(|_| ())
         } else {

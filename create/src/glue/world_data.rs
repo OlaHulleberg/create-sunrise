@@ -109,15 +109,33 @@ pub(super) fn read_file(host: &dyn ServerHost, file: &str) -> Option<io::Result<
 
 /// Writes `file` of the world's folder; whether it was written.
 pub(super) fn write_file(host: &dyn ServerHost, file: &str, data: Compound) -> bool {
-    let Some(dir) = folder(host) else {
-        return false;
-    };
-    write(&dir, file, data)
+    folder(host).is_some_and(|dir| put(&dir, file, data))
+}
+
+/// Writes `file` of the world's folder `dir`; whether it was written.
+pub(super) fn put(dir: &Path, file: &str, data: Compound) -> bool {
+    write(dir, file, data)
         .inspect_err(|e| log::error!("create: {} can't be saved: {e}", dir.join(file).display()))
         .is_ok()
 }
 
-fn folder(host: &dyn ServerHost) -> Option<PathBuf> {
+/// Removes `file` of the world's folder `dir`; whether it is gone.
+pub(super) fn remove(dir: &Path, file: &str) -> bool {
+    fs::remove_file(dir.join(file))
+        .inspect_err(|e| log::error!("create: {} can't be removed: {e}", dir.join(file).display()))
+        .is_ok()
+}
+
+/// `file` of the world's folder `dir`, which can't be read, gets another name.
+pub(super) fn put_aside(dir: &Path, file: &str) {
+    let aside = dir.join(format!("{file}.damaged"));
+    match fs::rename(dir.join(file), &aside) {
+        Ok(()) => log::error!("create: it is kept as {}", aside.display()),
+        Err(e) => log::error!("create: {file} can't be put aside: {e}"),
+    }
+}
+
+pub(super) fn folder(host: &dyn ServerHost) -> Option<PathBuf> {
     Some(host.world_dir()?.join("sunrise-mod-data").join("create"))
 }
 
@@ -125,7 +143,7 @@ fn invalid(e: impl std::fmt::Debug) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"))
 }
 
-fn read(dir: &Path, file: &str) -> io::Result<Option<Compound>> {
+pub(super) fn read(dir: &Path, file: &str) -> io::Result<Option<Compound>> {
     let bytes = match fs::read(dir.join(file)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

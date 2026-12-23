@@ -317,6 +317,16 @@ fn write_record(
     tag.insert(MARKER.into(), Tag::Byte(1));
 }
 
+/// `saveWithoutMetadata` of block entity `entity` at `pos` of `lv`: what the game itself holds of it,
+/// which is all it gives, and the fields.
+pub fn saved(lv: &ServerLevel<'_>, pos: [i32; 3], entity: BlockEntityRef) -> Option<Compound> {
+    let mut data = entity.data(&*lv.host)?;
+    if let Some(block) = lv.create_block(pos) {
+        write_record(SUBSYSTEMS, lv.level, pos, Some(block), &mut data);
+    }
+    Some(data)
+}
+
 /// The `wanted` keys of what [`write_record`] gives the `block` at `pos`, the rest of its record
 /// neither cloned nor read. None when they encode to more than `limit` bytes.
 pub fn read_keys(
@@ -395,6 +405,21 @@ pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound
     loaded_held(lv.level, pos, block);
     PLACED.with_borrow_mut(|p| p.insert((lv.level, pos)));
     PENDING.with_borrow_mut(|p| p.push((lv.level, pos, Record { block, fields }, true)));
+}
+
+/// What came in at `pos` with its column is an older one's: the block entity there now, of `block`,
+/// has `data` instead, and nothing read either yet.
+pub fn put_right(lv: &ServerLevel<'_>, pos: [i32; 3], now: Option<(Block, &Compound)>) {
+    let at = (lv.level, pos);
+    forget_loaded(lv.level, pos);
+    ARRIVED.with_borrow_mut(|a| a.remove(&(lv.dim, pos)));
+    RECORDS.with_borrow_mut(|r| r.remove(&at));
+    HELD.with_borrow_mut(|h| h.retain(|p| *p != at));
+    if let Some((block, data)) = now {
+        loaded_held(lv.level, pos, block);
+        let fields = own_fields(SUBSYSTEMS, block, data);
+        PENDING.with_borrow_mut(|p| p.push((lv.level, pos, Record { block, fields }, true)));
+    }
 }
 
 /// The `block` at `pos` of level `dim` is gone: what its block entity loaded and nothing read yet,
@@ -1048,6 +1073,15 @@ pub fn written(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Compound {
     let mut tag = Compound::new();
     write_record(SUBSYSTEMS, lv.level, pos, lv.create_block(pos), &mut tag);
     tag
+}
+
+/// `loadAdditional` of the `block` at `pos`.
+#[cfg(test)]
+pub fn read_fields(level: LevelRef, pos: [i32; 3], block: Block, tag: &Compound) {
+    let known = RECORDS.with_borrow(|r| r.contains_key(&(level, pos)));
+    if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, tag, known) {
+        came(level, pos, Record { block, fields }, sure, tag);
+    }
 }
 
 #[cfg(test)]

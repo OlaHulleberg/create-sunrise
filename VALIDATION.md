@@ -9,6 +9,71 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures and crashes, stock links and gauges (branch `fix/structures-whole`, #1374, #1325, #1309, #1321), in game on Dev `814d486`
+
+Played on main `c3db96dc` and on the fix, on a dedicated server with a joined client and in single player. Scripts `border.py`, `lines.py`, `t8.py`, `vp.py`, `p9b.py`, `box.py`, `big.py` in `/root/orch/rig-torn8`; blocks,
+what they hold and what lies about counted by id, for the kills from the files on disk.
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| Pistons, bearings and gantries, 16 at once, each over a chunk border, with chests, a vault, a tank and a sign, driven at random; the game killed (`kill -9`), at once or right after a save; opened, landed, counted | server: 17 torn on disk in 4 kills, 18 wrong; single player: 22 in 5, 24 wrong | server: 51 torn in 18 kills, none wrong; single player: 13 in 9, none wrong |
+| Shafts, cogwheels, encased shafts and a gantry over a border, the motor's chunk from after it was taken away and the shafts' from before (put together from two saves) | all turn on without a motor, the gantry never lands (server) | all stop, the gantry lands (both modes) |
+| A chest, packager, stock links and gauges (networks, filters, amounts, promises, addresses) on a piston, a gantry, a bearing, a bearing on its side and a train; landed, then the network asked and an order packed; saved and reopened | links and gauges stay behind; after a bearing or a train the network is empty (server) | all come along and work, 20 of 20 checks in both modes; the player in survival without effects. A pair of joined gauges keeps the places it was joined to, as in Create |
+| A link or gauge lands first, planks after it in the same tick; a link or gauge on a standing one | not taken | each drops once, a gauge with its three panels |
+| A vanilla piston beside a placard, clipboard, peculiar bell, haunted bell | breaks them | doesn't move, as in Create (server) |
+| A toolbox with 9 diamonds and a shulker box with 3, refused by bedrock | the boxes lie there empty, all 21 diamonds beside them: nothing doubled (server) | the same code, not counted again |
+| 1,650 blocks on a piston, out and back: the second slowest of about 100 ticks, 12 moves | 55 to 95 ms | 58 to 94 ms |
+
+What the plays showed that the tests didn't: the game gives the mod a block entity's data without Create's own fields, so the first build's file had no moving structures in it; and a bearing's speed from the file broke it against
+a motor that turned the other way on disk. Both have a test now that fails without the fix. Blocks on a floor, wall or ceiling didn't turn about a level axis; links, gauges, levers and buttons now do (`StructureTransform`).
+
+By tests only: a structure a click lands is in the saved data at once (#1325). Not played: levers and buttons on a bearing on its side, a pulley over a border, another mod's blocks.
+
+Not covered: structures on carts, elevator contacts, items lying about, what a structure breaks or picks up while it moves. A block knocked off by a landing is an item in the entities' own file, written at another moment: if one chunk with the
+landing is on disk and the item isn't, the item is gone, as any item is in such a crash. #1350 (blocks missing after a stop under load) isn't this fault: in the kept world whole chunks hold their state from one autosave, and no structure
+landed there.
+
+Loading 41,000 turning shafts takes 27 to 28 ms on main and 27 to 30 ms on the committed code, the tick after it 31 to 32 ms on both (engine, release build, best of 15, three runs, other work on the machine).
+
+The committed code was played once more at the end: 4 kills over a border in each mode, none wrong; the shafts and gantry without a motor; links and gauges, 20 of 20 in both modes. One single player run before that had 19 of 20: the
+script had asked the second link's empty network, as the first had landed on a wall; the order packed in that run too. The bearings had landed at whatever angle they were at; stopped by time they land a quarter round, twice in each mode, both bearings right.
+
+### After the review of #1381
+
+The review found that a `structures.nbt` left by a crash was used again after the world had been played without it, that a change could reach the disk without the file, and that clocks were left standing in the air. What holds now:
+
+- The file has the world's time at the last save and at the one going on, and is used only if the world opens at one of them. `level.dat`'s time was read at the opening and compared with the file after kills during autosaves, `save-all` with
+  and without `flush`, `save-off`, before a session's first save, under `/tick freeze` and with players only in the Nether: it was always one of the two.
+- Only a change that reached some chunk on disk is brought to the others. One that reached none is left out, as the disk is whole without it.
+- A file that can't be read is kept as `structures.nbt.damaged`. New changes are numbered after all numbers read, so a clock set back does no harm.
+- A clock or bearing brought in as moving is set off, a windmill too when it stood still on disk.
+
+Played on the merged code (`11f328e9`), killed with `kill -9`, counted by id on disk. Scripts in `/root/orch/rig-torn9`.
+
+| Case | Server | Single player |
+| --- | --- | --- |
+| Pistons, bearings and gantries over a border, some rounds killed twice | 9 rounds: 32 torn, none wrong | 5 rounds: 24 torn, none wrong |
+| The same without force-loaded chunks, 3 kills | none torn, none wrong | 8 torn, none wrong |
+| Clocks, 4 kills | 27 torn, none wrong, none left moving | 17 torn, none wrong, none left moving |
+| Windmills and elevators, 4 kills | not played | 6 torn (5 windmills, 1 elevator), none wrong |
+| A change that covers another's chunk (`hole.py`), 8 kills | 8 whole | 8 whole |
+| Killed, played on in 0.2.7, opened again | none of 323 later blocks lost | none of 291 |
+| Killed, played on without the mod, opened again | none of 310 later blocks lost | none of 208 |
+| Blocks and items changed by hand where structures landed | 7 rounds: 5 torn, none lost or undone | 10 rounds: 12 torn, none lost or undone |
+| Trains taken apart and put together among pistons, bearings and gantries | 13 rounds: 15 torn, no structure wrong; main in 3 rounds: 4 torn, structures wrong in 2 | 13 rounds: 17 torn, no structure wrong |
+
+Three rounds of the edits failed in the script and were looked at by hand: twice it had counted a torn structure's old blocks, once an item had drifted in water to the next structure's row. In five train rounds a train stood between stations
+when it was to be counted. It was there with its carriage, but its blocks weren't counted in that round. The script had put the station ahead into assembly mode, which stops a train, and one that was braking rolls just past the station. Main
+does the same without a crash. The trains taken apart were all whole.
+
+An older Create that is opened and killed before its first save, but after it wrote a chunk, leaves the time as it was: the file is then used although it is older than that chunk. By tests only: the damaged file and the clock set back.
+
+Cost, on a server without a client, 16 clocks and bearings cycling over borders for 55 s, five runs each taking turns with main (load 1 to 5): mean tick 2.40 to 3.01 ms on main (median 2.43), 2.62 to 3.00 ms here (median 2.79). Timed in the
+code, about 0.13 ms a tick is ours, 0.1 of it writing the file while chunks are saved. The slowest tick as 1,600 blocks land over 16 chunks, 15 times each: 28 to 30 ms on main, 29 to 35 ms here; as they set off, 41 to 47 ms and 42 to 51 ms.
+
+Checks (Rust 1.99.1): SDK check, formatting and Clippy (mod, engine, create-fuzz) pass; tests: mod 1723 and 4 (8 ignored), engine 2121 and 1, create-data 77, create-fuzz 173 and 1. Nine rules were taken out one at a time, and each fails a
+test. The fuzzer was not run against a server.
+
 ## Addon train conductors, after the review of #1382 (branch `fix/conductor-api`)
 
 The review played #1382 with an addon of its own, in single player and on a server with two clients. It worked, with two faults:
@@ -187,7 +252,7 @@ A chest, barrel or depot with an item of a removed mod taken by a structure and 
 The first row is a fault `0035e32c` brought in: main leaves another kind's landing to the game (by its code, not played here).
 
 In single player only: a furnace, brewing stand, campfire, shelf and basin with an unknown item; of the pairs, a deployer, depot, stopped cannon with items, arm, redstone link, basin and tank; one landing on anything but the package blocks, ticker, gauge and cloth. The rest was played in both modes, with the same results.
-A stock link or gauge isn't taken by a structure, on either build (its push reaction), so neither can land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
+A stock link or gauge wasn't taken by a structure on either build (#1374, mended since), so neither could land first. A redstone link set where a structure left has nothing to hang on and pops off, so nothing landed on one.
 
 By tests only: a block with an unknown item that can't be broken, a gauge losing the link joined to it, a cannon whose block goes in its own tick, stacks a block refuses back. Each part taken out fails its test, but for two that change nothing that shows: the guard
 in `empty_slots` against writing over an unknown item, as only slots that could be read are written, and `packages` answering that it handled the break.

@@ -146,6 +146,7 @@ fn lift_put_back(
     let place = |o| add(origin, o);
     let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, key, place, |p| planned.contains(&p));
+    super::log::touch(lv.dim, [key]);
     let landed = super::put_back_over(lv, blocks, written);
     // A clock's hour and minute hands are two structures.
     let placed = Pose::translated(origin.map(f64::from));
@@ -227,6 +228,7 @@ fn remove_ropes(
     for &(c, wet) in ropes {
         let target = if wet { water.unwrap_or(air) } else { air };
         if lv.set_state(c, target, rope_flags()) {
+            super::log::touch(lv.dim, [c]);
             cleared = true;
         } else {
             crate::create_log!("[create] refused removing rope at {c:?} during pulley assembly");
@@ -307,6 +309,7 @@ fn clear_for_rope(lv: &mut ServerLevel<'_>, c: [i32; 3]) -> Option<bool> {
 }
 
 fn place_rope(lv: &mut ServerLevel<'_>, c: [i32; 3], state: Option<BlockState>) {
+    super::log::touch(lv.dim, [c]);
     if let Some(s) = state
         && lv.block_state(c) != Some(s)
         && !lv.set_state(c, s, rope_flags())
@@ -652,6 +655,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     with_world(|w| {
         w.dims[dim].lifts.clocks.insert(pos, c);
     });
+    super::log::touch(dim, [pos]);
     show_clock(lv, pos);
     mark_unsaved(lv, pos);
 }
@@ -904,6 +908,7 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     }
     crate::glue::advancements::assembled(lv, pos, &p.blocks);
     with_world(|w| w.dims[dim].lifts.pulleys.insert(pos, p));
+    super::log::touch(dim, [pos]);
     show_pulley(lv, pos);
     mark_unsaved(lv, pos);
 }
@@ -1742,6 +1747,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if let Some(v) = visiting {
         VISITED.with_borrow_mut(|m| m.insert((dim, pos), v));
     }
+    super::log::touch(dim, [pos]);
     broadcast_floor(lv, column, here);
     show_elevator(lv, pos);
     mark_unsaved(lv, pos);

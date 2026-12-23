@@ -1945,6 +1945,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         .map(|(o, s)| ([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]], *s))
         .collect();
     let refused = super::remove_car_cells(lv, &cells, air, &kept_standing, "contraption assembly");
+    crate::glue::contraptions::log::leave_to_cart(lv.dim, cells.iter().map(|c| c.0));
     // What the standing blocks gave up goes back to them, and the cart carries only what
     // left the world.
     crate::glue::contraptions::drop_refused_for(
@@ -2239,6 +2240,7 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
         .collect();
     let (written, dropped) =
         crate::glue::contraptions::put_back_blocks_keeping_drops(lv, &numbered);
+    crate::glue::contraptions::log::leave_to_cart(lv.dim, numbered.iter().map(|c| c.0));
     let mut drops = Vec::new();
     let mut placed = HashMap::new();
     for (p, state) in blocks {

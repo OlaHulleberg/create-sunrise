@@ -5,7 +5,6 @@ use super::actors::{self, Stored};
 use super::bearings::tick_gantries;
 use super::{kept, num, put_back_removed, save_moving};
 use crate::glue::persist;
-use crate::glue::persist::test_disk::written;
 use crate::glue::server::update_all;
 use crate::glue::trains::test_server::{
     AIR, BEARING_UP, HEAD_EAST, PISTON_EAST_MOVING, ROPE_PULLEY_X, SLIME, STONE, TestServer,
@@ -22,6 +21,14 @@ use create_engine::gantry::key;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::RunningClock;
 use create_engine::world::{BearingKind, Moving, Windmill};
+
+/// What is on disk once the game writes column `chunk`, but the change of the log it names
+/// (`contraptions::log`).
+fn written(s: &mut TestServer, chunk: [i32; 2], live: &Compound) -> Compound {
+    let mut disk = persist::test_disk::written(s, chunk, live);
+    disk.remove(&"changed".into());
+    disk
+}
 
 const WINDMILL: &str = "create:windmill_bearing[facing=up]";
 const CLOCK: &str = "create:clockwork_bearing[facing=up]";
@@ -283,7 +290,7 @@ const ITEMS: [&str; 3] = [
 ];
 
 /// A gantry with a stone, `offset` blocks east of `start`.
-fn gantry(s: &TestServer, start: [i32; 3], offset: f32) {
+pub(super) fn gantry(s: &TestServer, start: [i32; 3], offset: f32) {
     let nth = with_world(|w| w.dims[0].next_gantry(start)).unwrap();
     let gantry = create_engine::gantry::Moving {
         start,

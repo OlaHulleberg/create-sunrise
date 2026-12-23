@@ -1310,6 +1310,7 @@ pub(crate) fn carry_extras(
     let back = saturating_sub([0; 3], origin);
     carried.glue = shrunk.iter().map(|g| g.moved(back)).collect();
     for (_, g) in &original_glue {
+        super::log::touch_glue(dim, g);
         let (cx, cz) = g.column();
         mark_unsaved(dim, [cx, cz]);
     }
@@ -1445,6 +1446,7 @@ pub(crate) fn put_glue(dim: usize, glued: impl IntoIterator<Item = (usize, Glue)
         for (idx, g) in glued {
             let (cx, cz) = g.column();
             mark_unsaved(dim, [cx, cz]);
+            super::log::touch_glue(dim, &g);
             glue.insert(idx.min(glue.len()), g);
         }
     });
