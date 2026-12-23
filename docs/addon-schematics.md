@@ -61,7 +61,13 @@ register_item_requirement("example:tweaked_lectern", lectern_controller_cost)?;
 
 ## Limits compared with Create
 
-Only Create's block-item requirement hook is exposed. Block-entity requirement registries
-(`SpecialBlockEntityItemRequirement` and `SchematicRequirementRegistries.BLOCK_ENTITIES`), entity
-requirements, schematic state filters, pattern schematics and connected deployers are not
-exposed. The callback is a plain function pointer and runs on the server thread.
+Only Create's block-item requirement hook is exposed for schematic pricing. Block-entity
+requirement registries (`SpecialBlockEntityItemRequirement` and
+`SchematicRequirementRegistries.BLOCK_ENTITIES`), entity requirements and schematic state
+filters are not exposed. Pattern schematics and connected deployers still have no schematic
+printer API: [`create::api::contraptions`](addon-contraptions.md#item-use-actors-and-deployer-filters)
+adds the moving-item use hook, actor list and deployer filter write a port uses to bulk-apply
+an item to connected deployers on a moving structure. Repeating prints from a moving deployer,
+the schematicannon or the schematic table, the table's pattern slot, the clone tool and quill
+handler remain unexposed. The callback is a plain function pointer and runs on the server
+thread.

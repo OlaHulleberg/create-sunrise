@@ -5951,4 +5951,227 @@ mod tests {
         );
         assert_eq!(uuid_of(&uuid_ints(u)), Some(u));
     }
+
+    mod cart_use_probe {
+        use super::super::*;
+        use crate::api::contraptions as api;
+        use crate::glue::processing::stacks;
+        use std::cell::{Cell, RefCell};
+
+        pub(super) const ITEM: &str = "example:cart_pattern_schematic";
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Mode {
+            Set,
+            Clear,
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        pub(super) struct Seen {
+            pub stack: String,
+            pub state: String,
+            pub local: [i32; 3],
+            pub actors: Vec<([i32; 3], String)>,
+            pub count: usize,
+        }
+
+        thread_local! {
+            static MODE: Cell<Mode> = const { Cell::new(Mode::Set) };
+            static LOG: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+        }
+
+        pub(super) fn set_mode(mode: Mode) {
+            MODE.with(|m| m.set(mode));
+        }
+
+        pub(super) fn take_log() -> Vec<Seen> {
+            LOG.with_borrow_mut(std::mem::take)
+        }
+
+        fn callback(host: &mut dyn ServerHost, q: &api::ContraptionUse<'_>) -> bool {
+            let mode = MODE.with(Cell::get);
+            let stack = stacks::id(host, q.stack);
+            let state = host.block_state_string(q.state).unwrap_or_default();
+            let actors: Vec<_> = api::actors(host, q.contraption)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| {
+                    (
+                        a.local,
+                        host.block_state_string(a.state).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            let locals: Vec<[i32; 3]> = actors.iter().map(|(local, _)| *local).collect();
+            let count = match mode {
+                Mode::Set => api::set_deployer_filters(host, q.contraption, &locals, Some(q.stack)),
+                Mode::Clear => api::set_deployer_filters(host, q.contraption, &locals, None),
+            };
+            LOG.with_borrow_mut(|log| {
+                log.push(Seen {
+                    stack,
+                    state,
+                    local: q.local,
+                    actors,
+                    count,
+                })
+            });
+            true
+        }
+
+        pub(super) fn register(r: &mut dyn Registrar) {
+            api::register_contraption_use(r, ITEM, callback).unwrap();
+        }
+    }
+
+    fn register_attachments_with_cart_probe(r: &mut dyn Registrar) {
+        register_attachments(r);
+        cart_use_probe::register(r);
+    }
+
+    /// The carried record of the block at offset `local` in `tag`.
+    fn carried_record(tag: &Option<Tag>, local: [i32; 3]) -> Compound {
+        let Some(Tag::List(blocks)) = tag else {
+            panic!("no carried blocks");
+        };
+        for block in blocks {
+            let Tag::Compound(block) = block else {
+                continue;
+            };
+            let Some(Tag::IntArray(pos)) = block.get(&"pos".into()) else {
+                continue;
+            };
+            if pos.as_slice() == local {
+                let Some(Tag::Compound(held)) = block.get(&"held".into()) else {
+                    panic!("no held record at {local:?}");
+                };
+                return held.clone();
+            }
+        }
+        panic!("no block at {local:?}: {tag:?}");
+    }
+
+    #[test]
+    fn a_cart_items_use_hook_sets_and_clears_its_deployers_filter() {
+        use crate::glue::items::filters;
+        use crate::glue::logistics::{FILTER_SHOWN, carried::FILTER};
+        use crate::glue::processing::stacks;
+        use crate::glue::world::note_level;
+        use crate::platform::{Hand, ServerHost, Tag};
+        use cart_use_probe::{Mode, Seen};
+
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_items_use_hook_sets_and_clears_its_deployers_filter",
+            || {
+                let (mut s, world) = TestServer::with_carts_and_items(
+                    &[[0.5, 64.0, 0.5]],
+                    &[cart_use_probe::ITEM],
+                    register_attachments_with_cart_probe,
+                );
+                const PLAYER: u128 = 0xca47;
+                let nc = cart(&s, 0);
+                let probe = s.stack(cart_use_probe::ITEM, 1);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], DEPLOYER);
+                s.join(PLAYER);
+                let player = (&s as &dyn ServerHost).players().server_players()[0];
+                with_test_world(world, || {
+                    note_level(s.level().level, 0);
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let local = [0, 1, 0];
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    assert!(on.m.blocks.iter().any(|(o, _)| *o == local));
+                    on.held = Some(Tag::List(vec![Tag::Compound(Compound::from([
+                        ("pos".into(), Tag::IntArray(local.to_vec())),
+                        ("size".into(), Tag::Int(0)),
+                        ("items".into(), Tag::List(Vec::new())),
+                        (
+                            "held".into(),
+                            Tag::Compound(Compound::from([
+                                ("block".into(), Tag::String("deployer".into())),
+                                (
+                                    "deployer".into(),
+                                    crate::glue::processing::deployers_to_nbt(&[(
+                                        [0; 3],
+                                        create_engine::deployer::Deployer::default(),
+                                    )]),
+                                ),
+                            ])),
+                        ),
+                    ]))]));
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+
+                    let new_filter = filters::filter_of(&s, &probe);
+                    let new_tag = filters::filter_to_nbt(&s, &new_filter).unwrap();
+                    s.standing = vec![(PLAYER, [2.5, 64.0, 0.5])];
+                    s.act(PLAYER, Some(&probe));
+                    s.swings.clear();
+                    cart_use_probe::set_mode(Mode::Set);
+                    actors::click_cart(&mut s.level(), player, Hand::Main, rider.id(), local);
+                    let seen = cart_use_probe::take_log();
+                    assert_eq!(
+                        seen,
+                        [Seen {
+                            stack: cart_use_probe::ITEM.into(),
+                            state: DEPLOYER.into(),
+                            local,
+                            actors: vec![(local, DEPLOYER.into())],
+                            count: 1,
+                        }]
+                    );
+                    assert_eq!(s.swings, [(Hand::Main, true)]);
+                    let hand = crate::glue::items::held(&s, player, Hand::Main).unwrap();
+                    assert_eq!(stacks::id(&s, &hand), cart_use_probe::ITEM);
+                    assert_eq!(hand.count(), 1);
+                    let on = payload(&mut s, rider).unwrap();
+                    let record = carried_record(&on.held, local);
+                    assert_eq!(
+                        record.get(&"block".into()),
+                        Some(&Tag::String("deployer".into()))
+                    );
+                    let engine = match record.get(&"engine".into()) {
+                        Some(Tag::Compound(c)) => c,
+                        other => panic!("no carried engine: {other:?}"),
+                    };
+                    assert_eq!(engine.get(&FILTER.into()), Some(&new_tag));
+                    let own = match record.get(&"own".into()) {
+                        Some(Tag::Compound(c)) => c,
+                        other => panic!("no carried own data: {other:?}"),
+                    };
+                    assert_eq!(own.get(&FILTER.into()), Some(&new_tag));
+                    assert_eq!(
+                        own.get(&FILTER_SHOWN.into()),
+                        Some(&Tag::String(cart_use_probe::ITEM.into()))
+                    );
+
+                    s.act(PLAYER, Some(&probe));
+                    cart_use_probe::set_mode(Mode::Clear);
+                    actors::click_cart(&mut s.level(), player, Hand::Main, rider.id(), local);
+                    let seen = cart_use_probe::take_log();
+                    assert_eq!(seen.len(), 1);
+                    assert_eq!(seen[0].count, 1);
+                    let on = payload(&mut s, rider).unwrap();
+                    let record = carried_record(&on.held, local);
+                    assert_eq!(
+                        record.get(&"block".into()),
+                        Some(&Tag::String("deployer".into()))
+                    );
+                    let engine = match record.get(&"engine".into()) {
+                        Some(Tag::Compound(c)) => c,
+                        None => panic!("engine data was kept for landing"),
+                        other => panic!("bad carried engine: {other:?}"),
+                    };
+                    assert_eq!(engine.get(&FILTER.into()), None);
+                    let own = match record.get(&"own".into()) {
+                        Some(Tag::Compound(c)) => c,
+                        None => panic!("own data was kept for landing"),
+                        other => panic!("bad carried own data: {other:?}"),
+                    };
+                    assert_eq!(own.get(&FILTER.into()), None);
+                    assert_eq!(own.get(&FILTER_SHOWN.into()), None);
+                });
+            },
+        );
+    }
 }

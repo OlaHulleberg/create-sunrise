@@ -1131,8 +1131,10 @@ own price for the block. Re-registering a block replaces its callback; malformed
 
 See [Addon schematic item requirements](addon-schematics.md) for the checklist and per-shot
 pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
-requirement registries, schematic state filters, pattern schematics and connected deployers are
-not.
+requirement registries and schematic state filters are not. Pattern schematics and connected
+deployers have no schematic printer API; [`create::api::contraptions`](#19-item-use-actors-and-deployer-filters-on-moving-structures-createapicontraptions)
+adds the moving-item use hook, actor list and deployer filter writes a port uses to bulk-apply an
+item to connected deployers, not the table, cannon, clone tool or repeating print.
 
 ---
 
@@ -1223,3 +1225,64 @@ in `copy_from`; the stack in that cell lends its components to the result, as Cr
   their items out as they were.
 - **Ordinary crafting first:** as Create does, a grid of up to 3 × 3 that a crafting recipe takes makes that recipe's
   result; `copy_from` applies only to the mechanical crafting recipe.
+
+---
+
+## 19. Item use, actors and deployer filters on moving structures (`create::api::contraptions`)
+
+For a port that acts on a moving structure when a player clicks with an item (such as applying
+a pattern schematic to connected deployers), in `Hooks::register` on the server (or both
+sides):
+
+```rust
+use create::api::contraptions::{self as moving, ContraptionUse};
+
+fn use_pattern(host: &mut dyn ServerHost, q: &ContraptionUse<'_>) -> bool {
+    if q.player.entity().is_shift_key_down(host) != Some(true) {
+        return false;
+    }
+    let Some(actors) = moving::actors(host, q.contraption) else {
+        return false;
+    };
+    let connected = connected_deployers(host, q, &actors);
+    let _applied = moving::set_deployer_filters(host, q.contraption, &connected, Some(q.stack));
+    true
+}
+
+moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
+```
+
+`register_contraption_use(r, item, callback)` registers a `ContraptionUseFn` for an item id
+outside `create:` and `minecraft:`; re-registering the item replaces its callback, and a
+panicking callback is dropped until the game restarts or the item is registered again. On a
+player's click on a block of a moving structure (anchored or cart), after Create's reach and
+spectator checks and before seats, addon interactions, Create block uses and mounted menus,
+Create calls the callback for the item in the clicked hand with a `ContraptionUse`: level,
+player, hand, the held `stack` (components included), the clicked block's `state` and `local`
+offset, and a `ContraptionRef` for the two reads/writes below.
+Return `true` to consume the click and swing the hand; `false` lets the click continue as if
+unregistered. An empty hand does not trigger it, and nothing is consumed or changed in the
+hand. A `ContraptionRef` is valid only during the callback that handed it out; a copy kept
+after it names no structure (`actors` returns `None`, `set_deployer_filters` returns `0`).
+
+`actors(host, contraption) -> Option<Vec<ContraptionActor>>` lists the structure's actors in its
+order, each with `local` and `state`: Create's actors and addon blocks registered with
+`register_movement_behaviour`; blocks without a movement behaviour are omitted. It returns
+`None` when the structure is gone, outside the callback, or inside Create's own writes.
+`ContraptionActor` has `local: [i32; 3]` and `state: BlockState`.
+
+`set_deployer_filters(host, contraption, locals, filter) -> usize` batch-sets the filter slot
+of every carried deployer actor at an offset in `locals`: `Some(stack)` sets it to that item
+and its components (not consuming or changing the hand), `None` clears it; other offsets and
+blocks are ignored, and the return is how many offsets named a carried deployer. A stack whose
+NBT can't be saved changes nothing and returns `0`. It writes the deployer's carried `Filter`
+block-entity data and the filter its movement reads while riding (what an empty hand takes
+from moving storage must pass it); when the structure lands the standing deployer gets the
+filter in its block data and filter slot, with `FilterShown` for its renderer. `FilterAmount`
+and `UpTo` stay as they were. The structure's save is marked and clients told once per batch.
+
+Not exposed: changing a moving deployer's blueprint or repeating print, the schematicannon and
+schematic table internals, the clone tool and quill upload handler, and a connected-deployer
+search (done by the addon over `actors`). See
+[Addon blocks on contraptions](addon-contraptions.md#item-use-actors-and-deployer-filters) for
+the contracts, persistence and full limits.
