@@ -344,8 +344,9 @@ fn carried(lv: &ServerLevel<'_>, at: Target) -> Option<[f64; 3]> {
 /// its entry goes; one that couldn't be spawned or seated waits on (in Create it is gone). A player
 /// saved here (the game closed without their logging out) comes back as one who did
 /// (`contraptions::rejoin`). A rider saved by UUID alone (an older save) is found by it anywhere in
-/// the level; its entry goes once the carriage has been back `GRACE_TICKS` ticks without it. Those
-/// of a train gone are forgotten.
+/// the level; its entry goes once the carriage has been back `GRACE_TICKS` ticks without it, as it
+/// would hold up a train waiting for its conductors. Should it be a player's, who joins a server
+/// later than that, they sit down as they log in. Those of a train gone are forgotten.
 /// Whichever level shows the seat has its rider: a train can stand in two.
 fn seat_pending(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
@@ -415,7 +416,12 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
                     remove(&seat);
                 }
             }
-            None if seat.misses + 1 >= GRACE_TICKS => remove(&seat),
+            None if seat.misses + 1 >= GRACE_TICKS => {
+                remove(&seat);
+                if let Some(f) = frame(dim, at) {
+                    crate::glue::contraptions::rejoin::seat_kept(uuid, at, f.seat(at.local));
+                }
+            }
             None => missed(&seat, seat.misses + 1),
         }
     }
@@ -1485,6 +1491,42 @@ pub(in crate::glue) mod tests {
                     );
                     forget();
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_player_a_train_saved_sits_down_however_late_they_join() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_player_a_train_saved_sits_down_however_late_they_join",
+            || {
+                use crate::glue::contraptions::rejoin;
+                use crate::platform::prelude::PlayersHost as _;
+                for (off, sits) in [(0.5, true), (30.0, false)] {
+                    let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                    let id = one_car_train(&mut world);
+                    let at = Target {
+                        train: id,
+                        car: 0,
+                        local: [0, 0, 0],
+                    };
+                    with_test_world(world, || {
+                        seat_for_test(id, 0, [0, 0, 0], 1, true);
+                        for _ in 0..GRACE_TICKS {
+                            seat_pending(&mut s.level());
+                        }
+                        assert!(SEATS.with_borrow(Vec::is_empty));
+                        let seat = frame(0, at).unwrap().seat(at.local);
+                        s.fake.join(1, 101);
+                        s.standing.push((1, [seat[0] + off, seat[1], seat[2]]));
+                        let player = s.player(1).unwrap();
+                        rejoin::logged_in(&mut s, player);
+                        let told = s.sent.iter().any(|m| m.0 == 1 && m.1 == rejoin::PLACE);
+                        assert_eq!(told, sits, "{off} off");
+                        rejoin::world_closed();
+                        forget();
+                    });
+                }
             },
         );
     }

@@ -1386,7 +1386,7 @@ pub(super) mod tests {
         s.standing.push((7, [20.5, 65.5, 0.5]));
         let player = s.player(7).unwrap().entity();
         with_test_world(world, || {
-            let mut lv = s.level();
+            let lv = s.level();
             let seat = lv
                 .level
                 .summon(

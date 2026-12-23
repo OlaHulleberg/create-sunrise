@@ -408,7 +408,7 @@ pub(in crate::glue) struct TestServer {
     /// The level's day time (`getDayTime`).
     pub(in crate::glue) day_time: i64,
     pub(in crate::glue) spawned: Vec<String>,
-    pub(super) rider: Option<EntityRef>,
+    pub(in crate::glue) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     /// The motion each entity was given, in order.

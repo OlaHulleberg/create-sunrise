@@ -393,6 +393,14 @@ impl Hooks for Create {
         entered_level(host, event.player);
     }
 
+    fn player_client_loaded_world(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerClientLoadedWorldEvent<'_>,
+    ) {
+        glue::contraptions::rejoin::client_loaded(event.player);
+    }
+
     fn player_start_tracking(
         &self,
         host: &mut dyn ServerHost,
