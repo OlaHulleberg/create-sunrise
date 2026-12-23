@@ -199,11 +199,18 @@ fn pos_of(c: &Compound) -> Option<[i32; 3]> {
 }
 
 /// What a print turned by `turn` keeps of a saved bracket
-/// (`BracketedBlockEntityBehaviour.write`, `transformBracket`), and the item it costs.
+/// (`BracketedBlockEntityBehaviour.write`, `transformBracket`), and the item it costs. None for a
+/// block that is no bracket in this game (`isBracketValid`).
 pub(crate) fn printed_bracket(
     saved: &Compound,
     turn: create_engine::printed::Turn,
 ) -> Option<(Compound, String)> {
+    // Asked first: reading a bracket remembers an id nobody registered, and a file may name any.
+    if let Some(Tag::String(id)) = saved.get(&BLOCK.into())
+        && !super::brackets::is_registered_bracket(&id.to_string_lossy())
+    {
+        return None;
+    }
     let b = turn.bracket(bracket_in(saved)?);
     Some((bracket_tag(b), super::brackets::bracket_id(b.block)?))
 }
@@ -303,5 +310,25 @@ mod tests {
         assert_eq!((low.facing, low.kind), (Dir::ALL[0], BracketKind::Pipe));
         let high = bracket_of(BracketBlock::Metal, i32::MAX, true, i32::MAX);
         assert_eq!((high.facing, high.kind), (Dir::ALL[5], BracketKind::Shaft));
+    }
+
+    #[test]
+    fn a_print_takes_only_brackets_the_game_knows() {
+        let saved = |id: Option<&str>| {
+            let mut c = bracket_tag(bracket_of(BracketBlock::Wooden, 1, true, 2));
+            if let Some(id) = id {
+                c.insert(BLOCK.into(), Tag::String(id.into()));
+            }
+            c
+        };
+        let print = |id| printed_bracket(&saved(id), Default::default()).map(|(_, item)| item);
+        for id in ["madeup:by_a_file", "minecraft:diamond_block", ""] {
+            assert_eq!(print(Some(id)), None, "{id}");
+            assert!(!super::super::brackets::is_remembered(id), "{id}");
+        }
+        assert_eq!(print(None).as_deref(), Some("create:wooden_bracket"));
+        for id in ["create:wooden_bracket", "create:metal_bracket"] {
+            assert_eq!(print(Some(id)).as_deref(), Some(id));
+        }
     }
 }

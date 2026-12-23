@@ -1660,11 +1660,31 @@ pub(in crate::glue) const PRINTED_PICK: [&str; 5] = [
     PREV_AXIS,
 ];
 
+/// Whether a player could have made the pick `t` a file has, from its block.
+fn could_be_picked(t: &Target) -> bool {
+    // No curve is longer than twice its ends are apart, at two segments a block.
+    const FURTHEST: i64 = track::LONGEST_PLACEMENT as i64 + 16;
+    let apart = |b: &Bezier| {
+        let ways = b.key.into_iter().zip(t.track);
+        let ways = ways.map(|(a, b)| (i64::from(a) - i64::from(b)).abs());
+        ways.max().unwrap_or(0)
+    };
+    within_reach(t, [0; 3])
+        && t.bezier
+            .as_ref()
+            .is_none_or(|b| apart(b) <= FURTHEST && (0..=FURTHEST * 4).contains(&b.segment.into()))
+}
+
+/// The way a file's pick points under `key`; none that is longer than a unit way.
+fn file_way(data: &Compound, key: &str) -> Option<create_engine::bezier::Vec3> {
+    turned_way(data, key).filter(|way| way.iter().all(|v| v.abs() <= 1.001))
+}
+
 /// `TrackTargetingBehaviour.transform` on what a file has of a pick, turned by `turn`; none of
 /// it when no player could have picked that track from there.
 pub(in crate::glue) fn print_pick(data: &mut Compound, turn: create_engine::printed::Turn) {
-    let target = data_target([0; 3], data).filter(|t| within_reach(t, [0; 3]));
-    let way = turned_way(data, PREV_AXIS).map(|way| turn.way(way));
+    let target = data_target([0; 3], data).filter(could_be_picked);
+    let way = file_way(data, PREV_AXIS).map(|way| turn.way(way));
     for key in PRINTED_PICK {
         data.remove(&key.into());
     }
@@ -1684,8 +1704,8 @@ pub(in crate::glue) fn print_pick(data: &mut Compound, turn: create_engine::prin
 
 /// Leaves a well-formed pick a player could have made in a print's `data`, or none.
 pub(in crate::glue) fn trim_pick(data: &mut Compound) {
-    let target = data_target([0; 3], data).filter(|t| within_reach(t, [0; 3]));
-    let ways = [ROTATED_AXIS, PREV_AXIS].map(|key| Some((key, turned_way(data, key)?)));
+    let target = data_target([0; 3], data).filter(could_be_picked);
+    let ways = [ROTATED_AXIS, PREV_AXIS].map(|key| Some((key, file_way(data, key)?)));
     for key in PRINTED_PICK {
         data.remove(&key.into());
     }
@@ -3222,6 +3242,37 @@ mod tests {
         };
         assert!(within_reach(&curve([reach - 1, 0, 0]), [0; 3]));
         assert!(!within_reach(&curve([reach, 0, 0]), [0; 3]));
+    }
+
+    #[test]
+    fn a_files_pick_is_one_a_player_could_have_made() {
+        let print = |key: [i32; 3], segment, way: f64| {
+            let target = create_engine::network::Target {
+                track: [3, 0, 0],
+                front: true,
+                bezier: Some(create_engine::network::Bezier { key, segment }),
+            };
+            let way = [way, 0.0, 0.0].map(|v| Tag::Double(v.to_bits()));
+            let mut data = target_data([0; 3], &target).unwrap();
+            data.insert(super::PREV_AXIS.into(), Tag::List(way.to_vec()));
+            let mut trimmed = data.clone();
+            super::trim_pick(&mut trimmed);
+            super::print_pick(&mut data, Default::default());
+            let has = |c: &Compound, key: &str| c.contains_key(&key.into());
+            assert_eq!(has(&trimmed, TARGET_TRACK), has(&data, TARGET_TRACK));
+            assert_eq!(
+                has(&trimmed, super::PREV_AXIS),
+                has(&data, super::ROTATED_AXIS)
+            );
+            (has(&data, TARGET_TRACK), has(&data, super::ROTATED_AXIS))
+        };
+        assert_eq!(print([131, 4, 60], 250, -1.0), (true, true));
+        assert_eq!(print([i32::MAX, 0, 0], 3, 1.0), (false, false));
+        assert_eq!(print([0, i32::MIN, 0], 3, 1.0), (false, false));
+        for segment in [i32::MIN, -1, i32::MAX] {
+            assert_eq!(print([20, 0, 20], segment, 1.0), (false, false));
+        }
+        assert_eq!(print([20, 0, 20], 3, 1e308), (true, false));
     }
 
     #[test]
