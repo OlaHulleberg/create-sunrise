@@ -4034,10 +4034,10 @@ mod tests {
     #[test]
     fn a_stutter_down_a_slope_takes_them_past_the_ground_beside_the_track() {
         let level = [0.0, 0.0, 0.0, 1.0];
-        let at = |t: i32| [0.9, -0.2, 0.0].map(|v| v * f64::from(t));
         // The ground beside the track stops who goes straight down.
         let mut ground = |_: Aabb, [x, y, z]: V| [x, y.max(-2.8), z];
-        let mut off = |ticks: i32, free: bool| {
+        let mut off = |step: V, ticks: i32, free: bool| {
+            let at = |t: i32| step.map(|v| v * f64::from(t));
             let s = Structure {
                 boxes: &WIDE,
                 at: at(ticks),
@@ -4057,9 +4057,21 @@ mod tests {
             take_along(&s, &mut b, &on, false, &mut ground, &|_| free).unwrap();
             length(sub(b.position, s.point_at([1.0, 0.5, 1.0])))
         };
-        assert!(off(77, true) < 0.01, "{}", off(77, true));
-        assert!(off(1, true) < 0.01);
-        assert!(off(77, false) > 10.0, "a block is where they would be");
+        let slope = [0.9, -0.2, 0.0];
+        assert!(off(slope, 77, true) < 0.01, "{}", off(slope, 77, true));
+        assert!(off(slope, 1, true) < 0.01);
+        assert!(
+            off(slope, 77, false) > 10.0,
+            "a block is where they would be"
+        );
+        assert!(
+            off([0.0, -0.9, 0.0], 77, true) > 10.0,
+            "the ground under a lift is on its way"
+        );
+        assert!(
+            off([0.9, -4.0, 0.0], 1, true) > 1.0,
+            "what is in the way of a tick stops them"
+        );
     }
 
     #[test]
