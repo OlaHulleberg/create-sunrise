@@ -1148,56 +1148,71 @@ fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
 
 /// `create:sequenced_assembly` (`SequencedAssemblyRecipeSerializer`): the starting items, the
 /// transitional item, the steps ([`read_steps`]), the loops (1 unset) and the weighted results.
-/// With them, each recipe's steps as JSON text, by its id. A recipe with a step no machine does in
-/// an assembly isn't loaded, and the log says so.
+/// With them, each recipe's steps as JSON text, by its id. A recipe Create refuses isn't loaded, and
+/// the log says why.
 fn read_sequenced(
     host: &dyn ReloadContext,
 ) -> (Vec<sequenced::Assembly>, HashMap<String, Vec<String>>) {
-    use sequenced::{Assembly, Outcome};
     let mut texts = HashMap::new();
     let read = host
         .recipes_of_type("create:sequenced_assembly")
         .iter()
-        .filter_map(|r| {
-            let json = &*r.json;
-            if let Some(kind) = unsupported_step(json) {
-                log::warn!(
-                    "create: recipe `{}` isn't loaded: `{kind}` is not supported in sequenced \
-                     assembly",
-                    r.id
-                );
-                return None;
+        .filter_map(|r| match read_assembly(host, &r.id, &r.json) {
+            Ok((assembly, steps)) => {
+                texts.insert(r.id.clone(), steps);
+                Some(assembly)
             }
-            let steps = read_steps(json, &OnServer(host))?;
-            let results = json["results"]
-                .as_array()?
-                .iter()
-                .map(|o| {
-                    let stack = result(host, o)?;
-                    Some(Outcome {
-                        item: stack_name(host, &stack),
-                        count: stack.count().min(255) as u8,
-                        weight: chance(o)?,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let assembly = Assembly {
-                id: r.id.clone(),
-                ingredient: ingredient(host, &json["ingredient"])?,
-                transitional: stack_name(host, &result(host, &json["transitional_item"])?),
-                steps,
-                loops: loops(json)?,
-                results,
-            };
-            let written = json["sequence"].as_array()?;
-            texts.insert(
-                r.id.clone(),
-                written.iter().map(ToString::to_string).collect(),
-            );
-            Some(assembly)
+            Err(why) => {
+                log::warn!("create: recipe `{}` isn't loaded: {why}", r.id);
+                None
+            }
         })
         .collect();
     (read, texts)
+}
+
+/// The sequenced assembly `json` and its steps' JSON text, or why there is none.
+pub(super) fn read_assembly(
+    host: &dyn ReloadContext,
+    id: &str,
+    json: &Value,
+) -> Result<(sequenced::Assembly, Vec<String>), String> {
+    use sequenced::{Assembly, Outcome};
+    if let Some(kind) = unsupported_step(json) {
+        return Err(format!("`{kind}` is not supported in sequenced assembly"));
+    }
+    let written = json["sequence"].as_array().ok_or("it has no `sequence`")?;
+    let steps = read_steps(json, &OnServer(host)).ok_or("a step has no `type`")?;
+    let results = json["results"]
+        .as_array()
+        .ok_or("it has no `results`")?
+        .iter()
+        .map(|o| {
+            let stack = result(host, o).ok_or_else(|| format!("no item for the result {o}"))?;
+            Ok(Outcome {
+                item: stack_name(host, &stack),
+                count: stack.count().min(255) as u8,
+                weight: chance(o)
+                    .ok_or_else(|| format!("the `chance` {} isn't above 0", o["chance"]))?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let assembly = Assembly {
+        id: id.to_owned(),
+        ingredient: ingredient(host, &json["ingredient"])
+            .ok_or_else(|| format!("no item for the `ingredient` {}", json["ingredient"]))?,
+        transitional: result(host, &json["transitional_item"])
+            .map(|stack| stack_name(host, &stack))
+            .ok_or_else(|| {
+                let item = &json["transitional_item"];
+                format!("no item for the `transitional_item` {item}")
+            })?,
+        steps,
+        loops: loops(json)
+            .ok_or_else(|| format!("the `loops` {} isn't a whole number from 0", json["loops"]))?,
+        results,
+    };
+    Ok((assembly, written.iter().map(ToString::to_string).collect()))
 }
 
 /// A sequenced assembly's `loops`, 1 when it has none; None for what isn't a whole number from 0,

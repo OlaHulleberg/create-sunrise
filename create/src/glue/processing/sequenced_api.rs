@@ -379,18 +379,36 @@ mod tests {
             let wire = s.stack(WIRE, 1);
             let known = |s: &TestServer| next_step(s, &wire, CHARGING).is_some();
             assert!(known(s));
-            for (key, bad) in [
-                ("loops", json!(-1)),
-                ("loops", json!("two")),
-                ("results", json!([{"id": COIL, "chance": 0}])),
-                ("results", json!([{"id": COIL, "chance": -2.5}])),
-                ("transitional_item", json!({"id": "mymod:gone"})),
+            for (key, bad, why) in [
+                ("loops", json!(-1), "the `loops` -1"),
+                ("loops", json!("two"), "the `loops` \"two\""),
+                (
+                    "results",
+                    json!([{"id": COIL, "chance": 0}]),
+                    "the `chance` 0",
+                ),
+                (
+                    "results",
+                    json!([{"id": COIL, "chance": -2.5}]),
+                    "the `chance` -2.5",
+                ),
+                (
+                    "transitional_item",
+                    json!({"id": "mymod:gone"}),
+                    "no item for the `transitional_item`",
+                ),
+                ("sequence", json!({}), "it has no `sequence`"),
             ] {
                 let mut refused = coil();
                 refused[key] = bad.clone();
                 if key == "transitional_item" {
                     s.missing_items.insert("mymod:gone".into());
                 }
+                let said = recipes::read_assembly(&*s, COILS, &refused).err();
+                assert!(
+                    said.is_some_and(|said| said.starts_with(why)),
+                    "{key}: {bad}"
+                );
                 load(s, &[(COILS, refused)]);
                 assert!(!known(s), "{key}: {bad}");
             }
