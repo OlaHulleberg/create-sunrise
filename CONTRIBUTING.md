@@ -38,6 +38,10 @@ Derive behaviour from Create's MIT code and data, vanilla's data in the game, or
 NeoForge's source or data (LGPL), horizon-rust/horizon at or after `fb1135c6` (LGPL), or code and tables of
 Sunrise's own (read it only to learn the API).
 
+The same goes for addons whose licence isn't compatible with MIT, such as the LGPL: don't read their source for a
+change here, not even for behaviour. Describe what a player sees in the addon, and take the API's shape from Create's
+own Java. If you have read such source, say so in the pull request.
+
 `tools/create-fuzz`'s Java harness builds against NeoForge, Minecraft and Create as Gradle dependencies, to run
 Create for comparison. Use only their public APIs, and never commit their jars, the built harness or anything
 from their sources.
