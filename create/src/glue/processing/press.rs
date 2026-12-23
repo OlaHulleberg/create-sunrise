@@ -527,8 +527,8 @@ pub fn sequenced_on_depot(
 }
 
 /// `SequencedAssemblyRecipe.getRecipe` for `item` at `progress` and a machine of recipe type
-/// `kind` (a deployer holding `tool`): the assembly and the step, when the item is at a step of
-/// that type (and the deployer holds what it takes).
+/// `kind` (a deployer holding `tool`): the first assembly the item is at a step of that type of
+/// (and, for a deployer, that takes what it holds), and the step.
 pub fn sequenced_for(
     item: &str,
     progress: Option<&sequenced::Progress>,
@@ -536,12 +536,12 @@ pub fn sequenced_for(
     tool: Option<&str>,
 ) -> Option<(sequenced::Assembly, sequenced::Step)> {
     recipes::with(|r| {
-        let (a, s) = sequenced::step_for(&r.sequenced, item, progress, kind)?;
-        if let Some(with) = &s.with
-            && !tool.is_some_and(|t| with.iter().any(|w| w == t))
-        {
-            return None;
-        }
+        let takes = |s: &sequenced::Step| {
+            s.with
+                .as_ref()
+                .is_none_or(|with| tool.is_some_and(|t| with.iter().any(|w| w == t)))
+        };
+        let (a, s) = sequenced::step_for(&r.sequenced, item, progress, kind, takes)?;
         Some((a.clone(), s.clone()))
     })
     .flatten()
@@ -557,7 +557,7 @@ pub fn sequenced_on_belt(
 ) -> Vec<belt::Item> {
     use sequenced::Advanced;
     let seed = lv.game_time() as u64 ^ (at[0] as u64).wrapping_mul(0x9E37_79B9);
-    let roll = processing::Rng::new(seed).next_float();
+    let roll = || processing::Rng::new(seed).next_float();
     let (name, count, progress) = match a.advance(item.progress.as_ref(), roll) {
         Advanced::Next { item, progress, .. } => (item, 1, Some(progress)),
         Advanced::Done { item, count } => (item, count, None),
@@ -585,7 +585,7 @@ pub fn sequenced_step_on_depot(
     use sequenced::Advanced;
     let dim = lv.dim;
     let seed = lv.game_time() as u64 ^ (depot[0] as u64).wrapping_mul(0x9E37_79B9);
-    let roll = processing::Rng::new(seed).next_float();
+    let roll = || processing::Rng::new(seed).next_float();
     match assembly.advance(progress, roll) {
         Advanced::Done { item, count: n } => {
             results_on_depot(lv, depot, count, held, vec![(item, n)])

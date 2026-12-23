@@ -255,6 +255,46 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
 726 item definitions and 451 visual assets.
 
+## Addon sequenced assembly (branch `feat/addon-sequenced-assembly`), in game on Dev `814d486`
+
+Played with a throwaway addon (`sequencedprobe`, in `/work/.tmp/opencode/sequenced-probe`) in single-player
+creative on a private display (`run-local.sh`); the log is `/work/.tmp/opencode/sequenced-probe-run/fresh.log`
+(launch `launch.log`, client output `fresh-client.log`). It declares custom items and 12 sequenced-assembly
+recipes under `data/sequencedprobe/` and calls the API from its server tick as an addon machine would.
+`register_step_type` returned `Ok(())` for `sequencedprobe:charging` twice (second replaces the describer)
+and `sequencedprobe:boom`; invalid ids (`charging`, `sequencedprobe:`,
+`SequencedProbe:charging`) returned `InvalidId`, and `create:pressing` / `minecraft:smelting`
+`ReservedNamespace`. `register_transitional_item` returned `Ok(())` for `sequencedprobe:incomplete_coil` twice,
+and refused invalid ids and `create:incomplete_track` / `minecraft:stick` with the same error kinds.
+
+| Case | Result |
+| --- | --- |
+| recipes loaded | `next_steps(wire, sequencedprobe:charging)` returned 2 steps in load order: `sequencedprobe:sequenced_assembly/coil`, then `.../other`; `next_steps(wire, create:pressing)` was empty. The bad files (`loops: -1`, zero chance, unknown transitional item, unsupported `mymod:unregistered` step) loaded none: queries on dirt/sand/gravel/stone returned 0, and the log warned `sequencedprobe:sequenced_assembly/bad_step` was not loaded because `mymod:unregistered` is not supported in sequenced assembly |
+| step fields and JSON | coil start: recipe `sequencedprobe:sequenced_assembly/coil`, type `sequencedprobe:charging`, step 0 of 8, time 30, JSON `{"energy":4000,...,"processing_time":30}`; other start: 0 of 2, JSON `{"energy":100,...}`; coil step 2 (`create:deploying`) had `with_items=Some(["minecraft:stick"])` and `keep_held=false`; coil step 3 (`create:filling`) had `with_fluid=Some(("minecraft:water", 500))`; step 4 was charging `4/8` with the same raw JSON |
+| walking an assembly | `advance` on wire took it through 8 steps over 2 loops: 7 `Next` items `sequencedprobe:incomplete_coil x1` with `custom_name` `"Half"` and fractions 0.125, 0.250, 0.375, 0.500, 0.625, 0.750, 0.875; the last returned `Done sequencedprobe:coil x2` with `custom_name` `"Whole"` and no progress. Re-calling `advance` with the old step on the advanced stack returned `None`; with the step on a scrap stack `None`; a bare `incomplete_coil` had no progress and no next charging or pressing step |
+| two assemblies starting one item | `advance` with the other step returned `Next incomplete_other x1`, recipe `.../other`, step 1 of 2, fraction 0.500; on it `next_steps` for charging was 0 and for pressing was only `.../other`; its second `advance` returned `Nothing` (empty results) |
+| weighted results and empty pool | 40 fresh `weight_wire` items pressed through `.../weighted` gave `Done` coil 35 times and scrap 5 times (weights 3:1); advancing `.../empty` returned `Nothing` |
+| mechanical press | a depot item `incomplete_coil` at step 1 (pressing) under a running press became `incomplete_coil x1` at `.../coil` step 2, fraction 0.250, still named `"Half"` |
+| deployer | `deploy_wire` on a depot under a deployer fed 5 sticks by a hopper, at the `keep_held_item: true` deploying step, became `incomplete_deploy x1` at `.../deploy_test` step 1, fraction 0.500, while the deployer still held `minecraft:stick` (5). |
+| spout | `fill_wire` on a depot under a spout with 1000 mB lava became `incomplete_fill x1` at `.../fill_test` step 1, fraction 0.500; `SpoutTank` went from 1000 to 500 mB lava |
+| saw | a `cut_wire` item entity above a running saw became an item entity `incomplete_cut x1` (no `cut_wire` left) with `custom_data.create:sequenced_assembly` `{progress: 0.5f, step: 1, id: "sequencedprobe:sequenced_assembly/cut_test"}` |
+| client recipes and tooltip | `recipes_received` got `["create:sequenced_assembly"]`; the client listed 15 recipes (Create's 3 and the probe's 12), and the probe saw the raw coil JSON with energy 4000 and boom JSON with `boom_field`. `ItemResource::tooltip` on `incomplete_coil` at step 0/8 read `create.recipe.assembly.progress(0, 8)`, next `Charge 4000` (the `charging` describer ran), then `pressing`, `deploying_item(Stick)`, `spout_filling_fluid(Water)`; at step 1/8 (progress read `(..., 1, 0.125)`) next `pressing`, then `deploying_item(Stick)`, `spout_filling_fluid(Water)` and the next loop's `Charge 4000` |
+| panicking step describer | first `ItemResource::tooltip` for `incomplete_boom` at the `sequencedprobe:boom` step logged `describe boom` and Create's error `the mod sequencedprobe panicked in describe of its sequenced assembly step sequencedprobe:boom`; its next line was `Invalid`. The second call showed `Invalid` without calling the describer again |
+
+Not played in game (covered by tests): the recipe changing or disappearing across a reload after `next_step`
+(held step then returns `None`), a saw filter choosing between an assembly's cutting step and its own cutting
+recipes, a deployer holding a different tool choosing between two assemblies, a spout with too little or the
+wrong fluid choosing a later assembly or its own filling recipes, sand paper polishing before an assembly's
+deploying step, a multi-crafter belonging to another recipe, saving/reopening and dedicated-server paths, the
+transitional item's bar pixels (the registration was accepted and bar colours are unit-tested), and an actual
+addon block entity as the machine (the probe called the API from its server tick). The tooltip was read through
+the client API, not by hovering an inventory screen.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1854 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2177 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
 ## Packages from gauges of 0.2.7 (branch `fix/unpacking-old-gauges`), in game on Dev `814d486`
 
 Follow-up to #1408, played in survival at 20 health with a script. SP is single player, DS a server with a joined client.

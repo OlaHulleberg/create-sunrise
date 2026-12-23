@@ -584,9 +584,7 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
     let mut rng = Rng::new(lv.seed_at(pos));
     let filter = super::filtering::filter_at(lv.dim, pos);
     let applied = recipes::with(|r| {
-        if let Some((a, _)) =
-            sequenced::step_for(&r.sequenced, item, progress.as_ref(), "create:cutting")
-        {
+        if let Some((a, _)) = assembly_cut(host, r, item, progress.as_ref(), filter.as_ref()) {
             saw.apply_assembly(a, &mut rng);
             return true;
         }
@@ -682,20 +680,34 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
     true
 }
 
+/// The sequenced assembly's cutting step the saw does on `item` (`getRecipes`): the first the
+/// item is at, when what the step's own `results` name passes the saw's filter, no item where
+/// they name none (`ItemStack.EMPTY`).
+fn assembly_cut<'a>(
+    host: &dyn crate::platform::Host,
+    r: &'a recipes::Recipes,
+    item: &str,
+    progress: Option<&sequenced::Progress>,
+    f: Option<&create_engine::filter::Filter>,
+) -> Option<(&'a sequenced::Assembly, &'a sequenced::Step)> {
+    sequenced::step_for(&r.sequenced, item, progress, "create:cutting", |_| true).filter(
+        |(_, step)| {
+            let made = step.made.as_deref().unwrap_or("minecraft:air");
+            super::filtering::result_passes(host, f, Some(made), None)
+        },
+    )
+}
+
 /// `getRecipes` for `stack` in the saw at `pos`: a sequenced assembly's cutting step alone, when
-/// the item is at one, for its processing time; else its cutting recipes whose first result
-/// passes the saw's filter (`outputMatchesFilter`).
+/// the item is at one the filter lets through, for its processing time; else its cutting recipes
+/// whose first result passes the saw's filter (`outputMatchesFilter`).
 fn cuts(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &Stack) -> Vec<Recipe> {
     let filter = super::filtering::filter_at(lv.dim, pos);
     let host = &*lv.host;
     let item = items::base(&stack.item);
     recipes::with(|r| {
-        if let Some((_, step)) = sequenced::step_for(
-            &r.sequenced,
-            item,
-            stack.progress.as_ref(),
-            "create:cutting",
-        ) {
+        let progress = stack.progress.as_ref();
+        if let Some((_, step)) = assembly_cut(host, r, item, progress, filter.as_ref()) {
             return vec![Recipe {
                 id: String::new(),
                 ingredients: Vec::new(),
@@ -1104,6 +1116,91 @@ pub fn hurt_inside(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `SawBlockEntity.getRecipes`: a sequenced assembly's step is the saw's only while what the
+    /// step says it makes passes the filter.
+    #[test]
+    fn a_saw_s_filter_chooses_between_an_assembly_and_its_own_recipes() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::filter::Filter;
+        use create_engine::processing::{Book, Output};
+        isolated_assembly(
+            "glue::processing::saw::tests::a_saw_s_filter_chooses_between_an_assembly_and_its_own_recipes",
+            || {
+                const LOG: &str = "minecraft:oak_log";
+                const PLANKS: &str = "minecraft:oak_planks";
+                const HALF: &str = "minecraft:stick";
+                let pos = [2, 64, 1];
+                let (mut s, world) = TestServer::with_create(&[], &[LOG, PLANKS, HALF]);
+                with_test_world(world, || {
+                    for made in [Some(HALF), None] {
+                        recipes::set_test_recipes(recipes::Recipes {
+                            cutting: Book::new(vec![Recipe {
+                                id: "test:planks".into(),
+                                ingredients: vec![vec![LOG.into()]],
+                                results: vec![Output {
+                                    item: PLANKS.into(),
+                                    count: 6,
+                                    chance: 1.0,
+                                }],
+                                time: 50,
+                            }]),
+                            ..Default::default()
+                        });
+                        let step = sequenced::Step {
+                            kind: "create:cutting".into(),
+                            with: None,
+                            fluid: None,
+                            keep_held: false,
+                            time: 70,
+                            made: made.map(str::to_owned),
+                        };
+                        recipes::add_test_sequenced(sequenced::Assembly {
+                            id: "test:assembly".into(),
+                            ingredient: vec![LOG.into()],
+                            transitional: HALF.into(),
+                            steps: vec![step.clone(), step],
+                            loops: 1,
+                            results: Vec::new(),
+                        });
+                        let half = (vec![70], HALF);
+                        let planks = (vec![50], PLANKS);
+                        for (filter, expected) in [
+                            (None, half.clone()),
+                            (
+                                Some(HALF),
+                                if made.is_some() {
+                                    half
+                                } else {
+                                    (Vec::new(), LOG)
+                                },
+                            ),
+                            (Some(PLANKS), planks),
+                        ] {
+                            with_world(|w| {
+                                let filters = &mut w.dims[0].chute_filters;
+                                match filter {
+                                    Some(f) => filters.insert(pos, Filter::item(f)),
+                                    None => filters.remove(&pos),
+                                };
+                            });
+                            let log = Stack::new(LOG, 1);
+                            let times: Vec<i32> =
+                                cuts(&s.level(), pos, &log).iter().map(|r| r.time).collect();
+                            let mut saw = saw::Saw {
+                                slots: vec![log],
+                                ..Default::default()
+                            };
+                            cut(&mut s.level(), pos, &mut saw);
+                            let made = saw.slots.first().map_or("", |s| &s.item).to_owned();
+                            assert_eq!((times, &*made), expected, "{filter:?}");
+                        }
+                    }
+                });
+            },
+        );
+    }
 
     /// Its clients run a cut on from what they were told: a saw that stops or turns at another
     /// speed midway tells them again.
