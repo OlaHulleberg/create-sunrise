@@ -200,6 +200,28 @@ pub fn can_be_automated(id: &str) -> bool {
     !id.ends_with("_manual_only")
 }
 
+/// The name of a stack of item `id` that answers the component ingredients numbered `answered`,
+/// or of what such an ingredient (one number) takes.
+pub fn tested(id: &str, answered: &[usize]) -> String {
+    let mut name = id.to_owned();
+    for n in answered {
+        name.push('~');
+        name.push_str(&n.to_string());
+    }
+    name
+}
+
+/// Whether an ingredient's entry `wants` (an item's id, or a [`tested`] one) takes a stack named
+/// `has` (its item's id, [`tested`] where recipes ask).
+pub fn takes(wants: &str, has: &str) -> bool {
+    let mut has = has.split('~');
+    let id = has.next();
+    match wants.split_once('~') {
+        None => id == Some(wants),
+        Some((item, n)) => id == Some(item) && has.any(|answered| answered == n),
+    }
+}
+
 /// A slot: an item and its count, with the item's stack limit.
 pub type Slot = Option<(String, u8)>;
 

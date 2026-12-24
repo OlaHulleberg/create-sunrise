@@ -395,7 +395,7 @@ mod tests {
                 (
                     "transitional_item",
                     json!({"id": "mymod:gone"}),
-                    "no item for the `transitional_item`",
+                    "no item \"mymod:gone\"",
                 ),
                 ("sequence", json!({}), "it has no `sequence`"),
             ] {
@@ -406,7 +406,7 @@ mod tests {
                 }
                 let said = recipes::read_assembly(&*s, COILS, &refused).err();
                 assert!(
-                    said.is_some_and(|said| said.starts_with(why)),
+                    said.is_some_and(|said| said.why().starts_with(why)),
                     "{key}: {bad}"
                 );
                 load(s, &[(COILS, refused)]);

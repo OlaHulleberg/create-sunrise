@@ -453,6 +453,7 @@ pub fn use_basin(
     // A potion by its whole contents (`PotionFluidHandler.getFluidFromPotionItem`).
     let held = crate::glue::logistics::items::potion_name(&*lv.host, stack)
         .unwrap_or_else(|| stacks::id(&*lv.host, stack));
+    let asked = super::recipe_forms::asked_of(&*lv.host, stack);
     let mut tanks = basin_tanks(dim, pos);
     let emptying = crate::glue::fluids::clicks::emptying(&held);
     // `tryEmptyItemIntoBE`: all of it through the basin's handler (into its inputs), or nothing.
@@ -492,7 +493,7 @@ pub fn use_basin(
         let Some((fluid, have)) = *slot else {
             continue;
         };
-        let Some((need, out)) = crate::glue::fluids::clicks::filling(&held, fluid) else {
+        let Some((need, out)) = crate::glue::fluids::clicks::filling(&asked, fluid) else {
             continue;
         };
         if need > have {
@@ -514,7 +515,7 @@ pub fn use_basin(
     emptying.is_some()
         || held == "minecraft:bucket"
         || held == "minecraft:glass_bottle"
-        || recipes::with(|r| create_engine::spout::fillable(&held, &r.filling)).unwrap_or(false)
+        || recipes::with(|r| create_engine::spout::fillable(&asked, &r.filling)).unwrap_or(false)
 }
 
 /// A basin that is no longer loaded forgets its `recipeBackupCheck` count (a new block entity

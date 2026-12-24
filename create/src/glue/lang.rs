@@ -24,6 +24,9 @@ pub(crate) const SCHEDULE_CANNOT_RUN: &str = "create.schedule.cannot_run";
 /// (`names::whole`).
 pub(crate) const UNKNOWN_ITEM: &str = "create.gui.unknown_item";
 
+/// A package that no inventory can hold (`packages::entity::too_big`).
+pub(crate) const PACKAGE_TOO_BIG: &str = "create.gui.package_too_big";
+
 /// A train that went back into the world, as the railway's file can't be written.
 pub(crate) const NOT_SAVED: &str = "create.train_assembly.not_saved";
 
@@ -61,6 +64,11 @@ pub(crate) fn install(host: &dyn ClientHost) {
             (
                 SCHEDULE_CANNOT_RUN.to_owned(),
                 "Schedule cannot run: unknown schedule data".to_owned(),
+            ),
+            (
+                PACKAGE_TOO_BIG.to_owned(),
+                "This package holds too much data to be carried. Break it, or unpack it with a Packager"
+                    .to_owned(),
             ),
             (
                 UNKNOWN_ITEM.to_owned(),

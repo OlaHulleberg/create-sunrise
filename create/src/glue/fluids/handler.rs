@@ -102,7 +102,40 @@ pub(crate) fn fluid_of(host: &dyn Host, resource: &FluidResource) -> Option<Flui
     let Some(c) = components else {
         return Fluid::of_registry_id(&id);
     };
-    Fluid::of_key(&names::fluid_key(&id, c)?)
+    if depth(c) > MAX_DEPTH {
+        refused(&id, "its data is nested too deeply to be saved");
+        return None;
+    }
+    let fluid = Fluid::offered(&names::fluid_key(&id, c)?);
+    if fluid.is_none() {
+        refused(&id, "too many fluids with data of their own are in use");
+    }
+    fluid
+}
+
+/// The levels of data a fluid may have: the game writes 512, some of which its holders take.
+const MAX_DEPTH: usize = 480;
+
+fn depth(data: &Compound) -> usize {
+    fn of(tag: &Tag) -> usize {
+        match tag {
+            Tag::Compound(c) => depth(c),
+            Tag::List(l) => 1 + l.iter().map(of).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    1 + data.iter().map(|(_, tag)| of(tag)).max().unwrap_or(0)
+}
+
+/// Says once for each fluid why Create's blocks take none of it.
+fn refused(id: &str, why: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let line = format!("create: a fluid `{id}` isn't taken: {why}");
+    if !said.contains(&line) {
+        log::warn!("{line}");
+        said.push(line);
+    }
 }
 
 /// Keeps what the game says of fluid `id` in the engine (`tank::learn`): its bucket, whether
@@ -590,6 +623,29 @@ mod tests {
         assert_ne!(read(given(1)), given(2));
         let back = stack_of(&host, read(given(1)), 1).unwrap();
         assert_eq!(fluid_of(&host, &FluidResource::of(&back)), Some(given(1)));
+    }
+
+    #[test]
+    fn a_fluid_nested_too_deeply_to_be_saved_is_not_taken() {
+        let host = host();
+        let given = |levels: usize| {
+            let nest = |tag, _| Tag::Compound(Compound::from([("n".into(), tag)]));
+            let data = (1..levels).fold(Tag::Byte(1), nest);
+            let mut stack = stack_of(&host, Fluid::Water, 1).unwrap();
+            stack.components = Some(Box::new(Components::from(Compound::from([(
+                "c".into(),
+                data,
+            )]))));
+            fluid_of(&host, &FluidResource::of(&stack))
+        };
+        let most = given(MAX_DEPTH).unwrap();
+        // Read back in the depth its holder's data adds.
+        let held = (0..16).fold(names::saved_fluid(&most.key()), |tag, _| {
+            Tag::List(vec![tag])
+        });
+        let c = Compound::from([("f".into(), held)]);
+        assert_eq!(names::testing::written(&c), c);
+        assert_eq!(given(MAX_DEPTH + 1), None);
     }
 
     #[test]

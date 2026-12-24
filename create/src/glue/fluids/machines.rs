@@ -3,7 +3,7 @@
 //! step comes first (`SequencedAssemblyRecipe.getRecipe`): the assemblies and the progress on a
 //! stack are processing's.
 
-use super::super::processing::{self, recipes, stacks};
+use super::super::processing::{self, recipe_forms, recipes, stacks};
 use super::super::redstone::analog_touched;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -39,8 +39,11 @@ pub(super) fn item_name(host: &dyn crate::platform::Host, stack: &ItemStack) -> 
 ///
 /// An item none of those fills waits for the rest of a step's fluid, as it does for a filling
 /// recipe's: Create asks for the amount here alone, and lets the item run past unfilled.
+///
+/// `asked` is the item as the filling recipes look it up (`recipe_forms::asked`).
 fn sequenced_filling(
     item: &str,
+    asked: &str,
     progress: Option<&sequenced::Progress>,
     tank: Option<(create_engine::tank::Fluid, u32)>,
 ) -> Option<(sequenced::Assembly, create_engine::tank::Ingredient, u32)> {
@@ -60,7 +63,7 @@ fn sequenced_filling(
                 takes(s, waits)
             })
         };
-        let own = || tank.is_some_and(|(f, _)| spout::filling(item, f, &r.filling).is_some());
+        let own = || tank.is_some_and(|(f, _)| spout::filling(asked, f, &r.filling).is_some());
         let (a, step) = find(false).or_else(|| if own() { None } else { find(true) })?;
         let (fluid, amount) = step.fluid.as_ref()?;
         Some((a.clone(), Ingredient::of_key(fluid)?, *amount))
@@ -108,10 +111,14 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     let entity = lv.host.block_entity(lv.level, depot);
     // The depot's held stack (slot 0).
     let held_stack = entity.and_then(|e| e.item_slot(&*lv.host, 0).ok().flatten());
+    let asked = held_stack
+        .as_ref()
+        .map(|stack| recipe_forms::asked_of(&*lv.host, stack));
     let sequenced = held_stack.as_ref().and_then(|stack| {
         let progress = stacks::sequenced_progress(stack);
         let item = stacks::id(&*lv.host, stack);
-        let (a, fluid, amount) = sequenced_filling(&item, progress.as_ref(), s.fluid)?;
+        let (a, fluid, amount) =
+            sequenced_filling(&item, asked.as_deref()?, progress.as_ref(), s.fluid)?;
         Some((a, progress, fluid, amount))
     });
     let mut filled = recipes::with(|r| {
@@ -123,7 +130,9 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
                 let step = step_filling(item.as_deref()?, a, *fluid, *amount);
                 item.map(|item| spout::on_depot(&mut s, &mut held_state, &item, &step))
             }
-            None => item.map(|item| spout::on_depot(&mut s, &mut held_state, &item, &r.filling)),
+            None => asked
+                .as_deref()
+                .map(|item| spout::on_depot(&mut s, &mut held_state, item, &r.filling)),
         }
     })
     .flatten();
@@ -274,14 +283,15 @@ pub(super) fn spout_on_belt(
         return Some(Process::Pass);
     }
     let id = crate::glue::logistics::items::base(&item.item).to_owned();
-    let sequenced = sequenced_filling(&id, item.progress.as_ref(), s.fluid);
+    let asked = recipe_forms::asked(&*lv.host, &id, || stacks::stack(&*lv.host, &item.item, 1));
+    let sequenced = sequenced_filling(&id, &asked, item.progress.as_ref(), s.fluid);
     let before = s;
     let mut result = recipes::with(|r| match &sequenced {
         Some((a, fluid, amount)) => {
             let step = step_filling(&id, a, *fluid, *amount);
             spout::on_belt(&mut s, &id, &step, locked)
         }
-        None => spout::on_belt(&mut s, &id, &r.filling, locked),
+        None => spout::on_belt(&mut s, &asked, &r.filling, locked),
     })?;
     // The stack is built only when an addon can be asked about it.
     if result == OnBelt::Pass
