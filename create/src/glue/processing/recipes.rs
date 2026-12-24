@@ -518,7 +518,7 @@ pub fn publish(host: &dyn ReloadContext) {
     for addon in addon_basin_types() {
         // Fetched once per type: the books and the JSON are read from the same list.
         let files = host.recipes_of_type(&addon.id);
-        let loaded = basin_of(host, &files);
+        let loaded = basin_of(host, files.iter());
         let json: HashMap<&str, &crate::platform::Recipe> =
             files.iter().map(|raw| (raw.id.as_str(), raw)).collect();
         for recipe in &loaded {
@@ -990,15 +990,17 @@ fn read_potion_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
     found
 }
 
-/// A basin recipe type: item and fluid ingredients and results, with its `heat_requirement`.
+/// One of Create's basin recipe types: item and fluid ingredients and results, with its `heat_requirement`.
 fn read_basin(host: &dyn ReloadContext, kind: &str) -> Vec<basin::Recipe> {
-    basin_of(host, &host.recipes_of_type(kind))
+    basin_of(host, files_of(kind, &host.recipes_of_type(kind)))
 }
 
-/// [`read_basin`] of a list of recipe files already fetched.
-fn basin_of(host: &dyn ReloadContext, files: &[crate::platform::Recipe]) -> Vec<basin::Recipe> {
+/// The basin recipes of files already fetched.
+fn basin_of<'a>(
+    host: &dyn ReloadContext,
+    files: impl Iterator<Item = &'a crate::platform::Recipe>,
+) -> Vec<basin::Recipe> {
     files
-        .iter()
         .filter_map(|r| {
             parse_basin_recipe(
                 &r.id,
@@ -1088,7 +1090,8 @@ pub(super) fn application_of(
 /// `create:emptying`: each item its fluid and what is left of it.
 fn read_emptying(host: &dyn ReloadContext) -> Vec<(String, drain::Emptying)> {
     let mut out = Vec::new();
-    for r in host.recipes_of_type("create:emptying").iter() {
+    let kind = "create:emptying";
+    for r in files_of(kind, &host.recipes_of_type(kind)) {
         let json = &*r.json;
         let Some(items) = json["ingredients"].get(0).and_then(|i| ingredient(host, i)) else {
             continue;
@@ -1116,17 +1119,20 @@ fn read_emptying(host: &dyn ReloadContext) -> Vec<(String, drain::Emptying)> {
     out
 }
 
-/// `create:filling`: an item and a fluid, what it becomes.
+/// `create:filling`: an item and a fluid, in either order, what it becomes.
 fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
     let mut out = Vec::new();
-    for r in host.recipes_of_type("create:filling").iter() {
+    let kind = "create:filling";
+    for r in files_of(kind, &host.recipes_of_type(kind)) {
         let json = &*r.json;
-        let Some(items) = json["ingredients"].get(0).and_then(|i| ingredient(host, i)) else {
+        let ingredient_with = |fluid: bool| {
+            let mut all = json["ingredients"].as_array()?.iter();
+            all.find(|i| i.get("amount").is_some() == fluid)
+        };
+        let Some(items) = ingredient_with(false).and_then(|i| ingredient(host, i)) else {
             continue;
         };
-        let Some((fluid, amount)) = json["ingredients"]
-            .get(1)
-            .and_then(|i| recipe_ingredient(host, i))
+        let Some((fluid, amount)) = ingredient_with(true).and_then(|i| recipe_ingredient(host, i))
         else {
             continue;
         };
@@ -1886,5 +1892,130 @@ mod tests {
         let r = read_jetpack_like(json).unwrap().unwrap();
         assert_eq!((r.shape.width, r.shape.height), (2, 1));
         assert_eq!(r.shape.result, ("r".to_owned(), 2));
+    }
+
+    /// `ProcessingRecipe.validate` of `BasinRecipe`, `FillingRecipe` and `EmptyingRecipe` files,
+    /// and a filling recipe's two ingredients in either order.
+    #[test]
+    fn fluid_recipe_files_over_creates_limits_are_left_out() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::serde_json::json;
+        isolated_assembly(
+            "glue::processing::recipes::tests::fluid_recipe_files_over_creates_limits_are_left_out",
+            || {
+                const CUP: &str = "test:cup";
+                const TEA: &str = "test:tea";
+                let (mut s, _world) = TestServer::with_create(&[], &[CUP, TEA]);
+                s.resolve_fluids(&[]);
+                let water = |amount: u32| json!({"fluid": "minecraft:water", "amount": amount});
+                let made = |amount: u32| json!({"id": "minecraft:water", "amount": amount});
+                let cup = json!({"item": CUP});
+                let tea = json!({"id": TEA});
+                let mix = |ingredients: Vec<Value>, results: Vec<Value>| {
+                    json!({
+                        "ingredients": ingredients, "results": results,
+                        "processing_time": 40, "heat_requirement": "heated",
+                    })
+                };
+                let cups = |n: usize| vec![cup.clone(); n];
+                let files = [
+                    (
+                        "test:most",
+                        mix(
+                            [cups(64), vec![water(1), water(2)]].concat(),
+                            [vec![tea.clone(); 4], vec![made(1), made(2)]].concat(),
+                        ),
+                    ),
+                    ("test:items_in", mix(cups(65), vec![tea.clone()])),
+                    ("test:items_out", mix(cups(1), vec![tea.clone(); 5])),
+                    (
+                        "test:fluids_in",
+                        mix(vec![water(1), water(2), water(3)], vec![tea.clone()]),
+                    ),
+                    (
+                        "test:fluids_out",
+                        mix(cups(1), vec![made(1), made(2), made(3)]),
+                    ),
+                ];
+                for kind in ["create:mixing", "create:compacting", "create:basin"] {
+                    s.set_recipes(kind, &files);
+                    let read = read_basin(&s, kind);
+                    let ids: Vec<_> = read.iter().map(|r| r.id.as_str()).collect();
+                    assert_eq!(ids, ["test:most"], "{kind}");
+                }
+
+                let file = |ingredients: Vec<Value>, results: Vec<Value>| json!({"ingredients": ingredients, "results": results});
+                let mut timed = file(vec![cup.clone(), water(100)], vec![tea.clone()]);
+                timed["processing_time"] = json!(20);
+                let mut heated = file(vec![cup.clone(), water(100)], vec![tea.clone()]);
+                heated["heat_requirement"] = json!("heated");
+                s.set_recipes(
+                    "create:filling",
+                    &[
+                        (
+                            "test:fill",
+                            file(vec![cup.clone(), water(250)], vec![tea.clone()]),
+                        ),
+                        (
+                            "test:turned",
+                            file(vec![water(500), cup.clone()], vec![tea.clone()]),
+                        ),
+                        (
+                            "test:cups",
+                            file(vec![cup.clone(), water(1), cup.clone()], vec![tea.clone()]),
+                        ),
+                        (
+                            "test:waters",
+                            file(vec![cup.clone(), water(1), water(1)], vec![tea.clone()]),
+                        ),
+                        (
+                            "test:teas",
+                            file(vec![cup.clone(), water(1)], vec![tea.clone(); 2]),
+                        ),
+                        ("test:timed", timed),
+                        ("test:heated", heated),
+                    ],
+                );
+                let filled: Vec<_> = read_filling(&s)
+                    .into_iter()
+                    .map(|f| (f.item, f.amount, f.result))
+                    .collect();
+                let of = |amount| (CUP.to_owned(), amount, TEA.to_owned());
+                assert_eq!(filled, [of(250), of(500)]);
+
+                s.set_recipes(
+                    "create:emptying",
+                    &[
+                        (
+                            "test:pour",
+                            file(
+                                vec![json!({"item": TEA})],
+                                vec![json!({"id": CUP}), made(250)],
+                            ),
+                        ),
+                        (
+                            "test:cups",
+                            file(
+                                vec![json!({"item": TEA})],
+                                vec![json!({"id": CUP}), json!({"id": CUP}), made(1)],
+                            ),
+                        ),
+                        (
+                            "test:waters",
+                            file(vec![json!({"item": TEA})], vec![made(1), made(2)]),
+                        ),
+                        (
+                            "test:wet",
+                            file(vec![json!({"item": TEA}), water(1)], vec![made(3)]),
+                        ),
+                    ],
+                );
+                let poured: Vec<_> = read_emptying(&s)
+                    .into_iter()
+                    .map(|(item, e)| (item, e.amount, e.leftover))
+                    .collect();
+                assert_eq!(poured, [(TEA.to_owned(), 250, Some(CUP.to_owned()))]);
+            },
+        );
     }
 }
