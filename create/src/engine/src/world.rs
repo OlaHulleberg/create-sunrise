@@ -2712,7 +2712,13 @@ impl CreateWorld {
                 }),
                 Block::Spout => d.spouts.remove(&pos).is_some(),
                 Block::MechanicalMixer => d.mixers.remove(&pos).is_some(),
-                Block::MechanicalPress => d.presses.remove(&pos).is_some(),
+                Block::MechanicalPress => {
+                    let had = d.presses.remove(&pos).is_some();
+                    if had {
+                        d.press_changes.push(pos);
+                    }
+                    had
+                }
                 // `SawBlockEntity.destroy`: its inventory drops.
                 Block::MechanicalSaw => d.saws.remove(&pos).is_some_and(|s| {
                     d.removed_inventories
@@ -19253,6 +19259,17 @@ mod tests {
             ticks,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn clients_are_told_of_a_press_broken_at_work() {
+        let at = [0, 10, 0];
+        let mut w = basin_world();
+        w.block_changed(0, at, 0, PRESS);
+        w.dims[0].presses.get_mut(&at).unwrap().start_in_basin(4);
+        w.dims[0].press_changes.clear();
+        w.block_changed(0, at, PRESS, 0);
+        assert_eq!(w.dims[0].press_changes, [at]);
     }
 
     /// The glue's read-back of a running press's cycle every tick keeps its `currentRecipe`.

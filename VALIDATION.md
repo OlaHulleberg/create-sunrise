@@ -16870,5 +16870,10 @@ counted what the server sends; one client stayed while the other left and came b
 - **Leaving while driving:** the train sped up to the end of its track on main and stops within two seconds now. Five times
   on each build the player joined again and took the controls with the first click.
 
+**The review** played it again with two clients: one frozen while the server took it away and back (8 of 8 the same as the one that stayed), 20 teleports
+in a row, the Nether and back, render distances 16, 5 and 12, machines placed, broken and stopped in the ticks a player arrives, 600 trains still coming while
+the player changed dimension, and two worlds in one session. Moving 2,000 blocks through an area with 192 machines a chunk cost 638 kB, on main 1,315 (one run each, busy
+machine). It found one thing, on main too: a press broken as it pressed stayed in the clients' lists as running. Clients are told now (18 of 18 checks, 9 of 18 before).
+
 Not played: a client's own warning that it keeps no more, 5,000 messages in one tick, impossible positions, a track
 message with too many points, a quill's settings over 32 MiB and more than two goggle questions a tick (unit tests); a real network between server and client; more than two players.

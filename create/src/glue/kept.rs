@@ -1,7 +1,7 @@
 //! What a client keeps of the blocks the server tells it of, by place. Create's clients read it from
 //! block entities, which go with their chunks; here it stays until the server takes it back, its
-//! column leaves the view (`nearby`) or the client leaves the level, and each kind has room for a bounded number of places and bytes. What
-//! comes over that is left out and what is known stays.
+//! column leaves the view (`nearby`) or the client leaves the level, and each kind has room for a
+//! bounded number of places and bytes. What comes over that is left out and what is known stays.
 
 use std::collections::HashMap;
 use std::ops::Deref;
