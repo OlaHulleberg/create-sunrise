@@ -542,9 +542,11 @@ fn draw(
         ),
         Some(chosen) => {
             let source = chosen.source;
-            let name = source_name(chosen, |key| host.translate(key));
-            let room = SOURCE_INPUT[0] + SOURCE_INPUT[2] - 65.0;
-            let name = trimmed(&name, room, |t| draw.text_width(t));
+            let mut name = source_name(chosen, |key| host.translate(key));
+            if chosen.addon.is_some() {
+                let room = SOURCE_INPUT[0] + SOURCE_INPUT[2] - 65.0;
+                name = trimmed(&name, room, |t| draw.text_width(t));
+            }
             draw.text(&name, [x + 65.0, y + 30.0], 0xFFFF_FFFF, true);
             if s.sources.len() > 1 && inside(at(SOURCE_INPUT, x, y), mouse) {
                 let tip = tr(host, "create.display_link.information_type");
