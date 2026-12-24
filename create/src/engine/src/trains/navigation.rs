@@ -7,6 +7,7 @@ use super::signals::Occupancy;
 use super::train::{ACCELERATION, Train};
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, Place, SignalType, side_of};
+use crate::schedule::{Order, Schedule};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// `Train.Penalties`.
@@ -647,10 +648,11 @@ impl Train {
         self.manual = None;
         self.reserved.clear();
         self.will_announce(found.distance.abs());
+        let started_at = (self.nav.as_ref()).map_or(found.distance.abs(), |nav| nav.started_at);
         self.nav = Some(Nav {
             station: net.stations[found.station].0,
             distance: found.distance.abs(),
-            started_at: found.distance.abs(),
+            started_at,
             path: found.path,
             behind: found.behind,
             signal: None,
@@ -665,6 +667,44 @@ impl Railway {
     pub fn navigate(&mut self, i: usize, targets: &[usize]) -> bool {
         let paused = self.trains[i].runtime.paused;
         self.navigate_by(i, targets, false, paused)
+    }
+
+    /// `enterAssemblyMode`: the station at `pos` is no destination now. Trains on their way to it
+    /// go on to another one of their schedule's ahead, or have their trip cancelled
+    /// (`startCurrentInstruction`, `startNavigation`).
+    pub fn closes(&mut self, pos: Place, cond_known: impl Fn(&str) -> bool) {
+        for i in 0..self.trains.len() {
+            let t = &mut self.trains[i];
+            if t.train.nav.as_ref().is_none_or(|n| n.station != pos) {
+                continue;
+            }
+            let conductor = t.has_conductor(true) || t.has_conductor(false);
+            // What packages there are is measured before a tick only ([`Probes`]): such a trip is
+            // looked for again in the next one.
+            let packages = |s: &Schedule| {
+                (s.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.packages())
+            };
+            let order = match &t.schedule {
+                Some(s) if !t.runtime.paused && !packages(s) => {
+                    (t.runtime).start_current_with(s, conductor, &t.probes, &cond_known)
+                }
+                _ => Order::Nothing,
+            };
+            let targets: Vec<usize> = match order {
+                Order::Navigate(filter) => self.matching(&filter),
+                Order::NavigateTo(stations) => (stations.iter())
+                    .filter(|p| !self.assembling.contains_key(*p))
+                    .filter_map(|p| self.station_index(*p))
+                    .collect(),
+                Order::Nothing | Order::Throttle(_) => Vec::new(),
+            };
+            if !self.navigate(i, &targets) {
+                let t = &mut self.trains[i];
+                t.train.nav = None;
+                t.train.reserved.clear();
+                t.runtime.interrupted();
+            }
+        }
     }
 
     /// A driver approaches the nearer target (`maxCost == -1`), without other trains' path
@@ -1055,6 +1095,81 @@ mod tests {
         assert!(r.trains[a].train.nav.is_none());
         assert!(r.navigate(a, &[back]));
         assert!(r.trains[a].train.nav.as_ref().unwrap().behind);
+    }
+
+    /// A train that can go both ways, bound for "Front" at x 80, with more stations of that
+    /// name at the x of `others`.
+    fn bound_for_a_closing_station(others: &[i32]) -> (Railway, usize) {
+        let (mut r, a, _, _) = two_way_line();
+        for x in others {
+            r.add_station(at([*x, 64, 1]));
+            r.stations.insert(at([*x, 64, 1]), "Front".into());
+        }
+        r.ensure(std::iter::once((0, &Curves::default())));
+        r.trains[a].train.double_ended = true;
+        r.trains[a].conductors = vec![[true, true]];
+        r.trains[a].schedule = Some(Schedule {
+            entries: vec![Entry::station("Front", Vec::new())],
+            cyclic: true,
+            saved_progress: 0,
+        });
+        let front = r.station_index(at([80, 64, 1])).unwrap();
+        assert!(r.navigate(a, &[front]));
+        r.trains[a].runtime.started();
+        r.assembling.insert(at([80, 64, 1]), [1, 0, 0]);
+        r.closes(at([80, 64, 1]), |_| false);
+        (r, a)
+    }
+
+    #[test]
+    fn a_train_goes_on_to_a_station_ahead_as_its_own_closes() {
+        use crate::schedule::State;
+        let (r, a) = bound_for_a_closing_station(&[20, 90]);
+        let t = &r.trains[a];
+        assert_eq!(t.train.nav.as_ref().unwrap().station, at([90, 64, 1]));
+        assert_eq!(t.runtime.state, State::InTransit);
+    }
+
+    /// What packages there are isn't known as a station closes: the train looks for them again in its
+    /// next tick, and doesn't pass over the entry.
+    #[test]
+    fn a_trip_for_packages_keeps_its_entry_as_its_station_closes() {
+        use crate::schedule::{Instruction, State};
+        for instruction in [
+            Instruction::FetchPackages("*".into()),
+            Instruction::DeliverPackages,
+        ] {
+            let (mut r, a, front, _) = two_way_line();
+            r.trains[a].conductors = vec![[true, true]];
+            r.trains[a].schedule = Some(Schedule {
+                entries: vec![
+                    Entry {
+                        instruction,
+                        conditions: Vec::new(),
+                    },
+                    Entry::station("Back", Vec::new()),
+                ],
+                cyclic: true,
+                saved_progress: 0,
+            });
+            assert!(r.navigate(a, &[front]));
+            r.trains[a].runtime.started();
+            let closing = r.net.stations[front].0;
+            r.assembling.insert(closing, [1, 0, 0]);
+            r.closes(closing, |_| false);
+            let t = &r.trains[a];
+            assert!(t.train.nav.is_none());
+            assert_eq!((t.runtime.current, t.runtime.state), (0, State::PreTransit));
+        }
+    }
+
+    #[test]
+    fn a_trip_is_cancelled_as_its_station_closes_with_none_ahead() {
+        use crate::schedule::State;
+        let (r, a) = bound_for_a_closing_station(&[20]);
+        let t = &r.trains[a];
+        assert!(t.train.nav.is_none());
+        assert_eq!(t.runtime.state, State::PreTransit);
     }
 
     #[test]

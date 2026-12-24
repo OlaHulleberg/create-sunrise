@@ -512,17 +512,10 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
     with_world(|w| {
         let r = &mut w.railway;
         r.assembling.insert(Place { dim, pos }, direction);
-        // `startNavigation` again for trains bound here: the station is no destination now.
-        for t in &mut r.trains {
-            if t.train
-                .nav
-                .as_ref()
-                .is_some_and(|n| n.station == Place { dim, pos })
-            {
-                t.train.nav = None;
-                t.runtime.interrupted();
-            }
-        }
+        r.closes(
+            Place { dim, pos },
+            crate::api::trains::schedule::condition_registered,
+        );
     });
     clear_failure(dim, pos);
     super::super::persist::mark_pos_unsaved(dim, pos);
