@@ -1204,14 +1204,14 @@ mod tests {
             assert_eq!(keys.len(), n as usize + 1);
             assert_eq!(keys[n as usize], "minecraft:water");
             assert!(keys.iter().map(String::len).sum::<usize>() <= FLUIDS_SHOWN);
-            assert_eq!(keys[0] == goo(&[colour.clone()]), n == 16);
+            assert_eq!(keys[0] == goo(std::slice::from_ref(&colour)), n == 16);
         }
         for name in [crate::glue::fluids::TANK_FLUIDS, "SpoutTank_fluids"] {
             let list = Tag::List(vec![Tag::String(big.as_str().into()); 9]);
             let shown = Tag::Compound(Compound::from([(name.into(), list)]));
             let mut blocks = HashMap::from([([0; 3], Compound::from([("Carried".into(), shown)]))]);
             cut_fluids(&mut blocks);
-            assert_eq!(keys(&mut blocks), vec![goo(&[colour.clone()]); 9], "{name}");
+            assert_eq!(keys(&mut blocks), vec![goo(std::slice::from_ref(&colour)); 9], "{name}");
         }
     }
 

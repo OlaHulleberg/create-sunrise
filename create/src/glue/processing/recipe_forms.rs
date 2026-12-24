@@ -17,6 +17,7 @@ pub(crate) enum LeftOut {
     Refused(String),
 }
 
+#[cfg(test)]
 impl LeftOut {
     pub(super) fn why(&self) -> &str {
         match self {

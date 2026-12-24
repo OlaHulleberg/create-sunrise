@@ -17268,9 +17268,10 @@ Survival, 20 health, single player (SP) and a server with one joined client. "Ma
 - **`load_chunk`** (#1274), a throwaway mod calling it from a block change by command, both level ticks, the server tick, a block
   broken by hand and an item use, for chunks never made and ones on disk; the change first tried for #1262, put back; and
   Create's own calls: track laid and broken at a portal whose other side isn't loaded, a train with a rider through it, a
-  chain conveyor broken with its far end not loaded, a piston's platform landing in a chunk that isn't. The player stayed, at 20 health.
+  chain conveyor broken with its far end not loaded, a piston's platform and a gantry's landing in a chunk that isn't. The player
+  stayed, at 20 health.
 - **Tests** shown to fail without their fix: nozzle, recipe forms (2), the package's entity data and its limit, nested
   fluids, the bound on fluids, a moving structure's fluids.
 
-Not played: the nozzle (#1361, its chunk border can't be reached in game; unit test), more than 4,096 fluids (unit test), a gantry
-(its landing is the piston's code), `-0.0` in a fluid.
+Not played: the nozzle (#1361, its chunk border can't be reached in game; unit test), more than 4,096 fluids (unit test),
+`-0.0` in a fluid.
