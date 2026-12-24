@@ -49,10 +49,13 @@ register_belt_input(
 | A belt's end | yes; else the items wait | no | not simulated first |
 | A tunnel, for the block beside the belt | yes; else the block is passed by | no | a brass tunnel simulates first |
 | Saw, crushing wheels, item drain | yes; else the items wait inside | no | not simulated first |
-| Mechanical crafter | yes; else it uses the `ITEMS` capability | no | not simulated first |
+| Mechanical crafter | only without an `ITEMS` capability on that face: a no throws the result out. With one the insertion is called whatever it says | no | not simulated first |
 | Basin | yes; else it doesn't turn its spout there | no | its output goes through the `ITEMS` capability |
 | Weighted ejector, onto where it lands | no | no | simulated first |
 | A pushing belt funnel on top | yes; else it waits | yes | simulated first |
+
+So a crafter pointing at a belt that stands still or comes toward it keeps its result until the belt takes it, as in
+Java. Turn the belt round, or put a depot or a chest there.
 
 An insertion callback answers how many items are left. With `simulate` it changes nothing. Since a belt doesn't simulate
 first, answer for the whole stack when it isn't simulated too: what is left stays on the belt and is offered again.
@@ -88,7 +91,8 @@ if left.is_none() && belt_input::accepts(host, level, next, side) == Some(true) 
 - **`export_to_belt_funnel`** is `tryExportingToBeltFunnel`: `None` when there is no pulling belt funnel on top (facing
   `side`, if given), else how many are left. A powered funnel takes none.
 
-Call them on the server, outside a transaction or in one; nothing is kept between calls.
+Call them on the server, outside a transaction or in one; nothing is kept between calls. A transaction that aborts puts
+the items back, but not what was told of them: a sound, a funnel's flap, a smart observer's pulse, an advancement.
 
 ## Limits compared with Create
 

@@ -34,7 +34,7 @@ differed). Not played in game: the default `ITEMS` capability, a belt funnel on 
 `considered_occupied_when`, an item drain, a pulling belt funnel exporting to the inventory behind, a callback
 panicking and its rollback, and `allowing_belt_funnels()` without a predicate (the probe used
 `allowing_belt_funnels_when`); the first five are in `create/`'s unit tests, and `allowing_belt_funnels()` answers the
-same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter, arms)
+same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter)
 reach a registered block through the same `direct_input_at` / `direct_input_accepts` / `handle_insertion` calls as the
 played belt end and funnel, and were not run in game against one. The probe's `acts_as` check logged `beltprobe:alias
 can't act as create:shaft: it has no property axis` as the alias has no shaft properties.
@@ -43,6 +43,22 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 `create/` fmt/clippy/test — 1900 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
 item definitions and 451 visual assets.
+
+## Belt input in transactions, and what a crafter hands its result to (branch `fix/belt-input-followup`), in game on Dev `814d486`
+
+Played beside main `03f0d8ec` in survival with 20 health, in single player and on a dedicated server with a joined
+client, with a throwaway addon. Items counted in block entities, on belts and lying about.
+
+| Case | main | now |
+| --- | --- | --- |
+| `belt_input::insert` in a transaction that aborts, 16 targets, 3 ways each | left in a belt, item drain, saw and crushing wheels, and once in a weighted ejector; the others clean | nothing left in any; the joined client showed none of it |
+| a callback that hands 9 on to a belt, drain or saw, or twice one in the other, and panics | 18, 18, 10 and 13 items | 9 |
+| crafters (one with 4 planks, one with a remainder, two in a row) into 43 kinds of target | the result lies at the end of a belt that stands still or comes toward the crafter; a brass tunnel over it that deals out is passed by | the result waits in the crafter and goes once the belt runs away from it; the tunnel takes it. The other 39 are the same |
+| a weighted ejector onto a chute under a chute, and onto crushing wheels one above the other | holds its items | the chute takes them; at the wheels they are launched and lie loose |
+
+On main no items stay in a brass tunnel that deals out either, only the sides it meant to serve; that the items go
+back at once is shown by a unit test alone. Not played: `export_to_belt_funnel` to a target whose items the engine holds, and a save made while such a
+transaction is open.
 
 ## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
 

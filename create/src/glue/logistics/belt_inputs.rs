@@ -4,9 +4,12 @@
 use super::{belt, funnel, items};
 use crate::api::belt_input::{BeltInput, BeltInputBlock, Funnels, Transported};
 use crate::glue::addon_calls::Role;
+use crate::glue::journal::StoreJournal;
 use crate::glue::processing::basin::with_api_level;
 use crate::glue::server::ServerLevel;
+use crate::glue::world::with_world;
 use crate::platform::{Direction, ItemStack, LevelRef, ServerHost};
+use create_engine::journal::Store;
 use create_engine::kinetics::Dir;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -185,9 +188,61 @@ pub(crate) fn api_insert(
         let upright = items::upright(&*lv.host, &id);
         let mut item = create_engine::belt::Item::new(&id, count, angle, upright);
         item.progress = progress;
-        let left = belt::handle_insertion(lv, pos, dir(side), &item, false, simulate);
+        let left = if simulate {
+            belt::handle_insertion(lv, pos, dir(side), &item, false, true)
+        } else {
+            insert_within(lv, pos, dir(side), &item)
+        };
         Some(stack.count() - u32::from(count - left.unwrap_or(count).min(count)))
     })
+}
+
+/// `handleInsertion` so that a transaction open around it (the caller's own, or the one an insertion
+/// callback runs in) puts back what the engine holds there when it aborts.
+fn insert_within(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    side: Dir,
+    item: &create_engine::belt::Item,
+) -> Option<u8> {
+    let (level, dim, dimension) = (lv.level, lv.dim, lv.dimension);
+    let above = [pos[0], pos[1] + 1, pos[2]];
+    let distributes = super::tunnel::has_distribution(lv, above);
+    let store = with_world(|w| {
+        let d = &w.dims[dim];
+        Some(if let Some(c) = d.belt_of.get(&pos) {
+            // A distributing tunnel takes what its belt is handed.
+            if distributes {
+                (Store::Tunnel, above)
+            } else {
+                (Store::Belt, *c)
+            }
+        } else if d.drains.contains_key(&pos) {
+            (Store::Drain, pos)
+        } else if d.depots.contains_key(&pos) {
+            (Store::Depot, pos)
+        } else if d.crushers.contains_key(&pos) {
+            (Store::Crusher, pos)
+        } else if w.block_at(dim, pos) == Some(create_engine::Block::MechanicalSaw) {
+            (Store::Saw, pos)
+        } else {
+            return None;
+        })
+    })
+    .flatten();
+    let Some((store, at)) = store else {
+        return belt::handle_insertion(lv, pos, side, item, false, false);
+    };
+    StoreJournal::within(&mut *lv.host, dim, store, at, |host| {
+        let lv = &mut ServerLevel {
+            host,
+            level,
+            dim,
+            dimension,
+        };
+        belt::handle_insertion(lv, pos, side, item, false, false)
+    })
+    .flatten()
 }
 
 /// `create::api::belt_input::export_to_belt_funnel`.

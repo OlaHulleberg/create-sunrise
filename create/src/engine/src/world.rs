@@ -7033,7 +7033,10 @@ impl CreateWorld {
                 if (p[0] >> 4, p[2] >> 4) != (cx, cz) {
                     return None;
                 }
-                let saved = b.to_saved();
+                let saved = match self.tx_committed(dim, crate::journal::Store::Tunnel, *p) {
+                    Some(crate::journal::Image::Tunnel(b)) => b.to_saved(),
+                    _ => b.to_saved(),
+                };
                 (!saved.is_default()).then_some((*p, saved))
             })
             .collect();

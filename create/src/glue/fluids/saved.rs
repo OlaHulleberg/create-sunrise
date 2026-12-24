@@ -313,7 +313,7 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
         for (p, dr) in d.drains.iter().filter(|(p, _)| here(p)) {
             let held = w.committed_fluid(dim, Store::Drain, *p, dr.fluid);
             let mut c = fluid_tank(held, Some(dr.processing));
-            if let Some(h) = &dr.held {
+            if let Some(h) = w.committed_drained(dim, *p, dr.held.as_ref()) {
                 c.insert("HeldItem".into(), Tag::Compound(held_to_tag(h)));
             }
             out.entry(*p)
