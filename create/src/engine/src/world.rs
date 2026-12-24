@@ -2453,6 +2453,7 @@ impl CreateWorld {
     /// A host block change outside Create's state table still notifies adjacent
     /// pipes. Admission uses the changed block's current state during preparation.
     pub fn fluid_neighbour_changed(&mut self, dim: usize, pos: [i32; 3]) {
+        self.dims[dim].plumbing.changed_under(pos);
         if crate::kinetics::Dir::ALL.into_iter().any(|side| {
             let o = side.offset();
             let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
@@ -3089,12 +3090,25 @@ impl CreateWorld {
     }
 
     /// A write that suppresses drops clears the block entity at `pos`: `/clone move` does, and then
-    /// a copy has what it held; `/fill … strict` and structures do, and then none has. What of it
-    /// drops, [`Self::settle_moves`] finds.
+    /// a copy has what it held; `/fill … strict` does, and then none has. What of it drops,
+    /// [`Self::settle_moves`] finds.
     pub fn moved_away(&mut self, dim: usize, pos: [i32; 3]) {
         let d = &mut self.dims[dim];
         let items = d.belts.contains_key(&pos) || d.belt_saved.contains_key(&pos);
         *d.moved_away.entry(pos).or_default() |= items;
+    }
+
+    /// A structure clears the block at `pos` before it writes its own there. A belt and the curves
+    /// of a track drop as if broken, whichever part goes first; other blocks are emptied.
+    /// `BeltBlockEntity.clearContent` loses the belt's items where its controller is that part.
+    pub fn structure_clears(&mut self, dim: usize, pos: [i32; 3]) {
+        let state = self.state_at(dim, pos);
+        let breaks = state.is_some_and(|s| self.table.belt_segment(s).is_some())
+            || self.block_at(dim, pos) == Some(Block::Track);
+        if !breaks {
+            self.moved_away(dim, pos);
+            self.clear_content(dim, pos, false);
+        }
     }
 
     /// Data copied from the block entity at `source` came to the one at `pos`. A structure saved
@@ -11008,8 +11022,8 @@ mod tests {
         Move(&'static [usize], i32),
         /// What was moved so far goes, with drops.
         Break(&'static [usize], i32),
-        /// A structure's write, with data saved at the same place.
-        Structure(&'static [usize]),
+        /// A structure's write, with data saved so far below.
+        Structure(&'static [usize], i32),
     }
     use Command::*;
 
@@ -11051,14 +11065,16 @@ mod tests {
                         }
                     }
                 }
-                Structure(parts) => {
+                Structure(parts, by) => {
                     for &i in *parts {
-                        cleared(w, at[i], states[i], true);
+                        w.structure_clears(0, at[i]);
+                        w.copy_gone(0, at[i]);
+                        w.block_changed(0, at[i], states[i], 0);
                         if tracks {
                             w.block_changed(0, at[i], 0, states[i]);
                         }
                         if i < data {
-                            w.copy_came(0, at[i], at[i]);
+                            w.copy_came(0, there(i, *by), at[i]);
                         }
                     }
                 }
@@ -11079,8 +11095,12 @@ mod tests {
             (&[Air(&[0], false)], 0),
             (&[Air(&[0, 1, 2], false)], 0),
             (&[Air(&[2, 1, 0], true)], 1),
-            (&[Structure(&[2, 1, 0])], 1),
-            (&[Structure(&[0, 1, 2])], 0),
+            // #1440: a structure breaks it, whichever part goes first.
+            (&[Structure(&[2, 1, 0], 0)], 1),
+            (&[Structure(&[0, 1, 2], 0)], 1),
+            (&[Structure(&[1, 0, 2], 0)], 1),
+            (&[Structure(&[0], 0)], 1),
+            (&[Structure(&[0, 1, 2], 2)], 1),
             (&[Move(&[1], 3)], 1),
             (&[Move(&[2, 1], 3)], 1),
             (&[Move(&[0, 1], 3)], 0),
@@ -11113,6 +11133,51 @@ mod tests {
             assert_eq!(drops.len(), *dropped, "case {n}");
             assert!(drops.iter().all(|d| d.0 == at[0] && d.3.count == 3));
         }
+    }
+
+    /// #1440: the controller of a belt that is not whole keeps the items for it.
+    #[test]
+    fn a_structure_over_a_half_loaded_belt_drops_its_items() {
+        for parts in [&[0, 1][..], &[1, 0]] {
+            let mut w = belt_states_world();
+            let at = [[0, 8, 0], [0, 8, 1]];
+            let states = [BELT_START, BELT_MIDDLE];
+            for i in 0..2 {
+                w.block_changed(0, at[i], 0, states[i]);
+            }
+            let mut items = crate::belt::Inventory::default();
+            items
+                .items
+                .push(crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false));
+            w.dims[0].belt_saved.insert(
+                at[0],
+                StagedBelt {
+                    items,
+                    length: Some(3),
+                    passengers: Default::default(),
+                },
+            );
+            for &i in parts {
+                w.structure_clears(0, at[i]);
+                w.block_changed(0, at[i], states[i], 0);
+            }
+            w.settle_moves();
+            assert_eq!(w.dims[0].belt_drops.len(), 1);
+        }
+    }
+
+    /// #1376: also for a block that isn't Create's.
+    #[test]
+    fn a_change_under_a_landed_hose_reaches_it() {
+        let mut w = belt_states_world();
+        let hose = crate::hose::Hose {
+            offset: 3.67,
+            landed: true,
+            ..Default::default()
+        };
+        w.dims[0].plumbing.hoses.insert([3, 10, 0], hose);
+        w.fluid_neighbour_changed(0, [3, 6, 0]);
+        assert_eq!(w.dims[0].plumbing.hose_busy, [[3, 10, 0]]);
     }
 
     #[test]
@@ -11171,7 +11236,8 @@ mod tests {
             (&[Air(&[1], false)], 1),
             (&[Air(&[0, 1], false)], 1),
             (&[Air(&[0, 1], true)], 1),
-            (&[Structure(&[0, 1])], 1),
+            (&[Structure(&[0, 1], 0)], 1),
+            (&[Structure(&[0, 1], 3)], 1),
             (&[Move(&[0], 3)], 1),
             (&[Move(&[1], 3)], 1),
             (&[Move(&[0, 1], 3)], 0),

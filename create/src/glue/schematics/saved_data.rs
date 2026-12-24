@@ -332,7 +332,12 @@ fn trim(block: Block, data: &mut Compound) {
                 *tag = Tag::List(crate::glue::stock::printed_panels(tag));
             }
         }
-        Block::FluidTank => keep(TANK, &crate::glue::fluids::saved::printed_tank),
+        // Its size `settle_groups` has used.
+        Block::FluidTank => keep(TANK, &|saved| {
+            let mut tank = crate::glue::fluids::saved::printed_tank(saved);
+            tank.retain(|key, _| *key == "Window".into());
+            tank
+        }),
         Block::WeightedEjector => keep(EJECTOR_STATE, &arms::printed_ejector),
         Block::LecternController => {
             if let Some(tag) = data.get_mut(&CONTROLLER_DATA.into()) {
@@ -571,16 +576,25 @@ pub(super) fn settle_groups(blocks: Vec<([[i32; 3]; 2], Block, &mut Nbt)>) {
                 let input = crafters.get(&at).map(persist::crafter_input_tag);
                 (INPUT, input.map(Tag::Compound))
             }
-            Block::FluidTank => (TANK, window.map(|w| Tag::compound([w]))),
-            // Beside the fluid each block has.
+            // Beside what else each block has: the creative one its fluid, the other its contents,
+            // which only a tagged one prints.
             _ => {
-                if let Some(Nbt::Compound(own)) = data.get_mut(CREATIVE_TANK)
-                    && let Some((key, window)) = window
+                let key = if block == Block::FluidTank {
+                    TANK
+                } else {
+                    CREATIVE_TANK
+                };
+                if let Some(Nbt::Compound(own)) = data.get_mut(key)
+                    && let Some((name, window)) = &window
                 {
-                    own.insert(key.into(), super::body::to_engine(&window));
+                    let window = super::body::to_engine(window);
+                    if let Some(Nbt::Compound(led)) = own.get_mut("Contents") {
+                        led.insert((*name).into(), window.clone());
+                    }
+                    own.insert((*name).into(), window);
                     continue;
                 }
-                (CREATIVE_TANK, window.map(|w| Tag::compound([w])))
+                (key, window.map(|w| Tag::compound([w])))
             }
         };
         if let Some(tag) = tag {
@@ -634,15 +648,95 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }
 
+/// The blocks of `create:safe_nbt` as Create ships it. Their [`printed_keys`] are all of their
+/// data that Create reads.
+pub(super) fn tagged_by_create(block: Block) -> bool {
+    matches!(
+        block,
+        Block::CreativeMotor
+            | Block::CreativeFluidTank
+            | Block::MechanicalPiston
+            | Block::StickyMechanicalPiston
+            | Block::WindmillBearing
+            | Block::MechanicalBearing
+            | Block::ClockworkBearing
+            | Block::RopePulley
+            | Block::CartAssembler
+            | Block::LinearChassis
+            | Block::SecondaryLinearChassis
+            | Block::RadialChassis
+            | Block::SequencedGearshift
+            | Block::RotationSpeedController
+            | Block::AndesiteFunnel
+            | Block::AndesiteBeltFunnel
+            | Block::BrassFunnel
+            | Block::BrassBeltFunnel
+            | Block::RedstoneLink
+            | Block::AnalogLever
+            | Block::Placard
+            | Block::PulseRepeater
+            | Block::PulseExtender
+            | Block::PulseTimer
+            | Block::Clipboard
+    )
+}
+
+/// Takes the names of fluids the game doesn't have out of `tag`, however deep.
+fn drop_unknown_fluids(tag: &mut Tag, known: &impl Fn(&str) -> bool) {
+    match tag {
+        Tag::Compound(c) => {
+            c.retain(|key, value| match value {
+                Tag::String(name) if *key == "FluidName".into() => {
+                    fluid_exists(&name.to_string_lossy(), known)
+                }
+                _ => true,
+            });
+            for key in c.keys().cloned().collect::<Vec<_>>() {
+                if let Some(inner) = c.get_mut(&key) {
+                    drop_unknown_fluids(inner, known);
+                }
+            }
+        }
+        Tag::List(list) => list.iter_mut().for_each(|t| drop_unknown_fluids(t, known)),
+        _ => {}
+    }
+}
+
 /// Leaves in `data` what a print gives a Create block, its [`OWNER`] when it is `tagged`
 /// `create:safe_nbt`; one of another mod's acting as it (`alias`) that the mod tags keeps that
-/// mod's own keys too. `fluid` says whether the game has a fluid id.
+/// mod's own keys too. Create's own block that a data pack tags keeps all of it
+/// (`BlockHelper.prepareBlockEntityData`: `saveWithFullMetadata`), but what a copy doesn't have
+/// either. `fluid` says whether the game has a fluid id.
 pub(super) fn keep_printed(
     block: Block,
     (tagged, alias): (bool, bool),
     data: &mut Compound,
     fluid: impl Fn(&str) -> bool,
 ) {
+    if tagged && !alias && !tagged_by_create(block) {
+        data.retain(|key, _| !kinetics::network_key(&key.to_string_lossy()));
+        entity_data::strip_copy(block, data);
+        if block == Block::Track {
+            data.retain(|key, _| !key.to_string_lossy().starts_with("Bound"));
+        }
+        // These have contents besides their settings.
+        if !matches!(
+            block,
+            Block::BrassTunnel
+                | Block::Deployer
+                | Block::SmartFluidPipe
+                | Block::FluidTank
+                | Block::WeightedEjector
+        ) {
+            trim(block, data);
+        }
+        let mut all = Tag::Compound(std::mem::take(data));
+        drop_unknown_fluids(&mut all, &fluid);
+        if let Tag::Compound(all) = all {
+            *data = all;
+        }
+        return;
+    }
     data.retain(|key, _| {
         let key = &*key.to_string_lossy();
         (tagged && key == OWNER)

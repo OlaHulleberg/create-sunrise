@@ -163,6 +163,20 @@ impl Plumbing {
         self.creative.get(&pos).copied()
     }
 
+    /// The block at `pos` changed: a still hose a structure put here between two blocks may have
+    /// to end above it, as `HosePulleyBlockEntity.tick` looks each tick.
+    pub fn changed_under(&mut self, pos: [i32; 3]) {
+        for (at, hose) in &self.hoses {
+            if (at[0], at[2]) == (pos[0], pos[2])
+                && hose.offset.fract() != 0.0
+                && hose.root(*at) == pos
+                && !self.hose_busy.contains(at)
+            {
+                self.hose_busy.push(*at);
+            }
+        }
+    }
+
     /// A hose that has something to do ticks.
     pub fn hose_busy(&mut self, pos: [i32; 3]) {
         if self.hoses.get(&pos).is_some_and(Hose::busy) && !self.hose_busy.contains(&pos) {
@@ -216,6 +230,27 @@ mod tests {
         }
         assert!(p.filters.is_empty());
         assert_eq!(dropped, [([0, 0, 0], Filter::item(crate::filter::FILTER))]);
+    }
+
+    /// #1376
+    #[test]
+    fn a_block_under_a_landed_hose_wakes_it() {
+        let pos = [3, 10, 0];
+        let mut p = Plumbing::default();
+        let hose = |offset| Hose {
+            offset,
+            landed: true,
+            ..Hose::default()
+        };
+        p.hoses.insert(pos, hose(3.67));
+        p.hoses.insert([4, 10, 0], hose(4.0));
+        for other in [[3, 7, 0], [3, 5, 0], [4, 6, 0], [3, 6, 1]] {
+            p.changed_under(other);
+            assert!(p.hose_busy.is_empty(), "{other:?}");
+        }
+        p.changed_under([3, 6, 0]);
+        p.changed_under([3, 6, 0]);
+        assert_eq!(p.hose_busy, [pos]);
     }
 
     #[test]

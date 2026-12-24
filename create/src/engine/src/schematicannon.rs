@@ -1256,6 +1256,8 @@ pub struct Cannon {
     pub place: Option<Place>,
     /// Loaded from a save and not back at its place: only Play starts the print over.
     pub only_play: bool,
+    /// Play was pressed while the schematic waited to be read.
+    play: bool,
     pub flying: Vec<Flying>,
     /// `defaultYaw`: where the barrel rests.
     pub default_yaw: f32,
@@ -1441,6 +1443,8 @@ impl Cannon {
         if self.loaded.is_none() {
             if self.has_blueprint {
                 self.initialize(&blueprint, w);
+            } else {
+                self.play = false;
             }
         } else if !w.book_input() || w.book_output_full() {
             self.paper = 0.0;
@@ -1547,6 +1551,7 @@ impl Cannon {
         self.position_not_loaded = false;
         self.place = None;
         self.only_play = false;
+        self.play = false;
         self.blocks_placed = 0;
         self.blocks_to_place = 0;
     }
@@ -1554,6 +1559,7 @@ impl Cannon {
     /// `initializePrinter`. Create starts every print over, also one loaded from a save. Here a
     /// cannon that waited, or that no pause holds, goes back to where it stood.
     fn initialize(&mut self, blueprint: &Blueprint, w: &mut impl CannonWorld) {
+        let play = std::mem::take(&mut self.play);
         if self.state == State::Stopped {
             self.reset();
         }
@@ -1576,6 +1582,7 @@ impl Cannon {
         if !w.turn(&owner) {
             // Asked again at the next tick, also after a failed load.
             self.init_failed = false;
+            self.play = play;
             return;
         }
         let mut loaded = w.load(data);
@@ -1616,13 +1623,17 @@ impl Cannon {
             let blocks = self.blocks_to_place;
             self.update_checklist(w);
             self.blocks_to_place = blocks;
-            return;
+        } else {
+            self.missing = None;
+            self.status = Status::Ready;
+            // updateChecklist, then `blocksToPlace += blocksPlaced`.
+            self.update_checklist(w);
+            self.blocks_to_place += self.blocks_placed;
         }
-        self.missing = None;
-        self.status = Status::Ready;
-        // updateChecklist, then `blocksToPlace += blocksPlaced`.
-        self.update_checklist(w);
-        self.blocks_to_place += self.blocks_placed;
+        if play {
+            self.state = State::Running;
+            self.status = Status::Running;
+        }
     }
 
     /// `updateChecklist`: what the print still needs (`markAllBlockRequirements`, which also
@@ -2004,7 +2015,15 @@ impl Cannon {
                 Requirement::Empty | Requirement::Invalid => None,
             }
             .or_else(|| {
-                let (item, count) = tracks.iter().find(|(i, n)| !self.present(w, i, *n))?;
+                // The block's own stacks are taken first, and may be of the same tracks.
+                let own = |item: &str| match requirement {
+                    Requirement::Stacks(all) => {
+                        all.iter().filter(|h| h.item == item).map(|h| h.count).sum()
+                    }
+                    _ => 0,
+                };
+                let short = |(i, n): &&(String, u32)| !self.present(w, i, n + own(i));
+                let (item, count) = tracks.iter().find(short)?;
                 Some(Held::any(item, (*count).min(64)))
             })
             .map(|missing| (missing, true))
@@ -2134,14 +2153,17 @@ impl Cannon {
             Configure::ReplaceBlockEntities(v) => self.options.replace_block_entities = v,
             Configure::Play => {
                 self.only_play = false;
+                self.play = self.loaded.is_none() && (self.has_blueprint || self.place.is_some());
                 self.state = State::Running;
                 self.status = Status::Running;
             }
             Configure::Pause => {
+                self.play = false;
                 self.state = State::Paused;
                 self.status = Status::Paused;
             }
             Configure::Stop => {
+                self.play = false;
                 self.state = State::Stopped;
                 self.status = Status::Stopped;
             }
@@ -4007,6 +4029,18 @@ mod tests {
         }
     }
 
+    /// #1376: a track of exact stacks and its curve ask for the same tracks.
+    #[test]
+    fn a_curve_waits_for_the_tracks_its_track_s_own_stacks_leave() {
+        for (had, printed) in [(21, false), (22, true)] {
+            let mut f = fake_curves(had);
+            f.entries[0].requirement = Requirement::Stacks(vec![Held::any("item5", 1)]);
+            let c = played(&mut f, Options::default(), 200);
+            assert_eq!(c.status == Status::Finished, printed, "{had}");
+            assert_eq!(f.laid.len(), if printed { 2 } else { 1 }, "{had}");
+        }
+    }
+
     /// A curve waits for its other end's place to be loaded, unless that is printed after it, and
     /// isn't laid to a track outside the print that isn't.
     #[test]
@@ -4426,6 +4460,52 @@ mod tests {
         f.gunpowder = 1;
         run(&mut c, &mut f, 101, 110);
         assert_eq!((c.status, f.gunpowder), (Status::Idle, 0));
+    }
+
+    /// #1216
+    #[test]
+    fn play_pressed_before_the_schematic_is_read_counts_once_it_is() {
+        let pressed: [(&[Configure], bool); 4] = [
+            (&[Configure::Play], true),
+            (&[Configure::Play, Configure::Pause], false),
+            (&[Configure::Play, Configure::Stop], false),
+            (&[Configure::Stop, Configure::Play], true),
+        ];
+        for (buttons, prints) in pressed {
+            for (fuel, gunpowder) in [(1, 1), (400, 0)] {
+                let mut f = fake(3);
+                let mut c = played(&mut f, Options::default(), 1);
+                c.fuel = fuel;
+                run(&mut c, &mut f, 2, if fuel == 1 { 60 } else { 8 });
+                let mut c = reloaded(&c, 100);
+                (f.gunpowder, f.busy) = (gunpowder, true);
+                run(&mut c, &mut f, 101, 103);
+                for button in buttons {
+                    c.configure(104, *button);
+                }
+                run(&mut c, &mut f, 104, 106);
+                f.busy = false;
+                run(&mut c, &mut f, 107, 300);
+                assert_eq!(c.status == Status::Finished, prints, "{buttons:?} {fuel}");
+            }
+        }
+        // A schematic just put in, and one taken out again while it waits.
+        for taken in [false, true] {
+            let mut f = fake(3);
+            f.busy = true;
+            let mut c = Cannon::new([0; 3], Options::default());
+            c.fuel = 400;
+            run(&mut c, &mut f, 1, 3);
+            c.configure(4, Configure::Play);
+            if taken {
+                let blueprint = std::mem::replace(&mut f.blueprint, Blueprint::Empty);
+                run(&mut c, &mut f, 4, 6);
+                f.blueprint = blueprint;
+            }
+            f.busy = false;
+            run(&mut c, &mut f, 7, 200);
+            assert_eq!(c.status == Status::Finished, !taken);
+        }
     }
 
     #[test]

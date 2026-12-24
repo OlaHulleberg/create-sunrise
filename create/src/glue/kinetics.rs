@@ -432,7 +432,11 @@ impl Subsystem for Kinetics {
         let watched = with_world(|w| {
             if !taken {
                 let known_shape = flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE);
-                if super::keeps_contents(old, new, flags) {
+                if super::keeps_contents(old, new, flags)
+                    && flags.contains(crate::platform::BlockUpdateFlags::INVISIBLE)
+                {
+                    w.structure_clears(dim, pos);
+                } else if super::keeps_contents(old, new, flags) {
                     let drops = !flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS);
                     if !drops {
                         w.moved_away(dim, pos);

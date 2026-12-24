@@ -1068,7 +1068,8 @@ impl CannonWorld for World<'_, '_> {
             state: intern(state),
             unbreakable: facts.destroy_speed(state).is_some_and(|h| h < 0.0),
             conductor: self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true),
-            has_block_entity: has_block_entity(&*self.lv.host, state),
+            has_block_entity: has_block_entity(&*self.lv.host, state)
+                || self.lv.host.block_entity(self.lv.level, pos).is_some(),
         }
     }
     fn same_block(&mut self, a: u32, b: u32) -> bool {
@@ -2780,7 +2781,9 @@ fn export_blocks(
         capture.add([0, 1, 2].map(|i| at[i] - min[i]), state, || {
             let text = host.block_state_string(state)?;
             let (name, props) = states::split(&text);
-            let class = if has_block_entity(host, state) {
+            // `TrackBlock`: a track without curves or a portal has none.
+            let plain_track = props.contains(&("turn", "false"));
+            let class = if has_block_entity(host, state) && !plain_track {
                 Class::WithEntity
             } else if facts.is_solid_render(state) == Some(true) {
                 Class::Full
@@ -4939,16 +4942,29 @@ mod hardening_tests {
         const SHAFT: &str = "create:shaft[axis=z,waterlogged=false]";
         const TURNED: &str = "create:shaft[axis=x,waterlogged=false]";
         const CASING: &str = "create:andesite_casing";
+        const TRACK: &str = "create:track[shape=xo,turn=false,waterlogged=false]";
+        const CURVED: &str = "create:track[shape=xo,turn=true,waterlogged=false]";
+        const ADDON: &str = "mymod:machine";
         isolated_assembly(
             "glue::schematics::hardening_tests::the_cannon_sees_the_block_entities_of_create_s_own_blocks",
             || {
                 let (mut s, world) = TestServer::with_extra_states(
                     &[],
-                    &[(SHAFT, 0), (TURNED, 1), (CASING, 0)],
-                    |_| {},
+                    &[
+                        (SHAFT, 0),
+                        (TURNED, 1),
+                        (CASING, 0),
+                        (TRACK, 0),
+                        (CURVED, 0),
+                        (ADDON, 0),
+                    ],
+                    |r| {
+                        r.block_key(ADDON);
+                        r.block_key("create:track");
+                    },
                 );
                 crate::glue::world::with_test_world(world, || {
-                    for (state, has) in [(SHAFT, true), (CASING, false)] {
+                    for (state, has) in [(SHAFT, true), (CASING, false), (ADDON, false)] {
                         let state = s.state(state);
                         s.blocks.insert([4, 64, 4], state);
                         let mut lv = s.level();
@@ -4962,6 +4978,18 @@ mod hardening_tests {
                         };
                         assert_eq!(w.spot([4, 64, 4]).has_block_entity, has);
                     }
+                    // #1428: another mod's block entity, which its state doesn't tell of.
+                    s.fake.level.block_entity([4, 64, 4]);
+                    let mut lv = s.level();
+                    let mut w = World {
+                        access: Access::Ordinary,
+                        lv: &mut lv,
+                        pos: [0; 3],
+                        found: None,
+                        stock: Stock::default(),
+                        turn: None,
+                    };
+                    assert!(w.spot([4, 64, 4]).has_block_entity);
                     let [a, b, c] = [SHAFT, TURNED, CASING].map(|state| intern(s.state(state)));
                     let mut lv = s.level();
                     let mut w = World {
@@ -4975,8 +5003,9 @@ mod hardening_tests {
                     assert!(w.same_block(a, b) && !w.same_block(a, c));
                     // A saved schematic lists blocks with one last (`fillFromWorld`).
                     let (casing, shaft) = (s.state(CASING), s.state(SHAFT));
+                    let (track, curved) = (s.state(TRACK), s.state(CURVED));
                     let lv = s.level();
-                    let span = ([4, 64, 4], [5, 64, 4]);
+                    let span = ([4, 64, 4], [7, 64, 4]);
                     let (saved, _) = export_blocks(
                         &*lv.host,
                         lv.level,
@@ -4986,12 +5015,14 @@ mod hardening_tests {
                         |_, _| {},
                         |add| {
                             add([4, 64, 4], shaft)?;
-                            add([5, 64, 4], casing)
+                            add([5, 64, 4], curved)?;
+                            add([6, 64, 4], track)?;
+                            add([7, 64, 4], casing)
                         },
                     )
                     .unwrap();
-                    let at: Vec<_> = saved.blocks.iter().map(|b| b.pos).collect();
-                    assert_eq!(at, [[1, 0, 0], [0, 0, 0]]);
+                    let at: Vec<_> = saved.blocks.iter().map(|b| b.pos[0]).collect();
+                    assert_eq!(at, [2, 3, 0, 1]);
                 });
             },
         );
@@ -5719,6 +5750,100 @@ mod hardening_tests {
                 });
             },
         );
+    }
+
+    /// Whether a string in `data`, however deep, is `text`.
+    fn says(data: Compound, text: &str) -> bool {
+        fn within(tag: &Tag, text: &str) -> bool {
+            match tag {
+                Tag::String(s) => s.to_string_lossy() == text,
+                Tag::List(list) => list.iter().any(|t| within(t, text)),
+                Tag::Compound(c) => c.values().any(|t| within(t, text)),
+                _ => false,
+            }
+        }
+        within(&Tag::Compound(data), text)
+    }
+
+    /// #1279: `BlockHelper.prepareBlockEntityData` keeps all of a tagged block's data. The tag is
+    /// the only way in.
+    #[test]
+    fn a_data_pack_that_tags_creates_own_block_has_it_printed_whole() {
+        let stack = || item("minecraft:diamond_block", 64);
+        let file = || {
+            Compound::from([
+                ("Items".into(), Tag::List(vec![stack()])),
+                ("DeployerState".into(), Tag::compound([("Held", stack())])),
+                ("Theirs".into(), stack()),
+                ("Speeds".into(), Tag::Int(1)),
+                (
+                    "Tanks".into(),
+                    Tag::List(vec![Tag::compound([(
+                        "FluidName",
+                        Tag::String("no:such".into()),
+                    )])]),
+                ),
+            ])
+        };
+        // Create tags these itself, and a pack changes nothing.
+        let own = || {
+            create_engine::Block::ALL
+                .iter()
+                .filter(|&&b| saved_data::tagged_by_create(b))
+        };
+        assert_eq!(own().count(), 25);
+        for &block in own() {
+            let mut data = file();
+            saved_data::keep_printed(block, (true, false), &mut data, |_| true);
+            assert!(!says(data, "minecraft:diamond_block"), "{block:?}");
+        }
+        for block in [Block::Deployer, Block::SmartFluidPipe, Block::FluidTank] {
+            let print = |tagged| {
+                let mut data = file();
+                saved_data::keep_printed(block, (tagged, false), &mut data, |_| false);
+                data
+            };
+            assert!(!says(print(false), "minecraft:diamond_block"), "{block:?}");
+            let whole = print(true);
+            for key in ["Items", "DeployerState", "Theirs"] {
+                let key = key.into();
+                assert_eq!(whole.get(&key), file().get(&key), "{block:?}");
+            }
+            assert!(!whole.contains_key(&"Speeds".into()));
+            assert!(says(file(), "no:such") && !says(whole, "no:such"));
+        }
+    }
+
+    /// #1279: a tank's contents stay in the print for one that is tagged; its windows are settled.
+    #[test]
+    fn only_a_tagged_tank_is_printed_with_its_fluid() {
+        use create_engine::schematic::Nbt;
+        let mut data = Nbt::compound([(
+            "FluidTank",
+            Nbt::compound([(
+                "Contents",
+                Nbt::compound([
+                    ("FluidName", Nbt::String("minecraft:water".into())),
+                    ("Amount", Nbt::Int(5000)),
+                    ("Size", Nbt::Int(1)),
+                    ("Height", Nbt::Int(1)),
+                    ("Window", Nbt::Byte(1)),
+                ]),
+            )]),
+        )]);
+        saved_data::settle_groups(vec![([[0; 3]; 2], Block::FluidTank, &mut data)]);
+        let Tag::Compound(data) = body::to_game(&data) else {
+            unreachable!()
+        };
+        let print = |tagged| {
+            let mut data = data.clone();
+            saved_data::keep_printed(Block::FluidTank, (tagged, false), &mut data, |_| true);
+            data
+        };
+        let window = Tag::compound([("Window", Tag::Byte(1))]);
+        assert_eq!(print(false), Compound::from([("FluidTank".into(), window)]));
+        assert!(says(print(true), "minecraft:water"));
+        assert_eq!(print(true), data);
     }
 
     /// A printed block shows the filter it printed with, as one set by hand does.
