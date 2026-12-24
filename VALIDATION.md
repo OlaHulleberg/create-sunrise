@@ -41,6 +41,27 @@ probe's first run had its desired shift inside a solid cube model, so the value 
 moved the box outward and showed the value text and board visibly (screenshots `reopen-hover.png`, `reopen-board.png`,
 `reopen-after-pick.png`).
 
+**The review** (#1423 merged with main `ba5b112c`) played it with its own addon beside Create's creative motor, in single player and on a server
+with two clients, survival with 20 health; building and the creative print tool in creative. Rig `/root/orch/rig-rv1423`.
+
+- **As Create's motor:** the board and the box with a real mouse (untouched, wheel, shift, rows, ends, short click), two players at
+  one board, the clipboard both ways with Create's motor and the speed controller, networks (reversed, a second motor slower,
+  faster and against it, overstressed), presses at five speeds, moving structures, `/clone`, chunk borders, `kill -9`, and a world
+  from main's build.
+- **A motor printed onto the end of a running line** started on its default speed, which broke it or turned the line round.
+  Without the `refresh` in `merge_block_data` it is as Create's:
+
+  | Against Create's motor | main | #1423 | Now |
+  | --- | --- | --- | --- |
+  | Cannon, the new setting | none yet | 6 of 12 wrong | 12 of 12 right |
+  | Cannon, an addon by the docs of 0.2.8, tagged `create:safe_nbt` | 12 of 12 right | 6 of 12 wrong | 12 of 12 right |
+  | Creative print tool, the new setting | none yet | 4 of 6 wrong | 6 of 6 right |
+
+- **A new motor where one with a stored value was broken** gave clients 0 instead of its default; right now (server).
+- An addon by the docs of 0.2.8 compiles unchanged and gives the same values, boards and reloads.
+
+Not played: sounds, packets forged on the wire, a schematic file saved by the released 0.2.8.
+
 Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
 `create/` fmt/clippy/test — 1867 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2185 + 1; fuzz
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,

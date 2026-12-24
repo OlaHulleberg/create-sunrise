@@ -1410,15 +1410,9 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
     let picks = saved_data::has_pick(&data);
     if let Err(e) = be.merge_data(&mut *lv.host, data) {
         crate::create_log!("[create] a printed block's data was refused at {pos:?}: {e:?}");
-        return;
-    }
-    if picks {
+    } else if picks {
         super::trains::tracks::printed(lv.dim, pos);
         super::trains::points::data_replaced(&*lv.host, lv.level, pos);
-    }
-    if super::addon_parts::is_registered(&*lv.host, state) {
-        // Its speed or impact may go by what was printed, as its scroll value.
-        super::addon_parts::refresh(&*lv.host, lv.level, pos);
     }
 }
 
@@ -5478,10 +5472,11 @@ mod hardening_tests {
     }
 
     /// A kinetic part's figures go by the scroll value it was printed with (its block entity's
-    /// `initialize` after `loadWithComponents`).
+    /// `initialize` after `loadWithComponents`): never by its default first, which would break it
+    /// beside a line running the other way.
     #[test]
     fn a_printed_part_turns_at_its_printed_setting() {
-        use crate::api::kinetics::{Axis, KineticPart, register_part};
+        use crate::api::kinetics::{Axis, KineticPart, engine_part, register_part};
         use crate::glue::interaction::addon_settings::{ScrollValueSpec, register_scroll_value};
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         const MOTOR: &str = "setprobe:motor";
@@ -5514,12 +5509,23 @@ mod hardening_tests {
                         })
                         .flatten()
                     };
-                    let lv = s.level();
-                    crate::glue::world::note_level(lv.level, 0);
-                    crate::glue::addon_parts::refresh(&*lv.host, lv.level, pos);
-                    assert_eq!(speed(), Some(16.0));
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let line = KineticPart::shaft(Axis::X).generating(-16.0, 8.0);
+                    crate::glue::world::with_world(|w| {
+                        w.set_addon_part(0, [0, 64, 0], Some(engine_part(line)));
+                    });
+                    assert_eq!(speed(), None);
                     let file = nbt(&[("ScrollValue", Tag::Int(-64))]);
                     merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                    // The game tells of the block as it was placed, then of its block entity.
+                    let printed = s.entity_data.insert(pos, Compound::new()).unwrap();
+                    let empty = s.state("minecraft:air");
+                    let view = s.level_view();
+                    crate::glue::addon_parts::placed(&view, 0, pos, empty, state, place_flags());
+                    s.entity_data.insert(pos, printed);
+                    let lv = s.level();
+                    let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                    crate::glue::addon_parts::entity_came(&mut *lv.host, entity);
                     assert_eq!(speed(), Some(-64.0));
                 });
             },
