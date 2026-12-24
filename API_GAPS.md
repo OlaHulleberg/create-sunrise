@@ -42,6 +42,12 @@ API, and remove it once the API has it and the port uses it.
   sweep waits for the write. As a player left, the hook came before it (seen on Dev `814d486`). The railway's file forgets
   the riders and schedules a train let go once the world has them, so it waits 30 seconds after the unload; a write later than that,
   with the game killed in between, would lose them. A notice once the write is done would do. sunrise-org/sunrise#8476.
+- **A mod's data in the file with a chunk's entities** (what `chunk_data_save` and `chunk_data_load` are for the chunk): the
+  game writes the two at different moments and a mod can't tell which moment an entity file is from. A game that dies in
+  between has an item twice or not at all when it went from a block to the ground or back: out of a funnel, up into a
+  hopper, off a landing structure, out of a moving drill. A structure on a minecart is saved with the cart, so its blocks can
+  be there twice or nowhere. Such a pair of hooks, or both files in one write, would close it.
+  sunrise-org/sunrise#8575.
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from
@@ -426,11 +432,20 @@ API, and remove it once the API has it and the port uses it.
   server's console sets another over in that moment, as no hook comes before it and the old block entity is gone by
   `block_changed`. A chunk told of as it enters its level, or the old block entity lent to `block_changed` (above), would
   close this. Asked for in sunrise-org/sunrise#8427.
+- **When a chunk was last written** (`LastUpdate` in its file): nothing says so as it loads. `structures.nbt` is told from an
+  outdated one by the world's time. A world opened with a version of the port before 0.2.8, and killed there before its first
+  save, has newer chunks with the same time, so a block set down in that session can go back to what it was.
+  sunrise-org/sunrise#8576.
 - **`/clone` asks no `save_additional`**: it copies the data the game itself holds for a block entity, without what the
   mod's `block_entity_save_additional` adds (Dev `814d486`). So the port also writes every block entity's fields into the
   game's data whenever they change (`entity_data::keep_copy`), at some 2 µs a tick for each working machine. What only
   counts on as a machine works costs no write (`Subsystem::steady`), so a copy can have it as it last was: where items
   are on a belt, a chute or a chain conveyor, a machine's timer, a burner's fuel to 100 ticks. sunrise-org/sunrise#8339.
+- **What another mod adds to a block entity as it is saved**: `BlockEntityRef::data` doesn't ask `block_entity_save_additional`
+  (Dev `814d486`, tried with a block that counts). An addon's block that keeps something only there loses it whenever a
+  structure sets it down, and when `structures.nbt` puts it back after a crash: the field is gone, or as it was when its chunk
+  loaded. Until then an addon has to write such fields into the game's data as they change, as the port does for its own.
+  sunrise-org/sunrise#8574.
 - **Whether a change is `/clone`'s**: it empties what it replaces (`Clearable.tryClear`), but unlike `/setblock` and `/fill`
   it tells `block_changed` plain flags (3: no `SKIP_BLOCK_ENTITY_SIDE_EFFECTS`) and runs no `pre_remove_side_effects`
   (Dev `814d486`, by a log of both). So it looks like a break whose side effects never come. The port drops what its engine

@@ -47,6 +47,8 @@ const IDS: &str = "ids";
 const DATA: &str = "data";
 const REST_ID: &str = "rest_id";
 const REST_DATA: &str = "rest";
+/// The key in an anchor's data here, if it turned.
+const TURNED: &str = "turned";
 const NAMES: &str = "names";
 const SHARED: &str = "shared";
 
@@ -143,6 +145,15 @@ pub(crate) fn leave_to_cart(dim: usize, cells: impl IntoIterator<Item = [i32; 3]
     with_log(dim, |l| l.forget(cells));
 }
 
+/// Whether the log has what is at `pos`.
+#[cfg(test)]
+pub(crate) fn has(dim: usize, pos: [i32; 3]) -> bool {
+    with_log(dim, |l| {
+        l.columns()
+            .any(|(c, left)| c == column(pos) && left.cells.contains_key(&pos))
+    })
+}
+
 /// What a train took from level `lv` or gave back to it just now is its change `id`: in the saved
 /// data and the log at once, blocks with what they hold, for the railway's file to have with the
 /// train.
@@ -216,9 +227,13 @@ fn published(lv: &mut ServerLevel<'_>) {
             let state = text(lv, num(lv.block_state(p)?))?;
             let entity = lv.host.block_entity(lv.level, p);
             let mut data = entity.and_then(|e| entity_data::saved(lv, p, e));
-            // How a block turns is its network's: the log has nothing of it.
+            // How a block turns is its network's: the log has only that an anchor did.
             if let Some(data) = &mut data {
+                let turned = saved_turning(data, p);
                 data.retain(|k, _| !network_key(&k.to_string_lossy()));
+                if turned && lv.create_block(p).is_some_and(assembles_by_speed) {
+                    data.insert(TURNED.into(), Tag::Byte(1));
+                }
             }
             Some((p, Block { state, data }))
         })
@@ -673,11 +688,15 @@ fn bring_up(lv: &mut ServerLevel<'_>, cells: &BTreeMap<[i32; 3], Block>) {
         }
         let of_create = lv.create_block(*p);
         let mut data = block.data.clone();
+        let turned = data
+            .as_mut()
+            .is_some_and(|d| d.remove(&TURNED.into()).is_some());
+        let starts = || !turned && on_disk.as_ref().is_some_and(|d| saved_turning(d, *p));
         // Its speed may not be the one it was assembled at, or it turns on disk and stood in the
         // log: it looks again, as when its speed changes.
         if let Some(data) = &mut data
             && of_create.is_some_and(assembles_by_speed)
-            && (moves(data) || on_disk.as_ref().is_some_and(|d| saved_turning(d, *p)))
+            && (moves(data) || starts())
         {
             data.insert(super::ASSEMBLE.into(), Tag::Byte(1));
         }

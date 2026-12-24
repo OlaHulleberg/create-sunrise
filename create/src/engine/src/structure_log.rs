@@ -316,6 +316,94 @@ impl Times {
     }
 }
 
+/// A store beside a [`Payer`], its cells and what it holds.
+pub type Store<H> = (BTreeSet<Pos>, H);
+
+#[derive(Debug)]
+struct Known<H> {
+    store: Store<H>,
+    /// Its columns still to be written since something else changed it.
+    unwritten: BTreeSet<Column>,
+    /// Whether what was taken from it is in no change yet.
+    paid: bool,
+}
+
+/// What a machine that pays from the stores beside it and sets blocks down elsewhere did, as one
+/// change. What something else put into a store or took from it is also in a file of its own, which
+/// would not go with the change. So the machine says nothing of what it took from such a store, nor
+/// of what it did since, until the store's columns were written: all of it is in the log or nothing.
+#[derive(Debug)]
+pub struct Payer<H> {
+    /// The stores after it last took something.
+    stores: Vec<Known<H>>,
+    /// Where it set blocks down since its last change, in columns not written since.
+    placed: BTreeSet<Pos>,
+}
+
+impl<H> Default for Payer<H> {
+    fn default() -> Self {
+        Payer {
+            stores: Vec::new(),
+            placed: BTreeSet::new(),
+        }
+    }
+}
+
+impl<H: PartialEq> Payer<H> {
+    /// `store` is on disk as it is, as its columns were just read.
+    pub fn read(&mut self, store: Store<H>) {
+        let was = self.stores.iter().position(|k| k.store.0 == store.0);
+        let paid = was.is_some_and(|i| self.stores.swap_remove(i).paid);
+        self.stores.push(Known {
+            store,
+            unwritten: BTreeSet::new(),
+            paid,
+        });
+    }
+
+    /// It took something: every store `before` and, in the same order, `after`.
+    pub fn took(&mut self, before: Vec<Store<H>>, after: Vec<Store<H>>) {
+        let known = std::mem::take(&mut self.stores);
+        for (before, after) in before.into_iter().zip(after) {
+            let was = known.iter().find(|k| k.store.0 == before.0);
+            let unwritten = match was {
+                Some(k) if k.store == before => k.unwritten.clone(),
+                _ => before.0.iter().map(|p| column(*p)).collect(),
+            };
+            let paid = before != after || was.is_some_and(|k| k.paid);
+            self.stores.push(Known {
+                store: after,
+                unwritten,
+                paid,
+            });
+        }
+    }
+
+    /// It took something or set blocks down at `placed`: the cells of the change besides its own,
+    /// if it says.
+    pub fn did(&mut self, placed: impl IntoIterator<Item = Pos>) -> Option<BTreeSet<Pos>> {
+        self.placed.extend(placed);
+        let mut paid = self.stores.iter_mut().filter(|k| k.paid);
+        if paid.any(|k| !k.unwritten.is_empty()) {
+            return None;
+        }
+        let mut cells = std::mem::take(&mut self.placed);
+        for k in self.stores.iter_mut().filter(|k| k.paid) {
+            k.paid = false;
+            cells.extend(&k.store.0);
+        }
+        Some(cells)
+    }
+
+    /// Column `written` is written as it is now.
+    pub fn written(&mut self, written: Column) {
+        for k in &mut self.stores {
+            k.unwritten.remove(&written);
+        }
+        self.placed.retain(|p| column(*p) != written);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +547,45 @@ mod tests {
         log.changed(6, change(&[(IN_A, "air"), (IN_B, "x")]));
         log.changed(7, change(&[(IN_B, "air")]));
         assert_eq!(log.write(A), write(6, true));
+    }
+
+    #[test]
+    fn a_payer_tells_all_it_did_or_nothing() {
+        let (chest, far) = ([2, 64, 1], [-1, 64, 1]);
+        let stores = |a: i32, b: i32| {
+            let store = |p: Pos, n: i32| (BTreeSet::from([p]), n);
+            vec![store(chest, a), store(far, b)]
+        };
+        let mut payer = Payer::default();
+        // Nothing tells what came into the chest before.
+        payer.took(stores(9, 5), stores(8, 5));
+        assert_eq!(payer.did([IN_B]), None);
+        payer.written(B);
+        assert_eq!(payer.did([[17, 65, 0]]), None);
+        payer.written(A);
+        payer.took(stores(8, 5), stores(7, 5));
+        let all = BTreeSet::from([chest, [17, 65, 0], IN_B]);
+        assert_eq!(payer.did([IN_B]), Some(all));
+        assert_eq!(payer.did([IN_B]), Some(BTreeSet::from([IN_B])));
+        // Something else took from it.
+        payer.took(stores(6, 5), stores(5, 5));
+        assert_eq!(payer.did([IN_B]), None);
+        payer.took(stores(5, 5), stores(4, 5));
+        assert_eq!(payer.did([]), None, "until its column is written");
+        payer.written(A);
+        assert_eq!(payer.did([]), Some(BTreeSet::from([chest, IN_B])));
+        // From the other for the first time.
+        payer.took(stores(4, 5), stores(4, 4));
+        assert_eq!(payer.did([]), None);
+        payer.written([-1, 0]);
+        assert_eq!(payer.did([]), Some(BTreeSet::from([far])));
+        // As its column was read, nothing else can have changed it.
+        let mut payer = Payer::default();
+        payer.read(stores(9, 5).remove(0));
+        payer.took(stores(9, 5), stores(8, 5));
+        assert_eq!(payer.did([IN_B]), Some(BTreeSet::from([chest, IN_B])));
+        payer.took(stores(8, 5), stores(8, 4));
+        assert_eq!(payer.did([]), None);
     }
 
     #[test]

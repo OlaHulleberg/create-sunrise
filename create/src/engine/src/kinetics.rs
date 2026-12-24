@@ -570,6 +570,9 @@ pub struct Kinetics {
     dirty: Vec<u32>,
     legacy_loads: Vec<(u32, u64)>,
     legacy_loading: bool,
+    /// Parts read whose speeds were not held against their neighbours' yet
+    /// ([`Kinetics::join_moments`]).
+    came: Vec<(u32, u64)>,
     changed: Vec<u32>,
     saved_dirty: HashSet<[i32; 3]>,
     /// What the parts read since the journal was last taken have in their block entities.
@@ -732,6 +735,7 @@ impl Kinetics {
             self.legacy_loads.push((id, stamp));
         }
         self.loading = true;
+        self.came.push((id, stamp));
         if let Some(source) = saved.source {
             self.note_restored_connection(id, pos, stamp, source, false);
         }
@@ -1415,6 +1419,24 @@ impl Kinetics {
         self.removed.push(pos);
     }
 
+    /// The part at `pos` went. If nothing had read it yet, what turns by it in a column read before
+    /// stops now, as [`Kinetics::remove`] stops it; what is read later finds its source gone.
+    pub fn gone_unread(&mut self, pos: [i32; 3]) {
+        if self.at.contains_key(&pos) {
+            return;
+        }
+        let mut events = Vec::new();
+        for i in 0..27 {
+            let next = add(pos, [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1]);
+            if let Some(&id) = self.at.get(&next)
+                && self.nodes[id as usize].state.source == Some(pos)
+            {
+                self.propagate_missing_source(id, &mut events);
+            }
+        }
+        self.pending_events.extend(events);
+    }
+
     /// A subclass tick begins at `pos` before its `super.tick()` (`BeltBlockEntity.tick`'s
     /// `initBelt`): the level ticks the entity it holds, whatever that work does to the block.
     pub fn hold_turn(&mut self, pos: [i32; 3]) {
@@ -1757,6 +1779,13 @@ impl Kinetics {
             }
             let network = self.networks.get_or_create_network_for(Some(net));
             network.add_silently(id, &mut self.nodes, state.last_capacity, state.last_stress);
+            // One that took its source's speed ([`Kinetics::join_moments`]) may leave the totals as
+            // they are, and then nobody tells it of them.
+            if self.networks.take_entity_dirty(id, &self.nodes) {
+                let (stress, capacity, size) = self.networks.figures(Some(net));
+                self.update_from_network(id, capacity, stress, size);
+                self.networks.mark_entity_dirty(id, &self.nodes);
+            }
         }
     }
 
@@ -1886,6 +1915,9 @@ impl Kinetics {
                 return false;
             }
             self.nodes[id as usize].addon_unsaved = false;
+        }
+        if !self.came.is_empty() {
+            self.join_moments(events);
         }
         if self.nodes[id as usize].state.lifecycle.is_new() {
             self.leave_stopped_source(id, events);
@@ -2613,6 +2645,181 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Shafts at x 13..19 on the motor at 12, whose speed is `now`; those past the column border at
+    /// 16 were written when it was `then`. Ticked in the order `xs`, the column that has none of
+    /// `late` a few ticks before the other.
+    fn halves(now: f32, then: f32, xs: &[i32], late: Option<i32>) -> (Kinetics, Vec<Event>) {
+        let mut k = Kinetics::new();
+        let mut events = Vec::new();
+        for turn in 0..2 {
+            for &x in xs {
+                let column = x >> 4;
+                if (late == Some(column)) != (turn == 1) {
+                    continue;
+                }
+                let speed = if column == 0 { now } else { then };
+                let part = if x == 12 {
+                    motor(Dir::East, now)
+                } else {
+                    Part {
+                        impact: 2.0,
+                        ..Part::shaft(Axis::X)
+                    }
+                };
+                k.set([x, 0, 0], part);
+                let saved = SavedKineticState {
+                    speed,
+                    source: (x != 12).then_some([x - 1, 0, 0]),
+                    network: Some(SavedNetwork {
+                        id: network_id([12, 0, 0]),
+                        stress: 12.0 * speed.abs(),
+                        capacity: motor(Dir::East, now).capacity * speed.abs(),
+                        size: 7,
+                        added_stress: part.impact,
+                        added_capacity: if x == 12 { part.capacity } else { 0.0 },
+                    }),
+                    ..SavedKineticState::default()
+                };
+                assert!(k.restore_state([x, 0, 0], saved));
+                k.column_loaded(column, 0);
+            }
+            for _ in 0..3 {
+                k.advance();
+                k.solve(&mut events);
+            }
+        }
+        for _ in 0..130 {
+            k.advance();
+            k.solve(&mut events);
+        }
+        (k, events)
+    }
+
+    /// One half of a line was written before its motor turned round or changed its speed, and the
+    /// other after: nothing breaks, and all of it turns as the motor does.
+    #[test]
+    fn halves_of_a_line_from_two_moments_turn_with_their_motor() {
+        let up: Vec<i32> = (12..19).collect();
+        let down: Vec<i32> = up.iter().rev().copied().collect();
+        let mixed = [16, 15, 18, 12, 17, 13, 14];
+        for (now, then) in [(32.0, -32.0), (-32.0, 32.0), (64.0, 32.0), (32.0, 64.0)] {
+            for xs in [&up[..], &down, &mixed] {
+                for late in [None, Some(0), Some(1)] {
+                    let (k, events) = halves(now, then, xs, late);
+                    let why = format!("{now} {then} {xs:?} {late:?}");
+                    let broke = events.iter().any(|e| matches!(e, Event::Break { .. }));
+                    assert!(!broke, "{why}: {events:?}");
+                    for x in 12..19 {
+                        assert_eq!(k.speed([x, 0, 0]), Some(now), "{x}: {why}");
+                    }
+                    let figures = (12.0 * now.abs(), motor(Dir::East, now).capacity * now.abs());
+                    assert_eq!(k.network_totals([12, 0, 0]), Some(figures), "{why}");
+                    let (_, size) = k.network_membership([12, 0, 0]).unwrap();
+                    assert_eq!(size, 7, "{why}");
+                    assert_eq!(k.flicker_score([17, 0, 0]), 0, "{why}");
+                }
+            }
+        }
+    }
+
+    /// A line from the motor at 2, whose far columns 1 and 2 are read back after it changed to
+    /// `then`; `last` is at the far end.
+    fn motor_changed_while_away(first: Part, then: Part, last: Part, order: [i32; 2]) -> Kinetics {
+        let mut k = Kinetics::new();
+        let run = |k: &mut Kinetics, ticks: u32| {
+            for _ in 0..ticks {
+                k.advance();
+                k.solve(&mut Vec::new());
+            }
+        };
+        (0..3).for_each(|c| k.column_loaded(c, 0));
+        k.set([2, 0, 0], first);
+        for x in 3..41 {
+            k.set([x, 0, 0], Part::shaft(Axis::X));
+        }
+        run(&mut k, 5);
+        k.set([41, 0, 0], last);
+        run(&mut k, 130);
+        let parts = |c: i32| (3..42).filter(move |x| x >> 4 == c);
+        let saved: HashMap<i32, _> = (16..42)
+            .map(|x| (x, k.saved_state([x, 0, 0]).unwrap()))
+            .collect();
+        for c in [1, 2] {
+            parts(c).for_each(|x| k.unload([x, 0, 0]));
+            k.column_unloaded(c, 0);
+        }
+        k.remove([2, 0, 0]);
+        run(&mut k, 3);
+        k.set([2, 0, 0], then);
+        run(&mut k, 130);
+        for c in order {
+            k.column_loaded(c, 0);
+            for x in parts(c) {
+                let part = if x == 41 { last } else { Part::shaft(Axis::X) };
+                k.set([x, 0, 0], part);
+                assert!(k.restore_state([x, 0, 0], saved[&x]));
+            }
+            run(&mut k, 3);
+        }
+        run(&mut k, 130);
+        k
+    }
+
+    /// What comes back to a line at another speed counts for its stress, and all of it stalls.
+    #[test]
+    fn a_load_that_comes_back_to_a_weaker_motor_stalls_it() {
+        let load = Part {
+            impact: 80.0,
+            ..Part::shaft(Axis::X)
+        };
+        for order in [[1, 2], [2, 1]] {
+            let k = motor_changed_while_away(
+                motor(Dir::East, 64.0),
+                motor(Dir::East, -8.0),
+                load,
+                order,
+            );
+            for x in 2..42 {
+                assert_eq!(k.speed([x, 0, 0]), Some(0.0), "{x} {order:?}");
+            }
+            assert_eq!(k.network_totals([2, 0, 0]), Some((640.0, 512.0)));
+        }
+    }
+
+    /// A second motor on a line that comes back slower or turned round does as when it is there.
+    #[test]
+    fn a_motor_that_comes_back_to_a_changed_line_takes_it_over_or_breaks() {
+        for order in [[1, 2], [2, 1]] {
+            let end = motor(Dir::West, -32.0);
+            let with = |rpm| {
+                motor_changed_while_away(motor(Dir::East, 64.0), motor(Dir::East, rpm), end, order)
+            };
+            let (slow, turned) = (with(8.0), with(-64.0));
+            for x in 2..42 {
+                assert_eq!(slow.speed([x, 0, 0]), Some(32.0), "{x} {order:?}");
+            }
+            assert_eq!(turned.speed([41, 0, 0]), None);
+            assert_eq!(turned.speed([40, 0, 0]), Some(-64.0));
+        }
+    }
+
+    /// Two parts of one column were written at once, so Create's rule holds for them.
+    #[test]
+    fn a_line_driven_two_ways_in_one_column_breaks_as_it_loads() {
+        let mut k = Kinetics::new();
+        for (x, speed) in [(1, 32.0), (2, -32.0)] {
+            k.set([x, 0, 0], Part::shaft(Axis::X));
+            let saved = SavedKineticState {
+                speed,
+                source: (x == 2).then_some([1, 0, 0]),
+                ..SavedKineticState::default()
+            };
+            assert!(k.restore_state([x, 0, 0], saved));
+        }
+        k.column_loaded(0, 0);
+        assert!(solve(&mut k).contains(&Event::Break { pos: [1, 0, 0] }));
     }
 
     #[test]

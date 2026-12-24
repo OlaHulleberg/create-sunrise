@@ -257,6 +257,18 @@ impl Kinetics {
 
     /// The parts that turn by `id` lose their source.
     fn drop_dependents(&mut self, id: u32, events: &mut Vec<Event>) {
+        let removed = self.nodes[id as usize].pos;
+        // Java collects the positions once and reads each entity's source at its own turn,
+        // after the earlier dependents' propagateMissingSource calls.
+        for m in self.potential_neighbours(id) {
+            if self.nodes[m as usize].live && self.nodes[m as usize].state.source == Some(removed) {
+                self.propagate_missing_source(m, events);
+            }
+        }
+    }
+
+    /// The parts at RotationPropagator.getPotentialNeighbourLocations.
+    fn potential_neighbours(&self, id: u32) -> Vec<u32> {
         let n = &self.nodes[id as usize];
         let mut potential = Vec::new();
         for o in neighbour_offsets(&n.part) {
@@ -266,14 +278,124 @@ impl Kinetics {
             potential.extend(self.at.get(pos));
         }
         self.extra_dependents(n.pos, &mut potential);
-        let removed = n.pos;
-        // Java collects the positions once and reads each entity's source at its own turn,
-        // after the earlier dependents' propagateMissingSource calls.
-        for m in potential {
-            if self.nodes[m as usize].live && self.nodes[m as usize].state.source == Some(removed) {
-                self.propagate_missing_source(m, events);
+        potential
+    }
+
+    /// Before anything attaches to the parts read since: a column written before a line turned round
+    /// or changed its speed, beside one written after. Create would break a part where the two meet.
+    /// What turns by a part of another column takes the speed that one gives it, with the figures of
+    /// its network, as if both had been written at once. In one save the two always agree.
+    pub(super) fn join_moments(&mut self, events: &mut Vec<Event>) {
+        let mut rebased = Vec::new();
+        for (id, stamp) in std::mem::take(&mut self.came) {
+            let n = &self.nodes[id as usize];
+            if !n.live || n.stamp != stamp || n.state.theoretical == 0.0 {
+                continue;
+            }
+            let mut pairs: Vec<(u32, u32)> = Vec::new();
+            pairs.extend(self.resolve_source(n.state.source).map(|s| (s, id)));
+            if [0, 15].contains(&(n.pos[0] & 15)) || [0, 15].contains(&(n.pos[2] & 15)) {
+                let turned = self.potential_neighbours(id).into_iter();
+                pairs.extend(turned.filter(|m| *m != id).map(|m| (id, m)));
+            }
+            for (source, id) in pairs {
+                if !self.of_other_moments(source, id) {
+                    continue;
+                }
+                if self.nodes[source as usize].state.source == Some(self.nodes[id as usize].pos) {
+                    // Each says the other turns it: neither does.
+                    self.propagate_missing_source(id, events);
+                    self.propagate_missing_source(source, events);
+                } else if self.follow_source(source, id)
+                    && self.nodes[source as usize].state.lifecycle.is_new()
+                {
+                    rebased.push(source);
+                }
             }
         }
+        for source in rebased {
+            let state = &self.nodes[source as usize].state;
+            let (stress, capacity) = (state.stress, state.capacity);
+            let (net, size) = (state.net, state.network_size);
+            self.networks
+                .rebase(net, stress, capacity, size, &self.nodes);
+        }
+    }
+
+    /// Whether `id` turns by `source`, in another column, and not as that one turns it.
+    fn of_other_moments(&self, source: u32, id: u32) -> bool {
+        let (s, n) = (&self.nodes[source as usize], &self.nodes[id as usize]);
+        let column = |p: [i32; 3]| (p[0] >> 4, p[2] >> 4);
+        if n.state.source != Some(s.pos) || column(s.pos) == column(n.pos) {
+            return false;
+        }
+        let from_disk = n.load_origin == LoadOrigin::Saved && s.load_origin != LoadOrigin::Legacy;
+        let turning = s.state.theoretical != 0.0 && n.state.theoretical != 0.0;
+        from_disk && s.live && n.live && turning && self.gives_another_speed(source, id)
+    }
+
+    fn gives_another_speed(&self, source: u32, id: u32) -> bool {
+        let speed = self.nodes[id as usize].state.theoretical;
+        let given = self.get_conveyed_speed(source, id);
+        given != 0.0 && (given - speed).abs() > speed.abs() / 65536.0 + 1e-4
+    }
+
+    /// `id` and all that turns by it take the speeds that `source` gives them. Whether any had had
+    /// its first tick.
+    fn follow_source(&mut self, source: u32, id: u32) -> bool {
+        let mut seen = HashSet::from([source]);
+        let mut queue = std::collections::VecDeque::from([(source, id)]);
+        let mut ticked = false;
+        while let Some((source, id)) = queue.pop_front() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let state = &self.nodes[source as usize].state;
+            let (net, seq) = (state.net, state.seq);
+            let figures = (state.stress, state.capacity, state.network_size);
+            let overstressed = state.overstressed;
+            let given = self.get_conveyed_speed(source, id);
+            let n = &mut self.nodes[id as usize];
+            let before = n.state.speed;
+            if matches!(n.part.context, super::SequenceContextSource::Inherited) {
+                n.state.seq = seq;
+            }
+            if n.state.lifecycle.is_new() {
+                n.state.net = net;
+                (n.state.stress, n.state.capacity, n.state.network_size) = figures;
+                n.state.overstressed = overstressed;
+                self.set_speed(id, given);
+            } else {
+                ticked = true;
+                self.set_network(id, net);
+                self.change_speed_from(id, before, given);
+                // It attaches again, for the speed limit.
+                self.nodes[id as usize].state.update_speed = true;
+                self.dirty.push(id);
+            }
+            // The totals have it at its new speed, and what generates looks whether it is faster
+            // or driven against its direction, as after any other change.
+            self.networks.mark_entity_dirty(id, &self.nodes);
+            let n = &mut self.nodes[id as usize];
+            if n.part.generated != 0.0 {
+                n.state.reactivate_source = true;
+                self.scheduler.reactivate_later(self.now, id, n.stamp);
+            }
+            self.mark_changed(id);
+            let pos = self.nodes[id as usize].pos;
+            for m in self.potential_neighbours(id) {
+                let n = &self.nodes[m as usize];
+                let follows = n.live && n.state.source == Some(pos);
+                if follows
+                    && n.load_origin != LoadOrigin::Legacy
+                    && n.state.theoretical != 0.0
+                    && self.get_conveyed_speed(id, m) != 0.0
+                {
+                    queue.push_back((id, m));
+                }
+            }
+        }
+        ticked
     }
 
     /// Before the first `attachKinetics` of `id`, loaded with its saved state. Its column and its
@@ -292,7 +414,14 @@ impl Kinetics {
             }
             return;
         }
+        let Some(at) = n.state.source else {
+            return;
+        };
         let Some(source) = self.resolve_source(n.state.source) else {
+            // Its source went before this was read, or before its column was last written.
+            if self.is_column_loaded(at[0] >> 4, at[2] >> 4) {
+                self.propagate_missing_source(id, events);
+            }
             return;
         };
         let s = &self.nodes[source as usize];
@@ -321,6 +450,9 @@ impl Kinetics {
 
     /// RotationPropagator.propagateNewSource. Explicit frames preserve Java's recursive order.
     pub(super) fn propagate_new_source(&mut self, start: u32, events: &mut Vec<Event>) {
+        if !self.came.is_empty() {
+            self.join_moments(events);
+        }
         let mut stack = vec![(start, self.get_connected_neighbours(start), 0usize)];
         while let Some((id, neighbours, next)) = stack.last_mut() {
             if *next == neighbours.len() {

@@ -629,6 +629,29 @@ fn a_bearing_or_clock_from_the_log_sets_off_and_lands() {
     });
 }
 
+/// Its motor goes on, and so it did in the log: no speed changed that would set it off again.
+#[test]
+fn a_bearing_a_click_landed_stays_as_its_motor_runs() {
+    run("a_bearing_a_click_landed_stays_as_its_motor_runs", |s| {
+        s.join(PLAYER);
+        assemble(s);
+        let moves = COLUMNS.map(|c| write(s, c));
+        let uses: &[BlockUse] = &[|h, _, c| super::bearings::use_bearing(h, c)];
+        let hit = (BEARING, Dir::East, [5.0, 64.05, 15.05]);
+        s.click(PLAYER, None, hit, uses);
+        (0..3).for_each(|_| tick(s));
+        assert_eq!(count(s), [ALL, Count::default()], "it stands");
+        let landed = COLUMNS.map(|c| write(s, c));
+        let killed = left(s);
+        for (a, b) in [(&moves, &landed), (&landed, &moves), (&landed, &landed)] {
+            put_back(s, &killed);
+            dies(s, COLUMNS, &[&a[0], &b[1]]);
+            (0..70).for_each(|_| tick(s));
+            assert_eq!(count(s), [ALL, Count::default()]);
+        }
+    });
+}
+
 fn file(s: &TestServer) -> std::path::PathBuf {
     let world = s.world.as_ref().unwrap().path();
     world.join("sunrise-mod-data/create/structures.nbt")

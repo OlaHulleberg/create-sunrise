@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Lines, cannons and bearings after a crash (branch `fix/after-crash`, #1387, #1437, #1417, #1407, #1267, #1405), in game on Dev `814d486`
+
+Played in survival with 20 health and no effects, in single player and on a dedicated server with a joined client, killed
+with `kill -9`, the branch beside main `6d32030d` from the same starts. Counted on disk and in the world.
+
+| Case | Main | Branch |
+| --- | --- | --- |
+| A kept world whose shaft at a chunk border turns against its source, opened 5 times a mode | a gantry shaft on the ground each time | whole each time, and right on disk 23 seconds later |
+| 28 lines over a border, their halves saved at different speeds (shafts, cogs, gantry shafts, encased, gearbox, a ring) | server 224 of 224 broke or turned wrong, single player 112 of 112 | 0 of 224, 0 of 112 |
+| A line cut in the tick its chunk loads, the part over the border looked at 4 seconds later | server 20 of 40 still turned, single player 20 of 80 | 0 of 80, 0 of 80 |
+| Cannons in six rounds of three kills each, paid from a chest, a chest over a border, a double chest, a vault, two chests | server 20 of 30 off, single player 20 of 30 | 0 of 30, 0 of 30 |
+| The same cannon rounds, paid from a chest a hopper keeps filling | server 2 of 6 off, single player 3 of 6 | 2 of 6, 3 of 6 |
+| Bearings landed by a click while their motor runs, killed with that landing half on disk: which set off again | server 3 of 13, single player 2 of 15 | 0 of 11, 0 of 19 |
+
+"Off" is any item used more or less than the schematic costs. A chest that a hopper fills isn't covered: the cannon can only
+tell of a store once the game has written it as the hopper left it. The same goes for the first ten seconds or so after a
+player filled a chest.
+
+- **A deployer that lands with something set down in its cell** loses nothing: counted in both modes on main, once each. What
+  its filter refuses it throws out while it rides, as in Create. The script that reported the loss removed that first.
+- **An addon's fields from `block_entity_save_additional`** are lost at any landing, with no crash: a block that counts went from 123
+  to 0 in both modes. After a kill, `structures.nbt` put such a block back without its count (single player, once).
+  In `API_GAPS.md`.
+
+Rebased onto `544823e1`, the final build was played again in both modes: the cannon rounds
+counted above and three more with other moments (0 of 15 off in each mode, without the hopper), the kept world twice, one
+round of the 28 lines, one of the cut lines, and the bearings. Of ten belts cut the same way in two rounds nothing kept
+turning, on main either.
+
+Costs, on a machine with other work, so noisy: reading 41,000 saved shafts and their first tick took 156 and 168 ms (medians
+of 9), main 142 and 145 (engine, release build). A cannon beside a full 3x3x9 vault, the largest, spends about 2 ms more on a shot. Lines
+that nothing changed are written no more often than on main (24 lines, two openings a mode).
+
+Tests, each failing without its fix: `halves_of_a_line_from_two_moments_turn_with_their_motor`,
+`a_line_cut_before_it_is_read_stops_at_once`, `what_a_cannon_took_goes_to_disk_with_what_it_placed`,
+`a_bearing_a_click_landed_stays_as_its_motor_runs`. `a_payer_tells_all_it_did_or_nothing` tests the cannon's rule, and
+`a_line_driven_two_ways_in_one_column_breaks_as_it_loads` that Create's rule still holds within one column.
+
+**Review**, both modes, survival, 20 health. An ordinary world of main with 941 kinetic parts, opened ten times a mode: speeds, sources and overload as
+on main each time. Found and cured: a line whose motor was changed while its far chunks were unloaded took the new speed without Create's
+rules. A water wheel of 256 SU drove 576 SU, parts turned at -512 RPM, a second motor was turned backwards. Now the line stalls, the large cog
+breaks, the motor breaks or takes over. In one of two reloads a mode three plain shafts beside that cog went as well (main drops six); not traced. With the cure:
+28 torn lines, the kept world and 40 cut lines a mode, none wrong. Two cannons at one chest are still off after a kill, 3 of 3 rounds a mode, as on
+main (#1448). In 20,000 random engine worlds with columns unloading and no crash, 346 ended with a network's stress too high, 248 on main.
+Tests: `a_load_that_comes_back_to_a_weaker_motor_stalls_it`, `a_motor_that_comes_back_to_a_changed_line_takes_it_over_or_breaks`.
+
+Not played: belts over a border with halves from two moments (their rows in the script never differed on disk), a belt, clutch, gearshift or
+speed controller that changes while a column of its line is away, a cannon in the Nether or End, clockwork and windmill bearings, pistons, pulleys and
+gantries after a crash, the elevator contacts of #1267 (read only).
+
 ## Addon filter slots when a contraption lands (branch `fix/addon-slot-landing`), in game on Dev `814d486`
 
 An addon block's filter item was lost when a moving structure landed on another block of the same addon block, and when
