@@ -1221,11 +1221,18 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         v
     })
     .unwrap_or_default();
+    let mut told = TURNED.with_borrow_mut(|t| {
+        let here = t.extract_if(.., |(d, _)| *d == dim);
+        here.map(|(_, c)| c).collect::<Vec<_>>()
+    });
+    told.extend(&changed);
+    told.sort_unstable();
+    told.dedup();
+    for (players, seen) in nearby::by_watchers(lv, &told) {
+        send_belts(lv, &players, &seen);
+    }
     if !changed.is_empty() {
         arms_touched(dim, &[], &changed);
-        for (players, seen) in nearby::by_watchers(lv, &changed) {
-            send_belts(lv, &players, &seen);
-        }
         publish_belts(lv, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
@@ -1249,10 +1256,21 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
 }
 
 thread_local! {
+    /// Controllers of belts whose speed changed, by level: their clients are told where the items
+    /// are (`KineticBlockEntity.sendData` sends a belt whole).
+    static TURNED: std::cell::RefCell<std::collections::BTreeSet<(usize, [i32; 3])>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
     /// Belt segments whose block above changed (`BeltBlock.updateShape` from above), by level:
     /// their cover is looked at after the tick.
     static COVER_CHECKS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The block at `pos` turns at another speed.
+pub(super) fn speed_changed(dim: usize, pos: [i32; 3]) {
+    if with_world(|w| w.dims[dim].belts.contains_key(&pos)) == Some(true) {
+        TURNED.with_borrow_mut(|t| t.insert((dim, pos)));
+    }
 }
 
 /// The block above the belt segment at `pos` changed: its cover is looked at again.

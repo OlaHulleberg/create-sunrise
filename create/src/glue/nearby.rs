@@ -219,6 +219,22 @@ mod tests {
     }
 
     #[test]
+    fn a_running_press_is_told_again_as_its_speed_changes() {
+        apart(|s| {
+            set_press(HERE, true);
+            presses::tick_presses(&mut s.level());
+            assert_eq!(presses_told(s, NEAR), [(HERE, true)]);
+            presses::tick_presses(&mut s.level());
+            assert_eq!(presses_told(s, NEAR), []);
+            for system in SUBSYSTEMS {
+                system.speed_changed(&mut s.level(), HERE, 0.0);
+            }
+            presses::tick_presses(&mut s.level());
+            assert_eq!(presses_told(s, NEAR), [(HERE, true)]);
+        });
+    }
+
+    #[test]
     fn a_column_sent_to_a_player_is_told_whole_between_its_two_messages() {
         apart(|s| {
             set_press(HERE, true);

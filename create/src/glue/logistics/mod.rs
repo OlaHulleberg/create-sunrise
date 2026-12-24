@@ -171,6 +171,10 @@ const PARTS: [Block; 12] = [
 ];
 
 impl Subsystem for Logistics {
+    fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _speed: f32) {
+        belt::speed_changed(lv.dim, pos);
+    }
+
     fn write_entities(&self, lv: &mut ServerLevel<'_>) {
         depot::save_depots(lv);
         belt::save_belts(lv);

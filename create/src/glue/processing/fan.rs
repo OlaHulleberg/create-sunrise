@@ -33,9 +33,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::RwLock;
 
+/// Each column's fans' currents, as sent.
+type Currents = BTreeMap<[i32; 2], Vec<u8>>;
+
 thread_local! {
     /// Per level: the turning fans' currents as last told, by column.
-    static LAST_SENT: RefCell<HashMap<usize, BTreeMap<[i32; 2], Vec<u8>>>> =
+    static LAST_SENT: RefCell<HashMap<usize, Currents>> =
         RefCell::new(HashMap::new());
     static PARTICLE_RNG: RefCell<processing::Rng> = RefCell::new(processing::Rng::new(0xFA2));
     /// Other mods' air sources to ask again before their level's next tick, by level index: a
@@ -47,7 +50,7 @@ thread_local! {
 /// The turning fans and their currents (`AirCurrent`, which Create keeps on both sides in its
 /// block entity) of each column of the level that has any, as their clients push their own
 /// players and draw the air flow (`super::air`): the column, then its fans.
-fn currents(dim: usize) -> BTreeMap<[i32; 2], Vec<u8>> {
+fn currents(dim: usize) -> Currents {
     let mut columns: BTreeMap<[i32; 2], Vec<fan::Seen>> = BTreeMap::new();
     with_world(|w| {
         for (&pos, f) in &w.dims[dim].fans {

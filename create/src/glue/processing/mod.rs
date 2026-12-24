@@ -382,6 +382,19 @@ fn throw_out(
 pub struct Processing;
 
 impl Subsystem for Processing {
+    /// `KineticBlockEntity.sendData` sends a machine whole as its speed changes.
+    fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _speed: f32) {
+        with_world(|w| {
+            let d = &mut w.dims[lv.dim];
+            if d.presses.contains_key(&pos) {
+                d.press_changes.push(pos);
+            }
+            if d.deployers.contains_key(&pos) {
+                d.deployer_changes.push(pos);
+            }
+        });
+    }
+
     fn draw_carried(
         &self,
         host: &dyn crate::platform::ClientHost,
