@@ -346,7 +346,7 @@ impl ValueBoxPlacement {
         self
     }
 
-    fn placement(&self) -> Result<(), SettingsError> {
+    pub(super) fn placement(&self) -> Result<(), SettingsError> {
         if self.south_offset.iter().any(|v| !v.is_finite())
             || !self.scale.is_finite()
             || self.scale <= 0.0
@@ -356,7 +356,7 @@ impl ValueBoxPlacement {
         Ok(())
     }
 
-    fn slot(&self, side: Dir, query: &ValueQuery<'_>) -> [f64; 3] {
+    pub(super) fn slot(&self, side: Dir, query: &ValueQuery<'_>) -> [f64; 3] {
         let slot = create_engine::board::sided_offset(self.south_offset, side);
         match self
             .shift
@@ -368,7 +368,7 @@ impl ValueBoxPlacement {
         }
     }
 
-    fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
+    pub(super) fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
         self.side_active
             .is_none_or(|f| f(Direction::ALL[side as usize], query))
     }
@@ -793,12 +793,24 @@ pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
 
 fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
     crate::glue::addon_parts::is_forwarder(block)
-        || crate::glue::contraptions::hinge::is_registered_id(block)
-        || crate::glue::contraptions::hinge::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
+        || crate::glue::fluids::spouting::is_registered_id(block)
+        || has_shared_role(block, kind)
+}
+
+/// Whether `block` or its type `kind` has an addon role that needs the block entity to itself, or
+/// that takes the block's clicks.
+pub(super) fn has_entity_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
+    crate::glue::addon_parts::is_registered_id(block)
+        || crate::glue::addon_parts::has_type(kind)
+        || has_shared_role(block, kind)
+}
+
+fn has_shared_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
+    crate::glue::contraptions::hinge::is_registered_id(block)
+        || crate::glue::contraptions::hinge::has_type(kind)
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)
-        || crate::glue::fluids::spouting::is_registered_id(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::ropes::is_pulley_kind(kind)
         || crate::glue::contraptions::poles::is_registered(block)
@@ -853,7 +865,10 @@ pub fn register_scroll_value(
             id: block.to_owned(),
         });
     }
-    if has_other_role(block, kind) {
+    if has_other_role(block, kind)
+        || super::addon_filters::is_registered_id(block)
+        || super::addon_filters::has_type(kind)
+    {
         return Err(SettingsError::ConflictingRole {
             id: block.to_owned(),
         });

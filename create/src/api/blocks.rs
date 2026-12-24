@@ -262,7 +262,9 @@ pub fn acts_as_with(
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
         || crate::glue::interaction::addon_settings::is_registered_id(block)
+        || crate::glue::interaction::addon_filters::is_registered_id(block)
         || crate::glue::interaction::addon_settings::has_type(kind)
+        || crate::glue::interaction::addon_filters::has_type(kind)
         || crate::glue::logistics::belt_inputs::is_registered_id(block)
     {
         return Err(ActsAsError::AlreadyRegistered {
@@ -497,6 +499,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::trains::bogeys::is_registered_id(block)
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::interaction::addon_settings::is_registered_id(block)
+        || crate::glue::interaction::addon_filters::is_registered_id(block)
         || crate::glue::logistics::belt_inputs::is_registered_id(block)
 }
 
@@ -565,6 +568,7 @@ pub fn register_girder(
         || crate::glue::trains::bogeys::has_type(shaft)
         || crate::glue::trains::track_materials::has_type(shaft)
         || crate::glue::interaction::addon_settings::has_type(shaft)
+        || crate::glue::interaction::addon_filters::has_type(shaft)
     {
         return Err(FamilyError::ConflictingRole {
             id: encased.to_owned(),
@@ -757,6 +761,7 @@ pub fn register_rope_pulley(
         || crate::glue::trains::bogeys::has_type(kind)
         || crate::glue::trains::track_materials::has_type(kind)
         || crate::glue::interaction::addon_settings::has_type(kind)
+        || crate::glue::interaction::addon_filters::has_type(kind)
     {
         return Err(FamilyError::ConflictingRole {
             id: pulley.to_owned(),

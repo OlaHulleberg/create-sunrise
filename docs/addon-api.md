@@ -18,7 +18,7 @@ materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
-[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
+[settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -59,7 +59,7 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   goods (a link's `set_frequency`, `refresh` and virtual transmitters, `refresh` of a kinetic part or an edge point).
 - **Create hears of block changes made in such a callback only once it returned.** A cogwheel set there has no speed yet.
 - **The whole registration goes**, not only the callback that panicked: an arm point with its input, a fan type, a
-  display target, a link, a settings widget with its formatter. A display source is dropped for the block it panicked on.
+  display target, a link, a filter slot, a settings widget with its formatter. A display source is dropped for the block it panicked on.
   Registrations of another kind on the same block stay.
 - **What you answered before stands until the block is next asked:** a kinetic part goes on turning, a link sends its last
   signal and an edge point keeps its cost, until the block changes, is removed or loads again.
@@ -1127,7 +1127,8 @@ attributes are always false on a client.
 
 See [Addon filter matching](addon-filter.md) for the rules each filter type applies, fluids (deny lists
 and potion bottles), keeping a filter in a block entity, and the read-only limits: editing filter
-stacks, opening their menus and the settings widgets are not exposed.
+stacks and opening their menus are not exposed. The box a player puts a filter in is
+[§24](#24-filter-slots-createapifilter_slot).
 
 ---
 
@@ -1412,3 +1413,14 @@ machines put items into the block (`DirectBeltInputBehaviour`), through its `ITE
 (`with_insertion`). `only_insert_when` limits the sides, and `allowing_belt_funnels` has funnels on top become belt
 funnels, which `considered_occupied_when` holds back. An addon machine hands its own items on with `accepts`, `insert`
 and `export_to_belt_funnel`. See [Belts feeding an addon's block](addon-belt-input.md).
+
+---
+
+## 24. Filter slots (`create::api::filter_slot`)
+
+`filter_slot::register_filter_slot(r, "mymod:hopper", &kind, FilterSlotSpec::new(ValueBoxPlacement::centred()))` from
+`Hooks::register` on both sides gives a block the value box that takes a filter or a plain item (`FilteringBehaviour`),
+kept in its block entity of type `kind`. Create draws it, takes its clicks and pastes, prints it and drops its filter
+item. The machine asks `test`, `test_fluid` and `amount`. The spec adds a label, a predicate, an activity predicate, the
+amount board and a change callback. A block entity with an update tag of its own puts `synced_keys` in it. See [Filter
+slots](addon-filter-slot.md) for clicks, saved data, syncing and limits.

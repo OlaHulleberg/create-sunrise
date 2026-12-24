@@ -383,6 +383,11 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
         {
             super::addon_settings::fake_short_interact(&mut lv, player, pos, state, wrench, click);
         }
+    } else if let Some(hit) = super::addon_filters::server_hit(&*lv.host, lv.level, pos, side, aim)
+    {
+        if hit == super::addon_filters::Hit::Now {
+            super::addon_filters::click(&mut lv, player, pos, click.hand);
+        }
     } else {
         return Flow::Continue;
     }
@@ -557,6 +562,12 @@ pub(crate) fn settings_at(
     {
         // An addon's short click takes the wrench from the player's hand here, not `short`'s.
         return super::addon_settings::settings_at(lv, player, pos, pick, short.is_some());
+    }
+    if lv
+        .block_state(pos)
+        .is_some_and(|s| super::addon_filters::is_registered_state(&*lv.host, s))
+    {
+        return super::addon_filters::settings_at(lv, player, pos, pick, short.is_some());
     }
     let (block, inverted, facing) =
         with_world(|w| w.table.get(state).map(|(b, i)| (b, i.inverted, i.facing))).flatten()?;

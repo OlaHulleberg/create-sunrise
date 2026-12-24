@@ -24,6 +24,7 @@ pub mod contraptions;
 pub mod display;
 pub mod fan;
 pub mod filter;
+pub mod filter_slot;
 pub mod goggles;
 pub mod kinetics;
 pub mod links;
