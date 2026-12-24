@@ -200,6 +200,15 @@ pub(crate) fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) 
 /// creative too, where `give_stack` (as `/give`) would delete it. The stack has no other place to
 /// be, so what the player can't throw, as when a mod cancels the toss, falls where they stand.
 pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
+    use crate::glue::packages::entity;
+    if entity::too_big(&*host, &stack) {
+        let place = player.level(&*host).zip(player.entity().position(&*host));
+        if let Some((level, at)) = place {
+            entity::spawn(host, level, at, stack, [0.0; 3], None, None);
+        }
+        entity::tell_too_big(host, player);
+        return;
+    }
     for stack in crate::glue::logistics::items::full_stacks(host, &stack) {
         let Some(rest) = place_back(host, player, stack) else {
             continue;
