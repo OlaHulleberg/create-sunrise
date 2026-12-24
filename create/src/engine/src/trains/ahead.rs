@@ -10,7 +10,7 @@ use super::drawn::Stance;
 use super::geometry::{add, distance, length, mid, scale, sub, unit};
 use super::motion::{MOTION_UPDATE_TICKS, Pose, yaw_pitch};
 use super::navigation::{Control, follow};
-use super::train::{ACCELERATION, TrainOnTrack};
+use super::train::{ACCELERATION, SHORT_OF_SIGNAL, TrainOnTrack};
 use crate::bezier::Vec3;
 use crate::graph::{Graph, Point};
 use crate::network::Network;
@@ -192,7 +192,7 @@ impl TrainOnTrack {
         let mut end = End::Unknown;
         if let Some(nav) = &t.nav {
             // The signal was looked for before the train moved.
-            let signal = nav.signal.map(|d| d - 0.5 - speed.abs());
+            let signal = nav.signal.map(|d| d - SHORT_OF_SIGNAL - speed.abs());
             let stop = signal.unwrap_or(nav.distance).max(0.0);
             if stop <= left {
                 (left, end) = (stop, End::Stop);

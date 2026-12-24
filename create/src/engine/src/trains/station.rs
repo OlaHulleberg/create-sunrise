@@ -5,6 +5,7 @@
 use super::railway::Railway;
 use super::train::TrainOnTrack;
 use crate::network::Place;
+use std::collections::HashMap;
 
 /// `getImminentTrain`: a train this far (blocks) from its destination is not yet imminent.
 const IMMINENT_DISTANCE: f64 = 30.0;
@@ -35,6 +36,26 @@ impl Railway {
             .filter(|t| t.train.current_station() == Some(station))
     }
 
+    /// `getPresentTrain` of every station that has one, by its id.
+    pub(super) fn present_trains(&self) -> HashMap<Place, u32> {
+        let mut nearest: HashMap<Place, (f64, &TrainOnTrack)> = HashMap::new();
+        for t in &self.trains {
+            let nav = t.train.nav.as_ref();
+            let distance = nav.map_or(0.0, |n| n.distance);
+            for station in [nav.map(|n| n.station), t.train.current_station()] {
+                let Some(station) = station else { continue };
+                let best = nearest.entry(station).or_insert((distance, t));
+                if best.0 > distance {
+                    *best = (distance, t);
+                }
+            }
+        }
+        (nearest.into_iter())
+            .filter(|(s, (_, t))| t.train.current_station() == Some(*s))
+            .map(|(s, (_, t))| (s, t.id))
+            .collect()
+    }
+
     /// `GlobalStation.getImminentTrain`: the nearest train, if it stands at the station or is
     /// navigating and within 30 blocks of it.
     pub fn imminent_train(&self, station: Place) -> Option<&TrainOnTrack> {
@@ -53,11 +74,8 @@ impl Railway {
     /// (`StationBlockEntity.tick` notifies on a change of `trainPresent`, which the comparator
     /// reads).
     pub fn present_changes(&mut self) -> Vec<Place> {
-        let now: std::collections::HashSet<Place> = self
-            .stations
-            .keys()
-            .copied()
-            .filter(|s| self.present_train(*s).is_some())
+        let now: std::collections::HashSet<Place> = (self.present_trains().into_keys())
+            .filter(|s| self.stations.contains_key(s))
             .collect();
         let changed = now
             .symmetric_difference(&self.present_seen)
@@ -90,8 +108,11 @@ mod tests {
             distance,
             started_at: distance,
             path: Vec::new(),
+            route: Vec::new(),
             behind: false,
             signal: None,
+            cross: false,
+            at_signal: false,
             ticks_waiting: 0,
         }
     }
@@ -184,5 +205,37 @@ mod tests {
         r.trains[0].train.crash();
         assert_eq!(r.present_changes(), vec![station]);
         assert!(r.present_changes().is_empty());
+    }
+
+    #[test]
+    fn the_trains_present_everywhere_are_those_present_at_each_station() {
+        let mut r = straight(60);
+        let stations = [10, 20, 30].map(|x| at([x, 64, 1]));
+        for s in stations {
+            r.add_station(s);
+        }
+        r.ensure(std::iter::once((0, &Curves::default())));
+        for x in [5, 25, 45] {
+            assemble(&mut r, &[[x, 64, 0]], [1.0, 0.0, 0.0]);
+        }
+        let mut rng = crate::processing::Rng::new(7);
+        let mut present = 0;
+        for _ in 0..500 {
+            for t in &mut r.trains {
+                let mut pick = || match (rng.next_float() * 4.0) as usize {
+                    3 => None,
+                    i => Some(stations[i]),
+                };
+                t.train.at_station = pick();
+                t.train.nav = pick().map(|s| heading_for(s, f64::from(s.pos[0] / 20)));
+                t.train.bound = pick().is_some();
+            }
+            let all = r.present_trains();
+            for s in stations {
+                assert_eq!(all.get(&s).copied(), r.present_train(s).map(|t| t.id));
+            }
+            present += all.len();
+        }
+        assert!(present > 100);
     }
 }

@@ -515,6 +515,14 @@ impl Entry {
         )
     }
 
+    /// Whether a condition of group `col` can be taken off: the last one of a station stays
+    /// (`ScheduleScreen.action`); an entry that waits for none needs none.
+    pub fn can_remove_condition(&self, col: usize) -> bool {
+        !self.instruction.supports_conditions()
+            || self.conditions.len() > 1
+            || self.conditions.get(col).is_some_and(|g| g.len() > 1)
+    }
+
     /// A station entry (`DestinationInstruction`).
     pub fn station(filter: &str, conditions: Vec<Vec<Condition>>) -> Entry {
         Entry {
@@ -528,6 +536,44 @@ impl Schedule {
     /// Every opaque addon part across all entries.
     pub fn addon_parts(&self) -> impl Iterator<Item = &Part> {
         self.entries.iter().flat_map(Entry::addon_parts)
+    }
+
+    /// Whether a client may have made `edited` of this schedule: every unknown part it holds is one
+    /// of these, still an instruction or still a condition, none twice, and all that are gone are in
+    /// `removed`, those the player took off. `read` is what a part says, whatever its bytes.
+    pub fn may_become<T: Eq + std::hash::Hash>(
+        &self,
+        edited: &Schedule,
+        removed: &[Part],
+        read: impl Fn(&Part) -> T,
+    ) -> bool {
+        let key = |p: &Part| (p.raw_kind, read(p));
+        // How many there are of each: instructions, conditions.
+        let mut left: std::collections::HashMap<_, [usize; 2]> = Default::default();
+        for (kind, p) in self.kinds_of_parts() {
+            left.entry(key(p)).or_default()[kind] += 1;
+        }
+        let mut take = |p: &Part, kinds: &[usize]| {
+            let Some(n) = left.get_mut(&key(p)) else {
+                return false;
+            };
+            let Some(&kind) = kinds.iter().find(|&&k| n[k] > 0) else {
+                return false;
+            };
+            n[kind] -= 1;
+            true
+        };
+        edited.kinds_of_parts().all(|(kind, p)| take(p, &[kind]))
+            && removed.iter().all(|p| take(p, &[0, 1]))
+            && left.values().all(|n| *n == [0, 0])
+    }
+
+    /// Every unknown part: 0 with an instruction, 1 with a condition.
+    fn kinds_of_parts(&self) -> impl Iterator<Item = (usize, &Part)> {
+        self.entries.iter().flat_map(|e| {
+            let conditions = e.conditions.iter().flatten().filter_map(Condition::addon);
+            (e.instruction.addon().into_iter().map(|p| (0, p))).chain(conditions.map(|p| (1, p)))
+        })
     }
 
     /// The condition at `place` (its entry, column and row) takes `stacks` in its ghost slots;
@@ -639,6 +685,8 @@ pub struct Runtime {
     pub cooldown: i32,
     /// Per condition group: how many of its conditions are met, and the current one's ticks.
     pub progress: Vec<(usize, i32)>,
+    /// `CurrentDisplay`: what the first group's cargo threshold last counted, for display links.
+    pub counted: Option<i32>,
     pub ticks_in_transit: i32,
     /// `currentTitle`: set by a title instruction.
     pub title: String,
@@ -997,6 +1045,7 @@ impl Runtime {
                     Order::Nothing
                 }
                 Some((_, false)) => {
+                    self.state = State::PreTransit;
                     self.current += 1;
                     Order::Nothing
                 }
@@ -1007,16 +1056,19 @@ impl Runtime {
                 Some((stations, _)) if !stations.is_empty() => Order::NavigateTo(stations.clone()),
                 _ => {
                     self.no_path();
+                    self.state = State::PreTransit;
                     self.current += 1;
                     Order::Nothing
                 }
             },
             Instruction::Rename(title) => {
                 self.title.clone_from(title);
+                self.state = State::PreTransit;
                 self.current += 1;
                 Order::Nothing
             }
             Instruction::Throttle(p) => {
+                self.state = State::PreTransit;
                 self.current += 1;
                 Order::Throttle(*p)
             }
@@ -1062,6 +1114,7 @@ impl Runtime {
         }
         self.state = State::PostTransit;
         self.progress.clear();
+        self.counted = None;
         self.display_update = true;
         // The transit time measured, averaged with the last one.
         if self.ticks_in_transit > 0
@@ -1108,6 +1161,7 @@ impl Runtime {
         }
         if self.progress.len() != entry.conditions.len() {
             self.progress = vec![(0, 0); entry.conditions.len()];
+            self.counted = None;
         }
         for (g, (group, (done, time))) in entry
             .conditions
@@ -1178,6 +1232,10 @@ impl Runtime {
                     };
                     let looked = *time % LAZY == 0;
                     let met = looked && op.test(measure, threshold.wrapping_mul(unit));
+                    if first && looked && self.counted != Some(measure / unit) {
+                        self.counted = Some(measure / unit);
+                        self.display_update = true;
+                    }
                     if !met {
                         *time = if looked { 1 } else { time.saturating_add(1) };
                     }
@@ -1199,7 +1257,10 @@ impl Runtime {
             if met {
                 *done += 1;
                 *time = 0;
-                self.display_update |= first;
+                if first {
+                    self.counted = None;
+                    self.display_update = true;
+                }
             }
         }
     }
@@ -1572,6 +1633,57 @@ mod tests {
         r.tick(&s, false, idle(0), &at(11, 3000));
         r.tick(&s, false, idle(0), &none());
         assert_eq!(r.current, 1);
+    }
+
+    #[test]
+    fn only_a_stations_last_condition_cannot_be_taken_off() {
+        let unknown = || Condition::Addon(Part::new("mymod:wait", Vec::new()));
+        let mut e = Entry::station("A", vec![vec![unknown()]]);
+        assert!(!e.can_remove_condition(0));
+        e.instruction = Instruction::Rename("Express".into());
+        assert!(e.can_remove_condition(0), "it waits for none");
+        e.instruction = Instruction::Destination("A".into());
+        e.conditions[0].push(Condition::Powered);
+        assert!(e.can_remove_condition(0));
+        e.conditions = vec![vec![unknown()], vec![Condition::Powered]];
+        assert!(e.can_remove_condition(1));
+    }
+
+    #[test]
+    fn a_cargo_threshold_keeps_what_it_last_counted_for_display_links() {
+        let threshold = Condition::ItemThreshold {
+            op: Op::Greater,
+            threshold: 10,
+            stacks: false,
+            item: Stack::new(),
+        };
+        let mut s = Schedule {
+            entries: vec![Entry::station(
+                "A",
+                vec![vec![threshold, Condition::Powered]],
+            )],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        s.entries.push(Entry::station("B", Vec::new()));
+        let mut r = Runtime::new();
+        r.tick(&s, false, idle(0), &none());
+        r.already_there(&s);
+        let look = |r: &mut Runtime, items| {
+            r.display_update = false;
+            let probes = Probes {
+                measures: vec![((0, 0), items)],
+                ..Probes::default()
+            };
+            for _ in 0..20 {
+                r.tick(&s, false, idle(0), &probes);
+            }
+            (r.counted, r.display_update)
+        };
+        assert_eq!(look(&mut r, 5), (Some(5), true));
+        assert_eq!(look(&mut r, 5), (Some(5), false), "nothing new to show");
+        assert_eq!(look(&mut r, 7), (Some(7), true));
+        assert_eq!(look(&mut r, 11), (None, true), "on to the next condition");
     }
 
     #[test]

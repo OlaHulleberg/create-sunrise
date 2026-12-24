@@ -9,6 +9,44 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains share a line, reroute and keep what they hold (branch `fix/railway-small`), in game on Dev `814d486`
+
+The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). One difference, on purpose: a
+train that looks for another way at a cross signal keeps its place, where Create puts it at the back.
+
+Played in survival at 20 health, in single player and on a dedicated server with a joined client, main `bfcd6b00` beside
+it (main / this branch; the same in both modes unless two are given):
+
+| Case | main | here |
+| --- | --- | --- |
+| four trains on schedules, a single line of 200 blocks between two fans of three sidings, cross signals out and entry signals in, 12,000 ticks: trips per train | 20, 20, 0, 0 | 10, 10, 10, 10 |
+| longest any of them stood | 600 s | 37 s |
+| the same world reopened four times, twice after a `kill -9` | some trains pick another station | each goes on to its own |
+| a player breaks one of the two exit signals a train holds, another train waiting | stands at the junction | arrives |
+| holding the controls, then moved 25 blocks: can walk | no | yes |
+| the same, train unloaded | no | yes |
+| moved 300 blocks | no in single player, yes on the server | yes |
+| moved to the Nether, killed, train taken apart | yes | yes |
+| display link on a station, train waiting for more than 10 items | empty | `Cargo: 4/11 Items` |
+| waterlogged bogey, size changed by clicks | dry | wet |
+| refused schedule edit, a station's blocked schedule clicked, right-click on the only unknown condition of a Rename or Throttle | nothing told, told without the station, stays | told, told, goes |
+
+No collision, and no train was lost. A mob as conductor with a blocked schedule, a blocked train driven by hand and an
+addon reading `schedule::entries` of a blocked schedule work on both. The world was made and saved by main, so an older
+save was opened each time.
+
+`every_train_gets_its_turn_on_a_single_line` runs that yard for 36,000 ticks. Cost of a railway tick in the engine, on a connected
+mesh of lanes (noisy machine, two runs of main and of this branch): 100 trains 1.21 and 1.12 ms against 1.08 and 1.08; 400
+trains 19.1 and 19.6 ms against 17.4 and 16.9.
+
+Checking a schedule edit with every unknown part in another place: 1,000 parts 339 ms on main and 2 ms here, 2,500 parts 2.1 s and 6 ms; with nothing moved both take under 5 ms.
+
+Not played: the arrival tune and the train's loops by ear (tests only), a ring of cross signals, trains through portals,
+railways of 100 and 400 trains in a real world. The fuzzer has no trains; it was not run against a server.
+
+Checks on the final code, on top of #1453 (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1949 + 9, engine
+2220 + 1, data 77, fuzz 173 + 1. The game was played before that rebase. Nineteen faults were put in one at a time; each fails a test.
+
 ## Lines, cannons and bearings after a crash (branch `fix/after-crash`, #1387, #1437, #1417, #1407, #1267, #1405), in game on Dev `814d486`
 
 Played in survival with 20 health and no effects, in single player and on a dedicated server with a joined client, killed
