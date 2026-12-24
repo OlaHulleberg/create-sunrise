@@ -593,6 +593,15 @@ pub(super) fn result(host: &dyn ReloadContext, json: &Value) -> Read<ItemStack> 
         .ok_or_else(|| forms::no_result(host, json))
 }
 
+/// The item a result names, none for one this game lacks (`ProcessingOutput.CODEC`).
+fn made_of(host: &dyn ReloadContext, json: &Value) -> Read<Option<String>> {
+    match result(host, json) {
+        Ok(stack) => Ok(Some(stack_name(host, &stack))),
+        Err(LeftOut::Missing(_)) => Ok(None),
+        Err(why) => Err(why),
+    }
+}
+
 fn output(host: &dyn ReloadContext, o: &Value) -> Read<Output> {
     let stack = result(host, o)?;
     Ok(Output {
@@ -810,6 +819,13 @@ fn fluid_named(json: &Value) -> Read<tank::Fluid> {
         return tank::Potion::of(potion, bottle)
             .map(tank::Fluid::Potion)
             .ok_or_else(|| LeftOut::Missing(format!("no potion \"{potion}\"")));
+    }
+    if json["components"]
+        .as_object()
+        .is_some_and(|c| !c.is_empty())
+    {
+        let why = format!("a fluid's `components` are only read for a potion: {json}");
+        return Err(LeftOut::Refused(why));
     }
     tank::Fluid::of_registry_id(&id).ok_or_else(unknown)
 }
@@ -1089,8 +1105,9 @@ fn emptying_of(host: &dyn ReloadContext, json: &Value) -> Read<Vec<(String, drai
     let leftover = results
         .iter()
         .find(|o| !forms::is_fluid_result(o))
-        .map(|o| result(host, o).map(|s| stack_name(host, &s)))
-        .transpose()?;
+        .map(|o| made_of(host, o))
+        .transpose()?
+        .flatten();
     let emptying = drain::Emptying {
         fluid,
         amount,
@@ -1240,7 +1257,7 @@ impl StepReader for OnServer<'_> {
         recipe_ingredient(self.0, json).map(Some)
     }
     fn made(&self, json: &Value) -> Read<Option<String>> {
-        Ok(Some(stack_name(self.0, &result(self.0, json)?)))
+        made_of(self.0, json)
     }
 }
 
@@ -2051,6 +2068,12 @@ mod tests {
                 files.push(("both", file(vec![single.clone(), both.clone()])));
                 let bad = [
                     (
+                        "bad_components",
+                        json!({"type": "neoforge:components", "fluids": "minecraft:water",
+                               "components": {"minecraft:custom_data": {"a": 1}}}),
+                        "only read for a potion",
+                    ),
+                    (
                         "bad_old",
                         json!({"type": "fluid_tag", "fluid_tag": "test:teas"}),
                         "has no `amount`",
@@ -2067,7 +2090,10 @@ mod tests {
                 );
                 files.push((
                     "bad_type",
-                    file(vec![single.clone(), json!({"type": "test:odd", "x": 1})]),
+                    file(vec![
+                        single.clone(),
+                        json!({"type": "neoforge:odd", "x": 1}),
+                    ]),
                 ));
                 let refused = |id: &str,
                                left: &std::collections::BTreeMap<String, LeftOut>,
@@ -2095,8 +2121,8 @@ mod tests {
                 for (id, _, why) in &bad {
                     refused(id, &left, why);
                 }
-                refused("bad_type", &left, "`test:odd`");
-                assert_eq!(left.len(), 3);
+                refused("bad_type", &left, "`neoforge:odd`");
+                assert_eq!(left.len(), 4);
 
                 s.set_recipes("create:mixing", &files);
                 forms::begin();
@@ -2113,7 +2139,7 @@ mod tests {
                     vec![(water, 1000)],
                 ));
                 assert_eq!(mixed, want);
-                assert_eq!(forms::take_left().len(), 3);
+                assert_eq!(forms::take_left().len(), 4);
 
                 // A step's: the amount left out, and one that can't be read leaves the file out.
                 let assembly = |fluid: &Value| {
@@ -2124,7 +2150,7 @@ mod tests {
                 };
                 let (read, _) = read_assembly(&s, "x", &assembly(&single)).unwrap();
                 assert_eq!(read.steps[0].fluid, Some((water.key(), 1000)));
-                assert!(read_assembly(&s, "x", &assembly(&bad[0].1)).is_err());
+                assert!(read_assembly(&s, "x", &assembly(&bad[1].1)).is_err());
 
                 // What this game lacks is told from what is written wrong.
                 s.missing_items.insert("mod:gone".into());
@@ -2135,6 +2161,13 @@ mod tests {
                         json!({"ingredients": [CUP], "results": [{"id": "mod:gone"}]}),
                     )],
                 );
+                // Java makes nothing of a result that isn't there (`ProcessingOutput.CODEC`).
+                let water = json!({"id": "minecraft:water", "amount": 250});
+                let drained = json!({"ingredients": [CUP], "results": [{"id": "mod:gone"}, water]});
+                assert_eq!(emptying_of(&s, &drained).unwrap()[0].1.leftover, None);
+                let mut made = assembly(&single);
+                made["sequence"][0]["results"] = json!([{"id": "mod:gone"}]);
+                assert_eq!(read_assembly(&s, "x", &made).unwrap().0.steps[0].made, None);
                 forms::begin();
                 assert!(read_book(&s, "create:milling").is_empty());
                 assert_eq!(
@@ -2193,6 +2226,12 @@ mod tests {
                         "strict {strict}"
                     );
                 }
+                let mut whole = file(false);
+                whole["ingredients"][0]["components"] = json!({"minecraft:damage": 0});
+                s.set_recipes("create:filling", &[("fill", whole)]);
+                forms::begin();
+                let asked = forms::asked_of(&s, &more);
+                assert!(!spout::fillable(&asked, &read_filling(&s)), "a damaged one");
                 s.set_recipes("create:mixing", &[("mix", file(false))]);
                 forms::begin();
                 assert!(read_basin(&s, "create:mixing").is_empty());

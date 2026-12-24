@@ -491,7 +491,7 @@ fn destroy(host: &mut dyn ServerHost, e: EntityRef, stack: &ItemStack) {
         let centre: [f64; 3] = std::array::from_fn(|i| (b[i] + b[i + 3]) / 2.0);
         let draws: [f32; 3] = std::array::from_fn(|_| random(host, level));
         let (from, motion) = pe::crumb(centre, draws);
-        let options = ParticleOptions::item_stack(*key, stack.clone());
+        let options = ParticleOptions::item_stack(*key, looks_of(&*host, stack));
         let _ = level.send_particles(host, &options, None, from, motion, 1.0, 0);
     }
     pop_sound(host, level, block_pos(at));
@@ -1342,6 +1342,15 @@ pub(crate) fn too_big(host: &dyn Host, stack: &ItemStack) -> bool {
     })
 }
 
+/// `stack` as clients are sent it to look at, without its megabytes ([`Boxed::shown`]).
+fn looks_of(host: &dyn Host, stack: &ItemStack) -> ItemStack {
+    let shown = stack.to_nbt(host).and_then(|mut nbt| {
+        names::cut(&mut nbt, names::SHOWN_BYTES);
+        ItemStack::from_nbt(host, &nbt)
+    });
+    shown.unwrap_or_else(|| ItemStack::of(stack.item()))
+}
+
 /// Says why a [`too_big`] package isn't handed over.
 pub(crate) fn tell_too_big(host: &mut dyn ServerHost, player: PlayerRef) {
     let line = Text::translate(crate::glue::lang::PACKAGE_TOO_BIG, Vec::new());
@@ -1697,6 +1706,9 @@ mod tests {
                 };
                 assert!(shown.contains_key(&"minecraft:item_model".into()));
                 assert_eq!(boxed.saved, saved);
+                let crumb = looks_of(&s, &ItemStack::from_nbt(&s, &saved).unwrap());
+                let bytes = Tag::Compound(crumb.to_nbt(&s).unwrap()).to_network_bytes();
+                assert!(bytes.unwrap().len() <= names::SHOWN_BYTES);
             },
         );
     }

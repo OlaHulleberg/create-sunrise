@@ -174,6 +174,9 @@ where
                 Some(all) => union(host, all, name, asks),
                 None => refused("a `neoforge:compound` ingredient has no `children`"),
             },
+            Some(kind) if !kind.starts_with("neoforge:") => {
+                missing(format!("no ingredient type \"{kind}\""))
+            }
             Some(kind) => refused(format!("the ingredient type `{kind}` isn't read")),
         },
         _ => refused(format!("{json} isn't an ingredient")),
@@ -243,6 +246,9 @@ where
     H: RecipesHost + KeysHost + BlockStatesHost + TagsHost + ?Sized,
 {
     let strict = json["strict"].as_bool().unwrap_or(false);
+    if !json["components"].is_object() {
+        return refused("a `neoforge:components` ingredient has no `components`");
+    }
     items(host, &json["items"], name, Components::Refused)?
         .into_iter()
         .map(|item| {
@@ -254,9 +260,14 @@ where
             let Ok(Some(stack)) = host.recipe_result(&stack.to_string()) else {
                 return refused(format!("the components {} aren't read", json["components"]));
             };
+            let mut components = components_of(&stack);
+            // One asked to be undamaged.
+            if !strict && let Some(damage) = stack.damage_component() {
+                components.insert("minecraft:damage".into(), Tag::Int(damage as i32));
+            }
             let test = ItemTest {
                 item: item.clone(),
-                components: components_of(&stack),
+                components,
                 strict,
             };
             Ok(TESTS.with_borrow_mut(|tests| {
