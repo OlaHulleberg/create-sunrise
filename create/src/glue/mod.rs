@@ -261,7 +261,13 @@ thread_local! {
     /// The subsystems that took what stood at a cell as gone when a structure landed there
     /// (`Subsystem::broken_for_landing`), by level and cell, until the notice of it.
     static BROKEN: RefCell<Broken> = RefCell::new(HashMap::new());
+    /// The states blocks had before another of the same block since the level's last pass, by level
+    /// and cell, with that one.
+    static TURNED: RefCell<Turned> = RefCell::new(HashMap::new());
 }
+
+/// By level and cell, a block's state before and after.
+type Turned = HashMap<(usize, [i32; 3]), (u32, u32)>;
 
 /// By level and cell, subsystems by their place in [`SUBSYSTEMS`].
 type Broken = HashMap<(usize, [i32; 3]), Vec<usize>>;
@@ -284,6 +290,7 @@ pub(crate) fn broken_for_landing(lv: &mut server::ServerLevel<'_>, pos: [i32; 3]
 pub fn settle_unheard(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     BROKEN.with_borrow_mut(|b| b.retain(|(d, _), _| *d != dim));
+    TURNED.with_borrow_mut(|t| t.retain(|(d, _), _| *d != dim));
     for (pos, has) in kinetics::take_written_now(dim) {
         if let Some(now) = lv.block_state(pos).map(states::id_or_none)
             && now != has
@@ -304,6 +311,10 @@ pub fn block_changed(
     flags: crate::platform::BlockUpdateFlags,
 ) {
     let took = BROKEN.with_borrow_mut(|b| b.remove(&(dim, pos)));
+    let block = |id| states::state(id).map(crate::platform::BlockState::block);
+    if old != new && block(old).is_some() && block(old) == block(new) {
+        TURNED.with_borrow_mut(|t| t.insert((dim, pos), (old, new)));
+    }
     if let Some(has) = kinetics::written_now(dim, pos, old)
         && has != new
     {
@@ -340,14 +351,22 @@ pub(crate) fn empties(
             || !decor::drops_by_itself(was))
 }
 
-/// A block entity with data took the place of the one at `pos`, whose block has the same `state`:
-/// the host tells no change. The old one goes as `/setblock` takes it, before the new one's data is
-/// read.
+/// A block entity with data took the place of the one at `pos`, whose block has `state` now: where
+/// it had that before the host tells no change, else one of the state alone. The old one goes as it
+/// stood, as `/setblock` takes it, before the new one's data is read.
 pub fn entity_replaced(dim: usize, pos: [i32; 3], state: u32) {
     let cleared = crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS
         | crate::platform::BlockUpdateFlags::KNOWN_SHAPE;
     world::with_world(|w| w.belt_copied_over(dim, pos));
-    tell_change(dim, pos, state, 0, cleared, None);
+    let turned = TURNED.with_borrow_mut(|t| t.remove(&(dim, pos)));
+    let was = match turned {
+        Some((was, is)) if is == state => {
+            tell_change(dim, pos, state, was, server::update_all(), None);
+            was
+        }
+        _ => state,
+    };
+    tell_change(dim, pos, was, 0, cleared, None);
     tell_change(dim, pos, 0, state, server::update_all(), None);
 }
 
@@ -637,6 +656,7 @@ pub fn forget_columns() {
     told::forget();
     entityless::forget();
     BROKEN.with_borrow_mut(HashMap::clear);
+    TURNED.with_borrow_mut(HashMap::clear);
     kinetics::forget_all_written();
 }
 
