@@ -369,7 +369,17 @@ impl Kinetics {
                 ticked = true;
                 self.set_network(id, net);
                 self.change_speed_from(id, before, given);
-                self.networks.mark_entity_dirty(id, &self.nodes);
+                // It attaches again, for the speed limit.
+                self.nodes[id as usize].state.update_speed = true;
+                self.dirty.push(id);
+            }
+            // The totals have it at its new speed, and what generates looks whether it is faster
+            // or driven against its direction, as after any other change.
+            self.networks.mark_entity_dirty(id, &self.nodes);
+            let n = &mut self.nodes[id as usize];
+            if n.part.generated != 0.0 {
+                n.state.reactivate_source = true;
+                self.scheduler.reactivate_later(self.now, id, n.stamp);
             }
             self.mark_changed(id);
             let pos = self.nodes[id as usize].pos;

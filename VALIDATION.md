@@ -47,8 +47,17 @@ Tests, each failing without its fix: `halves_of_a_line_from_two_moments_turn_wit
 `a_bearing_a_click_landed_stays_as_its_motor_runs`. `a_payer_tells_all_it_did_or_nothing` tests the cannon's rule, and
 `a_line_driven_two_ways_in_one_column_breaks_as_it_loads` that Create's rule still holds within one column.
 
-Not played: belts over a border with halves from two moments (their rows in the script never differed on disk), a cannon in
-the Nether or End, the elevator contacts of #1267 (read only).
+**Review**, both modes, survival, 20 health. An ordinary world of main with 941 kinetic parts, opened ten times a mode: speeds, sources and overload as
+on main each time. Found and cured: a line whose motor was changed while its far chunks were unloaded took the new speed without Create's
+rules. A water wheel of 256 SU drove 576 SU, parts turned at -512 RPM, a second motor was turned backwards. Now the line stalls, the large cog
+breaks, the motor breaks or takes over. In one of two reloads a mode three plain shafts beside that cog went as well (main drops six); not traced. With the cure:
+28 torn lines, the kept world and 40 cut lines a mode, none wrong. Two cannons at one chest are still off after a kill, 3 of 3 rounds a mode, as on
+main (#1448). In 20,000 random engine worlds with columns unloading and no crash, 346 ended with a network's stress too high, 248 on main.
+Tests: `a_load_that_comes_back_to_a_weaker_motor_stalls_it`, `a_motor_that_comes_back_to_a_changed_line_takes_it_over_or_breaks`.
+
+Not played: belts over a border with halves from two moments (their rows in the script never differed on disk), a belt, clutch, gearshift or
+speed controller that changes while a column of its line is away, a cannon in the Nether or End, clockwork and windmill bearings, pistons, pulleys and
+gantries after a crash, the elevator contacts of #1267 (read only).
 
 ## Addon filter slots when a contraption lands (branch `fix/addon-slot-landing`), in game on Dev `814d486`
 

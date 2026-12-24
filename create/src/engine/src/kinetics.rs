@@ -1779,6 +1779,13 @@ impl Kinetics {
             }
             let network = self.networks.get_or_create_network_for(Some(net));
             network.add_silently(id, &mut self.nodes, state.last_capacity, state.last_stress);
+            // One that took its source's speed ([`Kinetics::join_moments`]) may leave the totals as
+            // they are, and then nobody tells it of them.
+            if self.networks.take_entity_dirty(id, &self.nodes) {
+                let (stress, capacity, size) = self.networks.figures(Some(net));
+                self.update_from_network(id, capacity, stress, size);
+                self.networks.mark_entity_dirty(id, &self.nodes);
+            }
         }
     }
 
@@ -2714,6 +2721,87 @@ mod tests {
                     assert_eq!(k.flicker_score([17, 0, 0]), 0, "{why}");
                 }
             }
+        }
+    }
+
+    /// A line from the motor at 2, whose far columns 1 and 2 are read back after it changed to
+    /// `then`; `last` is at the far end.
+    fn motor_changed_while_away(first: Part, then: Part, last: Part, order: [i32; 2]) -> Kinetics {
+        let mut k = Kinetics::new();
+        let run = |k: &mut Kinetics, ticks: u32| {
+            for _ in 0..ticks {
+                k.advance();
+                k.solve(&mut Vec::new());
+            }
+        };
+        (0..3).for_each(|c| k.column_loaded(c, 0));
+        k.set([2, 0, 0], first);
+        for x in 3..41 {
+            k.set([x, 0, 0], Part::shaft(Axis::X));
+        }
+        run(&mut k, 5);
+        k.set([41, 0, 0], last);
+        run(&mut k, 130);
+        let parts = |c: i32| (3..42).filter(move |x| x >> 4 == c);
+        let saved: HashMap<i32, _> = (16..42)
+            .map(|x| (x, k.saved_state([x, 0, 0]).unwrap()))
+            .collect();
+        for c in [1, 2] {
+            parts(c).for_each(|x| k.unload([x, 0, 0]));
+            k.column_unloaded(c, 0);
+        }
+        k.remove([2, 0, 0]);
+        run(&mut k, 3);
+        k.set([2, 0, 0], then);
+        run(&mut k, 130);
+        for c in order {
+            k.column_loaded(c, 0);
+            for x in parts(c) {
+                let part = if x == 41 { last } else { Part::shaft(Axis::X) };
+                k.set([x, 0, 0], part);
+                assert!(k.restore_state([x, 0, 0], saved[&x]));
+            }
+            run(&mut k, 3);
+        }
+        run(&mut k, 130);
+        k
+    }
+
+    /// What comes back to a line at another speed counts for its stress, and all of it stalls.
+    #[test]
+    fn a_load_that_comes_back_to_a_weaker_motor_stalls_it() {
+        let load = Part {
+            impact: 80.0,
+            ..Part::shaft(Axis::X)
+        };
+        for order in [[1, 2], [2, 1]] {
+            let k = motor_changed_while_away(
+                motor(Dir::East, 64.0),
+                motor(Dir::East, -8.0),
+                load,
+                order,
+            );
+            for x in 2..42 {
+                assert_eq!(k.speed([x, 0, 0]), Some(0.0), "{x} {order:?}");
+            }
+            assert_eq!(k.network_totals([2, 0, 0]), Some((640.0, 512.0)));
+        }
+    }
+
+    /// A second motor on a line that comes back slower or turned round does as when it is there.
+    #[test]
+    fn a_motor_that_comes_back_to_a_changed_line_takes_it_over_or_breaks() {
+        for order in [[1, 2], [2, 1]] {
+            let end = motor(Dir::West, -32.0);
+            let with = |rpm| {
+                motor_changed_while_away(motor(Dir::East, 64.0), motor(Dir::East, rpm), end, order)
+            };
+            let (slow, turned) = (with(8.0), with(-64.0));
+            for x in 2..42 {
+                assert_eq!(slow.speed([x, 0, 0]), Some(32.0), "{x} {order:?}");
+            }
+            assert_eq!(turned.speed([41, 0, 0]), None);
+            assert_eq!(turned.speed([40, 0, 0]), Some(-64.0));
         }
     }
 

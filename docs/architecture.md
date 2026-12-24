@@ -141,8 +141,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    gathered, and a crash finds what the game wrote. Item frames and other entities a schematic has are in the entities'
    files, so they aren't covered.
    Kinetic parts keep their speed in their own columns. Two columns that load from different moments can disagree about a
-   line. The engine then takes the speed of the side its source is on, and breaks nothing (`join_moments` in
-   `engine/src/kinetics/propagation.rs`). Create's rules, which break a part, hold between parts of one moment. A
+   line. The engine then takes the speed of the side its source is on (`join_moments` in
+   `engine/src/kinetics/propagation.rs`), and stress, the speed limit and other motors on it count as after any change. Create's rules, which break a part, hold between parts of one moment. A
    kinetic part that goes before the engine has read its column tells its neighbours over the border too (`gone_unread`).
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, and the whole log goes in it: the train with its cargo, and the cells it took or gave
