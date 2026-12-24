@@ -26,10 +26,12 @@ pub enum Store {
     Basin,
     /// A spout's `SmartFluidTankBehaviour`.
     Spout,
-    /// An item drain's `internalTank` (its stack is no handler's to write).
+    /// An item drain's `internalTank` and `heldItem`.
     Drain,
     /// A hose pulley's `internalTank`, drainer and filler.
     Hose,
+    /// A brass tunnel's `stackToDistribute` and how far handing it out is (its slot is the host's).
+    Tunnel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,8 +48,12 @@ pub(crate) enum Image {
     Tank(crate::tank::Tank, Option<u32>),
     Basin(crate::basin::Tanks),
     Spout(Option<(crate::tank::Fluid, u32)>),
-    Drain(Option<(crate::tank::Fluid, u32)>),
+    Drain(
+        Option<(crate::tank::Fluid, u32)>,
+        Option<crate::drain::Held>,
+    ),
     Hose(HoseImage),
+    Tunnel(crate::tunnel::Brass),
 }
 
 /// A hose pulley as a transaction found it; two are the same when what is saved and drawn of
@@ -93,12 +99,16 @@ impl CreateWorld {
             Store::Basin => (self.block_at(dim, pos) == Some(Block::Basin))
                 .then(|| Image::Basin(d.basin_fluids.get(&pos).copied().unwrap_or_default())),
             Store::Spout => d.spouts.get(&pos).map(|s| Image::Spout(s.fluid)),
-            Store::Drain => d.drains.get(&pos).map(|s| Image::Drain(s.fluid)),
+            Store::Drain => d
+                .drains
+                .get(&pos)
+                .map(|s| Image::Drain(s.fluid, s.held.clone())),
             Store::Hose => d
                 .plumbing
                 .hoses
                 .get(&pos)
                 .map(|h| Image::Hose(HoseImage(Box::new(h.clone())))),
+            Store::Tunnel => d.brass.get(&pos).cloned().map(Image::Tunnel),
         }
     }
 
@@ -209,14 +219,23 @@ impl CreateWorld {
                     s.fluid = t;
                 }
             }
-            Image::Drain(t) => {
+            Image::Drain(t, held) => {
                 if let Some(s) = d.drains.get_mut(&pos) {
                     s.fluid = t;
+                    s.held = held;
+                } else if d.drain_drops.iter().any(|(p, ..)| *p == pos) {
+                    d.drain_drops.retain(|(p, ..)| *p != pos);
+                    d.drain_drops.extend(held.map(|h| (pos, h.item, h.count)));
                 }
             }
             Image::Hose(h) => {
                 if let Some(live) = d.plumbing.hoses.get_mut(&pos) {
                     *live = *h.0;
+                }
+            }
+            Image::Tunnel(b) => {
+                if let Some(live) = d.brass.get_mut(&pos) {
+                    *live = b;
                 }
             }
             Image::Depot(held, incoming) => {
@@ -258,7 +277,7 @@ impl CreateWorld {
         }
         match store {
             Store::Belt => self.belt_mutated(dim, pos),
-            Store::Saw | Store::Crusher => self.mark_unsaved(dim, pos),
+            Store::Saw | Store::Crusher | Store::Tunnel => self.mark_unsaved(dim, pos),
             Store::Deployer => {
                 let d = &mut self.dims[dim];
                 d.deployer_changes.push(pos);
@@ -303,8 +322,22 @@ impl CreateWorld {
         live: Option<(crate::tank::Fluid, u32)>,
     ) -> Option<(crate::tank::Fluid, u32)> {
         match self.tx_committed(dim, store, pos) {
-            Some(Image::Spout(t) | Image::Drain(t)) => *t,
+            Some(Image::Spout(t) | Image::Drain(t, _)) => *t,
             Some(Image::Hose(h)) => h.0.tank.fluid.map(|f| (f, h.0.tank.amount)),
+            _ => live,
+        }
+    }
+
+    /// The stack in the item drain at `pos` as a save writes it: as last committed; `live` when no
+    /// transaction holds it.
+    pub fn committed_drained<'a>(
+        &'a self,
+        dim: usize,
+        pos: [i32; 3],
+        live: Option<&'a crate::drain::Held>,
+    ) -> Option<&'a crate::drain::Held> {
+        match self.tx_committed(dim, Store::Drain, pos) {
+            Some(Image::Drain(_, held)) => held.as_ref(),
             _ => live,
         }
     }

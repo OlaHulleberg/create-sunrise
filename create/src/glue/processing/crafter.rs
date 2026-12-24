@@ -544,9 +544,10 @@ fn drop_cell(lv: &mut ServerLevel<'_>, at: [f64; 3], cell: &Stack) {
     }
 }
 
-/// `tryInsert`: each cell of the grid in turn, whole, into the container it points at (as a
-/// hopper puts it in) or on to the belt or depot there; what a cell can't put out stays as it
-/// is, less what went. Without either, everything is thrown out.
+/// `tryInsert`: each cell of the grid in turn, whole, to what takes items there
+/// (`DirectBeltInputBehaviour.handleInsertion`, on a side it refuses too when it has an inventory)
+/// or into the container there (as a hopper puts it in); what a cell can't put out stays as it is,
+/// less what went. Without an inventory or a side that is taken, everything is thrown out.
 fn crafter_insert(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some((facing, pointing)) = crafter_at(lv, pos) else {
@@ -554,19 +555,18 @@ fn crafter_insert(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     let dir = crafter::target(facing, pointing);
     let t = super::step(pos, dir, 1);
-    // `isTargetingBelt`: a belt or depot there takes the results from the side
-    // (`DirectBeltInputBehaviour.handleInsertion`); else `inserting.hasInventory()`.
-    let belt_input = super::direct_input(lv, t, dir);
     let face = direction(dir.opposite());
-    let has_inventory = !belt_input
+    // `!isTargetingBelt() && !inserting.hasInventory()`.
+    if !super::direct_input(lv, t, dir)
         && lv
             .level
             .capability(&mut *lv.host, &ITEMS, t, Some(face))
-            .is_some();
-    if !belt_input && !has_inventory {
+            .is_none()
+    {
         crafters_eject(lv, pos);
         return;
     }
+    let belt_input = crate::glue::logistics::direct_input_at(lv, t);
     let grid = with_world(|w| w.dims[dim].crafters.get(&pos).map(|c| c.grid.clone()))
         .flatten()
         .unwrap_or_default();
