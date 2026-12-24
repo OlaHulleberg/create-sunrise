@@ -1736,10 +1736,13 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
         let Some(list) = m.get(&home(lv.dim, key)) else {
             return HashMap::new();
         };
-        list.iter()
+        let mut shown = list
+            .iter()
             .filter(|(_, d)| d.block.is_some() || d.data.is_some() || d.mounted.is_some())
             .map(|(o, d)| (*o, shown_data(host, d)))
-            .collect()
+            .collect();
+        crate::glue::logistics::names::cut_fluids(&mut shown);
+        shown
     })
 }
 
