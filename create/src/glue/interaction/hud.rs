@@ -1038,7 +1038,8 @@ pub(super) mod tests {
             keys,
             level_blocks,
             living,
-            player_modes
+            player_modes,
+            player_world
         )
     );
 
@@ -1128,6 +1129,11 @@ pub(super) mod tests {
     impl BlockEntitiesHost for TestClient {
         fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
             BlockEntitiesHost::block_entity(&self.server, level, pos)
+        }
+    }
+    impl PlayerWorldBackend for TestClient {
+        fn player_level(&self, player: PlayerRef) -> Option<LevelRef> {
+            self.server.player_level(player)
         }
     }
     impl LivingHost for TestClient {
@@ -1255,6 +1261,9 @@ pub(super) mod tests {
     impl ClientViewClientHost for TestClient {
         fn crosshair_target(&self) -> Option<CrosshairTarget> {
             self.target
+        }
+        fn tick_rate(&self) -> Option<crate::platform::ClientTickRate> {
+            None
         }
     }
 

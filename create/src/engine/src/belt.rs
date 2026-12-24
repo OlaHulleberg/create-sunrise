@@ -296,14 +296,6 @@ pub const MAX_CHAIN_LENGTH: usize = 1000;
 /// How far outside the receiving segment a belt-to-belt hand-over places an item.
 pub const HANDOFF_EXTRA: f32 = 0.26;
 
-/// Vanilla `Level.isInWorldBounds`: horizontal `Level.MAX_LEVEL_SIZE` and vertical
-/// `DimensionType.MIN_Y..=DimensionType.MAX_Y`.
-pub fn in_world_bounds(pos: [i32; 3]) -> bool {
-    (-30_000_000..30_000_000).contains(&pos[0])
-        && (-2032..=2031).contains(&pos[1])
-        && (-30_000_000..30_000_000).contains(&pos[2])
-}
-
 /// `BeltBlock.initBelt`'s search for the controller: back along the chain from `pos`.
 /// None when the chain is broken or too long.
 pub fn controller_of(
@@ -340,7 +332,7 @@ pub fn chain(
 }
 
 /// `BeltHelper.getPositionForOffset` from the controller's segment.
-/// With the controller inside [`in_world_bounds`] and chain lengths and item positions
+/// With the controller inside [`crate::sane::place`] and chain lengths and item positions
 /// bounded by [`MAX_CHAIN_LENGTH`] (`BeltBlock.java:563`), belt offsets cannot overflow `i32`.
 pub fn position_for_offset(
     controller: [i32; 3],
@@ -2256,7 +2248,7 @@ pub fn decode_passengers(d: &[u8]) -> Option<([i32; 3], Vec<u32>)> {
     }
     let controller =
         [0, 4, 8].map(|i| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]));
-    in_world_bounds(controller).then(|| {
+    crate::sane::place(controller).then(|| {
         (
             controller,
             ids.iter().map(|id| u32::from_le_bytes(*id)).collect(),
@@ -2400,7 +2392,7 @@ pub fn decode(mut d: &[u8]) -> Vec<Contents> {
             i32::from_le_bytes(take_array(&mut d)?),
             i32::from_le_bytes(take_array(&mut d)?),
         ];
-        if !in_world_bounds(controller) {
+        if !crate::sane::place(controller) {
             return None;
         }
         let [facing, slope, part, ending, positive] = take_array(&mut d)?;

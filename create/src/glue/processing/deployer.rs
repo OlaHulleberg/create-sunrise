@@ -19,10 +19,10 @@
 use super::takes_from_side;
 use super::{press, recipes, stacks};
 use crate::glue::names::Named as _;
-use crate::glue::net;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::glue::{nearby, net};
 use crate::platform::{
     BlockClick, BlockHit, Hand, HostBlockStates as _, HostTransaction as _, ItemStack,
     PlayerAction, PlayerActionSetup, PlayerRef, ServerHost,
@@ -937,8 +937,9 @@ pub fn send_deployer_changes(lv: &mut ServerLevel<'_>) {
             .set_break_progress(&mut *lv.host, deployer::breaker_id(pos), at, -1);
     }
     if !changes.is_empty() {
-        let players = lv.players();
-        send_deployers(lv, &players, &changes);
+        for (players, seen) in nearby::by_watchers(lv, &changes) {
+            send_deployers(lv, &players, &seen);
+        }
     }
 }
 
@@ -1966,23 +1967,11 @@ fn send_deployers(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32;
     }
 }
 
-/// Every deployer of the level `player` is in, sent on joining and on coming into it.
-pub fn send_level_deployers(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(dimension) = player
-        .level(&*host)
-        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-    else {
-        return;
-    };
-    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return;
-    };
+/// The deployers in `columns`, to `player` who came to see them.
+pub fn show_deployers(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
     let dim = lv.dim;
-    let deployers: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].deployers.keys().copied().collect()).unwrap_or_default();
-    if !deployers.is_empty() {
-        send_deployers(&mut lv, &[player], &deployers);
-    }
+    let deployers = with_world(|w| nearby::within(columns, w.dims[dim].deployers.keys()));
+    send_deployers(lv, &[player], &deployers.unwrap_or_default());
 }
 
 #[cfg(test)]

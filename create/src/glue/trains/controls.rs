@@ -746,12 +746,12 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
             None => stop_controlling(lv.host, at),
         }
     }
-    inputs.players.retain(|(p, _)| !let_go.contains(p));
     let before: Vec<u32> = inputs
         .players
         .iter()
         .map(|(_, c)| c.controls.train)
         .collect();
+    inputs.players.retain(|(p, _)| !let_go.contains(p));
     inputs.drop_released();
     for train in before {
         if !inputs
@@ -805,6 +805,7 @@ mod tests {
         ModKeyRefusal, PayloadAccepted, PayloadBytes, PayloadId, PayloadSendError, Text,
         VanillaKeyMappingRef,
     };
+    use create_engine::trains::Manual;
 
     const NAMES: [&str; 6] = [
         "key.forward",
@@ -1434,5 +1435,34 @@ mod tests {
                 assert!(host.effects.is_empty());
             }
         }
+    }
+
+    /// `ControlsServerHandler.tick`, `player == null`: a train whose driver left the game with a
+    /// key held slows down.
+    #[test]
+    fn a_train_slows_once_its_driver_left_the_game() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        isolated_assembly(
+            "glue::trains::controls::tests::a_train_slows_once_its_driver_left_the_game",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let train = straight(0.5);
+                    let manual = Manual {
+                        throttle: 1.0,
+                        ..Default::default()
+                    };
+                    with_world(|w| w.railway.drive(train, manual)).unwrap();
+                    let mut inputs = Inputs::default();
+                    inputs.receive(7, Target { train, ..TARGET }, 1 << tc::FORWARD, true);
+                    INPUTS.with_borrow_mut(|all| all.push((0, inputs)));
+                    before_trains(&mut TestServer::level(&mut s));
+                    let held = with_world(|w| w.railway.trains[0].train.manual).unwrap();
+                    assert_eq!(held, None);
+                });
+            },
+        );
     }
 }

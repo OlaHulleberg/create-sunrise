@@ -992,6 +992,9 @@ pub fn decode(mut data: &[u8]) -> Vec<Shown> {
             }),
         });
     }
+    out.retain(|s: &Shown| {
+        crate::sane::place(s.pos) && crate::sane::finite(s.deployer.as_ref().map(|d| d.reach))
+    });
     out
 }
 

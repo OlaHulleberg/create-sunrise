@@ -5,9 +5,9 @@
 
 use super::{recipes, stacks};
 use crate::glue::logistics::{items, random_angle, upright};
-use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::glue::{nearby, net};
 use crate::platform::{HostBlockStates as _, PlayerRef, ServerHost};
 use create_engine::{Block, belt, depot, press, processing, sequenced};
 use std::cell::RefCell;
@@ -170,8 +170,9 @@ pub fn tick_presses(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     if !changed.is_empty() {
-        let players = lv.players();
-        send_presses(lv.host, &players, dim, &changed);
+        for (players, seen) in nearby::by_watchers(lv, &changed) {
+            send_presses(lv.host, &players, dim, &seen);
+        }
     }
 }
 
@@ -354,27 +355,15 @@ pub fn send_presses(
     }
 }
 
-/// The running presses of the level `player` is in, sent on joining and on coming into it.
-pub fn send_level_presses(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(dim) = player
-        .level(&*host)
-        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-        .and_then(|d| crate::glue::world::level_index(&d))
-    else {
-        return;
-    };
-    let presses: Vec<[i32; 3]> = with_world(|w| {
-        w.dims[dim]
-            .presses
-            .iter()
-            .filter(|(_, p)| p.running)
-            .map(|(k, _)| *k)
-            .collect()
+/// The running presses in `columns`, to `player` who came to see them.
+pub fn show_presses(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
+    let dim = lv.dim;
+    let presses = with_world(|w| {
+        let running = w.dims[dim].presses.iter().filter(|(_, p)| p.running);
+        nearby::within(columns, running.map(|(at, _)| at))
     })
     .unwrap_or_default();
-    if !presses.is_empty() {
-        send_presses(host, &[player], dim, &presses);
-    }
+    send_presses(lv.host, &[player], dim, &presses);
 }
 
 /// `BeltPressingCallbacks.whenItemHeld` at the head's lowest point: one of the stack (all of

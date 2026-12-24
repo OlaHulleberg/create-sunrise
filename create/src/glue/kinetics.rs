@@ -1863,9 +1863,10 @@ impl KineticEntity {
             draw.pop();
         }
         super::interaction::value_text::draw(host, event.pos, event.draw);
-        if !systems
-            .iter()
-            .any(|s| s.animated(block, event.pos, event.entity))
+        if super::nearby::known(event.pos)
+            && !systems
+                .iter()
+                .any(|s| s.animated(block, event.pos, event.entity))
         {
             event.draw.keep();
         }
@@ -3247,6 +3248,8 @@ mod saved_state_tests {
                     // Populate client state table with the server's registered states before calling `submit`.
                     assert!(super::super::client_state(&s, own).is_some());
                     let client = Client;
+
+                    crate::glue::nearby::tell([0, 64, 0]);
 
                     // Create's draw skips `own` (and does not call `keep()`), while drawing `default`.
                     let mut cap = Capture::default();

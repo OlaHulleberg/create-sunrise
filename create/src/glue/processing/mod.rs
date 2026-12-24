@@ -51,7 +51,7 @@ pub(crate) mod fx;
 mod millstone;
 mod operator;
 pub(crate) mod persist;
-mod press;
+pub(in crate::glue) mod press;
 pub mod recipes;
 pub(crate) mod saw;
 pub(crate) mod sequenced_api;
@@ -382,6 +382,19 @@ fn throw_out(
 pub struct Processing;
 
 impl Subsystem for Processing {
+    /// `KineticBlockEntity.sendData` sends a machine whole as its speed changes.
+    fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _speed: f32) {
+        with_world(|w| {
+            let d = &mut w.dims[lv.dim];
+            if d.presses.contains_key(&pos) {
+                d.press_changes.push(pos);
+            }
+            if d.deployers.contains_key(&pos) {
+                d.deployer_changes.push(pos);
+            }
+        });
+    }
+
     fn draw_carried(
         &self,
         host: &dyn crate::platform::ClientHost,
@@ -855,9 +868,22 @@ impl Subsystem for Processing {
 
     fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
         toolbelt::player_entered_level(host, player);
-        press::send_level_presses(host, player);
-        deployer::send_level_deployers(host, player);
-        fan::send_level_currents(host, player);
+    }
+
+    fn show_columns(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        player: PlayerRef,
+        columns: &crate::glue::nearby::Columns,
+    ) {
+        press::show_presses(lv, player, columns);
+        deployer::show_deployers(lv, player, columns);
+        fan::show_currents(lv, player, columns);
+    }
+
+    fn forget_columns(&self, columns: &crate::glue::nearby::Columns) {
+        client::forget_columns(columns);
+        air::forget_columns(columns);
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {

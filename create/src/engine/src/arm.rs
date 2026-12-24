@@ -1423,6 +1423,13 @@ pub fn decode(mut d: &[u8]) -> Vec<Shown> {
             None => break,
         }
     }
+    out.retain(|s| {
+        let angles = [s.from, s.to].into_iter().flatten();
+        let angles = angles.flat_map(|a| [a.base, a.lower, a.upper, a.head]);
+        crate::sane::place(s.pos)
+            && s.points.iter().all(|(p, _)| crate::sane::place(*p))
+            && crate::sane::finite(angles.chain([s.progress, s.from_base]))
+    });
     out
 }
 

@@ -423,6 +423,20 @@ pub trait Subsystem: Sync {
     /// `Hooks::client_chunk_unload`: a client chunk left the view.
     fn client_chunk_unload(&self, _chunk: [i32; 2]) {}
 
+    /// `columns` came into `player`'s view: they are told what this subsystem keeps for clients of
+    /// the blocks there, which later changes tell only those watching (`nearby::by_watchers`).
+    fn show_columns(
+        &self,
+        _lv: &mut ServerLevel<'_>,
+        _player: PlayerRef,
+        _columns: &super::nearby::Columns,
+    ) {
+    }
+
+    /// The other side of [`show_columns`](Self::show_columns): this client drops what it was told
+    /// of the blocks in `columns`.
+    fn forget_columns(&self, _columns: &super::nearby::Columns) {}
+
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 

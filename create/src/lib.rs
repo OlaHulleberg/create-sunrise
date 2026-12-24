@@ -177,6 +177,7 @@ impl Hooks for Create {
                 if world::is_open() {
                     glue::items::refresh_item_groups(host);
                     glue::entity_data::arrive(host);
+                    glue::interaction::begin_tick();
                     glue::net::begin_tick(host, SUBSYSTEMS);
                 }
             }
@@ -400,6 +401,8 @@ impl Hooks for Create {
         persist::publish(&mut lv);
         glue::contraptions::log::tick_ended(&mut lv);
         glue::told::level_tick(&mut lv);
+        glue::nearby::level_tick(&mut lv, SUBSYSTEMS);
+        glue::trains::send_coming(&mut lv);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
@@ -465,6 +468,7 @@ impl Hooks for Create {
     fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {
         if let Some(dim) = level_of(&*host, event.chunk) {
             glue::schematics::chunk_sent(event.player.uuid(), dim, event.chunk.pos());
+            glue::nearby::chunk_sent(event.player.uuid(), dim, event.chunk.pos());
         }
     }
 
@@ -526,6 +530,7 @@ impl Hooks for Create {
         for s in SUBSYSTEMS {
             s.client_chunk_unload(event.chunk);
         }
+        glue::nearby::client_forgets(SUBSYSTEMS, &[event.chunk].into());
     }
 
     fn model_baking_completed(

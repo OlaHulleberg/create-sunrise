@@ -7,7 +7,7 @@
 use super::pose;
 use super::ticks::CUCKOO_CHANNEL;
 use crate::glue::kept::{Kept, MAX_PLACES};
-use crate::glue::{client_state, kinetics, models, states};
+use crate::glue::{client_state, kinetics, models, nearby, states};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult,
     ItemDisplayContext, ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
@@ -69,6 +69,14 @@ thread_local! {
 
 pub(super) fn reset() {
     CLIENT.with_borrow_mut(|c| *c = Client::default());
+}
+
+/// `columns` left this client's view, or are told anew.
+pub(super) fn forget_columns(columns: &nearby::Columns) {
+    CLIENT.with_borrow_mut(|c| {
+        c.links.forget_columns(columns);
+        c.levers.forget_columns(columns);
+    });
 }
 
 /// The redstone channels, on the client.

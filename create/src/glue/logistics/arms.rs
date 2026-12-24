@@ -18,11 +18,11 @@
 //! player wearing an elytra looks up along the ejector and starts gliding there and on the
 //! server (its client asks, `create:ejector_elytra`).
 
-use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::subsystem::Subsystem;
 use super::super::unit_f32;
 use super::super::world::with_world;
+use super::super::{nearby, net};
 use super::belt::{belt_segment, put_on_from_above};
 use super::chute::{chute_accepts, chute_at, chute_is_empty, chute_stack, set_chute_stack};
 use super::depot::depot_items;
@@ -316,12 +316,12 @@ impl Subsystem for Arms {
         true
     }
 
-    fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        sync_arms(host, player);
+    fn show_columns(&self, lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
+        show_arms(lv, player, columns);
     }
 
-    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        sync_arms(host, player);
+    fn forget_columns(&self, columns: &nearby::Columns) {
+        super::client::forget_arms(columns);
     }
 
     fn server_message(
@@ -1357,8 +1357,9 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     if !changes.is_empty() {
-        let players = lv.players();
-        send_arms(lv, &players, &changes);
+        for (players, seen) in nearby::by_watchers(lv, &changes) {
+            send_arms(lv, &players, &seen);
+        }
     }
 }
 
@@ -1801,8 +1802,9 @@ pub(super) fn flush_ejectors(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     if !changes.is_empty() {
-        let players = lv.players();
-        send_ejectors(lv, &players, &changes);
+        for (players, seen) in nearby::by_watchers(lv, &changes) {
+            send_ejectors(lv, &players, &seen);
+        }
     }
 }
 
@@ -2001,25 +2003,20 @@ fn send_ejectors(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32; 
     }
 }
 
-/// A player in a level (joined, or came into it) sees every arm and ejector of it: the client
-/// keeps them per level, where Create's block entities sync with the chunk.
-fn sync_arms(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(dimension) = player
-        .level(&*host)
-        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-    else {
-        return;
-    };
-    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return;
-    };
+/// The arms and ejectors in `columns`, to `player` who came to see them.
+fn show_arms(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
     let dim = lv.dim;
-    let arms: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].arms.arms.keys().copied().collect()).unwrap_or_default();
-    send_arms(&mut lv, &[player], &arms);
-    let ejectors: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].ejectors.keys().copied().collect()).unwrap_or_default();
-    send_ejectors(&mut lv, &[player], &ejectors);
+    let Some((arms, ejectors)) = with_world(|w| {
+        let d = &w.dims[dim];
+        (
+            nearby::within(columns, d.arms.arms.keys()),
+            nearby::within(columns, d.ejectors.keys()),
+        )
+    }) else {
+        return;
+    };
+    send_arms(lv, &[player], &arms);
+    send_ejectors(lv, &[player], &ejectors);
 }
 
 /// The points of the arm `a` saved at `was` as they are for it at `pos`.
@@ -2500,7 +2497,7 @@ fn put_on_goggles(
             .flatten()
             .is_some();
             if put {
-                let players = lv.players();
+                let players = lv.watchers(pos);
                 send_arms(&mut lv, &players, &[pos]);
             }
             put

@@ -1300,7 +1300,12 @@ pub fn decode(data: &[u8]) -> Option<([i32; 3], Vec<Drawn>)> {
             chain_pos,
         });
     }
-    Some((pos, out))
+    out.retain(|d| {
+        d.connection.is_none_or(crate::sane::place)
+            && crate::sane::finite([d.angle, d.degrees, d.yaw, d.chain_pos])
+            && crate::sane::finite(d.at.into_iter().chain(d.velocity))
+    });
+    crate::sane::place(pos).then_some((pos, out))
 }
 
 impl Drawn {

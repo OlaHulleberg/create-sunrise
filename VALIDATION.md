@@ -16842,3 +16842,38 @@ After a teleport onto the moving lift from the Nether or far away, 3 of 8 missed
 A game that freezes for seconds stays behind its elevator, on main too: #1421.
 
 Not played: more than two players, a player driving as a station closes.
+
+**Machines told to the players who can see them** (batch 6 of #1363: #1160 and #1074). "Main" is `9320a8d2`; the
+new build was `5aa45f2d` with this change. A server with
+two joined clients and two bases 2,000 blocks apart, each with a press, a deployer, two arms, an ejector, a loop of four
+belts with items and an armor stand, depots, two chain conveyors with packages, links, a lever, a nixie tube, a cuckoo
+clock, a display board and a fan, all running. A debug patch (not committed) printed what each client holds and
+counted what the server sends; one client stayed while the other left and came back.
+
+- **Sent to each player**, 30 s with one player at each base: about 2,750 bytes and 32 messages a second on main, 1,500 and
+  20 now, and nothing of the other base (all 19 of its machines on main). Counted in `create:net` before the game packs it,
+  on a busy machine. A player who arrives gets about 15 kB in the first 4.5 s, 8.5 on main.
+- **Survival, 20 health:** by teleport, walked out of view and back, stopped while away and while crossing the edge, the
+  Nether, a death, a rejoin. 11 of 11: with the machines stopped both clients held the same.
+- **Spectating** the same, and with the area unloaded and loaded again: 13 of 13; main 7 of 13 by a stricter count that
+  also took one or two ticks for a difference. Belts were up to five blocks off on main.
+- **A belt stopped more than 64 blocks away** ran on once seen again on main; it stands now.
+- **A piston** with depots, a press, a link, a lever and a nixie tube: moved in view, came to while moving, landed while away.
+  8 of 8; main 6 of 8, as the lever and the link stayed in a client's list where they had been.
+- **View distance 3:** a player five chunks away knows the belts, conveyor and arm whose own block is in view and not the
+  ones further off, though the far end of them is; fog hides both, on main too. Create draws them from that block too.
+- **Single player:** the same base, away and back, saved and opened again: 5 of 5. In an earlier run a cuckoo clock stopped
+  in the middle of its animation (98 of 100) and had none after the area was loaded again.
+- **Made-up trains:** 32 of 40,000 blocks disconnect a joining player on main (`payload create:net refused:
+  Backpressure`) and join now; 25 join on both. 600 small ones came over several ticks. 2,101 are logged on the server as
+  more than a client keeps; so many on one spot slow the server to seconds a tick, on main too, and it wasn't waited out.
+- **Leaving while driving:** the train sped up to the end of its track on main and stops within two seconds now. Five times
+  on each build the player joined again and took the controls with the first click.
+
+**The review** played it again with two clients: one frozen while the server took it away and back (8 of 8 the same as the one that stayed), 20 teleports
+in a row, the Nether and back, render distances 16, 5 and 12, machines placed, broken and stopped in the ticks a player arrives, 600 trains still coming while
+the player changed dimension, and two worlds in one session. Moving 2,000 blocks through an area with 192 machines a chunk cost 638 kB, on main 1,315 (one run each, busy
+machine). It found one thing, on main too: a press broken as it pressed stayed in the clients' lists as running. Clients are told now (18 of 18 checks, 9 of 18 before).
+
+Not played: a client's own warning that it keeps no more, 5,000 messages in one tick, impossible positions, a track
+message with too many points, a quill's settings over 32 MiB and more than two goggle questions a tick (unit tests); a real network between server and client; more than two players.

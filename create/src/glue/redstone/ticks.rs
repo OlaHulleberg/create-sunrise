@@ -4,10 +4,10 @@
 //! when nothing is queued.
 
 use super::{block_at, direction, offset};
-use crate::glue::net;
 use crate::glue::persist;
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use crate::glue::world::with_world;
+use crate::glue::{nearby, net};
 use crate::platform::{NeighbourUpdate, PlayerRef};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -457,7 +457,6 @@ pub(super) fn tick_cuckoos(lv: &mut ServerLevel<'_>) {
     if events.is_empty() {
         return;
     }
-    let players = lv.players();
     for (pos, kind, boom) in events {
         if boom {
             // The surprise: `contraptions`' blast.
@@ -473,6 +472,7 @@ pub(super) fn tick_cuckoos(lv: &mut ServerLevel<'_>) {
             m.extend_from_slice(&v.to_le_bytes());
         }
         m.push(kind.index());
+        let players = lv.watchers(pos);
         net::send_to_players(&mut *lv.host, &players, CUCKOO_CHANNEL, &m);
     }
 }
@@ -510,8 +510,10 @@ pub(super) fn tick_links(lv: &mut ServerLevel<'_>) {
         return;
     };
     if !shown.is_empty() {
-        let players = lv.players();
-        send_links(lv, &players, &shown);
+        for (players, seen) in nearby::by_watchers(lv, &shown) {
+            send_links(lv, &players, &seen);
+        }
+        publish_links(lv, &shown);
     }
     let mut done: HashSet<[i32; 3]> = HashSet::new();
     for pos in checks {
@@ -586,35 +588,36 @@ pub(super) fn tick_links(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// Links' frequencies to `players` (none: the link is gone, its items hidden).
-pub(super) fn send_links(lv: &mut ServerLevel<'_>, players: &[PlayerRef], links: &[[i32; 3]]) {
-    if players.is_empty() || links.is_empty() {
-        return;
-    }
+/// What clients are told of `links`: each one's facing and frequency (none: the link is gone, its
+/// items hidden).
+fn shown_links(lv: &ServerLevel<'_>, links: &[[i32; 3]]) -> Vec<create_engine::link::Shown> {
     let dim = lv.dim;
-    let mut shown: Vec<create_engine::link::Shown> = Vec::new();
-    for &pos in links {
+    let shown = |&pos: &[i32; 3]| {
         let facing = block_at(lv, pos)
             .and_then(|(b, i)| link_of(b, &i))
             .map_or(Dir::Up, |l| l.0);
         let key = with_world(|w| w.dims[dim].links.links.get(&pos).map(|l| l.key.clone()))
             .flatten()
             .unwrap_or_default();
-        shown.push((pos, facing, key));
-    }
+        (pos, facing, key)
+    };
+    links.iter().map(shown).collect()
+}
+
+/// Links' frequencies to `players`.
+pub(super) fn send_links(lv: &mut ServerLevel<'_>, players: &[PlayerRef], links: &[[i32; 3]]) {
     // Messages well under the size limit: 64 links each.
-    for chunk in shown.chunks(64) {
+    for chunk in shown_links(lv, links).chunks(64) {
         let m = create_engine::link::encode(chunk);
         net::send_to_players(&mut *lv.host, players, create_engine::link::CHANNEL, &m);
     }
-    for contents in &shown {
-        crate::glue::drawn::publish(
-            lv,
-            contents.0,
-            crate::glue::drawn::snapshot([create_engine::link::encode(std::slice::from_ref(
-                contents,
-            ))]),
-        );
+}
+
+/// Has the links drawn again where what they show changed.
+fn publish_links(lv: &mut ServerLevel<'_>, links: &[[i32; 3]]) {
+    for contents in shown_links(lv, links) {
+        let now = create_engine::link::encode(std::slice::from_ref(&contents));
+        crate::glue::drawn::publish(lv, contents.0, crate::glue::drawn::snapshot([now]));
     }
 }
 

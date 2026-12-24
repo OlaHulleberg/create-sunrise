@@ -16,11 +16,11 @@ use crate::api::fan as addon;
 use crate::glue::addon_calls::Role;
 use crate::glue::logistics::{items, random_angle, upright};
 use crate::glue::names::Named as _;
-use crate::glue::net;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::glue::world::with_world;
+use crate::glue::{nearby, net};
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
     BlockState, Compound, Direction, EntityPart, EntityPartState, EntityRef, ItemStack, LevelHost,
@@ -30,12 +30,16 @@ use create_engine::fan::{self, Catalyst, Current, Heat, Kind, Way};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::{Block, belt, depot, nozzle, processing};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::RwLock;
 
+/// Each column's fans' currents, as sent.
+type Currents = BTreeMap<[i32; 2], Vec<u8>>;
+
 thread_local! {
-    /// Per level: the turning fans' currents last sent to its players.
-    static LAST_SENT: RefCell<HashMap<usize, Vec<u8>>> = RefCell::new(HashMap::new());
+    /// Per level: the turning fans' currents as last told, by column.
+    static LAST_SENT: RefCell<HashMap<usize, Currents>> =
+        RefCell::new(HashMap::new());
     static PARTICLE_RNG: RefCell<processing::Rng> = RefCell::new(processing::Rng::new(0xFA2));
     /// Other mods' air sources to ask again before their level's next tick, by level index: a
     /// block changed, a column loaded or a mod called `refresh_air_source`.
@@ -43,60 +47,72 @@ thread_local! {
         RefCell::new(HashSet::new());
 }
 
-/// The level's turning fans and their currents (`AirCurrent`, which Create keeps on both sides
-/// in its block entity), as their clients push their own players and draw the air flow
-/// (`super::air`).
-fn currents(dim: usize) -> Vec<u8> {
-    let seen = with_world(|w| {
-        let mut fans: Vec<fan::Seen> = w.dims[dim]
-            .fans
-            .iter()
-            .filter(|(_, f)| f.speed != 0.0 && f.current.max > 0.0)
-            .filter_map(|(&pos, f)| {
-                Some(fan::Seen {
+/// The turning fans and their currents (`AirCurrent`, which Create keeps on both sides in its
+/// block entity) of each column of the level that has any, as their clients push their own
+/// players and draw the air flow (`super::air`): the column, then its fans.
+fn currents(dim: usize) -> Currents {
+    let mut columns: BTreeMap<[i32; 2], Vec<fan::Seen>> = BTreeMap::new();
+    with_world(|w| {
+        for (&pos, f) in &w.dims[dim].fans {
+            if f.speed != 0.0
+                && f.current.max > 0.0
+                && let Some(facing) = f.facing
+            {
+                let here = columns.entry(nearby::column(pos)).or_default();
+                here.push(fan::Seen {
                     pos,
-                    facing: f.facing?,
+                    facing,
                     speed: f.speed,
                     current: f.current.clone(),
-                })
-            })
-            .collect();
+                });
+            }
+        }
+    });
+    let told = |(column, mut fans): ([i32; 2], Vec<fan::Seen>)| {
         fans.sort_by_key(|f| f.pos);
-        fans
-    })
-    .unwrap_or_default();
-    fan::encode_seen(&seen)
+        (column, super::air::encode(column, &fans))
+    };
+    columns.into_iter().map(told).collect()
 }
 
-/// The currents told to the level's players when they change.
+fn send_currents(lv: &mut ServerLevel<'_>, players: &[PlayerRef], column: [i32; 2], data: &[u8]) {
+    let key = column.map(i32::to_le_bytes).concat();
+    net::send_latest_to_players(&mut *lv.host, players, super::air::CHANNEL, &key, data);
+}
+
+/// The currents of each column told to the players watching it when they change.
 fn tell_currents(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let data = currents(dim);
-    let changed = LAST_SENT.with_borrow_mut(|t| {
+    let now = currents(dim);
+    let changed: Vec<([i32; 2], Vec<u8>)> = LAST_SENT.with_borrow_mut(|t| {
         let told = t.entry(dim).or_default();
-        let changed = *told != data;
-        if changed {
-            told.clone_from(&data);
+        if *told == now {
+            return Vec::new();
         }
+        let gone = told.keys().filter(|c| !now.contains_key(*c));
+        let mut changed: Vec<_> = gone.map(|&c| (c, super::air::encode(c, &[]))).collect();
+        let new = now.iter().filter(|(c, data)| told.get(*c) != Some(*data));
+        changed.extend(new.map(|(c, data)| (*c, data.clone())));
+        *told = now;
         changed
     });
-    let players = lv.players();
-    if changed && !players.is_empty() {
-        net::send_latest_to_players(&mut *lv.host, &players, super::air::CHANNEL, &[], &data);
+    for (column, data) in changed {
+        let players = lv.watchers([column[0] << 4, 0, column[1] << 4]);
+        send_currents(lv, &players, column, &data);
     }
 }
 
-/// The currents of the level `player` is in, sent on joining and on coming into it: their client
-/// knows the fans of the level it left, or none.
-pub(super) fn send_level_currents(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(dim) = player
-        .level(&*host)
-        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-        .and_then(|d| crate::glue::world::level_index(&d))
-    else {
-        return;
-    };
-    net::send_latest_to_players(host, &[player], super::air::CHANNEL, &[], &currents(dim));
+/// The currents in `columns`, to `player` who came to see them.
+pub(super) fn show_currents(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    columns: &nearby::Columns,
+) {
+    for (column, data) in currents(lv.dim) {
+        if columns.contains(&column) {
+            send_currents(lv, &[player], column, &data);
+        }
+    }
 }
 
 fn particle_random() -> f32 {
@@ -2602,11 +2618,11 @@ mod tests {
                             .all(|d| *d == Some(Direction::East))
                     );
                     // Its clients see it as they see an encased fan's.
-                    assert!(
-                        !fan::decode_seen(&currents(0), addon::resolve)
+                    assert!(currents(0).values().any(|told| {
+                        !fan::decode_seen(&told[8..], addon::resolve)
                             .unwrap()
                             .is_empty()
-                    );
+                    }));
 
                     // Pulling, the air flows west through the head: no longer this type's.
                     PULLING.store(true, Ordering::Relaxed);
@@ -2639,11 +2655,7 @@ mod tests {
                         }),
                         Some((Some((Some(Dir::East), 0.0, 0.0)), true, false))
                     );
-                    assert!(
-                        fan::decode_seen(&currents(0), addon::resolve)
-                            .unwrap()
-                            .is_empty()
-                    );
+                    assert!(currents(0).is_empty());
                     server.place(fan_at, ON);
                     let view = LevelView(&server);
                     air_source_placed(&view, 0, fan_at, off, on);

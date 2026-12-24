@@ -9,6 +9,7 @@ use super::train::{CarBlocks, Run, Train, TrainOnTrack};
 use crate::bezier::Vec3;
 use crate::contraption::MAX_BLOCKS;
 use crate::network::Network;
+use crate::sane::MAX_OFFSET;
 
 /// What happened to a train in a tick, for the glue: how it ran, and whether it set off or its
 /// speed changed.
@@ -155,10 +156,6 @@ const STOCK_KIND: BogeyKind = BogeyKind {
 /// The bytes each bogey's kind takes in a message.
 const KIND_BYTES: usize = 24;
 
-/// How far a block is from its carriage's leading bogey at most, or a carriage from the next. A
-/// carriage's blocks hold together, so a real one is within `MAX_BLOCKS`.
-const MAX_OFFSET: u32 = 1 << 15;
-
 /// A little over vanilla's 30,000,000.
 const MAX_COORDINATE: f64 = 3.1e7;
 
@@ -173,6 +170,11 @@ const MAX_KEPT_BLOCKS: usize = 1 << 20;
 /// Whether a client that knows `trains` other trains, of `blocks` blocks in all, keeps one of `more`.
 pub fn has_room(trains: usize, blocks: usize, more: usize) -> bool {
     trains < MAX_KEPT_TRAINS && blocks.saturating_add(more) <= MAX_KEPT_BLOCKS
+}
+
+/// Whether a client keeps `trains` trains of `blocks` blocks in all.
+pub fn keeps(trains: usize, blocks: usize) -> bool {
+    trains <= MAX_KEPT_TRAINS && blocks <= MAX_KEPT_BLOCKS
 }
 
 const POSE_BYTES: usize = 32 + 20 * MOTION_UPDATE_TICKS as usize;

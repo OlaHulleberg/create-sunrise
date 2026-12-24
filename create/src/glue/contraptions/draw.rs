@@ -575,6 +575,9 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
         .enumerate()
         .filter_map(|(i, (o, t))| {
             let Tag::String(t) = t else { return None };
+            if !create_engine::sane::offset(*o) {
+                return None;
+            }
             let text = t.to_string_lossy();
             let state = host.block_state_id(&text)?;
             let (_, props) = states::split(&text);
@@ -3090,6 +3093,27 @@ impl BlockEntityPart for StructurePart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_too_far_from_its_anchor_is_not_drawn() {
+        use crate::glue::trains::test_server::{BARREL, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::contraptions::draw::tests::a_block_too_far_from_its_anchor_is_not_drawn",
+            || {
+                let (s, _world) = TestServer::with_create(&[(BARREL, 0)], &[]);
+                let text = || Tag::String(BARREL.into());
+                let c = Compound::from([
+                    (
+                        "Blocks".into(),
+                        Tag::IntArray(vec![0, 1, 0, 0, i32::MIN, 0]),
+                    ),
+                    ("States".into(), Tag::List(vec![text(), text()])),
+                ]);
+                let drawn = drawn_blocks(&s, &c, "");
+                assert_eq!(drawn.len(), 1);
+            },
+        );
+    }
 
     /// A client keeps a structure while its anchor holds one, forgets it with a broken anchor,
     /// and lets no click meet one that came apart out of sight.

@@ -256,6 +256,7 @@ pub fn decode(data: &[u8]) -> Vec<([i32; 3], Press)> {
                 },
             )
         })
+        .filter(|(pos, _)| crate::sane::place(*pos))
         .collect()
 }
 

@@ -81,6 +81,7 @@ pub(crate) use tunnel::set_brass_mode;
 
 use super::items::filters;
 use super::kinetics;
+use super::nearby;
 use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
@@ -170,6 +171,10 @@ const PARTS: [Block; 12] = [
 ];
 
 impl Subsystem for Logistics {
+    fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _speed: f32) {
+        belt::speed_changed(lv.dim, pos);
+    }
+
     fn write_entities(&self, lv: &mut ServerLevel<'_>) {
         depot::save_depots(lv);
         belt::save_belts(lv);
@@ -511,12 +516,12 @@ impl Subsystem for Logistics {
         true
     }
 
-    fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        send_level_belts(host, player);
+    fn show_columns(&self, lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
+        show_belts(lv, player, columns);
     }
 
-    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        send_level_belts(host, player);
+    fn forget_columns(&self, columns: &nearby::Columns) {
+        client::forget_columns(columns);
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
@@ -626,36 +631,23 @@ impl Subsystem for Logistics {
     }
 }
 
-/// The depots, belts and belt passengers of the level `player` is in (a client keeps them per
-/// level, where Create syncs a belt's block entity with its chunk), sent on joining and on
-/// coming into a level.
-fn send_level_belts(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(level) = player.level(&*host) else {
-        return;
-    };
-    let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
-        return;
-    };
-    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return;
-    };
+/// The depots and belts in `columns`, to `player` who came to see them.
+fn show_belts(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
     let dim = lv.dim;
-    let depots: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].depots.keys().copied().collect()).unwrap_or_default();
-    depot::send_depots(&mut lv, &[player], &depots);
-    let belts: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].belts.keys().copied().collect()).unwrap_or_default();
-    belt::send_belts(&mut lv, &[player], &belts);
-    let carrying: Vec<[i32; 3]> = with_world(|w| {
-        w.dims[dim]
-            .belts
-            .iter()
-            .filter(|(_, b)| !b.passengers.is_empty())
-            .map(|(c, _)| *c)
-            .collect()
-    })
-    .unwrap_or_default();
-    belt::send_passengers(&mut lv, &[player], &carrying);
+    let Some((depots, belts, carrying)) = with_world(|w| {
+        let d = &w.dims[dim];
+        let carrying = d.belts.iter().filter(|(_, b)| !b.passengers.is_empty());
+        (
+            nearby::within(columns, d.depots.keys()),
+            nearby::within(columns, d.belts.keys()),
+            nearby::within(columns, carrying.map(|(c, _)| c)),
+        )
+    }) else {
+        return;
+    };
+    depot::send_depots(lv, &[player], &depots);
+    belt::send_belts(lv, &[player], &belts);
+    belt::send_passengers(lv, &[player], &carrying);
 }
 
 /// What logistics adds to the kinetic block entity type: its `ITEMS` handlers and its

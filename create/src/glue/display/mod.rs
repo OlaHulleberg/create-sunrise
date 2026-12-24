@@ -36,13 +36,13 @@ mod link_screen;
 mod summary;
 
 use super::items::filters;
-use super::net;
 use super::persist;
 use super::redstone::{block_at, info};
 use super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
+use super::{nearby, net};
 use crate::glue::addon_calls::{Id, Role};
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
@@ -188,12 +188,12 @@ impl Subsystem for Display {
         tick_displays(lv);
     }
 
-    fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        sync_displays(host, player);
+    fn show_columns(&self, lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
+        show_displays(lv, player, columns);
     }
 
-    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        sync_displays(host, player);
+    fn forget_columns(&self, columns: &nearby::Columns) {
+        client::forget_columns(columns);
     }
 
     fn client_message(
@@ -1784,10 +1784,10 @@ pub(in crate::glue) fn tick_displays(lv: &mut ServerLevel<'_>) {
     send_changed(lv);
 }
 
-/// The tubes and boards changed since they were last sent, to the level's players.
-fn send_changed(lv: &mut ServerLevel<'_>) {
+/// The tubes and boards changed since they were last sent, to the players watching them.
+pub(super) fn send_changed(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let (shown, forgotten) = with_world(|w| {
+    let (mut shown, mut forgotten) = with_world(|w| {
         let d = &mut w.dims[dim].displays;
         (
             std::mem::take(&mut d.shown),
@@ -1798,109 +1798,109 @@ fn send_changed(lv: &mut ServerLevel<'_>) {
     if shown.is_empty() && forgotten.is_empty() {
         return;
     }
-    let players = lv.players();
-    send_displays(lv, &players, &shown, &forgotten);
+    for list in [&mut shown, &mut forgotten] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let all: Vec<Shown> = shown_at(dim, &shown)
+        .into_iter()
+        .chain(forgotten.iter().map(|&pos| Shown::Forget { pos }))
+        .collect();
+    sent_transitions(dim, &shown);
+    let changed: Vec<[i32; 3]> = all.iter().map(place).collect();
+    for (players, seen) in nearby::by_watchers(lv, &changed) {
+        let seen: HashSet<[i32; 3]> = seen.into_iter().collect();
+        let theirs = all.iter().filter(|s| seen.contains(&place(s)));
+        send_displays(lv, &players, &theirs.cloned().collect::<Vec<_>>());
+    }
+    for contents in &all {
+        let now = display::encode(std::slice::from_ref(contents));
+        super::drawn::publish(lv, place(contents), super::drawn::snapshot([now]));
+    }
 }
 
-fn shown_of(dim: usize, pos: [i32; 3]) -> Option<Shown> {
+fn place(shown: &Shown) -> [i32; 3] {
+    match shown {
+        Shown::Nixie { pos, .. } | Shown::Board { pos, .. } | Shown::Forget { pos } => *pos,
+    }
+}
+
+/// `write` clears `sendTransition` once sent.
+fn sent_transitions(dim: usize, boards: &[[i32; 3]]) {
     with_world(|w| {
-        let d = &mut w.dims[dim].displays;
-        if let Some(n) = d.nixies.get(&pos) {
-            return Some(Shown::Nixie {
-                pos,
-                text: n.custom.clone(),
-                index: n.index,
-                redstone: n.redstone,
-            });
-        }
-        let b = d.boards.get_mut(&pos)?;
-        if !b.controller {
-            return Some(Shown::Board {
-                pos,
-                x_size: 1,
-                y_size: 1,
-                lines: Vec::new(),
-                colour: Vec::new(),
-                glowing: Vec::new(),
-            });
-        }
-        let lines = b.lines().clone();
-        // `write` clears `sendTransition` once sent.
-        for l in b.lines().iter_mut() {
-            for s in &mut l.sections {
-                s.transition = false;
+        for pos in boards {
+            let board = w.dims[dim].displays.boards.get_mut(pos);
+            for line in board
+                .filter(|b| b.controller)
+                .iter_mut()
+                .flat_map(|b| b.lines())
+            {
+                for s in &mut line.sections {
+                    s.transition = false;
+                }
             }
         }
-        Some(Shown::Board {
-            pos,
-            x_size: b.x_size,
-            y_size: b.y_size,
-            lines,
-            colour: b.colour.clone(),
-            glowing: b.glowing.clone(),
-        })
-    })
-    .flatten()
+    });
 }
 
-fn send_displays(
-    lv: &mut ServerLevel<'_>,
-    players: &[PlayerRef],
-    shown: &[[i32; 3]],
-    forgotten: &[[i32; 3]],
-) {
-    if players.is_empty() {
-        return;
-    }
-    let dim = lv.dim;
-    let mut list: Vec<[i32; 3]> = shown.to_vec();
-    list.sort_unstable();
-    list.dedup();
-    let mut all: Vec<Shown> = list.into_iter().filter_map(|p| shown_of(dim, p)).collect();
-    all.extend(forgotten.iter().map(|&pos| Shown::Forget { pos }));
+/// What clients are told of the tubes and boards `list`.
+fn shown_at(dim: usize, list: &[[i32; 3]]) -> Vec<Shown> {
+    with_world(|w| {
+        let d = &mut w.dims[dim].displays;
+        let mut all = Vec::new();
+        for &pos in list {
+            if let Some(n) = d.nixies.get(&pos) {
+                all.push(Shown::Nixie {
+                    pos,
+                    text: n.custom.clone(),
+                    index: n.index,
+                    redstone: n.redstone,
+                });
+            } else if let Some(b) = d.boards.get_mut(&pos) {
+                all.push(if b.controller {
+                    Shown::Board {
+                        pos,
+                        x_size: b.x_size,
+                        y_size: b.y_size,
+                        lines: b.lines().clone(),
+                        colour: b.colour.clone(),
+                        glowing: b.glowing.clone(),
+                    }
+                } else {
+                    Shown::Board {
+                        pos,
+                        x_size: 1,
+                        y_size: 1,
+                        lines: Vec::new(),
+                        colour: Vec::new(),
+                        glowing: Vec::new(),
+                    }
+                });
+            }
+        }
+        all
+    })
+    .unwrap_or_default()
+}
+
+fn send_displays(lv: &mut ServerLevel<'_>, players: &[PlayerRef], all: &[Shown]) {
     // Well under the message size limit: 16 at a time.
     for chunk in all.chunks(16) {
         let m = display::encode(chunk);
         net::send_to_players(&mut *lv.host, players, display::CHANNEL, &m);
     }
-    for contents in &all {
-        let pos = match contents {
-            Shown::Nixie { pos, .. } | Shown::Board { pos, .. } | Shown::Forget { pos } => *pos,
-        };
-        super::drawn::publish(
-            lv,
-            pos,
-            super::drawn::snapshot([display::encode(std::slice::from_ref(contents))]),
-        );
-    }
 }
 
-/// A client in a level (joined, or came into it) gets every tube and every controller.
-fn sync_displays(host: &mut dyn ServerHost, player: PlayerRef) {
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
-        return;
-    };
-    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return;
-    };
+/// The tubes and boards in `columns`, to `player` who came to see them.
+fn show_displays(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
     let dim = lv.dim;
-    let list: Vec<[i32; 3]> = with_world(|w| {
+    let list = with_world(|w| {
         let d = &w.dims[dim].displays;
-        d.nixies
-            .keys()
-            .copied()
-            .chain(
-                d.boards
-                    .iter()
-                    .filter(|(_, b)| b.controller)
-                    .map(|(p, _)| *p),
-            )
-            .collect()
+        let boards = d.boards.iter().filter(|(_, b)| b.controller);
+        nearby::within(columns, d.nixies.keys().chain(boards.map(|(p, _)| p)))
     })
     .unwrap_or_default();
-    if !list.is_empty() {
-        send_displays(&mut lv, &[player], &list, &[]);
-    }
+    send_displays(lv, &[player], &shown_at(dim, &list));
 }
 
 /// `NixieTubeBlock.getPower`: the strongest signal into the tube from any side, and the
