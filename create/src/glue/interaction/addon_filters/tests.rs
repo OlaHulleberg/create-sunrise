@@ -406,6 +406,51 @@ fn a_panicking_slot_is_gone_and_drops_its_filter() {
     });
 }
 
+/// A moving structure lands the block on another of its kind: the one that stood there drops its
+/// filter item, and keeps it where it can't be broken.
+#[test]
+fn a_slot_landed_on_by_its_own_block_drops_its_filter() {
+    with(
+        "a_slot_landed_on_by_its_own_block_drops_its_filter",
+        |mut s| {
+            let stand = |s: &mut TestServer, id: &str| {
+                let stack = s.stack(id, 1).to_nbt(s).unwrap();
+                let data = Compound::from([(FILTER_KEY.into(), Tag::Compound(stack))]);
+                s.with_entity(AT, LIT, *KIND.get().unwrap(), data.clone());
+                s.dropped_items.clear();
+                data
+            };
+            let land = |s: &mut TestServer| {
+                let state = crate::glue::contraptions::num(s.state(LIT));
+                crate::glue::contraptions::put_back_blocks(&mut s.level(), &[(AT, state)]).len()
+            };
+            let fell = |s: &TestServer, id: &str| {
+                s.dropped_items
+                    .iter()
+                    .filter(|(_, item)| item == id)
+                    .count()
+            };
+            stand(&mut s, FILTER);
+            assert_eq!(land(&mut s), 1);
+            assert_eq!(fell(&s, FILTER), 1);
+            // Pearls were only copied.
+            stand(&mut s, PEARL);
+            assert_eq!(land(&mut s), 1);
+            assert_eq!(fell(&s, PEARL), 0);
+            let data = stand(&mut s, FILTER);
+            s.refuse.insert(AT);
+            assert_eq!(land(&mut s), 0);
+            assert_eq!(fell(&s, FILTER), 0);
+            assert_eq!(s.entity_data[&AT], data);
+
+            // One that has nowhere to land.
+            let kind = KIND.get().unwrap().name(&s);
+            assert!(unlanded_filter(&s, &kind, &data).is_some());
+            assert_eq!(unlanded_filter(&s, "mymod:other", &data), None);
+        },
+    );
+}
+
 /// A block entity with an update tag of its own puts the slot's keys in it.
 #[test]
 fn a_gone_key_is_told_as_gone() {
