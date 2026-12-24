@@ -99,8 +99,14 @@ client, with a throwaway addon. Items counted in block entities, on belts and ly
 | a weighted ejector onto a chute under a chute, and onto crushing wheels one above the other | holds its items | the chute takes them; at the wheels they are launched and lie loose |
 
 On main no items stay in a brass tunnel that deals out either, only the sides it meant to serve; that the items go
-back at once is shown by a unit test alone. Not played: `export_to_belt_funnel` to a target whose items the engine holds, and a save made while such a
-transaction is open.
+back at once is shown by a unit test alone.
+
+The review played on `9c29efad` against main `e09b2cb1`, in the same two modes: undo in 47 cases, `export_to_belt_funnel` into Create's own machines among them
+(47 right in both modes, main 41), and crafters and ejectors into chutes going down and up, where each stack starts at the right end and arrives once. An
+ejector aimed at the foot of a rising chute column with a chute and a chest over it launches onto them now and the items lie loose, as by Java's rule; main
+kept them. An item drain that goes away in an aborted transaction no longer spills what the caller got back: unit test, a drain broken in game is put back.
+
+Not played: a save made while a transaction is open (unit test), and a basin's output into crushing wheels turned the other way later.
 
 ## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
 

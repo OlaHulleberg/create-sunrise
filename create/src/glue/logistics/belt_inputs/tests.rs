@@ -28,7 +28,11 @@ const DEPOT: &str = "create:depot[waterlogged=false]";
 const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=right]";
 const CHUTE: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
 const WHEELS_NORTH: &str = "create:crushing_wheel_controller[facing=north,valid=true]";
-const BLOCKS: [(&str, u16); 14] = [
+const DRAIN: &str = "create:item_drain";
+const FAN: &str = "create:encased_fan[facing=up]";
+const BLOCKS: [(&str, u16); 16] = [
+    (DRAIN, 0),
+    (FAN, 0),
     (TABLE, 0),
     (SHELF, 0),
     (BELT, 0),
@@ -617,6 +621,14 @@ fn a_crafter_hands_its_result_to_what_refuses_the_side_as_create_s_does() {
         assert_eq!(lands(s), Some(0));
         assert_eq!((hand(s), coal(s, AT, 1)), ((0, 0), 5));
         assert_eq!(lands(s), Some(5));
+        // `setItem`: from the top on its way down, from the bottom while a fan blows it up.
+        let start = || with_world(|w| w.dims[0].chutes.get(&AT).copied()).unwrap();
+        assert_eq!(start(), Some(1.0));
+        let below = [AT[0], AT[1] - 1, AT[2]];
+        block(s, below, FAN, 1);
+        spin(below, 64.0);
+        block(s, AT, CHUTE, 1);
+        assert_eq!((hand(s), coal(s, AT, 1), start()), ((0, 0), 5, Some(0.0)));
         block(s, AT, WHEELS_NORTH, 1);
         assert!(!belt::direct_input_accepts(&s.level(), AT, Dir::East));
         assert_eq!((lands(s), hand(s)), (Some(0), (0, 0)));
@@ -625,4 +637,78 @@ fn a_crafter_hands_its_result_to_what_refuses_the_side_as_create_s_does() {
         // Full: it waits.
         assert_eq!(hand(s), (5, 0));
     });
+}
+
+/// What a save writes of a drain and a brass tunnel while a transaction is open, and after.
+#[test]
+fn a_save_in_an_open_transaction_writes_what_was_committed() {
+    with(
+        "a_save_in_an_open_transaction_writes_what_was_committed",
+        |s| {
+            const TUNNELED: [i32; 3] = [0, 64, 4];
+            let (drain, tunnel) = ([6, 64, 0], [0, 65, 4]);
+            with_world(|w| w.dims[0].drains.insert(drain, Default::default()));
+            belt_at(s, TUNNELED, vec![]);
+            block(s, tunnel, TUNNEL, 1);
+            spin(TUNNELED, -64.0);
+            let level = s.level().level;
+            let nine = s.stack(COAL, 9);
+            let live = |p| with_world(|w| w.dims[0].drains[&p].held.clone()).unwrap();
+            let saved = || {
+                let l = live(drain);
+                with_world(|w| {
+                    (
+                        w.committed_drained(0, drain, l.as_ref()).map(|h| h.count),
+                        format!("{:?}", w.column_brass(0, 0, 0)),
+                    )
+                })
+                .unwrap()
+            };
+            let before = saved();
+            for keep in [false, true] {
+                let _ = s.transaction(|host, _| {
+                    assert_eq!(
+                        insert(host, level, drain, Direction::East, &nine, false),
+                        Some(0)
+                    );
+                    assert_eq!(
+                        insert(host, level, TUNNELED, Direction::East, &nine, false),
+                        Some(0)
+                    );
+                    assert_eq!(live(drain).map(|h| h.count), Some(9));
+                    assert_eq!(saved(), before, "open");
+                    if keep { Ok(()) } else { Err(()) }
+                });
+                assert_eq!(saved().0, keep.then_some(9));
+                assert_eq!(saved() != before, keep);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_drain_broken_in_an_aborted_transaction_spills_only_what_it_held_before() {
+    with(
+        "a_drain_broken_in_an_aborted_transaction_spills_only_what_it_held_before",
+        |s| {
+            let drain = [6, 64, 0];
+            block(s, drain, DRAIN, 0);
+            with_world(|w| w.dims[0].drains.insert(drain, Default::default()));
+            let level = s.level().level;
+            let nine = s.stack(COAL, 9);
+            let id = with_world(|w| w.block_at(0, drain)).unwrap();
+            assert_eq!(id, Some(create_engine::Block::ItemDrain));
+            let st = crate::glue::states::id(s.state(DRAIN)).unwrap();
+            let _ = s.transaction(|host, _| {
+                assert_eq!(
+                    insert(host, level, drain, Direction::East, &nine, false),
+                    Some(0)
+                );
+                with_world(|w| w.apply_block_change(0, drain, st, 0, false));
+                Err::<(), ()>(())
+            });
+            let d = with_world(|w| std::mem::take(&mut w.dims[0].drain_drops)).unwrap();
+            assert_eq!(d, vec![], "the caller still has them");
+        },
+    );
 }

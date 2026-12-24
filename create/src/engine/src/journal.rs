@@ -223,6 +223,9 @@ impl CreateWorld {
                 if let Some(s) = d.drains.get_mut(&pos) {
                     s.fluid = t;
                     s.held = held;
+                } else if d.drain_drops.iter().any(|(p, ..)| *p == pos) {
+                    d.drain_drops.retain(|(p, ..)| *p != pos);
+                    d.drain_drops.extend(held.map(|h| (pos, h.item, h.count)));
                 }
             }
             Image::Hose(h) => {
