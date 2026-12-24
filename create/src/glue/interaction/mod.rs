@@ -14,6 +14,7 @@
 //! board with `ValueSettingsScreen`'s sprites (`create:gui/value_settings`, its icons from
 //! `create:gui/icons`).
 
+pub(crate) mod addon_filters;
 pub(crate) mod addon_settings;
 mod board;
 mod commands;

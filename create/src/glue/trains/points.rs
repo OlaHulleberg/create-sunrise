@@ -96,7 +96,9 @@ fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
         || super::track_materials::is_registered_id(block)
         || super::track_materials::has_type(kind)
         || crate::glue::interaction::addon_settings::is_registered_id(block)
+        || crate::glue::interaction::addon_filters::is_registered_id(block)
         || crate::glue::interaction::addon_settings::has_type(kind)
+        || crate::glue::interaction::addon_filters::has_type(kind)
 }
 
 /// Whether block id `block` is registered as an edge point.
