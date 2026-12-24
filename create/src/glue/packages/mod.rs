@@ -47,7 +47,7 @@ use super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
-use super::{net, persist, stock};
+use super::{nearby, net, persist, stock};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
@@ -119,7 +119,7 @@ thread_local! {
     static FRAME: Cell<f64> = const { Cell::new(0.0) };
     /// Conveyors whose packages are all gone: drawn once more without them.
     static CLEARED: RefCell<Vec<[i32; 3]>> = const { RefCell::new(Vec::new()) };
-    /// Whether this client asked the server for what it draws (`sync`).
+    /// Whether this client told the server it is there (`sync`, which `riding` answers).
     static SYNCED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -790,25 +790,23 @@ impl Subsystem for Packages {
         if channel == create_engine::client::CHANNEL && data == b"sync" {
             riding::greet(host, player);
         }
-        if channel != create_engine::client::CHANNEL || data != b"sync" || !present() {
-            return false;
-        }
-        let Some(dim) = player
-            .dimension(&*host)
-            .and_then(|d| level_index(&d.to_string()))
-        else {
-            return false;
-        };
-        let conveyors: Vec<[i32; 3]> = with(dim, |pk| {
-            pk.chains
-                .conveyors
-                .iter()
-                .filter(|(_, c)| !c.is_empty())
-                .map(|(p, _)| *p)
-                .collect()
-        });
-        send_chains(host, &[player], dim, &conveyors);
         false
+    }
+
+    fn show_columns(&self, lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nearby::Columns) {
+        if !present() {
+            return;
+        }
+        let dim = lv.dim;
+        let carrying = with(dim, |pk| {
+            let carrying = pk.chains.conveyors.iter().filter(|(_, c)| !c.is_empty());
+            nearby::within(columns, carrying.map(|(p, _)| p))
+        });
+        send_chains(lv.host, &[player], dim, &carrying);
+    }
+
+    fn forget_columns(&self, columns: &nearby::Columns) {
+        SHOWN.with_borrow_mut(|s| s.forget_columns(columns));
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
@@ -2928,8 +2926,9 @@ fn flush_chains(lv: &mut ServerLevel<'_>) -> Vec<[i32; 3]> {
         mine
     }));
     if !changed.is_empty() {
-        let players = lv.players();
-        send_chains(lv.host, &players, dim, &changed);
+        for (players, seen) in nearby::by_watchers(lv, &changed) {
+            send_chains(lv.host, &players, dim, &seen);
+        }
         sync_chains(lv, &changed);
     }
     changed

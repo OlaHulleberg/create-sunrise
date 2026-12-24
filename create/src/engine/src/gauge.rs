@@ -620,6 +620,9 @@ pub fn decode(data: &[u8]) -> Vec<([i32; 3], Shown)> {
                 },
             )
         })
+        .filter(|(pos, s)| {
+            crate::sane::place(*pos) && crate::sane::finite([s.dial, s.speed, s.stress, s.capacity])
+        })
         .collect()
 }
 

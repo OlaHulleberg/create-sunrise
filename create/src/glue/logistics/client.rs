@@ -5,8 +5,9 @@
 //! by the kinetic block entity's renderer every frame, between the last tick and the next.
 
 use super::super::kept::Kept;
-use super::super::states;
+use super::super::{nearby, states};
 use super::items::stack_of;
+use crate::glue::kinetics;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::HostBlockStates as _;
@@ -76,8 +77,6 @@ struct Client {
     riders: Kept<Vec<u32>>,
     arms: Kept<ClientArm>,
     ejectors: Kept<ClientEjector>,
-    /// The speeds the kinetic block entities last drew with, for the ticks.
-    speeds: HashMap<[i32; 3], f32>,
     /// Client ticks so far (`AnimationTickHolder.ticks`): belts scroll their texture by them.
     ticks: u64,
     /// The standalone models drawn with the terrain's sprites, resolved when models are baked
@@ -110,9 +109,28 @@ pub fn reset_logistics() {
         c.belts.clear();
         c.segments.clear();
         c.riders.clear();
-        c.speeds.clear();
         c.flaps.clear();
         c.flapped.clear();
+    });
+}
+
+/// Depots and belts in `columns` left this client's view, or are told anew.
+pub fn forget_columns(columns: &nearby::Columns) {
+    CLIENT.with_borrow_mut(|c| {
+        c.depots.forget_columns(columns);
+        c.belts.forget_columns(columns);
+        c.riders.forget_columns(columns);
+        c.sliding.retain(|p| !columns.contains(&nearby::column(*p)));
+        c.segments
+            .retain(|_, c| !columns.contains(&nearby::column(*c)));
+    });
+}
+
+/// As [`forget_columns`], for arms and ejectors.
+pub fn forget_arms(columns: &nearby::Columns) {
+    CLIENT.with_borrow_mut(|c| {
+        c.arms.forget_columns(columns);
+        c.ejectors.forget_columns(columns);
     });
 }
 
@@ -401,10 +419,6 @@ pub(crate) fn box_lines(
             }
         }
     }
-}
-
-fn speed(pos: [i32; 3]) -> f32 {
-    CLIENT.with_borrow(|c| c.speeds.get(&pos).copied().unwrap_or(0.0))
 }
 
 /// Model facts needed by logistics item layout (`DepotRenderer`, `BeltRenderer`).
@@ -1064,7 +1078,7 @@ pub fn tick_client_belts(host: &mut dyn ClientHost) {
         let Some(mut b) = CLIENT.with_borrow_mut(|cl| cl.belts.remove(&c)) else {
             continue;
         };
-        let rpm = speed(c);
+        let rpm = level.map_or(0.0, |l| kinetics::shown_speeds(&*host, l, c)[0]);
         let contents = &mut b.contents;
         let speed = belt::direction_aware_speed(rpm, contents.segment.facing);
         let horizontal = contents.segment.slope == belt::Slope::Horizontal;
@@ -1088,13 +1102,13 @@ pub fn tick_client_belts(host: &mut dyn ClientHost) {
 
 /// Each client tick: moving arms move on; ejectors with stacks in flight move them on, and a
 /// plate winding back stops when closed.
-pub fn tick_client_arms(_host: &mut dyn ClientHost) {
+pub fn tick_client_arms(host: &mut dyn ClientHost) {
+    let level = host.local_player().and_then(|p| p.level(&*host));
     CLIENT.with_borrow_mut(|c| {
-        let speeds = &c.speeds;
         for (pos, a) in c.arms.iter_mut() {
             a.prev = a.progress;
             if a.progress < 1.0 {
-                let s = speeds.get(pos).copied().unwrap_or(0.0);
+                let s = level.map_or(0.0, |l| kinetics::shown_speeds(&*host, l, *pos)[0]);
                 a.progress = (a.progress + arm::step(s)).min(1.0);
             }
         }
@@ -1335,7 +1349,6 @@ impl LogisticsEntity {
         }
         let pos = event.pos;
         let speeds = speeds_of(event.entity.nbt());
-        CLIENT.with_borrow_mut(|c| c.speeds.insert(pos, speeds[0]));
         let draw = &mut *event.draw;
         let partial_tick = draw.partial();
         // The camera from the block entity, for the items standing upright to face.
@@ -1370,7 +1383,7 @@ impl LogisticsEntity {
                     draw_ejector(draw, host, pos, facing, partial_tick);
                 }
             }
-            Block::MechanicalArm => draw_arm(draw, host, pos, partial_tick),
+            Block::MechanicalArm => draw_arm(draw, host, pos, speeds[0], partial_tick),
             _ => {}
         }
     }
@@ -1811,7 +1824,13 @@ pub(super) fn arm_goggles(pos: [i32; 3]) -> bool {
     CLIENT.with_borrow(|c| c.arms.get(&pos).is_some_and(|a| a.shown.goggles))
 }
 
-fn draw_arm(draw: &mut dyn BlockEntityDrawContext, host: &dyn ClientHost, pos: [i32; 3], t: f32) {
+fn draw_arm(
+    draw: &mut dyn BlockEntityDrawContext,
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    speed: f32,
+    t: f32,
+) {
     let Some((s, progress)) = CLIENT.with_borrow(|c| {
         c.arms.get(&pos).map(|a| {
             let shown = arm::Shown {
@@ -1824,7 +1843,6 @@ fn draw_arm(draw: &mut dyn BlockEntityDrawContext, host: &dyn ClientHost, pos: [
     }) else {
         return;
     };
-    let speed = CLIENT.with_borrow(|c| c.speeds.get(&pos).copied().unwrap_or(0.0));
     draw_arm_shown(draw, host, pos, &s, progress, speed, t);
 }
 
@@ -2432,6 +2450,80 @@ mod tests {
         send(&belt(0, 0), &depot(0.5, "a"));
         assert!(CLIENT.with_borrow(|c| c.segments.is_empty()));
         super::reset_logistics();
+    }
+
+    /// Nothing is drawn here, as for a client more than 64 blocks away.
+    #[test]
+    fn a_belt_and_an_arm_not_drawn_run_and_stop_with_their_shaft() {
+        use super::{CLIENT, arm, belt, tick_client_arms, tick_client_belts};
+        use crate::glue::interaction::TestClient;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::{Compound, Tag};
+        use create_engine::kinetics::Dir;
+        const BELT: &str =
+            "create:belt[casing=false,facing=east,part=start,slope=horizontal,waterlogged=false]";
+        const ARM: &str = "create:mechanical_arm[ceiling=false]";
+        isolated_assembly(
+            "glue::logistics::client::tests::a_belt_and_an_arm_not_drawn_run_and_stop_with_their_shaft",
+            || {
+                let (mut server, _world) = TestServer::with_create(&[(BELT, 0), (ARM, 0)], &[]);
+                server.fake.join(1, 1);
+                let player = crate::glue::player_of(&server, 1).unwrap();
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: None,
+                };
+                let (at, arm_at) = ([1, 64, 1], [5, 64, 1]);
+                let mut middle = belt::Item::new("minecraft:stone", 1, 0, false);
+                middle.position = 4.5;
+                let on = belt::Contents {
+                    controller: at,
+                    segment: belt::Segment {
+                        facing: Dir::East,
+                        slope: belt::Slope::Horizontal,
+                        part: belt::Part::Start,
+                    },
+                    length: 9,
+                    ending: belt::Ending::Eject,
+                    items: belt::Inventory::fresh(vec![middle]),
+                };
+                super::reset_logistics();
+                super::belts_from_server(&belt::encode(&[on])[0]);
+                let swinging = arm::Shown {
+                    progress: 0.0,
+                    ..arm::Shown::of(arm_at, &arm::Arm::new(false))
+                };
+                super::arms_message(&mut client, arm::CHANNEL, &arm::encode(&[swinging])[0]);
+                let mut run = |rpm: f32| {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    for (pos, state) in [(at, BELT), (arm_at, ARM)] {
+                        let speeds = Tag::List(vec![Tag::Float(rpm.to_bits()); 2]);
+                        let data = Compound::from([("Speeds".into(), speeds)]);
+                        client.server.with_entity(pos, state, kind, data);
+                    }
+                    let now = || {
+                        CLIENT.with_borrow(|c| {
+                            let item = c.belts[&at].contents.items.items[0].position;
+                            (item, c.arms[&arm_at].progress)
+                        })
+                    };
+                    let before = now();
+                    for _ in 0..3 {
+                        tick_client_belts(&mut client);
+                        tick_client_arms(&mut client);
+                    }
+                    let after = now();
+                    ((after.0 - before.0).abs(), after.1 - before.1)
+                };
+                let (belt, arm) = run(32.0);
+                assert!(belt > 0.1 && arm > 0.0, "{belt} {arm}");
+                assert_eq!(run(0.0), (0.0, 0.0));
+                super::reset_logistics();
+            },
+        );
     }
 
     /// `DepotRenderer.renderItem` for an upright item: turned about the vertical to face the

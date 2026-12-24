@@ -863,6 +863,10 @@ pub fn decode(mut d: &[u8]) -> Vec<Shown> {
             None => break,
         }
     }
+    out.retain(|s| {
+        crate::sane::place(s.pos)
+            && crate::sane::finite([s.lid, s.wind_up].into_iter().chain(s.early))
+    });
     out
 }
 

@@ -2230,6 +2230,10 @@ fn send_destroy_particles(lv: &mut ServerLevel<'_>, s: &Saved) {
 /// points.
 type CurveParticles = ([i32; 3], Vec<[f64; 3]>, Vec<[f64; 3]>);
 
+/// The most points of a curve's track, or of its girders: two for each half block of its length,
+/// which is 32 blocks at the most by hand.
+const MOST_POINTS: usize = 1024;
+
 /// Reads [`CurveParticles`].
 pub fn decode_curve_particles(data: &[u8]) -> Option<CurveParticles> {
     let mut r = crate::platform::wire::Reader::new(data);
@@ -2241,7 +2245,8 @@ pub fn decode_curve_particles(data: &[u8]) -> Option<CurveParticles> {
             .is_multiple_of(3)
             .then(|| v.chunks(3).map(|c| [c[0], c[1], c[2]]).collect())
     };
-    if !r.rest().is_empty() {
+    let sane = track.iter().chain(&girders).all(|v| v.is_finite());
+    if !r.rest().is_empty() || !sane || track.len().max(girders.len()) > 3 * MOST_POINTS {
         return None;
     }
     Some((from, points(track)?, points(girders)?))
@@ -2953,6 +2958,29 @@ mod tests {
     use crate::glue::world::with_world;
     use crate::platform::{BlockState, LevelHost, prelude::PlayersHost as _};
     use create_engine::network::Place;
+
+    #[test]
+    fn a_curve_s_particles_are_bounded() {
+        use super::{MOST_POINTS, decode_curve_particles};
+        let message = |track: Vec<f64>, girders: Vec<f64>| {
+            let mut w = crate::platform::wire::Writer::new();
+            w.put(&[1i32, 64, 1]);
+            w.put(&track);
+            w.put(&girders);
+            w.into_bytes()
+        };
+        let most = vec![0.5; 3 * MOST_POINTS];
+        let (_, track, girders) =
+            decode_curve_particles(&message(most.clone(), most.clone())).unwrap();
+        assert_eq!((track.len(), girders.len()), (MOST_POINTS, MOST_POINTS));
+        let more = vec![0.5; 3 * MOST_POINTS + 3];
+        assert_eq!(decode_curve_particles(&message(more.clone(), vec![])), None);
+        assert_eq!(decode_curve_particles(&message(vec![], more)), None);
+        assert_eq!(
+            decode_curve_particles(&message(vec![f64::NAN; 3], vec![])),
+            None
+        );
+    }
 
     #[test]
     fn paving_costs_what_creates_track_paver_charges() {

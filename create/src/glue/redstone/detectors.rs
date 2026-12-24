@@ -5,11 +5,11 @@
 use super::block_at;
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
-use crate::glue::net;
 use crate::glue::persist;
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use crate::glue::subsystem::CommandCall;
 use crate::glue::world::{try_with_world, with_world};
+use crate::glue::{nearby, net};
 use crate::platform::{
     BlockClick, Command, CommandArgumentValue, Flow, HostTransaction, InteractionResult, ItemStack,
     PlayerRef, ServerHost, Text,
@@ -634,8 +634,9 @@ pub(super) fn tick_detectors(lv: &mut ServerLevel<'_>) {
         lv.update_signal_neighbors(pos);
     }
     if !shown.is_empty() {
-        let players = lv.players();
-        send_levers(lv, &players, &shown);
+        for (players, seen) in nearby::by_watchers(lv, &shown) {
+            send_levers(lv, &players, &seen);
+        }
     }
     let Some((checks, ticks)) = with_world(|w| {
         let d = &mut w.dims[dim];

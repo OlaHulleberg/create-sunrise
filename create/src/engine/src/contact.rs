@@ -571,6 +571,9 @@ const BESIDE: f64 = 1.0;
 /// A structure that rises or sinks by less in a tick goes along the level.
 const LEVEL: f64 = 1.0 / 64.0;
 
+/// The game counts who goes down by this much in a move, or less, as floating.
+const FLOATS: f64 = 0.03125;
+
 /// A place on a structure: a point of it, in its blocks' space, and how far over that in the world,
 /// however the structure is turned.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -806,9 +809,10 @@ impl Afloat {
         let lift = takes.unwrap_or(self.takes)[1];
         self.moves.rotate_right(1);
         self.moves[0] = sub(at, self.at);
-        // Their moves come after the structure, which may have come off a slope by now.
-        let level = takes.is_some_and(|t| t[1].abs() < LEVEL);
-        let falls = self.moves[0][1] < if level { -0.1 } else { -0.03125 };
+        // Their moves come after the structure, which may have come off a slope by now, and on one
+        // that sinks this slowly two or three of them may come in one tick.
+        let slow = takes.is_some_and(|t| (-FLOATS - 1.0e-6..LEVEL).contains(&t[1]));
+        let falls = self.moves[0][1] < if slow { -0.1 } else { -FLOATS };
         // No jump goes as far up, nor do a few moves with the structure that come at once.
         let over = self.moves[0][1] > 0.5 + 3.0 * lift.max(0.0);
         // At the end of its way a lift throws them up a little, and they would come down on it.
@@ -2282,6 +2286,17 @@ mod tests {
         }
         let s = still(&plain);
         assert!(!s.held_up(box_at([3.0, 1.0, 0.5])));
+    }
+
+    /// An elevator at 8 rpm: each move counts as floating, and two of them came in every other tick.
+    #[test]
+    fn a_slow_ride_down_gets_a_footing_as_its_moves_come_two_at_a_time() {
+        let mut on = Afloat::at([0.5, 64.0, 0.5]);
+        let gets = (1..80).map(|t| {
+            let y = 64.0 - 2.0 * FLOATS * f64::from(t / 2);
+            on.needs_footing([0.5, y, 0.5], Some([0.0, -FLOATS, 0.0]))
+        });
+        assert_eq!(gets.filter(|gets| *gets).count(), 60);
     }
 
     #[test]

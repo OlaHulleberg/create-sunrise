@@ -34,6 +34,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 // `LinkBehaviour.unload`: it leaves its network.
                 let changed = d.links.remove(pos);
                 d.link_changes.extend(changed);
+                d.link_shown.push(pos);
                 Some(l)
             })
             .flatten();
@@ -67,6 +68,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 if let Some(t) = x.due {
                     l.due.remove(&(t, pos));
                 }
+                l.shown.push(pos);
                 Some(x)
             })
             .flatten();
@@ -317,5 +319,44 @@ mod tests {
         assert_eq!(s, Switch::default());
         let s = packed([30, 10, 2, 20, 0, 64], None);
         assert_eq!((s.on_above, s.off_below, s.level, s.max), (30, 10, 20, 64));
+    }
+
+    /// A lever and a link that left with a structure are gone for who sees their old place.
+    #[test]
+    fn carried_levers_and_links_are_told_gone() {
+        use crate::glue::trains::test_server::TestServer;
+        use crate::glue::world::with_test_world;
+        use create_engine::{lever, link};
+        const PLAYER: u128 = 1;
+        const LEVER_AT: [i32; 3] = [3, 64, 3];
+        const LINK_AT: [i32; 3] = [5, 64, 3];
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            s.join(PLAYER);
+            s.online.push(PLAYER);
+            with_world(|w| {
+                let d = &mut w.dims[0];
+                d.levers.placed(LEVER_AT);
+                d.levers.shown.clear();
+                let key = ("minecraft:coal".into(), "minecraft:stick".into());
+                d.links.links.insert(
+                    LINK_AT,
+                    link::Link {
+                        key,
+                        ..Default::default()
+                    },
+                );
+            });
+            let mut data = Compound::new();
+            carry_out(&s.level(), LEVER_AT, Block::AnalogLever, &mut data);
+            carry_out(&s.level(), LINK_AT, Block::RedstoneLink, &mut data);
+            super::super::detectors::tick_detectors(&mut s.level());
+            super::super::ticks::tick_links(&mut s.level());
+            let on = |c: &str| s.sent.iter().find(|m| m.1 == c).map(|m| m.2.clone());
+            let levers = lever::decode(&on(lever::CHANNEL).expect("levers told")).unwrap();
+            assert_eq!((levers[0].0, levers[0].1), (LEVER_AT, None));
+            let links = link::decode(&on(link::CHANNEL).expect("links told"));
+            assert_eq!((links[0].0, &links[0].2), (LINK_AT, &link::Key::default()));
+        });
     }
 }

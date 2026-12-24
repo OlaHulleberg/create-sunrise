@@ -39,6 +39,7 @@ pub mod log;
 pub mod logistics;
 pub mod models;
 pub mod names;
+pub mod nearby;
 pub mod net;
 pub mod outline;
 pub mod owned;
@@ -654,6 +655,7 @@ fn column_loaded(chunk: [i32; 2]) -> bool {
 pub fn forget_columns() {
     COLUMNS.with_borrow_mut(HashSet::clear);
     told::forget();
+    nearby::forget();
     entityless::forget();
     BROKEN.with_borrow_mut(HashMap::clear);
     TURNED.with_borrow_mut(HashMap::clear);
@@ -735,6 +737,7 @@ pub fn client_reset(host: &mut dyn ClientHost) {
     schematics::leave(host);
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);
     models::forget();
+    nearby::client_reset();
     for s in SUBSYSTEMS {
         s.client_reset();
     }

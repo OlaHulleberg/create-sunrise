@@ -3,10 +3,10 @@
 //! from beside, above or another belt (`DirectBeltInputBehaviour.handleInsertion`); what is
 //! thrown off the end; the items clients draw (`create:belt`).
 
-use super::super::net;
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
 use super::super::states;
 use super::super::world::with_world;
+use super::super::{nearby, net};
 use super::arms::{arms_touched, ejector_accepts};
 use super::depot::depot_is_empty;
 use super::funnel::funnel_at;
@@ -1221,10 +1221,19 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         v
     })
     .unwrap_or_default();
+    let mut told = TURNED.with_borrow_mut(|t| {
+        let here = t.extract_if(.., |(d, _)| *d == dim);
+        here.map(|(_, c)| c).collect::<Vec<_>>()
+    });
+    told.extend(&changed);
+    told.sort_unstable();
+    told.dedup();
+    for (players, seen) in nearby::by_watchers(lv, &told) {
+        send_belts(lv, &players, &seen);
+    }
     if !changed.is_empty() {
         arms_touched(dim, &[], &changed);
-        let players = lv.players();
-        send_belts(lv, &players, &changed);
+        publish_belts(lv, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
             let records = with_world(|w| w.belt_records(dim, c)).unwrap_or_default();
@@ -1247,10 +1256,21 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
 }
 
 thread_local! {
+    /// Controllers of belts whose speed changed, by level: their clients are told where the items
+    /// are (`KineticBlockEntity.sendData` sends a belt whole).
+    static TURNED: std::cell::RefCell<std::collections::BTreeSet<(usize, [i32; 3])>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
     /// Belt segments whose block above changed (`BeltBlock.updateShape` from above), by level:
     /// their cover is looked at after the tick.
     static COVER_CHECKS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The block at `pos` turns at another speed.
+pub(super) fn speed_changed(dim: usize, pos: [i32; 3]) {
+    if with_world(|w| w.dims[dim].belts.contains_key(&pos)) == Some(true) {
+        TURNED.with_borrow_mut(|t| t.insert((dim, pos)));
+    }
 }
 
 /// The block above the belt segment at `pos` changed: its cover is looked at again.
@@ -1291,10 +1311,10 @@ fn axis_name(a: Axis) -> &'static str {
     }
 }
 
-/// The belts `belts` (controllers) to `players`.
-pub fn send_belts(lv: &mut ServerLevel<'_>, players: &[PlayerRef], belts: &[[i32; 3]]) {
+/// What clients are told of the belts `belts` (controllers).
+fn contents(lv: &mut ServerLevel<'_>, belts: &[[i32; 3]]) -> Vec<belt::Contents> {
     let dim = lv.dim;
-    let all: Vec<belt::Contents> = belts
+    belts
         .iter()
         .map(|&c| {
             let found = with_world(|w| {
@@ -1335,15 +1355,24 @@ pub fn send_belts(lv: &mut ServerLevel<'_>, players: &[PlayerRef], belts: &[[i32
                 items: names::shown_belt(b.items),
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The belts `belts` (controllers) to `players`.
+pub fn send_belts(lv: &mut ServerLevel<'_>, players: &[PlayerRef], belts: &[[i32; 3]]) {
+    let all = contents(lv, belts);
     for m in belt::encode(&all) {
         net::send_to_players(&mut *lv.host, players, belt::CHANNEL, &m);
     }
-    for contents in &all {
+}
+
+/// Has the belts `belts` (controllers) drawn again where what they show changed.
+fn publish_belts(lv: &mut ServerLevel<'_>, belts: &[[i32; 3]]) {
+    for contents in contents(lv, belts) {
         super::super::drawn::publish(
             lv,
             contents.controller,
-            super::super::drawn::snapshot(belt::encode(std::slice::from_ref(contents))),
+            super::super::drawn::snapshot(belt::encode(std::slice::from_ref(&contents))),
         );
     }
 }
@@ -1697,8 +1726,9 @@ pub fn join_passengers(lv: &mut ServerLevel<'_>) {
         }
     }
     if !told.is_empty() {
-        let players = lv.players();
-        send_passengers(lv, &players, &told);
+        for (players, seen) in nearby::by_watchers(lv, &told) {
+            send_passengers(lv, &players, &seen);
+        }
     }
 }
 
@@ -1728,7 +1758,7 @@ fn tick_passengers(lv: &mut ServerLevel<'_>, c: [i32; 3], rpm: f32, horizontal: 
     .flatten()
     .unwrap_or_default();
     if turn.left {
-        let players = lv.players();
+        let players = lv.watchers(c);
         send_passengers(lv, &players, &[c]);
     }
     for (id, info) in turn.carried {

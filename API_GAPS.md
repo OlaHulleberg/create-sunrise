@@ -472,5 +472,9 @@ API, and remove it once the API has it and the port uses it.
   for the game's own blocks too (stone on stone: 15 shown, 16 held), and no hook tells the port of that refusal. The
   port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left.
   sunrise-org/sunrise#8356.
+- **Room for a payload's main-thread work on a client**: a client whose queue is full is disconnected (`payload create:net refused:
+  Backpressure`), and a receiver can neither ask for room, wait for it nor drop the payload. 32 trains of 40,000 blocks sent to a joining
+  player in one tick did it. The port spreads large sends over ticks, at a guessed rate; another server's flood still ends the
+  connection. Asked in [sunrise#8558](https://github.com/sunrise-org/sunrise/issues/8558).
 
 More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.

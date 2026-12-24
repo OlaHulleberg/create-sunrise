@@ -146,7 +146,8 @@ pub(super) fn from_server(data: &[u8]) {
     let [has, x, y, z, ref rest @ ..] = w[..] else {
         return;
     };
-    let first = (has != 0).then_some([x, y, z]);
+    let place = create_engine::sane::place;
+    let first = (has != 0 && place([x, y, z])).then_some([x, y, z]);
     let areas = rest
         .as_chunks::<6>()
         .0
@@ -155,6 +156,7 @@ pub(super) fn from_server(data: &[u8]) {
             min: [a[0], a[1], a[2]],
             max: [a[3], a[4], a[5]],
         })
+        .filter(|g| place(g.min) && place(g.max))
         .collect();
     SEEN.with_borrow_mut(|s| *s = Some((first, areas)));
 }
@@ -550,4 +552,21 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &LeftClickBlockEvent)
     );
     send_glue(&mut lv, player);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glue_outside_the_world_is_not_kept() {
+        let far = i32::MAX;
+        let words = [1, far, 64, 0, 0, 64, 0, 2, 65, 1, 0, 64, 0, far, 65, 1];
+        let data: Vec<u8> = words.iter().flat_map(|w: &i32| w.to_le_bytes()).collect();
+        from_server(&data);
+        let (first, areas) = SEEN.take().unwrap();
+        assert_eq!(first, None);
+        assert_eq!(areas.len(), 1);
+        assert_eq!((areas[0].min, areas[0].max), ([0, 64, 0], [2, 65, 1]));
+    }
 }

@@ -28,6 +28,7 @@ pub(crate) mod value_text;
 pub(crate) mod values;
 
 pub(crate) use board::is_open as board_open;
+pub(crate) use hover::begin_tick;
 #[cfg(test)]
 pub(in crate::glue) use hud::tests::TestClient;
 pub(crate) use hud::{block_name, tooltip_box};

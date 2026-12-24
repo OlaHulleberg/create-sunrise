@@ -575,6 +575,9 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
         .enumerate()
         .filter_map(|(i, (o, t))| {
             let Tag::String(t) = t else { return None };
+            if !create_engine::sane::offset(*o) {
+                return None;
+            }
             let text = t.to_string_lossy();
             let state = host.block_state_id(&text)?;
             let (_, props) = states::split(&text);
@@ -647,6 +650,8 @@ enum Shape {
         target: Option<i32>,
         /// Its height a tick before, to draw between ticks.
         prev_y: f64,
+        /// Its motion as the server told it, and when.
+        told: (Vec<i32>, f64),
     },
 }
 
@@ -733,6 +738,7 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
                 target: (at(16)? != 0).then_some(at(17)?),
                 prev_y: y,
                 e,
+                told: (n.to_vec(), since),
             }
         }
         _ => return None,
@@ -1833,6 +1839,65 @@ fn come_upon(shape: &mut Shape, told: &Compound, pulley_y: i32, now: i64) {
     }
 }
 
+/// An elevator whose blocks alone are told anew goes on from where it is drawn: what is told of its
+/// motion is from as it set off.
+fn goes_on(shape: &mut Shape, last: &Shape) {
+    if let (
+        Shape::Elevator {
+            e, prev_y, told, ..
+        },
+        Shape::Elevator {
+            e: last_e,
+            prev_y: last_y,
+            told: last_told,
+            ..
+        },
+    ) = (shape, last)
+        && told == last_told
+    {
+        e.clone_from(last_e);
+        *prev_y = *last_y;
+    }
+}
+
+/// Shows the structure `key` anew if `c` tells of a change; whether there is one to draw.
+fn take_told(host: &dyn Host, key: [i32; 3], at: [i32; 3], c: &Compound, now: i64) -> bool {
+    let rev = int(c, "Rev").unwrap_or(0);
+    if SHOWN.with_borrow(|s| s.get(&key).is_some_and(|x| x.rev == rev)) {
+        return true;
+    }
+    let Some(mut shape) = parse(host, c) else {
+        return false;
+    };
+    let last = SHOWN.with_borrow_mut(|s| s.remove(&key));
+    match &last {
+        Some(last) => goes_on(&mut shape, &last.shape),
+        None => come_upon(&mut shape, c, at[1], now),
+    }
+    let (floors, synced) = last.map(|l| (l.floors, l.synced)).unwrap_or_default();
+    let carries_board = shape_blocks(&shape)
+        .iter()
+        .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
+    SHOWN.with_borrow_mut(|s| {
+        s.insert(
+            key,
+            Shown {
+                at,
+                rev,
+                shape,
+                drawn_at: None,
+                turned: None,
+                spun: Vec::new(),
+                animated: false,
+                floors,
+                synced,
+                carries_board,
+            },
+        )
+    });
+    true
+}
+
 /// Draws the anchor's structure `key`, of which it tells `data`, `c` how it stands, and its
 /// bearing top, if it has one.
 fn submit(
@@ -1844,36 +1909,9 @@ fn submit(
     let pos = event.pos;
     let block = event.block;
     let draw = &mut *event.draw;
-    let rev = int(c, "Rev").unwrap_or(0);
-    let fresh = SHOWN.with_borrow(|s| s.get(&key).is_none_or(|x| x.rev != rev));
-    if fresh {
-        let Some(mut shape) = parse(host, c) else {
-            draw_bearing_top(host, draw, top);
-            return;
-        };
-        if SHOWN.with_borrow(|s| !s.contains_key(&key)) {
-            come_upon(&mut shape, c, pos[1], draw.game_time());
-        }
-        let carries_board = shape_blocks(&shape)
-            .iter()
-            .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
-        SHOWN.with_borrow_mut(|s| {
-            s.insert(
-                key,
-                Shown {
-                    at: pos,
-                    rev,
-                    shape,
-                    drawn_at: None,
-                    turned: None,
-                    spun: Vec::new(),
-                    animated: false,
-                    floors: Vec::new(),
-                    synced: None,
-                    carries_board,
-                },
-            )
-        });
+    if !take_told(host, key, pos, c, draw.game_time()) {
+        draw_bearing_top(host, draw, top);
+        return;
     }
     let now = draw.game_time() as f64 + f64::from(draw.partial());
     let partial = draw.partial();
@@ -3056,6 +3094,27 @@ impl BlockEntityPart for StructurePart {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_block_too_far_from_its_anchor_is_not_drawn() {
+        use crate::glue::trains::test_server::{BARREL, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::contraptions::draw::tests::a_block_too_far_from_its_anchor_is_not_drawn",
+            || {
+                let (s, _world) = TestServer::with_create(&[(BARREL, 0)], &[]);
+                let text = || Tag::String(BARREL.into());
+                let c = Compound::from([
+                    (
+                        "Blocks".into(),
+                        Tag::IntArray(vec![0, 1, 0, 0, i32::MIN, 0]),
+                    ),
+                    ("States".into(), Tag::List(vec![text(), text()])),
+                ]);
+                let drawn = drawn_blocks(&s, &c, "");
+                assert_eq!(drawn.len(), 1);
+            },
+        );
+    }
+
     /// A client keeps a structure while its anchor holds one, forgets it with a broken anchor,
     /// and lets no click meet one that came apart out of sight.
     #[test]
@@ -3397,6 +3456,7 @@ mod carried_draw_tests {
                 arrived: false,
                 ..e.clone()
             },
+            told: Default::default(),
         };
         let mut on = Elevator {
             arrived: false,
@@ -3411,6 +3471,78 @@ mod carried_draw_tests {
         };
         assert!(on.y > 20.0, "under way");
         assert_eq!((e.y, prev_y), (on.y, on.y));
+    }
+
+    /// A click on a block of a moving elevator tells its blocks anew, with the motion as it was told
+    /// when it set off.
+    #[test]
+    fn an_elevator_stays_where_it_is_as_a_block_on_it_changes() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::an_elevator_stays_where_it_is_as_a_block_on_it_changes",
+            || {
+                const OFF: &str = "minecraft:lever[face=floor,facing=north,powered=false]";
+                const ON: &str = "minecraft:lever[face=floor,facing=north,powered=true]";
+                let (s, world) = TestServer::with_extra_states(&[], &[(OFF, 0), (ON, 1)], |r| {
+                    r.block_key("minecraft:lever");
+                });
+                with_test_world(world, || {
+                    let pos = [0, 60, 0];
+                    let y = 15.0f64.to_bits();
+                    let told = |target: i32, since: i64| {
+                        let mut nums = vec![0, 15, 0, 0, 44.0f32.to_bits() as i32];
+                        nums.extend([(y >> 32) as i32, y as i32, 0, 0, 120, 1, 0]);
+                        nums.extend([Dir::West.index(), -1, 0, 58, 1, target]);
+                        nums.push(64.0f32.to_bits() as i32);
+                        Compound::from([
+                            ("Kind".into(), Tag::Int(ELEVATOR)),
+                            ("Blocks".into(), Tag::IntArray(vec![0, 0, 0])),
+                            ("States".into(), Tag::List(vec![Tag::String(OFF.into())])),
+                            ("Nums".into(), Tag::IntArray(nums)),
+                            ("Since".into(), Tag::Long(since)),
+                            ("Rev".into(), Tag::Int(since as i32 - 1000)),
+                        ])
+                    };
+                    let show = |s: &TestServer, c: &Compound, now: i64| {
+                        assert!(take_told(s, pos, pos, c, now));
+                        SHOWN.with_borrow(|shown| match &shown[&pos].shape {
+                            Shape::Elevator {
+                                e, prev_y, blocks, ..
+                            } => (e.y, *prev_y, blocks[0].state),
+                            _ => unreachable!(),
+                        })
+                    };
+                    let mut c = told(54, 100);
+                    show(&s, &c, 100);
+                    for _ in 0..40 {
+                        SHOWN.with_borrow_mut(|shown| {
+                            let Shape::Elevator {
+                                e,
+                                rpm,
+                                target,
+                                prev_y,
+                                ..
+                            } = &mut shown.get_mut(&pos).unwrap().shape
+                            else {
+                                unreachable!()
+                            };
+                            *prev_y = e.y;
+                            e.tick(pos[1], *rpm, *target);
+                        });
+                    }
+                    let before = show(&s, &c, 140);
+                    assert!(before.0 > 20.0, "under way: {before:?}");
+                    restate_in(&mut c, [0; 3], ON);
+                    let after = show(&s, &c, 140);
+                    assert_eq!((after.0, after.1), (before.0, before.1));
+                    assert_ne!(after.2, before.2);
+                    assert_eq!(
+                        show(&s, &told(20, 141), 141).0,
+                        15.0,
+                        "told of a new motion"
+                    );
+                });
+            },
+        );
     }
 
     /// What a structure of `names` draws at client tick `now`, and whether it is still moving.

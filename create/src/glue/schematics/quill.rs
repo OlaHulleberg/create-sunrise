@@ -66,7 +66,13 @@ struct Saving {
     wanted: Vec<(usize, [i32; 3])>,
     serial: u32,
     since: std::time::Instant,
+    /// The bytes of settings taken so far.
+    taken: usize,
 }
+
+/// The most bytes of settings a save takes from a server: 64 blocks of the largest, or a hundred
+/// thousand filters. What comes over it is left out of the file.
+const MOST_SETTINGS: usize = 32 << 20;
 
 /// How long a save waits for an answer before it is written without.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -701,6 +707,7 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
         wanted,
         serial,
         since: std::time::Instant::now(),
+        taken: 0,
     };
     next(host, saving);
 }
@@ -731,6 +738,13 @@ pub(super) fn settings(host: &mut dyn ClientHost, data: &[u8]) {
     let Some(mut saving) = SAVING.with_borrow_mut(|s| s.take_if(|s| s.serial == serial)) else {
         return;
     };
+    if !saving.takes(list.len()) {
+        log::warn!(
+            "create: the settings of {:?} are over {MOST_SETTINGS} bytes: the rest is left out",
+            saving.name
+        );
+        return write(host, saving);
+    }
     let answered = match Tag::from_network_bytes(list, None) {
         Ok((Tag::List(l), _)) if !l.is_empty() => l,
         _ => return write(host, saving),
@@ -741,6 +755,12 @@ pub(super) fn settings(host: &mut dyn ClientHost, data: &[u8]) {
 }
 
 impl Saving {
+    /// Whether `bytes` more of settings are taken.
+    fn takes(&mut self, bytes: usize) -> bool {
+        self.taken = self.taken.saturating_add(bytes);
+        self.taken <= MOST_SETTINGS
+    }
+
     fn complete(&mut self, answered: Vec<Tag>) {
         let n = answered.len().min(self.wanted.len());
         for ((i, _), tag) in self.wanted.drain(..n).zip(answered) {
@@ -1052,6 +1072,7 @@ mod tests {
             wanted: vec![(0, [0; 3])],
             serial: 7,
             since: std::time::Instant::now(),
+            taken: 0,
         };
         SAVING.set(Some(saving));
     }
@@ -1084,6 +1105,23 @@ mod tests {
     }
 
     #[test]
+    fn a_save_told_more_settings_than_it_takes_is_written_without_them() {
+        let mut host = Client::new();
+        let all = |s: &mut Saving| s.taken = MOST_SETTINGS - 10;
+        wait("much", false);
+        SAVING.with_borrow_mut(|s| all(s.as_mut().unwrap()));
+        let list = Tag::List(vec![Tag::compound([("ScrollOption", Tag::Int(2))])]);
+        let list = list.to_network_bytes().unwrap();
+        assert!(list.len() > 10);
+        // Of another save: nothing is taken.
+        settings(&mut host, &[&8u32.to_le_bytes()[..], &list].concat());
+        assert!(host.files().is_empty());
+        settings(&mut host, &[&7u32.to_le_bytes()[..], &list].concat());
+        assert_eq!(host.files(), ["much.nbt"]);
+        assert!(SAVING.with_borrow(Option::is_none));
+    }
+
+    #[test]
     fn a_save_takes_the_settings_sent_for_its_blocks_in_order() {
         use create_engine::schematic::{Class, PaletteState};
         let stone = PaletteState::new("minecraft:stone".into(), Default::default()).unwrap();
@@ -1098,6 +1136,7 @@ mod tests {
             structure,
             serial: 1,
             since: std::time::Instant::now(),
+            taken: 0,
         };
         saving.complete(vec![
             Tag::compound([("ScrollOption", Tag::Int(2))]),
