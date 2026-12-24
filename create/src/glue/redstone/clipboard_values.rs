@@ -24,8 +24,8 @@
 use super::block_at;
 use crate::glue::contraptions::chassis;
 use crate::glue::display::clipboard;
-use crate::glue::interaction::addon_settings;
 use crate::glue::interaction::values;
+use crate::glue::interaction::{addon_filters, addon_settings};
 use crate::glue::items::{self, filters};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -69,6 +69,8 @@ enum Slot {
     Observer,
     /// A shop's price tag (`TableClothFilteringBehaviour`, `stock::shop`).
     Price,
+    /// An addon block's (`interaction::addon_filters`).
+    Addon,
 }
 
 /// A block's `ClipboardCloneable` behaviours.
@@ -215,6 +217,7 @@ fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Opt
         Slot::Hatch => filter(crate::glue::decor::hatch_filter(dim, pos)),
         Slot::Crate => filter(crate::glue::decor::crate_supply_of(dim, pos)),
         Slot::Price => crate::glue::stock::shop::price_of(dim, pos),
+        Slot::Addon => addon_filters::filter_now(lv, pos),
     }
 }
 
@@ -222,7 +225,7 @@ fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Opt
 fn set_filter(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    block: Block,
+    block: Option<Block>,
     slot: Slot,
     side: Dir,
     stack: Option<ItemStack>,
@@ -237,7 +240,7 @@ fn set_filter(
                 if let Some(a) = w.dims[dim].filter_amounts.get_mut(&pos) {
                     *a = a.fitted(max);
                 }
-                if block == Block::SmartChute {
+                if block == Some(Block::SmartChute) {
                     w.set_chute_filter(dim, pos, f);
                     return;
                 }
@@ -248,11 +251,11 @@ fn set_filter(
                 };
                 d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
                 // `withCallback`: a basin's mixer or press looks again.
-                if block == Block::Basin {
+                if block == Some(Block::Basin) {
                     d.notify_basin_contents(pos);
                 }
             });
-            if matches!(block, Block::BrassFunnel | Block::BrassBeltFunnel) {
+            if matches!(block, Some(Block::BrassFunnel | Block::BrassBeltFunnel)) {
                 crate::glue::logistics::funnel::wake_funnel(dim, pos);
             }
             crate::glue::logistics::show_filter(lv, pos, shown.as_ref());
@@ -311,6 +314,7 @@ fn set_filter(
             true
         }
         Slot::Price => crate::glue::stock::shop::paste_price(lv, pos, stack),
+        Slot::Addon => addon_filters::paste_filter(lv, pos, stack.as_ref()),
     }
 }
 
@@ -327,7 +331,7 @@ fn paste_filter(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
-    block: Block,
+    block: Option<Block>,
     slot: Slot,
     side: Dir,
     copied: Option<ItemStack>,
@@ -338,6 +342,9 @@ fn paste_filter(
         if !crate::glue::contraptions::actors::mounted_takes(lv, roller, item.as_deref()) {
             return false;
         }
+    }
+    if slot == Slot::Addon && !addon_filters::would_take(lv, pos, copied.as_ref()) {
+        return false;
     }
     let creative = items::creative(&*lv.host, player);
     let refund =
@@ -396,6 +403,46 @@ fn paste_filter(
         items::give_back(lv.host, player, r);
     }
     set_filter(lv, pos, block, slot, side, copied)
+}
+
+/// `FilteringBehaviour.writeToClipboard`: its value settings while they show, and its filter.
+fn write_filtering(
+    host: &dyn crate::platform::Host,
+    amount: Option<create_engine::board::Settings>,
+    filter: Option<&ItemStack>,
+) -> Tag {
+    let mut c = match amount.map(row_value) {
+        Some(Tag::Compound(c)) => c,
+        _ => Compound::new(),
+    };
+    c.insert("Filter".into(), save(host, filter));
+    Tag::Compound(c)
+}
+
+/// `FilteringBehaviour.readFromClipboard` on an addon's slot: its amount while that shows, then
+/// its filter.
+fn read_addon_filter(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    side: Dir,
+    tag: &Compound,
+) -> bool {
+    let Some(t) = sub(tag, "Filtering") else {
+        return false;
+    };
+    let mut any = false;
+    if addon_filters::amount_shown(lv, pos).is_some()
+        && let Some(pick) = settings_in(t)
+    {
+        addon_filters::paste_amount(lv, pos, pick);
+        any = true;
+    }
+    if let Some(saved) = sub(t, "Filter") {
+        let copied = parse(&*lv.host, saved);
+        any |= paste_filter(lv, player, pos, None, Slot::Addon, side, copied);
+    }
+    any
 }
 
 /// `FilteringBehaviour.acceptsValueSettings` (`isCountVisible`) and its settings: a brass
@@ -473,6 +520,12 @@ pub(super) fn write(
         {
             return addon_settings::clipboard_write(lv, pos);
         }
+        if addon_filters::is_slot(&*lv.host, lv.level, pos) {
+            let filter = addon_filters::filter_now(lv, pos);
+            let amount = addon_filters::amount_shown(lv, pos);
+            let saved = write_filtering(&*lv.host, amount, filter.as_ref());
+            return Some(Compound::from([("Filtering".into(), saved)]));
+        }
         if super::addon_links::has_slots_at(lv.dim, pos) {
             let mut tag = Compound::new();
             write_frequencies(lv, pos, &mut tag);
@@ -518,15 +571,10 @@ pub(super) fn write(
             Behaviour::Frequencies => write_frequencies(lv, pos, &mut tag),
             // FilteringBehaviour: its value settings while they show, and its filter.
             Behaviour::Filtering(slot) => {
-                let mut c = Compound::new();
-                if let Some(s) = filter_settings(lv, pos, block)
-                    && let Tag::Compound(v) = row_value(s)
-                {
-                    c = v;
-                }
+                let amount = filter_settings(lv, pos, block);
                 let now = filter_now(lv, pos, slot, side);
-                c.insert("Filter".into(), save(&*lv.host, now.as_ref()));
-                tag.insert("Filtering".into(), Tag::Compound(c));
+                let saved = write_filtering(&*lv.host, amount, now.as_ref());
+                tag.insert("Filtering".into(), saved);
             }
         }
     }
@@ -548,6 +596,9 @@ pub(super) fn read(
             .is_some_and(|s| addon_settings::is_registered_state(&*lv.host, s))
         {
             return addon_settings::clipboard_read(lv, player, pos, tag);
+        }
+        if addon_filters::is_slot(&*lv.host, lv.level, pos) {
+            return read_addon_filter(lv, player, pos, side, tag);
         }
         return super::addon_links::has_slots_at(lv.dim, pos) && read_frequencies(lv, pos, tag);
     };
@@ -597,7 +648,7 @@ pub(super) fn read(
                     }
                     if let Some(Tag::Compound(saved)) = t.get(&"Filter".into()) {
                         let copied = parse(&*lv.host, saved);
-                        any |= paste_filter(lv, player, pos, block, slot, side, copied);
+                        any |= paste_filter(lv, player, pos, Some(block), slot, side, copied);
                     }
                     if let Some(pick) = settings_in(t) {
                         crate::glue::stock::shop::value_settings(
@@ -627,7 +678,7 @@ pub(super) fn read(
                     continue;
                 };
                 let copied = parse(&*lv.host, saved);
-                any |= paste_filter(lv, player, pos, block, slot, side, copied);
+                any |= paste_filter(lv, player, pos, Some(block), slot, side, copied);
             }
         }
     }
@@ -716,7 +767,8 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
         let ours = super::client_block_of(&*h, click.pos)
             .is_some_and(|b| cloneable(b) || b == Block::Clipboard)
             || super::addon_links::is_client_frequency_block(&*h, click.pos)
-            || addon_settings::is_client_value_block(&*h, click.pos);
+            || addon_settings::is_client_value_block(&*h, click.pos)
+            || addon_filters::is_client_slot(&*h, click.pos);
         if ours {
             *event.cancellation_result = InteractionResult::Success;
             return Flow::Cancel;
@@ -734,7 +786,9 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
         return Flow::Continue;
     };
     let Some((block, _)) = block_at(&lv, click.pos) else {
-        if addon_settings::is_server_value_block(&*lv.host, lv.level, click.pos) {
+        if addon_settings::is_server_value_block(&*lv.host, lv.level, click.pos)
+            || addon_filters::is_slot(&*lv.host, lv.level, click.pos)
+        {
             let side = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
             if let Some(tag) = write(&mut lv, player, click.pos, side) {
                 let stack = clipboard::with_copied_values(&*lv.host, stack, tag);
@@ -807,7 +861,8 @@ pub(super) fn interaction_key(
     let block = super::client_block_of(&*host, pos);
     let is_addon = block.is_none()
         && (super::addon_links::is_client_frequency_block(&*host, pos)
-            || addon_settings::is_client_value_block(&*host, pos));
+            || addon_settings::is_client_value_block(&*host, pos)
+            || addon_filters::is_client_slot(&*host, pos));
     let placed = block == Some(Block::Clipboard);
     let can_paste = block.is_some_and(cloneable) || is_addon;
     if !placed && !(can_paste && clipboard::copied_values(&stack).is_some()) {
@@ -890,6 +945,7 @@ pub(crate) fn paste(
         Some(b) => cloneable(b),
         None => {
             addon_settings::is_server_value_block(&*lv.host, lv.level, pos)
+                || addon_filters::is_slot(&*lv.host, lv.level, pos)
                 || super::addon_links::has_slots_at(lv.dim, pos)
         }
     };
@@ -900,6 +956,14 @@ pub(crate) fn paste(
         tell(lv, player, pos, true);
     }
     true
+}
+
+/// Whether `tag` holds what a `FilteringBehaviour` reads.
+fn pastes_filtering(tag: &Compound) -> bool {
+    sub(tag, "Filtering").is_some_and(|c| {
+        let has = |key: &str| c.contains_key(&key.into());
+        has("Filter") || (has("Value") && has("Row"))
+    })
 }
 
 /// Whether `tag` holds what one of the cloneable behaviours of `block` reads
@@ -913,9 +977,7 @@ fn pastes(block: Block, tag: &Compound) -> bool {
         Behaviour::Chassis => has("Chassis", &["Value", "Row"]),
         Behaviour::Diode => has("Block", &["Inverted"]) || has("Timings", &["Value", "Row"]),
         Behaviour::Frequencies => has("Frequencies", &["First", "Last"]),
-        Behaviour::Filtering(_) => {
-            has("Filtering", &["Filter"]) || has("Filtering", &["Value", "Row"])
-        }
+        Behaviour::Filtering(_) => pastes_filtering(tag),
     })
 }
 
@@ -936,7 +998,8 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
         super::client_block_of(host, pos).filter(|b| cloneable(*b) || *b == Block::Clipboard);
     let is_setting = block.is_none() && addon_settings::is_client_value_block(host, pos);
     let is_addon = block.is_none() && super::addon_links::is_client_frequency_block(host, pos);
-    if block.is_none() && !is_addon && !is_setting {
+    let is_filter = block.is_none() && addon_filters::is_client_slot(host, pos);
+    if block.is_none() && !is_addon && !is_setting && !is_filter {
         return None;
     }
     let line = |key: &str, mapping: Option<&str>| {
@@ -968,6 +1031,8 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
         } else if is_setting {
             host.level(host.dimension())
                 .is_some_and(|l| addon_settings::clipboard_pastes_at(host, l, pos, &t))
+        } else if is_filter {
+            pastes_filtering(&t)
         } else {
             has_frequencies(&t)
         }

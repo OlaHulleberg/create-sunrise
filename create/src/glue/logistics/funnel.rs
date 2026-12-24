@@ -277,6 +277,26 @@ fn push_into_machine(
     )
 }
 
+/// `activateExtractingBeltFunnel` over another mod's block (`create::api::belt_input`): nothing
+/// while it takes none from that side or is occupied. Answers as `extract_in_front`; None when no
+/// such block is there.
+fn push_into_addon(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    side: Direction,
+    behind: [i32; 3],
+    max: (u32, bool),
+) -> Option<Option<bool>> {
+    let input = super::belt_inputs::at(lv, [pos[0], pos[1] - 1, pos[2]])?;
+    if !input.can_insert(lv, facing) || input.occupied(lv, facing) {
+        return Some(Some(false));
+    }
+    push_what_fits(lv, pos, facing, side, behind, max, |lv, id| {
+        (random_angle(lv, pos), upright(&*lv.host, id))
+    })
+}
+
 /// Up to `max` of the inventory behind through `handleInsertion(stack, facing)` of the block
 /// below. As Create's extraction it asks before anything leaves the inventory, and passes over
 /// a slot that is refused. Of a stack that fits only in part Create moves nothing; here that
@@ -550,9 +570,15 @@ pub fn tick_funnel_shapes(lv: &mut ServerLevel<'_>) {
                 .unwrap_or("false")
                 .to_owned()
         };
-        // What carries a belt funnel below: a belt (its facing), a depot, a drain or an upward saw.
-        let belt = belt_facing_below(lv, pos)
-            .or_else(|| (depot_below(lv, pos) || machine_below(lv, pos)).then_some(None));
+        // What carries a belt funnel below: a belt (its facing), a depot, a drain, an upward saw or
+        // another mod's block that allows them.
+        let belt = belt_facing_below(lv, pos).or_else(|| {
+            let input = || super::belt_inputs::at(lv, [pos[0], pos[1] - 1, pos[2]]);
+            let carried = depot_below(lv, pos)
+                || machine_below(lv, pos)
+                || input().is_some_and(|i| i.carries_funnels(lv));
+            carried.then_some(None)
+        });
         let flag = |b: bool| if b { "true" } else { "false" };
         let (block, shape) = match (f.belt, belt) {
             (None, Some(b)) => (
@@ -664,6 +690,9 @@ pub(super) fn tick_funnel(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         }
         Mode::PushingToBelt if machine_below(lv, pos) => {
             push_into_machine(lv, pos, f.facing, side, behind, max)
+        }
+        Mode::PushingToBelt if belt_segment(lv, [pos[0], pos[1] - 1, pos[2]]).is_none() => {
+            push_into_addon(lv, pos, f.facing, side, behind, max)
         }
         Mode::PushingToBelt => push_onto_belt(lv, pos, f.facing, side, behind, max),
         // A depot hands its stack over at its own turn (`depot_output`); an ejector's

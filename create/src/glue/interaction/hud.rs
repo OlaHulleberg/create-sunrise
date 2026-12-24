@@ -1125,6 +1125,9 @@ pub(super) mod tests {
         fn item_burn_time(&self, item: ItemKey) -> Option<i32> {
             ItemsHost::item_burn_time(&self.server, item)
         }
+        fn max_stack_size(&self, item: ItemKey) -> Option<u32> {
+            ItemsHost::max_stack_size(&self.server, item)
+        }
     }
     impl BlockEntitiesHost for TestClient {
         fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {

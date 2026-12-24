@@ -525,6 +525,10 @@ pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             Some(left)
         }
         None => {
+            // `canInsertFromSide`: where it takes none, the stack waits.
+            if !crate::glue::logistics::direct_input_accepts(lv, next, side) {
+                return;
+            }
             let item = create_engine::belt::Item::new(&held.item, held.count, 0, false);
             crate::glue::logistics::insert_into_from(lv, next, side, &item, false)
         }

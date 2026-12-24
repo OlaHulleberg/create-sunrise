@@ -17,8 +17,8 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
-[sequenced assembly](addon-sequenced-assembly.md),
-[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
+[sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
+[settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -51,15 +51,15 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
 - **What was in hand stays:** the spout keeps its fluid, the arm, depot and belt their stack, the block its last
   setting, the link its frequency, the schedule its progress.
 - **What your callback wrote before it panicked** is undone where Create holds goods for it: a spouting target's commit,
-  an arm point's `insert` and `extract`, a belt machine's `process`, and a package's unpacking. That covers blocks,
-  block entity data, items, fluids, spawned items, and `apply_recipe` in a basin. Create runs these in a transaction of
-  the host, so what the host refuses in one (`player_touch_item`, a fake player's `perform_action`) is refused there.
-  Elsewhere it stands, so check first and write last.
+  an arm point's `insert` and `extract`, a belt machine's `process`, a belt input's insertion and a package's unpacking.
+  That covers blocks, block entity data, items, fluids, spawned items, and `apply_recipe` in a basin. Create runs these
+  in a transaction of the host, so what the host refuses in one (`player_touch_item`, a fake player's `perform_action`)
+  is refused there. Elsewhere it stands, so check first and write last.
 - **Not undone, there either:** what your mod keeps in its own memory, and calls that change what Create knows but no
   goods (a link's `set_frequency`, `refresh` and virtual transmitters, `refresh` of a kinetic part or an edge point).
 - **Create hears of block changes made in such a callback only once it returned.** A cogwheel set there has no speed yet.
 - **The whole registration goes**, not only the callback that panicked: an arm point with its input, a fan type, a
-  display target, a link, a settings widget with its formatter. A display source is dropped for the block it panicked on.
+  display target, a link, a filter slot, a settings widget with its formatter. A display source is dropped for the block it panicked on.
   Registrations of another kind on the same block stay.
 - **What you answered before stands until the block is next asked:** a kinetic part goes on turning, a link sends its last
   signal and an edge point keeps its cost, until the block changes, is removed or loads again.
@@ -1127,7 +1127,8 @@ attributes are always false on a client.
 
 See [Addon filter matching](addon-filter.md) for the rules each filter type applies, fluids (deny lists
 and potion bottles), keeping a filter in a block entity, and the read-only limits: editing filter
-stacks, opening their menus and the settings widgets are not exposed.
+stacks and opening their menus are not exposed. The box a player puts a filter in is
+[§24](#24-filter-slots-createapifilter_slot).
 
 ---
 
@@ -1203,7 +1204,8 @@ addon needs, one area at a time.
 
 **Not needed in `create::api`:**
 - **Items:** Create's funnels, chutes and belts already interact with other mods through Sunrise's
-  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8).
+  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8), and a belt that ends at one
+  through `register_belt_input` (§23).
 - **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.
 
 ---
@@ -1403,3 +1405,22 @@ the source recipe's id, and so its `_manual_only` exclusion, and keep result com
 recipe above the priority found so far is taken, and `DeployerAnswer::Cancel` ends the search.
 See [Addon recipe types and recipes for Create's saw and deployer](addon-recipes.md) for the
 JSON, callbacks, priorities and limits.
+
+## 23. Belts feeding a block (`create::api::belt_input`)
+
+`belt_input::register_belt_input("mymod:table", BeltInput::new())` from `Hooks::register` has belts, tunnels and Create's
+machines put items into the block (`DirectBeltInputBehaviour`), through its `ITEMS` capability or a callback
+(`with_insertion`). `only_insert_when` limits the sides, and `allowing_belt_funnels` has funnels on top become belt
+funnels, which `considered_occupied_when` holds back. An addon machine hands its own items on with `accepts`, `insert`
+and `export_to_belt_funnel`. See [Belts feeding an addon's block](addon-belt-input.md).
+
+---
+
+## 24. Filter slots (`create::api::filter_slot`)
+
+`filter_slot::register_filter_slot(r, "mymod:hopper", &kind, FilterSlotSpec::new(ValueBoxPlacement::centred()))` from
+`Hooks::register` on both sides gives a block the value box that takes a filter or a plain item (`FilteringBehaviour`),
+kept in its block entity of type `kind`. Create draws it, takes its clicks and pastes, prints it and drops its filter
+item. The machine asks `test`, `test_fluid` and `amount`. The spec adds a label, a predicate, an activity predicate, the
+amount board and a change callback. A block entity with an update tag of its own puts `synced_keys` in it. See [Filter
+slots](addon-filter-slot.md) for clicks, saved data, syncing and limits.

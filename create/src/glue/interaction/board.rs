@@ -7,6 +7,7 @@ use super::super::kept::Kept;
 use super::super::kinetics;
 use super::super::net;
 use super::super::states;
+use super::addon_filters;
 use super::addon_settings;
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
 use crate::glue::names::Named as _;
@@ -176,6 +177,13 @@ fn filter_board_hit(
     point: [f64; 3],
 ) -> Option<i32> {
     use crate::glue::logistics::amount;
+    // An addon's slot opens its board whatever the hand holds, as Create's do on Java
+    // (`bypassesInput`).
+    if addon_filters::is_client_slot(host, pos) {
+        return addon_filters::client_hit(host, pos, face, point)
+            .filter(|hit| *hit)
+            .and_then(|_| addon_filters::client_shown(host, pos));
+    }
     let player = host.local_player()?;
     let bypass = items::held(host, player, Hand::Main).is_some_and(|s| {
         let name = s.item().name(host);
@@ -253,6 +261,23 @@ fn hits_value_box(host: &dyn ClientHost, pos: [i32; 3], face: [i32; 3], point: [
     }) == Some(true)
 }
 
+/// A press on the value box of the block at `pos` begins (`startInteractionWith`), and the server is
+/// asked for the setting its board starts on.
+fn hold_box(host: &mut dyn ClientHost, pos: [i32; 3]) {
+    let idle = HOLD.with_borrow(Option::is_none) && BOARD.with_borrow(Option::is_none);
+    if idle {
+        HOLD.with_borrow_mut(|h| {
+            *h = Some(Held {
+                pos,
+                hold: Hold::default(),
+                known: false,
+                slot: None,
+            })
+        });
+        net::send_to_server(host, VALUE_SETTINGS, &values::encode(&pos));
+    }
+}
+
 /// A right click on a block, on the client: `ValueSettingsInputHandler.onBlockActivated`
 /// (`startInteractionWith`, and the server asked for the setting the board starts on).
 pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
@@ -270,17 +295,18 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
         )
         .is_some()
     {
-        let idle = HOLD.with_borrow(Option::is_none) && BOARD.with_borrow(Option::is_none);
-        if idle {
-            HOLD.with_borrow_mut(|h| {
-                *h = Some(Held {
-                    pos: click.pos,
-                    hold: Hold::default(),
-                    known: false,
-                    slot: None,
-                })
-            });
-            net::send_to_server(host, VALUE_SETTINGS, &values::encode(&click.pos));
+        hold_box(host, click.pos);
+        *event.cancellation_result = InteractionResult::Success;
+        return Flow::Cancel;
+    }
+    // An addon's filter slot: held for its amount board while that shows, else the server sets the
+    // filter at once.
+    if may_use_value_box(&*host, player)
+        && addon_filters::client_hit(&*host, click.pos, click.hit.face, click.hit.point)
+            == Some(true)
+    {
+        if addon_filters::client_shown(&*host, click.pos).is_some() {
+            hold_box(host, click.pos);
         }
         *event.cancellation_result = InteractionResult::Success;
         return Flow::Cancel;
@@ -312,18 +338,7 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
         && (hits_value_box(&*host, click.pos, click.hit.face, click.hit.point)
             || filter_board_hit(&*host, click.pos, click.hit.face, click.hit.point).is_some())
     {
-        let idle = HOLD.with_borrow(Option::is_none) && BOARD.with_borrow(Option::is_none);
-        if idle {
-            HOLD.with_borrow_mut(|h| {
-                *h = Some(Held {
-                    pos: click.pos,
-                    hold: Hold::default(),
-                    known: false,
-                    slot: None,
-                })
-            });
-            net::send_to_server(host, VALUE_SETTINGS, &values::encode(&click.pos));
-        }
+        hold_box(host, click.pos);
         *event.cancellation_result = InteractionResult::Success;
         return Flow::Cancel;
     }
@@ -379,6 +394,26 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
             names: &[],
             icons: &[],
             addon: Some(entry),
+            pick,
+            ticks: 0,
+            known,
+            moved: false,
+            slot: None,
+            frozen: None,
+            cursor: None,
+            cursor_moved: false,
+            hovered: None,
+        });
+    }
+    if addon_filters::is_client_slot(host, pos) {
+        // Its amount comes with the block entity's data, which every change sends.
+        let (pick, max) = addon_filters::client_board(host, pos)?;
+        return Some(OpenBoard {
+            pos,
+            board: board::filter(max),
+            names: &[],
+            icons: &[],
+            addon: None,
             pick,
             ticks: 0,
             known,
