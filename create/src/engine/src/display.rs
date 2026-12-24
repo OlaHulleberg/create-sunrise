@@ -347,7 +347,7 @@ impl Source {
             Source::StationSummary => false,
             // `allowsLabeling` false; the boiler is no `SingleLineDisplaySource`.
             Source::CurrentFloor | Source::TrainStatus | Source::Boiler => false,
-            // An addon source gives complete lines; it has no single-line labeling split.
+            // Unless its line says so ([`AddonLine`]).
             Source::Addon => false,
             _ => true,
         }
@@ -515,6 +515,8 @@ pub enum Reading {
     Watch { now: i64, running: bool },
     /// Plain-text lines from an addon display source (`create::api::display`).
     Addon(Vec<String>),
+    /// The line of an addon's `SingleLineDisplaySource` (None: `EMPTY_LINE`).
+    AddonLine(Option<String>, AddonLine),
     /// Each item name along the line of depots, belts and ejectors (`ItemNameDisplaySource`).
     Names(Vec<String>),
     /// A nixie tube's full text (None: not a nixie tube).
@@ -538,6 +540,27 @@ pub enum Reading {
     /// The arrivals the station summary's filter matches, soonest first and as many as the
     /// board has rows (`GlobalTrainDisplayData.prepare`).
     Summary(Vec<Arrival>),
+}
+
+/// What an addon's single-line source is (`create::api::display`), which `Source::Addon` alone
+/// doesn't say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AddonLine {
+    /// `allowsLabeling`.
+    pub labels: bool,
+    pub section: AddonSection,
+}
+
+/// The board section an addon's line is written in (`createSectionForValue`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddonSection {
+    /// `SingleLineDisplaySource`'s.
+    #[default]
+    Text,
+    /// `NumericSingleLineDisplaySource`'s.
+    Number,
+    /// `PercentOrProgressBarDisplaySource`'s while its bar is active.
+    Bar,
 }
 
 /// `TrainDeparturePrediction` as the summary shows it: ticks until it is there (-1 unknown),
@@ -1017,12 +1040,32 @@ pub fn boiler_text(
     (text, flap, true)
 }
 
-/// One line a source gives: None is `EMPTY_LINE`; `numeric` is `flapDisplayContext` (a nixie
-/// tube's text that reads as an integer).
+/// What a line is where its source alone doesn't say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineKind {
+    #[default]
+    Plain,
+    /// `flapDisplayContext`: a nixie tube's text that reads as an integer.
+    Number,
+    /// An addon's `SingleLineDisplaySource`.
+    Addon(AddonLine),
+}
+
+impl LineKind {
+    /// Whether `source`'s line takes the link's label on `target` (`allowsLabeling`).
+    fn labels(self, source: Source, target: Target) -> bool {
+        match self {
+            Self::Addon(line) => line.labels,
+            _ => source.allows_labeling(target),
+        }
+    }
+}
+
+/// One line a source gives: None is `EMPTY_LINE`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub text: Option<String>,
-    pub numeric: bool,
+    pub kind: LineKind,
     /// A list's entries, largest first and as many as the target shows
     /// (`ValueListDisplaySource.provideEntries`).
     pub entries: Option<Vec<(i64, String)>>,
@@ -1066,10 +1109,16 @@ fn percent_or_bar(
             }
         });
     }
-    let label_size = if config.label.is_empty() {
+    progress_bar(&config.label, raw, target, stats)
+}
+
+/// `PercentOrProgressBarDisplaySource.provideLine`'s bar beside the link's `label`; None
+/// (`EMPTY_LINE`) without room for it.
+pub fn progress_bar(label: &str, progress: f32, target: Target, stats: Stats) -> Option<String> {
+    let label_size = if label.is_empty() {
         0
     } else {
-        config.label.chars().count() as i32 + 1
+        label.chars().count() as i32 + 1
     };
     let mut length = (stats.columns - label_size).min(128);
     if matches!(target, Target::Sign { .. }) {
@@ -1079,7 +1128,7 @@ fn percent_or_bar(
         // sizeForWideChars: MONOSPACE / WIDE_MONOSPACE.
         length = (length as f32 * MONOSPACE / WIDE_MONOSPACE) as i32;
     }
-    let level = raw.clamp(0.0, 1.0);
+    let level = progress.clamp(0.0, 1.0);
     let filled = (level * length as f32) as i32;
     if length < 1 {
         return None;
@@ -1100,7 +1149,7 @@ pub fn provide_line(
     stats: Stats,
     lang: &Lang,
 ) -> Line {
-    let mut numeric = false;
+    let mut kind = LineKind::Plain;
     let text = match (source, reading) {
         // KineticSpeedDisplaySource: `number(speed) RPM`, absolute unless `Directional`.
         (Source::KineticSpeed, Reading::Speed(speed)) => Some(match speed {
@@ -1156,7 +1205,9 @@ pub fn provide_line(
         (Source::ItemNames, Reading::Names(names)) => Some(names.concat()),
         (Source::NixieTube, Reading::Nixie(text)) => {
             // `Integer.valueOf(line)`: a sign, then decimal digits that fit an int.
-            numeric = text.as_deref().is_some_and(|t| t.parse::<i32>().is_ok());
+            if text.as_deref().is_some_and(|t| t.parse::<i32>().is_ok()) {
+                kind = LineKind::Number;
+            }
             text.clone()
         }
         // ItemCountDisplaySource and EnchantPowerDisplaySource: `ZERO` without an inventory or
@@ -1181,10 +1232,14 @@ pub fn provide_line(
         (Source::Boiler, Reading::Boiler(b)) => {
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: None,
                 rows: Some(boiler_text(b.as_ref(), target, stats, lang)),
             };
+        }
+        (Source::Addon, Reading::AddonLine(text, line)) => {
+            kind = LineKind::Addon(*line);
+            text.clone()
         }
         // `DisplaySource.transferData`: an empty list becomes one empty line.
         (Source::Addon, Reading::Addon(lines)) => {
@@ -1195,7 +1250,7 @@ pub fn provide_line(
             };
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: None,
                 rows: Some((
                     lines.clone(),
@@ -1218,7 +1273,7 @@ pub fn provide_line(
             if target != Target::Board {
                 return Line {
                     text: None,
-                    numeric: false,
+                    kind: LineKind::Plain,
                     entries: None,
                     rows: None,
                 };
@@ -1228,7 +1283,7 @@ pub fn provide_line(
             let flap = station_summary_text(shown, &filter, stats.rows, lang);
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: None,
                 rows: Some((vec![String::new()], flap, true)),
             };
@@ -1245,7 +1300,7 @@ pub fn provide_line(
             e.truncate(rows);
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: Some(e),
                 rows: None,
             };
@@ -1262,7 +1317,7 @@ pub fn provide_line(
             e.truncate(rows);
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: Some(e),
                 rows: None,
             };
@@ -1283,7 +1338,7 @@ pub fn provide_line(
             e.truncate(rows);
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: Some(e),
                 rows: None,
             };
@@ -1292,7 +1347,7 @@ pub fn provide_line(
     };
     Line {
         text,
-        numeric,
+        kind,
         entries: None,
         rows: None,
     }
@@ -1472,7 +1527,7 @@ pub fn provide_text(
     let Some(text) = &line.text else {
         return vec![String::new()];
     };
-    if source.allows_labeling(target) && !config.label.is_empty() {
+    if line.kind.labels(source, target) && !config.label.is_empty() {
         return vec![format!("{} {text}", config.label)];
     }
     vec![text.clone()]
@@ -1517,7 +1572,7 @@ pub fn provide_flap_text(
             .map(|e| entry_components(source, config, e, lang))
             .collect();
     }
-    if source.allows_labeling(Target::Board) && !config.label.is_empty() {
+    if line.kind.labels(source, Target::Board) && !config.label.is_empty() {
         return vec![vec![
             format!("{} ", config.label),
             line.text.clone().unwrap_or_default(),
@@ -1916,7 +1971,7 @@ pub fn load_flap_layout(
     layout: &mut Layout,
     source: Source,
     config: &Config,
-    numeric: bool,
+    kind: LineKind,
     max_chars: i32,
 ) {
     let progress_bar = match source {
@@ -1925,7 +1980,16 @@ pub fn load_flap_layout(
         _ => false,
     };
     let progress_bar = progress_bar || source == Source::FillLevel && config.mode != 0;
+    let numeric = kind == LineKind::Number;
+    // An addon's own `createSectionForValue`.
+    let addon = match kind {
+        LineKind::Addon(line) => line.section,
+        _ => AddonSection::Text,
+    };
+    let progress_bar = progress_bar || addon == AddonSection::Bar;
     let key = match source {
+        _ if addon == AddonSection::Bar => "Progress",
+        _ if addon == AddonSection::Number => "Number",
         Source::KineticSpeed
         | Source::ItemNames
         | Source::CountItems
@@ -1957,6 +2021,7 @@ pub fn load_flap_layout(
         let width = size as f32 * MONOSPACE;
         match source {
             _ if progress_bar => Section::new(width, Cycle::Pixel, false, false).wide(),
+            _ if addon == AddonSection::Number => Section::new(width, Cycle::Numeric, false, false),
             Source::KineticSpeed
             | Source::KineticStress
             | Source::RedstonePower
@@ -1973,7 +2038,7 @@ pub fn load_flap_layout(
         }
     };
     let label = &config.label;
-    if !source.allows_labeling(Target::Board) || label.is_empty() {
+    if !kind.labels(source, Target::Board) || label.is_empty() {
         if !layout.is_layout(key) {
             layout.configure(key, vec![value(max_chars)]);
         }
@@ -2112,13 +2177,14 @@ pub fn accept_flap_text(
     text: &[Vec<String>],
     source: Source,
     config: &Config,
-    numeric: bool,
+    kind: LineKind,
     highest: i64,
     lang: &Lang,
     reserved: impl Fn(usize) -> bool,
 ) -> bool {
     let max = board.max_chars();
     let max_list = board.max_chars_with(1);
+    let single_line = source.single_line() || matches!(kind, LineKind::Addon(_));
     let x_size = board.x_size;
     let mut manual = board.manual.clone();
     let lines = board.lines();
@@ -2129,7 +2195,7 @@ pub fn accept_flap_text(
             break;
         }
         let Some(row) = text.get(i) else {
-            if source.single_line() {
+            if single_line {
                 break;
             }
             let layout = &mut lines[i + line];
@@ -2159,8 +2225,8 @@ pub fn accept_flap_text(
             load_boiler_layout(layout, i, own, label, max, max_list);
         } else if source == Source::StationSummary {
             load_summary_layout(layout, config, x_size);
-        } else if source == Source::Addon || source.single_line() {
-            load_flap_layout(layout, source, config, numeric, max);
+        } else if source == Source::Addon || single_line {
+            load_flap_layout(layout, source, config, kind, max);
         } else {
             load_list_layout(layout, source, config, highest, max_list, lang);
         }
@@ -2480,7 +2546,7 @@ impl Link {
         let Some(source) = self.source else {
             return Line {
                 text: None,
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: None,
                 rows: None,
             };
@@ -3808,7 +3874,7 @@ mod tests {
             BOARD,
             &Lang::EN_US,
         );
-        assert!(l.numeric);
+        assert_eq!(l.kind, LineKind::Number);
         let l = provide_line(
             Source::NixieTube,
             &mut c,
@@ -3817,7 +3883,7 @@ mod tests {
             BOARD,
             &Lang::EN_US,
         );
-        assert!(!l.numeric);
+        assert_eq!(l.kind, LineKind::Plain);
         // Copied onto other nixie tubes, the label is left out.
         c.label = "L".into();
         assert_eq!(
@@ -4053,7 +4119,7 @@ mod tests {
             &config,
             &Line {
                 text: Some("64 RPM".into()),
-                numeric: false,
+                kind: LineKind::Plain,
                 entries: None,
                 rows: None,
             },
@@ -4065,7 +4131,7 @@ mod tests {
             &text,
             Source::KineticSpeed,
             &config,
-            false,
+            LineKind::Plain,
             0,
             &Lang::EN_US,
             |_| false
@@ -4091,14 +4157,20 @@ mod tests {
             &text,
             Source::KineticSpeed,
             &config,
-            false,
+            LineKind::Plain,
             0,
             &Lang::EN_US,
             |_| false
         ));
         // Unlabelled progress: wide pixel flaps.
         let mut l = Layout::new(13);
-        load_flap_layout(&mut l, Source::KineticStress, &Config::default(), false, 13);
+        load_flap_layout(
+            &mut l,
+            Source::KineticStress,
+            &Config::default(),
+            LineKind::Plain,
+            13,
+        );
         assert_eq!(l.key, "Progress");
         assert!(l.sections[0].wide);
         assert_eq!(l.sections[0].cycle, Cycle::Pixel);
@@ -4107,7 +4179,7 @@ mod tests {
             label: "A very long label".into(),
             ..Default::default()
         };
-        load_flap_layout(&mut l, Source::TimeOfDay, &long, false, 13);
+        load_flap_layout(&mut l, Source::TimeOfDay, &long, LineKind::Plain, 13);
         assert_eq!(l.key, "17_Labeled_Instant");
         assert_eq!(l.sections.len(), 1);
         assert_eq!(l.sections[0].size, 13.0 * MONOSPACE);
@@ -4161,7 +4233,7 @@ mod tests {
             &flap[..1],
             Source::ListItems,
             &config,
-            false,
+            LineKind::Plain,
             1024,
             &Lang::EN_US,
             |_| false
@@ -4222,7 +4294,7 @@ mod tests {
             &flap[..1],
             Source::Scoreboard,
             &shortened,
-            false,
+            LineKind::Plain,
             9,
             &Lang::EN_US,
             |_| false
@@ -4437,7 +4509,7 @@ mod tests {
             &text,
             Source::ItemNames,
             &Config::default(),
-            false,
+            LineKind::Plain,
             0,
             &Lang::EN_US,
             |l| l == 1,
@@ -4452,7 +4524,7 @@ mod tests {
             &text,
             Source::ItemNames,
             &Config::default(),
-            false,
+            LineKind::Plain,
             0,
             &Lang::EN_US,
             |_| false,
@@ -4661,7 +4733,7 @@ mod tests {
             [""]
         );
         let mut layout = Layout::new(12);
-        load_flap_layout(&mut layout, Source::Addon, &config, false, 12);
+        load_flap_layout(&mut layout, Source::Addon, &config, LineKind::Plain, 12);
         assert_eq!(layout.key, "Default");
     }
 
@@ -4689,7 +4761,7 @@ mod tests {
             &flap,
             Source::Addon,
             &config,
-            false,
+            LineKind::Plain,
             0,
             &Lang::EN_US,
             |_| false,
@@ -4704,6 +4776,97 @@ mod tests {
         );
         assert_eq!(lines[1].key, "Default");
         assert_eq!(lines[1].sections[0].text.as_deref(), Some(""));
+    }
+
+    /// `SingleLineDisplaySource`, `NumericSingleLineDisplaySource` and
+    /// `PercentOrProgressBarDisplaySource` of an addon.
+    #[test]
+    fn an_addon_s_single_line_takes_its_label_and_section() {
+        let stats = Stats {
+            rows: 2,
+            columns: 26,
+        };
+        let mut config = Config {
+            label: "Mix".into(),
+            ..Config::default()
+        };
+        let mut shown = |labels, section, text: Option<&str>| {
+            let reading =
+                Reading::AddonLine(text.map(str::to_owned), AddonLine { labels, section });
+            let line = provide_line(
+                Source::Addon,
+                &mut config,
+                &reading,
+                Target::Board,
+                stats,
+                &Lang::EN_US,
+            );
+            let sign = Target::Sign { hanging: false };
+            let written = provide_text(Source::Addon, &config, &line, sign, &Lang::EN_US);
+            let flap = provide_flap_text(Source::Addon, &config, &line, &Lang::EN_US);
+            let mut board = Board::default();
+            board.set_status(true, 6, 1);
+            board.lines()[1].sections[0].set_text("Kept");
+            accept_flap_text(
+                &mut board,
+                0,
+                &flap,
+                Source::Addon,
+                &config,
+                line.kind,
+                0,
+                &Lang::EN_US,
+                |_| false,
+            );
+            // Not a list: the line below isn't cleared.
+            let below = board.lines()[1].sections[0].text.clone();
+            assert_eq!(below.as_deref(), Some("Kept"));
+            (written, board.lines()[0].clone())
+        };
+        let text = |line: &Layout| -> Vec<String> {
+            let texts = line.sections.iter().map(|s| s.text.clone());
+            texts.map(Option::unwrap_or_default).collect()
+        };
+
+        let (written, line) = shown(true, AddonSection::Text, Some("Online"));
+        assert_eq!(written, ["Mix Online"]);
+        assert_eq!(line.key, "3_Labeled_Default");
+        assert_eq!(text(&line), ["Mix ", "Online"]);
+        assert_eq!(line.sections[1].cycle, Cycle::Alphabet);
+
+        let (written, line) = shown(false, AddonSection::Number, Some("42"));
+        assert_eq!(written, ["42"]);
+        assert_eq!(
+            (&*line.key, line.sections[0].cycle),
+            ("Number", Cycle::Numeric)
+        );
+
+        let (_, line) = shown(true, AddonSection::Bar, Some("\u{2588}"));
+        assert_eq!(line.key, "3_Labeled_Progress");
+        assert_eq!(line.sections[1].cycle, Cycle::Pixel);
+        assert_eq!(line.sections[1].size, 22.0 * MONOSPACE);
+
+        // `EMPTY_LINE`: no label on a sign, the label alone on a board.
+        let (written, line) = shown(true, AddonSection::Text, None);
+        assert_eq!(written, [""]);
+        assert_eq!(text(&line), ["Mix ", ""]);
+    }
+
+    #[test]
+    fn a_progress_bar_fits_its_target() {
+        let bar = |label, progress, target, columns| {
+            progress_bar(label, progress, target, Stats { rows: 1, columns })
+        };
+        let of =
+            |full: usize, empty: usize| Some("\u{2588}".repeat(full) + &"\u{2592}".repeat(empty));
+        assert_eq!(bar("", 0.5, Target::Addon, 10), of(5, 5));
+        assert_eq!(bar("Mix", 0.5, Target::Addon, 10), of(3, 3));
+        assert_eq!(bar("", 0.5, Target::Sign { hanging: false }, 15), of(5, 5));
+        assert_eq!(bar("", 0.5, Target::Board, 26), of(10, 10));
+        assert_eq!(bar("", 1.0, Target::Addon, 500), of(128, 0));
+        assert_eq!(bar("", -3.0, Target::Addon, 4), of(0, 4));
+        assert_eq!(bar("", 9.0, Target::Addon, 4), of(4, 0));
+        assert_eq!(bar("Long", 1.0, Target::Addon, 5), None);
     }
 
     #[test]
