@@ -572,6 +572,8 @@ pub struct Kinetics {
     legacy_loading: bool,
     changed: Vec<u32>,
     saved_dirty: HashSet<[i32; 3]>,
+    /// What the parts read since the journal was last taken have in their block entities.
+    restored: HashMap<[i32; 3], SavedKineticState>,
     pending_events: Vec<Event>,
     /// Synchronous KineticBlockEntity.onSpeedChanged callbacks, separate from reports: the part,
     /// its `prevSpeed` and its `getSpeed()` after.
@@ -652,6 +654,20 @@ impl Kinetics {
         std::mem::take(&mut self.saved_dirty)
     }
 
+    /// The parts read since this was last asked whose block entities hold what they would write.
+    pub(crate) fn take_unchanged(&mut self) -> HashSet<[i32; 3]> {
+        std::mem::take(&mut self.restored)
+            .into_iter()
+            .filter(|(pos, read)| self.saved_state(*pos).as_ref() == Some(read))
+            .map(|(pos, _)| pos)
+            .collect()
+    }
+
+    /// The block entity at `pos` holds something else than was read from it.
+    pub(crate) fn forget_restored(&mut self, pos: [i32; 3]) {
+        self.restored.remove(&pos);
+    }
+
     /// KineticBlockEntity.write: a portable snapshot, independent of graph slot identities.
     pub fn saved_state(&self, pos: [i32; 3]) -> Option<SavedKineticState> {
         let id = *self.at.get(&pos)?;
@@ -720,6 +736,7 @@ impl Kinetics {
             self.note_restored_connection(id, pos, stamp, source, false);
         }
         self.mark_changed(id);
+        self.restored.insert(pos, saved);
         true
     }
 
@@ -1342,6 +1359,7 @@ impl Kinetics {
     /// SmartBlockEntity.onChunkUnloaded/setRemoved: invalidate the world identity,
     /// retaining network references until calculateStress/calculateCapacity prune them.
     pub fn unload(&mut self, pos: [i32; 3]) {
+        self.restored.remove(&pos);
         let Some(id) = self.at.remove(&pos) else {
             return;
         };
@@ -1358,6 +1376,7 @@ impl Kinetics {
 
     /// Removes the part at `pos`; its neighbours re-solve.
     pub fn remove(&mut self, pos: [i32; 3]) {
+        self.restored.remove(&pos);
         let Some(id) = self.at.remove(&pos) else {
             return;
         };

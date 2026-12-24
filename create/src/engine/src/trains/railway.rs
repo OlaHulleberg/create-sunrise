@@ -854,6 +854,7 @@ mod tests {
         let a = assemble(&mut r, &[[20, 64, 0], [16, 64, 0]], EAST);
         r.trains[a].train.speed = 0.5;
         let stood = stands(&r, a, 0);
+        let at_track = r.trains[a].position(&r.net);
         r.trains[a].fresh = false;
         for x in 10..30 {
             r.remove(at([x, 64, 0]));
@@ -861,6 +862,7 @@ mod tests {
         ensure(&mut r);
         let t = &r.trains[a];
         assert!(t.train.off_track() && t.fresh, "its clients are told");
+        assert_eq!(t.position(&r.net), at_track);
         assert_eq!(stands(&r, a, 0), stood);
         assert!(
             poses(&r, a, 0)[0]

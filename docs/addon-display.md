@@ -57,36 +57,117 @@ register_source(
 notify_source_changed(host, level, meter_pos);
 ```
 
-- A source has a namespaced `id` (outside `create:` and `minecraft:`) and a `label`. The label is
-  shown as the source's title in the display link screen; the id identifies the selected source
-  in saved link data. A block may register several sources with distinct ids; they are offered in
-  registration order. Registering the same block id and source id again replaces that source's
-  callback in place.
+- A source has a namespaced `id` (outside `create:` and `minecraft:`) and a `label`. The id
+  identifies the selected source in saved link data and in what the link's screen sends back. A
+  block may register any number of sources with distinct ids; they are offered in registration
+  order. Registering the same block id and source id again replaces that source's callback in place.
+- The display link screen names a source as Create does (`DisplaySource.getName`): by the language
+  key `<namespace>.display_source.<path>`, for the example `example.display_source.energy_output`
+  in the addon's `assets/example/lang/*.json`. Where the player's language has no such key, it shows
+  `label`. A name too long for its field is cut and ends in `...`.
 - `provide_text` runs on the server when a link reading this source refreshes
   (`DisplaySource.provideText`) and returns the lines it should show. `SourceQuery` gives the
   read-only host, level, source position, link position, block state, and the target's
   `DisplayStats` (rows and columns). Lines are plain text (no coloured runs or click events) and
-  are written to the target as-is (a nixie tube shows the first line); an empty list becomes one
-  empty line, as `DisplaySource.transferData` gives a target. An addon source returns complete
-  lines and is never labeled: Create has no single-line label split for it, and the link's
-  `label` setting is ignored.
+  are written to the target as-is (a nixie tube shows the first line), up to `MAX_ROWS` (256) lines
+  of `MAX_COLUMNS` (1024) characters: more is cut off, as a block with very long text can't be
+  saved. The characters `U+E000` and `U+E001`, which mark Create's own coloured text, are left out.
+  An empty list becomes one empty line, as `DisplaySource.transferData` gives a target. By default
+  an addon source returns complete lines and is never labeled; the builders below make it a single
+  line, label it or turn it into a progress bar.
 - Links refresh every 100 game ticks by default and on `notify_source_changed` (equivalent to
   `DisplayLinkBlock.notifyGatherers`): pass the source block's position on the server to have
-  adjacent Create display links refresh at the next tick.
+  adjacent Create display links refresh in that level's next tick. It may be called from any
+  server hook, also from one that runs while Create changes a block; several calls in a tick
+  refresh a link once.
+- For testing, `/create_debug display_link <link> <target> <source>` binds a link by a source's id
+  (`example:energy_output`), or by the word `addon` to the first addon source of the block.
 - A link's selected source id is saved and carried with moving contraptions. If a link's source
   block no longer provides that source, the link drops the source and its settings, as for
   Create's own sources.
+
+### Modes, labels and progress bars
+
+By default a source gives several lines and has no settings. In Java most sources extend
+`SingleLineDisplaySource` or one of its subclasses instead, and add an input to the link's screen:
+
+```rust
+use create::api::display::{DisplaySource, SourceModes, SourceQuery, register_source};
+
+fn charge(q: &SourceQuery<'_>) -> Vec<String> {
+    let (stored, capacity) = read(q.host, q.level, q.pos);
+    let full = stored as f32 / capacity as f32;
+    match q.mode {
+        0 => q.progress_bar(full),
+        1 => vec![format!("{}%", (full * 100.0) as i32)],
+        _ => vec![format!("{stored} FE")],
+    }
+}
+
+let modes = SourceModes::new(
+    "mymod.display_source.battery.display",
+    &[
+        "mymod.display_source.battery.progress_bar",
+        "mymod.display_source.battery.percent",
+        "mymod.display_source.battery.stored",
+    ],
+);
+register_source(
+    "mymod:battery",
+    DisplaySource::new("mymod:battery_charge", "Battery Charge", charge)
+        .with_modes(modes)
+        .with_label()
+        .with_progress_bar(|q| q.mode == 0),
+)?;
+```
+
+| `DisplaySource` | Create |
+|---|---|
+| `with_modes(SourceModes)` | `initConfigurationWidgets` with one `addSelectionScrollInput` on the second row |
+| `single_line()` | `SingleLineDisplaySource`, `allowsLabeling` false |
+| `with_label()` | `SingleLineDisplaySource`, `allowsLabeling` true |
+| `numeric()` | `NumericSingleLineDisplaySource` |
+| `with_progress_bar(active)` | `PercentOrProgressBarDisplaySource.progressBarActive` |
+
+- **Modes:** `SourceQuery::mode` is the index of the option chosen, 0 until a player picks another. The title and the
+  options are translation keys of the client's or the text itself. `with_width` sets the input's width, 120 unless set
+  and 137 at most. No options, more than 64 or a width out of range is refused (`DisplayError::InvalidModes`).
+- **A single line** shows the first line `provide_text` gives; none is an empty line (`EMPTY_LINE`). On a display board
+  it leaves the lines below as they are, where a source of several lines clears them. `with_label`, `numeric` and
+  `with_progress_bar` each make the source a single line.
+- **Label:** the screen has a text box for it. Create writes it before the line, in a section of its own on a display
+  board, and not at all before an empty line on other targets. `SourceQuery::label` is the label typed, for a line that
+  has to fit beside it.
+- **Progress bar:** `SourceQuery::progress_bar(progress)` is the bar as Create draws it: as long as the target has
+  columns beside the label, 128 at most, shorter on signs and display boards. `with_progress_bar` tells a display board when to
+  show the line on its wide flaps; otherwise the line is numeric.
+- **Saved:** the link keeps the mode and the label as Create's own sources do (`Mode`, `Label`), on contraptions and in
+  schematics too. Choosing another source starts both over.
+
+## Changed after `6.0.11-0.2.8`
+
+No signature changed, so addons compile as before. What is different:
+
+- `provide_text`: at most 256 lines of 1,024 characters are taken, without `U+E000` and `U+E001`.
+- A source's name comes from `<namespace>.display_source.<path>` if the player's language has it; a long one is cut.
+- `notify_source_changed` may be called from any server hook; the links refresh in the level's next tick.
+- A block may have 256 sources and more, and a change of its sources while the screen is open no longer sets another one.
 
 ## Not exposed yet
 
 This slice covers what the current ports need. Compared with Create's Java API, it does not offer:
 
-- source-side configuration widgets, `sourceConfig()`, `initConfigurationWidgets`,
-  `onSignalReset`, `populateData`, `shouldPassiveReset`, single-line labeling, or a custom
-  passive refresh interval (every source refreshes every 100 ticks here);
-- per-source flap-display layouts (`loadFlapDisplayLayout`, `provideFlapDisplayText`);
+- any other input than one list of modes on the screen's second row (number and text inputs,
+  several inputs, the first row), or settings of a source's own in `sourceConfig()`;
+- `onSignalReset`, `populateData`, `shouldPassiveReset`, or a custom passive refresh interval
+  (every source refreshes every 100 ticks here);
+- a label only on some targets (`allowsLabeling` is asked without the link's context);
+- flap-display layouts beyond text, digits and the progress bar (`loadFlapDisplayLayout`,
+  `provideFlapDisplayText`);
 - target-side line labels (`getLineOptionText`), client multiblock bounds
   (`getMultiblockBounds`), line reservation (`isReserved`/`reserve`) or component sanitisation;
+- sources or targets on `create:` and `minecraft:` blocks (an addon can't add a source to a chest or
+  to Create's own machines), or Create's own sources and targets on an addon's block;
 - registration by block entity type (`BY_BLOCK_ENTITY`) rather than block id, or coloured and
   interactive text components.
 

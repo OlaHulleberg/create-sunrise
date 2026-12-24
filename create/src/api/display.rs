@@ -2,9 +2,10 @@
 //!
 //! Call [`register_target`] and [`register_source`] during mod registration (`Hooks::register`) on
 //! the server (or on both sides). A block may register several sources; each source's `id` names
-//! it in the link screen and saved link data, and its `label` is shown as the source's title.
+//! it in saved link data, and the link screen shows its name in the player's language
+//! (`<namespace>.display_source.<path>`), else its `label`.
 //! Call [`notify_source_changed`] when an addon source block's displayed data changes so adjacent
-//! Create display links refresh immediately.
+//! Create display links refresh in the level's next tick.
 
 use crate::glue::addon_calls::{Id, Role};
 use crate::platform::{BlockState, LevelRef, ServerHost};
@@ -20,6 +21,9 @@ pub enum DisplayError {
     /// The id is in a namespace whose blocks or sources Create or the game already decide
     /// (`create:`, `minecraft:`).
     ReservedNamespace { id: String },
+    /// The source's [`SourceModes`] have no options or more than [`MAX_MODES`], or a width of 0
+    /// or more than [`MAX_MODES_WIDTH`].
+    InvalidModes { id: String },
 }
 
 impl std::fmt::Display for DisplayError {
@@ -29,6 +33,10 @@ impl std::fmt::Display for DisplayError {
             Self::ReservedNamespace { id } => write!(
                 f,
                 "`{id}` is in a namespace another mod can't register display targets or sources in"
+            ),
+            Self::InvalidModes { id } => write!(
+                f,
+                "`{id}` needs 1 to {MAX_MODES} modes in an input 1 to {MAX_MODES_WIDTH} wide"
             ),
         }
     }
@@ -46,9 +54,11 @@ fn validate(id: &str) -> Result<(), DisplayError> {
     Ok(())
 }
 
-/// Largest row count an addon display target's stats are clamped to.
+/// Largest row count an addon display target's stats are clamped to, and the most lines taken
+/// from an addon source.
 pub const MAX_ROWS: i32 = 256;
-/// Largest column count an addon display target's stats are clamped to.
+/// Largest column count an addon display target's stats are clamped to, and the most characters
+/// taken from a line of an addon source.
 pub const MAX_COLUMNS: i32 = 1024;
 
 /// Dimensions of a display target (`DisplayTargetStats`).
@@ -131,6 +141,75 @@ pub struct SourceQuery<'a> {
     pub state: BlockState,
     /// Capacity of the display target receiving the lines.
     pub stats: DisplayStats,
+    /// The option chosen in the link's screen, by its index in the source's [`SourceModes`]
+    /// (`sourceConfig`'s `Mode`): 0 until one is, and without modes.
+    pub mode: usize,
+    /// The label typed in the link's screen, blank for a source without one
+    /// ([`DisplaySource::with_label`]). Create writes it before the line.
+    pub label: &'a str,
+    pub(crate) target: create_engine::display::Target,
+}
+
+impl SourceQuery<'_> {
+    /// `PercentOrProgressBarDisplaySource`'s bar, filled to `progress` (clamped to 0 to 1): as
+    /// long as the target has columns beside the label, at most 128, and shorter on signs and
+    /// display boards, whose bar characters are wider. Empty, as no line, without room for it.
+    /// The source has it on boards' wide flaps while its [`DisplaySource::with_progress_bar`]
+    /// says so.
+    pub fn progress_bar(&self, progress: f32) -> Vec<String> {
+        let stats = create_engine::display::Stats {
+            rows: self.stats.rows,
+            columns: self.stats.columns,
+        };
+        create_engine::display::progress_bar(self.label, progress, self.target, stats)
+            .into_iter()
+            .collect()
+    }
+}
+
+/// Most options a source's [`SourceModes`] may have.
+pub const MAX_MODES: usize = 64;
+/// Widest input of a source's [`SourceModes`], which fills the screen's row.
+pub const MAX_MODES_WIDTH: u8 = 137;
+
+/// The input a link's screen shows on its second row for a source
+/// (`initConfigurationWidgets`' `addSelectionScrollInput`), its choice kept as the link's `Mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceModes {
+    /// The title of the input's tooltip (`titled`).
+    pub title: &'static str,
+    /// The options (`forOptions`), the first chosen until a player picks another.
+    pub options: &'static [&'static str],
+    /// The input's width, 120 unless set.
+    pub width: u8,
+}
+
+impl SourceModes {
+    /// An input titled `title` with `options`. Each is a translation key of the client's, or the
+    /// text itself.
+    pub const fn new(title: &'static str, options: &'static [&'static str]) -> Self {
+        Self {
+            title,
+            options,
+            width: 120,
+        }
+    }
+
+    /// Sets the input's width, 1 to [`MAX_MODES_WIDTH`].
+    #[must_use]
+    pub const fn with_width(mut self, width: u8) -> Self {
+        self.width = width;
+        self
+    }
+}
+
+/// What of `SingleLineDisplaySource` and its subclasses a source is.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SingleLine {
+    pub labels: bool,
+    pub number: bool,
+    pub bar: Option<fn(&SourceQuery<'_>) -> bool>,
 }
 
 /// An addon display source (`DisplaySource`).
@@ -139,10 +218,16 @@ pub struct SourceQuery<'a> {
 pub struct DisplaySource {
     /// Namespaced id of this source (outside `create:` and `minecraft:`).
     pub id: &'static str,
-    /// Human-readable label shown as the source's title in the display link screen.
+    /// The source's title in the display link screen for a player whose language has no
+    /// `<namespace>.display_source.<path>` (`DisplaySource.getName`).
     pub label: &'static str,
-    /// Produces the lines of text for the display target (`DisplaySource.provideText`).
+    /// Produces the lines of text for the display target (`DisplaySource.provideText`): the first
+    /// [`MAX_ROWS`] lines and [`MAX_COLUMNS`] characters of each are shown.
     pub provide_text: fn(&SourceQuery<'_>) -> Vec<String>,
+    /// The options of the link screen's second row, if any.
+    pub modes: Option<SourceModes>,
+    /// None: a source of several lines.
+    pub(crate) single: Option<SingleLine>,
 }
 
 impl DisplaySource {
@@ -156,7 +241,75 @@ impl DisplaySource {
             id,
             label,
             provide_text,
+            modes: None,
+            single: None,
         }
+    }
+
+    /// Gives the source an input of modes in the link's screen, answered by
+    /// [`SourceQuery::mode`].
+    #[must_use]
+    pub const fn with_modes(mut self, modes: SourceModes) -> Self {
+        self.modes = Some(modes);
+        self
+    }
+
+    /// Makes the source a `SingleLineDisplaySource`: the first line it gives is all it shows (none
+    /// is an empty line), and a display board's lines below stay as they are instead of being
+    /// cleared.
+    #[must_use]
+    pub const fn single_line(mut self) -> Self {
+        self.single = Some(self.line());
+        self
+    }
+
+    /// Makes the source a [single line](Self::single_line) with a text box for a label in the
+    /// link's screen (`allowsLabeling`), which Create writes before the line and in a section of
+    /// its own on a display board.
+    #[must_use]
+    pub const fn with_label(mut self) -> Self {
+        let mut line = self.line();
+        line.labels = true;
+        self.single = Some(line);
+        self
+    }
+
+    /// Makes the source a [single line](Self::single_line) whose flaps on a display board turn
+    /// through digits (`NumericSingleLineDisplaySource`).
+    #[must_use]
+    pub const fn numeric(mut self) -> Self {
+        let mut line = self.line();
+        line.number = true;
+        self.single = Some(line);
+        self
+    }
+
+    /// Makes the source a [numeric](Self::numeric) line that is a progress bar while `active`
+    /// says so (`PercentOrProgressBarDisplaySource.progressBarActive`): a display board shows it
+    /// on wide flaps. Give the bar with [`SourceQuery::progress_bar`].
+    #[must_use]
+    pub const fn with_progress_bar(mut self, active: fn(&SourceQuery<'_>) -> bool) -> Self {
+        let mut line = self.line();
+        line.number = true;
+        line.bar = Some(active);
+        self.single = Some(line);
+        self
+    }
+
+    const fn line(&self) -> SingleLine {
+        match self.single {
+            Some(line) => line,
+            None => SingleLine {
+                labels: false,
+                number: false,
+                bar: None,
+            },
+        }
+    }
+
+    /// `allowsLabeling`.
+    pub(crate) fn labels(&self) -> bool {
+        self.single.is_some_and(|line| line.labels)
     }
 }
 
@@ -179,11 +332,18 @@ pub fn register_target(block: &str, target: DisplayTarget) -> Result<(), Display
 /// Registers `source` as a display link source for `block` (`mymod:trading_depot`).
 ///
 /// A block may have several sources, one for each distinct `source.id`, in registration order.
-/// Re-registering the same `block` and `source.id` replaces that source's callback. Block and
-/// source ids in `create:` or `minecraft:`, or malformed ids, are refused.
+/// Re-registering the same `block` and `source.id` replaces that source. Block and source ids in
+/// `create:` or `minecraft:`, malformed ids and [modes](SourceModes) without options are refused.
 pub fn register_source(block: &str, source: DisplaySource) -> Result<(), DisplayError> {
     validate(block)?;
     validate(source.id)?;
+    if source.modes.is_some_and(|m| {
+        !(1..=MAX_MODES).contains(&m.options.len()) || !(1..=MAX_MODES_WIDTH).contains(&m.width)
+    }) {
+        return Err(DisplayError::InvalidModes {
+            id: source.id.to_owned(),
+        });
+    }
     let mut list = SOURCES.write().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = list
         .iter_mut()
@@ -198,7 +358,8 @@ pub fn register_source(block: &str, source: DisplaySource) -> Result<(), Display
 }
 
 /// Notifies any Create display links attached to `pos` in `level` to refresh on the next tick
-/// (`DisplayLinkBlock.notifyGatherers`).
+/// (`DisplayLinkBlock.notifyGatherers`). It may be called from any server hook, also one that runs
+/// while Create changes a block.
 pub fn notify_source_changed(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
     crate::glue::display::notify_addon_source(host, level, pos);
 }
@@ -290,6 +451,23 @@ mod tests {
             register_source("mymod:meter", DisplaySource::new("Bad", "Bad", provide)),
             Err(DisplayError::InvalidId { id: "Bad".into() })
         );
+        let refused = |modes| register_source("mymod:meter", source.with_modes(modes));
+        let one = SourceModes::new("Mode", &["One"]);
+        for bad in [
+            SourceModes::new("Mode", &[]),
+            SourceModes::new("Mode", &["One"; MAX_MODES + 1]),
+            one.with_width(0),
+            one.with_width(MAX_MODES_WIDTH + 1),
+        ] {
+            assert_eq!(
+                refused(bad),
+                Err(DisplayError::InvalidModes {
+                    id: "mymod:status".into()
+                })
+            );
+        }
+        assert!(sources_of("mymod:meter").is_empty());
+        assert_eq!(refused(one.with_width(MAX_MODES_WIDTH)), Ok(()));
         assert_eq!(register_target("mymod:board", target), Ok(()));
         assert_eq!(register_source("mymod:meter", source), Ok(()));
         assert!(target_of("mymod:board").is_some());
