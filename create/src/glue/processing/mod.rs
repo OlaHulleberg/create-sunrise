@@ -1658,12 +1658,8 @@ pub(crate) fn belt_input_sim(
             millstone::millstone_put(lv, next, &held, &mut s);
             Some(left(&s))
         }
-        // `supportsDirectBeltInput`: a controller between wheels side by side takes from any
-        // side, one between wheels above each other only from the side it faces.
+        // Its inventory is offered on every side; `supportsDirectBeltInput` is for the caller to ask.
         Block::CrushingWheelController => {
-            if info.facing != Some(Dir::Down) && info.facing != Some(side) {
-                return Some(count);
-            }
             // A sequenced assembly's progress stays in the name here.
             let name = stacks::whole_name(&*lv.host, &item.item, item.progress.as_ref());
             Some(if crusher::crusher_put(lv, next, &name, count) {
@@ -1731,9 +1727,6 @@ fn belt_input_room(
             }
         }
         Block::CrushingWheelController => {
-            if info.facing != Some(Dir::Down) && info.facing != Some(side) {
-                return count;
-            }
             let free = with_world(|w| {
                 w.dims[dim]
                     .crushers

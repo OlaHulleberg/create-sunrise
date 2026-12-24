@@ -65,9 +65,16 @@ impl OnDisk {
 
     /// Change `id`, blocks a train took from `columns` or gave back to them, which the
     /// railway's file holds. Every column written from now on names it, until [`Self::settled`].
+    /// More of its columns may follow.
     pub fn changed(&mut self, id: i64, columns: BTreeSet<Column>) {
         let named = |c: &Column| self.landed_in(*c).contains(&id);
-        let unwritten = columns.iter().filter(|c| !named(c)).copied().collect();
+        let unwritten: BTreeSet<Column> = columns.iter().filter(|c| !named(c)).copied().collect();
+        if let Some(k) = self.kept.iter_mut().find(|k| k.id == id) {
+            let known = k.landed.get_or_insert_default();
+            k.unwritten.extend(unwritten.difference(known));
+            known.extend(columns);
+            return;
+        }
         self.kept.push(Kept {
             id,
             column: None,
@@ -299,6 +306,22 @@ mod tests {
         assert_eq!(d.read_gone(7, BTreeSet::from([A, B])), [B]);
         assert!(d.read_landed(A, vec![7, 3]));
         assert_eq!((d.landed_in(A), d.landed_in(B)), (&[3][..], &[][..]));
+    }
+
+    #[test]
+    fn a_train_s_change_told_of_column_by_column_is_one() {
+        let mut d = OnDisk::default();
+        d.changed(7, BTreeSet::from([A]));
+        assert_eq!(d.write(B), None, "its blocks are still to land there");
+        assert_eq!(d.write(A), says(&[], &[7]));
+        d.changed(7, BTreeSet::from([A, B]));
+        assert!(!d.all_written(7), "B isn't written yet");
+        assert_eq!(d.columns_of(7), [A, B]);
+        assert_eq!(d.write(B), says(&[], &[7]));
+        assert!(d.all_written(7));
+        d.settled(7);
+        assert_eq!(d.gone(), [(7, BTreeSet::from([A, B]))]);
+        assert!(d.settled(7).is_empty(), "once");
     }
 
     #[test]

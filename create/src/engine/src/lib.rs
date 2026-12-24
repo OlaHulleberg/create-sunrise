@@ -89,6 +89,7 @@ pub mod mounted_menu;
 pub mod movement_checks;
 pub mod moving_use;
 pub mod name;
+pub mod nbt_parts;
 pub mod network;
 pub mod nozzle;
 pub mod nugget;

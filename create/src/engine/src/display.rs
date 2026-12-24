@@ -2267,8 +2267,17 @@ impl ShownSection {
         s
     }
 
+    /// `FlapDisplaySection.update`: the same section told anew. An empty text clears it (Java's is
+    /// `""` as JSON); only none leaves it as it is.
+    pub fn update(&mut self, new: Section) {
+        if new.text.is_some() {
+            self.section.text = new.text;
+        }
+        self.refresh(new.transition);
+    }
+
     /// `refresh(transition)`: the flaps whose character changes start spinning.
-    pub fn refresh(&mut self, transition: bool) {
+    fn refresh(&mut self, transition: bool) {
         let Some(text) = self.section.text.clone() else {
             return;
         };
@@ -4407,9 +4416,19 @@ mod tests {
         assert_eq!(shown2.shown, "13  ");
         assert_eq!(shown2.spinning, vec![false, true, false, false]);
         // Lower case goes up, text past the flaps is cut.
-        shown.section.text = Some("abcdef".into());
-        shown.refresh(false);
+        let told = |text: Option<&str>| Section {
+            text: text.map(str::to_owned),
+            transition: false,
+            ..s.clone()
+        };
+        shown.update(told(Some("abcdef")));
         assert_eq!(shown.shown, "ABCD");
+        // Told of no text it keeps its own, an empty one clears it.
+        let mut cleared = shown.clone();
+        cleared.update(told(None));
+        assert_eq!(cleared.shown, "ABCD");
+        cleared.update(told(Some("")));
+        assert_eq!(cleared.shown, "    ");
         assert_eq!(shown.spinning, vec![false; 4]);
         // Ticks: the first turns nothing, then fewer flaps each tick, then none.
         let mut seed = 7u32;

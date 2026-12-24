@@ -137,11 +137,15 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    a train is assembled or taken apart, and the whole log goes in it: the train with its cargo, and the cells it took or gave
    back with what they hold, are on disk in one write or not at all. Of that log and `structures.nbt` the later one counts (each
    has a number that only goes up). `structures.nbt` is written right after the railway's file as well, for version 0.2.8, which
-   reads only that one. The railway's file also has the change itself (`glue/trains/changes.rs`), and columns written after
-   name it. That is for what a train let off, and for a world left by a version without the log in there: as such a world
-   opens, the changes a column doesn't name are added up, so a block taken and given back again and again is handled once. What
-   trains took goes from the column in the same write as the log's cells, before the mod reads it. What they gave back lands at
-   the end of that tick, when the columns were read. What a train
+   reads only that one. The write is in the tick, so with many trains it has to be cheap: what a train is built of and carries, and
+   each change, is kept encoded and encoded again only when it isn't what it was (`glue/trains/encoded.rs`, `engine/src/nbt_parts.rs`).
+   If the file can't be written, the train just assembled goes back into the world at once.
+   The railway's file also has the change itself (`glue/trains/changes.rs`), and columns written after name it, in the order
+   the changes happened: a column names none while an earlier one is still to land there. That is for what a train let off,
+   and for a world left by a version without the log in there: as such a world opens, the changes a column doesn't name are
+   added up, so a block taken and given back again and again is handled once. What trains took goes from the column in the
+   same write as the log's cells, before the mod reads it. What they gave back lands at the end of that tick, when the
+   columns were read. What a train
    taken apart let off (its riders, its schedule) is put back only while no save can have written it: a world save, its chunk
    30 seconds after it unloaded (the game tells of that as it queues the write), or, for a schedule in a player's inventory,
    that player's own file. Where that isn't sure it is put back, as one too many is the smaller harm. The rules of when the file

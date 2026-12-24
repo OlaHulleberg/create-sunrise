@@ -83,6 +83,7 @@ pub(super) mod controls;
 mod coupling_draw;
 pub mod curve_pick;
 mod doors;
+mod encoded;
 pub(crate) mod gui;
 mod horn;
 pub(crate) mod points;

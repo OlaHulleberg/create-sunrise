@@ -2609,19 +2609,9 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
     let Some(s) = link_screen::Settings::decode(data) else {
         return;
     };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = net::configurable(&*host, player, s.pos, 20.0) else {
         return;
     };
-    let Some(at) = player.entity().position(&*host) else {
-        return;
-    };
-    let near = (0..3)
-        .map(|i| (at[i] - (f64::from(s.pos[i]) + 0.5)).powi(2))
-        .sum::<f64>()
-        < 20.0 * 20.0;
-    if !near {
-        return;
-    }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
@@ -3854,6 +3844,7 @@ mod tests {
         };
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         use crate::glue::world::with_test_world;
+        use crate::platform::GameMode;
         use std::sync::Mutex;
 
         static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -3971,6 +3962,23 @@ mod tests {
                     assert_eq!(opened.sources[1].modes, None);
                     assert_eq!((opened.source, opened.config.mode), (0, 1));
                     assert_eq!(opened.config.label, "Mix");
+
+                    // Who can't build can't set it, though the screen was open before.
+                    s.standing.push((7, [1.5, 64.0, 1.5]));
+                    let player = s.level().host.player(7).unwrap();
+                    let mut answer = opened;
+                    answer.config.mode = 2;
+                    let mode = || with_world(|w| w.dims[0].displays.links[&link].config.mode);
+                    s.set_game_mode(7, GameMode::Adventure);
+                    configure_from_client(&mut s, player, &answer.encode());
+                    s.set_game_mode(7, GameMode::Survival);
+                    s.spectators.push(player.entity());
+                    configure_from_client(&mut s, player, &answer.encode());
+                    assert_eq!(mode(), Some(1));
+                    s.spectators.clear();
+                    configure_from_client(&mut s, player, &answer.encode());
+                    assert_eq!(mode(), Some(2));
+                    bind(&mut s.level(), link, board, &bound);
 
                     let mut out = crate::glue::entity_data::Entities::new();
                     save_entities(0, [0, 0], &mut out);

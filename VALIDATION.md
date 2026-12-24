@@ -26,6 +26,21 @@ kill it did, and nothing was lost.
 
 Not played: an addon's callback panicking during a landing. The fuzzer was not run against a server.
 
+## The display link's screen and cleared board lines (branch `fix/display-link-screen`)
+
+From the review of #1438. Display boards now clear a line whose text is gone (before, without any addon, a depot's item
+stayed on the board after it was taken away). An addon's mode tooltip is drawn over the rows below it, an option too long
+for its input ends in `...`, a mode past the last one steps from the last, and the marks of coloured text are taken out of a
+label. A spectator or adventure player can't set a link, though they had its screen open before.
+
+Played in survival at 20 health, in single player and on a dedicated server with a joined client, with a throwaway addon: a depot's item put on
+and taken off three times, lists that get shorter or empty, a single line over a list, all of it again after rejoining; cleared lines are blank on the client and
+other lines keep their text and turn their flaps. A link was set through the real screen from up to 23.8 blocks away and refused from 25.2; a player who became adventure
+or spectator with the screen open set nothing. The tooltips of the addon's modes, the scoreboard's objective and the station summary lie over the rows below. 15 of
+Create's own sources have whole names and options in English and French.
+
+Not played: a second client watching, boards over 128 rpm or standing still, boiler and station summary lines being cleared.
+
 ## Addon API: display source modes, labels and progress bars (branch `feat/addon-display-options`), in game on Dev `814d486`
 
 First run, before the branch was rebased onto `1940c91e` (#1436), with a throwaway addon (`optionprobe`, in
@@ -210,7 +225,7 @@ differed). Not played in game: the default `ITEMS` capability, a belt funnel on 
 `considered_occupied_when`, an item drain, a pulling belt funnel exporting to the inventory behind, a callback
 panicking and its rollback, and `allowing_belt_funnels()` without a predicate (the probe used
 `allowing_belt_funnels_when`); the first five are in `create/`'s unit tests, and `allowing_belt_funnels()` answers the
-same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter, arms)
+same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter)
 reach a registered block through the same `direct_input_at` / `direct_input_accepts` / `handle_insertion` calls as the
 played belt end and funnel, and were not run in game against one. The probe's `acts_as` check logged `beltprobe:alias
 can't act as create:shaft: it has no property axis` as the alias has no shaft properties.
@@ -219,6 +234,28 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 `create/` fmt/clippy/test — 1900 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
 item definitions and 451 visual assets.
+
+## Belt input in transactions, and what a crafter hands its result to (branch `fix/belt-input-followup`), in game on Dev `814d486`
+
+Played beside main `03f0d8ec` in survival with 20 health, in single player and on a dedicated server with a joined
+client, with a throwaway addon. Items counted in block entities, on belts and lying about.
+
+| Case | main | now |
+| --- | --- | --- |
+| `belt_input::insert` in a transaction that aborts, 16 targets, 3 ways each | left in a belt, item drain, saw and crushing wheels, and once in a weighted ejector; the others clean | nothing left in any; the joined client showed none of it |
+| a callback that hands 9 on to a belt, drain or saw, or twice one in the other, and panics | 18, 18, 10 and 13 items | 9 |
+| crafters (one with 4 planks, one with a remainder, two in a row) into 43 kinds of target | the result lies at the end of a belt that stands still or comes toward the crafter; a brass tunnel over it that deals out is passed by | the result waits in the crafter and goes once the belt runs away from it; the tunnel takes it. The other 39 are the same |
+| a weighted ejector onto a chute under a chute, and onto crushing wheels one above the other | holds its items | the chute takes them; at the wheels they are launched and lie loose |
+
+On main no items stay in a brass tunnel that deals out either, only the sides it meant to serve; that the items go
+back at once is shown by a unit test alone.
+
+The review played on `9c29efad` against main `e09b2cb1`, in the same two modes: undo in 47 cases, `export_to_belt_funnel` into Create's own machines among them
+(47 right in both modes, main 41), and crafters and ejectors into chutes going down and up, where each stack starts at the right end and arrives once. An
+ejector aimed at the foot of a rising chute column with a chute and a chest over it launches onto them now and the items lie loose, as by Java's rule; main
+kept them. An item drain that goes away in an aborted transaction no longer spills what the caller got back: unit test, a drain broken in game is put back.
+
+Not played: a save made while a transaction is open (unit test), and a basin's output into crushing wheels turned the other way later.
 
 ## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
 
@@ -17207,6 +17244,42 @@ on the ground.
 
 Not covered: a hopper that moves items between a block a train took or gave back and one in another chunk, between two
 saves. Not played: a train in the End, a world left by a crash of the computer instead of the game.
+
+**The railway's file with many trains** (#1358, #1425, against main `b158cf3d`). Release build, dedicated server with a joined client, on a
+machine that others kept busy (load 7 to 16 on 14 cores): the totals are noisy, how they split up is steady.
+
+- **Assembling and taking apart**, 120 times in each world, some of the trains running and docking on schedules (10, 100 and 400 trains;
+  120, 1,200 and 4,800 tracks; 10, 100 and 400 signals). Median ms on main and now: 14 and 6 at 10 trains, 54 and 10 at 100 (34 and 11 in a
+  second run), 144 and 32 at 400. The slowest 5% at 100 trains: 102 and 22. Main spent most of it on building and encoding every train again;
+  packing (2 ms) and the disk (1 ms) are the same as before. The file is 5, 30 and 110 kB.
+- **How often:** trains that run and dock on schedules wrote the file 0 times in 60 s in each world. Only assembling, taking apart and world saves write it.
+- **The same file:** 2,796 times the game compared what it wrote with all of it encoded afresh, in a build made for that: no difference.
+- **Killed with `kill -9`**, survival, 20 health, no resistance, each block, item and mB counted: 68 rounds in single player and 68 on a server
+  with a joined client, at a write of `railway.nbt`, `structures.nbt`, a region or `level.dat` or at random, 18 of each killed twice more while
+  the world opened; a train whose cargo changes under it, a player building where a train stood, two trains made over and over (12 of
+  each in the build that also compares the file). All whole.
+- **Worlds killed with 0.2.7 and 0.2.8:** 24 worlds, 96 openings, half of them killed twice while opening or after a save there, a quarter
+  opened by the old version in between. All whole; 12 openings and replays were marked wrong for wildflowers, moss carpet, a mushroom
+  or wheat lying about, which no train carried. An earlier build of this change lost cargo in one such world, 7 of 7 times: a column named a change
+  before an earlier one had landed there. Cured, with a test; that world is whole 30 of 30 times, and all rounds above are from after the cure.
+- **A big tank torn by a crash:** the world that came back with 80,000 of 123,456 mB has all of it now (2 of 2), as has one of 0.2.8 (2 of 2).
+- **`railway.nbt` unwritable while a train is assembled, then a crash:** main loses the train; it stays blocks now, 4 of 4 in each mode. The
+  station says that the game can't save the train, the server's log says why.
+- **Normal play for ten minutes**, three trains that dock, are taken apart and put together: 355 trips in single player and 947 on the server, whole, also
+  opened again. Nothing is written while the world idles or a train stands.
+- **Trains on one spot:** a tick took 127, 547 and 3,364 ms on main with 250, 500 and 1,000 of them, and 89, 242 and 1,263 ms now (load 14 to 19 for main and
+  11 to 13 now; a calmer run of main gave 114, 531 and 3,070). 2,000 took 20 s in that run and still take 7.3 s. Each train looks at everything around it, so it grows with the square.
+- **Review**, again in both modes, survival, 20 health, no resistance. Medians on main and now: 31 to 34 and 9 to 10 ms at 100 trains, 194 and 27 ms at 400, so the
+  54 above was a noisy high. Four trains over the same columns killed with 0.2.7 or 0.2.8 and up to 3 times more while opening: 14 of 14 whole in each mode. Torn
+  tanks: 24 of 24 on a server, 12 of 12 in single player. Players, pigs, items and armour stands on and beside pistons, bearings, gantries, lifts, carts and trains: as on main.
+- **An item with data nested 504 deep** on a train (found in the review): `railway.nbt` was written but couldn't be read back, and every train was gone at the next
+  open. Cured, with tests: that train is refused as on main, the other stays, in both modes. Killed twice in a row on a server after the cure: 14 of 14 whole.
+- **Unexplained:** in one run of the cured build 6 items lay on the ground in each of 8 rounds; every amount on the train, in the file and after the kill was exact, and
+  the same seed didn't show them again.
+
+That a structure no longer asks about the stand-ins of others has no test of its own. Not played: the times in single player, a really slow or full disk (a folder in
+the file's place stood in), a big tank on a train across more than two chunks, other mods' blocks on trains, a crash as a train changes dimension, boilers torn by a
+crash, a `railway.nbt` that can't be read (it is never written then, so a train assembled there is lost in a crash, as on main).
 
 **Loading belts, addon display sources, a train without its track** (batch 6b of #1363: #1357, #1199 and #1072, against main
 `5aa45f2d`; played again on `97572459`: 1,000 belts and the addon). Single player and a server with a joined client; clicks in survival at 20 health.

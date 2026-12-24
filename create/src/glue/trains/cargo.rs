@@ -22,6 +22,9 @@ use create_engine::pos::{saturating_add, saturating_sub};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// A carriage's storage in its cargo.
+pub(super) const STORAGE: &str = "Storage";
+
 thread_local! {
     /// Each carriage's glue and contraption controls, by mounted storage key (a train is one,
     /// whichever levels it is in).
@@ -235,33 +238,38 @@ pub fn fluids(dim: usize, train: u32, cars: usize) -> Vec<(create_engine::tank::
 pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
     let list: Vec<Tag> = (0..cars)
         .filter_map(|c| {
-            let car = i32::try_from(c).ok()?;
             let storage = actors::storage_to_nbt(lv, key(train, c));
-            let mut extras = Compound::new();
-            EXTRAS.with_borrow(|m| {
-                if let Some(e) = m.get(&key(train, c)) {
-                    actors::extras_to_nbt(&mut extras, e);
-                }
-            });
-            let doors = super::doors::to_nbt(key(train, c));
-            if storage.is_none() && extras.is_empty() && doors.is_none() {
-                return None;
-            }
-            let mut k = Compound::new();
-            k.insert("Car".into(), Tag::Int(car));
+            let mut k = car_to_nbt(train, c, storage.is_some())?;
             if let Some(s) = storage {
-                k.insert("Storage".into(), s);
-            }
-            if !extras.is_empty() {
-                k.insert("Extras".into(), Tag::Compound(extras));
-            }
-            if let Some(d) = doors {
-                k.insert("Doors".into(), d);
+                k.insert(STORAGE.into(), s);
             }
             Some(Tag::Compound(k))
         })
         .collect();
     (!list.is_empty()).then_some(Tag::List(list))
+}
+
+/// A carriage's cargo but for its storage. None when it has none and isn't `storing` either.
+pub(super) fn car_to_nbt(train: u32, car: usize, storing: bool) -> Option<Compound> {
+    let key = key(train, car);
+    let mut extras = Compound::new();
+    EXTRAS.with_borrow(|m| {
+        if let Some(e) = m.get(&key) {
+            actors::extras_to_nbt(&mut extras, e);
+        }
+    });
+    let doors = super::doors::to_nbt(key);
+    if !storing && extras.is_empty() && doors.is_none() {
+        return None;
+    }
+    let mut k = Compound::from([("Car".into(), Tag::Int(i32::try_from(car).ok()?))]);
+    if !extras.is_empty() {
+        k.insert("Extras".into(), Tag::Compound(extras));
+    }
+    if let Some(d) = doors {
+        k.insert("Doors".into(), d);
+    }
+    Some(k)
 }
 
 /// What [`to_nbt`] saved, carried again by the train now numbered `train`.
@@ -275,7 +283,7 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
             continue;
         };
         let car = key(train, usize::try_from(*c).unwrap_or(0));
-        actors::storage_from_nbt(lv, car, k.get(&"Storage".into()));
+        actors::storage_from_nbt(lv, car, k.get(&STORAGE.into()));
         super::doors::from_nbt(car, k.get(&"Doors".into()));
         if let Some(Tag::Compound(e)) = k.get(&"Extras".into()) {
             keep_extras(car, actors::extras_from_nbt(&*lv.host, e));
@@ -889,7 +897,7 @@ mod tests {
                     let saved = to_nbt(&lv, 5, 1).expect("the carriage has cargo");
                     let storage = match &saved {
                         Tag::List(list) => match &list[0] {
-                            Tag::Compound(k) => k.get(&"Storage".into()).cloned().unwrap(),
+                            Tag::Compound(k) => k.get(&STORAGE.into()).cloned().unwrap(),
                             _ => panic!("a carriage entry"),
                         },
                         _ => panic!("a carriage list"),
