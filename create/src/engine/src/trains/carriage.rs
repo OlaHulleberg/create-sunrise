@@ -366,6 +366,7 @@ impl Train {
 mod tests {
     use super::*;
     use crate::trains::assembly::{AssemblyError, layout_spaced};
+    use crate::trains::chunk_ahead;
     use crate::trains::motion::Motion;
     use crate::trains::test_support::{
         assemble, at, l_curves, l_shape, portal_railway, push, structure, three_carriage_layout,
@@ -614,6 +615,54 @@ mod tests {
         let m = r.trains[i].motion(&r.net, 0, false, 0);
         let steps = m.cars[0].unwrap().pose.steps;
         assert!(steps.iter().all(|s| s.by == [0.0; 3]));
+    }
+
+    /// `Train.tick`: `carriageWaitingForChunks` takes the distance, not the speed.
+    #[test]
+    fn a_train_waiting_for_chunks_stands_and_keeps_its_speed() {
+        let mut r = l_shape();
+        r.add_station(at([11, 64, 40]));
+        assert!(r.ensure(std::iter::once((0, &l_curves()))));
+        let i = assemble(&mut r, &[[-30, 64, 0]], [1.0, 0.0, 0.0]);
+        let south = r.station_index(at([11, 64, 40])).unwrap();
+        assert!(r.navigate(i, &[south]));
+        let mut events = Vec::new();
+        for _ in 0..30 {
+            r.tick(&mut events);
+        }
+        let points = r.trains[i].train.points.clone();
+        let left = r.trains[i].train.nav.as_ref().unwrap().distance;
+        let m = r.trains[i].motion(&r.net, 30, false, 0);
+        r.trains[i].sent(30, &m);
+        r.trains[i].train.waiting = true;
+        events.clear();
+        for _ in 0..20 {
+            r.tick(&mut events);
+        }
+        let t = &r.trains[i].train;
+        assert_eq!(t.points, points, "it stands");
+        assert_eq!(t.nav.as_ref().unwrap().distance, left);
+        assert!(t.speed > 0.2, "{}", t.speed);
+        // Its clients hear that it stands, and at once when it goes on.
+        assert!(r.trains[i].due(&r.net, 31, &events[0]));
+        let m = r.trains[i].motion(&r.net, 31, false, 0);
+        let steps = m.cars[0].unwrap().pose.steps;
+        assert!(steps.iter().all(|s| s.by == [0.0; 3]));
+        r.trains[i].sent(31, &m);
+        assert!(!r.trains[i].due(&r.net, 32, &events[0]), "told once");
+        r.trains[i].train.waiting = false;
+        events.clear();
+        r.tick(&mut events);
+        assert!(r.trains[i].due(&r.net, 32, &events[0]));
+        assert_ne!(r.trains[i].train.points, points, "it goes on");
+    }
+
+    #[test]
+    fn the_chunk_a_ridden_carriage_waits_for_is_16_blocks_on() {
+        let (stands, anchor) = ([10.0, 64.0, 0.0], [11.0, 64.0, 0.0]);
+        assert_eq!(chunk_ahead(stands, anchor, stands), Some([27.0, 64.0, 0.0]));
+        assert_eq!(chunk_ahead(anchor, anchor, stands), Some(anchor));
+        assert_eq!(chunk_ahead(stands, anchor, [43.0, 64.0, 0.0]), None);
     }
 
     #[test]

@@ -1523,6 +1523,7 @@ mod tests {
                 bound: true,
                 stalled: false,
                 speed_before_stall: None,
+                waiting: false,
                 derailed: false,
                 crashed: false,
                 backwards: false,

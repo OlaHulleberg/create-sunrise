@@ -160,6 +160,21 @@ fn stand_at(pose: &create_engine::collider::Pose, local: [i32; 3], body: Body) -
     [feet[0], feet[1] + body.attach, feet[2]]
 }
 
+/// The stand-in `stand` goes on to its seat at `to`. Under a player it is moved, not teleported: a
+/// teleport is told to its riders too (`Entity.teleportTo`), and until a client has answered the
+/// last one the server takes no move of theirs, so with one each tick a client that is behind never
+/// has the chunks around them loaded (Create's riders are only positioned, `positionRider`).
+pub(crate) fn follow(host: &mut dyn ServerHost, stand: EntityRef, to: [f64; 3], player: bool) {
+    if stand.position(&*host) == Some(to) {
+        return;
+    }
+    if player {
+        let _ = stand.set_pos(host, to);
+    } else {
+        stand.teleport_to(host, to, None);
+    }
+}
+
 /// The structure a player clicked owns the seat at `local`: the clocks' hand holding it, a gantry's
 /// by its start, a cart's by its rider.
 pub(super) fn owner_at(dim: usize, key: [i32; 3], local: [i32; 3]) -> Option<Owner> {
@@ -450,9 +465,7 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
         match (stand, pose) {
             (Some(e), Some(pose)) if ridden => {
                 let to = stand_at(&pose, s.local, s.body);
-                if e.position(&*lv.host) != Some(to) {
-                    e.teleport_to(&mut *lv.host, to, None);
-                }
+                follow(&mut *lv.host, e, to, s.player.is_some());
             }
             _ => {
                 SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != s.stand));

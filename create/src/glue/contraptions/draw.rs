@@ -634,6 +634,7 @@ enum Shape {
         since: f64,
         clamp: Option<(f32, f32)>,
         rope: bool,
+        eased: Eased,
     },
     Clock {
         hour: Vec<Drawn>,
@@ -697,6 +698,7 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
             since,
             clamp: get_float(c, "Min").zip(get_float(c, "Max")),
             rope: c.get(&"Rope".into()).is_some(),
+            eased: Eased::default(),
         },
         CLOCK => Shape::Clock {
             hour: drawn_blocks(host, c, ""),
@@ -1637,9 +1639,10 @@ pub(super) fn standing(
                 per_tick,
                 since,
                 clamp,
+                eased,
                 ..
             } => {
-                let at = glide_at(*offset, *per_tick, *since, *clamp, now).1;
+                let at = glide_at(*offset, *per_tick, *since, *clamp, *eased, now).1;
                 Pose::translated(
                     [0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(origin[i] + dir[i] * at)),
                 )
@@ -1674,15 +1677,33 @@ pub(super) fn set_off(key: [i32; 3]) -> Option<i64> {
     })
 }
 
+/// `clientOffsetDiff`: a gliding structure told of anew was drawn `by` blocks further at `from`, and
+/// goes from there to where it is told.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Eased {
+    by: f32,
+    from: f64,
+}
+
+impl Eased {
+    /// What is left of it at `now`: each tick takes half of a difference that shrinks by a quarter,
+    /// which in Create the next update, 4 ticks on (`setLazyTickRate(3)`), measures again.
+    fn left(self, now: f64) -> f32 {
+        let ticks = (now - self.from).max(0.0) as f32;
+        self.by * (1.5 * 0.75_f32.powf(ticks) - 0.5).max(0.0)
+    }
+}
+
 /// How far a gliding structure has gone at `now`, free and held at the ends of its range.
 fn glide_at(
     offset: f32,
     per_tick: f32,
     since: f64,
     clamp: Option<(f32, f32)>,
+    eased: Eased,
     now: f64,
 ) -> (f32, f32) {
-    let free = offset + per_tick * (now - since) as f32;
+    let free = offset + per_tick * (now - since) as f32 + eased.left(now);
     let at = clamp.map_or(free, |(lo, hi)| free.clamp(lo, hi));
     (free, at)
 }
@@ -1778,9 +1799,10 @@ pub(crate) fn submit_carried_boards(
                     per_tick,
                     since,
                     clamp,
+                    eased,
                     ..
                 } => {
-                    let at = glide_at(*offset, *per_tick, *since, *clamp, now).1;
+                    let at = glide_at(*offset, *per_tick, *since, *clamp, *eased, now).1;
                     let shift = [0, 1, 2].map(|i| origin[i] + dir[i] * at);
                     add(WorldPose::translated(*anchor, shift), blocks);
                 }
@@ -1840,8 +1862,50 @@ fn come_upon(shape: &mut Shape, told: &Compound, pulley_y: i32, now: i64) {
 }
 
 /// An elevator whose blocks alone are told anew goes on from where it is drawn: what is told of its
-/// motion is from as it set off.
-fn goes_on(shape: &mut Shape, last: &Shape) {
+/// motion is from as it set off. A structure gliding on goes over to where it is told from where it is
+/// drawn `now` (`LinearActuatorBlockEntity.read`); one that stands is put there (`forceMove`).
+fn goes_on(shape: &mut Shape, last: &Shape, now: f64) {
+    if let (
+        Shape::Glide {
+            origin,
+            dir,
+            offset,
+            per_tick,
+            since,
+            clamp,
+            eased,
+            ..
+        },
+        Shape::Glide {
+            origin: last_origin,
+            dir: last_dir,
+            offset: last_offset,
+            per_tick: last_per_tick,
+            since: last_since,
+            clamp: last_clamp,
+            eased: last_eased,
+            ..
+        },
+    ) = (&mut *shape, last)
+        && (*origin, *dir) == (*last_origin, *last_dir)
+        && *per_tick != 0.0
+    {
+        let told = glide_at(*offset, *per_tick, *since, *clamp, *eased, now).1;
+        let drawn = glide_at(
+            *last_offset,
+            *last_per_tick,
+            *last_since,
+            *last_clamp,
+            *last_eased,
+            now,
+        );
+        // One that is told of further up is put there: rising faster than it goes would throw its
+        // riders off their feet, and turned round again and again they come down hurt.
+        let by = drawn.1 - told;
+        if dir[1] * by >= 0.0 {
+            *eased = Eased { by, from: now };
+        }
+    }
     if let (
         Shape::Elevator {
             e, prev_y, told, ..
@@ -1871,7 +1935,7 @@ fn take_told(host: &dyn Host, key: [i32; 3], at: [i32; 3], c: &Compound, now: i6
     };
     let last = SHOWN.with_borrow_mut(|s| s.remove(&key));
     match &last {
-        Some(last) => goes_on(&mut shape, &last.shape),
+        Some(last) => goes_on(&mut shape, &last.shape, now as f64),
         None => come_upon(&mut shape, c, at[1], now),
     }
     let (floors, synced) = last.map(|l| (l.floors, l.synced)).unwrap_or_default();
@@ -2025,8 +2089,9 @@ fn submit(
                 since,
                 clamp,
                 rope,
+                eased,
             } => {
-                let (free, at) = glide_at(*offset, *per_tick, *since, *clamp, now);
+                let (free, at) = glide_at(*offset, *per_tick, *since, *clamp, *eased, now);
                 let shift = [0, 1, 2].map(|i| origin[i] + dir[i] * at);
                 shown.drawn_at = Some([0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(shift[i])));
                 // Held at an end of its range, it doesn't move.
@@ -3142,6 +3207,7 @@ mod tests {
                             since: 0.0,
                             clamp: None,
                             rope: false,
+                            eased: Eased::default(),
                         };
                         let shown = Shown {
                             at: pos,
@@ -3471,6 +3537,53 @@ mod carried_draw_tests {
         };
         assert!(on.y > 20.0, "under way");
         assert_eq!((e.y, prev_y), (on.y, on.y));
+    }
+
+    #[test]
+    fn a_gliding_structure_told_of_a_turn_goes_over_to_it() {
+        let glide = |offset: f32, per_tick: f32, since: f64| Shape::Glide {
+            blocks: Vec::new(),
+            origin: [0.0; 3],
+            dir: [0.0, 1.0, 0.0],
+            offset,
+            per_tick,
+            since,
+            clamp: Some((0.0, 20.0)),
+            rope: false,
+            eased: Eased::default(),
+        };
+        let at = |shape: &Shape, now: f64| match shape {
+            Shape::Glide {
+                offset,
+                per_tick,
+                since,
+                clamp,
+                eased,
+                ..
+            } => glide_at(*offset, *per_tick, *since, *clamp, *eased, now).1,
+            _ => unreachable!(),
+        };
+        let up = glide(0.0, 0.125, 100.0);
+        // Turned round at 5.875, which is put to 5 (`Math.round(offset * 16) / 16`).
+        let mut down = glide(5.0, -0.125, 147.0);
+        goes_on(&mut down, &up, 149.0);
+        assert_eq!(at(&up, 149.0), 6.125);
+        assert_eq!(at(&down, 149.0), 6.125, "it is where it was drawn");
+        let mut last = 6.125;
+        for now in 150..153 {
+            let here = at(&down, f64::from(now));
+            assert!(last - here < 0.7 && here < last, "{last} {here}");
+            last = here;
+        }
+        assert_eq!(at(&down, 153.0), 4.25, "then where it is told");
+        // Turned to go up, it is told of above where it was drawn: eased, it would throw its riders.
+        let falling = glide(6.0, -0.125, 133.0);
+        let mut rising = glide(5.0, 0.125, 147.0);
+        goes_on(&mut rising, &falling, 149.0);
+        assert_eq!((at(&falling, 149.0), at(&rising, 149.0)), (4.0, 5.25));
+        let mut stopped = glide(5.0, 0.0, 147.0);
+        goes_on(&mut stopped, &up, 149.0);
+        assert_eq!(at(&stopped, 149.0), 5.0);
     }
 
     /// A click on a block of a moving elevator tells its blocks anew, with the motion as it was told
@@ -3968,6 +4081,7 @@ mod carried_draw_tests {
                                 since: 0.0,
                                 clamp: None,
                                 rope: false,
+                                eased: Eased::default(),
                             },
                             drawn_at: None,
                             turned: None,
