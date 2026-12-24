@@ -1211,7 +1211,11 @@ mod tests {
             let shown = Tag::Compound(Compound::from([(name.into(), list)]));
             let mut blocks = HashMap::from([([0; 3], Compound::from([("Carried".into(), shown)]))]);
             cut_fluids(&mut blocks);
-            assert_eq!(keys(&mut blocks), vec![goo(std::slice::from_ref(&colour)); 9], "{name}");
+            assert_eq!(
+                keys(&mut blocks),
+                vec![goo(std::slice::from_ref(&colour)); 9],
+                "{name}"
+            );
         }
     }
 
