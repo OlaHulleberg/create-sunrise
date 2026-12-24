@@ -16785,4 +16785,15 @@ rides at 6 and 8 rpm of the last column's kick row were played; single player la
   with another ahead. It now looks ahead first. That is a unit test only. A train with another station of its schedule
   ahead goes on to it, on 0.2.8 as now (single player, closed 25 and 11 blocks before the stop).
 
-Not played: more than two players, an elevator a second player calls elsewhere during the clicks, clicks on a moving piston.
+**After the review.** A train on its way to fetch packages skipped that stop when the station there closed (single player: straight to its next
+destination; main goes to the other station with such a package first). Such a trip is now cancelled and looked for again in the next tick, as
+on main: played in single player and on a server. Create looks ahead first there too; this doesn't.
+The reviewer also played, on a server with two players and 0.2.8 beside it: an elevator called again and back halfway (one player flicking a lever at the middle floor while
+the other clicked: 0 of 62 lost), without power, at changing speeds, stalled, with a lagging and a freezing server, and rejoined under way. The client was at most 0.7 blocks off
+at 128 rpm and about 0.2 at 32; 0.2.8 was 10 to 55 off and its players mostly fell or were kicked. All 86 clicks on a moving piston and pulley counted. A station that closes with one
+ahead and one behind: the train goes ahead (0.2.8 turns back), in both modes.
+After a teleport onto the moving lift from the Nether or far away, 3 of 8 missed it and fell (main 1 of 2).
+
+A game that freezes for seconds stays behind its elevator, on main too: #1421.
+
+Not played: more than two players, a player driving as a station closes.

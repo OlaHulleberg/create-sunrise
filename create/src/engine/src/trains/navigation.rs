@@ -7,7 +7,7 @@ use super::signals::Occupancy;
 use super::train::{ACCELERATION, Train};
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, Place, SignalType, side_of};
-use crate::schedule::Order;
+use crate::schedule::{Order, Schedule};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// `Train.Penalties`.
@@ -679,8 +679,13 @@ impl Railway {
                 continue;
             }
             let conductor = t.has_conductor(true) || t.has_conductor(false);
+            // What packages there are is measured before a tick only ([`Probes`]): such a trip is
+            // looked for again in the next one.
+            let packages = |s: &Schedule| {
+                (s.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.packages())
+            };
             let order = match &t.schedule {
-                Some(s) if !t.runtime.paused => {
+                Some(s) if !t.runtime.paused && !packages(s) => {
                     (t.runtime).start_current_with(s, conductor, &t.probes, &cond_known)
                 }
                 _ => Order::Nothing,
@@ -1123,6 +1128,39 @@ mod tests {
         let t = &r.trains[a];
         assert_eq!(t.train.nav.as_ref().unwrap().station, at([90, 64, 1]));
         assert_eq!(t.runtime.state, State::InTransit);
+    }
+
+    /// What packages there are isn't known as a station closes: the train looks for them again in its
+    /// next tick, and doesn't pass over the entry.
+    #[test]
+    fn a_trip_for_packages_keeps_its_entry_as_its_station_closes() {
+        use crate::schedule::{Instruction, State};
+        for instruction in [
+            Instruction::FetchPackages("*".into()),
+            Instruction::DeliverPackages,
+        ] {
+            let (mut r, a, front, _) = two_way_line();
+            r.trains[a].conductors = vec![[true, true]];
+            r.trains[a].schedule = Some(Schedule {
+                entries: vec![
+                    Entry {
+                        instruction,
+                        conditions: Vec::new(),
+                    },
+                    Entry::station("Back", Vec::new()),
+                ],
+                cyclic: true,
+                saved_progress: 0,
+            });
+            assert!(r.navigate(a, &[front]));
+            r.trains[a].runtime.started();
+            let closing = r.net.stations[front].0;
+            r.assembling.insert(closing, [1, 0, 0]);
+            r.closes(closing, |_| false);
+            let t = &r.trains[a];
+            assert!(t.train.nav.is_none());
+            assert_eq!((t.runtime.current, t.runtime.state), (0, State::PreTransit));
+        }
     }
 
     #[test]
