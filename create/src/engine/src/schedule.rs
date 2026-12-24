@@ -959,7 +959,7 @@ impl Runtime {
     /// `startCurrentInstruction`: a station is looked for; a title or throttle takes effect
     /// and the next entry follows. A station or package instruction first wants a conductor
     /// (`status.missingConductor`): without one it waits and looks again (`startCooldown`).
-    fn start_current_with(
+    pub(crate) fn start_current_with(
         &mut self,
         schedule: &Schedule,
         conductor: bool,
