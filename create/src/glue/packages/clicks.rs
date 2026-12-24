@@ -86,6 +86,10 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(stack) = entity::box_of(host, e) else {
         return;
     };
+    if entity::too_big(&*host, &stack) {
+        entity::tell_too_big(host, player);
+        return;
+    }
     if crate::glue::processing::toolbelt::pick_from_toolboxes(host, player, &stack) {
         return;
     }

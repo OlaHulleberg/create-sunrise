@@ -270,6 +270,15 @@ pub(crate) fn place_back(
     player: PlayerRef,
     stack: ItemStack,
 ) -> Option<ItemStack> {
+    use crate::glue::packages::entity;
+    if entity::too_big(&*host, &stack) {
+        let place = player.level(&*host).zip(player.entity().position(&*host));
+        let lies = place.is_some_and(|(level, at)| {
+            entity::spawn(host, level, at, stack.clone(), [0.0; 3], None, None).is_some()
+        });
+        entity::tell_too_big(host, player);
+        return (!lies).then_some(stack);
+    }
     let part = crate::glue::logistics::items::with_count;
     let Some(room) = room_for(&*host, player, &stack) else {
         return Some(stack);

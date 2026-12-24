@@ -1,6 +1,7 @@
 //! `create::api::recipes`: recipe types of an addon's own machines, recipes made from other
 //! types' for the saw and the deployer, and addons' answers to a deployer's search.
 
+use super::recipe_forms::{self as forms, Read};
 use super::{recipes, stacks};
 use crate::api::recipes::{
     ConvertFn, Converted, DEPLOYING_PRIORITY, DeployerAnswer, DeployerRecipe, DeployerSearch,
@@ -95,57 +96,62 @@ pub(super) fn read_types(
             let read = files
                 .iter()
                 .filter(|r| recipes::within(&limits, r))
-                .filter_map(|r| read_one(host, &kind, r))
+                .filter_map(|r| forms::kept(&r.id, read_one(host, &kind, r)))
                 .collect();
             (kind, read)
         })
         .collect()
 }
 
-/// A `ProcessingRecipe` file of type `kind`: an ingredient or a result with an `amount` is a
-/// fluid's.
-fn read_one(host: &dyn ReloadContext, kind: &str, r: &Recipe) -> Option<ProcessingRecipe> {
+/// A `ProcessingRecipe` file of type `kind`.
+fn read_one(host: &dyn ReloadContext, kind: &str, r: &Recipe) -> Read<ProcessingRecipe> {
     let json = &*r.json;
-    let is_fluid = |v: &&Value| v.get("amount").is_some();
-    let (wet, dry): (Vec<_>, Vec<_>) = json["ingredients"].as_array()?.iter().partition(is_fluid);
-    let (poured, made): (Vec<_>, Vec<_>) = json["results"].as_array()?.iter().partition(is_fluid);
+    let (wet, dry): (Vec<_>, Vec<_>) = recipes::list(json, "ingredients")?
+        .iter()
+        .partition(|v| forms::is_fluid(v));
+    let (poured, made): (Vec<_>, Vec<_>) = recipes::list(json, "results")?
+        .iter()
+        .partition(|v| forms::is_fluid_result(v));
     let heat = match &json["heat_requirement"] {
         Value::Null => basin::HeatReq::None,
-        heat => heat_of(heat.as_str()?)?,
+        heat => heat.as_str().and_then(heat_of).ok_or_else(|| {
+            forms::LeftOut::Refused(format!("the `heat_requirement` {heat} isn't known"))
+        })?,
     };
-    Some(ProcessingRecipe {
+    Ok(ProcessingRecipe {
         id: r.id.clone(),
         recipe_type: kind.to_owned(),
         ingredients: dry
             .into_iter()
             .map(|i| recipes::ingredient(host, i))
-            .collect::<Option<_>>()?,
+            .collect::<Read<_>>()?,
         fluid_ingredients: wet
             .into_iter()
             .map(|i| {
                 let (fluid, amount) = recipes::recipe_ingredient(host, i)?;
-                Some(FluidIngredient {
+                Ok(FluidIngredient {
                     fluid: fluid.key(),
                     amount,
                 })
             })
-            .collect::<Option<_>>()?,
+            .collect::<Read<_>>()?,
         results: made
             .into_iter()
             .map(|o| {
-                Some(ProcessingOutput {
+                Ok(ProcessingOutput {
                     stack: recipes::result(host, o)?,
                     chance: recipes::chance(o)?,
                 })
             })
-            .collect::<Option<_>>()?,
+            .collect::<Read<_>>()?,
         fluid_results: poured
             .into_iter()
             .map(|o| {
                 let (fluid, amount) = recipes::recipe_fluid(o)?;
                 crate::glue::fluids::handler::stack_of(host, fluid, amount)
+                    .ok_or_else(|| forms::LeftOut::Missing(format!("no fluid for {o}")))
             })
-            .collect::<Option<_>>()?,
+            .collect::<Read<_>>()?,
         heat: crate::api::basin::heat_condition_of(heat),
         processing_time: recipes::processing_time(json),
         json: json.to_string(),
@@ -222,11 +228,11 @@ fn read_made(host: &dyn ReloadContext, id: &str, one: &Converted, made: &mut Mad
     };
     match one {
         Converted::Cutting(json) => {
-            let recipe = recipes::processing_of(host, &file("create:cutting", json)?)?;
+            let recipe = recipes::processing_of(host, &file("create:cutting", json)?).ok()?;
             (recipe.ingredients.len() == 1).then(|| made.cutting.push(recipe))
         }
         Converted::Deploying(json) => {
-            let recipe = recipes::application_of(host, &file("create:deploying", json)?)?;
+            let recipe = recipes::application_of(host, &file("create:deploying", json)?).ok()?;
             made.deploying.push(recipe);
             Some(())
         }

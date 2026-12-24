@@ -48,8 +48,9 @@ them), result objects have `id` and optional `count`, `components` and `chance`,
 - **`roll`** (`rollResults`) gives this time's results: each item of a stack is made by its `chance`. Results keep the
   components their JSON gives them. Each call rolls again.
 - **Your own fields** are in `ProcessingRecipe::json`, the file as the game holds it.
-- **Fluids and heat:** an ingredient or result with an `amount` is a fluid: `fluid_ingredients`, each with a `test` for
-  what a tank holds, and `fluid_results`. `heat` is the recipe's `heat_requirement`; `HeatCondition::met_by` tests it.
+- **Fluids and heat:** an ingredient that names a `fluid`, `fluids`, `fluid_tag` or `neoforge:tag`, or has an `amount`,
+  is a fluid, 1000 mB when a typed one has no `amount`; a result with an `amount` is one: `fluid_ingredients`, each with
+  a `test` for what a tank holds, and `fluid_results`. `heat` is the recipe's `heat_requirement`; `HeatCondition::met_by` tests it.
   `find` and `roll` look at items only, so the machine checks and pours these itself.
 - **Left out:** a recipe with an item or fluid that isn't in the game, a `chance` that isn't above 0, or a
   `heat_requirement` Create doesn't know. Java loads a recipe with a missing *result* item and makes nothing of it.

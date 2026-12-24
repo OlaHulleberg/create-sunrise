@@ -167,9 +167,9 @@ impl RecipeLimits {
 ///
 /// Call from `Hooks::register` on both sides. Create registers the type and a serializer of the
 /// same id, so don't register either yourself. Its files are written as Create's: `ingredients`
-/// (items, and fluids with an `amount`), `results` (items with an optional `count`, `components`
-/// and `chance`, and fluids with an `amount`), and an optional `processing_time` and
-/// `heat_requirement`; any other field is the addon's, in [`ProcessingRecipe::json`]. A recipe
+/// (items, and fluids, of 1000 mB when a typed one has no `amount`), `results` (items with an
+/// optional `count`, `components` and `chance`, and fluids with an `amount`), and an optional
+/// `processing_time` and `heat_requirement`; any other field is the addon's, in [`ProcessingRecipe::json`]. A recipe
 /// with an item or a fluid that isn't there is left out. They are read again on every data
 /// reload. A second call for the same type replaces its limits.
 pub fn register_recipe_type(

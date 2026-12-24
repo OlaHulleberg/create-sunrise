@@ -7,7 +7,7 @@
 //! also used on the world.
 
 use super::super::items;
-use super::super::processing::recipes;
+use super::super::processing::{recipe_forms, recipes};
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::pipes::pipe_sides_of;
@@ -124,7 +124,7 @@ pub(crate) fn emptying(item: &str) -> Option<Emptying> {
     create_engine::drain::contents(item, &recipes)
 }
 
-/// How much of `fluid` filling `item` takes and what it becomes
+/// How much of `fluid` filling `item` (`recipe_forms::asked`) takes and what it becomes
 /// (`GenericItemFilling.getRequiredAmountForItem`, `fillItem`).
 pub(crate) fn filling(item: &str, fluid: Fluid) -> Option<(u32, String)> {
     let recipes = recipes::with(|r| r.filling.clone()).unwrap_or_default();
@@ -176,6 +176,7 @@ fn use_tank(
         return false;
     }
     let id = super::machines::item_name(&*lv.host, held);
+    let asked = recipe_forms::asked_of(&*lv.host, held);
     // ITEM_TO_TANK.
     if let Some(e) = emptying(&id) {
         let took = if creative_tank {
@@ -220,7 +221,7 @@ fn use_tank(
         .flatten()
     };
     if let Some((fluid, have)) = contents
-        && let Some((need, out)) = filling(&id, fluid)
+        && let Some((need, out)) = filling(&asked, fluid)
         && need <= have
     {
         if creative_tank {
@@ -235,7 +236,7 @@ fn use_tank(
         return true;
     }
     // Neither: an item that could hold a fluid is still used up.
-    emptying(&id).is_some() || can_be_filled(&id)
+    emptying(&id).is_some() || can_be_filled(&asked)
 }
 
 /// `GenericItemFilling.canItemBeFilled`.

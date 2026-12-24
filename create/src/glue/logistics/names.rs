@@ -471,6 +471,64 @@ pub(crate) fn cut_items(tag: &mut Tag) {
     });
 }
 
+/// The most characters of fluids' keys clients are sent of the blocks of one moving structure: they
+/// come in one block's data, of which the game reads at most 2 MiB, at two bytes or more each.
+const FLUIDS_SHOWN: usize = 256 << 10;
+
+/// Cuts the fluids in `blocks`, what clients are sent of the blocks of one moving structure, when
+/// they are more than one block's data holds ([`FLUIDS_SHOWN`]).
+pub(crate) fn cut_fluids(blocks: &mut HashMap<[i32; 3], Compound>) {
+    let (mut fluids, mut length) = (0, 0);
+    for data in blocks.values_mut() {
+        each_fluid(data, &mut |key| {
+            fluids += 1;
+            length += key.len();
+            None
+        });
+    }
+    if length <= FLUIDS_SHOWN {
+        return;
+    }
+    let most = SHOWN_MAX.min(FLUIDS_SHOWN / fluids);
+    for data in blocks.values_mut() {
+        each_fluid(data, &mut |key| match key {
+            key if key.len() <= most => None,
+            key if key.contains('|') => Some(shown(key, most).into_owned()),
+            key => Some(once_cut(key, most, shorten_fluid)),
+        });
+    }
+}
+
+/// Runs `f` on the key of each fluid in `data`, and puts what it gives in its place: a saved one's
+/// name, and those listed beside what a tank shows (`Tank_fluids`, `SpoutTank_fluids`).
+fn each_fluid(data: &mut Compound, f: &mut dyn FnMut(&str) -> Option<String>) {
+    let mut one = |tag: &mut Tag| {
+        if let Tag::String(key) = tag
+            && let Some(short) = f(&key.to_string_lossy())
+        {
+            *key = short.as_str().into();
+        }
+    };
+    data.for_each_mut(|name, tag| match tag {
+        tag @ Tag::String(_) if *name == "FluidName".into() => one(tag),
+        Tag::List(keys) if name.to_string_lossy().ends_with("_fluids") => {
+            keys.iter_mut().for_each(&mut one);
+        }
+        _ => {}
+    });
+    data.for_each_mut(|_, tag| match tag {
+        Tag::Compound(c) => each_fluid(c, f),
+        Tag::List(l) => {
+            for tag in l.iter_mut() {
+                if let Tag::Compound(c) = tag {
+                    each_fluid(c, f);
+                }
+            }
+        }
+        _ => {}
+    });
+}
+
 /// Runs `f` on each item in `tag`, a compound with `id` and `components`, until it gives None.
 fn each_item(tag: &mut Tag, f: &mut impl FnMut(&mut Compound) -> Option<()>) -> Option<()> {
     match tag {
@@ -1105,6 +1163,60 @@ mod tests {
         let short = shown_fluid(&potion()).into_owned();
         assert!(short.len() <= SHOWN_MAX);
         assert!(matches!(Fluid::of_key(&short), Some(Fluid::Potion(_))));
+    }
+
+    /// Spouts on a moving structure, each with a fluid that fits a string: the game reads 2 MiB of
+    /// one block's data, and counts two bytes or more for each character.
+    #[test]
+    fn the_fluids_of_a_moving_structure_fit_one_blocks_data() {
+        use super::testing::goo;
+        let colour = ("addon:colour", Tag::Int(7));
+        let big = goo(&[
+            ("addon:data", Tag::ByteArray(vec![7; 31_000])),
+            colour.clone(),
+        ]);
+        let spouts = |n: i32| -> HashMap<[i32; 3], Compound> {
+            let tank = |key: &str| Compound::from([("FluidName".into(), saved_fluid(key))]);
+            let spout = |key| Compound::from([("SpoutTank".into(), Tag::Compound(tank(key)))]);
+            (0..n)
+                .map(|x| ([x, 0, 0], spout(&big)))
+                .chain([([-1, 0, 0], spout("minecraft:water"))])
+                .collect()
+        };
+        let keys = |blocks: &mut HashMap<[i32; 3], Compound>| {
+            let mut keys = Vec::new();
+            for data in blocks.values_mut() {
+                each_fluid(data, &mut |key| {
+                    keys.push(key.to_owned());
+                    None
+                });
+            }
+            keys.sort();
+            keys
+        };
+        let mut few = spouts(3);
+        cut_fluids(&mut few);
+        assert_eq!(few, spouts(3));
+        for n in [16, 8_000] {
+            let mut many = spouts(n);
+            cut_fluids(&mut many);
+            let keys = keys(&mut many);
+            assert_eq!(keys.len(), n as usize + 1);
+            assert_eq!(keys[n as usize], "minecraft:water");
+            assert!(keys.iter().map(String::len).sum::<usize>() <= FLUIDS_SHOWN);
+            assert_eq!(keys[0] == goo(std::slice::from_ref(&colour)), n == 16);
+        }
+        for name in [crate::glue::fluids::TANK_FLUIDS, "SpoutTank_fluids"] {
+            let list = Tag::List(vec![Tag::String(big.as_str().into()); 9]);
+            let shown = Tag::Compound(Compound::from([(name.into(), list)]));
+            let mut blocks = HashMap::from([([0; 3], Compound::from([("Carried".into(), shown)]))]);
+            cut_fluids(&mut blocks);
+            assert_eq!(
+                keys(&mut blocks),
+                vec![goo(std::slice::from_ref(&colour)); 9],
+                "{name}"
+            );
+        }
     }
 
     /// Cut for clients as an item is: what is small, and may be its colour, stays.

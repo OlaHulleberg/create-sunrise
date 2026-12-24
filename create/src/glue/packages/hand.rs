@@ -208,6 +208,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     };
     let stack = parcel.stack;
     if items::held(&*host, player, Hand::Main).is_none()
+        && !super::entity::too_big(&*host, &stack)
         && items::set_held(host, player, Hand::Main, Some(stack.clone()))
     {
         return;

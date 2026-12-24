@@ -516,6 +516,10 @@ fn check_nozzles(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let behind = super::step(pos, facing, -1);
+        if !lv.is_loaded(behind) {
+            // What stands there didn't change. Java's `getBlockEntity` would load it and find it.
+            continue;
+        }
         let fan = lv.facing_of(behind, Block::EncasedFan).or_else(|| {
             let state = lv.block_state(behind)?;
             let text = lv.host.block_state_string(state)?;
@@ -2975,6 +2979,64 @@ mod tests {
                         Some(server.state(AIR)),
                         "no source does not hold a nozzle"
                     );
+                });
+            },
+        );
+    }
+
+    /// `NozzleBlock.canSurvive` behind a chunk border: Java's `getBlockEntity` loads the chunk and
+    /// finds the fan.
+    #[test]
+    fn a_nozzle_stays_while_the_chunk_of_its_fan_is_not_loaded() {
+        isolated_assembly(
+            "glue::processing::fan::tests::a_nozzle_stays_while_the_chunk_of_its_fan_is_not_loaded",
+            || {
+                use crate::api::fan::{AirCurrentSource, AirSourceQuery, register_air_source};
+                use crate::glue::trains::test_server::{AIR, TestServer};
+                fn source(_: &AirSourceQuery<'_>) -> Option<AirCurrentSource> {
+                    Some(AirCurrentSource::new(Direction::East, 64.0))
+                }
+                register_air_source("mymod:electric_fan", source).unwrap();
+                const FAN: &str =
+                    "create:encased_fan[axis_along_first=false,facing=east,waterlogged=false]";
+                const ADDON: &str = "mymod:electric_fan[powered=true]";
+                const NOZZLE_EAST: &str = "create:nozzle[facing=east]";
+                let mut extra = states::tests::every_state(
+                    "create:nozzle",
+                    &[("facing", &["down", "up", "north", "south", "west", "east"])],
+                    &[],
+                );
+                extra.push((FAN, 0));
+                extra.push((ADDON, 0));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:electric_fan");
+                });
+                let nozzle_state = server.state(NOZZLE_EAST);
+                let nozzle_id = states::id(nozzle_state).unwrap();
+                let air = server.state(AIR);
+                with_test_world(world, || {
+                    for (z, fan) in [(0, FAN), (4, ADDON)] {
+                        let (source, nozzle) = ([15, 64, z], [16, 64, z]);
+                        server.place(source, fan);
+                        server.place(nozzle, NOZZLE_EAST);
+                        with_world(|w| {
+                            w.apply_block_change(0, nozzle, 0, nozzle_id, false);
+                            w.dims[0]
+                                .nozzles
+                                .insert(nozzle, nozzle::Nozzle::new(Dir::East));
+                        });
+                        let check = |server: &mut TestServer| {
+                            with_world(|w| w.dims[0].nozzle_checks.push(nozzle));
+                            begin_tick(&mut server.level());
+                            server.blocks[&nozzle]
+                        };
+                        server.unloaded.insert([0, 0]);
+                        assert_eq!(check(&mut server), nozzle_state, "{fan}");
+                        // Loaded again with nothing there, it breaks.
+                        server.unloaded.clear();
+                        server.place(source, AIR);
+                        assert_eq!(check(&mut server), air, "{fan}");
+                    }
                 });
             },
         );

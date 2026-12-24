@@ -35,7 +35,7 @@ basin::register_recipe_type(r, "mymod:fermenting").expect("valid addon recipe id
 Recipes follow Create's `BasinRecipe` / `StandardProcessingRecipe` JSON format:
 
 - `ingredients`: array of item ingredients (item, `#tag`, list, or `neoforge:block_tag`) and sized
-  fluid ingredients (`fluid`/`id` or `tag` with `amount`).
+  fluid ingredients (`fluid`/`id` or `tag` with `amount`; 1000 mB for one with a `type` and none).
 - `results`: array of item results (with optional `count` and `chance`) and fluid results
   (`fluid`/`id` and `amount`).
 - `processing_time`: optional integer ticks (defaults to `0`).

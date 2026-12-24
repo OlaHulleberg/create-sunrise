@@ -9,6 +9,37 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
+
+Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.
+
+| Case | Main | Now, the same in both modes |
+| --- | --- | --- |
+| A structure's belt over one that carries an item: level both ways round, up and down, 24 layouts | the item is gone in 12 of 24 (server) | there once in 24 of 24, on the new belt or on the ground |
+| The same, shifted by 2 or 3 cells | not run | 32 of 32 (server; 9 of 9 in single player, stopped there) |
+| Half of the old belt not loaded, a belt or stone over the other half | gone in 2 of 7 in single player, 2 of 8 on the server | there in 8 of 8 |
+| 24 cannons out of powder load again, powder and Play in the first ticks | 1 or 2 go on | 24 go on |
+| "Replace block entities" off, another mod's block entities in the way | 2 of 2 printed over | 2 of 2 stay; with it on all go |
+| A block put under a hose's end that lies in it by two thirds | still in it until the world is opened again | ends above it at once |
+| A data pack tags a depot, vault, basin, deployer, crafter and tank `create:safe_nbt` (main in single player) | printed empty | printed with their 257 diamonds and 5,000 mB |
+| The same file without the pack, or with it switched off again | empty | empty |
+
+- **Structures drop a belt's items on purpose.** Create loses them when the belt's first segment is cleared first
+  (`BeltBlockEntity.clearContent`). `/fill` over that segment first still does, as in Create.
+- **`/place template` and curves (#1377).** A structure saved by a structure block keeps its curve, placed by either, and after a reopen;
+  a train ran over it. Turned or mirrored there is no curve and nothing drops. Where the turned ends happen to meet (2 of 11 ways) one is laid with
+  its old directions; my train didn't leave its station there, on main neither. Create doesn't turn the data either, and takes out
+  a curve whose other end isn't there (`TrackBlockEntity.validateConnections`). A structure file made by Create itself, which names its
+  block entities `create:track`, comes without curves: the port's are `create:kinetic`, and the game doesn't load the others' data.
+- **A tank of 2x2x3 with 60,000 mB**, tagged, is printed as one with 32,000: it is put together as it is printed.
+- By a test only: a curve beside a track that asks for exact stacks, plain tracks sorted with the ordinary blocks in a saved file.
+
+Not played: clicks on the cannon's own screen, the idle spout's cost, a file made by Java Create itself, the Nether and End. All was commanded, so
+health played no part.
+
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1938 unit tests and 9 doctests (8 ignored); engine, 2209 + 1;
+fuzz, 173 + 1; create-data, 77.
+
 ## Addon filter slots when a contraption lands (branch `fix/addon-slot-landing`), in game on Dev `814d486`
 
 An addon block's filter item was lost when a moving structure landed on another block of the same addon block, and when
@@ -17323,33 +17354,36 @@ crash, a `railway.nbt` that can't be read (it is never written then, so a train 
 Not played: `notify_source_changed` inside one of Create's own writes (unit test, no hook gets there), a contraption landing, a
 piston or a schematic print in the tick a column loads, an addon's hinges, more than 4,000 belts.
 
-## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
+## Lost or refused without a word: #1430, #1356, #1276, #1361, #1274 (branch `fix/refused-silently`), in game on Dev `814d486`
 
-Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.
+Survival, 20 health, single player (SP) and a server with one joined client. "Main" is `6d32030d`.
 
-| Case | Main | Now, the same in both modes |
-| --- | --- | --- |
-| A structure's belt over one that carries an item: level both ways round, up and down, 24 layouts | the item is gone in 12 of 24 (server) | there once in 24 of 24, on the new belt or on the ground |
-| The same, shifted by 2 or 3 cells | not run | 32 of 32 (server; 9 of 9 in single player, stopped there) |
-| Half of the old belt not loaded, a belt or stone over the other half | gone in 2 of 7 in single player, 2 of 8 on the server | there in 8 of 8 |
-| 24 cannons out of powder load again, powder and Play in the first ticks | 1 or 2 go on | 24 go on |
-| "Replace block entities" off, another mod's block entities in the way | 2 of 2 printed over | 2 of 2 stay; with it on all go |
-| A block put under a hose's end that lies in it by two thirds | still in it until the world is opened again | ends above it at once |
-| A data pack tags a depot, vault, basin, deployer, crafter and tank `create:safe_nbt` (main in single player) | printed empty | printed with their 257 diamonds and 5,000 mB |
-| The same file without the pack, or with it switched off again | empty | empty |
+- **Recipe files** (#1430), a data pack of 11 recipes made on spouts, basins and a sequenced assembly: all 11 made, in both
+  modes; main made 2 (SP; not played on a server). A typed fluid without `amount`, `fluid_tag`, item objects (`{"item"}`,
+  `{"tag"}`), `neoforge:compound` and, in filling recipes, `neoforge:components` are read. The log names the three files
+  written wrongly with a line each and the two that only lack an item in one line; a file whose `neoforge:mod_loaded`
+  condition isn't met isn't named. Create's own recipes: none left out.
+- **A package of nine shulker boxes of books** (#1356), 9 MB and 4 MB: depot, chute, belt, two frogports with a chain between
+  them, and a player joining beside it. As an entity on main the 9 MB one is never sent (`FrameTooLarge`), now it is seen. In
+  the hand the 4 MB one disconnected the player on main, who couldn't join again; now it isn't taken and the player is told
+  why.
+- **Fluids with data** (#1276), a throwaway mod's: 16 spouts of 31,000 bytes each on a piston, and a player who joins: on
+  main the chunk is missing for them (`could not be encoded for streaming`), now it is there, and every spout lands with all
+  its data, also after a reopen while it moves. A fluid nested 500 deep isn't taken, with a line in the log; one nested 470
+  deep is there after a reopen, and so is the rest of its chunk.
+- **`load_chunk`** (#1274), a throwaway mod calling it from a block change by command, both level ticks, the server tick, a
+  block broken by hand and an item use, for chunks never made and ones on disk; and Create's own calls: track laid and broken
+  at a portal whose other side isn't loaded, a train with a rider through it, a chain conveyor broken with its far end not
+  loaded, a piston's platform and a gantry's landing in a chunk that isn't. The player stayed, at 20 health.
+- **Tests** shown to fail without their fix: nozzle, recipe forms (2), the package's entity data and its limit, nested
+  fluids, the bound on fluids, a moving structure's fluids.
 
-- **Structures drop a belt's items on purpose.** Create loses them when the belt's first segment is cleared first
-  (`BeltBlockEntity.clearContent`). `/fill` over that segment first still does, as in Create.
-- **`/place template` and curves (#1377).** A structure saved by a structure block keeps its curve, placed by either, and after a reopen;
-  a train ran over it. Turned or mirrored there is no curve and nothing drops. Where the turned ends happen to meet (2 of 11 ways) one is laid with
-  its old directions; my train didn't leave its station there, on main neither. Create doesn't turn the data either, and takes out
-  a curve whose other end isn't there (`TrackBlockEntity.validateConnections`). A structure file made by Create itself, which names its
-  block entities `create:track`, comes without curves: the port's are `create:kinetic`, and the game doesn't load the others' data.
-- **A tank of 2x2x3 with 60,000 mB**, tagged, is printed as one with 32,000: it is put together as it is printed.
-- By a test only: a curve beside a track that asks for exact stacks, plain tracks sorted with the ordinary blocks in a saved file.
+- **Review**, in both modes unless said: Create's own recipes load the same as on main, line for line (2,162 lines). Found and cured: breaking a 4 MB package
+  disconnected the player (the particle carried all of it), as did taking one out of a mechanical crafter by hand; a filling recipe for an item with
+  damage 0 took a damaged one; a fluid's `components` were ignored without a word, now the file is named; emptying recipes and sequenced steps whose
+  item is missing load again, as in Java. After the cure the player stays, and all nine boxes are there. A nozzle breaks when its fan is taken away and
+  stays across a chunk border after a load. A 0.6 MB package by hand, thrown, middle-clicked in creative and dropped at death came through whole (server).
+- **Still so:** opening a chest with a 4 MB package disconnects (server); nine of 1.7 MB in the inventory let the player play but not join again (#1451).
 
-Not played: clicks on the cannon's own screen, the idle spout's cost, a file made by Java Create itself, the Nether and End. All was commanded, so
-health played no part.
-
-Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1938 unit tests and 9 doctests (8 ignored); engine, 2209 + 1;
-fuzz, 173 + 1; create-data, 77.
+Not played: a nozzle whose fan's chunk is unloaded (#1361, unit test), more than 4,096 fluids (unit test), most blocks with a refused fluid, a
+hopper or wrench on a huge package, `-0.0` in a fluid.
