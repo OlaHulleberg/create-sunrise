@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: filter slots on addon blocks (branch `feat/addon-filter-slot`), in game on Dev `814d486`
+
+Played with a throwaway addon (`slotprobe`, in `/work/.tmp/opencode/filter-slot-probe`) in single-player creative and
+survival on a private display (build `native-814d486-14266329e580`, logs `sp.log` and `reopen.log` in
+`/work/.tmp/opencode/filter-slot-probe-run/`) and on a dedicated server built from the same sources (`ds.log`). It
+declares `slotprobe:hopper`, `slotprobe:guarded`, `slotprobe:plain`, `slotprobe:tank` and `slotprobe:bad` on one block
+entity type and registers a filter slot on each: `hopper` on side faces only (`with_side_active`), with a predicate
+refusing coal, active and showing its amount board only while its `lit` block state is true, and with a change callback;
+`guarded` with `FilterLabel::Recipes` and the same coal predicate; `plain` with defaults plus a callback; `tank` with
+`FilterLabel::Fluids`; `bad` with a callback that panics. It also declares `slotprobe:setting`/`setting_rev` and
+`slotprobe:part`/`part_rev` for role-conflict checks. From its server tick it checks registration, `set_filter`,
+`set_amount`, `test`, `test_fluid`, `amount`, `filter`, `compiled` and `synced_keys`, places the blocks and logs their
+state; its client tick logs the synced `Filter`, `FilterAmount` and `UpTo` keys. The player was teleported to the blocks
+and interacted with through `sunrise-ctl`.
+
+| Case | Result |
+| --- | --- |
+| registration | `hopper=Ok(()) guarded=Ok(()) plain=Ok(()) tank=Ok(()) bad=Ok(()) again=Ok(())`; `bad_id` `"slotprobe:bad id"` -> `InvalidId`; `"create:depot"` -> `ReservedNamespace`; setting then filter -> `ConflictingRole { id: "slotprobe:setting" }`, filter then setting -> `SettingsError::ConflictingRole { id: "slotprobe:setting_rev" }`; part then filter -> `ConflictingRole { id: "slotprobe:part" }`, filter then part -> `RegisterPartError::ConflictingRole { block: "slotprobe:part_rev" }`. The dedicated server logged the same |
+| API checks | hopper with no filter: `test` pearl, coal and dirt all `Some(true)`, `amount` `(64, true)`, `compiled` false, air `None`. `set_filter` pearl x5 -> `Ok(())`, callback heard and stored `minecraft:ender_pearl` x5 with fitted amount `(16, true)`, then tests pearl `Some(true)`, coal `Some(false)` (predicate) and dirt `Some(false)` (plain filter), `compiled.is_filter_item()` false; raw data `Filter` stack, `FilterAmount` 0, `UpTo` 1; `set_amount(3, false)` -> `Ok(())`, amount `(3, false)`; `synced_keys` length 3 with keys `Filter`, `FilterAmount`, `UpTo`. `set_filter` coal -> `Err(Refused)` leaving pearl x5 `(3, false)`; `set_amount(9, true)` -> `(9, true)`. `hopper[lit=false]`: tests pearl and coal both `Some(true)` and amount still `(9, true)`; `lit=true`: pearl `Some(true)`, coal `Some(false)`. `set_filter` `create:filter` x1 -> `Ok(())`, callback heard and stored it, `compiled.is_filter_item()` true. `tank`: `set_filter` water bucket -> `Ok(())`, `test_fluid` water `Some(true)`, lava `Some(false)`, compiled fluid water `Some(true)`. `bad`: `set_filter` `create:filter` -> `Ok(())`, then `filter` `None` (slot dropped), `set_filter` again `Err(NotRegistered)`, raw data still `Filter` `create:filter`; `set_filter` on air `Err(NotRegistered)`. The dedicated server logged the same values |
+| real clicks | creative: right-click on `plain` with 5 ender pearls in hand set the filter to `minecraft:ender_pearl` x5 (callback heard and stored it; client read `Filter` pearls, `FilterAmount` 0, `UpTo` 1; hand kept all 5). Right-click on `guarded` with coal showed actionbar `Cannot use this item here.`, called no callback and kept coal in hand. In survival, `guarded` with 1 `create:filter` took it from the hand into the slot; a following click with 2 pearls returned `create:filter` to the inventory and set the slot to pearls x2 with amount `(16, true)`. Wrench and mechanical arm clicks changed nothing and called no callback; an empty hand cleared the slot (callback heard and stored `None`, amount `(64, true)`) |
+| amount board | holding right button on `hopper[lit=true]` (filter pearls x4, amount 9 up to) opened Create's two-row `Extracted Amount` board with `Up to`/`Exactly` and `≤9`; moving the mouse down to the `Exactly` row showed `=9`, and releasing stored `(9, false)` (client `UpTo` 0, no change callback). Holding again and scrolling -3 steps showed `=6`, and releasing stored `(6, false)` |
+| drawing and hover tips | screenshots show the pearl icon on the hopper's side box (not its top face), the water bucket icon on the tank's top and south faces, and the hover tips `Filter`, `Click with item to replace`, `Click and hold for amount` on the hopper; `Fluid Filter`, `Click with item to replace` on the tank; and `Recipe Filter`, `Click with item to set` on the empty guarded block. With `hopper[lit=false]` no icon or tip was drawn and a click with dirt passed through to the block's use |
+| clipboard | with `create:clipboard` in hand, right-clicking the hopper showed `Copying settings from block.slotprobe.hopper` and its entity data held `copied_values: {Filtering: {Filter: {count: 4, id: "minecraft:ender_pearl"}, Value: 6, Row: 1}}`. Left-clicking `plain` showed `Applied settings to block.slotprobe.plain` and changed its filter from 5 to 4 pearls (callback heard and stored pearl x4; its amount stayed `(16, true)` as it shows no amount board) |
+| panic and drop | Create logged `the mod slotprobe panicked in on_change of its filter slot slotprobe:bad ... That registration is dropped`; breaking the block dropped 1 `create:filter` (the raw data still held it) and left air |
+| save and reopen | after quitting and reopening the same world, the server logged `REOPEN existing=true` with hopper pearl x4 amount `(6, false)`, tank water bucket and plain pearl x4; after teleporting the client logged the same `Filter`/`FilterAmount`/`UpTo` values and the reopened hopper showed its pearl icon and hover tip |
+
+Not played in game (covered by unit tests): schematic printing and charging of the filter
+(`an_addon_s_filter_is_printed_and_charged`); clipboard pasting of a filter item with the inventory requirement, its
+clearing, and pasting an amount onto a target showing its board (`a_clipboard_copies_the_filter_and_its_amount`);
+role conflicts by block entity type (a Redstone Link, a filter slot with a belt processor allowed beside it, and a
+Create block entity type as `ActsAsCreate`) (`registration_refuses_what_a_slot_cannot_share`); the remaining
+label/show-count variants, a shifted box, and a client joining the dedicated server (its tick ran the same API
+sequence). Logs and screenshots are in
+`/work/.tmp/opencode/filter-slot-probe-run/`: `sp.log`, `reopen.log`, `ds.log`, `hover-hopper.png`, `hover-tank.png`,
+`hover-guarded.png`, `board-open.png`, `board-moved.png`, `board-scrolled.png`, `plain-set.png`, `guard-refused.png`,
+`clipboard-copy.png`, `clipboard-paste.png`, `hopper-inactive.png`, `reopen-hopper.png`.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1909 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
+item definitions and 451 visual assets.
+
 ## Addon API: belts feeding a registered block (branch `feat/addon-belt-input`), in game on Dev `814d486`
 
 Played with a throwaway addon (`beltprobe`, in `/work/.tmp/opencode/belt-input-probe`) in single-player creative on a

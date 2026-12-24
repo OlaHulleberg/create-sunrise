@@ -2102,19 +2102,37 @@ fn draw_filter_stack(
     let Some(stack) = stack_of(host, id, 1) else {
         return;
     };
+    draw_side_item(draw, host, &stack, side, slot, tilt, 0.5);
+}
+
+/// The item `stack` in the value box of scale `scale` at `slot` on side `side` of the block, tilted
+/// back `tilt` degrees (`FilteringRenderer`, `ValueBoxTransform.Sided`).
+pub(in crate::glue) fn draw_side_item(
+    draw: &mut dyn BlockEntityDrawContext,
+    host: &dyn ClientHost,
+    stack: &crate::platform::ItemStack,
+    side: Dir,
+    slot: [f64; 3],
+    tilt: f32,
+    scale: f32,
+) {
+    let id = super::items::id_of(host, stack);
     lit_outside(draw);
-    {
-        // `Sided.rotate`: the side's horizontal angle plus 180°, then 90° up for the top.
-        let y_rot = create_engine::decor::horizontal_angle(side) + 180.0;
-        let x_rot = if side == Dir::Up { 90.0 } else { 0.0 };
-        draw.push();
-        draw.translate(slot.map(|v| v as f32));
-        draw.rotate_about(UP, y_rot, [0.0; 3]);
-        draw.rotate_about([1.0, 0.0, 0.0], x_rot + tilt, [0.0; 3]);
-        draw.scale([0.5; 3]);
-        draw_boxed_item(draw, &stack, id, block_item(host, id));
-        draw.pop();
-    }
+    // `Sided.rotate`: the side's horizontal angle plus 180°, then 90° up for the top, down for the
+    // bottom.
+    let y_rot = create_engine::decor::horizontal_angle(side) + 180.0;
+    let x_rot = match side {
+        Dir::Up => 90.0,
+        Dir::Down => 270.0,
+        _ => 0.0,
+    };
+    draw.push();
+    draw.translate(slot.map(|v| v as f32));
+    draw.rotate_about(UP, y_rot, [0.0; 3]);
+    draw.rotate_about([1.0, 0.0, 0.0], x_rot + tilt, [0.0; 3]);
+    draw.scale([scale; 3]);
+    draw_boxed_item(draw, stack, &id, block_item(host, &id));
+    draw.pop();
 }
 
 /// A slot on the face of a block that occludes would take the dark light inside it; the light

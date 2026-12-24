@@ -3,7 +3,7 @@
 use crate::glue::contraptions::controller::{CONTROLLER_DATA, printed_frequencies};
 use crate::glue::decor::bracketed;
 use crate::glue::decor::saved::{BRACKET, printed_bracket};
-use crate::glue::interaction::addon_settings;
+use crate::glue::interaction::{addon_filters, addon_settings};
 use crate::glue::items::filters;
 use crate::glue::logistics::arms::{self, ARM_STATE, EJECTOR_STATE};
 use crate::glue::names::Named as _;
@@ -133,7 +133,7 @@ pub(super) fn has_pick(data: &Compound) -> bool {
 }
 
 /// The keys a print gives an addon's block named `name`: those of the behaviours it has from
-/// Create, its scroll value and its railway pick (`SmartBlockEntity.writeSafe`).
+/// Create, its scroll value, its filter slot and its railway pick (`SmartBlockEntity.writeSafe`).
 pub(super) fn addon_keys(name: &str) -> Vec<&'static str> {
     let mut keys = Vec::new();
     if addon_settings::is_registered_id(name) {
@@ -141,6 +141,9 @@ pub(super) fn addon_keys(name: &str) -> Vec<&'static str> {
     }
     if points::is_registered_id(name) {
         keys.extend(tracks::PRINTED_PICK);
+    }
+    if addon_filters::is_registered_id(name) {
+        keys.extend(addon_filters::KEYS);
     }
     keys
 }
@@ -681,8 +684,24 @@ fn fluid_exists(key: &str, registered: impl Fn(&str) -> bool) -> bool {
 /// `CopycatBlockEntity`'s, `BracketedBlockEntityBehaviour`'s and `FilteringBehaviour`'s `getRequiredItems`, the same filter on two
 /// sides as two of it.
 pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Vec<Held> {
+    let mut all = filter_items(host, filters_in(host, block, data));
+    all.extend(held_item(host, block, data));
+    all
+}
+
+/// [`held`] of an addon's block named `name`: the filter item in its slot.
+pub(super) fn addon_held(host: &dyn Host, name: &str, data: &Compound) -> Vec<Held> {
+    if !addon_filters::is_registered_id(name) {
+        return Vec::new();
+    }
+    let filter = compound(data.get(&addon_filters::FILTER_KEY.into()));
+    filter_items(host, filter.and_then(|f| ItemStack::from_nbt(host, f)))
+}
+
+/// The filter items of `filters` (`FilteringBehaviour.getRequiredItems`).
+fn filter_items(host: &dyn Host, filters: impl IntoIterator<Item = ItemStack>) -> Vec<Held> {
     let mut all: Vec<Held> = Vec::new();
-    for f in filters_in(host, block, data) {
+    for f in filters {
         let f = filters::filter_of(host, &f);
         let Some(stack) = filters::filter_stack(host, &f).filter(|_| f.is_filter_item()) else {
             continue;
@@ -701,7 +720,6 @@ pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Vec<Held> 
             });
         }
     }
-    all.extend(held_item(host, block, data));
     all
 }
 

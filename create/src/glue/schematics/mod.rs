@@ -2077,11 +2077,18 @@ fn held_items(
             let e = entries
                 .get(printer.at(*rel)? as usize)
                 .filter(|e| e.safe_nbt)?;
-            let block = block_of(states::id(interned(e.state)?)?)?;
+            let state = interned(e.state)?;
             let Tag::Compound(data) = body::to_game(&data.unpack()) else {
                 return None;
             };
-            Some((*rel, saved_data::held(&*lv.host, block, &data)))
+            let held = match states::id(state).and_then(block_of) {
+                Some(block) => saved_data::held(&*lv.host, block, &data),
+                None => {
+                    let name = state.block().name(&*lv.host);
+                    saved_data::addon_held(&*lv.host, &name, &data)
+                }
+            };
+            Some((*rel, held))
         })
         .collect()
 }
@@ -5527,6 +5534,53 @@ mod hardening_tests {
                     let entity = lv.host.block_entity(lv.level, pos).unwrap();
                     crate::glue::addon_parts::entity_came(&mut *lv.host, entity);
                     assert_eq!(speed(), Some(-64.0));
+                });
+            },
+        );
+    }
+
+    /// `FilteringBehaviour.isSafeNBT` and `getRequiredItems` on another mod's block: its filter slot
+    /// is printed, for the filter item in it.
+    #[test]
+    fn an_addon_s_filter_is_printed_and_charged() {
+        use crate::glue::interaction::addon_filters::{FilterSlotSpec, register_filter_slot};
+        use crate::glue::interaction::addon_settings::ValueBoxPlacement;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const HOPPER: &str = "mymod:hopper";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::an_addon_s_filter_is_printed_and_charged",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(HOPPER, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key(HOPPER);
+                    let kind = r.block_entity_type(HOPPER).blocks(&[HOPPER]).build();
+                    let spec = FilterSlotSpec::new(ValueBoxPlacement::centred());
+                    register_filter_slot(r, HOPPER, &kind, spec).unwrap();
+                });
+                let kind = crate::glue::kinetics::kind().unwrap();
+                with_test_world(world, || {
+                    let pos = [1, 64, 0];
+                    s.with_entity(pos, HOPPER, kind, Compound::new());
+                    let state = s.state(HOPPER);
+                    assert!(safe_nbt(&*s.level().host, state));
+                    for (id, count, charged) in
+                        [("create:filter", 1, 1), ("minecraft:cobblestone", 5, 0)]
+                    {
+                        let slot = [
+                            ("Filter", item(id, count)),
+                            ("FilterAmount", Tag::Int(3)),
+                            ("UpTo", Tag::Byte(0)),
+                        ];
+                        let mut file = nbt(&slot);
+                        let stock = Tag::List(vec![item("minecraft:diamond", 64)]);
+                        file.insert("Items".into(), stock);
+                        merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                        assert_eq!(s.entity_data[&pos], nbt(&slot), "{id}");
+                        let held = saved_data::addon_held(&*s.level().host, HOPPER, &file);
+                        assert_eq!(held.len(), charged, "{id}");
+                        assert!(held.iter().all(|h| h.item == id && h.count == 1));
+                        s.entity_data.insert(pos, Compound::new());
+                    }
                 });
             },
         );
