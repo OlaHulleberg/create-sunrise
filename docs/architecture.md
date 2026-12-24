@@ -103,7 +103,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    also taken as the tick starts, before a player's command and as a block breaks (`entity_data::arrive`,
    `arrive_at`), and a block that goes with data not read yet goes by that data (`entity_data::leaving`).
    A belt cut where the rest of it isn't loaded is kept in the column's attachment, and that rest breaks once its column is there
-   (`cut_belts_came`). Accepted value settings and handle interactions run the same publication and column
+   (`cut_belts_came`). Where a chain of mechanical crafters was cut is kept in `crafter_cuts.nbt` in the world's folder, so that the
+   rest is thrown out as soon as its own column comes (`cut_chains_came`). Accepted value settings and handle interactions run the same publication and column
    flush immediately, without advancing simulation. What Create keeps as the overworld's `SavedData` (the railway,
    the logistics networks, the station ports, the cart couplings) is written to files in the world's folder
    (`glue/world_data.rs`), when it changed, as the server starts a world save (`world_save_start`).

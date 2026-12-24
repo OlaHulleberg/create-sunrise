@@ -114,9 +114,10 @@ pub fn chain(
 ) -> Option<Vec<[i32; 3]>> {
     let mut frontier = std::collections::VecDeque::from([(root, None)]);
     let mut chain: Vec<[i32; 3]> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let (mut empty, mut all_empty) = (false, true);
     while let Some((current, last)) = frontier.pop_front() {
-        if chain.contains(&current) {
+        if !seen.insert(current) {
             return None;
         }
         if test(current) {
@@ -137,6 +138,51 @@ pub fn chain(
         }
     }
     (!(empty && !all || all_empty)).then_some(chain)
+}
+
+/// Where a chain was thrown out and the cell beside one of its crafters was not loaded: what of the
+/// chain is there goes the same way once it is ([`crate::world::CreateWorld::cut_chains_came`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Cut {
+    pub from: [i32; 3],
+    /// From `from` to the cell beside it.
+    pub toward: Dir,
+    pub facing: Dir,
+    /// `from` pointed at that cell; else a crafter there is of the chain if it points at `from`.
+    pub points: bool,
+    /// What waits in the slots goes too.
+    pub slots: bool,
+}
+
+impl Cut {
+    pub fn next(&self) -> [i32; 3] {
+        step(self.from, self.toward)
+    }
+
+    /// Whether the crafter in the other cell, facing and pointing so, is of the chain.
+    pub fn joins(&self, (facing, pointing): (Dir, Pointing)) -> bool {
+        facing == self.facing && (self.points || target(facing, pointing) == self.toward.opposite())
+    }
+
+    pub fn to_ints(self) -> [i32; 4] {
+        let index = |d: Dir| Dir::ALL.iter().position(|a| *a == d).unwrap_or(0) as i32;
+        let flags = index(self.toward)
+            | index(self.facing) << 3
+            | i32::from(self.points) << 6
+            | i32::from(self.slots) << 7;
+        let [x, y, z] = self.from;
+        [x, y, z, flags]
+    }
+
+    pub fn from_ints([x, y, z, flags]: [i32; 4]) -> Option<Cut> {
+        Some(Cut {
+            from: [x, y, z],
+            toward: *Dir::ALL.get((flags & 7) as usize)?,
+            facing: *Dir::ALL.get((flags >> 3 & 7) as usize)?,
+            points: flags & 64 != 0,
+            slots: flags & 128 != 0,
+        })
+    }
 }
 
 /// `MechanicalCrafterBlockEntity.Phase`.

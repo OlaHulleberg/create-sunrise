@@ -84,6 +84,7 @@ pub(super) fn remove_panel(n: &mut Net, pp: PanelPos) -> bool {
     let Some(p) = n.gauges.remove(&pp) else {
         return false;
     };
+    n.unknown.remove(&pp);
     n.due.remove(&pp);
     n.timers.remove(&pp);
     for (other, g) in n.gauges.iter_mut() {
@@ -103,6 +104,42 @@ pub(super) fn remove_panel(n: &mut Net, pp: PanelPos) -> bool {
     n.redraw.push(pp.0);
     n.unsaved.push(chunk_of(pp.0));
     true
+}
+
+/// What a panel was saved with of items the game does not know (their mod is not there now): it
+/// goes without them and saves them as they were. Create loses them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Unknown {
+    filter: Option<Tag>,
+    /// The recipe's, by cell.
+    craft: Vec<(usize, Tag)>,
+    promises: Vec<Tag>,
+}
+
+impl Unknown {
+    /// A saved stack, or what `c` holds of an item the game doesn't know as `kept`.
+    fn read(host: &dyn crate::platform::Host, t: &Tag, kept: impl FnOnce(Tag)) -> Option<Key> {
+        let known = body::from_nbt(host, t);
+        if known.is_none() && matches!(t, Tag::Compound(c) if !c.is_empty()) {
+            kept(t.clone());
+        }
+        known.map(|s| Key::of(&s))
+    }
+}
+
+/// `FactoryPanelBehaviour.read` of data that names none of the other panels of the gauge at `pos`:
+/// they are gone (`active` false), with no drop and nothing told.
+pub(super) fn keep_only(n: &mut Net, pos: [i32; 3], listed: &[u8]) {
+    for slot in SLOTS.into_iter().filter(|s| !listed.contains(s)) {
+        let pp = (pos, slot);
+        if n.gauges.remove(&pp).is_some() {
+            n.unknown.remove(&pp);
+            n.due.remove(&pp);
+            n.timers.remove(&pp);
+            n.redraw.push(pos);
+            n.unsaved.push(chunk_of(pos));
+        }
+    }
 }
 
 /// `FactoryPanelSupportBehaviour.destroy`: the display or redstone link at `link` is gone from
@@ -530,7 +567,7 @@ fn panel_tag(host: &dyn crate::platform::Host, n: &Net, pp: PanelPos, g: &Panel<
                     .collect(),
             ),
         ),
-        ("Craft", craft_nbt(host, &g.craft)),
+        ("Craft", craft_nbt(host, &g.craft, &[])),
         (
             "Freq",
             Tag::IntArray(if g.network == 0 {
@@ -916,6 +953,9 @@ pub(super) fn set_filter(lv: &mut ServerLevel<'_>, pp: PanelPos, filter: Option<
         if let Some(g) = n.gauges.get_mut(&pp) {
             g.filter = filter;
         }
+        if let Some(u) = n.unknown.get_mut(&pp) {
+            u.filter = None;
+        }
         schedule(n, pp, now);
         n.redraw.push(pp.0);
         n.unsaved.push(chunk_of(pp.0));
@@ -1154,6 +1194,9 @@ pub(super) fn configure(lv: &mut ServerLevel<'_>, player: PlayerRef, pp: PanelPo
         };
         if c.clear_promises {
             // `forceClearPromises`.
+            if let Some(u) = n.unknown.get_mut(&pp) {
+                u.promises.clear();
+            }
             if let Some(item) = g.filter.clone() {
                 g.restocker_promises.clear(&item);
                 if let Some(p) = n.promises.get_mut(&g.network) {
@@ -1165,7 +1208,12 @@ pub(super) fn configure(lv: &mut ServerLevel<'_>, player: PlayerRef, pp: PanelPo
         g.recipe_address = c.address.chars().take(50).collect();
         g.recipe_output = c.output.clamp(1, 64);
         g.promise_clearing = c.clearing.clamp(-1, 31);
-        g.craft = c.craft;
+        if g.craft != c.craft {
+            g.craft = c.craft;
+            if let Some(u) = n.unknown.get_mut(&pp) {
+                u.craft.clear();
+            }
+        }
         schedule(n, pp, now);
         n.redraw.push(pp.0);
         n.unsaved.push(chunk_of(pp.0));
@@ -1306,6 +1354,9 @@ pub(super) fn relocate(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelP
             }
         }
         n.gauges.insert(to, p);
+        if let Some(u) = n.unknown.remove(&from) {
+            n.unknown.insert(to, u);
+        }
         n.redraw.push(from.0);
         n.redraw.push(to.0);
         n.unsaved.push(chunk_of(from.0));
@@ -1406,6 +1457,8 @@ pub(super) fn save(
     keys.into_iter()
         .map(|pp| {
             let g = &n.gauges[&pp];
+            let none = Unknown::default();
+            let unknown = n.unknown.get(&pp).unwrap_or(&none);
             let mut c = vec![
                 ("Pos", Tag::IntArray(pp.0.to_vec())),
                 ("Slot", Tag::Byte(pp.1 as i8)),
@@ -1467,12 +1520,15 @@ pub(super) fn save(
                             .collect(),
                     ),
                 ),
-                ("Craft", craft_nbt(host, &g.craft)),
+                ("Craft", craft_nbt(host, &g.craft, &unknown.craft)),
             ];
-            if let Some(f) = &g.filter {
-                c.push(("Filter", body::to_nbt(host, &f.0)));
-            }
-            if !g.restocker_promises.is_empty() {
+            let filter = g.filter.as_ref().map(|f| body::to_nbt(host, &f.0));
+            c.extend(
+                filter
+                    .or_else(|| unknown.filter.clone())
+                    .map(|f| ("Filter", f)),
+            );
+            if !g.restocker_promises.is_empty() || !unknown.promises.is_empty() {
                 // `RequestPromise`: the stack, its count and age.
                 let list = g
                     .restocker_promises
@@ -1487,6 +1543,7 @@ pub(super) fn save(
                             ),
                         ])
                     })
+                    .chain(unknown.promises.iter().cloned())
                     .collect();
                 c.push(("Promises", Tag::List(list)));
             }
@@ -1588,27 +1645,29 @@ pub(super) fn load(host: &dyn crate::platform::Host, n: &mut Net, now: u64, list
                 .iter()
                 .map(|v| ([v[0], v[1], v[2]], 2)),
         );
+        let mut unknown = Unknown::default();
         if let Some(Tag::List(l)) = c.get(&"Craft".into()) {
-            g.craft = l
-                .iter()
-                .map(|t| body::from_nbt(host, t).map(|s| Key::of(&s)))
+            let cells = l.iter().enumerate();
+            g.craft = cells
+                .map(|(i, t)| Unknown::read(host, t, |t| unknown.craft.push((i, t))))
                 .collect();
         }
         g.filter = c
             .get(&"Filter".into())
-            .and_then(|t| body::from_nbt(host, t))
-            .map(|s| Key::of(&s));
+            .and_then(|t| Unknown::read(host, t, |t| unknown.filter = Some(t)));
         if let Some(Tag::List(l)) = c.get(&"Promises".into()) {
             for t in l {
                 let Tag::Compound(e) = t else { continue };
-                let Some(item) = e.get(&"Item".into()).and_then(|t| body::from_nbt(host, t)) else {
+                let item = e.get(&"Item".into());
+                let kept = |_| unknown.promises.push(t.clone());
+                let Some(item) = item.and_then(|t| Unknown::read(host, t, kept)) else {
                     continue;
                 };
                 let v = ints(e.get(&"Count".into()));
                 let count = v.first().copied().unwrap_or(0).max(0) as u32;
                 let age = v.get(1).copied().unwrap_or(0).max(0) as u64;
                 g.restocker_promises
-                    .add(Key::of(&item), count, now.saturating_sub(age));
+                    .add(item, count, now.saturating_sub(age));
             }
         }
         let pp = (pos, slot);
@@ -1617,6 +1676,11 @@ pub(super) fn load(host: &dyn crate::platform::Host, n: &mut Net, now: u64, list
             n.next = n.next.min(now);
         }
         n.gauges.insert(pp, g);
+        if unknown == Unknown::default() {
+            n.unknown.remove(&pp);
+        } else {
+            n.unknown.insert(pp, unknown);
+        }
         n.redraw.push(pos);
     }
 }
@@ -1768,15 +1832,20 @@ pub(super) fn connect_command(
 }
 
 /// `activeCraftingArrangement` as it is saved: an empty cell as an empty compound
-/// (`NBTHelper.writeItemList`).
-fn craft_nbt(host: &dyn crate::platform::Host, grid: &[Option<Key>]) -> Tag {
-    let cell = |k: &Option<Key>| {
-        k.as_ref().map_or_else(
-            || Tag::Compound(Compound::new()),
-            |k| body::to_nbt(host, &k.0),
-        )
+/// (`NBTHelper.writeItemList`), one of an item the game doesn't know as it was.
+fn craft_nbt(
+    host: &dyn crate::platform::Host,
+    grid: &[Option<Key>],
+    unknown: &[(usize, Tag)],
+) -> Tag {
+    let cell = |(i, k): (usize, &Option<Key>)| match k {
+        Some(k) => body::to_nbt(host, &k.0),
+        None => {
+            let kept = unknown.iter().find(|(at, _)| *at == i);
+            kept.map_or_else(|| Tag::Compound(Compound::new()), |(_, t)| t.clone())
+        }
     };
-    Tag::List(grid.iter().map(cell).collect())
+    Tag::List(grid.iter().enumerate().map(cell).collect())
 }
 
 /// The panel's recipe: `<output count> [item...] [#slot]`, `air` an empty cell.
@@ -1807,6 +1876,7 @@ pub(super) fn set_craft(
         })
         .collect::<Result<Vec<_>, _>>()?;
     with(dim, |n| {
+        n.unknown.remove(&pp);
         let g = n.gauges.get_mut(&pp)?;
         g.recipe_output = output.max(1);
         g.craft = craft;
