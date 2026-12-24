@@ -49,8 +49,8 @@ column forceloaded alone: the far part comes out at once (4 items), and what is 
 single player), also after three `kill -9` following a save (server). A crafter turned into another chain and broken in the same tick now takes that chain along again, as on
 main: a unit test only. If the game crashes after it wrote the near column by itself and before it saved the world, the far part stays stuck, as on main.
 
-The reviewer also played, in both modes: a cannon printed over nothing, over a cannon and over one with powder; gauges with unknown items under every command above;
-a world of 0.2.5, and one of 0.2.0 on the server. On the server: two players at one chain (10 rounds), belts sloped and vertical, and depots, basins, vaults, chutes, saws, barrels and deployers cloned over one turned another way.
+The reviewer also played, a cannon printed over nothing, over a cannon and over one with powder; in both modes gauges with unknown items cloned, moved, merged, reloaded and killed;
+a world of 0.2.5 in both modes, and one of 0.2.0 on the server. On the server: two players at one chain (10 rounds), belts sloped and vertical, and depots, basins, vaults, chutes, saws, barrels and deployers cloned over one turned another way.
 
 Not played: cut chains in the Nether or End, belts as trains land on them, brackets and the timings in single player.
 
