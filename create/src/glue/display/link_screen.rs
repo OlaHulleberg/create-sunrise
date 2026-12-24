@@ -5,6 +5,7 @@
 //! right after the key or click (`Subsystem::input_handled`: the screen hooks are given a
 //! read-only client).
 
+use crate::glue::items::gadget_gui::selection_tooltip;
 use crate::glue::net;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
@@ -27,6 +28,8 @@ pub(super) struct Offered {
     pub addon: Option<(String, String)>,
     /// Whether its label shows on this target (`allowsLabeling`).
     pub labels: bool,
+    /// An addon source's modes, if it has any.
+    pub modes: Option<Modes>,
 }
 
 impl Offered {
@@ -37,6 +40,24 @@ impl Offered {
     /// This source among those the block has now.
     pub(super) fn among(&self, now: &[super::AvailableSource]) -> Option<super::AvailableSource> {
         (now.iter().copied()).find(|a| a.matches(self.source, self.addon_id()))
+    }
+}
+
+/// An addon source's modes (`create::api::display::SourceModes`) as the screen shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Modes {
+    pub(super) title: String,
+    pub(super) options: Vec<String>,
+    pub(super) width: u8,
+}
+
+impl From<crate::api::display::SourceModes> for Modes {
+    fn from(modes: crate::api::display::SourceModes) -> Self {
+        Self {
+            title: modes.title.to_owned(),
+            options: modes.options.iter().map(|&o| o.to_owned()).collect(),
+            width: modes.width,
+        }
     }
 }
 
@@ -122,9 +143,13 @@ impl Settings {
     }
 
     /// The settings as the client sends them back: of the sources only the one chosen
-    /// (`DisplayLinkConfigurationPacket`'s `Id`).
+    /// (`DisplayLinkConfigurationPacket`'s `Id`), without the modes the server knows.
     fn answer(mut self) -> Settings {
-        self.sources = self.chosen().cloned().into_iter().collect();
+        let mut chosen: Vec<Offered> = self.chosen().cloned().into_iter().collect();
+        for o in &mut chosen {
+            o.modes = None;
+        }
+        self.sources = chosen;
         self.source = 0;
         self
     }
@@ -141,6 +166,17 @@ impl Settings {
                 out.push(255);
                 put_id(&mut out, id);
                 put_str(&mut out, label);
+                // No options: no modes.
+                let none = Modes::default();
+                let modes = o.modes.as_ref().unwrap_or(&none);
+                out.push(modes.options.len() as u8);
+                if !modes.options.is_empty() {
+                    put_str(&mut out, &modes.title);
+                    out.push(modes.width);
+                    for option in &modes.options {
+                        put_str(&mut out, option);
+                    }
+                }
             } else {
                 out.push(Source::ALL.iter().position(|a| *a == o.source).unwrap_or(0) as u8);
             }
@@ -179,10 +215,23 @@ impl Settings {
                 255 => (Source::Addon, Some((r.id()?, r.str()?))),
                 tag => (*Source::ALL.get(usize::from(tag))?, None),
             };
+            let modes = if addon.is_some() {
+                match r.u8()? {
+                    0 => None,
+                    n => Some(Modes {
+                        title: r.str()?,
+                        width: r.u8()?,
+                        options: (0..n).map(|_| r.str()).collect::<Option<_>>()?,
+                    }),
+                }
+            } else {
+                None
+            };
             sources.push(Offered {
                 source,
                 addon,
                 labels: r.u8()? != 0,
+                modes,
             });
         }
         let source = r.u16()?;
@@ -296,6 +345,36 @@ pub(super) fn choice(source: Source) -> Option<(&'static str, &'static [&'static
 /// A scoreboard's Objective text box takes the first line and its Format the second.
 fn choice_on_first_row(source: Source) -> bool {
     !source.single_line() && source != Source::Scoreboard
+}
+
+/// The chosen source's choice, an addon's modes among them, on the row it sits on.
+struct Choice<'a> {
+    /// [`choice`]'s.
+    key: &'static str,
+    options: Vec<&'a str>,
+    rect: [f32; 4],
+    /// An addon's modes' title.
+    title: Option<&'a str>,
+}
+
+fn choice_of(s: &Settings) -> Option<Choice<'_>> {
+    let offered = s.chosen()?;
+    if offered.source == Source::Addon {
+        let modes = offered.modes.as_ref()?;
+        return Some(Choice {
+            key: "Mode",
+            options: modes.options.iter().map(String::as_str).collect(),
+            rect: choice_input(f32::from(modes.width), false),
+            title: Some(&modes.title),
+        });
+    }
+    let (key, options, width) = choice(offered.source)?;
+    Some(Choice {
+        key,
+        options: options.to_vec(),
+        rect: choice_input(width, choice_on_first_row(offered.source)),
+        title: None,
+    })
 }
 
 fn choice_value<'a>(config: &'a mut Config, key: &str) -> &'a mut i32 {
@@ -642,16 +721,17 @@ fn draw(
                     draw.text(&text, [r[0] + 4.0, r[1] + 5.0], 0xFFFF_FFFF, true);
                 }
             }
-            // The second row: the source's choice.
-            if let Some((key, options, width)) = choice(source) {
-                let r = at(choice_input(width, choice_on_first_row(source)), x, y);
+            // The second row: the source's choice, an addon's modes among them.
+            if let Some(choice) = choice_of(s) {
+                let options = &choice.options;
+                let r = at(choice.rect, x, y);
                 draw.fill(r, 0xFF39_3939);
                 draw.fill(
                     [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
                     0xFF5A_4A3A,
                 );
                 let mut c = s.config.clone();
-                let v = *choice_value(&mut c, key);
+                let v = *choice_value(&mut c, choice.key);
                 let i = (v.max(0) as usize).min(options.len() - 1);
                 draw.text(
                     &tr(host, options[i]),
@@ -659,6 +739,13 @@ fn draw(
                     0xFFFF_FFFF,
                     true,
                 );
+                if let Some(title) = choice.title
+                    && inside(r, mouse)
+                {
+                    let options: Vec<String> = options.iter().map(|o| tr(host, o)).collect();
+                    let tip = selection_tooltip(host, tr(host, title), &options, i);
+                    let _ = draw.gui_tooltip(&tip, mouse);
+                }
             }
         }
     }
@@ -790,15 +877,11 @@ fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool
         }
         return true;
     }
-    if let Some(source) = s.chosen_source()
-        && let Some((key, options, width)) = choice(source)
-        && inside(
-            at(choice_input(width, choice_on_first_row(source)), x, y),
-            mouse,
-        )
+    if let Some(choice) = choice_of(s)
+        && inside(at(choice.rect, x, y), mouse)
     {
+        let (key, max) = (choice.key, choice.options.len() as i32 - 1);
         let v = choice_value(&mut s.config, key);
-        let max = options.len() as i32 - 1;
         *v = (if up { *v - 1 } else { *v + 1 }).clamp(0, max);
         return true;
     }
@@ -945,6 +1028,7 @@ mod tests {
             source,
             addon: None,
             labels,
+            modes: None,
         }
     }
 
@@ -953,6 +1037,7 @@ mod tests {
             source: Source::Addon,
             addon: Some((id.into(), label.into())),
             labels: false,
+            modes: None,
         }
     }
 
@@ -998,6 +1083,88 @@ mod tests {
         let back = answer(&opened);
         assert_eq!(back.chosen().unwrap().addon_id(), Some("mymod:s299"));
         assert_eq!(back.sources.len(), 1);
+    }
+
+    #[test]
+    fn an_addon_s_modes_cross_the_wire_and_the_answer_leaves_them_out() {
+        let modes = Modes {
+            title: "Display".into(),
+            options: vec!["Bar".into(), "Percent".into(), "Stored".into()],
+            width: 95,
+        };
+        let s = Settings {
+            sources: vec![
+                own(Source::TimeOfDay, true),
+                Offered {
+                    source: Source::Addon,
+                    addon: Some(("mymod:battery".into(), "Battery".into())),
+                    labels: true,
+                    modes: Some(modes),
+                },
+                addon("mymod:plain", "Plain"),
+            ],
+            source: 1,
+            target: 2,
+            ..Default::default()
+        };
+        let decoded = Settings::decode(&s.encode()).unwrap();
+        assert_eq!(decoded, s);
+        let answer = Settings::decode(&s.answer().encode()).unwrap();
+        assert_eq!(answer.sources.len(), 1);
+        assert_eq!(answer.source, 0);
+        assert_eq!(
+            answer.sources[0]
+                .addon
+                .as_ref()
+                .map(|(id, label)| (id.as_str(), label.as_str())),
+            Some(("mymod:battery", "Battery"))
+        );
+        assert_eq!(answer.sources[0].modes, None);
+    }
+
+    /// An addon's modes sit on the second row, scroll like Create's own choices and start over
+    /// with another source.
+    #[test]
+    fn an_addon_s_modes_step() {
+        let modes = Modes {
+            title: "Display".into(),
+            options: vec!["Bar".into(), "Percent".into(), "Stored".into()],
+            width: 60,
+        };
+        let mut s = Settings {
+            sources: vec![
+                Offered {
+                    source: Source::Addon,
+                    addon: Some(("mymod:battery".into(), "Battery".into())),
+                    labels: true,
+                    modes: Some(modes),
+                },
+                Offered {
+                    source: Source::Addon,
+                    addon: Some(("mymod:state".into(), "State".into())),
+                    labels: false,
+                    modes: None,
+                },
+            ],
+            target: 2,
+            rows: 1,
+            ..Default::default()
+        };
+        let size = SIZE;
+        let on = [100.0, 75.0];
+        assert!(has_text_box(&s));
+        for (up, mode) in [(false, 1), (false, 2), (false, 2), (true, 1)] {
+            assert!(step(&mut s, on, size, up, false));
+            assert_eq!(s.config.mode, mode);
+        }
+        // Past the input's width, and on the label's row.
+        for off in [[121.0, 75.0], [100.0, 55.0]] {
+            assert!(!step(&mut s, off, size, false, false));
+        }
+        assert!(step(&mut s, [100.0, 30.0], size, false, false));
+        assert_eq!((s.source, s.config.mode), (1, 0));
+        assert!(!has_text_box(&s));
+        assert!(!step(&mut s, on, size, false, false));
     }
 
     #[test]

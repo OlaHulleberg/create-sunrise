@@ -72,9 +72,9 @@ notify_source_changed(host, level, meter_pos);
   are written to the target as-is (a nixie tube shows the first line), up to `MAX_ROWS` (256) lines
   of `MAX_COLUMNS` (1024) characters: more is cut off, as a block with very long text can't be
   saved. The characters `U+E000` and `U+E001`, which mark Create's own coloured text, are left out.
-  An empty list becomes one empty line, as `DisplaySource.transferData` gives a target. An addon
-  source returns complete lines and is never labeled: Create has no single-line label split for it,
-  and the link's `label` setting is ignored.
+  An empty list becomes one empty line, as `DisplaySource.transferData` gives a target. By default
+  an addon source returns complete lines and is never labeled; the builders below make it a single
+  line, label it or turn it into a progress bar.
 - Links refresh every 100 game ticks by default and on `notify_source_changed` (equivalent to
   `DisplayLinkBlock.notifyGatherers`): pass the source block's position on the server to have
   adjacent Create display links refresh in that level's next tick. It may be called from any
@@ -85,6 +85,64 @@ notify_source_changed(host, level, meter_pos);
 - A link's selected source id is saved and carried with moving contraptions. If a link's source
   block no longer provides that source, the link drops the source and its settings, as for
   Create's own sources.
+
+### Modes, labels and progress bars
+
+By default a source gives several lines and has no settings. In Java most sources extend
+`SingleLineDisplaySource` or one of its subclasses instead, and add an input to the link's screen:
+
+```rust
+use create::api::display::{DisplaySource, SourceModes, SourceQuery, register_source};
+
+fn charge(q: &SourceQuery<'_>) -> Vec<String> {
+    let (stored, capacity) = read(q.host, q.level, q.pos);
+    let full = stored as f32 / capacity as f32;
+    match q.mode {
+        0 => q.progress_bar(full),
+        1 => vec![format!("{}%", (full * 100.0) as i32)],
+        _ => vec![format!("{stored} FE")],
+    }
+}
+
+let modes = SourceModes::new(
+    "mymod.display_source.battery.display",
+    &[
+        "mymod.display_source.battery.progress_bar",
+        "mymod.display_source.battery.percent",
+        "mymod.display_source.battery.stored",
+    ],
+);
+register_source(
+    "mymod:battery",
+    DisplaySource::new("mymod:battery_charge", "Battery Charge", charge)
+        .with_modes(modes)
+        .with_label()
+        .with_progress_bar(|q| q.mode == 0),
+)?;
+```
+
+| `DisplaySource` | Create |
+|---|---|
+| `with_modes(SourceModes)` | `initConfigurationWidgets` with one `addSelectionScrollInput` on the second row |
+| `single_line()` | `SingleLineDisplaySource`, `allowsLabeling` false |
+| `with_label()` | `SingleLineDisplaySource`, `allowsLabeling` true |
+| `numeric()` | `NumericSingleLineDisplaySource` |
+| `with_progress_bar(active)` | `PercentOrProgressBarDisplaySource.progressBarActive` |
+
+- **Modes:** `SourceQuery::mode` is the index of the option chosen, 0 until a player picks another. The title and the
+  options are translation keys of the client's or the text itself. `with_width` sets the input's width, 120 unless set
+  and 137 at most. No options, more than 64 or a width out of range is refused (`DisplayError::InvalidModes`).
+- **A single line** shows the first line `provide_text` gives; none is an empty line (`EMPTY_LINE`). On a display board
+  it leaves the lines below as they are, where a source of several lines clears them. `with_label`, `numeric` and
+  `with_progress_bar` each make the source a single line.
+- **Label:** the screen has a text box for it. Create writes it before the line, in a section of its own on a display
+  board, and not at all before an empty line on other targets. `SourceQuery::label` is the label typed, for a line that
+  has to fit beside it.
+- **Progress bar:** `SourceQuery::progress_bar(progress)` is the bar as Create draws it: as long as the target has
+  columns beside the label, 128 at most, shorter on signs and display boards. `with_progress_bar` tells a display board when to
+  show the line on its wide flaps; otherwise the line is numeric.
+- **Saved:** the link keeps the mode and the label as Create's own sources do (`Mode`, `Label`), on contraptions and in
+  schematics too. Choosing another source starts both over.
 
 ## Changed after `6.0.11-0.2.8`
 
@@ -99,10 +157,13 @@ No signature changed, so addons compile as before. What is different:
 
 This slice covers what the current ports need. Compared with Create's Java API, it does not offer:
 
-- source-side configuration widgets, `sourceConfig()`, `initConfigurationWidgets`,
-  `onSignalReset`, `populateData`, `shouldPassiveReset`, single-line labeling, or a custom
-  passive refresh interval (every source refreshes every 100 ticks here);
-- per-source flap-display layouts (`loadFlapDisplayLayout`, `provideFlapDisplayText`);
+- any other input than one list of modes on the screen's second row (number and text inputs,
+  several inputs, the first row), or settings of a source's own in `sourceConfig()`;
+- `onSignalReset`, `populateData`, `shouldPassiveReset`, or a custom passive refresh interval
+  (every source refreshes every 100 ticks here);
+- a label only on some targets (`allowsLabeling` is asked without the link's context);
+- flap-display layouts beyond text, digits and the progress bar (`loadFlapDisplayLayout`,
+  `provideFlapDisplayText`);
 - target-side line labels (`getLineOptionText`), client multiblock bounds
   (`getMultiblockBounds`), line reservation (`isReserved`/`reserve`) or component sanitisation;
 - sources or targets on `create:` and `minecraft:` blocks (an addon can't add a source to a chest or

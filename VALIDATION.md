@@ -26,6 +26,68 @@ kill it did, and nothing was lost.
 
 Not played: an addon's callback panicking during a landing. The fuzzer was not run against a server.
 
+## Addon API: display source modes, labels and progress bars (branch `feat/addon-display-options`), in game on Dev `814d486`
+
+First run, before the branch was rebased onto `1940c91e` (#1436), with a throwaway addon (`optionprobe`, in
+`/work/.tmp/opencode/display-options-probe`) in single-player creative on a private display (build
+`native-814d486-1be901d3b324`, logs `sp.log` and
+`reopen.log` in `/work/.tmp/opencode/display-options-probe-run/`) and on a dedicated server built from the
+same sources (`ds.log`) joined by a remote client (`18-ds-screen.png`, `19-ds-screen-net.png`). It declares
+`optionprobe:meter` and `optionprobe:board`, registers six addon sources on `meter` in order — Battery
+(`with_modes` Display/Bar/Percent/Stored width 95, `with_label`, `with_progress_bar` active in mode 0,
+returning `q.progress_bar(0.5)`, `"50%"` or `"Stored N"`), LED (`with_label`, `"Online"`), Status (several
+lines `Mode=… Label=…` and `Second line`), Count (`numeric`, `"42"`), Bar (`with_modes` Chart/Text/Bar/Empty
+width 80, `with_progress_bar` active in mode 1, returning `"Plain 75"`, `q.progress_bar(0.75)` or empty) and
+Single (`single_line`, `"Single line"` then an ignored `"ignored below"`) — and registers `optionprobe:board`
+as a 3×24 display target that logs the lines it receives. A block part on the meter increments `N` and calls
+`notify_source_changed`. Its server tick places links at `1 100 0`, `1 100 3`, `1 100 6` and `1 100 -3`
+targeting a sign, the addon board, a lit 6×1 display board (26 characters) and a nixie tube, then binds the
+initial sources. The client was driven with `sunrise-ctl`.
+
+| Case | Result |
+| --- | --- |
+| registration | `battery=Ok(()) led=Ok(()) status=Ok(()) count=Ok(()) bar=Ok(()) single=Ok(()) target=Ok(())`; modes with no options, 65 options, width 0 or width 138 -> `InvalidModes`; 64 options and width 137 -> `Ok(())`; invalid/reserved block ids, source ids and target id -> `InvalidId` / `ReservedNamespace`. The dedicated server logged the same values |
+| link screen and settings | opening link `1 100 0` showed source `Battery`, title `Display` with the translated options `Bar`, `Percent`, `Stored`, the label placeholder and `Bar` selected, and the mode tooltip `Display -> Bar / > Percent / > Stored / Scroll to Select`; typing `Mix` set the label; clicking past the 95-wide input did not step it, clicking inside selected `Percent`, and confirming made the sign `Mix 50%` and the query log `mode=1 label="Mix"`. Reopening showed `Battery`, `Mix`, `Percent`. Selecting another source reset both settings: `LED` with label `On` gave `On Online` and `mode=0 label="On"`; `Status` has neither a mode input nor a label box and gave `Mode=0 Label=""` / `Second line` with `mode=0 label=""`; `Count` gave `42`; `Bar` showed title `Chart` with `Text/Bar/Empty` and no label box, selecting `Bar` gave `███████▒▒▒` and `mode=1 label=""`; `Single` gave only `Single line` with `mode=0 label=""` |
+| progress and notify | with Battery in mode 2 (`Stored`), the sign read `Mix Stored 0`; right-clicking the meter incremented the probe value and notified the link, and the sign updated to `Mix Stored 1` (`mode=2 label="Mix"` logged) |
+| addon target | stats logged `3×24`; Battery mode 0 with label `Mix` received `["Mix ██████████▒▒▒▒▒▒▒▒▒▒"]`, mode 1 `["Mix 50%"]`, mode 2 `["Mix Stored 1"]`; Status received both lines `["Mode=0 Label=\"\"", "Second line"]`; Bar mode 0 received `["Plain 75"]`, mode 1 the 18+6 bar `["██████████████████▒▒▒▒▒▒"]`, mode 2 `[""]`; the final bind was Battery mode 0, label `Mix` |
+| display board sections | on the 26-character board, Battery mode 0 label `Mix` gave `3_Labeled_Progress["Mix ", "████████▒▒▒▒▒▒▒▒▒"]`; LED label `On` gave `2_Labeled_Default["On ", "Online"]`; Count gave `Number["42"]`; Bar mode 0 `Number["Plain 75"]`, mode 1 `Progress["███████████████▒▒▒▒▒"]`, mode 2 `Number[""]`; Status wrote `Default["Mode=0 Label=\"\""] | Default["Second line"]`, and Single then wrote `Default["Single line"]` leaving the line below as `Default["Second line"]`; Battery mode 0 without a label gave `Progress["██████████▒▒▒▒▒▒▒▒▒▒"]`; mode 1 label `Mix` gave `3_Labeled_Number["Mix ", "50%"]`, mode 2 `Stored 1`, and the final state is `3_Labeled_Number["Mix ", "Stored 1"] | Default["Second line"]`. The nixie tube showed `Mix 50%` for Battery mode 1 label `Mix` |
+| save and reopen | after saving and reopening the same world, the server logged `REOPEN existing=true` and did not bind again; the refresh logged mode 1 label `Mix` for link `1 100 0`, mode 0 label `Mix` for link `1 100 3` (accepting `["Mix ██████████▒▒▒▒▒▒▒▒▒▒"]`), mode 2 label `Mix` for link `1 100 6` and mode 1 label `Mix` for link `1 100 -3`. The sign and nixie still read `Mix 50%`, the board read `3_Labeled_Number["Mix ", "Stored 0"] | Default["Second line"]` (the probe's counter starts at 0 again after reopening), and the reopened link screen showed `Battery`, `Mix`, `Percent` |
+| dedicated server and remote client | `sunrise-launcher native-build --server-output` built the exported server and probe; the offline server on `127.0.0.1:25580` placed and bound the same rigs and logged the same registration, query and addon-target values. A remote client joined, opened the link screen with the server-sent `Battery`, mode title and `Bar/Percent/Stored` options, typed `Net`, selected `Percent` and confirmed; the server logged `mode=1 label="Net"` and its sign became `Net 50%`, while the board state was `3_Labeled_Progress["Mix ", "████████▒▒▒▒▒▒▒▒▒"]` |
+
+After rebasing onto `1940c91e` (#1436), the same probe was built and played again as `native-814d486-33fa6bd0653f`:
+
+- **Single player** (fresh world, `/work/.tmp/opencode/display-options-probe-run2/`: `smoke-server.log`, `smoke.out`,
+  screenshots `01-screen.png` through `05-sign-after-notify.png`): the link screen showed `Battery` with the
+  translated mode title `Display` and `Bar/Percent/Stored`, and its tooltip; typing `Mix`, selecting `Percent` and
+  confirming made the sign `Mix 50%` (`mode=1 label="Mix"` in the query log) and the addon board received
+  `["Mix ██████████▒▒▒▒▒▒▒▒▒▒"]`. Reopening showed `Mix` and `Percent` again, and the sign behind the screen read
+  `Mix 50%`. With `create_debug display_link ... Mode=2 Label=Mix` the sign read `Mix Stored 0`; right-clicking the
+  meter called `notify_source_changed` and the sign updated on the next tick to `Mix Stored 1` (`mode=2 label="Mix"`
+  logged).
+- **Dedicated server and remote client** (server exported from the final sources; fresh world on `127.0.0.1:25580`,
+  `ds.log`, `ds-smoke.out`, screenshots `18-ds-screen.png`, `19-ds-screen-net.png`, `20-ds-sign.png`): the server
+  logged the registration values and initial rig setup; a remote `ProbeClient` opened the server-sent screen with
+  `Battery`, the mode title and `Bar/Percent/Stored`, typed `Net`, selected `Percent` and confirmed; the server
+  logged `mode=1 label="Net"` and `display_state` reported the sign as `["Net 50%", "", "", ""]`.
+
+Not played in game (covered by unit tests): a panicking `with_progress_bar` callback beyond the existing panicking
+source/target role calls; schematic printing or contraption movement carrying an addon source's `Mode` and `Label`
+(the link's `Config` save/load path is the same as Create's sources and the unit test saves and reloads it); the
+clamping of a saved mode past the last option or below zero in game (unit test: `Mode=9` takes the last, `-1` the
+first); mode widths other than 95 and 80 in the screen; and a multi-line addon source clearing more than the board's
+two rows. Logs and screenshots are in `/work/.tmp/opencode/display-options-probe-run/`: `sp.log`, `reopen.log`,
+`ds.log`, `01-screen-initial.png`, `02-screen-label.png`, `03-screen-mode-percent.png`, `04-screen-reopened.png`,
+`05-screen-led.png`, `06-screen-led-label.png`, `07-screen-status.png`, `08-screen-count.png`, `09-screen-bar.png`,
+`10-screen-bar-selected.png`, `11-screen-single.png`, `12-screen-final.png`, `13-sign.png`, `14-board.png`,
+`15-screen-after-reopen.png`, `16-sign-after-reopen.png`, `17-board-after-reopen.png`, `18-ds-screen.png`,
+`19-ds-screen-net.png`. The rerun's logs and screenshots are in `/work/.tmp/opencode/display-options-probe-run2/`.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`, after the rebase onto
+#1436): `sunrise-mod check`, `create/` fmt/clippy/test — 1919 unit tests and 9 doctests (8 ignored); engine
+fmt/clippy/test — 2198 + 1; fuzz fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77;
+`create-data registry --check` matches 3674 overlays, 726
+item definitions and 451 visual assets.
+
 ## Addon API: filter slots on addon blocks (branch `feat/addon-filter-slot`), in game on Dev `814d486`
 
 Played with a throwaway addon (`slotprobe`, in `/work/.tmp/opencode/filter-slot-probe`) in single-player creative and

@@ -532,10 +532,15 @@ impl AvailableSource {
 
     /// The source as the link's screen knows it.
     fn offered(self, target: Option<Target>) -> link_screen::Offered {
+        let labels = match self.addon {
+            Some(src) => src.labels(),
+            None => target.is_some_and(|t| self.source.allows_labeling(t)),
+        };
         link_screen::Offered {
             source: self.source,
             addon: (self.addon).map(|a| (a.id.to_owned(), a.label.to_owned())),
-            labels: self.addon.is_none() && target.is_some_and(|t| self.source.allows_labeling(t)),
+            labels,
+            modes: self.addon.and_then(|a| a.modes).map(Into::into),
         }
     }
 }
@@ -797,6 +802,7 @@ fn read_source(
     source: Source,
     config: &Config,
     addon_source: Option<&str>,
+    target: Target,
     stats: Stats,
 ) -> Reading {
     let dim = lv.dim;
@@ -937,7 +943,7 @@ fn read_source(
         Source::EntityName => Reading::Text(super::contraptions::seats::rider_name(lv, at)),
         Source::Addon => {
             let name = block_name(lv, at);
-            let lines = addon_source
+            let read = addon_source
                 .and_then(|id| crate::api::display::source_for(&name, id))
                 .and_then(|src| {
                     let state = lv.block_state(at)?;
@@ -945,6 +951,7 @@ fn read_source(
                         stats.rows.max(1),
                         stats.columns.max(1),
                     );
+                    let last = src.modes.map_or(0, |m| m.options.len() - 1);
                     let query = crate::api::display::SourceQuery {
                         host: lv.host,
                         level: lv.level,
@@ -952,17 +959,38 @@ fn read_source(
                         link: pos,
                         state,
                         stats,
+                        mode: usize::try_from(config.mode).unwrap_or(0).min(last),
+                        label: if src.labels() { &config.label } else { "" },
+                        target,
                     };
-                    Role::DisplaySource.call(Id::on(src.id, &name), "provide_text", || {
-                        (src.provide_text)(&query)
-                    })
-                })
-                .unwrap_or_default();
-            Reading::Addon(display::addon_lines(
-                lines,
-                crate::api::display::MAX_ROWS as usize,
-                crate::api::display::MAX_COLUMNS as usize,
-            ))
+                    let id = Id::on(src.id, &name);
+                    let lines = Role::DisplaySource
+                        .call(id, "provide_text", || (src.provide_text)(&query))?;
+                    let lines = display::addon_lines(
+                        lines,
+                        crate::api::display::MAX_ROWS as usize,
+                        crate::api::display::MAX_COLUMNS as usize,
+                    );
+                    let Some(single) = src.single else {
+                        return Some(Reading::Addon(lines));
+                    };
+                    let bar = match single.bar {
+                        Some(active) => {
+                            Role::DisplaySource.call(id, "progress_bar", || active(&query))?
+                        }
+                        None => false,
+                    };
+                    let line = display::AddonLine {
+                        labels: single.labels,
+                        section: match (bar, single.number) {
+                            (true, _) => display::AddonSection::Bar,
+                            (_, true) => display::AddonSection::Number,
+                            _ => display::AddonSection::Text,
+                        },
+                    };
+                    Some(Reading::AddonLine(lines.into_iter().next(), line))
+                });
+            read.unwrap_or(Reading::Addon(Vec::new()))
         }
         // EnchantPowerDisplaySource: each valid bookshelf (`isValidBookShelf`: a power provider
         // with a transmitter between it and the table) gives one (`getEnchantPowerBonus`).
@@ -1447,6 +1475,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         source,
         &link.config,
         link.addon_source.as_deref(),
+        target,
         stats,
     );
     if source_dropped(lv) || target == Target::Addon && target_at(lv, target_pos).is_none() {
@@ -1589,7 +1618,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                             &text,
                             source,
                             &config,
-                            line.numeric,
+                            line.kind,
                             highest,
                             lang,
                             |l| reserved.get(l).copied().unwrap_or(false),
@@ -3809,6 +3838,148 @@ mod tests {
                     assert_eq!(link.source, None, "a missing addon source is forgotten");
                     assert_eq!(link.addon_source, None);
                     assert_eq!(link.config, Config::default());
+                });
+            },
+        );
+    }
+
+    /// A source with modes, a label and a progress bar reads what its link's screen set, which is
+    /// saved with the link.
+    #[test]
+    fn an_addon_source_reads_its_link_s_settings() {
+        use super::*;
+        use crate::api::display::{
+            DisplaySource, DisplayStats, DisplayTarget, SourceModes, SourceQuery, register_source,
+            register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::sync::Mutex;
+
+        static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        const LINK_STATE: &str = "create:display_link[facing=east,powered=false]";
+
+        isolated_assembly(
+            "glue::display::tests::an_addon_source_reads_its_link_s_settings",
+            || {
+                fn battery(q: &SourceQuery<'_>) -> Vec<String> {
+                    match q.mode {
+                        0 => q.progress_bar(0.5),
+                        1 => vec!["50%".into(), "never shown".into()],
+                        _ => Vec::new(),
+                    }
+                }
+                let modes = SourceModes::new("Display", &["Bar", "Percent", "Nothing"]);
+                let source = DisplaySource::new("mymod:battery", "Battery", battery)
+                    .with_modes(modes)
+                    .with_label()
+                    .with_progress_bar(|q| q.mode == 0);
+                register_source("mymod:battery", source).unwrap();
+                let plain = DisplaySource::new("mymod:plain", "Plain", |q| {
+                    vec![format!("{}{}", q.mode, q.label), "second".into()]
+                });
+                register_source("mymod:battery", plain).unwrap();
+                let target = DisplayTarget::new(
+                    |_| DisplayStats::new(4, 10),
+                    |t| *SHOWN.lock().unwrap() = t.text.to_vec(),
+                );
+                register_target("mymod:board", target).unwrap();
+
+                let blocks = [("mymod:battery", 0), ("mymod:board", 0), (LINK_STATE, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &blocks, |r| {
+                    for block in ["create:display_link", "mymod:battery", "mymod:board"] {
+                        r.block_key(block);
+                    }
+                });
+                let (link, board) = ([1, 64, 0], [3, 64, 0]);
+                s.place([0, 64, 0], "mymod:battery");
+                s.place(link, LINK_STATE);
+                s.place(board, "mymod:board");
+                with_test_world(world, || {
+                    let mut shown = |words: &[&str]| {
+                        SHOWN.lock().unwrap().clear();
+                        bind(&mut s.level(), link, board, words);
+                        SHOWN.lock().unwrap().clone()
+                    };
+                    let half = |n| "\u{2588}".repeat(n) + &"\u{2592}".repeat(n);
+                    assert_eq!(shown(&["mymod:battery"]), [half(5)]);
+                    // The label takes its room from the bar.
+                    let label = "Label=Mix";
+                    assert_eq!(shown(&["Mode=0", label]), [format!("Mix {}", half(3))]);
+                    assert_eq!(shown(&["Mode=1", label]), ["Mix 50%"]);
+                    // No line has no label; a mode past the last is the last, one below the first.
+                    assert_eq!(shown(&["Mode=2", label]), [""]);
+                    assert_eq!(shown(&["Mode=9", label]), [""]);
+                    assert_eq!(shown(&["Mode=-1", label]), [format!("Mix {}", half(3))]);
+                    // A source of several lines without modes or a label is told of neither.
+                    let plain = ["mymod:plain", "Mode=1", label];
+                    assert_eq!(shown(&plain), ["0", "second"]);
+
+                    // A board is told which flaps the line is on.
+                    let config = |mode| Config {
+                        mode,
+                        ..Config::default()
+                    };
+                    let stats = Stats {
+                        rows: 1,
+                        columns: 26,
+                    };
+                    for (mode, section) in [
+                        (0, display::AddonSection::Bar),
+                        (1, display::AddonSection::Number),
+                    ] {
+                        let id = Some("mymod:battery");
+                        let mut lv = s.level();
+                        let config = config(mode);
+                        let source = Source::Addon;
+                        let read =
+                            read_source(&mut lv, link, source, &config, id, Target::Board, stats);
+                        let Reading::AddonLine(Some(text), line) = read else {
+                            panic!("{read:?}");
+                        };
+                        assert_eq!((line.labels, line.section), (true, section));
+                        // `sizeForWideChars`.
+                        assert_eq!(text.chars().count(), if mode == 0 { 20 } else { 3 });
+                    }
+
+                    let bound = ["mymod:battery", "Mode=1", label];
+                    bind(&mut s.level(), link, board, &bound);
+
+                    // The screen gets the modes and the label of the source chosen.
+                    s.join(7);
+                    s.sent.clear();
+                    {
+                        let mut lv = s.level();
+                        let player = lv.host.player(7).unwrap();
+                        open_screen(&mut lv, player, link);
+                    }
+                    let opened = s.sent.iter().find(|(_, c, _)| c == link_screen::CHANNEL);
+                    let opened = link_screen::Settings::decode(&opened.unwrap().2).unwrap();
+                    assert_eq!(
+                        opened
+                            .sources
+                            .iter()
+                            .map(|s| s.addon.as_ref().map(|(_, label)| label.as_str()))
+                            .collect::<Vec<_>>(),
+                        [Some("Battery"), Some("Plain")]
+                    );
+                    assert_eq!(
+                        opened.sources.iter().map(|s| s.labels).collect::<Vec<_>>(),
+                        [true, false]
+                    );
+                    assert_eq!(opened.sources[0].modes, Some(modes.into()));
+                    assert_eq!(opened.sources[1].modes, None);
+                    assert_eq!((opened.source, opened.config.mode), (0, 1));
+                    assert_eq!(opened.config.label, "Mix");
+
+                    let mut out = crate::glue::entity_data::Entities::new();
+                    save_entities(0, [0, 0], &mut out);
+                    let tag = out.remove(&link).unwrap();
+                    with_world(|w| w.dims[0].displays.links.clear());
+                    load_entity(0, link, create_engine::Block::DisplayLink, &tag);
+                    SHOWN.lock().unwrap().clear();
+                    update(&mut s.level(), link);
+                    assert_eq!(*SHOWN.lock().unwrap(), ["Mix 50%"]);
                 });
             },
         );

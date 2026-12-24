@@ -1105,8 +1105,12 @@ sources, each identified by its id in the link screen and saved data. `accept_te
 `TargetText` context; `TargetQuery` and `SourceQuery` carry the link position. Call
 `notify_source_changed(host, level, pos)` when a source block's displayed data changes.
 
+A source can have a list of modes in the link's screen (`with_modes`, read from `SourceQuery::mode`), a label
+(`with_label`) and a progress bar (`with_progress_bar`, `SourceQuery::progress_bar`), as Create's
+`SingleLineDisplaySource` and `PercentOrProgressBarDisplaySource`.
+
 See [Addon display links](addon-display.md) for the callback contracts, the default 100-tick
-refresh, persistence and what is not exposed (source configuration widgets, flap layouts, target
+refresh, persistence and what is not exposed (other configuration widgets, custom flap layouts, target
 line-option text, multiblock bounds and reservation, and block-entity-type registration).
 
 ---
