@@ -649,6 +649,7 @@ mod tests {
         let steps = m.cars[0].unwrap().pose.steps;
         assert!(steps.iter().all(|s| s.by == [0.0; 3]));
         r.trains[i].sent(31, &m);
+        assert!(!r.trains[i].due(&r.net, 32, &events[0]), "told once");
         r.trains[i].train.waiting = false;
         events.clear();
         r.tick(&mut events);

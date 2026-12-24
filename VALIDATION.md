@@ -95,6 +95,10 @@ loaded area along. A build that teleported only each tenth tick kept its riders 
 port keeps under them; it now goes in the tick a lift turns round. A piston whose motor is taken away and put back
 stops on a whole block and is blocks again for a moment: up to 1.1 blocks on both, as in Create.
 
+Up from down it is put there at once, as on main: eased, it rose faster than it goes and threw its riders. In the review
+that hurt who stood on a pulley at 256 rpm turned ten times within a few ticks each, in 12 of 12 runs, and two died; main and the final code 0 of 12 and 0 of 8
+(server and single player). So the smaller step holds for turns to go down and sideways.
+
 **Also played on this branch, nothing different from main:** seated on a piston, gantry and bearing at 128 rpm to the end, and standing up on the way (server, 100 ms,
 single player); standing on pistons, gantries and pulleys at 256 rpm, 40 of 40 stay (server, with and without 100 ms), main 40 of 40; jumping on them at 64 rpm in single
 player: stays on upright pistons, is left behind on sideways ones and off the pulley at the end, as on main; standing past the ends of all carriages, up and down a slope: 64 of 64 stay within 0.05 blocks (server at 100 ms, single player), main 32 of 32 on the server without delay. Walking to and fro near both ends of carriage 2 going up, server: 18 of 18 end on the train, two of them 9 and 10 blocks along it; main 17 of 18, one died. Standing on a train while the server hangs again and again for 0.5 to 2 s: 8 of 8 in place, main 8 of 8.
@@ -109,11 +113,15 @@ health lost and then out on the other side of the wall (12 of 12, both modes); h
 **By reading Create only:** two players pushing each other, sprint-jumps and gaps between carriages (`ContraptionCollider.collideEntities`), arrows (`AbstractContraptionEntity.canCollideWith`),
 a contact saved while calling (`ElevatorContactBlock.neighborChanged`). There was no running Create to compare with.
 
-**Not played:** uneven ping, lost packets, more than two players, a world of 0.2.0, a pulley or gantry turned round by a gearshift.
+**Also in the review**, on `694c6c05`: long seated rides at simulation distance 10, 5, 3 and 2, with uneven ping, and with the client frozen
+for up to 14 s, all seated; pulleys and gantries turned round. The wait for chunks never came by itself. Made to happen, the train stopped and went on, also when its rider
+stood up, died, turned spectator or left.
+
+**Not played:** lost packets, more than two players, a world of 0.2.0, signals and following trains while a train waits for chunks.
 The game was built on `03f0d8ec`; `e09b2cb1` (filter slots for addon blocks) came in afterwards. 12 of the 16 long rides, 12 of the 18 through the portal
 and the two riders are from earlier builds of this branch with the same seat code.
 
-Checks on the final code (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1913 + 9, engine 2197 + 1, data 77, fuzz 173 + 1.
+Checks on the final code (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1914 + 9, engine 2197 + 1, data 77, fuzz 173 + 1.
 
 ## Addon API: belts feeding a registered block (branch `feat/addon-belt-input`), in game on Dev `814d486`
 

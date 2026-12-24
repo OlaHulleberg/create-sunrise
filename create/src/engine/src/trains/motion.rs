@@ -615,13 +615,14 @@ impl TrainOnTrack {
             .points
             .iter()
             .any(|p| g.edges.get(p.edge).is_some_and(|e| e.turn.is_some()));
+        let again = tick >= self.sent.tick + MOTION_UPDATE_TICKS;
+        // Its clients have it standing already.
+        let waits_on = self.train.waiting && self.sent.speed == 0.0;
         event.started
             || matches!(event.run, Run::Arrived | Run::Blocked | Run::Derailed)
-            || speed == 0.0
-            || self.sent.speed == 0.0
+            || (speed == 0.0 || self.sent.speed == 0.0) && (!waits_on || again)
             || lead != self.sent.edge
-            || (tick >= self.sent.tick + MOTION_UPDATE_TICKS
-                && (on_turn || !self.sent.steady || speed != self.sent.speed))
+            || again && (on_turn || !self.sent.steady || speed != self.sent.speed)
     }
 }
 

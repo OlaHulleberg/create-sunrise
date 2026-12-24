@@ -1899,10 +1899,12 @@ fn goes_on(shape: &mut Shape, last: &Shape, now: f64) {
             *last_eased,
             now,
         );
-        *eased = Eased {
-            by: drawn.1 - told,
-            from: now,
-        };
+        // One that is told of further up is put there: rising faster than it goes would throw its
+        // riders off their feet, and turned round again and again they come down hurt.
+        let by = drawn.1 - told;
+        if dir[1] * by >= 0.0 {
+            *eased = Eased { by, from: now };
+        }
     }
     if let (
         Shape::Elevator {
@@ -3574,6 +3576,11 @@ mod carried_draw_tests {
             last = here;
         }
         assert_eq!(at(&down, 153.0), 4.25, "then where it is told");
+        // Turned to go up, it is told of above where it was drawn: eased, it would throw its riders.
+        let falling = glide(6.0, -0.125, 133.0);
+        let mut rising = glide(5.0, 0.125, 147.0);
+        goes_on(&mut rising, &falling, 149.0);
+        assert_eq!((at(&falling, 149.0), at(&rising, 149.0)), (4.0, 5.25));
         let mut stopped = glide(5.0, 0.0, 147.0);
         goes_on(&mut stopped, &up, 149.0);
         assert_eq!(at(&stopped, 149.0), 5.0);
