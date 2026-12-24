@@ -51,6 +51,53 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
 item definitions and 451 visual assets.
 
+## Riders when the game stutters or lags (branch `fix/riders-lag`, #1110, #970, #1070, #1081, #1228), in game on Dev `814d486`
+
+Survival, 20 health, no effects. "Server" is a dedicated server with a joined client, "100 ms" that much delay each way. Main (`0c3f0c7f`) beside this
+branch from the same starts, on a machine busy with other work (load 5 to 29 on 14 cores). Scripts and outputs in `/root/orch/rig-b7`.
+
+| Case | Main | Now |
+| --- | --- | --- |
+| Seated in the first or last carriage, nothing else keeping the chunks loaded, server, 100 ms | 6 of 6 put off after 168 to 174 blocks | 0 of 16, rides of 285 and 306 blocks |
+| The same without delay on the server, and in single player | not run | 0 of 6, 0 of 6 |
+| Seated through a portal and on, server, 100 ms | 0 of 12 seated at the end | 18 of 18 |
+| A piston at 64 rpm turned round by a gearshift: largest step of who stands on it, server | 1.0 to 1.9 blocks (16) | 0.7 to 1.4 (12) |
+| The same, 100 ms / single player | 1.0 to 1.9 (12) / 0.9 to 1.75 (8) | 0.9 to 1.4 (12) / 0.7 to 1.3 (6) |
+| The same going up, server: ticks the rider hangs in the air | about 4 in 4 of 4 traced | none in 5 of 6, 4 in the one near the end of its way |
+| Two riders side by side, 100 ms: how far one sees the other off their seat, median | 0.8 blocks, the one watched put off on the way in both rides | 0.3 |
+| Seated, 200 blocks from where they sat down, whose chunk is unloaded: the client leaves and joins, or `save-all` and `kill -9` | seated again, one stand-in, 8 of 8 (server 4, single player 4) | the same, 12 of 12 (server 4, at 100 ms 4, single player 4) |
+
+**Why riders were put off.** Each tick the seat under a player was teleported. The game tells a teleport to the riders too, and until the client has
+answered the last one the server takes no move of theirs. With delay an answer was always missing, so the server never moved the
+loaded area along. A build that teleported only each tenth tick kept its riders in both rides. Now the seat under a player is moved, as
+`positionRider` does; mobs are still teleported. A train with a player seated on it also waits for the chunks 16 blocks ahead, as in
+`DimensionalCarriageEntity.alignEntity`: unit tests only, no ride was seen to need it.
+
+**Why the piston jumped.** On a turn the server puts it back to a whole block, as Create does. The client now goes over to that place in about four ticks
+(`LinearActuatorBlockEntity`, `clientOffsetDiff`), also for pulleys and gantries. On a server the rider then still hung on the footing the
+port keeps under them; it now goes in the tick a lift turns round. A piston whose motor is taken away and put back
+stops on a whole block and is blocks again for a moment: up to 1.1 blocks on both, as in Create.
+
+**Also played on this branch, nothing different from main:** seated on a piston, gantry and bearing at 128 rpm to the end, and standing up on the way (server, 100 ms,
+single player); standing on pistons, gantries and pulleys at 256 rpm, 40 of 40 stay (server, with and without 100 ms), main 40 of 40; jumping on them at 64 rpm in single
+player: stays on upright pistons, is left behind on sideways ones and off the pulley at the end, as on main; standing past the ends of all carriages, up and down a slope: 64 of 64 stay within 0.05 blocks (server at 100 ms, single player), main 32 of 32 on the server without delay. Walking to and fro near both ends of carriage 2 going up, server: 18 of 18 end on the train, two of them 9 and 10 blocks along it; main 17 of 18, one died. Standing on a train while the server hangs again and again for 0.5 to 2 s: 8 of 8 in place, main 8 of 8.
+
+**Played on this branch only:** walking off a bearing at 4 and 8 rpm (10 of 10) and off a cart (7 of 7), all land unhurt; standing on a seat from the
+flat onto a climb, 16 of 16 stay; chorus fruit on a train at 100 ms, 12 of 12 on the ground where the server has them. A pig on the track: 20 of 26 killed, 1 hurt, 5 walked off;
+on main 5 of 6 killed and 1 pushed 61 blocks unhurt; nothing here changes that.
+
+**Played on main only (of this code the branch changes only how a turning piston is shown):** the last half block of each carriage's ends at 100 ms, 44 of 44 stay within 0.05 blocks; squeezed by a piston against a block, 2
+health lost and then out on the other side of the wall (12 of 12, both modes); hit by a train, damage by the train only in 5 of 6, and in one 2 more of a kind the client didn't name, never 1 at a time; mining while riding takes as long as standing still; standing up as the train crosses a portal: 5 of 6 end beside the train, unhurt.
+
+**By reading Create only:** two players pushing each other, sprint-jumps and gaps between carriages (`ContraptionCollider.collideEntities`), arrows (`AbstractContraptionEntity.canCollideWith`),
+a contact saved while calling (`ElevatorContactBlock.neighborChanged`). There was no running Create to compare with.
+
+**Not played:** uneven ping, lost packets, more than two players, a world of 0.2.0, a pulley or gantry turned round by a gearshift.
+The game was built on `03f0d8ec`; `e09b2cb1` (filter slots for addon blocks) came in afterwards. 12 of the 16 long rides, 12 of the 18 through the portal
+and the two riders are from earlier builds of this branch with the same seat code.
+
+Checks on the final code (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1913 + 9, engine 2197 + 1, data 77, fuzz 173 + 1.
+
 ## Addon API: belts feeding a registered block (branch `feat/addon-belt-input`), in game on Dev `814d486`
 
 Played with a throwaway addon (`beltprobe`, in `/work/.tmp/opencode/belt-input-probe`) in single-player creative on a

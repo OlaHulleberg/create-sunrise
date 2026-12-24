@@ -1126,6 +1126,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         }
     }
     let seated = riding::passengers(&*lv.host);
+    let waiting = riding::waiting_for_chunks(lv.host);
     super::conductor::refresh(lv.host);
     let levels = with_world(|w| w.dims.len()).unwrap_or(0);
     let mut probes = Vec::new();
@@ -1142,6 +1143,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         r.powered = powered;
         for t in &mut r.trains {
             t.players = seated.get(&t.id).copied().unwrap_or(0);
+            t.train.waiting = waiting.contains(&t.id);
         }
         for (id, p) in probes {
             if let Some(t) = r.trains.iter_mut().find(|t| t.id == id) {

@@ -689,6 +689,7 @@ mod tests {
                 bound: false,
                 stalled: false,
                 speed_before_stall: None,
+                waiting: false,
                 derailed: false,
                 crashed: false,
                 backwards: false,

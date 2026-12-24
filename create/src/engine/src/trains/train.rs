@@ -5,7 +5,7 @@ use super::ahead::WaySent;
 use super::carriage::{Bogey, CarriageShape, WHEEL_SPACING};
 use super::controls::Manual;
 use super::dimensional::Dimensional;
-use super::geometry::sub;
+use super::geometry::{add, distance, length, scale, sub};
 use super::motion::Sent;
 use super::motion::yaw_pitch;
 use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
@@ -74,6 +74,9 @@ pub struct Train {
     /// tick), and the speed it had when it stalled (`speedBeforeStall`).
     pub stalled: bool,
     pub speed_before_stall: Option<f64>,
+    /// The chunks ahead of a carriage with a player on it don't tick yet: the train stands until
+    /// they do and keeps its speed (`carriageWaitingForChunks`). Set by the glue before each tick.
+    pub waiting: bool,
     /// Off the track (`derailed`): it stands where it is until a wrench puts it back on the
     /// track (`TrainRelocator`).
     pub derailed: bool,
@@ -153,6 +156,7 @@ impl Train {
             bound: true,
             stalled: false,
             speed_before_stall: None,
+            waiting: false,
             derailed: false,
             crashed: false,
             backwards: false,
@@ -249,6 +253,15 @@ impl Train {
             0.0
         } else {
             self.speed
+        }
+    }
+
+    /// The speed clients are to draw it at: none while it waits for chunks.
+    pub(super) fn shown_speed(&self) -> f64 {
+        if self.waiting {
+            0.0
+        } else {
+            self.running_speed()
         }
     }
 
@@ -428,7 +441,7 @@ impl Train {
         // `maxStress` starts from the couplings (`Train.tick`: the most any is off its spacing),
         // before any carriage moves.
         let mut max_stress = stress.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
-        if distance == 0.0 {
+        if distance == 0.0 || self.waiting {
             return (0.0, false, max_stress);
         }
         let (leading_mod, trailing_mod) = if approaching {
@@ -665,6 +678,20 @@ impl Train {
         self.nav = Some(nav);
         Run::Moving
     }
+}
+
+/// `DimensionalCarriageEntity.alignEntity`: the point 16 blocks on from `anchor`, where a carriage
+/// goes from where it `stands`, that has to tick entities before it goes there with a player on it
+/// at `player`. None for one more than 32 blocks from it.
+pub fn chunk_ahead(stands: Vec3, anchor: Vec3, player: Vec3) -> Option<Vec3> {
+    if distance(player, stands) > 32.0 {
+        return None;
+    }
+    let step = sub(anchor, stands);
+    // `Vec3.normalize`: none for next to no step.
+    let long = length(step);
+    let ahead = if long < 1.0e-4 { 0.0 } else { 16.0 / long };
+    Some(add(anchor, scale(step, ahead)))
 }
 
 /// A carriage's blocks: offsets from its leading bogey's block, and states.

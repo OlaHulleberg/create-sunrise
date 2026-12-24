@@ -160,7 +160,7 @@ impl TrainOnTrack {
     /// Its way for the next `ticks`. None while it stands, or is in no one level.
     fn route(&self, g: &Graph, ticks: f64) -> Option<Route> {
         let t = &self.train;
-        let speed = t.running_speed();
+        let speed = t.shown_speed();
         if speed == 0.0 || !t.bound {
             return None;
         }
