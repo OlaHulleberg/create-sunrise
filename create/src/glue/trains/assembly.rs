@@ -855,6 +855,13 @@ fn commit_assembly(
     });
     // Saved nowhere, it would be lost in a crash once the game wrote the columns without it.
     if !changes::took(lv, taken.collect()) && disassemble(lv, pos, None) {
+        let failure = Failure {
+            key: crate::glue::lang::NOT_SAVED.to_owned(),
+            args: Vec::new(),
+            block: None,
+            carriage: -1,
+        };
+        FAILURES.with_borrow_mut(|f| f.insert((dim, pos), failure));
         return false;
     }
     crate::glue::advancements::train_assembled(lv, pos, &cars);

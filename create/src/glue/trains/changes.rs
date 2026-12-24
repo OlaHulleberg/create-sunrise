@@ -13,7 +13,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, level_index, with_world};
-use super::super::world_data::encoded;
+use super::super::world_data::encoded_inside;
 use super::riding::Rider;
 use super::{assembly, cargo, conductor, railway_data, riding, saved};
 use crate::glue::contraptions::{emptied, kept, log as structures};
@@ -577,7 +577,9 @@ fn rewrite(lv: &mut ServerLevel<'_>, dim: usize, columns: &[[i32; 2]]) {
 pub(super) fn encode(host: &dyn Host, file: &mut Vec<u8>) -> io::Result<()> {
     ALL.with_borrow_mut(|l| {
         for c in l.iter_mut().filter(|c| c.encoded.is_none()) {
-            let change = c.to_nbt(host).map(|t| encoded(&Tag::Compound(t)));
+            // In the list of them, in the file.
+            let change = c.to_nbt(host);
+            let change = change.map(|t| encoded_inside(Tag::Compound(t), 2));
             c.encoded = change.transpose()?;
         }
         let list: Vec<&[u8]> = l.iter().filter_map(|c| c.encoded.as_deref()).collect();
@@ -2173,6 +2175,8 @@ mod tests {
             std::fs::create_dir(&file).unwrap();
             std::fs::write(file.join("in the way"), "").unwrap();
             assert!(!assemble(&mut s.level(), STATION));
+            let failure = assembly::failure(0, STATION).unwrap();
+            assert_eq!(failure.key, crate::glue::lang::NOT_SAVED);
             assert_eq!(trains(), 0);
             holds_all(s);
             nothing_dropped(s);

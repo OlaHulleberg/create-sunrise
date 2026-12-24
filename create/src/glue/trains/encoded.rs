@@ -3,7 +3,7 @@
 //! at the last write.
 
 use super::super::server::ServerLevel;
-use super::super::world_data::encoded;
+use super::super::world_data::encoded_inside;
 use super::{cargo, saved};
 use crate::glue::contraptions::actors::{self, Load};
 use crate::platform::Tag;
@@ -12,6 +12,10 @@ use create_engine::trains::TrainOnTrack;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
+
+/// In how many lists and compounds a train is in the file, and what a carriage carries.
+const TRAIN: usize = 2;
+const CAR: usize = TRAIN + 2;
 
 type Cars = Vec<Vec<([i32; 3], u32)>>;
 
@@ -44,7 +48,7 @@ pub(super) fn trains(
             let Some(train) = saved::train_to_nbt(t, || riders(t.id)) else {
                 continue;
             };
-            let mut train = encoded(&Tag::Compound(train))?;
+            let mut train = encoded_inside(Tag::Compound(train), TRAIN)?;
             let parts = parts.entry(t.id).or_default();
             if let Some(cargo) = parts.cargo(lv, t)? {
                 nbt_parts::insert(&mut train, saved::CARGO, &cargo);
@@ -62,7 +66,7 @@ impl Parts {
         let kept = match kept {
             Some(kept) => kept,
             None => {
-                let cars = encoded(&saved::cars_to_nbt(&*lv.host, &t.cars))?;
+                let cars = encoded_inside(saved::cars_to_nbt(&*lv.host, &t.cars), TRAIN + 1)?;
                 (t.cars.clone(), cars)
             }
         };
@@ -80,14 +84,14 @@ impl Parts {
                 .is_some_and(|l| l.0.is_still(lv.dim, key))
             {
                 let storage = actors::storage_to_nbt(lv, key);
-                let storage = storage.map(|s| encoded(&s)).transpose()?;
+                let storage = storage.map(|s| encoded_inside(s, CAR + 1)).transpose()?;
                 self.loads.insert(car, (Load::of(lv.dim, key), storage));
             }
             let storage = self.loads.get(&car).and_then(|l| l.1.as_deref());
             let Some(rest) = cargo::car_to_nbt(t.id, car, storage.is_some()) else {
                 continue;
             };
-            let mut car = encoded(&Tag::Compound(rest))?;
+            let mut car = encoded_inside(Tag::Compound(rest), CAR)?;
             if let Some(storage) = storage {
                 nbt_parts::insert(&mut car, cargo::STORAGE, storage);
             }
@@ -106,6 +110,7 @@ mod tests {
     use super::*;
     use crate::glue::contraptions::actors::Stored;
     use crate::glue::world::{note_level, with_test_world, with_world};
+    use crate::platform::Compound;
 
     /// The sign's offset in the carriage.
     const SIGN: [i32; 3] = [0, 2, 0];
@@ -153,6 +158,32 @@ mod tests {
                 with_world(|w| w.railway.trains.clear());
                 written(&mut s, before);
                 assert!(PARTS.with_borrow(HashMap::is_empty));
+            });
+        });
+    }
+
+    /// What is nested too deep to be read back there leaves the file as it was.
+    #[test]
+    fn the_file_can_always_be_read_back() {
+        let test = "glue::trains::encoded::tests::the_file_can_always_be_read_back";
+        isolated_assembly(test, || {
+            let (mut s, world) = kept_rig();
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                mark_loaded();
+                assert!(assemble(&mut s.level(), STATION));
+                let id = with_world(|w| w.railway.trains[0].id).unwrap();
+                let mut written = Vec::new();
+                for deep in 495..510 {
+                    let data = (0..deep).fold(Tag::Int(1), |t, _| {
+                        Tag::Compound(Compound::from([("a".into(), t)]))
+                    });
+                    actors::set_carried_data(cargo::key(id, 0), data);
+                    mark_unsaved();
+                    written.push(flush(&mut s.level()));
+                    assert!(peek(&s).is_some(), "{deep}");
+                }
+                assert!(written[0] && !written[14] && written.is_sorted_by(|a, b| a >= b));
             });
         });
     }

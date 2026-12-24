@@ -170,6 +170,17 @@ pub(super) fn encoded(tag: &Tag) -> io::Result<Vec<u8>> {
     tag.to_network_bytes().map_err(invalid)
 }
 
+/// `tag` [`encoded`] for a file that has it `inside` as many lists and compounds, one at least:
+/// nested too deep to be read back there, it is an error, as it is for the whole file.
+pub(super) fn encoded_inside(tag: Tag, inside: usize) -> io::Result<Vec<u8>> {
+    let nested = (0..inside).fold(tag, |t, _| Tag::List(vec![t]));
+    // After a list's own type come its elements' type and how many there are, one here.
+    let raw = encoded(&nested)?;
+    let mut own = raw[5 * inside..].to_vec();
+    own[0] = raw[5 * inside - 4];
+    Ok(own)
+}
+
 /// The new file takes the old one's place only once all of it is on the disk.
 fn write(dir: &Path, file: &str, raw: &[u8]) -> io::Result<()> {
     let bytes = gzip::encode(raw)?;
@@ -214,6 +225,16 @@ mod tests {
         )]);
         assert!(put(world.path(), "a.nbt", many.clone()));
         assert!(read(world.path(), "a.nbt").unwrap() == Some(many));
+    }
+
+    #[test]
+    fn a_part_of_a_file_is_encoded_as_on_its_own_unless_it_is_nested_too_deep() {
+        let deep = |n| (0..n).fold(Tag::Int(7), |t, _| Tag::List(vec![t]));
+        for tag in [Tag::Compound(data(3)), deep(1), deep(507)] {
+            let own = encoded(&tag).unwrap();
+            assert!(encoded_inside(tag, 5).unwrap() == own);
+        }
+        assert!(encoded(&deep(508)).is_ok() && encoded_inside(deep(508), 5).is_err());
     }
 
     #[test]

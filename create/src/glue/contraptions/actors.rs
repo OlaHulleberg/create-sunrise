@@ -2984,6 +2984,16 @@ pub(crate) fn dirty_serial(dim: usize, key: [i32; 3]) -> u64 {
     DIRTY.with_borrow(|m| m.get(&home(dim, key)).copied().unwrap_or(0))
 }
 
+/// The structure keyed at `key` carries a block with `data`.
+#[cfg(test)]
+pub(crate) fn set_carried_data(key: [i32; 3], data: Tag) {
+    let held = BlockData {
+        data: Some(Compound::from([("data".into(), data)])),
+        ..BlockData::default()
+    };
+    HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![([0, 2, 0], held)]));
+}
+
 /// What a contraption carried, to tell whether [`storage_to_nbt`] would still say the same.
 pub(crate) struct Load(Option<Mounted>, Option<Carrying>);
 

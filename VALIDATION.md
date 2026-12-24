@@ -17109,13 +17109,21 @@ machine that others kept busy (load 7 to 16 on 14 cores): the totals are noisy, 
   or wheat lying about, which no train carried. An earlier build of this change lost cargo in one such world, 7 of 7 times: a column named a change
   before an earlier one had landed there. Cured, with a test; that world is whole 30 of 30 times, and all rounds above are from after the cure.
 - **A big tank torn by a crash:** the world that came back with 80,000 of 123,456 mB has all of it now (2 of 2), as has one of 0.2.8 (2 of 2).
-- **`railway.nbt` unwritable while a train is assembled, then a crash:** main loses the train; it stays blocks now, 4 of 4 in each mode. The player is
-  told nothing, the server's log says why.
+- **`railway.nbt` unwritable while a train is assembled, then a crash:** main loses the train; it stays blocks now, 4 of 4 in each mode. The
+  station says that the game can't save the train, the server's log says why.
 - **Normal play for ten minutes**, three trains that dock, are taken apart and put together: 355 trips in single player and 947 on the server, whole, also
   opened again. Nothing is written while the world idles or a train stands.
 - **Trains on one spot:** a tick took 127, 547 and 3,364 ms on main with 250, 500 and 1,000 of them, and 89, 242 and 1,263 ms now (load 14 to 19 for main and
   11 to 13 now; a calmer run of main gave 114, 531 and 3,070). 2,000 took 20 s in that run and still take 7.3 s. Each train looks at everything around it, so it grows with the square.
 
-Not played: pistons, bearings, gantries, elevators and carts with players or mobs beside them, though what a structure no longer asks
-about (the stand-ins of others) goes for them too and has no test of its own; the times in single player, a slow disk or a full one, a big tank on a train across more than two chunks, a `railway.nbt` that
-can't be read (it is never written then, so a train assembled there is lost in a crash, as on main).
+- **Review**, again in both modes, survival, 20 health, no resistance. Medians on main and now: 31 to 34 and 9 to 10 ms at 100 trains, 194 and 27 ms at 400, so the
+  54 above was a noisy high. Four trains over the same columns killed with 0.2.7 or 0.2.8 and up to 3 times more while opening: 14 of 14 whole in each mode. Torn
+  tanks: 24 of 24 on a server, 12 of 12 in single player. Players, pigs, items and armour stands on and beside pistons, bearings, gantries, lifts, carts and trains: as on main.
+- **An item with data nested 504 deep** on a train (found in the review): `railway.nbt` was written but couldn't be read back, and every train was gone at the next
+  open. Cured, with tests: that train is refused as on main, the other stays, in both modes. Killed twice in a row on a server after the cure: 14 of 14 whole.
+- **Unexplained:** in one run of the cured build 6 items lay on the ground in each of 8 rounds; every amount on the train, in the file and after the kill was exact, and
+  the same seed didn't show them again.
+
+That a structure no longer asks about the stand-ins of others has no test of its own. Not played: the times in single player, a really slow or full disk (a folder in
+the file's place stood in), a big tank on a train across more than two chunks, other mods' blocks on trains, a crash as a train changes dimension, boilers torn by a
+crash, a `railway.nbt` that can't be read (it is never written then, so a train assembled there is lost in a crash, as on main).

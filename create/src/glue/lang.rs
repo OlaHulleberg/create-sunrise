@@ -24,6 +24,9 @@ pub(crate) const SCHEDULE_CANNOT_RUN: &str = "create.schedule.cannot_run";
 /// (`names::whole`).
 pub(crate) const UNKNOWN_ITEM: &str = "create.gui.unknown_item";
 
+/// A train that went back into the world, as the railway's file can't be written.
+pub(crate) const NOT_SAVED: &str = "create.train_assembly.not_saved";
+
 static SET: AtomicBool = AtomicBool::new(false);
 
 /// Sets the port's own English entries, once. The game applies them again after each reload.
@@ -64,6 +67,10 @@ pub(crate) fn install(host: &dyn ClientHost) {
                 "Not changed: the server no longer knows one of the items. Choose it again"
                     .to_owned(),
             ),
+            (
+                NOT_SAVED.to_owned(),
+                "The game can't save the train. Is the disk full? The log says more".to_owned(),
+            ),
         ],
     );
 }
@@ -84,6 +91,7 @@ mod tests {
             super::SCHEDULE_REMOVE_UNKNOWN_CONDITION,
             super::SCHEDULE_DUPLICATE_UNKNOWN,
             super::SCHEDULE_CANNOT_RUN,
+            super::NOT_SAVED,
         ] {
             assert!(key.starts_with("create."), "{key}");
         }
