@@ -650,7 +650,9 @@ pub fn handle_insertion(
         if with_world(|w| w.block_at(lv.dim, next)) == Some(Some(create_engine::Block::Belt)) {
             return Some(item.count);
         }
-        return None;
+        // Another mod's block (`create::api::belt_input`).
+        let input = super::belt_inputs::at(lv, next)?;
+        return Some(input.insert(lv, side, item, simulate));
     };
     if !seg2.transports() {
         return Some(item.count);
@@ -716,7 +718,7 @@ pub fn handle_insertion(
 
 /// Whether something at `pos` takes items straight from a belt's end
 /// (`DirectBeltInputBehaviour`, `resolveEnding`'s `INSERT`): a depot, a belt, an item drain, a
-/// funnel or a chute. Only a floor funnel and a chute that may take items accept them; at the
+/// funnel, a chute or another mod's registered block. Only a floor funnel and a chute that may take items accept them; at the
 /// others the items wait.
 pub fn direct_input_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let dim = lv.dim;
@@ -732,11 +734,12 @@ pub fn direct_input_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
         || funnel_at(lv, pos).is_some()
         || super::chute::chute_at(lv, pos).is_some()
         || super::super::processing::belt_input_side(lv, pos).is_some()
+        || super::belt_inputs::at(lv, pos).is_some()
 }
 
 /// `DirectBeltInputBehaviour.canInsertFromSide` of what takes items at `pos`, for an item moving
 /// toward `side`: a belt turning, not against it; a floor funnel inserting; a chute that may take
-/// items (`canDirectlyInsert`); a depot or drain always.
+/// items (`canDirectlyInsert`); another mod's block as it says; a depot or drain always.
 pub fn direct_input_accepts(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
     if let Some(f) = funnel_at(lv, pos) {
         return f.belt.is_none() && !f.extracting && f.facing == Dir::Up;
@@ -761,7 +764,7 @@ pub fn direct_input_accepts(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir) -> b
     if let Some(only) = super::super::processing::belt_input_side(lv, pos) {
         return only.is_none_or(|d| d == side);
     }
-    true
+    super::belt_inputs::at(lv, pos).is_none_or(|input| input.can_insert(lv, side))
 }
 
 /// `FunnelBlockEntity`'s `DirectBeltInputBehaviour`: only an inserting floor funnel
@@ -1255,6 +1258,34 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
     crate::glue::fluids::pipes::finish_ticks(lv);
 }
 
+/// The items' part of the turn of the belt at `c`, as if it turned at `rpm`.
+#[cfg(test)]
+pub(super) fn turn_for_test(lv: &mut ServerLevel<'_>, c: [i32; 3], rpm: f32) {
+    let dim = lv.dim;
+    let belt = |w: &mut create_engine::world::CreateWorld| {
+        let b = w.dims[dim].belts.get_mut(&c).unwrap();
+        (
+            b.segment,
+            b.chain.len() as i32,
+            std::mem::take(&mut b.items),
+        )
+    };
+    let (segment, length, mut items) = with_world(belt).unwrap();
+    let speed = belt::direction_aware_speed(rpm, segment.facing);
+    let mut side = BeltSide {
+        lv,
+        controller: c,
+        segment,
+        length,
+        rpm,
+        positive: speed > 0.0,
+    };
+    let horizontal = segment.slope == belt::Slope::Horizontal;
+    let ticked = items.tick(length, speed, horizontal, &mut side);
+    assert!(ticked.ejected.is_empty());
+    with_world(|w| w.dims[dim].belts.get_mut(&c).unwrap().items = items);
+}
+
 thread_local! {
     /// Controllers of belts whose speed changed, by level: their clients are told where the items
     /// are (`KineticBlockEntity.sendData` sends a belt whole).
@@ -1439,6 +1470,9 @@ impl belt::Surroundings for BeltSide<'_, '_> {
 
     fn insert(&mut self, item: &belt::Item) -> Option<u8> {
         let (next, side) = (self.past_end(), self.movement());
+        if !direct_input_accepts(self.lv, next, side) {
+            return Some(item.count);
+        }
         let left = insert_into(self.lv, next, side, item);
         if left.is_some_and(|l| l != item.count) {
             let last = self.at(if self.positive { self.length - 1 } else { 0 });

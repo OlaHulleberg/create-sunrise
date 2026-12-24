@@ -1047,7 +1047,7 @@ fn write_applied(
     true
 }
 
-fn with_api_level<R>(
+pub(crate) fn with_api_level<R>(
     host: &mut dyn ServerHost,
     level: LevelRef,
     f: impl FnOnce(&mut ServerLevel<'_>) -> Option<R>,

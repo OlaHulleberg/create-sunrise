@@ -9,6 +9,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: belts feeding a registered block (branch `feat/addon-belt-input`), in game on Dev `814d486`
+
+Played with a throwaway addon (`beltprobe`, in `/work/.tmp/opencode/belt-input-probe`) in single-player creative on a
+private display (build `native-814d486-4d10606ad51c`, log `/work/.tmp/opencode/belt-input-probe-run/sp.log`) and on a
+dedicated server built from the same sources (`ds.log`). It adds `beltprobe:table` and `beltprobe:alias` and registers
+`table` twice with an insertion callback that takes up to 4 items into the block entity's `Received` data, an east-only
+side predicate and a belt-funnel predicate, both switched by its tick; it also checks invalid, reserved and `acts_as`
+conflicts. From t=40 its server tick builds a 5-long east-facing belt at `(0..4, 200, 0)` driven by a creative motor at
+`(0, 200, -1)` at -64 rpm, ends it at the table at `(5, 200, 0)`, summons coal stacks and logs the table's data, loose
+item entities, predicate and callback calls, `accepts`/`insert`/`export_to_belt_funnel`, and the shape of a funnel placed
+above.
+
+| Case | Result |
+| --- | --- |
+| registration | `table_first=Ok(()) table_again=Ok(())`; `bad_ids` `"table"`, `":table"`, `"beltprobe:"` and `"BeltProbe:table"` -> `InvalidId`; `"create:basin"` and `"minecraft:chest"` -> `ReservedNamespace`; `acts_as(alias, create:shaft)` `Ok(())` then `register_belt_input(alias)` -> `ActsAsCreate`; `table` registered then `acts_as(table, create:shaft)` -> `AlreadyRegistered` |
+| belt end | 9 coal on the belt moved through the callback in `4 + 4 + 1` items (`side=East`, `simulate=false`, angle and side offset logged, `Received` `None -> 4 -> 8 -> 9`); at t=160 `received=Some(9)` and no loose item entities |
+| `only_insert_when` | at t=170 the predicate switched to `false` and 5 more coal were summoned: the predicate was asked with `accept=false`, the callback was not called, and at t=250 `received=Some(9)` with no loose item entities; switched back to `true` at t=260, the 5 coal entered `4 + 1` (`Received` `9 -> 13 -> 14`) and at t=340 `received=Some(14)` |
+| `accepts`, `insert`, `export_to_belt_funnel` | t=340: `accepts` East `Some(true)`, West `Some(false)`, air `None`; `insert` of 9 coal simulate `Some(5)` (callback `simulate=true`, `Received` stayed 14) and real `Some(5)` (callback `simulate=false`, `Received=18`); `export_to_belt_funnel` with no funnel `None` |
+| belt funnel | t=360 with the funnel predicate `true`, placing a plain `create:andesite_funnel[extracting=true]` above the table made it `create:andesite_belt_funnel` (`belt_funnel=true plain_funnel=false` at t=400); at t=420 with the predicate `false`, setting a plain funnel left it `create:andesite_funnel` (`belt_funnel=false plain_funnel=true` at t=460) |
+
+Both runs logged the same results (the callback's angle and side offset, and how often the per-tick predicate was asked,
+differed). Not played in game: the default `ITEMS` capability, a belt funnel on top pushing into the block with
+`considered_occupied_when`, an item drain, a pulling belt funnel exporting to the inventory behind, a callback
+panicking and its rollback, and `allowing_belt_funnels()` without a predicate (the probe used
+`allowing_belt_funnels_when`); the first five are in `create/`'s unit tests, and `allowing_belt_funnels()` answers the
+same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter, arms)
+reach a registered block through the same `direct_input_at` / `direct_input_accepts` / `handle_insertion` calls as the
+played belt end and funnel, and were not run in game against one. The probe's `acts_as` check logged `beltprobe:alias
+can't act as create:shaft: it has no property axis` as the alias has no shaft properties.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1900 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
+item definitions and 451 visual assets.
+
 ## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
 
 Played with a throwaway addon (`limitprobe`, in `/work/.tmp/opencode/recipe-limits-probe`) in single-player
