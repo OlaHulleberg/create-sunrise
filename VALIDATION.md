@@ -33,7 +33,13 @@ stayed on the board after it was taken away). An addon's mode tooltip is drawn o
 for its input ends in `...`, a mode past the last one steps from the last, and the marks of coloured text are taken out of a
 label. A spectator or adventure player can't set a link, though they had its screen open before.
 
-PLAYED
+Played in survival at 20 health, in single player and on a dedicated server with a joined client, with a throwaway addon: a depot's item put on
+and taken off three times, lists that get shorter or empty, a single line over a list, all of it again after rejoining; cleared lines are blank on the client and
+other lines keep their text and turn their flaps. A link was set through the real screen from up to 23.8 blocks away and refused from 25.2; a player who became adventure
+or spectator with the screen open set nothing. The tooltips of the addon's modes, the scoreboard's objective and the station summary lie over the rows below. 15 of
+Create's own sources have whole names and options in English and French.
+
+Not played: a second client watching, boards over 128 rpm or standing still, boiler and station summary lines being cleared.
 
 ## Addon API: display source modes, labels and progress bars (branch `feat/addon-display-options`), in game on Dev `814d486`
 

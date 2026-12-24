@@ -652,14 +652,13 @@ fn draw(
                     text.push('_');
                 }
                 draw.text(&text, [r[0] + 5.0, r[1] + 5.0], 0xFFFF_FFFF, true);
-                let mut tips = Vec::new();
                 if inside(r, mouse) {
                     let title = if source == Source::Scoreboard {
                         "create.display_source.scoreboard.objective"
                     } else {
                         "create.display_source.station_summary.filter"
                     };
-                    tips = vec![
+                    tip = vec![
                         styled(tr(host, title), "#5391E1", false),
                         styled(tr(host, "create.gui.schedule.lmb_edit"), "dark_gray", true),
                     ];
@@ -682,7 +681,7 @@ fn draw(
                     );
                     if inside(r, mouse) {
                         // `ScrollInput.updateTooltip`.
-                        tips = vec![
+                        tip = vec![
                             styled(tr(host, title), "#5391E1", false),
                             styled(
                                 tr(host, "create.gui.scrollInput.scrollToModify"),
@@ -696,9 +695,6 @@ fn draw(
                             ),
                         ];
                     }
-                }
-                if !tips.is_empty() {
-                    let _ = draw.gui_tooltip(&tips, mouse);
                 }
             }
             // The first row: the label (`addLabelingTextBox`).
