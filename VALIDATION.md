@@ -16749,3 +16749,34 @@ Survival, in single player and on a server with a joined client, unless said:
   by command and by portal, a cart too big to pick up, and two players at one toolbox. Nothing was lost or doubled.
 
 Not played: another mod's rail before a dispenser, a player riding into the Nether.
+
+**Clicks on a moving elevator and slow rides down** (#1414, against 0.2.8
+and 0.2.7). Survival, 20 health, no effects, in single player and on a server with a joined client. Scripts `clk.py`,
+`back.py`, `slow.py`, `lift.py`, and `h/half.py` in `/root/orch/rig-elev`.
+
+- **The cause.** A click changes a block, so the pulley tells its structure anew, with the elevator's motion as it was when
+  it set off. The client put its elevator back to that height and stayed behind the server's from then on. The server
+  refuses a click from too far away (20.5 blocks here), so the later ones were lost. The clicks lost now and then in the
+  middle of a ride never left the client: just after a jump back the player hung half a block over the lever, and the
+  crosshair missed it (read from logs on both sides, on main). Who came back came back where their own elevator had been.
+- **Only elevators.** A pulley, a gantry and a bearing went on evenly through 12 clicks each on main. The piston of that
+  script didn't move; by the code it goes by the clock like those.
+
+| Scene | 0.2.7 | 0.2.8 | Fix |
+| --- | --- | --- | --- |
+| Lever clicks lost over whole rides at 8 to 128 rpm, up and down, single player | 117 of 250 | 122 of 250 | 0 of 660 |
+| The same, server, two players | 16 rpm, one player: all from second 18 on, then kicked | the same | 0 of 1444 |
+| Clicked twice, left and came back at 16, 64 and 128 rpm, both modes: off the lift or hurt | not played | 10 of 12 | 0 of 24 |
+| The same without a click | not played | 0 of 12 | 0 of 24 |
+| Door, trapdoor, lever, chest, jumped, left and came back (16 rpm up), both modes: fell for 9 to 11 health | not played | 6 of 6 | 0 of 10 |
+| Down at 8 rpm on a server: kicked for floating, player rides | not played | 5 of 20 | 0 of 24, and 0 of 4 at 6 rpm |
+| Stood on an elevator and a pulley at 256 rpm, game (and server) frozen for 0.15 to 1.2 s at a time | not played | 28 of 28 in place, unhurt | 40 of 40 |
+
+The fix for the kick came last. After it 843 of the clicks on the server, 8 of the returns, 12 of the frozen rides and all
+rides at 6 and 8 rpm of the last column's kick row were played; single player lays no footing.
+
+- **Kicked on the way down at 8 rpm**, found here, with and without clicks, on main too. Such an elevator sinks by just as
+  much a tick as the game still counts as floating. Two moves of the player often came in one tick, which was taken for a
+  fall, so they got no footing for the game to see (log of each tick).
+
+Not played: more than two players, an elevator a second player calls elsewhere during the clicks, clicks on a moving piston.
