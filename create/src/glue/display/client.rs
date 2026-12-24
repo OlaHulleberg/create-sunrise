@@ -175,12 +175,8 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
                                 })
                                 .collect();
                         } else {
-                            // FlapDisplaySection.update.
                             for (old, new) in shown.1.iter_mut().zip(layout.sections) {
-                                if new.text.as_deref().is_some_and(|t| !t.is_empty()) {
-                                    old.section.text = new.text;
-                                }
-                                old.refresh(new.transition);
+                                old.update(new);
                             }
                         }
                     }
