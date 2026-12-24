@@ -13,6 +13,7 @@
 
 use super::body;
 use crate::glue::items;
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
@@ -24,7 +25,7 @@ use crate::platform::{
     Holder, Host, HostSide, HostTransaction as _, InteractionResult, ItemDisplayContext, ItemKey,
     ItemPart, MinecartKind, OnEntityItemUpdateEvent, ParticleKey, ParticleOptions, PlayerRef,
     Registrar, ReleaseUsingEvent, RemovalReason, ServerHost, SoundSource, SpawnBody, Tag, TagKey,
-    UseAnimation, UseAnimationEvent, UseDurationEvent, UseItemEvent, UseOnEvent,
+    Text, UseAnimation, UseAnimationEvent, UseDurationEvent, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::collider::{Aabb, overlaps};
@@ -52,6 +53,28 @@ static TAGS: OnceLock<Tags> = OnceLock::new();
 struct Boxed {
     saved: Compound,
     stack: ItemStack,
+    /// `saved` as clients are sent it, once one is.
+    shown: OnceLock<Compound>,
+}
+
+impl Boxed {
+    fn new(saved: Compound, stack: ItemStack) -> Boxed {
+        Boxed {
+            saved,
+            stack,
+            shown: OnceLock::new(),
+        }
+    }
+
+    /// Without the biggest of what its look doesn't need: a message holds 8 MiB, and nine shulker
+    /// boxes of books come to more.
+    fn shown(&self) -> &Compound {
+        self.shown.get_or_init(|| {
+            let mut shown = self.saved.clone();
+            names::cut(&mut shown, names::SHOWN_BYTES);
+            shown
+        })
+    }
 }
 
 use crate::platform::ItemStack;
@@ -101,10 +124,7 @@ fn decode_box(saved: &Compound, _: &CodecContext) -> Result<Option<Arc<Boxed>>, 
         None => {}
         _ => return Err(AttachmentError::Decode),
     }
-    Ok(Some(Arc::new(Boxed {
-        saved: saved.clone(),
-        stack,
-    })))
+    Ok(Some(Arc::new(Boxed::new(saved.clone(), stack))))
 }
 
 const BOX_CODEC: AttachmentCodec<Option<Arc<Boxed>>> = AttachmentCodec {
@@ -113,7 +133,7 @@ const BOX_CODEC: AttachmentCodec<Option<Arc<Boxed>>> = AttachmentCodec {
 };
 
 const BOX_SYNC_CODEC: AttachmentSyncCodec<Option<Arc<Boxed>>> = AttachmentSyncCodec {
-    encode: |b, ctx, _initial| encode_box(b, ctx),
+    encode: |b, _, _initial| Ok(b.as_ref().map(|b| b.shown().clone())),
     decode: decode_box,
 };
 
@@ -249,7 +269,7 @@ pub fn spawn(
         Some(y) => y,
         None => level.with_random(host, |r| r.next_float()).unwrap_or(0.0) * 360.0,
     };
-    let boxed = Some(Arc::new(Boxed { saved, stack }));
+    let boxed = Some(Arc::new(Boxed::new(saved, stack)));
     let e = host
         .transaction(|host, _| {
             let mut spawn = EntitySpawn::new(SpawnBody::General);
@@ -471,7 +491,7 @@ fn destroy(host: &mut dyn ServerHost, e: EntityRef, stack: &ItemStack) {
         let centre: [f64; 3] = std::array::from_fn(|i| (b[i] + b[i + 3]) / 2.0);
         let draws: [f32; 3] = std::array::from_fn(|_| random(host, level));
         let (from, motion) = pe::crumb(centre, draws);
-        let options = ParticleOptions::item_stack(*key, stack.clone());
+        let options = ParticleOptions::item_stack(*key, looks_of(&*host, stack));
         let _ = level.send_particles(host, &options, None, from, motion, 1.0, 0);
     }
     pop_sound(host, level, block_pos(at));
@@ -1305,6 +1325,38 @@ impl EntityRenderer for Package {
     }
 }
 
+/// The most bytes of `minecraft:custom_data` the game reads of an item it is sent, less some for
+/// the rest of the item.
+const CARRIED_BYTES: usize = (2 << 20) - (64 << 10);
+
+/// Whether `stack` is a package of more data than a client can be told of in an inventory: one
+/// holding it is disconnected, and again at each join.
+pub(crate) fn too_big(host: &dyn Host, stack: &ItemStack) -> bool {
+    let custom = stack
+        .components()
+        .and_then(|c| c.as_nbt().get(&"minecraft:custom_data".into()));
+    custom.is_some_and(|c| {
+        package::is_package(&body::item_id(host, stack))
+            && c.to_network_bytes()
+                .map_or(true, |b| b.len() > CARRIED_BYTES)
+    })
+}
+
+/// `stack` as clients are sent it to look at, without its megabytes ([`Boxed::shown`]).
+fn looks_of(host: &dyn Host, stack: &ItemStack) -> ItemStack {
+    let shown = stack.to_nbt(host).and_then(|mut nbt| {
+        names::cut(&mut nbt, names::SHOWN_BYTES);
+        ItemStack::from_nbt(host, &nbt)
+    });
+    shown.unwrap_or_else(|| ItemStack::of(stack.item()))
+}
+
+/// Says why a [`too_big`] package isn't handed over.
+pub(crate) fn tell_too_big(host: &mut dyn ServerHost, player: PlayerRef) {
+    let line = Text::translate(crate::glue::lang::PACKAGE_TOO_BIG, Vec::new());
+    let _ = player.tell(host, line);
+}
+
 /// `PackageEntity.interact`: an empty hand takes the box back.
 pub fn interact(host: HostSide, event: &EntityInteractEvent<'_>) -> Option<InteractionResult> {
     if event.kind != KIND || event.stack.is_some() {
@@ -1317,6 +1369,10 @@ pub fn interact(host: HostSide, event: &EntityInteractEvent<'_>) -> Option<Inter
     let e = host.entity(event.entity as u32)?;
     let player = host.players().acting_player()?;
     let stack = box_of(host, e)?;
+    if too_big(&*host, &stack) {
+        tell_too_big(host, player);
+        return Some(InteractionResult::Success);
+    }
     let level = e.level(&*host)?;
     let at = e.position(&*host)?;
     if !items::set_held(host, player, event.hand, Some(stack)) {
@@ -1603,5 +1659,71 @@ fn open(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &ItemSt
     }
     if let (Some(level), Some(at)) = (e.level(&*host), e.position(&*host)) {
         pop_sound(host, level, block_pos(at));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    const BOX: &str = "create:cardboard_package_12x12";
+
+    /// A package of nine things of `each` bytes, as it is saved.
+    fn saved(each: usize) -> Compound {
+        let contents = Tag::List(vec![Tag::ByteArray(vec![7; each]); 9]);
+        let custom = Compound::from([
+            ("create:package_address".into(), Tag::String("home".into())),
+            ("create:package_contents".into(), contents),
+        ]);
+        let components = Compound::from([
+            ("minecraft:custom_data".into(), Tag::Compound(custom)),
+            (
+                "minecraft:item_model".into(),
+                Tag::String("mymod:box".into()),
+            ),
+        ]);
+        Compound::from([
+            ("id".into(), Tag::String(BOX.into())),
+            ("count".into(), Tag::Int(1)),
+            ("components".into(), Tag::Compound(components)),
+        ])
+    }
+
+    #[test]
+    fn clients_are_sent_a_box_without_its_megabytes_of_contents() {
+        isolated_assembly(
+            "glue::packages::entity::tests::clients_are_sent_a_box_without_its_megabytes_of_contents",
+            || {
+                let (s, _world) = TestServer::with_create(&[], &[BOX]);
+                let saved = saved(1_000_000);
+                let boxed = Boxed::new(saved.clone(), s.stack(BOX, 1));
+                let bytes = Tag::Compound(boxed.shown().clone()).to_network_bytes();
+                assert!(bytes.unwrap().len() <= names::SHOWN_BYTES);
+                assert_eq!(boxed.shown().get(&"id".into()), saved.get(&"id".into()));
+                let Some(Tag::Compound(shown)) = boxed.shown().get(&"components".into()) else {
+                    panic!("its look is kept");
+                };
+                assert!(shown.contains_key(&"minecraft:item_model".into()));
+                assert_eq!(boxed.saved, saved);
+                let crumb = looks_of(&s, &ItemStack::from_nbt(&s, &saved).unwrap());
+                let bytes = Tag::Compound(crumb.to_nbt(&s).unwrap()).to_network_bytes();
+                assert!(bytes.unwrap().len() <= names::SHOWN_BYTES);
+            },
+        );
+    }
+
+    #[test]
+    fn a_package_no_client_can_be_told_of_is_too_big_to_carry() {
+        isolated_assembly(
+            "glue::packages::entity::tests::a_package_no_client_can_be_told_of_is_too_big_to_carry",
+            || {
+                let (s, _world) = TestServer::with_create(&[], &[BOX]);
+                let of = |each| ItemStack::from_nbt(&s, &saved(each)).unwrap();
+                assert!(!too_big(&s, &s.stack(BOX, 1)));
+                assert!(!too_big(&s, &of(200_000)));
+                assert!(too_big(&s, &of(240_000)));
+            },
+        );
     }
 }
