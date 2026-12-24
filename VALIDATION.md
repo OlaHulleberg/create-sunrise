@@ -34,10 +34,16 @@ Main (`544823e1`) beside it, in single player and on a server with a joined clie
 - **A tank of 2x2x3 with 60,000 mB**, tagged, is printed as one with 32,000: it is put together as it is printed.
 - By a test only: a curve beside a track that asks for exact stacks, plain tracks sorted with the ordinary blocks in a saved file.
 
-Not played: clicks on the cannon's own screen, the idle spout's cost, a file made by Java Create itself, the Nether and End. All was commanded, so
-health played no part.
+**Review**, in both modes beside main `bfcd6b00`: 0 items lost or doubled under structures over level, sloped, encased and waterlogged belts, at either end of a
+belt, set six times in a row and by two structure blocks in one tick; standing on the belt in survival did no damage. Cannons did as last pressed after a load, and ten
+of them paid 216 for 216 blocks. Play, Pause and Stop clicked in the screen, in survival. Untagged hand-made files with an item, a list or a holder under 738 keys of 146
+blocks brought nothing in but what the cannon pays. Found and cured: with "replace block entities" off the cannon left five of Create's own blocks standing (rose
+quartz lamp, powered latches, redstone contact, controller rail), as the port keeps data on them; a tagged tank printed with more than it holds.
+Also cured: plain tracks stayed with the option off, on main too; Create prints over them (`HAS_BE`).
 
-Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1938 unit tests and 9 doctests (8 ignored); engine, 2209 + 1;
+Not played: the idle spout's cost, a file made by Java Create itself, the Nether and End.
+
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1945 unit tests and 9 doctests (8 ignored); engine, 2209 + 1;
 fuzz, 173 + 1; create-data, 77.
 
 ## Addon filter slots when a contraption lands (branch `fix/addon-slot-landing`), in game on Dev `814d486`

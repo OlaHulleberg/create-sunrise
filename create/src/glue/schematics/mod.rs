@@ -990,6 +990,17 @@ impl World<'_, '_> {
     }
 }
 
+/// `BlockState.hasBlockEntity`: `TrackBlock` gives a track without curves or a portal none.
+fn saves_data(host: &dyn Host, state: BlockState) -> bool {
+    let plain_track = || {
+        super::decor::create_block(host, state) == Some(Block::Track)
+            && host
+                .block_state_string(state)
+                .is_some_and(|text| states::split(&text).1.contains(&("turn", "false")))
+    };
+    has_block_entity(host, state) && !plain_track()
+}
+
 impl CannonWorld for World<'_, '_> {
     fn blueprint(&mut self) -> Blueprint {
         match self.item(0) {
@@ -1068,8 +1079,10 @@ impl CannonWorld for World<'_, '_> {
             state: intern(state),
             unbreakable: facts.destroy_speed(state).is_some_and(|h| h < 0.0),
             conductor: self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true),
-            has_block_entity: has_block_entity(&*self.lv.host, state)
-                || self.lv.host.block_entity(self.lv.level, pos).is_some(),
+            // The game has one on some of Create's blocks that have none there, as on a lamp.
+            has_block_entity: saves_data(&*self.lv.host, state)
+                || super::decor::create_block(&*self.lv.host, state).is_none()
+                    && self.lv.host.block_entity(self.lv.level, pos).is_some(),
         }
     }
     fn same_block(&mut self, a: u32, b: u32) -> bool {
@@ -2781,9 +2794,7 @@ fn export_blocks(
         capture.add([0, 1, 2].map(|i| at[i] - min[i]), state, || {
             let text = host.block_state_string(state)?;
             let (name, props) = states::split(&text);
-            // `TrackBlock`: a track without curves or a portal has none.
-            let plain_track = props.contains(&("turn", "false"));
-            let class = if has_block_entity(host, state) && !plain_track {
+            let class = if saves_data(host, state) {
                 Class::WithEntity
             } else if facts.is_solid_render(state) == Some(true) {
                 Class::Full
@@ -4945,6 +4956,7 @@ mod hardening_tests {
         const TRACK: &str = "create:track[shape=xo,turn=false,waterlogged=false]";
         const CURVED: &str = "create:track[shape=xo,turn=true,waterlogged=false]";
         const ADDON: &str = "mymod:machine";
+        const LAMP: &str = "create:rose_quartz_lamp[powered=false,powering=false,activated=false]";
         isolated_assembly(
             "glue::schematics::hardening_tests::the_cannon_sees_the_block_entities_of_create_s_own_blocks",
             || {
@@ -4957,6 +4969,7 @@ mod hardening_tests {
                         (TRACK, 0),
                         (CURVED, 0),
                         (ADDON, 0),
+                        (LAMP, 0),
                     ],
                     |r| {
                         r.block_key(ADDON);
@@ -4964,9 +4977,12 @@ mod hardening_tests {
                     },
                 );
                 crate::glue::world::with_test_world(world, || {
-                    for (state, has) in [(SHAFT, true), (CASING, false), (ADDON, false)] {
+                    let mut has = |state, entity: bool| {
                         let state = s.state(state);
                         s.blocks.insert([4, 64, 4], state);
+                        if entity {
+                            s.fake.level.block_entity([4, 64, 4]);
+                        }
                         let mut lv = s.level();
                         let mut w = World {
                             access: Access::Ordinary,
@@ -4976,20 +4992,14 @@ mod hardening_tests {
                             stock: Stock::default(),
                             turn: None,
                         };
-                        assert_eq!(w.spot([4, 64, 4]).has_block_entity, has);
-                    }
-                    // #1428: another mod's block entity, which its state doesn't tell of.
-                    s.fake.level.block_entity([4, 64, 4]);
-                    let mut lv = s.level();
-                    let mut w = World {
-                        access: Access::Ordinary,
-                        lv: &mut lv,
-                        pos: [0; 3],
-                        found: None,
-                        stock: Stock::default(),
-                        turn: None,
+                        w.spot([4, 64, 4]).has_block_entity
                     };
-                    assert!(w.spot([4, 64, 4]).has_block_entity);
+                    assert!(has(SHAFT, false) && has(CURVED, false));
+                    assert!(!has(CASING, false) && !has(ADDON, false));
+                    // #1428: another mod's block entity, which its state doesn't tell of.
+                    assert!(has(ADDON, true));
+                    // Create has none there, though the game keeps one here.
+                    assert!(!has(LAMP, true) && !has(TRACK, true));
                     let [a, b, c] = [SHAFT, TURNED, CASING].map(|state| intern(s.state(state)));
                     let mut lv = s.level();
                     let mut w = World {
@@ -5844,6 +5854,22 @@ mod hardening_tests {
         assert_eq!(print(false), Compound::from([("FluidTank".into(), window)]));
         assert!(says(print(true), "minecraft:water"));
         assert_eq!(print(true), data);
+        let amount = |data: &mut Compound, n: Option<i32>| {
+            let Some(Tag::Compound(tank)) = data.get_mut(&"FluidTank".into()) else {
+                unreachable!()
+            };
+            let Some(Tag::Compound(contents)) = tank.get_mut(&"Contents".into()) else {
+                unreachable!()
+            };
+            if let Some(n) = n {
+                contents.insert("Amount".into(), Tag::Int(n));
+            }
+            contents.get(&"Amount".into()).cloned()
+        };
+        let mut over = data.clone();
+        amount(&mut over, Some(i32::MAX));
+        saved_data::keep_printed(Block::FluidTank, (true, false), &mut over, |_| true);
+        assert_eq!(amount(&mut over, None), Some(Tag::Int(8000)));
     }
 
     /// A printed block shows the filter it printed with, as one set by hand does.

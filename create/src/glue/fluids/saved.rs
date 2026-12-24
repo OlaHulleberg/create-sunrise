@@ -334,6 +334,16 @@ pub(crate) fn printed_pipe(saved: &Compound) -> Compound {
     Compound::from_iter(item.map(|item| ("Item".into(), item)))
 }
 
+/// `FluidTankBlockEntity.read` drains what a tank of its size doesn't hold.
+pub(crate) fn drain_overflow(saved: &mut Compound) {
+    if let Some(Tag::Compound(contents)) = saved.get_mut(&"Contents".into()) {
+        let holds = multi_of(contents).capacity() as i32;
+        if let Some(Tag::Int(amount)) = contents.get_mut(&"Amount".into()) {
+            *amount = (*amount).min(holds);
+        }
+    }
+}
+
 /// What a print keeps of a tank's block (`FluidTankBlockEntity.writeSafe`): its windows, and the
 /// size of the tank it leads.
 pub(crate) fn printed_tank(saved: &Compound) -> Compound {

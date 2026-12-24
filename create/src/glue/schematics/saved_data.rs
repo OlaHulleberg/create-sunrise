@@ -730,6 +730,9 @@ pub(super) fn keep_printed(
         ) {
             trim(block, data);
         }
+        if let Some(Tag::Compound(tank)) = data.get_mut(&TANK.into()) {
+            crate::glue::fluids::saved::drain_overflow(tank);
+        }
         let mut all = Tag::Compound(std::mem::take(data));
         drop_unknown_fluids(&mut all, &fluid);
         if let Tag::Compound(all) = all {
