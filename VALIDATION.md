@@ -43,7 +43,16 @@ at the first, as in Create, and its item lies there. A whole working chain moved
 **13,824 shafts with brackets**, cleared or overwritten on the server: 2.5 to 2.7 s on main and now, 0.3 to 0.4 without
 brackets. The game takes 2.0 s for `/fill … air destroy` of as many stone, which drops as many items: the time goes into the items.
 
-Not played: a schematic printing a cannon over another, brackets and the timings in single player, more than one player.
+**After the review.** Where a chain was cut is now kept in a file of the world (`crafter_cuts.nbt`), not with the column it was cut in. Before, the far
+part could load alone and be rebuilt or refilled, and what waited in it was thrown out once the near column came. Played by the reviewer, with the far
+column forceloaded alone: the far part comes out at once (4 items), and what is built or filled there later keeps its items (on the server; rebuilt also in
+single player), also after three `kill -9` following a save (server). A crafter turned into another chain and broken in the same tick now takes that chain along again, as on
+main: a unit test only. If the game crashes after it wrote the near column by itself and before it saved the world, the far part stays stuck, as on main.
+
+The reviewer also played, in both modes: a cannon printed over nothing, over a cannon and over one with powder; gauges with unknown items under every command above;
+a world of 0.2.5, and one of 0.2.0 on the server. On the server: two players at one chain (10 rounds), belts sloped and vertical, and depots, basins, vaults, chutes, saws, barrels and deployers cloned over one turned another way.
+
+Not played: cut chains in the Nether or End, belts as trains land on them, brackets and the timings in single player.
 
 ## Addon hinges to ride, whole after a crash (branch `fix/hinge-riding`, after #1396), in game on Dev `814d486`
 

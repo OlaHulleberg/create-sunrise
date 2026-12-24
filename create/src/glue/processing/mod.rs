@@ -615,6 +615,7 @@ impl Subsystem for Processing {
         basin::clear();
         spoutput::clear();
         crafter::clear();
+        persist::forget_crafter_cuts();
         deployer::clear();
     }
 
@@ -701,13 +702,14 @@ impl Subsystem for Processing {
     /// Its machines' saved data, and other mods' air sources with a block entity there, asked
     /// for their current again.
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+        persist::load_crafter_cuts(&*lv.host, lv.dim);
         persist::load(lv.dim, data);
         fan::air_sources_loaded(lv, chunk);
     }
 
-    /// Crafter chains cut here whose other part was not loaded.
-    fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
-        persist::save_crafter_cuts(lv.dim, chunk, data);
+    /// Crafter chains cut whose other part was not loaded.
+    fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        persist::save_crafter_cuts(&*overworld.host);
     }
 
     /// A column's basins take their `recipeBackupCheck` with them: it is not saved, so a block
@@ -715,6 +717,7 @@ impl Subsystem for Processing {
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         basin::forget_backups(dim);
         fan::air_sources_unloaded(dim, chunk);
+        persist::column_left();
     }
 
     fn save_entities(
@@ -777,6 +780,7 @@ impl Subsystem for Processing {
     /// themselves work at their own turns in logistics' block-entity walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         THROWN.with_borrow_mut(Vec::clear);
+        persist::save_left_cuts(&*lv.host);
         drop_left(lv);
         with_world(|w| {
             let d = &mut w.dims[lv.dim];

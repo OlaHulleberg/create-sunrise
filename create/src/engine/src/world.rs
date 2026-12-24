@@ -438,7 +438,8 @@ pub struct Dimension {
     pub crafter_ejected: HashSet<[i32; 3]>,
     /// Crafters at work that were left idle, for their clients to be told.
     pub crafter_shown: Vec<[i32; 3]>,
-    /// A crafter was placed since the first of those was listed, which may join another chain.
+    /// A crafter was placed or turned since the first of those was listed, which may join another
+    /// chain.
     crafter_joined: bool,
     /// Crafters of a chain of which `/clone move` took some: those left at the next tick throw
     /// out theirs, as the copies have the others'.
@@ -1993,9 +1994,9 @@ impl CreateWorld {
         if block == Block::GantryShaft {
             d.gantry_checks.push(pos);
         }
+        d.crafter_joined |= block == Block::MechanicalCrafter;
         if block == Block::MechanicalCrafter && !d.crafters.contains_key(&pos) {
             d.crafters.insert(pos, crate::crafter::Crafter::default());
-            d.crafter_joined = true;
             d.crafter_checks.push(pos);
             // Its first tick finds out whether it is powered.
             d.crafter_power_checks.push(pos);
@@ -3792,8 +3793,6 @@ impl CreateWorld {
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_waiting
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            d.crafter_cuts
-                .retain(|c| (c.from[0] >> 4, c.from[2] >> 4) != (cx, cz));
             d.belt_cuts
                 .retain(|(cut, _)| (cut[0] >> 4, cut[2] >> 4) != (cx, cz));
             d.belt_stale
@@ -5350,14 +5349,10 @@ impl CreateWorld {
         self.throw_out(dim, left.into_iter(), true);
     }
 
-    /// The cut chains to save with column `chunk`.
-    pub fn crafter_cuts(
-        &self,
-        dim: usize,
-        chunk: [i32; 2],
-    ) -> impl Iterator<Item = crate::crafter::Cut> + '_ {
-        let cuts = self.dims[dim].crafter_cuts.iter().copied();
-        cuts.filter(move |c| [c.from[0] >> 4, c.from[2] >> 4] == chunk)
+    /// The cut chains to save with the world: the rest of one goes as soon as its column comes,
+    /// whether or not the column it was cut in is loaded.
+    pub fn crafter_cuts(&self, dim: usize) -> impl Iterator<Item = crate::crafter::Cut> + '_ {
+        self.dims[dim].crafter_cuts.iter().copied()
     }
 
     /// What [`Self::crafter_cuts`] saved.
@@ -20878,6 +20873,41 @@ mod tests {
     }
 
     #[test]
+    fn a_crafter_turned_into_another_chain_takes_it_along() {
+        let mut w = crafter_states_world();
+        crafter_row(&mut w, 0..4);
+        w.block_changed(0, [3, 65, 0], 0, 10);
+        let above = w.dims[0].crafters.get_mut(&[3, 65, 0]).unwrap();
+        above.phase = crate::crafter::Phase::Accepting;
+        w.block_changed(0, [0, 64, 0], 10, 0);
+        assert_eq!(working(&w), [3]);
+        w.block_changed(0, [3, 64, 0], 10, 11);
+        w.block_changed(0, [3, 64, 0], 11, 0);
+        assert!(working(&w).is_empty());
+    }
+
+    /// The far part comes without the column the chain was cut in: it goes at once, so nothing built
+    /// there later does.
+    #[test]
+    fn the_rest_of_a_broken_chain_goes_without_the_column_it_was_cut_in() {
+        let mut w = crafter_states_world();
+        crafter_row(&mut w, 0..16);
+        w.block_changed(0, [8, 64, 0], 10, 0);
+        w.column_unloaded(0, 0, 0);
+        let there = |p: [i32; 3]| (p[0] >> 4 == 1).then_some((10, true));
+        crafter_row(&mut w, 16..18);
+        w.cut_chains_came(0, there);
+        assert!(working(&w).is_empty());
+        for x in 16..18 {
+            w.block_changed(0, [x, 64, 0], 10, 0);
+        }
+        crafter_row(&mut w, 16..18);
+        w.column_loaded(0, 0, 0);
+        w.cut_chains_came(0, |_| Some((10, true)));
+        assert_eq!(working(&w), [16, 17]);
+    }
+
+    #[test]
     fn what_a_move_leaves_of_a_chain_is_thrown_out() {
         let mut w = crafter_states_world();
         crafter_row(&mut w, 0..4);
@@ -20904,7 +20934,7 @@ mod tests {
             assert!(working(&w).is_empty());
             let edge = near.start >> 4;
             assert!(w.take_unsaved(0).contains(&(edge, 0)));
-            let cuts: Vec<_> = w.crafter_cuts(0, [edge, 0]).collect();
+            let cuts: Vec<_> = w.crafter_cuts(0).collect();
             let kept: Vec<_> = cuts.iter().map(|c| c.to_ints()).collect();
             let read = kept
                 .iter()
@@ -20916,7 +20946,7 @@ mod tests {
             w.load_crafter_cuts(0, cuts.into_iter());
             let loaded = |p: [i32; 3]| p[0] >> 4 == edge;
             w.cut_chains_came(0, |p| loaded(p).then_some((10, true)));
-            assert!(w.crafter_cuts(0, [edge, 0]).count() > 0);
+            assert!(w.crafter_cuts(0).count() > 0);
             // The nearer of the two columns comes: first the level alone has its blocks, then its
             // block entities are not read yet.
             let next = 16..32;
@@ -20941,7 +20971,7 @@ mod tests {
             w.cut_chains_came(0, |p| Some((state(p), true)));
             w.cut_chains_came(0, |p| Some((state(p), true)));
             assert!(working(&w).is_empty());
-            assert!((0..3).all(|cx| w.crafter_cuts(0, [cx, 0]).count() == 0));
+            assert!(w.crafter_cuts(0).count() == 0);
         }
     }
 
@@ -20955,6 +20985,6 @@ mod tests {
         w.block_changed(0, [15, 64, 0], 10, 11);
         w.cut_chains_came(0, |_| Some((10, true)));
         assert_eq!(working(&w), [15]);
-        assert_eq!(w.crafter_cuts(0, [1, 0]).count(), 0);
+        assert_eq!(w.crafter_cuts(0).count(), 0);
     }
 }
