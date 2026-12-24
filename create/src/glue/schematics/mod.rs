@@ -61,6 +61,7 @@ pub(crate) fn forget_models() {
     tools::forget_models();
 }
 
+use super::contraptions::log as changes;
 use super::decor::has_block_entity;
 use super::packages::{self, block_of, debug_verb, feedback, ints, text};
 use super::persist;
@@ -94,6 +95,7 @@ use create_engine::schematicannon::{
     self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Like, Loaded, Options, Printer,
     Requirement, Spot,
 };
+use create_engine::structure_log::{Payer, Store};
 use saved_data::Access;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -138,6 +140,8 @@ struct Dim {
     wake_of: HashMap<[i32; 3], u64>,
     /// What was last given to clients.
     sent: HashMap<[i32; 3], Shown>,
+    /// What each cannon took and placed.
+    paid: HashMap<[i32; 3], Payer<Slots>>,
 }
 
 impl Dim {
@@ -155,6 +159,7 @@ impl Dim {
         self.cannons.remove(&pos);
         self.unwake(pos);
         self.sent.remove(&pos);
+        self.paid.remove(&pos);
     }
     fn unwake(&mut self, pos: [i32; 3]) {
         if let Some(old) = self.wake_of.remove(&pos) {
@@ -220,6 +225,13 @@ fn present() -> bool {
     CANNONS.with_borrow(Option::is_some)
 }
 
+/// The game writes column `chunk` of level `dim` as it is now.
+pub(crate) fn written(dim: usize, chunk: [i32; 2]) {
+    if present() {
+        with(dim, |d| d.paid.values_mut().for_each(|p| p.written(chunk)));
+    }
+}
+
 /// The engine's number for `state`.
 fn intern(state: BlockState) -> u32 {
     INTERNED.with_borrow_mut(|t| {
@@ -283,8 +295,21 @@ thread_local! {
     static TURNS: RefCell<sch::Turns> = RefCell::default();
     /// The blocks and items [`name_unknown_item`] has logged.
     static UNKNOWN: RefCell<HashSet<(String, String)>> = RefCell::default();
+    static CAME: RefCell<Vec<Came>> = const { RefCell::new(Vec::new()) };
     /// Whether the table's screen drew this frame: the wheel then chooses its schematic.
     static TABLE_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many ticks after a column came nothing else has had time to change a store in it.
+const JUST: u64 = 20;
+
+/// A column that came lately.
+struct Came {
+    at: u64,
+    dim: usize,
+    chunk: [i32; 2],
+    /// Whether no level tick came since.
+    new: bool,
 }
 
 pub struct Schematics;
@@ -513,6 +538,7 @@ impl Subsystem for Schematics {
 
     fn world_closed(&self) {
         CANNONS.with_borrow_mut(|c| *c = None);
+        CAME.with_borrow_mut(Vec::clear);
         EVENTS.with_borrow_mut(Vec::clear);
         INTERNED.with_borrow_mut(|t| *t = Interned::default());
         upload::clear();
@@ -564,7 +590,14 @@ impl Subsystem for Schematics {
         settings::answer(lv);
     }
 
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+        let came = Came {
+            at: now(lv),
+            dim: lv.dim,
+            chunk,
+            new: true,
+        };
+        CAME.with_borrow_mut(|c| c.push(came));
         if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
             chunk_load(lv, own);
         }
@@ -755,10 +788,17 @@ struct World<'a, 'l> {
     stock: Stock,
     /// Whose turn (`sch::Turns`) this tick of the cannon is.
     turn: Option<String>,
+    /// What the inventories and the cannon held before it took anything in this tick.
+    before: Option<Vec<Store<Slots>>>,
+    /// Where it placed blocks in this tick.
+    placed: Vec<[i32; 3]>,
 }
 
-/// The inventories beside a cannon and whether one is a creative crate.
-type Found = (Vec<Items>, bool);
+/// The inventories beside a cannon, whether one is a creative crate, and where each stands.
+type Found = (Vec<Items>, bool, Vec<[i32; 3]>);
+
+/// What an inventory holds in each slot.
+type Slots = Vec<Option<(ItemResource, u32)>>;
 
 /// `findInventories`, once per tick, kept in `slot`.
 fn inventories<'f>(
@@ -767,7 +807,7 @@ fn inventories<'f>(
     pos: [i32; 3],
 ) -> &'f Found {
     slot.get_or_insert_with(|| {
-        let mut invs = Vec::new();
+        let (mut invs, mut places) = (Vec::new(), Vec::new());
         let mut seen_vaults: Vec<[i32; 3]> = Vec::new();
         let mut creative = false;
         for (o, face) in SIDES {
@@ -793,9 +833,10 @@ fn inventories<'f>(
             }
             if let Some(items) = lv.level.capability(&mut *lv.host, &ITEMS, at, Some(face)) {
                 invs.push(items);
+                places.push(at);
             }
         }
-        (invs, creative)
+        (invs, creative, places)
     })
 }
 
@@ -936,6 +977,55 @@ impl World<'_, '_> {
         be.item_slot(&*self.lv.host, slot as u32).ok().flatten()
     }
 
+    /// What the cannon and each inventory beside it hold.
+    fn held(&mut self) -> Vec<Store<Slots>> {
+        let own = slots(self.lv, self.pos).into_iter();
+        let own = own.map(|s| s.map(|s| (ItemResource::of(&s), s.count())));
+        let mut all = vec![(BTreeSet::from([self.pos]), own.collect())];
+        let (invs, _, places) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        let (host, dim) = (&mut *self.lv.host, self.lv.dim);
+        for (at, items) in places.iter().zip(invs) {
+            let mut cells = BTreeSet::from([*at]);
+            let vault = super::world::with_world(|w| w.dims[dim].vaults.inventory(*at)).flatten();
+            cells.extend(vault.into_iter().flatten());
+            let mut held = Vec::new();
+            for i in 0..items.size(host) {
+                cells.extend(items.backing(host, i).map(|b| b.pos));
+                let resource = items.resource(host, i);
+                held.push(resource.map(|r| (r, items.amount(host, i))));
+            }
+            all.push((cells, held));
+        }
+        all
+    }
+
+    /// The cannon is about to take something.
+    fn takes(&mut self) {
+        if self.before.is_none() {
+            self.before = Some(self.held());
+        }
+    }
+
+    /// The cannon's tick is over: what it took and what it placed is to reach the disk together, in
+    /// whatever columns.
+    fn settle(&mut self) {
+        let took = self.before.take().map(|before| (before, self.held()));
+        if took.is_none() && self.placed.is_empty() {
+            return;
+        }
+        let dim = self.lv.dim;
+        let cells = with(dim, |d| {
+            let payer = d.paid.entry(self.pos).or_default();
+            if let Some((before, after)) = took {
+                payer.took(before, after);
+            }
+            payer.did(self.placed.drain(..))
+        });
+        if let Some(cells) = cells {
+            changes::touch(dim, cells.into_iter().chain([self.pos]));
+        }
+    }
+
     fn set_slot(&mut self, slot: usize, stack: Option<ItemStack>) -> bool {
         write_own(self.lv, self.pos, &[(slot, stack)])
     }
@@ -954,7 +1044,10 @@ impl World<'_, '_> {
         max: u32,
         simulate: bool,
     ) -> u32 {
-        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        if !simulate {
+            self.takes();
+        }
+        let (invs, ..) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let host = &mut *self.lv.host;
         (self.stock).extract(host, (invs, i), item, pays, max, simulate)
     }
@@ -1023,6 +1116,7 @@ impl CannonWorld for World<'_, '_> {
         else {
             return false;
         };
+        self.takes();
         self.set_slot(4, s.shrink(1))
     }
     fn external_gunpowder(&mut self) -> bool {
@@ -1122,6 +1216,15 @@ impl CannonWorld for World<'_, '_> {
             return;
         }
         let n = casings.len().max(1) as i32 - 1;
+        let along = |k: usize| i64::from(to[k]) - i64::from(pos[k]);
+        let at = |i: usize| {
+            [0, 1, 2].map(|k| {
+                let along = along(k) / i64::from(n.max(1)) * i as i64;
+                i32::try_from(i64::from(pos[k]) + along).unwrap_or(pos[k])
+            })
+        };
+        self.placed.extend((0..casings.len().max(1)).map(at));
+        self.placed.push(to);
         for (i, c) in casings.iter().enumerate() {
             let kind = match c {
                 1 => create_engine::belt::ANDESITE_CASING,
@@ -1130,12 +1233,7 @@ impl CannonWorld for World<'_, '_> {
             };
             // `to` is the belt's other end, `n` steps along it, and the schematic's casings
             // number its segments from `pos`.
-            let at = [0, 1, 2].map(|k| {
-                let along = i64::from(to[k]) - i64::from(pos[k]);
-                i32::try_from(i64::from(pos[k]) + along / i64::from(n.max(1)) * i as i64)
-            });
-            let [Ok(x), Ok(y), Ok(z)] = at else { continue };
-            super::logistics::set_casing(self.lv, [x, y, z], Some(kind));
+            super::logistics::set_casing(self.lv, at(i), Some(kind));
         }
     }
 
@@ -1155,7 +1253,7 @@ impl CannonWorld for World<'_, '_> {
 
     /// `updateChecklist`'s gathering: every stack an inventory beside the cannon would give.
     fn inventory_items(&mut self) -> Vec<(String, u32)> {
-        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        let (invs, ..) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let host = &mut *self.lv.host;
         let mut out = Vec::new();
         for inv in invs {
@@ -1210,6 +1308,7 @@ impl CannonWorld for World<'_, '_> {
             .unwrap_or(false);
             if added {
                 let (x, z) = glue.column();
+                self.placed.push([x << 4, glue.min[1], z << 4]);
                 persist::mark_unsaved(dim, [x, z]);
             }
             return;
@@ -1267,7 +1366,10 @@ impl CannonWorld for World<'_, '_> {
     /// `grabItemsFromAttachedInventories` for `ItemUseType.DAMAGE`: the first damageable stack of
     /// `item` takes a point of damage and is put back unless that breaks it (`damage > maxDamage`).
     fn grab_damage(&mut self, item: &str, simulate: bool) -> bool {
-        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        if !simulate {
+            self.takes();
+        }
+        let (invs, ..) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let host = &mut *self.lv.host;
         let Some(item) = packages::body::item_key(&*host, item) else {
             return false;
@@ -1318,6 +1420,7 @@ impl CannonWorld for World<'_, '_> {
         data: Option<&Packed>,
     ) {
         let Some(s) = interned(state) else { return };
+        self.placed.push(pos);
         let changed = self.lv.replace_state(pos, s, place_flags());
         // `setBlock` also returns false for equal states. Never run the placement callback on
         // a different block (a refused write or a synchronous replacement).
@@ -2249,6 +2352,51 @@ pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
     }
 }
 
+/// The stores beside cannons whose columns came in the last [`JUST`] ticks are as they are on disk.
+fn stores_came(lv: &mut ServerLevel<'_>, now: u64) {
+    let dim = lv.dim;
+    let came: Vec<([i32; 2], bool)> = CAME.with_borrow_mut(|c| {
+        c.retain(|c| c.dim != dim || now.saturating_sub(c.at) <= JUST);
+        let here = c.iter_mut().filter(|c| c.dim == dim);
+        here.map(|c| (c.chunk, std::mem::take(&mut c.new)))
+            .collect()
+    });
+    if !present() || !came.iter().any(|c| c.1) {
+        return;
+    }
+    let column = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4];
+    let near = |p: &[i32; 3]| {
+        let [x, z] = column(p);
+        let mut new = came.iter().filter(|c| c.1);
+        new.any(|([a, b], _)| a.abs_diff(x) <= 1 && b.abs_diff(z) <= 1)
+    };
+    let cannons: Vec<[i32; 3]> = with(dim, |d| {
+        let all = d.cannons.keys().filter(|p| near(p));
+        all.copied().collect()
+    });
+    for pos in cannons {
+        let mut w = World {
+            access: Access::Ordinary,
+            lv: &mut *lv,
+            pos,
+            found: None,
+            stock: Stock::default(),
+            turn: None,
+            before: None,
+            placed: Vec::new(),
+        };
+        let mut stores = w.held();
+        stores.retain(|(cells, _)| {
+            let when = |p| came.iter().rev().find(|c| c.0 == column(p)).map(|c| c.1);
+            cells.iter().all(|p| when(p).is_some()) && cells.iter().any(|p| when(p) == Some(true))
+        });
+        with(dim, |d| {
+            let payer = d.paid.entry(pos).or_default();
+            stores.into_iter().for_each(|s| payer.read(s));
+        });
+    }
+}
+
 /// The level's tick: cannons placed and woken, then those whose tick is due; clients
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
@@ -2256,10 +2404,11 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     quill::run_saves(lv);
     settings::answer(lv);
     let dim = lv.dim;
+    let now = now(lv);
+    stores_came(lv, now);
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
         return;
     }
-    let now = now(lv);
     handle_events(lv, now);
     let due: Vec<[i32; 3]> = with(dim, |d| {
         let mut due = Vec::new();
@@ -2285,8 +2434,11 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             found: None,
             stock: Stock::default(),
             turn: None,
+            before: None,
+            placed: Vec::new(),
         };
         c.tick(now, &mut w);
+        w.settle();
         if let Some(owner) = w.turn {
             let refused = c.status == cn::Status::SchematicExpired;
             TURNS.with_borrow_mut(|t| t.done(&owner, now, start.elapsed(), refused));
@@ -3306,6 +3458,8 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         found: None,
         stock: Stock::default(),
         turn: None,
+        before: None,
+        placed: Vec::new(),
     };
     while printer.advance_placed(|i| entries[i as usize].defer) {
         let target = printer.target();
@@ -4303,6 +4457,8 @@ mod hardening_tests {
                                             found: None,
                                             stock: Stock::default(),
                                             turn: None,
+                                            before: None,
+                                            placed: Vec::new(),
                                         };
                                         assert_eq!(w.has_curve(c), want, "{case}");
                                         let mut higher = c.clone();
@@ -4959,6 +5115,8 @@ mod hardening_tests {
                             found: None,
                             stock: Stock::default(),
                             turn: None,
+                            before: None,
+                            placed: Vec::new(),
                         };
                         assert_eq!(w.spot([4, 64, 4]).has_block_entity, has);
                     }
@@ -4971,6 +5129,8 @@ mod hardening_tests {
                         found: None,
                         stock: Stock::default(),
                         turn: None,
+                        before: None,
+                        placed: Vec::new(),
                     };
                     assert!(w.same_block(a, b) && !w.same_block(a, c));
                     // A saved schematic lists blocks with one last (`fillFromWorld`).
@@ -6389,6 +6549,74 @@ mod hardening_tests {
                     );
                     assert_eq!(reads(), read);
                 }
+            },
+        );
+    }
+
+    /// What the cannon paid from a chest and the block it set down in another column go to disk as
+    /// one change, unless something else had its hands in the chest since.
+    #[test]
+    fn what_a_cannon_took_goes_to_disk_with_what_it_placed() {
+        use crate::glue::trains::test_server::{SLIME, TestServer, isolated_assembly};
+        const CANNON: [i32; 3] = [4, 64, 14];
+        const CHEST: [i32; 3] = [4, 64, 15];
+        const FAR: [i32; 3] = [4, 64, 17];
+        isolated_assembly(
+            "glue::schematics::hardening_tests::what_a_cannon_took_goes_to_disk_with_what_it_placed",
+            || {
+                let (mut s, world) = TestServer::with_create(
+                    &[("create:schematicannon", 0)],
+                    &["minecraft:diamond"],
+                );
+                crate::glue::world::with_test_world(world, || {
+                    s.place(CANNON, "create:schematicannon");
+                    s.barrel(CHEST, 9);
+                    let mut left = 9;
+                    with(0, |d| {
+                        d.cannons
+                            .insert(CANNON, Cannon::new(CANNON, Options::default()))
+                    });
+                    // The first time, nothing tells what came into it before.
+                    let rounds = [(0, false), (0, true), (1, false), (0, true), (1, true)];
+                    for (i, (taken, tells)) in rounds.into_iter().enumerate() {
+                        left -= taken;
+                        let read = i == 4;
+                        let stack = s.stack("minecraft:diamond", left);
+                        let diamond = stack.item();
+                        s.put_slot(CHEST, 0, Some(stack));
+                        s.place(FAR, SLIME);
+                        let mut lv = s.level();
+                        if read {
+                            for chunk in [[0, 0], [0, 1]] {
+                                Schematics.chunk_load(&mut lv, chunk, &Compound::new());
+                            }
+                            stores_came(&mut lv, 0);
+                        }
+                        let mut w = World {
+                            access: Access::Ordinary,
+                            lv: &mut lv,
+                            pos: CANNON,
+                            found: None,
+                            stock: Stock::default(),
+                            turn: None,
+                            before: None,
+                            placed: Vec::new(),
+                        };
+                        assert_eq!(w.extract(0, diamond, |_| true, 1, false), 1);
+                        w.placed.push(FAR);
+                        w.settle();
+                        changes::publish_landed(&mut lv);
+                        left -= 1;
+                        assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), Some(left));
+                        let has = [CANNON, CHEST, FAR].map(|p| changes::has(0, p));
+                        assert_eq!(has, [tells; 3], "{left} left");
+                        for chunk in [[0, 0], [0, 1]] {
+                            let _ = changes::written(0, chunk);
+                            super::written(0, chunk);
+                        }
+                        changes::world_saved(true);
+                    }
+                });
             },
         );
     }

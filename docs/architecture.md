@@ -132,6 +132,14 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    kept as `structures.nbt.damaged`. The rules are `engine/src/structure_log.rs`. A structure on a cart is in the entities' own
    files, so it isn't covered, nor are blocks lying about as items.
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
+   An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
+   doesn't move its blocks again.
+   A schematicannon pays from stores that can be in other columns than what it places. The cannon, its stores and what it
+   placed go in that log as one change (`Payer` in `engine/src/structure_log.rs`). A store something else changed, a player
+   or a hopper, first has to be on disk as it is, as the log would otherwise bring back or take what the cannon never
+   touched. A store whose columns came in the last second is on disk as it is. Until a store is, the cannon's changes are only
+   gathered, and a crash finds what the game wrote. Item frames and other entities a schematic has are in the entities'
+   files, so they aren't covered.
    Kinetic parts keep their speed in their own columns. Two columns that load from different moments can disagree about a
    line. The engine then takes the speed of the side its source is on, and breaks nothing (`join_moments` in
    `engine/src/kinetics/propagation.rs`). Create's rules, which break a part, hold between parts of one moment. A
