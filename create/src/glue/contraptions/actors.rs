@@ -1142,6 +1142,30 @@ pub(super) fn glue_chunk_save(dim: usize, chunk: [i32; 2], data: &mut Compound) 
     }
 }
 
+/// The glue in a column's `data` that held the blocks a train took at `cells` goes with them.
+/// Whether there was any.
+pub(super) fn glue_taken(data: &mut Compound, cells: &[[i32; 3]]) -> bool {
+    let Some(Tag::Compound(own)) = data.get_mut(&"create_glue".into()) else {
+        return false;
+    };
+    let Some(Tag::IntArray(areas)) = own.get(&"areas".into()) else {
+        return false;
+    };
+    let areas: Vec<Glue> = glue_from_nbt(areas).unwrap_or_default();
+    let used = create_engine::glue::carried(&areas, cells, |_| false).0;
+    if used.is_empty() {
+        return false;
+    }
+    let left = areas.iter().enumerate().filter(|(i, _)| !used.contains(i));
+    let left: Vec<i32> = left.flat_map(|(_, g)| [g.min, g.max]).flatten().collect();
+    let left = (!left.is_empty()).then_some(Tag::IntArray(left));
+    crate::glue::put_or_remove(own, "areas", left);
+    if own.is_empty() {
+        data.remove(&"create_glue".into());
+    }
+    true
+}
+
 /// What an older version kept with the column, and the block entities do now.
 const OLD_SETTINGS: [&str; 3] = ["controls", "rollers", "observers"];
 

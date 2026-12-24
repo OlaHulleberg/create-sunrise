@@ -1,25 +1,30 @@
 //! Blocks a train took from the world as it was assembled, or gave back as it was taken apart.
 //! The game writes a column when it likes and the railway's file is written apart from it, so
 //! either can be on disk without the other after a crash: the blocks nowhere, or in both. The
-//! file is written with the change as it happens, before any column can be, and holds it until
-//! the world on disk has all of it (`create_engine::train_changes`); the columns name it
-//! (`contraptions::kept`). Once a world opens, a column that doesn't name it is as it was before:
-//! what the train took goes from it, what it gave back is put there, and what it let off that no
-//! save can have written is put back. Java's `RailwaySavedData` is only written with a full save,
-//! so it can lose or double a train then.
+//! file is written with the change as it happens, before any column can be, and in the same write
+//! has the blocks as the change left them, with what they hold (`contraptions::log`): once the world
+//! opens, a column on disk from before it is brought up to that. The change itself stays in the file
+//! until the world on disk has all of it (`create_engine::train_changes`), and the columns name it
+//! (`contraptions::kept`): for the mobs and the schedule the train let off, which are put back if no
+//! save can have written them, and for a world whose log is another version's or has no such blocks.
+//! There what all changes a column lacks come to is done once: what trains took goes from it, then
+//! what they gave back lands. Java's `RailwaySavedData` is only written with a full save, so it can
+//! lose or double a train then.
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, level_index, with_world};
 use super::riding::Rider;
 use super::{assembly, cargo, conductor, railway_data, riding, saved};
-use crate::glue::contraptions::{kept, load_columns, preflight_cells};
+use crate::glue::contraptions::{emptied, kept, log as structures};
 use crate::glue::owned::OwnedInventory as _;
-use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
+use crate::platform::{BlockState, Compound, EntityRef, EntityUuid, Host, ServerHost, Tag};
+use create_engine::glue::Glue;
 use create_engine::kept::column;
 use create_engine::schedule::Schedule;
-use create_engine::train_changes::{Changes, Off as Thing};
+use create_engine::train_changes::{self, Changes, Did, Off as Thing};
+use create_engine::trains::TrainOnTrack;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Cell = ([i32; 3], u32);
 type Columns = BTreeSet<[i32; 2]>;
@@ -114,8 +119,44 @@ thread_local! {
     static SETTLING: RefCell<Vec<(usize, i64)>> = const { RefCell::new(Vec::new()) };
     /// Where the mobs and schedule items let off were last, until they are on disk.
     static LOOSE: RefCell<Vec<Loose>> = const { RefCell::new(Vec::new()) };
+    /// The changes of the file a level's columns were looked at for ([`recover`]).
+    static PLANS: RefCell<Vec<Plan>> = const { RefCell::new(Vec::new()) };
     /// Ticks until the file, which couldn't be written, is tried again.
     static AGAIN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// A change read from the file, once its columns on disk are known.
+struct Plan {
+    id: i64,
+    dim: usize,
+    columns: Columns,
+    /// Those that have it.
+    has: Columns,
+    /// The cells where what it gave back is still to land.
+    lands: BTreeSet<[i32; 3]>,
+    /// Whether a column written now names it.
+    named: bool,
+}
+
+impl Plan {
+    fn nothing(c: &Change) -> Self {
+        Self {
+            id: c.id,
+            dim: c.dim,
+            columns: Columns::new(),
+            has: Columns::new(),
+            lands: BTreeSet::new(),
+            named: false,
+        }
+    }
+
+    /// Its columns written from now on name it.
+    fn name(&mut self) {
+        if !std::mem::replace(&mut self.named, true) {
+            let columns = self.columns.clone();
+            with_world(|w| w.dims[self.dim].on_disk.changed(self.id, columns));
+        }
+    }
 }
 
 /// A mob or a schedule item of a change that is in the level, until it is on disk.
@@ -137,6 +178,7 @@ pub(super) fn forget() {
     WAITING.with_borrow_mut(Vec::clear);
     SETTLING.with_borrow_mut(Vec::clear);
     LOOSE.with_borrow_mut(Vec::clear);
+    PLANS.with_borrow_mut(Vec::clear);
     AGAIN.set(0);
 }
 
@@ -145,9 +187,9 @@ fn dim_of(id: i64) -> Option<usize> {
 }
 
 /// A change of level `lv` to the blocks of `columns`, for the file to hold.
-fn happened(lv: &ServerLevel<'_>, columns: Columns, what: What) -> i64 {
+fn happened(lv: &mut ServerLevel<'_>, columns: Columns, what: What) -> i64 {
     let (id, dim) = (kept::new_id(), lv.dim);
-    crate::glue::contraptions::log::name_train(dim, columns.iter().copied(), id);
+    structures::train_changed(lv, id);
     with_world(|w| w.dims[dim].on_disk.changed(id, columns));
     ALL.with_borrow_mut(|l| l.push(Change { id, dim, what }));
     LEDGER.with_borrow_mut(|l| l.happened(id, false));
@@ -558,7 +600,7 @@ fn id_and_level(c: &Compound) -> Option<(i64, usize)> {
     Some((*id, level_index(&level.to_string_lossy())?))
 }
 
-fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
+fn read(host: &dyn Host, c: &Compound) -> Option<Change> {
     let (id, dim) = id_and_level(c)?;
     let what = match c.get(&TRAIN.into()) {
         Some(Tag::Compound(train)) => What::GaveBack(GaveBack {
@@ -582,7 +624,7 @@ fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
             let blocks = ints(c, BLOCKS)?.as_chunks::<3>().0;
             let cells = blocks.iter().zip(states).filter_map(|(p, s)| {
                 let Tag::String(s) = s else { return None };
-                Some((*p, super::car_of_text(&*lv.host, &s.to_string_lossy())?))
+                Some((*p, super::car_of_text(host, &s.to_string_lossy())?))
             });
             What::Took(cells.collect())
         }
@@ -590,20 +632,29 @@ fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
     Some(Change { id, dim, what })
 }
 
-/// What the railway's file `data` says of them, for each level's next turn ([`put_right`]).
-pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
-    if let Some(Tag::List(list)) = data.get(&CHANGES.into()) {
-        for t in list {
-            let Tag::Compound(c) = t else { continue };
-            let Some(change) = read(lv, c) else {
-                crate::create_log!("[create] skipped a damaged change of a train's blocks");
-                continue;
-            };
-            kept::known(change.id);
-            LEDGER.with_borrow_mut(|l| l.happened(change.id, true));
-            ALL.with_borrow_mut(|l| l.push(change));
+fn read_changes(host: &dyn Host, data: &Compound) {
+    let Some(Tag::List(list)) = data.get(&CHANGES.into()) else {
+        return;
+    };
+    for t in list {
+        let Tag::Compound(c) = t else { continue };
+        let Some(change) = read(host, c) else {
+            crate::create_log!("[create] skipped a damaged change of a train's blocks");
+            continue;
+        };
+        if dim_of(change.id).is_some() {
+            continue;
         }
+        kept::known(change.id);
+        LEDGER.with_borrow_mut(|l| l.happened(change.id, true));
+        ALL.with_borrow_mut(|l| l.push(change));
     }
+}
+
+/// What the railway's file `data` says of them. The changes were read as the world opened; one the
+/// file couldn't tell of then stays in it until the next time.
+pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
+    read_changes(&*lv.host, data);
     let Some(Tag::List(list)) = data.get(&UNNAMED.into()) else {
         return;
     };
@@ -618,106 +669,202 @@ pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
     }
 }
 
-/// As level `lv`'s turn begins: the columns of each change read from the file that were written
-/// before it are brought up to it, in the order they happened.
+/// Each tick of level `lv`, as its turn begins.
 pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
     follow(lv);
     write_again(lv);
-    let next = || {
-        let id = LEDGER.with_borrow_mut(|l| l.next_unread(|id| dim_of(id) == Some(dim)))?;
-        ALL.with_borrow(|l| l.iter().find(|c| c.id == id).map(|c| (id, c.what.clone())))
-    };
-    while let Some((id, what)) = next() {
-        let columns = match what {
-            What::Took(cells) => take_again(lv, id, &cells),
-            What::GaveBack(gave) => give_back_again(lv, id, &gave),
+    put_off_again(lv);
+}
+
+/// The world opened, with `data` in the railway's file, before any of its columns: the changes it
+/// holds. The columns they were to, by level.
+pub(crate) fn world_opened(host: &dyn ServerHost, data: &Compound) -> HashMap<usize, Columns> {
+    read_changes(host, data);
+    let mut all: HashMap<usize, Columns> = HashMap::new();
+    ALL.with_borrow(|l| {
+        for c in l {
+            let steps = steps(host, c);
+            if steps.is_empty() {
+                PLANS.with_borrow_mut(|l| l.push(Plan::nothing(c)));
+            }
+            let columns = steps.iter().map(|(p, _)| column(*p));
+            all.entry(c.dim).or_default().extend(columns);
+        }
+    });
+    all
+}
+
+/// The train a change gave back, with the cargo saved with it.
+fn train_of(host: &dyn Host, dim: usize, gave: &GaveBack) -> Option<(TrainOnTrack, Option<Tag>)> {
+    let train = Tag::Compound(gave.train.clone());
+    let data = Compound::from([("trains".into(), Tag::List(vec![train]))]);
+    let (train, _, held) = saved::trains_from_nbt(host, dim, &data).pop()?;
+    Some((train, held))
+}
+
+/// Each cell of a change and what it did there.
+fn steps(host: &dyn Host, c: &Change) -> Vec<([i32; 3], Did<u32>)> {
+    match &c.what {
+        What::Took(cells) => cells.iter().map(|(p, s)| (*p, Did::Took(*s))).collect(),
+        What::GaveBack(gave) => {
+            let Some((train, _)) = train_of(host, c.dim, gave) else {
+                crate::create_log!("[create] skipped a damaged train that was taken apart");
+                return Vec::new();
+            };
+            let cells = assembly::landing_cells(&train, &gave.lands);
+            cells.into_iter().map(|(p, _)| (p, Did::Gave)).collect()
+        }
+    }
+}
+
+/// What the columns on disk still have of blocks trains took.
+#[derive(Default)]
+pub(crate) struct Recovery {
+    /// Their cells, with what is left there.
+    pub cleared: Vec<([i32; 3], BlockState)>,
+    /// The columns from before a train took something.
+    pub lacking: Columns,
+}
+
+/// Level `lv`'s columns were loaded, not yet read, each with the changes of trains in `has` on
+/// disk, `state` at its cells and the last change the log has to one it brings up (`logged`):
+/// what goes from them now. What is to be put back lands in this
+/// tick, once they were read ([`land_left`]).
+pub(crate) fn recover(
+    lv: &ServerLevel<'_>,
+    has: &BTreeMap<[i32; 2], BTreeSet<i64>>,
+    state: impl Fn([i32; 3]) -> Option<BlockState>,
+    logged: impl Fn([i32; 3]) -> Option<i64>,
+) -> Recovery {
+    let dim = lv.dim;
+    let all: Vec<_> = ALL.with_borrow(|l| {
+        let new = |id| {
+            LEDGER.with_borrow(|l| l.is_unread(id))
+                && !PLANS.with_borrow(|l| l.iter().any(|p| p.id == id))
         };
-        with_world(|w| w.dims[dim].on_disk.changed(id, columns.clone()));
-        for c in columns {
+        let here = l.iter().filter(|c| c.dim == dim && new(c.id));
+        let steps = here.map(|c| (c.id, steps(&*lv.host, c)));
+        steps.filter(|c| !c.1.is_empty()).collect()
+    });
+    // One that couldn't be loaded is left as it is.
+    let has_change = |c: [i32; 2], id: i64| has.get(&c).is_none_or(|ids| ids.contains(&id));
+    let mut recovery = Recovery::default();
+    for (id, steps) in &all {
+        let took = steps.iter().filter(|s| matches!(s.1, Did::Took(_)));
+        let columns = took.map(|s| column(s.0));
+        let lacking = columns.filter(|c| !has_change(*c, *id));
+        recovery.lacking.extend(lacking);
+    }
+    let in_order = all.iter();
+    let in_order = in_order.flat_map(|(id, steps)| steps.iter().map(|(p, did)| (*id, *p, *did)));
+    let stands = |p: [i32; 3], was: &u32| {
+        let was = super::car_state(*was).map(|s| s.block());
+        was.is_some() && state(p).map(|s| s.block()) == was
+    };
+    // The log's cells are as every change before their last one left them, though the column names
+    // only those it was logged with.
+    let cell_has = |p: [i32; 3], id| has_change(column(p), id) || logged(p).is_some_and(|l| l > id);
+    let lack = train_changes::lack(in_order, cell_has, stands);
+    if let Some(air) = lv.host.block_state_id("minecraft:air") {
+        let cleared = lack.cleared.iter();
+        let left = |p: &[i32; 3]| (*p, state(*p).map_or(air, |s| emptied(lv, s, air)));
+        recovery.cleared = cleared.map(left).collect();
+    }
+    let plans = all.into_iter().map(|(id, steps)| {
+        let columns: Columns = steps.iter().map(|(p, _)| column(*p)).collect();
+        let lands = lack.placed.iter().filter(|(_, by)| **by == id);
+        Plan {
+            id,
+            dim,
+            lands: lands.map(|(p, _)| *p).collect(),
+            has: columns
+                .iter()
+                .filter(|c| has_change(**c, id))
+                .copied()
+                .collect(),
+            columns,
+            named: false,
+        }
+    });
+    PLANS.with_borrow_mut(|l| l.extend(plans));
+    recovery
+}
+
+/// Level `dim`'s columns are as the log left them, and read. The game may write one before this
+/// tick ends: with nothing left to land in them, it names the changes already.
+pub(crate) fn put_back(dim: usize) {
+    PLANS.with_borrow_mut(|l| {
+        let mut plans: Vec<_> = l.iter_mut().filter(|p| p.dim == dim).collect();
+        if plans.iter().all(|p| p.lands.is_empty()) {
+            plans.iter_mut().for_each(|p| p.name());
+        }
+    });
+}
+
+/// The blocks trains gave back to level `lv` that its columns on disk didn't have land, once.
+pub(super) fn land_left(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    if !railway_data::loaded() || PLANS.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let plans: Vec<Plan> = PLANS.with_borrow_mut(|l| l.extract_if(.., |p| p.dim == dim).collect());
+    for mut plan in plans {
+        let id = plan.id;
+        LEDGER.with_borrow_mut(|l| l.next_unread(|n| n == id));
+        let gave = ALL.with_borrow(|l| {
+            let change = l.iter().find(|c| c.id == id)?;
+            match &change.what {
+                What::GaveBack(gave) => Some(gave.clone()),
+                What::Took(_) => None,
+            }
+        });
+        if let Some(gave) = gave {
+            give_back_again(lv, &plan, &gave);
+        }
+        plan.name();
+        for c in plan.columns {
             if !named(dim, id, c) {
                 crate::glue::persist::rewrite(lv, c);
             }
         }
     }
-    put_off_again(lv);
 }
 
 fn named(dim: usize, id: i64, column: [i32; 2]) -> bool {
     with_world(|w| w.dims[dim].on_disk.landed_in(column).contains(&id)) == Some(true)
 }
 
-/// Loads the columns of `cells`; which they are, and those that name change `id`.
-fn read_columns(lv: &mut ServerLevel<'_>, id: i64, cells: &[Cell]) -> (Columns, Columns) {
-    load_columns(lv, cells);
-    let columns: Columns = cells.iter().map(|(p, _)| column(*p)).collect();
-    for c in &columns {
-        crate::glue::ensure_column_in(lv, *c);
+/// What a train gave back lands at the cells of `plan`; the riders and the schedule the file still
+/// has, which no save wrote since, are looked for.
+fn give_back_again(lv: &mut ServerLevel<'_>, plan: &Plan, gave: &GaveBack) {
+    let (dim, id) = (lv.dim, plan.id);
+    let Some((mut t, held)) = train_of(&*lv.host, dim, gave) else {
+        return;
+    };
+    if !plan.lands.is_empty() {
+        let Some(train) = with_world(|w| w.railway.next_id()) else {
+            return;
+        };
+        t.id = train;
+        cargo::from_nbt(lv, train, held.as_ref());
+        let lands = |p: [i32; 3]| plan.lands.contains(&p);
+        let glues = |g: &Glue| {
+            !plan.has.contains(&<[i32; 2]>::from(g.column()))
+                && plan.lands.iter().any(|p| g.contains(*p))
+        };
+        for (c, (car, land)) in t.cars.iter_mut().zip(&gave.lands).enumerate() {
+            car.retain(|(o, _)| lands(land.place(*o)));
+            cargo::keep_only(train, c, |o| land.place(o), lands, glues);
+        }
+        assembly::land(lv, &t, &gave.lands);
+        structures::train_changed(lv, id);
     }
-    crate::glue::load_entities(lv);
-    let there = columns.iter().filter(|c| named(lv.dim, id, **c));
-    let there = there.copied().collect();
-    (columns, there)
-}
-
-/// What a train took goes from the columns that still have it, with all it holds: the train has
-/// that. A cell with another block than the train took is left alone.
-fn take_again(lv: &mut ServerLevel<'_>, id: i64, cells: &[Cell]) -> Columns {
-    let (columns, there) = read_columns(lv, id, cells);
-    let still: Vec<Cell> = cells
-        .iter()
-        .filter(|(p, s)| {
-            let was = super::car_state(*s).map(|s| s.block());
-            !there.contains(&column(*p)) && was.is_some_and(|b| same_block(lv, *p, b))
-        })
-        .copied()
-        .collect();
-    let Some(air) = preflight_cells(lv, still.iter().map(|(p, _)| *p)) else {
-        return columns;
-    };
-    let Some(train) = with_world(|w| w.railway.next_id()) else {
-        return columns;
-    };
-    let _ = cargo::carry(lv, train, 0, [0; 3], &still);
-    super::remove_car_cells(lv, &still, air, &HashSet::new(), "a train's recovery");
-    cargo::discard(train, 0);
-    columns
-}
-
-fn same_block(lv: &ServerLevel<'_>, p: [i32; 3], block: crate::platform::BlockKey) -> bool {
-    lv.block_state(p).is_some_and(|s| s.block() == block)
-}
-
-/// What a train gave back lands in the columns that don't have it yet; the riders and the
-/// schedule the file still has, which no save wrote since, are looked for.
-fn give_back_again(lv: &mut ServerLevel<'_>, id: i64, gave: &GaveBack) -> Columns {
-    let dim = lv.dim;
-    let data = Compound::from([(
-        "trains".into(),
-        Tag::List(vec![Tag::Compound(gave.train.clone())]),
-    )]);
-    let Some((mut t, _, held)) = saved::trains_from_nbt(&*lv.host, dim, &data).pop() else {
-        crate::create_log!("[create] skipped a damaged train that was taken apart");
-        return Columns::new();
-    };
-    let Some(train) = with_world(|w| w.railway.next_id()) else {
-        return Columns::new();
-    };
-    t.id = train;
-    cargo::from_nbt(lv, train, held.as_ref());
-    let cells: Vec<Cell> = assembly::landing_cells(&t, &gave.lands);
-    let (columns, there) = read_columns(lv, id, &cells);
-    for (c, (car, land)) in t.cars.iter_mut().zip(&gave.lands).enumerate() {
-        car.retain(|(o, _)| !there.contains(&column(land.place(*o))));
-        cargo::leave_out(train, c, |o| land.place(o), &there);
-    }
-    assembly::land(lv, &t, &gave.lands);
     let name = std::mem::take(&mut t.name);
     let place = create_engine::network::Place {
         dim,
         pos: gave.station,
     };
-    if !name.is_empty() && !there.contains(&column(gave.station)) {
+    if !name.is_empty() && !named(dim, id, column(gave.station)) {
         with_world(|w| {
             w.railway.prev_train_names.entry(place).or_insert(name);
         });
@@ -736,7 +883,6 @@ fn give_back_again(lv: &mut ServerLevel<'_>, id: i64, gave: &GaveBack) -> Column
         let [x, y, z] = gave.station;
         wait(Some(id), dim, [x, y + 1, z], Off::Schedule(s));
     }
-    columns
 }
 
 fn wait(change: Option<i64>, dim: usize, pos: [i32; 3], off: Off) {
@@ -869,14 +1015,16 @@ fn schedule_near(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::assembly::tests::{
-        KEPT, PLACARD, SIGN, SIGN_AT, STATION, give_kept, kept, kept_rig, sign_text, take_kept,
+        KEPT, PLACARD, SIGN, SIGN_AT, STATION, give_kept, kept as holds, kept_rig, own_kind,
+        sign_kind, sign_text, take_kept,
     };
     use super::super::assembly::{assemble, disassemble};
     use super::super::riding::tests::uuid_ints;
     use super::super::test_server::{AIR, TestServer, VILLAGER, isolated_assembly};
     use super::*;
-    use crate::glue::contraptions::actors;
     use crate::glue::world::{note_level, with_test_world};
+    use crate::glue::{entity_data, persist};
+    use crate::platform::{Holder, dispatch_chunk_load};
     use create_engine::trains::Railway;
 
     /// The carriage stands over the edge of these.
@@ -888,10 +1036,16 @@ mod tests {
     fn run(test: &str, body: fn(&mut TestServer)) {
         isolated_assembly(&format!("glue::trains::changes::tests::{test}"), || {
             let (mut s, world) = kept_rig();
+            s.saves_apart = true;
             with_test_world(world, || {
                 note_level(s.level().level, 0);
+                structures::world_opened(&s);
                 let mut lv = s.level();
                 give_kept(&mut lv);
+                for chunk in [FIRST, SECOND] {
+                    persist::mark_unsaved(0, chunk);
+                }
+                persist::publish(&mut lv);
                 railway_data::mark_loaded();
                 railway_data::mark_unsaved();
                 assert!(railway_data::flush(&mut lv));
@@ -900,31 +1054,38 @@ mod tests {
         });
     }
 
-    /// The blocks as they are, with what they hold.
-    type Shot = Vec<([i32; 3], String, Compound, Option<Compound>)>;
+    /// The world on disk were it written now: the blocks with their data, and the columns' own.
+    #[derive(Clone)]
+    struct Shot {
+        cells: Vec<([i32; 3], String, Option<Compound>)>,
+        columns: Vec<([i32; 2], Compound)>,
+    }
 
     fn cells() -> Vec<[i32; 3]> {
         let bogey = [[15, 65, 0], [15, 66, 0], SIGN_AT];
         bogey.into_iter().chain(KEPT.map(|k| k.0)).collect()
     }
 
+    fn text(lv: &ServerLevel<'_>, p: [i32; 3]) -> String {
+        lv.host
+            .block_state_string(lv.block_state(p).unwrap())
+            .unwrap()
+    }
+
     fn shot(s: &mut TestServer) -> Shot {
-        let held = take_kept(&mut s.level());
-        give_back_kept(s, &held);
-        let of = |p| KEPT.iter().position(|k| k.0 == p);
-        cells()
-            .into_iter()
-            .map(|p| {
-                let name = s.level().block_name(p).unwrap();
-                let data = s.entity_data.get(&p).cloned();
-                (
-                    p,
-                    name,
-                    data.unwrap_or_default(),
-                    of(p).map(|i| held[i].clone()),
-                )
-            })
-            .collect()
+        persist::publish(&mut s.level());
+        let lv = s.level();
+        let cell = |p| {
+            let entity = lv.host.block_entity(lv.level, p);
+            let data = entity.and_then(|e| entity_data::saved(&lv, p, e));
+            (p, text(&lv, p), data)
+        };
+        let cells = cells().into_iter().map(cell).collect();
+        let columns = [FIRST, SECOND].map(|c| (c, persist::read(&mut s.level(), c)));
+        Shot {
+            cells,
+            columns: columns.into(),
+        }
     }
 
     fn give_back_kept(s: &mut TestServer, held: &[Compound]) {
@@ -939,40 +1100,83 @@ mod tests {
     /// The game dies with the blocks of `columns` on disk as they were in `then`, and what was
     /// written of each column in `disk`; the world is opened again.
     fn dies(s: &mut TestServer, then: &Shot, disk: &[([i32; 2], &Compound)]) {
-        take_kept(&mut s.level());
-        for (p, name, data, held) in then {
-            let state = s.state(name);
-            s.blocks.insert(*p, state);
-            s.entity_data.remove(p);
-            if name == SIGN {
-                s.set_entity_data(*p, data.clone());
-            }
-            if let Some(i) = KEPT.iter().position(|k| k.0 == *p)
-                && let Some(held) = held
-            {
-                let mut all = vec![Compound::new(); KEPT.len()];
-                all[i] = held.clone();
-                give_back_kept(s, &all);
-            }
+        for sub in crate::glue::SUBSYSTEMS {
+            sub.world_closed();
         }
-        actors::retain_storage(0, |_| false);
-        cargo::forget();
-        riding::forget();
-        forget();
         with_world(|w| {
             w.railway = Railway::default();
-            w.dims[0].on_disk = Default::default();
+            w.dims[0] = Default::default();
         });
-        railway_data::forget();
+        persist::clear();
+        entity_data::clear();
+        crate::glue::forget_columns();
         s.dropped_items.clear();
         s.dropped.clear();
-        for (chunk, data) in disk {
-            crate::glue::forget_column(0, *chunk);
-            kept::chunk_load(&mut s.level(), *chunk, data);
+        if OLDER.get() {
+            without_log(s);
+        }
+        structures::world_opened(s);
+        let key = persist::column_key().unwrap();
+        for (chunk, data) in &then.columns {
+            let on_disk = disk.iter().find(|d| d.0 == *chunk);
+            let data = on_disk.map_or(data, |d| d.1).clone();
+            key.set(s, Holder::Chunk(*chunk), data).unwrap();
+        }
+        for (p, name, data) in &then.cells {
+            let state = s.state(name);
+            s.remove_entity(*p);
+            s.blocks.insert(*p, state);
+            let Some(data) = data else { continue };
+            s.set_entity_kind(
+                *p,
+                if name == SIGN {
+                    sign_kind()
+                } else {
+                    own_kind()
+                },
+            );
+            s.set_entity_data(*p, data.clone());
+            let lv = s.level();
+            if let Some(block) = lv.create_block(*p) {
+                entity_data::read_fields(lv.level, *p, block, data);
+            }
+        }
+        for chunk in [FIRST, SECOND] {
+            dispatch_chunk_load(s, "minecraft:overworld", chunk, false);
         }
         // The first save opens the railway as the world opens.
         assert!(railway_data::open(&mut s.level()));
         players_save(&*s, None);
+        turn(s);
+        AGAIN_LANDED.set(PLANS.with_borrow(|l| l.iter().map(|p| p.lands.len()).sum()));
+        if WRITES_EARLY.get() {
+            let data = write(s, SECOND);
+            EARLY.set(Some(data));
+        }
+        land_left(&mut s.level());
+    }
+
+    thread_local! {
+        /// The files are as 0.2.8 leaves them when it dies right after a train's change.
+        static OLDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The blocks that landed again as the world was last opened.
+        static AGAIN_LANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Whether the game writes the second column before the first tick ends, and what it wrote.
+        static WRITES_EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static EARLY: std::cell::Cell<Option<Compound>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn without_log(s: &TestServer) {
+        let mut data = railway_data::peek(s).unwrap();
+        data.remove(&"structures".into());
+        assert!(crate::glue::world_data::write_file(s, "railway.nbt", data));
+        let folder = crate::glue::world_data::folder(s).unwrap();
+        let _ = std::fs::remove_file(folder.join("structures.nbt"));
+    }
+
+    /// The level's turn begins.
+    fn turn(s: &mut TestServer) {
+        structures::put_right(&mut s.level());
         put_right(&mut s.level());
     }
 
@@ -981,9 +1185,12 @@ mod tests {
     }
 
     /// The game writes column `chunk`; what of ours is on disk then.
-    fn write(chunk: [i32; 2]) -> Compound {
-        let mut data = Compound::new();
+    fn write(s: &mut TestServer, chunk: [i32; 2]) -> Compound {
+        let mut data = persist::read(&mut s.level(), chunk);
         if let Some(change) = kept::written(0, chunk) {
+            change(&mut data);
+        }
+        if let Some(change) = structures::written(0, chunk) {
             change(&mut data);
         }
         data
@@ -998,14 +1205,23 @@ mod tests {
 
     /// Nothing of it lies about or was made twice.
     fn nothing_dropped(s: &TestServer) {
-        assert!(s.dropped.is_empty() && s.dropped_items.is_empty());
+        assert!(s.dropped.is_empty(), "{:?}", s.dropped);
+        assert!(s.dropped_items.is_empty(), "{:?}", s.dropped_items);
     }
 
     fn holds_all(s: &mut TestServer) {
         for (i, (p, name, _)) in KEPT.into_iter().enumerate() {
-            assert_eq!(s.level().block_name(p).as_deref(), Some(name));
+            let block = crate::glue::states::split(name).0;
+            assert_eq!(s.level().block_name(p).as_deref(), Some(block));
+            let saved = entity_data::written(&s.level(), p);
             let held = take_kept(&mut s.level());
-            assert_eq!(held[i], kept(i), "{name}");
+            if held[i].is_empty() {
+                // The rig's stone is no full block, which a copycat read back asks of it.
+                assert_eq!(i, 2);
+                assert!(holds(i).iter().all(|(k, v)| saved.get(k) == Some(v)));
+            } else {
+                assert_eq!(held[i], holds(i), "{name}");
+            }
             give_back_kept(s, &held);
         }
         assert_eq!(s.entity_data[&SIGN_AT], sign_text());
@@ -1015,106 +1231,164 @@ mod tests {
     /// it.
     #[test]
     fn a_train_assembled_before_a_crash_is_there_once() {
-        run("a_train_assembled_before_a_crash_is_there_once", |s| {
-            let before = shot(s);
-            assert!(assemble(&mut s.level(), STATION));
-            for _ in 0..2 {
-                dies(s, &before, &[]);
-                assert_eq!(trains(), 1);
-                for p in cells() {
-                    assert_eq!(s.level().block_name(p).as_deref(), Some(AIR), "{p:?}");
-                }
-                nothing_dropped(s);
+        run(
+            "a_train_assembled_before_a_crash_is_there_once",
+            a_train_assembled_before_a_crash_is_there_once_,
+        );
+    }
+
+    /// The same, the railway's file without the blocks as they were left.
+    #[test]
+    fn a_train_assembled_before_a_crash_is_there_once_by_an_older_version() {
+        run(
+            "a_train_assembled_before_a_crash_is_there_once_by_an_older_version",
+            |s| {
+                OLDER.set(true);
+                a_train_assembled_before_a_crash_is_there_once_(s);
+            },
+        );
+    }
+
+    fn a_train_assembled_before_a_crash_is_there_once_(s: &mut TestServer) {
+        let before = shot(s);
+        assert!(assemble(&mut s.level(), STATION));
+        for _ in 0..2 {
+            dies(s, &before, &[]);
+            assert_eq!(trains(), 1);
+            for p in cells() {
+                assert_eq!(s.level().block_name(p).as_deref(), Some(AIR), "{p:?}");
             }
-            assert!(disassemble(&mut s.level(), STATION, None));
-            holds_all(s);
             nothing_dropped(s);
-        });
+        }
+        assert!(disassemble(&mut s.level(), STATION, None));
+        holds_all(s);
+        nothing_dropped(s);
     }
 
     /// One column was written without the train's blocks, and another of the same kind stands
     /// where one was: only the other column's go.
     #[test]
     fn a_column_written_since_the_assembly_is_left_alone() {
-        run("a_column_written_since_the_assembly_is_left_alone", |s| {
-            let before = shot(s);
-            assert!(assemble(&mut s.level(), STATION));
-            let first = write(SECOND);
-            assert!(!first.is_empty());
-            dies(s, &before, &[(SECOND, &first)]);
-            for p in cells() {
-                let there = column(p) == SECOND;
-                let gone = s.level().block_name(p).as_deref() == Some(AIR);
-                assert_eq!(gone, !there, "{p:?}");
-            }
-            assert_eq!(take_kept(&mut s.level())[0], kept(0));
-        });
+        run(
+            "a_column_written_since_the_assembly_is_left_alone",
+            a_column_written_since_the_assembly_is_left_alone_,
+        );
     }
 
-    /// A block that isn't the one the train took stays.
+    /// The same, the railway's file without the blocks as they were left.
+    #[test]
+    fn a_column_written_since_the_assembly_is_left_alone_by_an_older_version() {
+        run(
+            "a_column_written_since_the_assembly_is_left_alone_by_an_older_version",
+            |s| {
+                OLDER.set(true);
+                a_column_written_since_the_assembly_is_left_alone_(s);
+            },
+        );
+    }
+
+    fn a_column_written_since_the_assembly_is_left_alone_(s: &mut TestServer) {
+        let before = shot(s);
+        assert!(assemble(&mut s.level(), STATION));
+        let first = write(s, SECOND);
+        assert!(!first.is_empty());
+        dies(s, &before, &[(SECOND, &first)]);
+        for p in cells() {
+            let there = column(p) == SECOND;
+            let gone = s.level().block_name(p).as_deref() == Some(AIR);
+            assert_eq!(gone, !there, "{p:?}");
+        }
+        assert_eq!(take_kept(&mut s.level())[0], holds(0));
+    }
+
+    /// A block that isn't the one the train took stays, where the file doesn't say how the change
+    /// left the cell.
     #[test]
     fn another_block_in_the_place_of_one_a_train_took_stays() {
         run(
             "another_block_in_the_place_of_one_a_train_took_stays",
             |s| {
-                let mut before = shot(s);
-                assert!(assemble(&mut s.level(), STATION));
-                for b in &mut before {
-                    if b.0 == SIGN_AT {
-                        (b.1, b.2) = (PLACARD.into(), Compound::new());
-                    }
-                }
-                dies(s, &before, &[]);
-                assert_eq!(s.level().block_name(SIGN_AT).as_deref(), Some(PLACARD));
-                assert_eq!(s.level().block_name(PLACARD_AT).as_deref(), Some(AIR));
+                OLDER.set(true);
+                another_block_in_the_place_of_one_a_train_took_stays_(s);
             },
         );
+    }
+
+    fn another_block_in_the_place_of_one_a_train_took_stays_(s: &mut TestServer) {
+        let mut before = shot(s);
+        assert!(assemble(&mut s.level(), STATION));
+        for b in &mut before.cells {
+            if b.0 == SIGN_AT {
+                (b.1, b.2) = (PLACARD.into(), Some(Compound::new()));
+            }
+        }
+        dies(s, &before, &[]);
+        assert_eq!(s.level().block_name(SIGN_AT).as_deref(), Some(PLACARD));
+        assert_eq!(s.level().block_name(PLACARD_AT).as_deref(), Some(AIR));
     }
 
     /// Taken apart, neither column written: its blocks are put back, with what they held; where
     /// one was written, what is in it isn't put there twice.
     #[test]
     fn a_train_taken_apart_before_a_crash_is_there_once() {
-        run("a_train_taken_apart_before_a_crash_is_there_once", |s| {
-            assert!(assemble(&mut s.level(), STATION));
-            for chunk in [FIRST, SECOND] {
-                write(chunk);
-            }
-            world_saved(&mut s.level(), true);
-            assert!(ALL.with_borrow(Vec::is_empty));
-            let empty = shot(s);
-            assert!(disassemble(&mut s.level(), STATION, None));
-            let after = shot(s);
-            for _ in 0..2 {
-                dies(s, &empty, &[]);
-                assert_eq!(trains(), 0);
-                holds_all(s);
-                nothing_dropped(s);
-            }
-            for (there, on_disk) in [(FIRST, 3), (SECOND, 4)] {
-                let named = write(there);
-                let mixed: Shot = after
-                    .iter()
-                    .zip(&empty)
-                    .map(|(a, e)| if column(a.0) == there { a } else { e }.clone())
-                    .collect();
-                assert_eq!(mixed.iter().filter(|c| c.1 != AIR).count(), on_disk);
-                dies(s, &mixed, &[(there, &named)]);
-                holds_all(s);
-                nothing_dropped(s);
-            }
-            // What was changed in a column written since stays so.
-            let named = write(SECOND);
-            let mut mined = after.clone();
-            for c in &mut mined {
-                if c.0 == PLACARD_AT || column(c.0) == FIRST {
-                    (c.1, c.2, c.3) = (AIR.into(), Compound::new(), None);
+        run(
+            "a_train_taken_apart_before_a_crash_is_there_once",
+            a_train_taken_apart_before_a_crash_is_there_once_,
+        );
+    }
+
+    /// The same, the railway's file without the blocks as they were left.
+    #[test]
+    fn a_train_taken_apart_before_a_crash_is_there_once_by_an_older_version() {
+        run(
+            "a_train_taken_apart_before_a_crash_is_there_once_by_an_older_version",
+            |s| {
+                OLDER.set(true);
+                a_train_taken_apart_before_a_crash_is_there_once_(s);
+            },
+        );
+    }
+
+    fn a_train_taken_apart_before_a_crash_is_there_once_(s: &mut TestServer) {
+        assert!(assemble(&mut s.level(), STATION));
+        for chunk in [FIRST, SECOND] {
+            write(s, chunk);
+        }
+        world_saved(&mut s.level(), true);
+        assert!(ALL.with_borrow(Vec::is_empty));
+        let empty = shot(s);
+        assert!(disassemble(&mut s.level(), STATION, None));
+        let after = shot(s);
+        for _ in 0..2 {
+            dies(s, &empty, &[]);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
+        }
+        for (there, on_disk) in [(FIRST, 3), (SECOND, 4)] {
+            let named = write(s, there);
+            let mut mixed = empty.clone();
+            for (cell, after) in mixed.cells.iter_mut().zip(&after.cells) {
+                if column(cell.0) == there {
+                    *cell = after.clone();
                 }
             }
-            dies(s, &mined, &[(SECOND, &named)]);
-            assert_eq!(s.level().block_name(PLACARD_AT).as_deref(), Some(AIR));
-            assert_eq!(s.level().block_name(SIGN_AT).as_deref(), Some(SIGN));
-        });
+            assert_eq!(mixed.cells.iter().filter(|c| c.1 != AIR).count(), on_disk);
+            dies(s, &mixed, &[(there, &named)]);
+            holds_all(s);
+            nothing_dropped(s);
+        }
+        // What was changed in a column written since stays so.
+        let named = write(s, SECOND);
+        let mut mined = after.clone();
+        for c in &mut mined.cells {
+            if c.0 == PLACARD_AT || column(c.0) == FIRST {
+                (c.1, c.2) = (AIR.into(), None);
+            }
+        }
+        dies(s, &mined, &[(SECOND, &named)]);
+        assert_eq!(s.level().block_name(PLACARD_AT).as_deref(), Some(AIR));
+        assert_eq!(s.level().block_name(SIGN_AT).as_deref(), Some(SIGN));
     }
 
     /// The game writes a column as soon as a train has landed in it: its blocks' data has what
@@ -1132,38 +1406,190 @@ mod tests {
         });
     }
 
-    /// Assembled, taken apart and assembled again before anything was written.
+    /// #1415: the log's own file is on disk from between two changes of a train, whose own changes
+    /// are in the railway's file only: that one counts, and nothing is done over.
     #[test]
-    fn changes_of_the_same_blocks_are_made_again_in_order() {
-        run("changes_of_the_same_blocks_are_made_again_in_order", |s| {
+    fn the_railway_s_file_has_the_blocks_as_the_train_left_them() {
+        let test = "the_railway_s_file_has_the_blocks_as_the_train_left_them";
+        run(test, |s| {
             let before = shot(s);
-            assert!(assemble(&mut s.level(), STATION));
-            let middle = shot(s);
-            assert!(disassemble(&mut s.level(), STATION, None));
-            for on_disk in [&before, &middle] {
-                dies(s, on_disk, &[]);
-                assert_eq!(trains(), 0);
-                holds_all(s);
-                nothing_dropped(s);
-            }
-            with_world(|w| {
+            let assembles = |s: &mut TestServer| {
                 let place = create_engine::network::Place {
                     dim: 0,
                     pos: STATION,
                 };
-                w.railway.assembling.insert(place, [1, 0, 0])
-            });
+                with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+                assert!(assemble(&mut s.level(), STATION));
+            };
+            assembles(s);
+            // The log's file stays from here, with the train's blocks as gone.
+            let folder = crate::glue::world_data::folder(s).unwrap();
+            let own = folder.join("structures.nbt");
+            let old = std::fs::read(&own).unwrap();
+            for apart in [true, false, true] {
+                if apart {
+                    assert!(disassemble(&mut s.level(), STATION, None));
+                } else {
+                    assembles(s);
+                }
+                std::fs::write(&own, &old).unwrap();
+                dies(s, &before, &[]);
+                assert_eq!(AGAIN_LANDED.get(), 0);
+                assert_eq!(trains(), usize::from(!apart));
+                if apart {
+                    holds_all(s);
+                } else {
+                    let air = |p: &[i32; 3]| s.level().block_name(*p).as_deref() == Some(AIR);
+                    assert!(cells().iter().all(air));
+                }
+                nothing_dropped(s);
+                dies(s, &before, &[]);
+                nothing_dropped(s);
+                if apart {
+                    give_kept(&mut s.level());
+                }
+            }
+            // Played on by a version that doesn't know of it, the blocks are as the changes say.
+            s.game_time += 20;
+            dies(s, &before, &[]);
+            assert_eq!(AGAIN_LANDED.get(), cells().len());
+            holds_all(s);
+            nothing_dropped(s);
+        });
+    }
+
+    /// Once the world on disk has all of a change, neither file holds anything of it.
+    #[test]
+    fn the_log_goes_from_the_railway_s_file_with_the_change() {
+        let test = "the_log_goes_from_the_railway_s_file_with_the_change";
+        run(test, |s| {
+            let folder = crate::glue::world_data::folder(s).unwrap();
+            let has = |s: &TestServer| {
+                let railway = railway_data::peek(s).unwrap();
+                let in_railway = railway.contains_key(&"structures".into());
+                (in_railway, folder.join("structures.nbt").exists())
+            };
             assert!(assemble(&mut s.level(), STATION));
-            for on_disk in [&before, &middle] {
-                dies(s, on_disk, &[]);
-                assert_eq!(trains(), 1);
-                assert!(
-                    cells()
-                        .iter()
-                        .all(|p| s.level().block_name(*p).as_deref() == Some(AIR))
-                );
+            assert_eq!(has(s), (true, true));
+            s.game_time += 20;
+            structures::world_save_start(s.game_time);
+            railway_data::flush(&mut s.level());
+            for chunk in [FIRST, SECOND] {
+                write(s, chunk);
+            }
+            assert!(has(s).1, "it goes with the time of this save");
+            structures::world_saved(true);
+            world_saved(&mut s.level(), true);
+            assert_eq!(has(s), (false, false));
+        });
+    }
+
+    /// Assembled, taken apart and assembled again before anything was written.
+    #[test]
+    fn changes_of_the_same_blocks_are_made_again_in_order() {
+        run(
+            "changes_of_the_same_blocks_are_made_again_in_order",
+            changes_of_the_same_blocks_are_made_again_in_order_,
+        );
+    }
+
+    /// The same, the railway's file without the blocks as they were left.
+    #[test]
+    fn changes_of_the_same_blocks_are_made_again_in_order_by_an_older_version() {
+        run(
+            "changes_of_the_same_blocks_are_made_again_in_order_by_an_older_version",
+            |s| {
+                OLDER.set(true);
+                changes_of_the_same_blocks_are_made_again_in_order_(s);
+            },
+        );
+    }
+
+    fn changes_of_the_same_blocks_are_made_again_in_order_(s: &mut TestServer) {
+        let before = shot(s);
+        assert!(assemble(&mut s.level(), STATION));
+        let middle = shot(s);
+        assert!(disassemble(&mut s.level(), STATION, None));
+        for on_disk in [&before, &middle] {
+            dies(s, on_disk, &[]);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
+        }
+        with_world(|w| {
+            let place = create_engine::network::Place {
+                dim: 0,
+                pos: STATION,
+            };
+            w.railway.assembling.insert(place, [1, 0, 0])
+        });
+        assert!(assemble(&mut s.level(), STATION));
+        for on_disk in [&before, &middle] {
+            dies(s, on_disk, &[]);
+            assert_eq!(trains(), 1);
+            assert!(
+                cells()
+                    .iter()
+                    .all(|p| s.level().block_name(*p).as_deref() == Some(AIR))
+            );
+            nothing_dropped(s);
+        }
+    }
+
+    /// An older version's world, opened after a crash that left it as before its changes: the train
+    /// was assembled and taken apart twice, which leaves the blocks as they were.
+    fn older(s: &mut TestServer) -> Shot {
+        let before = shot(s);
+        for again in [true, false] {
+            assert!(assemble(&mut s.level(), STATION));
+            assert!(disassemble(&mut s.level(), STATION, None));
+            if again {
+                let place = create_engine::network::Place {
+                    dim: 0,
+                    pos: STATION,
+                };
+                with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+            }
+        }
+        OLDER.set(true);
+        dies(s, &before, &[]);
+        holds_all(s);
+        OLDER.set(false);
+        before
+    }
+
+    /// Killed again once the first of its columns was written after it opened: the log has what
+    /// landed in the other one, which names none of the changes before.
+    #[test]
+    fn blocks_put_back_as_an_older_world_opened_stay_when_it_is_killed_again() {
+        let test = "blocks_put_back_as_an_older_world_opened_stay_when_it_is_killed_again";
+        run(test, |s| {
+            let before = older(s);
+            let first = write(s, FIRST);
+            for _ in 0..2 {
+                dies(s, &before, &[(FIRST, &first)]);
+                assert_eq!(trains(), 0);
+                holds_all(s);
                 nothing_dropped(s);
             }
+        });
+    }
+
+    /// And killed once more when the game wrote the other one in the middle of the first tick.
+    #[test]
+    fn a_column_written_as_an_older_world_opens_again_names_every_change() {
+        let test = "a_column_written_as_an_older_world_opens_again_names_every_change";
+        run(test, |s| {
+            let before = older(s);
+            let first = write(s, FIRST);
+            WRITES_EARLY.set(true);
+            dies(s, &before, &[(FIRST, &first)]);
+            WRITES_EARLY.set(false);
+            let second = EARLY.take().unwrap();
+            dies(s, &before, &[(FIRST, &first), (SECOND, &second)]);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
         });
     }
 
@@ -1234,7 +1660,7 @@ mod tests {
         run(test, |s| {
             for (uuid, save) in [(97, None), (98, Some(false)), (99, Some(true))] {
                 let_off(s, uuid);
-                let disk = [write(FIRST), write(SECOND)];
+                let disk = [write(s, FIRST), write(s, SECOND)];
                 if let Some(flushed) = save {
                     saves(s);
                     railway_data::flush(&mut s.level());
@@ -1274,7 +1700,7 @@ mod tests {
             };
             with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
             assert!(assemble(&mut s.level(), STATION));
-            let disk = [write(FIRST), write(SECOND)];
+            let disk = [write(s, FIRST), write(s, SECOND)];
             // The stop's save.
             for _ in 0..2 {
                 saves(s);
@@ -1340,7 +1766,7 @@ mod tests {
             };
             assert!(assemble(&mut s.level(), STATION));
             let id = ALL.with_borrow(|l| l[0].id);
-            let disk = [write(FIRST), write(SECOND)];
+            let disk = [write(s, FIRST), write(s, SECOND)];
             assert_eq!(landed(&disk[0]), [id]);
             kept::chunk_load(&mut s.level(), FIRST, &disk[0]);
             world_saved(&mut s.level(), true);
@@ -1464,14 +1890,18 @@ mod tests {
         isolated_assembly(test, || {
             let (mut s, world) = TestServer::with_create(&[], &[]);
             with_test_world(world, || {
-                let change = Change {
-                    id: 1,
-                    dim: 0,
-                    what: What::Took(Vec::new()),
-                };
-                ALL.with_borrow_mut(|l| l.push(change));
-                LEDGER.with_borrow_mut(|l| l.happened(1, true));
-                s.server_tick(true, &["minecraft:overworld"]);
+                let change = Compound::from([
+                    (ID.into(), Tag::Long(1)),
+                    (LEVEL.into(), Tag::String("minecraft:overworld".into())),
+                    (BLOCKS.into(), Tag::IntArray(Vec::new())),
+                    (STATES.into(), Tag::List(Vec::new())),
+                ]);
+                let list = Tag::List(vec![Tag::Compound(change)]);
+                world_opened(&s, &Compound::from([(CHANGES.into(), list)]));
+                assert_eq!(ALL.with_borrow(Vec::len), 1);
+                for _ in 0..2 {
+                    s.server_tick(true, &["minecraft:overworld"]);
+                }
                 assert_eq!(LEDGER.with_borrow_mut(|l| l.next_unread(|_| true)), None);
                 forget();
             });
@@ -1576,7 +2006,7 @@ mod tests {
                 .world_dir()
                 .unwrap()
                 .join("sunrise-mod-data/create/railway.nbt");
-            let good = std::fs::read(&file).unwrap();
+            let good = railway_data::peek(s).unwrap();
             // A folder in its place refuses the write.
             std::fs::remove_file(&file).unwrap();
             std::fs::create_dir(&file).unwrap();
@@ -1588,7 +2018,9 @@ mod tests {
             }
             assert!(!file.exists(), "not every tick");
             put_right(&mut s.level());
-            assert_eq!(std::fs::read(&file).unwrap().len(), good.len());
+            let again = railway_data::peek(s).unwrap();
+            assert!(good.contains_key(&CHANGES.into()));
+            assert!(again.get(&CHANGES.into()) == good.get(&CHANGES.into()));
             assert_eq!(AGAIN.get(), 0);
         });
     }
@@ -1628,7 +2060,7 @@ mod tests {
         let test = "a_change_let_go_right_before_a_crash_is_named_by_no_column_for_good";
         run(test, |s| {
             assert!(assemble(&mut s.level(), STATION));
-            let disk = [write(FIRST), write(SECOND)];
+            let disk = [write(s, FIRST), write(s, SECOND)];
             world_saved(&mut s.level(), true);
             assert!(ALL.with_borrow(Vec::is_empty));
             let after = shot(s);
@@ -1689,17 +2121,17 @@ mod tests {
 
     fn settles(s: &mut TestServer, flushed: bool) {
         assert!(assemble(&mut s.level(), STATION));
-        write(FIRST);
+        write(s, FIRST);
         for _ in 0..3 {
             world_saved(&mut s.level(), flushed);
             assert_eq!(ALL.with_borrow(Vec::len), 1, "a column isn't written");
         }
-        write(SECOND);
+        write(s, SECOND);
         world_saved(&mut s.level(), flushed);
         assert_eq!(ALL.with_borrow(Vec::is_empty), flushed);
         world_saved(&mut s.level(), flushed);
         assert!(ALL.with_borrow(Vec::is_empty));
-        assert_eq!(write(FIRST), Compound::new());
+        assert!(!write(s, FIRST).contains_key(&"landed".into()));
         assert_eq!(changes_in_file(s), 0);
     }
 }

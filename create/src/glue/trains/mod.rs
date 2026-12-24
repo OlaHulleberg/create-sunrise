@@ -76,7 +76,7 @@ pub(crate) mod bogeys;
 mod cargo;
 mod carriage_draw;
 pub(super) mod carts;
-mod changes;
+pub(super) mod changes;
 mod client;
 pub(crate) mod conductor;
 pub(super) mod controls;
@@ -346,7 +346,7 @@ pub(super) fn remove_car_cells(
         &brittle,
         standing,
         |p| {
-            let left = crate::glue::contraptions::emptied(lv, p, air);
+            let left = crate::glue::contraptions::emptied_at(lv, p, air);
             let cleared = lv.set_state(p, left, flags);
             if cleared {
                 super::persist::mark_pos_unsaved(dim, p);

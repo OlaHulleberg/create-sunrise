@@ -34,7 +34,7 @@ thread_local! {
     static LAST: Cell<i64> = const { Cell::new(0) };
 }
 
-pub(super) fn forget() {
+pub(crate) fn forget() {
     RECORDS.with_borrow_mut(HashMap::clear);
 }
 
@@ -273,6 +273,14 @@ pub(super) fn landed_since(data: &mut Compound, ids: &BTreeSet<i64>) -> bool {
     *data != before
 }
 
+/// What a column's `data` names as landed there.
+pub(super) fn named(data: &Compound) -> &[i64] {
+    match data.get(&LANDED.into()) {
+        Some(Tag::LongArray(ids)) => ids,
+        _ => &[],
+    }
+}
+
 /// A column's `data` names the changes `ids` of trains.
 pub(super) fn name_landed(data: &mut Compound, ids: impl Iterator<Item = i64>) {
     listed(data, |named| {
@@ -364,19 +372,18 @@ fn place(r: &RemovedAnchor) -> Box<dyn Fn([i32; 3]) -> [i32; 3]> {
     Box::new(move |o| add(origin, o))
 }
 
-/// `carried`, whose offsets land at `place`, no longer has what is in the columns `there`.
-pub(crate) fn leave_out(
+/// `carried`, whose offsets land at `place`, keeps only what lands at the cells and the glue that
+/// `lands` and `glues` take.
+pub(crate) fn keep_only(
     carried: &mut Carried,
     place: impl Fn([i32; 3]) -> [i32; 3],
-    there: &BTreeSet<[i32; 2]>,
+    lands: impl Fn([i32; 3]) -> bool,
+    glues: impl Fn(&Glue) -> bool,
 ) {
-    let stays = |o: [i32; 3]| !there.contains(&column(place(o)));
-    carried.rollers.retain(|(o, _)| stays(*o));
-    carried.controls.retain(|(o, _)| stays(*o));
-    carried.glue.retain(|g| {
-        let (x, z) = Glue::span(place(g.min), place(g.max)).column();
-        !there.contains(&[x, z])
-    });
+    carried.rollers.retain(|(o, _)| lands(place(*o)));
+    carried.controls.retain(|(o, _)| lands(place(*o)));
+    let glue = &mut carried.glue;
+    glue.retain(|g| glues(&Glue::span(place(g.min), place(g.max))));
 }
 
 /// Before `r` lands: the columns it lands in have their say. Where one was written with it
@@ -416,7 +423,10 @@ pub(super) fn landing(lv: &mut ServerLevel<'_>, r: &mut RemovedAnchor) {
             l.retain(|(o, _)| !gone(*o));
         }
         actors::forget_carried(dim, r.pos, gone);
-        let extras = |c: &mut Carried| leave_out(c, &place, &there);
+        let extras = |c: &mut Carried| {
+            let glues = |g: &Glue| !there.contains(&<[i32; 2]>::from(g.column()));
+            keep_only(c, &place, |p| !there.contains(&column(p)), glues);
+        };
         match &mut r.structure {
             Structure::Piston(m) => extras(&mut m.carried),
             Structure::Bearing(_, w) => extras(&mut w.extras),

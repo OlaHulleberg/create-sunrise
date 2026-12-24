@@ -11,13 +11,15 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use super::super::world_data::WorldData;
+use super::super::world_data::{WorldData, read_file};
 use super::{cargo, changes, riding, saved};
-use crate::platform::{Compound, Registrar, Tag};
+use crate::glue::contraptions::log as structures;
+use crate::platform::{Compound, Registrar, ServerHost, Tag};
 use create_engine::trains::TrainOnTrack;
 use std::cell::Cell;
 
-static RAILWAY: WorldData = WorldData::new("create:railway", "railway.nbt");
+const FILE: &str = "railway.nbt";
+static RAILWAY: WorldData = WorldData::new("create:railway", FILE);
 
 thread_local! {
     /// The railway was read from the world; nothing is written before.
@@ -116,6 +118,11 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     true
 }
 
+/// What the railway's file holds, before it opens; None when there is none or it can't be read.
+pub(crate) fn peek(host: &dyn ServerHost) -> Option<Compound> {
+    read_file(host, FILE)?.ok()?
+}
+
 /// Puts saved trains into the world and sits their riders; the cargo each saved with it is
 /// returned with the train's new id, for `cargo::from_nbt` once the world is not borrowed.
 pub fn put_trains(
@@ -172,8 +179,10 @@ fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     data.insert("trains".into(), to_nbt(lv, &trains, fresh));
     super::station_map::to_nbt(&mut data);
     changes::to_nbt(lv, &mut data);
+    let with_log = structures::to_railway(&mut data);
     let saved = RAILWAY.save(&*lv.host, data);
     if saved {
+        structures::railway_written(with_log);
         DIRTY.set(false);
         riding::all_saved();
         changes::file_written(lv);

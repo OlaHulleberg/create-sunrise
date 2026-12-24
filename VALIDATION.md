@@ -16877,3 +16877,35 @@ machine). It found one thing, on main too: a press broken as it pressed stayed i
 
 Not played: a client's own warning that it keeps no more, 5,000 messages in one tick, impossible positions, a track
 message with too many points, a quill's settings over 32 MiB and more than two goggle questions a tick (unit tests); a real network between server and client; more than two players.
+
+**A crash around a train that is assembled or taken apart** (#1415, against main `9320a8d2`). `kill -9` at a random moment,
+in single player and on a server with a joined client, the player in survival at 20 health without resistance. The trains
+carry a chest, a vault, a barrel, a tank, a deployer with a named sword and a burner's conductor, all counted by id, with what lies
+on the ground.
+
+- **Kept worlds of the report**, killed with 0.2.7 and 0.2.8: 27 opened, each block, item and mB there once. Of the ones also opened with
+  0.2.8, five were wrong. Eight of the worlds were killed twice more while they opened, and are whole as well.
+- **New kills**, single player and server: 50 and 50 with trains made and taken apart over and over at two stations over chunk
+  borders; 30 and 30 in an area nobody has loaded; 8 and 8 with a save right between the changes, 777 mB of lava in a spout
+  aboard and a second kill while the world opened; 20 and 18 through a portal, killed on both sides. All whole. One portal round was
+  counted wrong by the script, which asked the Nether for the overworld's station; the same world, counted again, is whole.
+- **With bearings, gantries and pistons** in the same world: 6 rounds in single player and 12 on the server. No structure and
+  no train lost or doubled anything. In three server rounds a train stood 0.12 blocks past its stop and couldn't be taken
+  apart, with its load aboard (#1416). In one round a gantry shaft lay on the ground after opening: its
+  two chunks were saved before and after the line turned round, and 0.2.8 breaks the shaft in that world as well.
+- **Versions:** worlds from 0.2.6, 0.2.7 and 0.2.8 with one train standing and one under way, closed and killed after a
+  save, open whole (both modes). A 0.2.6 world killed in the middle of a change can have no record of the train on disk; it
+  can't come back (6 of 6 openings). A world that crashed with the fix and is opened by 0.2.8 first is whole (8 worlds). Opened by 0.2.6 or
+  0.2.7 first, that version can spill or double a load itself, as it does after its own crashes; the fix adds nothing to that.
+- **Cost:** two trains made and taken apart once a second on a server, five runs each, on a shared machine: 4.5 ms a tick on
+  main and 4.1 ms now (P99 25 and 21 ms), `save-all flush` 57 and 55 ms. No difference beyond the noise.
+- **Second round, by a reviewer,** own scenes (a train over a chunk corner, two trains and a piston in one tick, a player
+  building where the train stood), killed as a chosen file changes: 55 and 47 rounds in single player and on the server,
+  whole. With `structures.nbt` missing, damaged or older and `railway.nbt` damaged: whole. 0.2.8 spilled the vault in 4 of 8.
+- **A world of 0.2.7 or 0.2.8 killed again as it opens** lost cargo in 3 of 3 (a column asked instead of each cell) and 9 of 9
+  (a column written before its changes were named). Cured: 3 of 3 and 10 of 10 whole, 28 more rounds whole, and 92 of 96
+  openings of 24 older worlds. The other four are one world's big tank, with 80,000 of 123,456 mB; 0.2.8 loses all of it.
+- **`railway.nbt` unwritable** while a train is assembled, then a crash: the train is lost, as with 0.2.8.
+
+Not covered: a hopper that moves items between a block a train took or gave back and one in another chunk, between two
+saves. Not played: a train in the End, a world left by a crash of the computer instead of the game.

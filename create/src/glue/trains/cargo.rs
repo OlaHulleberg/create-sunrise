@@ -197,28 +197,20 @@ pub(super) fn abort(
     actors::put_glue(lv.dim, original);
 }
 
-/// What a carriage carries is forgotten.
-pub(super) fn discard(train: u32, car: usize) {
-    let k = key(train, car);
-    super::doors::forget(|other| other == k);
-    actors::forget_carried(0, k, |_| true);
-    EXTRAS.with_borrow_mut(|m| m.remove(&k));
-}
-
-/// A carriage whose blocks at `place(offset)` in the columns `there` landed before no longer
-/// carries anything for them.
-pub(super) fn leave_out(
+/// A carriage carries only what lands at the cells and the glue that `lands` and `glues` take, its
+/// offsets landing at `place`.
+pub(super) fn keep_only(
     train: u32,
     car: usize,
     place: impl Fn([i32; 3]) -> [i32; 3],
-    there: &std::collections::BTreeSet<[i32; 2]>,
+    lands: impl Fn([i32; 3]) -> bool,
+    glues: impl Fn(&create_engine::glue::Glue) -> bool,
 ) {
     let k = key(train, car);
-    let gone = |o| there.contains(&create_engine::kept::column(place(o)));
-    actors::forget_carried(0, k, gone);
+    actors::forget_carried(0, k, |o| !lands(place(o)));
     EXTRAS.with_borrow_mut(|m| {
         if let Some(c) = m.get_mut(&k) {
-            crate::glue::contraptions::kept::leave_out(c, &place, there);
+            crate::glue::contraptions::kept::keep_only(c, &place, &lands, &glues);
         }
     });
 }

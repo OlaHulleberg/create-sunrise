@@ -5,12 +5,61 @@
 //! disk: until it is in the level and a save ended since, its chunk was unloaded with it, or a
 //! player holding it was saved.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 /// Something a train taken apart let off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Off {
     /// A mob that sat on it, by UUID.
     Mob(u128),
     Schedule,
+}
+
+type Pos = [i32; 3];
+
+/// What a change did to a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Did<T> {
+    /// The train took this block.
+    Took(T),
+    /// The train gave a block back there.
+    Gave,
+}
+
+/// What the columns on disk still need for the changes they lack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lack {
+    /// Cells with a block that a train took.
+    pub cleared: BTreeSet<Pos>,
+    /// Cells with a block still to be put back, and the change that gave it.
+    pub placed: BTreeMap<Pos, i64>,
+}
+
+/// What `steps`, in the order they happened, leave to do on disk, all in one: a block given back
+/// and taken again is never put there. `has` says whether a cell has a change, and `stands`
+/// whether a cell on disk has the block that was taken: another stays.
+pub fn lack<T>(
+    steps: impl IntoIterator<Item = (i64, Pos, Did<T>)>,
+    has: impl Fn(Pos, i64) -> bool,
+    stands: impl Fn(Pos, &T) -> bool,
+) -> Lack {
+    let mut lack = Lack::default();
+    for (id, p, did) in steps {
+        if has(p, id) {
+            continue;
+        }
+        match did {
+            Did::Gave => {
+                lack.placed.insert(p, id);
+            }
+            Did::Took(block) => {
+                if lack.placed.remove(&p).is_none() && stands(p, &block) {
+                    lack.cleared.insert(p);
+                }
+            }
+        }
+    }
+    lack
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +125,11 @@ impl Changes {
         let c = self.list.iter_mut().find(|c| c.unread && of(c.id))?;
         c.unread = false;
         Some(c.id)
+    }
+
+    /// Whether change `id` was read back and its columns weren't looked at yet.
+    pub fn is_unread(&self, id: i64) -> bool {
+        self.list.iter().any(|c| c.id == id && c.unread)
     }
 
     fn set(&mut self, id: i64, off: Off, at: Where) {
@@ -190,6 +244,41 @@ mod tests {
 
     const MOB: Off = Off::Mob(9);
 
+    #[test]
+    fn a_block_taken_and_given_back_again_and_again_is_put_there_once() {
+        use Did::{Gave, Took};
+        let (p, q) = ([1, 64, 1], [17, 64, 1]);
+        let steps = [
+            (1, p, Took("chest")),
+            (1, q, Took("vault")),
+            (2, p, Gave),
+            (2, q, Gave),
+            (3, p, Took("chest")),
+            (3, q, Took("vault")),
+            (4, p, Gave),
+            (4, q, Gave),
+        ];
+        let lacks = |n: usize, had: [i64; 2], on_disk: &'static str| {
+            let has = move |p: Pos, id| id <= had[usize::from(p == q)];
+            let stands = move |_, block: &&str| on_disk.contains(*block);
+            lack(steps[..n].iter().copied(), has, stands)
+        };
+        let lack = |cleared: &[Pos], placed: &[(Pos, i64)]| Lack {
+            cleared: cleared.iter().copied().collect(),
+            placed: placed.iter().copied().collect(),
+        };
+        let both = "chest vault";
+        assert_eq!(lacks(8, [0, 0], both), lack(&[p, q], &[(p, 4), (q, 4)]));
+        assert_eq!(lacks(6, [0, 0], both), lack(&[p, q], &[]));
+        assert_eq!(lacks(8, [1, 1], "air"), lack(&[], &[(p, 4), (q, 4)]));
+        assert_eq!(lacks(8, [4, 2], both), lack(&[q], &[(q, 4)]));
+        assert_eq!(lacks(8, [4, 4], both), Lack::default());
+        // Another block stands where the chest was.
+        assert_eq!(lacks(2, [0, 0], "vault"), lack(&[q], &[]));
+        // Cleared on disk, and the game died before the rest landed: the same is left to do.
+        assert_eq!(lacks(8, [0, 0], "air"), lack(&[], &[(p, 4), (q, 4)]));
+    }
+
     fn one(off: &[(Off, Where)]) -> Changes {
         let mut c = Changes::default();
         c.happened(1, false);
@@ -238,7 +327,9 @@ mod tests {
         for _ in 0..2 {
             assert!(c.saved(true, |id| id == 1).settled.is_empty());
         }
+        assert!(c.is_unread(1) && !c.is_unread(2));
         assert_eq!(c.next_unread(|_| true), Some(1));
+        assert!(!c.is_unread(1));
         assert_eq!(c.next_unread(|_| true), None);
         assert_eq!(c.saved(true, |id| id == 1).settled, [1]);
     }

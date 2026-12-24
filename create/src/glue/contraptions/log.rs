@@ -1,6 +1,8 @@
 //! What structures took from the columns or set down in them, kept until it is on disk
 //! (`create_engine::structure_log`), in a file of the world's folder written before the first
-//! column that has a change others share. As a world opens, a column on disk from before such a
+//! column that has a change others share. What trains took or gave back goes to disk with the train,
+//! in the railway's file, which has the whole log then: of the two files the later one counts. As a
+//! world opens, a column on disk from before such a
 //! change is brought up to it before the mod reads the column, as if the game had written it then.
 
 use super::{num, state_of_text, state_text, unnum};
@@ -24,6 +26,10 @@ use std::rc::Rc;
 type Column = [i32; 2];
 
 const FILE: &str = "structures.nbt";
+/// The key in the railway's file of the log as it was then.
+const IN_RAILWAY: &str = "structures";
+/// The key of a number that is higher in a later file.
+const SERIAL: &str = "serial";
 /// The key of the world's times it goes with.
 const TIMES: &str = "times";
 /// The key in a column's data of the last change it has.
@@ -73,6 +79,10 @@ thread_local! {
     static WORLD_TIMES: Cell<Times> = const { Cell::new(Times([0; 2])) };
     /// Whether the file is there.
     static FILED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the railway's file has a log.
+    static EMBEDDED: Cell<bool> = const { Cell::new(false) };
+    /// Whether that is the later one.
+    static NEWER: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_log<R>(dim: usize, f: impl FnOnce(&mut Log<Block, Compound>) -> R) -> R {
@@ -84,13 +94,15 @@ fn with_log<R>(dim: usize, f: impl FnOnce(&mut Log<Block, Compound>) -> R) -> R 
     })
 }
 
-pub(super) fn forget() {
+pub(crate) fn forget() {
     LOGS.with_borrow_mut(Vec::clear);
     TOUCHED.with_borrow_mut(HashMap::clear);
     PUT_RIGHT.with_borrow_mut(HashMap::clear);
     STATE_TEXTS.with_borrow_mut(HashMap::clear);
     FOLDER.take();
     FILED.set(false);
+    EMBEDDED.set(false);
+    NEWER.set(false);
     IN_TICK.set(false);
 }
 
@@ -131,14 +143,38 @@ pub(crate) fn leave_to_cart(dim: usize, cells: impl IntoIterator<Item = [i32; 3]
     with_log(dim, |l| l.forget(cells));
 }
 
-/// Change `id` of a train's, which the railway's file has, was to `columns`.
-pub(crate) fn name_train(dim: usize, columns: impl IntoIterator<Item = Column>, id: i64) {
-    let waits = TOUCHED.with_borrow_mut(|t| {
-        let t = t.get_mut(&dim).filter(|t| !t.cells.is_empty());
-        t.map(|t| t.names.insert(id)).is_some()
+/// What a train took from level `lv` or gave back to it just now is its change `id`: in the saved
+/// data and the log at once, blocks with what they hold, for the railway's file to have with the
+/// train.
+pub(crate) fn train_changed(lv: &mut ServerLevel<'_>, id: i64) {
+    touched(lv.dim, |t| t.names.insert(id));
+    persist::publish(lv);
+    published(lv);
+}
+
+/// The log for the railway's file `data`, written now, unless the log's own file has all of it.
+/// Whether it went in.
+pub(crate) fn to_railway(data: &mut Compound) -> bool {
+    let wanted = LOGS.with_borrow(|logs| {
+        !logs.iter().all(Log::is_empty) && (NEWER.get() || logs.iter().any(Log::is_unfiled))
     });
-    if !waits {
-        with_log(dim, |l| l.named(columns, id));
+    if wanted {
+        let log = LOGS.with_borrow(|logs| to_nbt(logs));
+        data.insert(IN_RAILWAY.into(), Tag::Compound(log));
+    }
+    wanted
+}
+
+/// The railway's file was written, with the log or without.
+pub(crate) fn railway_written(with_log: bool) {
+    EMBEDDED.set(with_log);
+    NEWER.set(with_log);
+    if with_log {
+        LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(Log::filed));
+        // Its own file too: 0.2.8 knows only that one.
+        file();
+    } else {
+        remove_empty();
     }
 }
 
@@ -235,22 +271,27 @@ pub(super) fn chunk_load(dim: usize, chunk: Column, data: &Compound) {
 }
 
 /// A world save begins: the file goes with the time it writes too.
-pub(super) fn world_save_start(now: i64) {
+pub(crate) fn world_save_start(now: i64) {
     let times = WORLD_TIMES.get().save_starts(now);
-    if WORLD_TIMES.replace(times) != times && FILED.get() {
+    if WORLD_TIMES.replace(times) != times && (FILED.get() || NEWER.get()) {
         file();
     }
 }
 
 /// A world save ended.
-pub(super) fn world_saved(flushed: bool) {
+pub(crate) fn world_saved(flushed: bool) {
     LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(|l| l.saved(flushed)));
     remove_empty();
 }
 
 fn remove_empty() {
-    if FILED.get()
-        && LOGS.with_borrow(|logs| logs.iter().all(Log::is_empty))
+    if !LOGS.with_borrow(|logs| logs.iter().all(Log::is_empty)) {
+        return;
+    }
+    if EMBEDDED.get() {
+        // Without this file the older one would count.
+        crate::glue::trains::railway_data::mark_unsaved();
+    } else if FILED.get()
         && FOLDER.with_borrow(|f| f.as_ref().is_some_and(|f| world_data::remove(f, FILE)))
     {
         FILED.set(false);
@@ -263,6 +304,7 @@ fn file() {
         FOLDER.with_borrow(|f| f.as_ref().is_some_and(|f| world_data::put(f, FILE, data)));
     if written {
         FILED.set(true);
+        NEWER.set(false);
         LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(Log::filed));
     }
 }
@@ -279,6 +321,7 @@ fn to_nbt(logs: &[Log<Block, Compound>]) -> Compound {
         ])))
     });
     Compound::from([
+        (SERIAL.into(), Tag::Long(super::kept::new_id())),
         (TIMES.into(), Tag::LongArray(WORLD_TIMES.get().0.to_vec())),
         (LEVELS.into(), Tag::List(levels.collect())),
     ])
@@ -378,15 +421,62 @@ fn column_from_nbt(c: &Compound) -> Option<(Column, Left<Block, Compound>)> {
 }
 
 /// The world opened, before any of its columns: what the last game left.
-pub(super) fn world_opened(host: &dyn ServerHost) {
+pub(crate) fn world_opened(host: &dyn ServerHost) {
     let overworld = host.level("minecraft:overworld");
     let now = overworld.and_then(|l| l.game_time(host));
     WORLD_TIMES.set(Times::opened(now.unwrap_or(0)));
     let folder = world_data::folder(host);
-    let data = folder.as_deref().and_then(|f| read_back(f, now));
+    let filed = folder.as_deref().and_then(|f| read_back(f, now));
+    FILED.set(filed.is_some());
     FOLDER.set(folder);
-    FILED.set(data.is_some());
-    let Some(Tag::List(levels)) = data.as_ref().and_then(|d| d.get(&LEVELS.into())) else {
+    // One that can't be read is told of as the railway opens.
+    let railway = crate::glue::trains::railway_data::peek(host).unwrap_or_default();
+    let embedded = match railway.get(&IN_RAILWAY.into()) {
+        Some(Tag::Compound(log)) if goes_with(log, now) => Some(log),
+        _ => None,
+    };
+    EMBEDDED.set(embedded.is_some());
+    let filed_first = filed.as_ref().map(serial) >= embedded.map(serial);
+    NEWER.set(!filed_first);
+    let data = if filed_first {
+        filed.as_ref()
+    } else {
+        embedded
+    };
+    if let Some(data) = data {
+        read_levels(data);
+    }
+    for (dim, columns) in crate::glue::trains::changes::world_opened(host, &railway) {
+        with_log(dim, |l| columns.into_iter().for_each(|c| l.expect(c)));
+    }
+}
+
+/// A higher number for a later log; one without it is as late as its last change.
+fn serial(data: &Compound) -> i64 {
+    if let Some(Tag::Long(n)) = data.get(&SERIAL.into()) {
+        super::kept::known(*n);
+        return *n;
+    }
+    let Some(Tag::List(levels)) = data.get(&LEVELS.into()) else {
+        return 0;
+    };
+    let columns = levels.iter().filter_map(|t| match t {
+        Tag::Compound(t) => t.get(&COLUMNS.into()),
+        _ => None,
+    });
+    let columns = columns.flat_map(|t| match t {
+        Tag::List(l) => l.as_slice(),
+        _ => &[],
+    });
+    let last = columns.filter_map(|c| match c {
+        Tag::Compound(c) => Some(column_from_nbt(c)?.1.last()),
+        _ => None,
+    });
+    last.max().unwrap_or(0)
+}
+
+fn read_levels(data: &Compound) {
+    let Some(Tag::List(levels)) = data.get(&LEVELS.into()) else {
         return;
     };
     for t in levels {
@@ -422,16 +512,21 @@ fn read_back(dir: &Path, now: Option<i64>) -> Option<Compound> {
         world_data::put_aside(dir, FILE);
         None
     })?;
-    let times = match data.get(&TIMES.into()) {
-        Some(Tag::LongArray(t)) => t.as_slice().try_into().ok().map(Times),
-        _ => None,
-    };
-    if times.zip(now).is_some_and(|(t, now)| t.fits(now)) {
+    if goes_with(&data, now) {
         return Some(data);
     }
     log::warn!("create: the world went on without {FILE}, so it is left out");
     world_data::remove(dir, FILE);
     None
+}
+
+/// Whether the log in `data` is the world's as it was saved at `now`.
+fn goes_with(data: &Compound, now: Option<i64>) -> bool {
+    let times = match data.get(&TIMES.into()) {
+        Some(Tag::LongArray(t)) => t.as_slice().try_into().ok().map(Times),
+        _ => None,
+    };
+    times.zip(now).is_some_and(|(t, now)| t.fits(now))
 }
 
 /// Whether column `chunk` of level `dim` is yet to be brought up to the log: the mod reads it once
@@ -441,8 +536,9 @@ pub(crate) fn awaited(dim: usize, chunk: Column) -> bool {
 }
 
 /// As level `lv`'s first turn begins: each column of the log that is torn from another on disk
-/// is brought up to it, then all are read.
-pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
+/// is brought up to it, then all are read. Blocks a train took that the log says nothing of, as an
+/// older version left them, go in the same write.
+pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let unread = with_log(dim, |l| l.unread());
     if unread.is_empty() {
@@ -456,15 +552,51 @@ pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
             there.push((c, persist::read(lv, c)));
         }
     }
-    let on_disk: BTreeMap<_, _> = there.iter().map(|(c, data)| (*c, name_of(data))).collect();
+    let on_disk: BTreeMap<_, _> = there
+        .iter()
+        .map(|(c, data)| {
+            let by_trains = with_log(dim, |l| l.last_by_trains(*c, super::kept::named(data)));
+            (*c, name_of(data).max(by_trains))
+        })
+        .collect();
     let (torn, left_out) = with_log(dim, |l| l.compare(&on_disk));
+    let has: BTreeMap<Column, BTreeSet<i64>> = there
+        .iter()
+        .map(|(c, data)| {
+            let brought = torn.get(c).into_iter().flat_map(|left| &left.names);
+            let named = super::kept::named(data).iter().copied();
+            (*c, named.chain(brought.map(|n| n.1)).collect())
+        })
+        .collect();
+    let mut cells: BTreeMap<Column, BTreeMap<[i32; 3], Block>> = BTreeMap::new();
+    for (c, left) in &torn {
+        let blocks = left.cells.iter().map(|(p, (_, block))| (*p, block.clone()));
+        cells.insert(*c, blocks.collect());
+    }
+    let left_by_trains = {
+        let state = |p: [i32; 3]| match cells.get(&column(p)).and_then(|c| c.get(&p)) {
+            Some(block) => unnum(state_of_text(&*lv.host, &block.state)?),
+            None => lv.block_state(p),
+        };
+        let logged = |p: [i32; 3]| Some(torn.get(&column(p))?.cells.get(&p)?.0);
+        crate::glue::trains::changes::recover(lv, &has, state, logged)
+    };
+    for (p, state) in &left_by_trains.cleared {
+        if let Some(state) = text(lv, num(*state)) {
+            let block = Block { state, data: None };
+            cells.entry(column(*p)).or_default().insert(*p, block);
+        }
+    }
+    let taken: Vec<[i32; 3]> = left_by_trains.cleared.iter().map(|c| c.0).collect();
     let names = torn.values().flat_map(|left| &left.names);
     let waited: BTreeSet<i64> = names.map(|n| -n.1).filter(|id| *id > 0).collect();
     for (c, data) in &mut there {
         let c = *c;
         let mut changed = super::kept::landed_since(data, &waited);
+        if let Some(cells) = cells.get(&c) {
+            bring_up(lv, cells);
+        }
         if let Some(left) = torn.get(&c) {
-            bring_up(lv, left);
             if let Some((_, rest)) = &left.rest {
                 for key in REST {
                     let own = rest.get(&key.into()).cloned();
@@ -476,6 +608,9 @@ pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
             data.insert(CHANGED.into(), Tag::Long(left.last()));
             with_log(dim, |l| l.came(c, left.last()));
             changed = true;
+        }
+        if left_by_trains.lacking.contains(&c) {
+            changed |= super::actors::glue_taken(data, &taken);
         }
         if changed {
             if let Some(key) = column_key()
@@ -494,6 +629,7 @@ pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
     for (c, _) in there {
         crate::glue::column_came(lv, c);
     }
+    crate::glue::trains::changes::put_back(dim);
 }
 
 /// Whether a structure moves on the anchor that has `data`.
@@ -502,16 +638,16 @@ fn moves(data: &Compound) -> bool {
     keys.any(|(_, key)| data.contains_key(&(*key).into()))
 }
 
-/// The blocks of `left` as they were then, with what they held. Nothing drops and no neighbour
+/// The blocks `cells` as they were then, with what they held. Nothing drops and no neighbour
 /// hears of it: the game goes on from a column it might have written. A block that was there turns
 /// as the column says, as what drives it does, and any other as one just placed.
-fn bring_up(lv: &mut ServerLevel<'_>, left: &Left<Block, Compound>) {
+fn bring_up(lv: &mut ServerLevel<'_>, cells: &BTreeMap<[i32; 3], Block>) {
     let flags = UPDATE_CLIENTS
         | BlockUpdateFlags::KNOWN_SHAPE
         | BlockUpdateFlags::MOVE_BY_PISTON
         | BlockUpdateFlags::SUPPRESS_DROPS
         | BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
-    for (p, (_, block)) in &left.cells {
+    for (p, block) in cells {
         let Some(state) = state_of_text(&*lv.host, &block.state) else {
             crate::create_log!("[create] no block {} for {p:?}", block.state);
             continue;
