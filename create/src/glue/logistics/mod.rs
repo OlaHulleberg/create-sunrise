@@ -47,6 +47,7 @@ pub(crate) mod amount;
 pub mod arms;
 mod belt;
 mod belt_collision;
+pub(crate) mod belt_inputs;
 pub(crate) mod carried;
 mod casing;
 pub(crate) mod chute;
