@@ -17249,3 +17249,28 @@ saves. Not played: a train in the End, a world left by a crash of the computer i
 
 Not played: `notify_source_changed` inside one of Create's own writes (unit test, no hook gets there), a contraption landing, a
 piston or a schematic print in the tick a column loads, an addon's hinges, more than 4,000 belts.
+
+## Lost or refused without a word: #1430, #1356, #1276, #1361, #1274 (branch `fix/refused-silently`), in game on Dev `814d486`
+
+Survival, 20 health, single player (SP) and a server with one joined client. "Main" is `6d32030d`.
+
+- **Recipe files** (#1430), a data pack of 11 recipes made on spouts, basins and a sequenced assembly: all 11 made, in both modes;
+  main made 2 (SP; not played on a server). A typed fluid without `amount`, `fluid_tag`, item objects (`{"item"}`, `{"tag"}`),
+  `neoforge:compound` and, in filling recipes, `neoforge:components` are read. The log names the three files written wrongly with a line each
+  and the two that only lack an item in one line; a file whose `neoforge:mod_loaded` condition isn't met isn't named. Create's own
+  recipes: none left out.
+- **A package of nine shulker boxes of books** (#1356), 9 MB and 4 MB: depot, chute, belt, two frogports with a chain between
+  them, and a player joining beside each. As an entity on main the 9 MB one is never sent (`FrameTooLarge`), now it is seen.
+  In the hand the 4 MB one disconnected the player on main, who couldn't join again; now it isn't taken and the player is told why.
+- **Fluids with data** (#1276), a throwaway mod's: 16 spouts of 31,000 bytes each on a piston, and a player who joins: on main
+  the chunk is missing for them (`could not be encoded for streaming`), now it is there and every spout lands whole. A fluid
+  nested 500 deep isn't taken, with a line in the log; one nested 470 deep is there after a reopen, and so is the rest of its chunk.
+- **`load_chunk`** (#1274), a throwaway mod calling it from a block change by command, both level ticks, the server tick, a block
+  broken by hand and an item use, for chunks never made and ones on disk; the change first tried for #1262, put back; and
+  Create's own calls: track laid and broken at a portal whose other side isn't loaded, a train with a rider through it, a
+  chain conveyor broken with its far end not loaded, a piston's platform landing in a chunk that isn't. The player stayed, at 20 health.
+- **Tests** shown to fail without their fix: nozzle, recipe forms (2), the package's entity data and its limit, nested
+  fluids, the bound on fluids, a moving structure's fluids.
+
+Not played: the nozzle (#1361, its chunk border can't be reached in game; unit test), more than 4,096 fluids (unit test), a gantry
+(its landing is the piston's code), `-0.0` in a fluid.
