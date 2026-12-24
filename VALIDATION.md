@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon filter slots when a contraption lands (branch `fix/addon-slot-landing`), in game on Dev `814d486`
+
+An addon block's filter item was lost when a moving structure landed on another block of the same addon block, and when
+the block that held it had nowhere to land. Now it drops, as a basin's does. Java loses it when the block has nowhere to
+land (by reading); dropping it is deliberate.
+
+Replayed with a throwaway addon on a Mechanical Bearing, Mechanical Piston, Gantry Carriage, Rope Pulley, cart
+contraption and train, each landing on another of the block and against bedrock, in single player and on a dedicated
+server with a joined client. The player stood by in creative or spectator. On the server it was killed (`kill -9`) and
+opened again during the ride, except the cart's, which was before it. Without the change the filter item of the block
+landed on was gone on all six in single player; with it all seven filter items of each scene were there once afterwards,
+none lost and none doubled. After the kill the bearing let go at another angle, so there it met neither block; without a
+kill it did, and nothing was lost.
+`a_slot_landed_on_by_its_own_block_drops_its_filter` covers both cases.
+
+Not played: an addon's callback panicking during a landing. The fuzzer was not run against a server.
+
 ## Addon API: filter slots on addon blocks (branch `feat/addon-filter-slot`), in game on Dev `814d486`
 
 Played with a throwaway addon (`slotprobe`, in `/work/.tmp/opencode/filter-slot-probe`) in single-player creative and
