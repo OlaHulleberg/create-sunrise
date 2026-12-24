@@ -11,15 +11,16 @@ use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
 use crate::platform::HostBlockStates;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityTypeKey,
-    BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound, Registrar,
-    RegistrationContext, Tag,
+    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
+    BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound,
+    Registrar, RegistrationContext, Tag,
 };
 use create_engine::Block;
 use create_engine::client::{self, Draw, Model};
 use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
 use create_engine::pos::checked_add;
 use create_engine::world::keeps_state;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// The type's id: every Create block the world keeps state for.
@@ -505,10 +506,12 @@ pub(crate) fn read_entity(
     w.restore_chain_signal(dim, pos, signal);
     // BeltBlockEntity.read restores Controller/Index/Length before initialize.
     // Register the saved kinetic part before asking restore_state to read it.
-    if !moved
-        && let Some(Tag::Compound(belt)) = data.get(&BELT_STATE.into())
-        && let Some(segment) = belt_segment_from_nbt(belt)
-    {
+    let segment = match data.get(&BELT_STATE.into()) {
+        Some(Tag::Compound(belt)) => belt_segment_from_nbt(belt),
+        _ => None,
+    };
+    w.belt_record_read(dim, pos, segment);
+    if !moved && let Some(segment) = segment {
         w.restore_belt_segment(dim, pos, segment);
     }
     if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
@@ -845,7 +848,7 @@ pub(crate) fn network_key(k: &str) -> bool {
 const SAVED_ENTITY: &str = "0";
 
 /// The block entity's `KineticState` compound.
-fn saved_kinetics_to_nbt(saved: SavedKineticState) -> Compound {
+pub(super) fn saved_kinetics_to_nbt(saved: SavedKineticState) -> Compound {
     Compound::from([(SAVED_ENTITY.into(), Tag::Compound(saved_to_nbt(saved)))])
 }
 
@@ -901,6 +904,8 @@ pub(crate) fn restore_addon_state(
                     _ => None,
                 };
                 w.dims[dim].kinetics.restore_addon_part(pos, part);
+                // Its block entity is another mod's: other data it loads isn't told here.
+                w.data_given(dim, pos);
             }
         }
         SavedKinetics::TwoParts => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
@@ -1073,7 +1078,13 @@ pub(crate) fn write_addon_fields(dim: usize, pos: [i32; 3], tag: &mut Compound) 
     }
 }
 
+/// The block entities that came into a level, each with what it holds.
+type Came = HashMap<[i32; 3], (BlockEntityRef, Compound)>;
+
 thread_local! {
+    /// Those that came since their level's last publication, by level: what the engine gives back
+    /// as it read it is not written to them again.
+    static CAME: std::cell::RefCell<Vec<Came>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Parts whose keys are written again at their level's next publication.
     static REPUBLISH: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1391,7 +1402,7 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
             lv.write_entity_field(pos, "HandleState", handle_to_nbt(saved));
         }
     }
-    let changed = with_world(|w| w.dims[dim].kinetics.take_saved_changes()).unwrap_or_default();
+    let changed = with_world(|w| w.take_kinetic_changes(dim)).unwrap_or_default();
     for pos in changed {
         if states::any_alias() && !alias_entity_kept(lv, pos, lv.host.block_entity(lv.level, pos)) {
             continue;
@@ -1410,6 +1421,35 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
             }
         }
     }
+    CAME.with_borrow_mut(|c| {
+        if let Some(c) = c.get_mut(dim) {
+            *c = HashMap::new();
+        }
+    });
+}
+
+/// `f` of what the block entity `entity` at `pos` of level `dim` holds, if it came in since the
+/// level's last publication and nothing of it changed.
+fn with_came<R>(
+    dim: usize,
+    pos: [i32; 3],
+    entity: BlockEntityRef,
+    f: impl FnOnce(&Compound) -> R,
+) -> Option<R> {
+    CAME.with_borrow(|c| {
+        let (came, data) = c.get(dim)?.get(&pos)?;
+        (*came == entity).then(|| f(data))
+    })
+}
+
+/// The world closed.
+pub(crate) fn clear() {
+    CAME.with_borrow_mut(Vec::clear);
+}
+
+/// The block entity at `pos` of level `dim` does not hold what it came with any more.
+fn changed_since(dim: usize, pos: [i32; 3]) {
+    CAME.with_borrow_mut(|c| c.get_mut(dim).and_then(|c| c.remove(&pos)));
 }
 
 /// `KineticBlockEntity.write` and its subclasses' of the block at `pos` of level `dim`, from the
@@ -1503,10 +1543,12 @@ fn show_sequencer_states(lv: &mut ServerLevel<'_>, writes: Vec<([i32; 3], u8)>) 
 
 /// The speeds a block entity shows now.
 fn current_speeds(lv: &ServerLevel<'_>, pos: [i32; 3]) -> [f32; 2] {
-    lv.host
-        .block_entity(lv.level, pos)
-        .and_then(|e| e.data(&*lv.host))
-        .map_or([0.0; 2], |d| speeds_of(&d))
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return [0.0; 2];
+    };
+    with_came(lv.dim, pos, entity, speeds_of)
+        .or_else(|| entity.data(&*lv.host).map(|d| speeds_of(&d)))
+        .unwrap_or_default()
 }
 
 /// The speeds in a block entity's data, as a client draws them: 0 while the client's tick rate
@@ -1578,7 +1620,15 @@ fn set_speeds(
     let Some(entity) = entity else {
         return;
     };
-    let data = speed_fields(lv.dim, pos, speeds.unwrap_or_default(), first);
+    let speeds = speeds.unwrap_or_default();
+    if with_came(lv.dim, pos, entity, |d| {
+        shows(d, lv.dim, pos, speeds, first)
+    }) == Some(true)
+    {
+        return;
+    }
+    changed_since(lv.dim, pos);
+    let data = speed_fields(lv.dim, pos, speeds, first);
     let _ = entity.merge_data(&mut *lv.host, data);
 }
 
@@ -1635,6 +1685,24 @@ fn speed_fields(
     let source = with_world(|w| w.dims[dim].kinetics.source_facing(pos)).flatten();
     data.insert(SOURCE_FACE.into(), Tag::Int(source.map_or(-1, Dir::index)));
     data
+}
+
+/// Whether `data` holds what [`speed_fields`] would put there.
+fn shows(
+    data: &Compound,
+    dim: usize,
+    pos: [i32; 3],
+    [a, b]: [f32; 2],
+    first: Option<(f32, bool)>,
+) -> bool {
+    let is = |tag: Option<&Tag>, v: f32| matches!(tag, Some(Tag::Float(b)) if *b == v.to_bits());
+    let get = |key: &str| data.get(&key.into());
+    let source = || with_world(|w| w.dims[dim].kinetics.source_facing(pos)).flatten();
+    matches!(get(SPEEDS), Some(Tag::List(l)) if l.len() == 2 && is(l.first(), a) && is(l.get(1), b))
+        && first.is_none_or(|(theory, over)| {
+            is(get(THEORY), theory) && get(OVER) == Some(&Tag::Byte(i8::from(over)))
+        })
+        && get(SOURCE_FACE) == Some(&Tag::Int(source().map_or(-1, Dir::index)))
 }
 
 /// `/tick freeze` and its end in level `lv`: every block entity with a turning part gets a new
@@ -1743,10 +1811,26 @@ pub(crate) fn entity_came(
         return;
     }
     super::ensure_column(host, &dimension, chunk);
-    let data = entity.data(&*host).unwrap_or_default();
+    let data = super::entity_data::data_of(&*host, dim, pos, entity).unwrap_or_default();
     let block = with_world(|w| read_entity(w, dim, pos, state, &data)).flatten();
+    if block.is_some() {
+        CAME.with_borrow_mut(|c| {
+            if c.len() <= dim {
+                c.resize_with(dim + 1, HashMap::new);
+            }
+            c[dim].insert(pos, (entity, data));
+        });
+    }
     if block == Some(Block::SequencedGearshift) {
         super::sequencer::loaded(&*host, dim, pos, entity);
+    }
+}
+
+/// The block entity at `pos` of `level` loads other data, as `/data` has it do.
+pub(crate) fn data_loaded(level: crate::platform::LevelRef, pos: [i32; 3]) {
+    if let Some(dim) = super::world::level_of(level) {
+        changed_since(dim, pos);
+        super::world::try_with_world_mut(|w| w.data_given(dim, pos));
     }
 }
 
@@ -2918,6 +3002,62 @@ mod saved_state_tests {
                     assert!(!has(other, super::SPEEDS));
                     assert!(!has(other, super::SAVED_KINETICS));
                     assert_eq!(s.entity_data[&other].len(), 1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_loaded_part_is_written_only_where_it_differs_from_what_it_holds() {
+        use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::a_loaded_part_is_written_only_where_it_differs_from_what_it_holds",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(SHAFT_X, 0)], |_| {});
+                let at = [0, 64, 0];
+                s.place(at, SHAFT_X);
+                s.stand_entity(at);
+                with_test_world(world, || {
+                    s.entity_data.insert(at, Compound::new());
+                    let comes = |s: &mut TestServer| {
+                        with_world(|w| w.dims[0] = Default::default());
+                        let lv = s.level();
+                        let entity = lv.host.block_entity(lv.level, at).unwrap();
+                        super::entity_came(&mut *lv.host, entity);
+                    };
+                    let writes = |s: &mut TestServer| {
+                        super::set_speeds(&mut s.level(), at, Some([0.0; 2]), Some((0.0, false)));
+                        super::publish_saved(&mut s.level());
+                    };
+                    comes(&mut s);
+                    writes(&mut s);
+                    let whole = s.entity_data[&at].clone();
+                    assert!(whole.contains_key(&super::SPEEDS.into()));
+                    assert!(whole.contains_key(&super::SAVED_KINETICS.into()));
+
+                    // Emptied behind the mod's back, it stays so: nothing was written.
+                    comes(&mut s);
+                    s.entity_data.insert(at, Compound::new());
+                    writes(&mut s);
+                    assert_eq!(s.entity_data[&at], Compound::new());
+
+                    // What it holds is another thing by then, or was another from the start.
+                    s.entity_data.insert(at, whole.clone());
+                    comes(&mut s);
+                    s.entity_data.insert(at, Compound::new());
+                    let level = s.level().level;
+                    super::data_loaded(level, at);
+                    writes(&mut s);
+                    assert_eq!(s.entity_data[&at], whole);
+                    let mut older = whole.clone();
+                    older.insert(super::THEORY.into(), Tag::Float(8f32.to_bits()));
+                    s.entity_data.insert(at, older);
+                    comes(&mut s);
+                    writes(&mut s);
+                    assert_eq!(s.entity_data[&at], whole);
                 });
             },
         );

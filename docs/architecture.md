@@ -103,6 +103,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    entities). The game runs commands and functions before it tells of a column that came, so the data is
    also taken as the tick starts, before a player's command and as a block breaks (`entity_data::arrive`,
    `arrive_at`), and a block that goes with data not read yet goes by that data (`entity_data::leaving`).
+   What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
+   place in its chain are written only where they differ from what was read (`kinetics::CAME`,
+   `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge
+   (`kinetics::data_loaded`).
    A belt cut where the rest of it isn't loaded is kept in the column's attachment, and that rest breaks once its column is there
    (`cut_belts_came`). Where a chain of mechanical crafters was cut is kept in `crafter_cuts.nbt` in the world's folder, so that the
    rest is thrown out as soon as its own column comes (`cut_chains_came`). Accepted value settings and handle interactions run the same publication and column
