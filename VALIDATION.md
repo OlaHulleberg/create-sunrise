@@ -16909,3 +16909,32 @@ on the ground.
 
 Not covered: a hopper that moves items between a block a train took or gave back and one in another chunk, between two
 saves. Not played: a train in the End, a world left by a crash of the computer instead of the game.
+
+**The railway's file with many trains** (#1358, #1425, against main `b158cf3d`). Release build, dedicated server with a joined client, on a
+machine that others kept busy (load 7 to 16 on 14 cores): the totals are noisy, how they split up is steady.
+
+- **Assembling and taking apart**, 120 times in each world, some of the trains running and docking on schedules (10, 100 and 400 trains;
+  120, 1,200 and 4,800 tracks; 10, 100 and 400 signals). Median ms on main and now: 14 and 6 at 10 trains, 54 and 10 at 100 (34 and 11 in a
+  second run), 144 and 32 at 400. The slowest 5% at 100 trains: 102 and 22. Main spent most of it on building and encoding every train again;
+  packing (2 ms) and the disk (1 ms) are the same as before. The file is 5, 30 and 110 kB.
+- **How often:** trains that run and dock on schedules wrote the file 0 times in 60 s in each world. Only assembling, taking apart and world saves write it.
+- **The same file:** 2,796 times the game compared what it wrote with all of it encoded afresh, in a build made for that: no difference.
+- **Killed with `kill -9`**, survival, 20 health, no resistance, each block, item and mB counted: 68 rounds in single player and 68 on a server
+  with a joined client, at a write of `railway.nbt`, `structures.nbt`, a region or `level.dat` or at random, 18 of each killed twice more while
+  the world opened; a train whose cargo changes under it, a player building where a train stood, two trains made over and over (12 of
+  each in the build that also compares the file). All whole.
+- **Worlds killed with 0.2.7 and 0.2.8:** 24 worlds, 96 openings, half of them killed twice while opening or after a save there, a quarter
+  opened by the old version in between. All whole; 12 openings and replays were marked wrong for wildflowers, moss carpet, a mushroom
+  or wheat lying about, which no train carried. An earlier build of this change lost cargo in one such world, 7 of 7 times: a column named a change
+  before an earlier one had landed there. Cured, with a test; that world is whole 30 of 30 times, and all rounds above are from after the cure.
+- **A big tank torn by a crash:** the world that came back with 80,000 of 123,456 mB has all of it now (2 of 2), as has one of 0.2.8 (2 of 2).
+- **`railway.nbt` unwritable while a train is assembled, then a crash:** main loses the train; it stays blocks now, 4 of 4 in each mode. The player is
+  told nothing, the server's log says why.
+- **Normal play for ten minutes**, three trains that dock, are taken apart and put together: 355 trips in single player and 947 on the server, whole, also
+  opened again. Nothing is written while the world idles or a train stands.
+- **Trains on one spot:** a tick took 127, 547 and 3,364 ms on main with 250, 500 and 1,000 of them, and 89, 242 and 1,263 ms now (load 14 to 19 for main and
+  11 to 13 now; a calmer run of main gave 114, 531 and 3,070). 2,000 took 20 s in that run and still take 7.3 s. Each train looks at everything around it, so it grows with the square.
+
+Not played: pistons, bearings, gantries, elevators and carts with players or mobs beside them, though what a structure no longer asks
+about (the stand-ins of others) goes for them too and has no test of its own; the times in single player, a slow disk or a full one, a big tank on a train across more than two chunks, a `railway.nbt` that
+can't be read (it is never written then, so a train assembled there is lost in a crash, as on main).

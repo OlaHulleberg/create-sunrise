@@ -21,6 +21,10 @@ use create_engine::world::CreateWorld;
 
 /// A train's schedule.
 pub(super) const SCHEDULE: &str = "schedule2";
+/// Its carriages' blocks.
+pub(super) const CARS: &str = "cars";
+/// What its carriages carry (`cargo`).
+pub(super) const CARGO: &str = "cargo";
 /// Which carriages have conducting blocks, by the end they drive from.
 const BLOCK_CONDUCTORS: &str = "block_conductors";
 
@@ -40,202 +44,196 @@ pub fn trains_to_nbt(
     riders: &mut dyn FnMut(u32) -> Riders,
     cargo: &dyn Fn(&TrainOnTrack) -> Option<Tag>,
 ) -> Tag {
+    let trains = all.iter().filter_map(|t| {
+        let mut c = train_to_nbt(t, || riders(t.id))?;
+        if let Some(cargo) = cargo(t) {
+            c.insert(CARGO.into(), cargo);
+        }
+        c.insert(CARS.into(), cars_to_nbt(host, &t.cars));
+        Some(Tag::Compound(c))
+    });
+    Tag::List(trains.collect())
+}
+
+/// Each carriage's blocks.
+pub(super) fn cars_to_nbt(host: &dyn Host, cars: &[Vec<([i32; 3], u32)>]) -> Tag {
+    let cars = cars.iter().map(|car| {
+        // A block whose state this side can't name is left out.
+        let named: Vec<([i32; 3], String)> = car
+            .iter()
+            .filter_map(|(o, s)| Some((*o, super::car_text(host, *s)?)))
+            .collect();
+        let states = named.iter().map(|(_, s)| Tag::String(s.as_str().into()));
+        Tag::Compound(Compound::from([
+            (
+                "blocks".into(),
+                Tag::IntArray(named.iter().flat_map(|(o, _)| *o).collect()),
+            ),
+            ("states".into(), Tag::List(states.collect())),
+        ]))
+    });
+    Tag::List(cars.collect())
+}
+
+/// A train as [`trains_to_nbt`] saves it, but for its blocks ([`CARS`]) and what they hold
+/// ([`CARGO`]).
+pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) -> Option<Compound> {
     let f = |v: f64| (v as f32).to_bits() as i32;
-    Tag::List(
-        all.iter()
-            .filter_map(|t| {
-                // Levels are named by id (their index changes between runs). After each point's
-                // two nodes come the station it stands at and the one it navigates to (-1: none).
-                let mut palette = Palette::default();
-                let mut dims: Vec<i32> = Vec::with_capacity(t.train.placed.len() * 2 + 2);
-                for p in &t.train.placed {
-                    dims.push(palette.index(p.from.dim)?);
-                    dims.push(palette.index(p.to.dim)?);
-                }
-                for station in [t.train.at_station, t.train.nav.as_ref().map(|n| n.station)] {
-                    dims.push(match station {
-                        Some(s) => palette.index(s.dim)?,
-                        None => -1,
-                    });
-                }
-                // `Pivot` of each `DimensionalCarriageEntity`: the carriage, the level and the
-                // portal's node it crosses by there.
-                let mut pivots = Vec::new();
-                for (car, d) in (0..)
-                    .zip(&t.train.presence)
-                    .flat_map(|(car, l)| l.iter().map(move |d| (car, d)))
-                {
-                    if let Some(pivot) = d.pivot {
-                        pivots.extend([car, palette.index(d.dim)?]);
-                        pivots.extend(pivot.at.map(f));
-                    }
-                }
-                let mut c = Compound::new();
-                if t.key != 0 {
-                    c.insert("key".into(), Tag::IntArray(key_to_ints(t.key).to_vec()));
-                }
-                if !pivots.is_empty() {
-                    c.insert("pivots".into(), Tag::IntArray(pivots));
-                }
-                c.insert(
-                    "points".into(),
-                    Tag::IntArray(
-                        t.train
-                            .placed
-                            .iter()
-                            .flat_map(|p| {
-                                let mut v = Vec::with_capacity(10);
-                                v.extend(p.from.key);
-                                v.extend(p.to.key);
-                                v.push(f(p.position));
-                                v.extend(p.at.map(f));
-                                v
-                            })
-                            .collect(),
-                    ),
-                );
-                c.insert(
-                    "bogeys".into(),
-                    Tag::IntArray(
-                        t.train
-                            .bogeys
-                            .iter()
-                            .map(|b| i32::from(b.size == BogeySize::Large))
-                            .collect(),
-                    ),
-                );
-                // Other mods' bogeys (`CarriageBogey.write`: its block and `BogeyData`), each
-                // with its place among the bogeys, its style as read, its block's state as
-                // assembled and its geometry, kept whether its mod is here or not.
-                let addons = addon_bogeys_to_nbt(&t.train.bogeys);
-                if !addons.is_empty() {
-                    c.insert("addon_bogeys".into(), Tag::List(addons));
-                }
-                c.insert(
-                    "carriages".into(),
-                    Tag::IntArray(
-                        t.train
-                            .carriages
-                            .iter()
-                            .flat_map(|s| [s.first as i32, i32::from(s.two), s.bogey_spacing])
-                            .collect(),
-                    ),
-                );
-                c.insert("spacing".into(), Tag::IntArray(t.train.spacing.clone()));
-                let motion = SavedMotion {
-                    speed: t.train.speed,
-                    double_ended: t.train.double_ended,
-                    heading: t.heading,
-                    at_station: t.train.at_station.map(|p| p.pos),
-                    nav: t.train.nav.as_ref().map(|n| n.station.pos),
-                    behind: t.train.nav.as_ref().is_some_and(|n| n.behind),
-                    throttle: t.train.throttle,
-                };
-                c.insert("motion".into(), Tag::IntArray(motion.encode()));
-                // `AnnounceArrival`.
-                if t.train.announce != Announce::No {
-                    c.insert("announce".into(), Tag::Byte(1));
-                }
-                c.insert("dimensions".into(), palette.names());
-                c.insert("dims".into(), Tag::IntArray(dims));
-                // `Derailed`.
-                if t.train.derailed {
-                    c.insert("derailed".into(), Tag::Byte(1));
-                    // `Train.write` saves the graph (`Graph` null once crashed); the port saves
-                    // whether it crashed.
-                    c.insert("crashed".into(), Tag::Byte(i8::from(t.train.crashed)));
-                }
-                if !t.name.is_empty() {
-                    c.insert("name".into(), Tag::String(t.name.as_str().into()));
-                }
-                c.insert("icon".into(), Tag::Int(i32::from(t.icon)));
-                riders_to_nbt(&mut c, &riders(t.id));
-                // `FrontConductor` and `BackConductor` of each carriage, as bit 0 and bit 1, and
-                // `CarriageContraption`'s `FrontBlazeConductor` and `BackBlazeConductor`.
-                for (key, of) in [
-                    ("conductors", &t.conductors),
-                    (BLOCK_CONDUCTORS, &t.block_conductors),
-                ] {
-                    let bits = of
+    // Levels are named by id (their index changes between runs). After each point's
+    // two nodes come the station it stands at and the one it navigates to (-1: none).
+    let mut palette = Palette::default();
+    let mut dims: Vec<i32> = Vec::with_capacity(t.train.placed.len() * 2 + 2);
+    for p in &t.train.placed {
+        dims.push(palette.index(p.from.dim)?);
+        dims.push(palette.index(p.to.dim)?);
+    }
+    for station in [t.train.at_station, t.train.nav.as_ref().map(|n| n.station)] {
+        dims.push(match station {
+            Some(s) => palette.index(s.dim)?,
+            None => -1,
+        });
+    }
+    // `Pivot` of each `DimensionalCarriageEntity`: the carriage, the level and the
+    // portal's node it crosses by there.
+    let mut pivots = Vec::new();
+    for (car, d) in (0..)
+        .zip(&t.train.presence)
+        .flat_map(|(car, l)| l.iter().map(move |d| (car, d)))
+    {
+        if let Some(pivot) = d.pivot {
+            pivots.extend([car, palette.index(d.dim)?]);
+            pivots.extend(pivot.at.map(f));
+        }
+    }
+    let mut c = Compound::new();
+    if t.key != 0 {
+        c.insert("key".into(), Tag::IntArray(key_to_ints(t.key).to_vec()));
+    }
+    if !pivots.is_empty() {
+        c.insert("pivots".into(), Tag::IntArray(pivots));
+    }
+    c.insert(
+        "points".into(),
+        Tag::IntArray(
+            t.train
+                .placed
+                .iter()
+                .flat_map(|p| {
+                    let mut v = Vec::with_capacity(10);
+                    v.extend(p.from.key);
+                    v.extend(p.to.key);
+                    v.push(f(p.position));
+                    v.extend(p.at.map(f));
+                    v
+                })
+                .collect(),
+        ),
+    );
+    c.insert(
+        "bogeys".into(),
+        Tag::IntArray(
+            t.train
+                .bogeys
+                .iter()
+                .map(|b| i32::from(b.size == BogeySize::Large))
+                .collect(),
+        ),
+    );
+    // Other mods' bogeys (`CarriageBogey.write`: its block and `BogeyData`), each
+    // with its place among the bogeys, its style as read, its block's state as
+    // assembled and its geometry, kept whether its mod is here or not.
+    let addons = addon_bogeys_to_nbt(&t.train.bogeys);
+    if !addons.is_empty() {
+        c.insert("addon_bogeys".into(), Tag::List(addons));
+    }
+    c.insert(
+        "carriages".into(),
+        Tag::IntArray(
+            t.train
+                .carriages
+                .iter()
+                .flat_map(|s| [s.first as i32, i32::from(s.two), s.bogey_spacing])
+                .collect(),
+        ),
+    );
+    c.insert("spacing".into(), Tag::IntArray(t.train.spacing.clone()));
+    let motion = SavedMotion {
+        speed: t.train.speed,
+        double_ended: t.train.double_ended,
+        heading: t.heading,
+        at_station: t.train.at_station.map(|p| p.pos),
+        nav: t.train.nav.as_ref().map(|n| n.station.pos),
+        behind: t.train.nav.as_ref().is_some_and(|n| n.behind),
+        throttle: t.train.throttle,
+    };
+    c.insert("motion".into(), Tag::IntArray(motion.encode()));
+    // `AnnounceArrival`.
+    if t.train.announce != Announce::No {
+        c.insert("announce".into(), Tag::Byte(1));
+    }
+    c.insert("dimensions".into(), palette.names());
+    c.insert("dims".into(), Tag::IntArray(dims));
+    // `Derailed`.
+    if t.train.derailed {
+        c.insert("derailed".into(), Tag::Byte(1));
+        // `Train.write` saves the graph (`Graph` null once crashed); the port saves
+        // whether it crashed.
+        c.insert("crashed".into(), Tag::Byte(i8::from(t.train.crashed)));
+    }
+    if !t.name.is_empty() {
+        c.insert("name".into(), Tag::String(t.name.as_str().into()));
+    }
+    c.insert("icon".into(), Tag::Int(i32::from(t.icon)));
+    riders_to_nbt(&mut c, &riders());
+    // `FrontConductor` and `BackConductor` of each carriage, as bit 0 and bit 1, and
+    // `CarriageContraption`'s `FrontBlazeConductor` and `BackBlazeConductor`.
+    for (key, of) in [
+        ("conductors", &t.conductors),
+        (BLOCK_CONDUCTORS, &t.block_conductors),
+    ] {
+        let bits = of
+            .iter()
+            .map(|[f, b]| i32::from(*f) | i32::from(*b) << 1)
+            .collect();
+        c.insert(key.into(), Tag::IntArray(bits));
+    }
+    if let Some(s) = &t.schedule {
+        c.insert(SCHEDULE.into(), Tag::Compound(schedule_to_nbt(s)));
+        c.insert(
+            "runtime".into(),
+            Tag::IntArray(vec![
+                i32::from(t.runtime.auto),
+                t.runtime.current as i32,
+                t.runtime.state as i32,
+                i32::from(t.runtime.paused),
+                // `Completed`.
+                i32::from(t.runtime.completed),
+            ]),
+        );
+        // `ConditionProgress` and `ConditionContext`: per group, the conditions met
+        // and the current one's ticks.
+        if !t.runtime.progress.is_empty() {
+            c.insert(
+                "conditions".into(),
+                Tag::IntArray(
+                    t.runtime
+                        .progress
                         .iter()
-                        .map(|[f, b]| i32::from(*f) | i32::from(*b) << 1)
-                        .collect();
-                    c.insert(key.into(), Tag::IntArray(bits));
-                }
-                // What its carriages' storage blocks hold (`cargo`).
-                if let Some(cargo) = cargo(t) {
-                    c.insert("cargo".into(), cargo);
-                }
-                c.insert(
-                    "cars".into(),
-                    Tag::List(
-                        t.cars
-                            .iter()
-                            .map(|car| {
-                                // A block whose state this side can't name is left out.
-                                let named: Vec<([i32; 3], String)> = car
-                                    .iter()
-                                    .filter_map(|(o, s)| Some((*o, super::car_text(host, *s)?)))
-                                    .collect();
-                                let mut k = Compound::new();
-                                k.insert(
-                                    "blocks".into(),
-                                    Tag::IntArray(named.iter().flat_map(|(o, _)| *o).collect()),
-                                );
-                                k.insert(
-                                    "states".into(),
-                                    Tag::List(
-                                        named
-                                            .iter()
-                                            .map(|(_, s)| Tag::String(s.as_str().into()))
-                                            .collect(),
-                                    ),
-                                );
-                                Tag::Compound(k)
-                            })
-                            .collect(),
-                    ),
-                );
-                if let Some(s) = &t.schedule {
-                    c.insert(SCHEDULE.into(), Tag::Compound(schedule_to_nbt(s)));
-                    c.insert(
-                        "runtime".into(),
-                        Tag::IntArray(vec![
-                            i32::from(t.runtime.auto),
-                            t.runtime.current as i32,
-                            t.runtime.state as i32,
-                            i32::from(t.runtime.paused),
-                            // `Completed`.
-                            i32::from(t.runtime.completed),
-                        ]),
-                    );
-                    // `ConditionProgress` and `ConditionContext`: per group, the conditions met
-                    // and the current one's ticks.
-                    if !t.runtime.progress.is_empty() {
-                        c.insert(
-                            "conditions".into(),
-                            Tag::IntArray(
-                                t.runtime
-                                    .progress
-                                    .iter()
-                                    .flat_map(|&(done, time)| [done as i32, time])
-                                    .collect(),
-                            ),
-                        );
-                    }
-                    if !t.runtime.title.is_empty() {
-                        c.insert("title".into(), Tag::String(t.runtime.title.as_str().into()));
-                    }
-                    // `TransitTimes`.
-                    c.insert(
-                        "transit".into(),
-                        Tag::IntArray(t.runtime.predictions.clone()),
-                    );
-                }
-                Some(Tag::Compound(c))
-            })
-            .collect(),
-    )
+                        .flat_map(|&(done, time)| [done as i32, time])
+                        .collect(),
+                ),
+            );
+        }
+        if !t.runtime.title.is_empty() {
+            c.insert("title".into(), Tag::String(t.runtime.title.as_str().into()));
+        }
+        // `TransitTimes`.
+        c.insert(
+            "transit".into(),
+            Tag::IntArray(t.runtime.predictions.clone()),
+        );
+    }
+    Some(c)
 }
 
 /// A ghost slot's stack as Create saves it (`ItemStack.saveOptional`: an empty compound for

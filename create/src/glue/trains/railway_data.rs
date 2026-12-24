@@ -11,14 +11,21 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use super::super::world_data::{WorldData, read_file};
+use super::super::world_data::{WorldData, encoded, read_file};
 use super::{cargo, changes, riding, saved};
 use crate::glue::contraptions::log as structures;
 use crate::platform::{Compound, Registrar, ServerHost, Tag};
+use create_engine::nbt_parts;
 use create_engine::trains::TrainOnTrack;
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::io;
+
+type Seated = HashMap<u32, saved::Riders>;
 
 const FILE: &str = "railway.nbt";
+/// The file's key for them.
+pub(super) const TRAINS: &str = "trains";
 static RAILWAY: WorldData = WorldData::new("create:railway", FILE);
 
 thread_local! {
@@ -52,6 +59,7 @@ pub fn legacy_waits(lv: &mut ServerLevel<'_>, data: &Compound) -> bool {
 pub fn forget() {
     LOADED.set(false);
     DIRTY.set(false);
+    super::encoded::forget();
 }
 
 /// A test world counts as loaded (it has no attachment to read).
@@ -176,11 +184,11 @@ fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     }) else {
         return false;
     };
-    data.insert("trains".into(), to_nbt(lv, &trains, fresh));
     super::station_map::to_nbt(&mut data);
-    changes::to_nbt(lv, &mut data);
+    changes::unnamed_to_nbt(&mut data);
     let with_log = structures::to_railway(&mut data);
-    let saved = RAILWAY.save(&*lv.host, data);
+    let raw = encode(lv, &trains, data, fresh);
+    let saved = RAILWAY.save_encoded(&*lv.host, raw);
     if saved {
         structures::railway_written(with_log);
         DIRTY.set(false);
@@ -190,13 +198,33 @@ fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     saved
 }
 
-/// `trains` as the file keeps them, with who sits on them (`Carriage.write` saves its seated mobs'
-/// data as it is now) and what they carry.
-fn to_nbt(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack], fresh: bool) -> Tag {
-    let mut riders: std::collections::HashMap<u32, saved::Riders> = trains
-        .iter()
-        .map(|t| (t.id, riding::riders_to_save(lv.host, t.id, fresh)))
-        .collect();
+/// The file: `data`, all `trains` and the changes.
+fn encode(
+    lv: &mut ServerLevel<'_>,
+    trains: &[TrainOnTrack],
+    data: Compound,
+    fresh: bool,
+) -> io::Result<Vec<u8>> {
+    let mut riders = riders(lv, trains, fresh);
+    #[cfg(test)]
+    let whole = to_nbt(lv, trains, riders.clone());
+    let mut file = encoded(&Tag::Compound(data))?;
+    let trains = super::encoded::trains(lv, trains, |id| riders.remove(&id).unwrap_or_default())?;
+    nbt_parts::insert(&mut file, TRAINS, &trains);
+    changes::encode(&*lv.host, &mut file)?;
+    #[cfg(test)]
+    tests::is_whole(lv, &file, &whole);
+    Ok(file)
+}
+
+/// Who sits on each of `trains` (`Carriage.write` saves its seated mobs' data as it is now).
+fn riders(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack], fresh: bool) -> Seated {
+    let mut on = |t: &TrainOnTrack| (t.id, riding::riders_to_save(lv.host, t.id, fresh));
+    trains.iter().map(&mut on).collect()
+}
+
+/// `trains` as the file keeps them, with who sits on them and what they carry.
+fn to_nbt(lv: &ServerLevel<'_>, trains: &[TrainOnTrack], mut riders: Seated) -> Tag {
     saved::trains_to_nbt(
         &*lv.host,
         trains,
@@ -209,7 +237,9 @@ fn to_nbt(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack], fresh: bool) -> Tag
 pub fn train_to_nbt(lv: &mut ServerLevel<'_>, id: u32) -> Option<Compound> {
     let trains = with_world(|w| w.railway.trains_to_save().to_vec())?;
     let train = trains.into_iter().find(|t| t.id == id)?;
-    match to_nbt(lv, &[train], true) {
+    let train = [train];
+    let riders = riders(lv, &train, true);
+    match to_nbt(lv, &train, riders) {
         Tag::List(mut l) => match l.pop()? {
             Tag::Compound(c) => Some(c),
             _ => None,
@@ -221,9 +251,10 @@ pub fn train_to_nbt(lv: &mut ServerLevel<'_>, id: u32) -> Option<Compound> {
 #[cfg(test)]
 pub(in crate::glue) mod tests {
     use super::super::railway::Trains;
-    use super::super::saved;
     use super::super::test_server::{TestServer, isolated_assembly};
+    use super::super::{changes, saved};
     use super::{flush, forget, legacy_waits, mark_unsaved, open, register};
+    use crate::glue::server::ServerLevel;
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::{Compound, Tag};
@@ -231,6 +262,23 @@ pub(in crate::glue) mod tests {
     use create_engine::schedule::Runtime;
     use create_engine::track::TrackShape;
     use create_engine::trains::{Railway, Train, TrainOnTrack};
+
+    /// What was put together from parts kept since earlier writes is what is there now.
+    pub(super) fn is_whole(lv: &ServerLevel<'_>, file: &[u8], trains: &Tag) {
+        let (file, _) = Tag::from_network_bytes(file, Some(u64::MAX)).unwrap();
+        let Tag::Compound(file) = file else {
+            panic!("not a compound")
+        };
+        assert!(
+            file.get(&super::TRAINS.into()) == Some(trains),
+            "a stale train"
+        );
+        let changes = file.get(&changes::CHANGES.into());
+        assert!(
+            changes == changes::to_nbt(&*lv.host).as_ref(),
+            "a stale change"
+        );
+    }
 
     fn at(x: i32) -> Place {
         Place {

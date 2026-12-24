@@ -129,7 +129,7 @@ thread_local! {
 /// slots (a depot's stack), its own data and what the engine keeps for it (`Subsystem::carry_out`:
 /// a motor's speed, a burner's fuel, a link's frequency...), a deployer's hand and mode, a tank
 /// controller's fluid, or another block entity's saved data (a furnace's items, a sign's text).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct BlockData<T = ItemStack> {
     slots: Vec<Option<T>>,
     data: Option<Compound>,
@@ -450,7 +450,8 @@ pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
     .unwrap_or(false)
 }
 
-/// The structure keyed at `key` no longer carries what its blocks at the offsets `gone` held.
+/// The structure keyed at `key` no longer carries what its blocks at the offsets `gone` held, but
+/// for the fluid of a tank with blocks that aren't.
 pub(crate) fn forget_carried(dim: usize, key: [i32; 3], gone: impl Fn([i32; 3]) -> bool) {
     let home = home(dim, key);
     STORAGE.with_borrow_mut(|m| {
@@ -460,7 +461,19 @@ pub(crate) fn forget_carried(dim: usize, key: [i32; 3], gone: impl Fn([i32; 3]) 
     });
     HELD.with_borrow_mut(|m| {
         if let Some(list) = m.get_mut(&home) {
-            list.retain(|(o, _)| !gone(*o));
+            list.retain_mut(|(o, data)| {
+                if !gone(*o) {
+                    return true;
+                }
+                let tank = data.tank.filter(|m| {
+                    create_engine::tank::blocks(*o, m.width, m.height).any(|o| !gone(o))
+                });
+                *data = BlockData {
+                    tank,
+                    ..BlockData::default()
+                };
+                tank.is_some()
+            });
         }
     });
 }
@@ -2228,10 +2241,8 @@ fn stage_held(
                 d.deployer_saved_insert(at, dp);
             }
             if let Some(m) = tank {
-                let cells = tank::blocks(o, m.width, m.height)
-                    .map(&place)
-                    .filter(|&p| free(p))
-                    .collect();
+                let cells: Vec<_> = tank::blocks(o, m.width, m.height).map(&place).collect();
+                let cells = d.tanks.whole_again(&cells, &free);
                 d.tanks.expect(tank::restore_mounted(m, at, cells), now);
             }
         }
@@ -2964,6 +2975,25 @@ fn contents_changed(dim: usize, key: [i32; 3]) {
 /// an entity last sent, it is `SyncedMountedStorage.isDirty` for that entity.
 pub(crate) fn dirty_serial(dim: usize, key: [i32; 3]) -> u64 {
     DIRTY.with_borrow(|m| m.get(&home(dim, key)).copied().unwrap_or(0))
+}
+
+/// What a contraption carried, to tell whether [`storage_to_nbt`] would still say the same.
+pub(crate) struct Load(Option<Mounted>, Option<Carrying>);
+
+impl Load {
+    pub(crate) fn of(dim: usize, key: [i32; 3]) -> Self {
+        let home = home(dim, key);
+        Self(
+            STORAGE.with_borrow(|m| m.get(&home).cloned()),
+            HELD.with_borrow(|m| m.get(&home).cloned()),
+        )
+    }
+
+    pub(crate) fn is_still(&self, dim: usize, key: [i32; 3]) -> bool {
+        let home = home(dim, key);
+        STORAGE.with_borrow(|m| m.get(&home) == self.0.as_ref())
+            && HELD.with_borrow(|m| m.get(&home) == self.1.as_ref())
+    }
 }
 
 /// The items contraption `key` carries, as a save keeps them: each storage block's offset and
@@ -7361,6 +7391,89 @@ mod tests {
             .unwrap();
             (carried, standing)
         })
+    }
+
+    /// A tank of four, `standing` of it on disk already as a crash left it and the rest landing: the
+    /// tanks there then, with what they hold.
+    fn torn_tank(standing: &[[i32; 3]]) -> Vec<([i32; 3], u8, u32)> {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::{Fluid, Multi, Part, SavedTank, Tank, blocks};
+
+        let (key, origin) = ([10, 64, 20], [15, 64, 20]);
+        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+        let tank = Multi {
+            width: 2,
+            tank: Tank {
+                fluid: Some(Fluid::Water),
+                amount: 30_000,
+            },
+            ..Multi::default()
+        };
+        let cells: Vec<[i32; 3]> = blocks(origin, 2, 1).collect();
+        let stands = |p: [i32; 3]| standing.contains(&p);
+        for &p in cells.iter().filter(|p| stands(**p)) {
+            s.place(p, FLUID_TANK);
+            let part = Part {
+                controller: origin,
+                window: true,
+                update_connectivity: false,
+            };
+            let multi = (p == origin).then_some(tank);
+            world.dims[0].tanks.restore(p, SavedTank { part, multi });
+        }
+        with_test_world(world, || {
+            let held = BlockData {
+                tank: Some(tank),
+                block: Some(Block::FluidTank),
+                ..BlockData::default()
+            };
+            HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![([0; 3], held)]));
+            let place = |o| add(origin, o);
+            let lands = |p: [i32; 3]| cells.contains(&p) && !stands(p);
+            forget_carried(0, key, |o| !lands(place(o)));
+            expect_back(&mut s.level(), key, place, lands);
+            for &p in cells.iter().filter(|p| lands(**p)) {
+                s.place(p, FLUID_TANK);
+            }
+            release_storage(&mut s.level(), key, place, lands);
+            assert!(s.dropped_items.is_empty() && s.dropped.is_empty());
+            with_world(|w| {
+                let tanks = &mut w.dims[0].tanks;
+                for &p in cells.iter().filter(|p| lands(**p)) {
+                    tanks.place(p);
+                }
+                tanks.settle_arriving(i64::MAX, |_| true);
+                for &p in &cells {
+                    tanks.tick(p);
+                }
+                assert!(tanks.arriving.is_empty());
+                assert!(cells.iter().all(|p| tanks.get(*p).is_some()));
+                let mut all: Vec<_> = tanks.multis.iter().collect();
+                all.sort_by_key(|t| *t.0);
+                all.into_iter()
+                    .map(|(p, m)| (*p, m.width, m.tank.amount))
+                    .collect()
+            })
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn a_tank_torn_by_a_crash_lands_with_all_its_fluid() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::actors::tests::a_tank_torn_by_a_crash_lands_with_all_its_fluid",
+            || {
+                let (west, east) = ([[15, 64, 20], [15, 64, 21]], [[16, 64, 20], [16, 64, 21]]);
+                for standing in [&[][..], &west, &east] {
+                    assert_eq!(
+                        torn_tank(standing),
+                        [([15, 64, 20], 2, 30_000)],
+                        "{standing:?}"
+                    );
+                }
+            },
+        );
     }
 
     #[test]
