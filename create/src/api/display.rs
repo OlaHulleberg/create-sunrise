@@ -2,9 +2,10 @@
 //!
 //! Call [`register_target`] and [`register_source`] during mod registration (`Hooks::register`) on
 //! the server (or on both sides). A block may register several sources; each source's `id` names
-//! it in the link screen and saved link data, and its `label` is shown as the source's title.
+//! it in saved link data, and the link screen shows its name in the player's language
+//! (`<namespace>.display_source.<path>`), else its `label`.
 //! Call [`notify_source_changed`] when an addon source block's displayed data changes so adjacent
-//! Create display links refresh immediately.
+//! Create display links refresh in the level's next tick.
 
 use crate::glue::addon_calls::{Id, Role};
 use crate::platform::{BlockState, LevelRef, ServerHost};
@@ -46,9 +47,11 @@ fn validate(id: &str) -> Result<(), DisplayError> {
     Ok(())
 }
 
-/// Largest row count an addon display target's stats are clamped to.
+/// Largest row count an addon display target's stats are clamped to, and the most lines taken
+/// from an addon source.
 pub const MAX_ROWS: i32 = 256;
-/// Largest column count an addon display target's stats are clamped to.
+/// Largest column count an addon display target's stats are clamped to, and the most characters
+/// taken from a line of an addon source.
 pub const MAX_COLUMNS: i32 = 1024;
 
 /// Dimensions of a display target (`DisplayTargetStats`).
@@ -139,9 +142,11 @@ pub struct SourceQuery<'a> {
 pub struct DisplaySource {
     /// Namespaced id of this source (outside `create:` and `minecraft:`).
     pub id: &'static str,
-    /// Human-readable label shown as the source's title in the display link screen.
+    /// The source's title in the display link screen for a player whose language has no
+    /// `<namespace>.display_source.<path>` (`DisplaySource.getName`).
     pub label: &'static str,
-    /// Produces the lines of text for the display target (`DisplaySource.provideText`).
+    /// Produces the lines of text for the display target (`DisplaySource.provideText`): the first
+    /// [`MAX_ROWS`] lines and [`MAX_COLUMNS`] characters of each are shown.
     pub provide_text: fn(&SourceQuery<'_>) -> Vec<String>,
 }
 
@@ -198,7 +203,8 @@ pub fn register_source(block: &str, source: DisplaySource) -> Result<(), Display
 }
 
 /// Notifies any Create display links attached to `pos` in `level` to refresh on the next tick
-/// (`DisplayLinkBlock.notifyGatherers`).
+/// (`DisplayLinkBlock.notifyGatherers`). It may be called from any server hook, also one that runs
+/// while Create changes a block.
 pub fn notify_source_changed(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
     crate::glue::display::notify_addon_source(host, level, pos);
 }

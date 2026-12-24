@@ -885,6 +885,18 @@ pub fn coloured(text: &str, rgb: u32) -> String {
     format!("{COLOUR}{:06X}{text}{END}", rgb & 0xFF_FFFF)
 }
 
+/// An addon source's `lines` as they go to the targets: at most `rows` of `columns` characters (a
+/// block's saved text has a size the game can't write past), without the marks of a coloured run.
+pub fn addon_lines(lines: Vec<String>, rows: usize, columns: usize) -> Vec<String> {
+    let text = |l: String| {
+        l.chars()
+            .filter(|c| !matches!(*c, COLOUR | END))
+            .take(columns)
+            .collect()
+    };
+    lines.into_iter().take(rows).map(text).collect()
+}
+
 /// `text`'s runs: each piece and its colour (None: the text's own).
 pub fn spans(text: &str) -> Vec<(String, Option<u32>)> {
     let mut out: Vec<(String, Option<u32>)> = Vec::new();
@@ -4587,6 +4599,18 @@ mod tests {
             colour: vec![None],
             glowing: vec![false],
         }
+    }
+
+    #[test]
+    fn an_addon_sources_text_has_a_size_and_no_colour_marks() {
+        let marked = format!("{COLOUR}FF0000red{END} {COLOUR}");
+        let mut lines = vec!["\u{20ac}".repeat(100_000), marked];
+        lines.resize(1000, "x".to_owned());
+        let out = addon_lines(lines, 256, 1024);
+        assert_eq!(out.len(), 256);
+        assert_eq!(out[0].chars().count(), 1024);
+        assert_eq!(out[1], "FF0000red ");
+        assert_eq!(spans(&out[1]), [("FF0000red ".to_owned(), None)]);
     }
 
     #[test]

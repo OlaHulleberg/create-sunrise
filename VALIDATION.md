@@ -17090,3 +17090,45 @@ on the ground.
 
 Not covered: a hopper that moves items between a block a train took or gave back and one in another chunk, between two
 saves. Not played: a train in the End, a world left by a crash of the computer instead of the game.
+
+**Loading belts, addon display sources, a train without its track** (batch 6b of #1363: #1357, #1199 and #1072, against main
+`5aa45f2d`; played again on `97572459`: 1,000 belts and the addon). Single player and a server with a joined client; clicks in survival at 20 health.
+
+- **Loading belts of 64 over four chunks**, three items on each, all turning: the two outer columns first, then the two between.
+  Longest tick, median of three rounds on the server and of nine in single player (three for 100 belts), on a machine other work
+  kept at a load of 3 to 28:
+
+  | Belts | Server, main | Server, now | Single player, main | Single player, now |
+  |---|---|---|---|---|
+  | 100 | 450 ms | 278 ms | 409 ms | 223 ms |
+  | 1,000 | 4.7 s | 2.7 s | 4.0 s | 2.7 s |
+  | 4,000 | 27.7 s | 12.5 s | 23.2 s | 14.9 s |
+
+  One round of 4,000 took 29.4 s with the fix, more than any on main; the six after it took 9.9 to 16.6 s, and why isn't known.
+  Main wrote every block entity the speeds, kinetic state and chain record it had just read from it. What is left is reading
+  64,000 block entities, and the game's own part. They still come in one tick, so no belt stands half built. Loaded and running
+  costs the same as on main: about 5, 40 and 220 ms a tick.
+- **Nothing lost** with 100 and 1,000 belts, in both modes: items counted in the saved world after three more on each belt, four
+  reloads, each side of the border loaded alone and saved, and four `kill -9` (each side alone, four seconds after a save, while
+  they load). 14 of 14 checks each time, 9,000 items at the end of the large ones.
+- **What is saved otherwise.** A world with 71 turning parts (shafts, cogwheels, water wheels, a steam engine's shaft, a fluid
+  valve, gearshifts, clutches, chain drives, presses; 74 with sequenced gearshifts in the review), opened twice and saved by main and by the fix, in both modes: Create's data is the same.
+  So it is in five older worlds with 2 to 23 parts each (server).
+- **Seen by a player** who comes from 2,000 blocks away to 100 running belts, twice, in both modes: they turn and their items
+  move, as on main.
+- **A throwaway addon** (not committed) with a source of 100,000 characters and one of 300 such lines, on Create's display board, a
+  nixie tube, a sign, a lectern and its own board. On main the tube isn't saved (`refused malformed payload`). Now all are saved and
+  there after a reopen. The two colour marks are left out of an addon's
+  text, and what stood between them shows as text.
+- **The link's screen:** the list of sources changed while it was open: main took the wrong one, now the one chosen. With 300
+  sources it didn't open on main. An addon's names come from its language file and end in `...` where they don't fit; Create's own
+  stay whole, as in Java (seen in French).
+- **A train whose track was taken away** and `/create_debug railway`, at once, after ten seconds, after a reopen and with the
+  track back: no panic, on main neither (cured by #979). The test now fails with the old lookup.
+
+- **The review** played sloped and encased belts over the borders, columns that leave and come back within ticks, `kill -9` while
+  they load, blocks changed by command in the tick their column loads, an addon's parts over a border, and worlds of 0.2.7 and
+  0.2.8: nothing lost or stale that main keeps. Eleven rounds with 4,000 belts took 14.4 to 20.0 s, main 23.6 to 34.6 s.
+
+Not played: `notify_source_changed` inside one of Create's own writes (unit test, no hook gets there), a contraption landing, a
+piston or a schematic print in the tick a column loads, an addon's hinges, more than 4,000 belts.

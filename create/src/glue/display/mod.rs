@@ -60,6 +60,7 @@ use create_engine::display::{
     Target,
 };
 use create_engine::kinetics::Dir;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 pub struct Display;
@@ -91,6 +92,7 @@ impl Subsystem for Display {
     fn world_closed(&self) {
         link_item::forget();
         summary::forget();
+        ADDON_CHANGED.with_borrow_mut(HashSet::clear);
     }
 
     /// Drawn every frame: a display board's flaps turning (`client`), a display link's tube while
@@ -528,8 +530,13 @@ impl AvailableSource {
             }
     }
 
-    fn label(self) -> Option<&'static str> {
-        self.addon.map(|a| a.label)
+    /// The source as the link's screen knows it.
+    fn offered(self, target: Option<Target>) -> link_screen::Offered {
+        link_screen::Offered {
+            source: self.source,
+            addon: (self.addon).map(|a| (a.id.to_owned(), a.label.to_owned())),
+            labels: self.addon.is_none() && target.is_some_and(|t| self.source.allows_labeling(t)),
+        }
     }
 }
 
@@ -641,26 +648,29 @@ fn source_of(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> [i32; 3] {
     .unwrap_or_else(|| display::source_pos(pos, facing))
 }
 
-/// `DisplayLinkBlock.notifyGatherers` for an addon source block at `pos`.
+thread_local! {
+    /// The addon source blocks that changed, by level, until its next `tick_displays`.
+    static ADDON_CHANGED: RefCell<HashSet<(String, [i32; 3])>> = RefCell::default();
+}
+
+/// `DisplayLinkBlock.notifyGatherers` for an addon source block at `pos`, in the level's next
+/// tick: an addon may call this from a hook that runs inside one of Create's own writes.
 pub(crate) fn notify_addon_source(
-    host: &mut dyn ServerHost,
+    host: &dyn ServerHost,
     level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) {
-    let Some(dim_id) = level.dimension().id(&*host).map(str::to_owned) else {
-        return;
-    };
-    let Some(lv) = ServerLevel::new(host, &dim_id) else {
-        return;
-    };
-    for dir in Dir::ALL {
-        let neighbor = super::redstone::offset(pos, dir);
-        if let Some((facing, _)) = link_at(&lv, neighbor)
-            && display::source_pos(neighbor, facing) == pos
-        {
-            notify_link(lv.dim, neighbor);
-        }
+    if let Some(dimension) = level.dimension().id(host) {
+        ADDON_CHANGED.with_borrow_mut(|c| c.insert((dimension.to_owned(), pos)));
     }
+}
+
+fn take_addon_changed(dimension: &str) -> Vec<[i32; 3]> {
+    ADDON_CHANGED.with_borrow_mut(|c| {
+        c.extract_if(|(d, _)| d == dimension)
+            .map(|(_, p)| p)
+            .collect()
+    })
 }
 
 /// `DisplayTarget.get`: an addon target by block first (its ids cannot collide with Create's),
@@ -948,7 +958,11 @@ fn read_source(
                     })
                 })
                 .unwrap_or_default();
-            Reading::Addon(lines)
+            Reading::Addon(display::addon_lines(
+                lines,
+                crate::api::display::MAX_ROWS as usize,
+                crate::api::display::MAX_COLUMNS as usize,
+            ))
         }
         // EnchantPowerDisplaySource: each valid bookshelf (`isValidBookShelf`: a power provider
         // with a transmitter between it and the table) gives one (`getEnchantPowerBonus`).
@@ -1688,6 +1702,9 @@ pub(in crate::glue) fn tick_displays(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     for station in summary::stations_to_tell(dim) {
         notify_gatherers(lv, station);
+    }
+    for source in take_addon_changed(lv.dimension) {
+        notify_gatherers(lv, source);
     }
     let now = lv.game_time();
     if with_world(|w| w.dims[dim].displays.idle(now)).unwrap_or(true) {
@@ -2513,15 +2530,7 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         })
         .unwrap_or(0);
     let rows = target.map_or(0, |t| stats_of(lv, pos, target_pos, t).rows);
-    let labels = available
-        .iter()
-        .map(|a| a.addon.is_none() && target.is_some_and(|t| a.source.allows_labeling(t)))
-        .collect();
-    let names = available
-        .iter()
-        .map(|a| a.label().unwrap_or("").to_owned())
-        .collect();
-    let sources = available.iter().map(|a| a.source).collect();
+    let sources = available.iter().map(|a| a.offered(target)).collect();
     let mut config = if link.source.is_some_and(|s| {
         available
             .get(source)
@@ -2542,7 +2551,6 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     let settings = link_screen::Settings {
         pos,
         sources,
-        names,
         source,
         config,
         target: match target {
@@ -2553,7 +2561,6 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         },
         rows,
         line: link.target_line.min(rows.max(1) - 1).max(0),
-        labels,
         source_pos,
         target_pos,
         station: station.unwrap_or_default(),
@@ -2594,13 +2601,7 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
         return;
     };
     let available = available_sources(&lv, source_of(&lv, pos, facing));
-    let source = (s.sources.len() == available.len()
-        && s.sources
-            .iter()
-            .zip(&available)
-            .all(|(hit, a)| *hit == a.source))
-    .then(|| available.get(s.source).copied())
-    .flatten();
+    let source = s.chosen().and_then(|c| c.among(&available));
     let dim = lv.dim;
     let now = lv.game_time();
     with_world(|w| {
@@ -2643,11 +2644,13 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
 // ---------------------------------------------------------------------------------------------
 // Commands
 
-const LINK_USAGE: &str = "usage: create_debug display_link <x y z> <x y z> [source] [Key=value...]";
+const LINK_USAGE: &str =
+    "usage: create_debug display_link <x y z> <x y z> [source|addon] [Key=value...]";
 
 /// `/create_debug display_link <link> <target> [source] [Key=value...]`: the display link item's
 /// selection (`ClickToLinkBlockItem`, within `displayLinkRange` 64) and its screen's settings
-/// (`DisplayLinkConfigurationPacket`); `/create_debug display_state <pos>`: what a link, tube or
+/// (`DisplayLinkConfigurationPacket`). A source is Create's or an addon's id, or `addon` for the
+/// first an addon offers there; `/create_debug display_state <pos>`: what a link, tube or
 /// board holds.
 fn display_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>) -> Flow {
     let c = event.command;
@@ -3686,20 +3689,15 @@ mod tests {
                             .all(|&(pos, link)| pos == dst_pos && link == link_pos)
                     );
 
-                    // Notifying the source clears the cached reading and queues the link.
+                    // Notifying the source, also inside one of Create's own writes, refreshes the
+                    // link in the next tick, and once.
                     RECEIVED.lock().unwrap().clear();
                     SEEN_STATS.lock().unwrap().clear();
                     let level = s.level().level;
-                    notify_source_changed(&mut s, level, src_pos);
-                    let (last, queued) = with_world(|w| {
-                        let d = &w.dims[0].displays;
-                        let l = d.links.get(&link_pos).unwrap();
-                        (l.last.is_none(), d.pulses.contains(&link_pos))
-                    })
-                    .unwrap();
-                    assert!(last);
-                    assert!(queued);
-                    update(&mut s.level(), link_pos);
+                    with_world(|_| notify_source_changed(&mut s, level, src_pos));
+                    assert!(RECEIVED.lock().unwrap().is_empty());
+                    tick_displays(&mut s.level());
+                    tick_displays(&mut s.level());
                     assert_eq!(
                         RECEIVED.lock().unwrap().clone(),
                         vec![Received {
@@ -3916,6 +3914,20 @@ mod tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn the_screens_answer_names_a_source_wherever_it_stands_in_the_list() {
+        use super::*;
+        use crate::api::display::DisplaySource;
+        let slot = |id| AvailableSource {
+            source: Source::Addon,
+            addon: Some(DisplaySource::new(id, "Meter", |_| Vec::new())),
+        };
+        let now = [slot("mymod:new"), slot("mymod:a"), slot("mymod:b")];
+        let id = |o: link_screen::Offered| o.among(&now).and_then(|a| a.addon).map(|a| a.id);
+        assert_eq!(id(slot("mymod:b").offered(None)), Some("mymod:b"));
+        assert_eq!(id(slot("mymod:gone").offered(None)), None);
     }
 
     #[test]
