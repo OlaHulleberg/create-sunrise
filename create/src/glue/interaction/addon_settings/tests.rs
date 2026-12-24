@@ -1130,6 +1130,9 @@ fn a_kinetic_board_and_box_are_the_creative_motors() {
                 let expected = create_engine::board::motor_slot(Dir::North, side);
                 assert_eq!(entry.slot(side, &query), expected);
             }
+            // A block placed where clients were told another's value starts on its default.
+            let gone = Compound::from([(DATA_KEY.into(), crate::glue::kinetics::absent())]);
+            assert_eq!(entry.spec.value_in(&gone), 16);
             // A shift that isn't a number is none.
             let up = create_engine::board::sided_offset([0.5, 0.5, 12.5 / 16.0], Dir::Up);
             assert_eq!(entry.slot(Dir::Up, &query), Some(up));

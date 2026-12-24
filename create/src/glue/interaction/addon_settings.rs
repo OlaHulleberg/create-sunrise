@@ -890,7 +890,8 @@ pub(in crate::glue) fn numeric_int(tag: &Tag) -> Option<i32> {
 }
 
 fn stored_value(data: &Compound, spec: &ScrollValueSpec) -> i32 {
-    match data.get(&DATA_KEY.into()) {
+    // A client told of a value the block entity here no longer has is told it is gone.
+    match crate::glue::kinetics::synced(data, DATA_KEY) {
         Some(tag) => spec.clamp(numeric_int(tag).unwrap_or(0)),
         None => spec.default,
     }

@@ -93,9 +93,10 @@ let rpm = speed().value_in(query.data) as f32;
 ```
 
 - **`kinetic`** is the creative motor's setting (`KineticScrollValueBehaviour`): the board has a counter-clockwise row
-  (positive values) and a clockwise one (negative values), always 256 columns wide with a milestone every 32. A pick is
-  never 0: the first column is 1. A pick past `min..=max` is set to its end. The value box shows the magnitude, and the
-  board its own text whatever the formatter. The range must lie within `-256..=256` and has no step.
+  (positive values) and a clockwise one (negative values), always 256 columns wide with a milestone every 32. The first
+  column is 1, never 0. A pick past `min..=max` is set to its end, so one on the clockwise row of `0..=64` sets 0. The
+  value box shows the magnitude, and the board its own text whatever the formatter. The range must lie within
+  `-256..=256` and has no step.
 - **Clipboard:** its key is `"Speed"`, with the magnitude and the row, so a speed is copied between an addon's motor
   and Create's.
 - **Any other setting works as well** (`ScrollValueSpec::new`): a stress figure, a ratio.
@@ -105,6 +106,8 @@ let rpm = speed().value_in(query.data) as f32;
   same value there. A block entity sending its own tag starts from `synced_keys`, which doesn't have it: insert
   `DATA_KEY` too.
 - **Schematics:** a printed part turns at its printed setting at once.
+- **Data written past Create** (`/data merge`, another mod) doesn't run the change callback: the part keeps its figures
+  until something calls `refresh` for it.
 
 ## Value box, board and callbacks
 
@@ -173,8 +176,8 @@ from what each side knows:
 A block has one integer `ScrollValueBehaviour`, with Create's one-row board or its motor's two rows. A Redstone Link
 (`register_link`) can't also have a setting, though in Java an addon may put a `ScrollValueBehaviour` beside a
 `LinkBehaviour`: a link owns its block and block entity type here, and combining their parts, saved data and syncing
-with a setting's isn't designed yet. Such a block is refused with `ConflictingRole`, either way round; so is a kinetic
-forwarder. The box can't be turned as Java's motor turns its own on top (`ValueBoxTransform.rotate`).
+with a setting's isn't designed yet. Such a block is refused with `ConflictingRole`, either way round; so are a kinetic
+forwarder and a hinge. The box can't be turned as Java's motor turns its own on top (`ValueBoxTransform.rotate`).
 
 A schematic keeps the setting: a printed block has the `ScrollValue` it was saved with, clamped to the spec, as
 `SmartBlockEntity.writeSafe` does for Create's own blocks. Nothing else in the block entity's data is printed unless the
