@@ -5,6 +5,7 @@
 
 use super::actors::{empty_slots, put_pot, put_slots, take_pot};
 use super::{center, in_tag};
+use crate::glue::interaction::addon_filters;
 use crate::glue::names::Named as _;
 use crate::glue::processing::{put_spout, stacks, take_spout};
 use crate::glue::server::ServerLevel;
@@ -47,6 +48,8 @@ pub(super) struct Held {
     from: Source,
     /// A basin's items waiting at its spout.
     spout: Vec<(String, u8)>,
+    /// The filter item in an addon block's slot, with the tag it was saved as.
+    filter: Option<(ItemStack, Tag)>,
     /// The data it had before its loot was rolled, when it wasn't yet.
     unrolled: Option<Compound>,
 }
@@ -59,6 +62,7 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], again: bool) -> Opti
         return take_pot(lv, pos).map(|slots| Held {
             from: Source::Pot(slots),
             spout: Vec::new(),
+            filter: None,
             unrolled: None,
         });
     };
@@ -81,9 +85,11 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], again: bool) -> Opti
         Source::Nothing
     };
     let spout = take_spout(lv, pos);
+    let filter = addon_filters::take_filter_item(lv, pos);
     Some(Held {
         from,
         spout,
+        filter,
         unrolled,
     })
 }
@@ -146,6 +152,7 @@ impl Held {
         };
         let waiting = self.spout.iter();
         stacks.extend(waiting.filter_map(|(id, n)| stacks::stack(&*lv.host, id, u32::from(*n))));
+        stacks.extend(self.filter.map(|(stack, _)| stack));
         for stack in stacks {
             lv.drop_stack(center(pos), [0.0; 3], stack, 10);
         }
@@ -176,6 +183,9 @@ impl Held {
                 let _ = e.replace_data(&mut *lv.host, data);
             }
             Source::Pot(_) | Source::Nothing => {}
+        }
+        if let Some((_, saved)) = self.filter {
+            addon_filters::put_filter_item(lv, pos, saved);
         }
         put_spout(lv, pos, self.spout);
     }

@@ -844,6 +844,41 @@ pub(crate) fn paste_filter(
     set_filter(&mut *lv.host, lv.level, pos, stack).is_ok()
 }
 
+/// The filter item in the slot at `pos`, taken out of the block entity's data with the tag it was
+/// saved as: where the block's own kind lands on it, the game keeps the block entity and
+/// [`FilterPart`] drops nothing.
+pub(crate) fn take_filter_item(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+) -> Option<(ItemStack, Tag)> {
+    let block = lv.block_state(pos)?.block().name(&*lv.host);
+    if !is_registered_id(&block) {
+        return None;
+    }
+    let entity = lv.host.block_entity(lv.level, pos)?;
+    let mut data = entity.data(&*lv.host)?;
+    let stack = filter_item_in(&data)?;
+    let saved = data.remove(&FILTER_KEY.into())?;
+    (entity.replace_data_quiet(&mut *lv.host, data) == Ok(true)).then_some((stack, saved))
+}
+
+/// Puts back what [`take_filter_item`] took.
+pub(crate) fn put_filter_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], saved: Tag) {
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let mut data = entity.data(&*lv.host).unwrap_or_default();
+    data.insert(FILTER_KEY.into(), saved);
+    let _ = entity.replace_data_quiet(&mut *lv.host, data);
+}
+
+/// The filter item in `data`, a block entity's of type `kind` that has nowhere to land.
+pub(crate) fn unlanded_filter(host: &dyn Host, kind: &str, data: &Compound) -> Option<ItemStack> {
+    let has_slot = |s: &Arc<Registered>| s.kind.name(host) == *kind;
+    let slots = SLOTS.read().unwrap_or_else(|e| e.into_inner());
+    slots.iter().any(has_slot).then(|| filter_item_in(data))?
+}
+
 /// Whether a client's hit at `point` on `face` of the block at `pos` is on an addon's filter slot;
 /// None for a block that has none.
 pub(crate) fn client_hit(

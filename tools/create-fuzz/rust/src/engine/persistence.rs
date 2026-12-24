@@ -67,7 +67,7 @@ impl Run {
     }
     pub(super) fn save_belt_records(&mut self, changed: &[Pos]) {
         for c in changed {
-            for (p, saved) in self.w.belt_records(0, *c) {
+            for (p, saved) in self.w.take_belt_records(0, *c) {
                 match saved {
                     Some(saved) => {
                         self.persisted

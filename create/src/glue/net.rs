@@ -24,7 +24,7 @@ use std::sync::Arc;
 pub const PAYLOAD: &str = "create:net";
 
 /// Its schema version: bump when a message's layout changes or one side needs an answer an older one does not give.
-const VERSION: &str = "5";
+const VERSION: &str = "6";
 
 /// The largest message body.
 const MAX_BODY: usize = 1 << 20;

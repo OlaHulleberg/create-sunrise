@@ -1240,7 +1240,7 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         publish_belts(lv, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
-            let records = with_world(|w| w.belt_records(dim, c)).unwrap_or_default();
+            let records = with_world(|w| w.take_belt_records(dim, c)).unwrap_or_default();
             for (pos, saved) in records {
                 let fields = saved.map_or_else(crate::platform::Compound::new, |saved| {
                     crate::platform::Compound::from([
@@ -1252,7 +1252,9 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
                         ("Length".into(), crate::platform::Tag::Int(saved.length)),
                     ])
                 });
-                lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields);
+                if !lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields) {
+                    with_world(|w| w.belt_record_read(dim, pos, None));
+                }
             }
         }
     }
