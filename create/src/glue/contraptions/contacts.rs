@@ -93,6 +93,7 @@ type Keys = Option<(
     AttachmentKey<Carriers>,
     AttachmentKey<Boats>,
     AttachmentKey<Seats>,
+    AttachmentKey<Boats>,
 )>;
 
 /// A level's carriers, by entity id, with what clients draw their structures by.
@@ -103,6 +104,10 @@ pub struct Carriers(Vec<(u32, Source)>);
 /// client has a boat only where its server last told, which on a train is blocks behind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Boats(Vec<(u32, [f64; 3])>);
+
+/// The players who stand on a carrier's structure, by entity id, with where in its blocks' space: a
+/// client has another player only where the server last told, which on a train is blocks behind.
+pub type Standing = Vec<(u32, [f64; 3])>;
 
 /// The seats of a carrier's structure in use. A client puts their stand-ins where it draws the
 /// structure: where its server last told is blocks behind, as a boat is.
@@ -388,7 +393,10 @@ pub(super) fn register(r: &mut dyn Registrar) {
     let seats = r.register_attachment_type(
         AttachmentDescriptor::new("create:contraption_seats", Seats::default).sync(SEATS_SYNC),
     );
-    let keys = || Ok::<_, String>((shape?, turn?, carriers?, boats?, seats?));
+    let players = r.register_attachment_type(
+        AttachmentDescriptor::new("create:contraption_players", Boats::default).sync(BOATS_SYNC),
+    );
+    let keys = || Ok::<_, String>((shape?, turn?, carriers?, boats?, seats?, players?));
     match keys() {
         Ok(keys) => {
             if let Ok(mut slot) = KEYS.write() {
@@ -460,7 +468,7 @@ pub fn set_turn(host: &mut dyn ServerHost, carrier: EntityRef, rotation: [f32; 4
 
 /// A carrier that is not a stand-in stopped carrying a structure.
 pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
-    if let Some((shape, turn, _, boats, seats)) = keys() {
+    if let Some((shape, turn, _, boats, seats, players)) = keys() {
         let holder = Holder::Entity(carrier.id());
         let _ = shape.remove(&mut *host, holder);
         let _ = turn.remove(&mut *host, holder);
@@ -468,12 +476,13 @@ pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
         let _ = turn.sync_data(host, holder);
         let _ = boats.remove(&mut *host, holder);
         let _ = seats.remove(&mut *host, holder);
+        let _ = players.remove(&mut *host, holder);
     }
 }
 
 /// The carrier of the structure whose seat `stand` is, as this client has it, and what draws it.
 pub fn seat_of(host: &mut dyn ClientHost, stand: u32) -> Option<(u32, Source)> {
-    let (_, _, carriers, _, seats) = keys()?;
+    let (_, _, carriers, _, seats, _) = keys()?;
     let carriers = carriers
         .get_existing(&mut *host, Holder::Level, |v| v.map(|c| c.0.clone()))
         .ok()
@@ -492,7 +501,7 @@ pub fn on_carriage_seat(host: &mut dyn ClientHost, stand: u32) -> bool {
 
 /// Tells clients which `seats` of `carrier`'s structure are in use.
 pub fn set_seats(host: &mut dyn ServerHost, carrier: EntityRef, seats: Vec<Seat>) {
-    let Some((.., key)) = keys() else {
+    let Some((.., key, _)) = keys() else {
         return;
     };
     let holder = Holder::Entity(carrier.id());
@@ -512,7 +521,7 @@ fn set_boats(
     on: &Touching,
     kinds: &Kinds,
 ) {
-    let Some((.., key, _)) = keys() else {
+    let Some((.., key, _, _)) = keys() else {
         return;
     };
     let holder = Holder::Entity(carrier.id());
@@ -525,10 +534,11 @@ fn set_boats(
         on.keys()
             .filter_map(|id| {
                 let e = host.entity(*id)?;
-                let boat = e.kind(&*host).is_some_and(|k| kinds.boats.contains(&k));
+                if !e.kind(&*host).is_some_and(|k| kinds.boats.contains(&k)) {
+                    return None;
+                }
                 let rider = e.controlling_passenger(&*host);
-                let steered = rider.is_some_and(|l| l.entity().kind(&*host) == kinds.player);
-                if !boat || steered {
+                if rider.is_some_and(|l| l.entity().kind(&*host) == kinds.player) {
                     return None;
                 }
                 let before = last.0.iter().find(|(b, _)| b == id).map(|(_, at)| *at);
@@ -541,6 +551,28 @@ fn set_boats(
     if boats != last {
         let _ = key.set(&mut *host, holder, boats);
     }
+}
+
+/// Tells clients who stands on the structure of `carrier`.
+pub fn set_standing(host: &mut dyn ServerHost, carrier: EntityRef, mut standing: Standing) {
+    let Some((.., key)) = keys() else {
+        return;
+    };
+    standing.sort_unstable_by_key(|(id, _)| *id);
+    let holder = Holder::Entity(carrier.id());
+    let same = key.get_existing(&mut *host, holder, |v| {
+        v.map_or(standing.is_empty(), |v| v.0 == standing)
+    });
+    if same != Ok(true) {
+        let _ = key.set(&mut *host, holder, Boats(standing));
+    }
+}
+
+#[cfg(test)]
+pub fn standing_for_test(host: &mut dyn ServerHost, carrier: EntityRef) -> Standing {
+    let (.., key) = keys().unwrap();
+    let told = key.get_existing(&mut *host, Holder::Entity(carrier.id()), |v| v.cloned());
+    told.unwrap().unwrap_or_default().0
 }
 
 /// The carriers of a level's structures, for its clients to find them by: a client's
@@ -586,9 +618,12 @@ thread_local! {
     static LEFT: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
     /// The client's: its player's way on the structures that carried them.
     static TRAIL: RefCell<contact::Trail> = RefCell::default();
-    /// The client's: the boats on structures nobody steers and the stand-ins of their seats, and
-    /// where the last tick put them.
+    /// The client's: the boats on structures nobody steers, the stand-ins of their seats and the
+    /// other players on them, and where they are to go in their own tick.
     static PUT: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The client's: the other players it has on structures, by entity id, with the carrier and where
+    /// in its blocks' space.
+    static OTHERS: RefCell<HashMap<u32, (u32, [f64; 3])>> = RefCell::new(HashMap::new());
     /// The client's: the seat its player was on in the last tick, its structure's carrier and where
     /// they get off.
     static SEAT: Cell<Option<(u32, Spot)>> = const { Cell::new(None) };
@@ -641,11 +676,28 @@ impl Stood {
     }
 }
 
-/// A body `set_pos` took out of the section the server files it in.
+/// A body the server may file in another section than it is in, as `set_pos` and the client that
+/// steers it leave it.
 struct Astray {
-    /// Where it was in that section.
+    /// A place in that section.
     filed: [f64; 3],
     put: [f64; 3],
+}
+
+impl Astray {
+    /// One at `at`, filed only the game knows where: a teleport from any other section files it.
+    fn at(at: [f64; 3]) -> Self {
+        Self {
+            filed: [at[0], at[1] + 16.0, at[2]],
+            put: at,
+        }
+    }
+}
+
+/// Whether the server finds body `e` where it is, `at`.
+fn finds(host: &dyn Host, level: LevelRef, e: EntityRef, at: [f64; 3]) -> bool {
+    let found = level.entities_in(host, at.map(|v| v - 0.1), at.map(|v| v + 0.1));
+    found.is_some_and(|found| found.contains(&e))
 }
 
 fn section(at: [f64; 3]) -> [f64; 3] {
@@ -812,6 +864,12 @@ pub struct Placing {
 }
 
 impl Placing {
+    /// The box a structure looks for bodies in.
+    fn reach(&self) -> [[f64; 3]; 2] {
+        let reach = self.shape.reach + REACH;
+        [self.at.map(|v| v - reach), self.at.map(|v| v + reach)]
+    }
+
     pub fn standing<'a>(
         &'a self,
         surface: &'a dyn Fn([i32; 3]) -> Option<Surface>,
@@ -829,11 +887,11 @@ fn around(
     kinds: &Kinds,
     projectile: &dyn Fn(EntityRef, Option<EntityTypeKey>) -> bool,
 ) -> Vec<EntityRef> {
-    let reach = p.shape.reach + REACH;
-    let lo = p.at.map(|v| v - reach);
-    let hi = p.at.map(|v| v + reach);
+    let [lo, hi] = p.reach();
     let mut found = level.entities_in(host, lo, hi).unwrap_or_default();
-    found.retain(|e| *e != p.carrier && collides(host, p, *e, kinds, projectile));
+    found.retain(|e| {
+        *e != p.carrier && collides(host, (p.carrier, p.mounted), *e, kinds, projectile)
+    });
     found
 }
 
@@ -842,7 +900,7 @@ const REACH: f64 = 4.0;
 
 fn collides(
     host: &dyn Host,
-    p: &Placing,
+    (carrier, mounted): (EntityRef, bool),
     e: EntityRef,
     kinds: &Kinds,
     projectile: &dyn Fn(EntityRef, Option<EntityTypeKey>) -> bool,
@@ -853,7 +911,7 @@ fn collides(
         return false;
     }
     let carrying =
-        std::iter::successors(p.carrier.vehicle(host), |v| v.vehicle(host)).any(|v| v == e);
+        std::iter::successors(carrier.vehicle(host), |v| v.vehicle(host)).any(|v| v == e);
     let candidate = Candidate {
         // Players are left out of the server's pass, and the client skips its own spectating one.
         spectator: false,
@@ -866,7 +924,14 @@ fn collides(
         carrying,
         pushed_normally: e.piston_push_reaction(host) == Ok(Some(PushReaction::PushPull)),
     };
-    contact::can_collide(&candidate, p.mounted)
+    contact::can_collide(&candidate, mounted)
+}
+
+/// Whether body `e` meets a structure, not one on a cart (`canCollideWith`): a seat, a painting or
+/// a shot doesn't.
+pub fn meets(host: &dyn ServerHost, carrier: EntityRef, e: EntityRef) -> bool {
+    let projectile = |e: EntityRef, _| host.projectile(e).is_some();
+    collides(host, (carrier, false), e, &kinds(host), &projectile)
 }
 
 fn body(
@@ -956,6 +1021,12 @@ fn enter_section(
     }
 }
 
+/// Whether a player sits on body `e`, whose client may move it.
+fn steered(host: &dyn ServerHost, e: EntityRef, kinds: &Kinds) -> bool {
+    crate::glue::passengers(e, host)
+        .is_none_or(|on| on.iter().any(|p| p.kind(host) == kinds.player))
+}
+
 /// Teleports a body to `to` from `filed`, in the section the server looks for it in. A teleport
 /// stops it, and takes it off what it rides.
 fn file(
@@ -966,9 +1037,10 @@ fn file(
     velocity: [f64; 3],
     kinds: &Kinds,
 ) -> bool {
-    let ridden = crate::glue::passengers(e, &*host)
-        .is_none_or(|on| on.iter().any(|p| p.kind(&*host) == kinds.player));
-    if ridden || e.vehicle(&*host).is_some() || e.set_pos(&mut *host, filed).is_err() {
+    if steered(&*host, e, kinds)
+        || e.vehicle(&*host).is_some()
+        || e.set_pos(&mut *host, filed).is_err()
+    {
         return false;
     }
     let done = e.teleport_to(&mut *host, to, None);
@@ -1051,10 +1123,21 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     let mut astray = ASTRAYS
         .with_borrow_mut(|m| m.remove(&lv.dim))
         .unwrap_or_default();
-    // A move of its own into another section files it anew.
+    // A move of its own into another section files it anew, but not one its rider steers.
     astray.retain(|id, a| {
-        let at = lv.host.entity(*id).and_then(|e| e.position(&*lv.host));
-        at.is_some_and(|at| section(at) == section(a.put))
+        let Some(e) = lv.host.entity(*id) else {
+            return false;
+        };
+        let Some(at) = e.position(&*lv.host) else {
+            return false;
+        };
+        if section(at) != section(a.put) {
+            if !steered(&*lv.host, e, &kinds) && finds(&*lv.host, lv.level, e, at) {
+                return false;
+            }
+            *a = Astray::at(at);
+        }
+        true
     });
     let mut riding = HashMap::new();
     for p in placed {
@@ -1067,13 +1150,19 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             .map(|(at, turn)| p.shape.structure(at, turn, (p.at, p.rotation), &surface));
         let projectile = |e, _| lv.host.projectile(e).is_some();
         let mut near = around(&*lv.host, lv.level, p, &kinds, &projectile);
-        // What `enter_section` can't file anew.
-        let missed = on.keys().filter_map(|id| lv.host.entity(*id));
+        // What `enter_section` can't file anew, also once it went off the floor for a while.
+        let [lo, hi] = p.reach();
+        let lost = astray.keys().filter(|id| !on.contains_key(id));
+        let lost = lost.filter_map(|id| lv.host.entity(*id)).filter(|e| {
+            let at = e.position(&*lv.host);
+            at.is_some_and(|at| (0..3).all(|i| (lo[i]..=hi[i]).contains(&at[i])))
+        });
+        let missed = on.keys().filter_map(|id| lv.host.entity(*id)).chain(lost);
         let missed = missed.filter(|e| !near.contains(e)).collect::<Vec<_>>();
         near.extend(
             missed
                 .into_iter()
-                .filter(|e| collides(&*lv.host, p, *e, &kinds, &projectile)),
+                .filter(|e| collides(&*lv.host, (p.carrier, p.mounted), *e, &kinds, &projectile)),
         );
         for e in near {
             let kind = e.kind(&*lv.host);
@@ -1124,6 +1213,10 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                     write(&mut *lv.host, e, b.position, &b, &r);
                     if r.surface {
                         on.insert(e.id(), 0);
+                        if steered(&*lv.host, e, &kinds) {
+                            let known = astray.entry(e.id());
+                            known.or_insert(Astray::at(r.position));
+                        }
                     }
                     let velocity = (r.velocity != b.velocity).then_some(r.velocity);
                     (velocity, r.bounced)
@@ -1157,7 +1250,8 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             && let Some(at) = e.position(&*lv.host)
             && let Some(velocity) = e.delta_movement(&*lv.host)
         {
-            file(&mut *lv.host, e, a.filed, at, velocity, &kinds);
+            // With its rider still on it, it is filed once they are off.
+            return !file(&mut *lv.host, e, a.filed, at, velocity, &kinds);
         }
         false
     });
@@ -1382,7 +1476,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let falls = me.delta_movement(&*host).map_or(velocity[1], |v| v[1]);
         let _ = me.set_delta_movement(&mut *host, [velocity[0], falls, velocity[2]]);
     }
-    let Some((shape_key, turn_key, carriers_key, boats_key, seats_key)) = keys() else {
+    let Some((shape_key, turn_key, carriers_key, boats_key, seats_key, players_key)) = keys()
+    else {
         return;
     };
     let now = level.game_time(&*host).unwrap_or(0);
@@ -1465,6 +1560,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let mut seen = HashMap::new();
     let mut taken: HashMap<_, [f64; 3]> = HashMap::new();
     let mut stands = None;
+    let others = OTHERS.take();
     for (carrier, source) in near {
         let holder = Holder::Entity(carrier.id());
         let last = stood.remove(&carrier.id());
@@ -1504,13 +1600,34 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let players = players_key
+            .get_existing(&mut *host, holder, |v| v.cloned())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        for (id, told) in players.0 {
+            let there = |e: &EntityRef| {
+                *e != me && e.is_alive(&*host) == Some(true) && e.is_passenger(&*host) != Some(true)
+            };
+            let Some(e) = host.entity(id).filter(there) else {
+                continue;
+            };
+            let last = others.get(&id).filter(|(on, _)| *on == carrier.id());
+            let now = contact::eased(last.map(|(_, at)| *at), told);
+            let spot = |at| s.spot_at(Spot { at, up: 0.0 });
+            let _ = e.set_pos(&mut *host, spot(now));
+            // Their next step is the game's own, a third of the way: their legs go with it.
+            PUT.with_borrow_mut(|p| p.push((id, spot(told))));
+            OTHERS.with_borrow_mut(|o| o.insert(id, (carrier.id(), now)));
+        }
         for seat in &seats.0 {
             let riders = sit(host, seat.stand, s.spot_at(seat.sits));
             if riders.contains(&me) {
                 SEAT.set(Some((carrier.id(), seat.off)));
             }
         }
-        let puts = drawn && !(rides && hopped);
+        // A cart the game sends: this client has it where it draws it.
+        let puts = (drawn || source == Source::Carrier) && !(rides && hopped);
         let back = puts.then(|| put_back(carrier.id(), &s, walks)).flatten();
         if let Some((put, first)) = back {
             let _ = me.set_pos(&mut *host, put);
@@ -1782,6 +1899,16 @@ pub(super) fn players_for_test(host: &dyn Host, player: EntityRef) {
     KINDS.with_borrow_mut(|k| *k = Some(Rc::new(kinds)));
 }
 
+/// The passes take entities of `seat`'s kind for seats in the world.
+#[cfg(test)]
+pub(super) fn seats_for_test(host: &dyn Host, seat: EntityRef) {
+    let kinds = Kinds {
+        seat: seat.kind(host),
+        ..Kinds::default()
+    };
+    KINDS.with_borrow_mut(|k| *k = Some(Rc::new(kinds)));
+}
+
 thread_local! {
     static RANDOM: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
 }
@@ -1839,6 +1966,7 @@ pub fn client_reset() {
     SEAT.set(None);
     OFF.set(None);
     PUT.take();
+    OTHERS.take();
     ONWARD.take();
     HOPPED.take();
     forget_moves(true);
@@ -2064,6 +2192,10 @@ mod tests {
         (s, ids)
     }
 
+    fn length(a: [f64; 3], b: [f64; 3]) -> f64 {
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+
     /// The point `x` from the middle of the front carriage's floor.
     fn on_the_front(x: f64) -> [f64; 3] {
         let c = Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
@@ -2117,6 +2249,45 @@ mod tests {
                     }
                 }
                 assert!(BACK.get().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn another_player_is_drawn_where_they_stand_on_a_moving_train() {
+        use crate::glue::trains::client_tests::goes_on;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::another_player_is_drawn_where_they_stand_on_a_moving_train",
+            || {
+                let (mut s, ids) = aboard([0.0, 0.0], [0.5, 0.0, 0.0]);
+                client_pass(&mut s);
+                s.fake.join(4, 104);
+                s.standing.push((4, [90.0, 64.0, 0.0]));
+                let (.., players) = super::keys().unwrap();
+                for (tick, along) in [0.0; 6].into_iter().chain([1.0; 30]).enumerate() {
+                    s.standing[0].1 = on_the_front(0.0);
+                    goes_on(TRAIN);
+                    // The server tells of this client's own player too.
+                    let on = vec![(101, [9.0; 3]), (104, [0.5, 1.0, 0.5 + along])];
+                    let holder = Holder::Entity(ids[0]);
+                    players.set(&mut s, holder, Boats(on)).unwrap();
+                    client_pass(&mut s);
+                    let [me, other] = [0, 3].map(|i| s.standing[i].1);
+                    assert!(length(on_the_front(0.0), me) < 0.01, "{tick}: {me:?}");
+                    // The fake has one list for all carriers: they are on the last.
+                    let off = |at, x| length(on_the_front(x - 6.0), at);
+                    let least = off(other, 0.0)
+                        .min(off(other, along))
+                        .min(off(other, -along));
+                    match tick {
+                        ..6 => assert!(least < 0.001, "{tick}: {other:?}"),
+                        // They walk there.
+                        6 => assert!((least - 1.0 / 3.0).abs() < 0.001, "{least}"),
+                        20.. => assert!(least < 0.01, "{tick}: {other:?}"),
+                        _ => {}
+                    }
+                }
             },
         );
     }
@@ -2395,6 +2566,69 @@ mod tests {
                     }
                     r.go(1, 20.0, 0.125);
                     assert_eq!(r.server.teleports.is_empty(), by_player);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_ridden_boat_that_hopped_off_the_floor_is_kept_and_filed_once_its_rider_is_off() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_ridden_boat_that_hopped_off_the_floor_is_kept_and_filed_once_its_rider_is_off",
+            || {
+                let mut r = Resting::on(65.0, 1);
+                let rider = r.server.rider(r.body());
+                KINDS.set(Some(Rc::new(Kinds {
+                    player: rider.kind(&r.server),
+                    ..Default::default()
+                })));
+                r.go(0, 40.0, 0.25);
+                r.server.standing[0].1[1] += 1.0;
+                r.server.velocity = [0.0; 3];
+                r.server.grounded = false;
+                r.go(0, 2.0, 0.1);
+                assert_eq!(r.server.teleports, []);
+                assert!(rider.stop_riding(&mut r.server));
+                r.go(0, 2.0, 0.1);
+                assert_eq!(r.server.teleports.len(), 1);
+                let filed = r.server.left[0].1;
+                assert_eq!(section(filed), section(r.server.standing[0].1));
+            },
+        );
+    }
+
+    #[test]
+    fn a_steered_boat_that_went_into_another_section_by_itself_is_kept() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_steered_boat_that_went_into_another_section_by_itself_is_kept",
+            || {
+                for carried in [40.0, 0.0] {
+                    let mut r = Resting::on(65.0, 1);
+                    let rider = r.server.rider(r.body());
+                    KINDS.set(Some(Rc::new(Kinds {
+                        player: rider.kind(&r.server),
+                        ..Default::default()
+                    })));
+                    r.go(0, carried, 0.25);
+                    // The game goes on filing it where it was.
+                    r.server.left = vec![(r.body(), [0.5, 65.0, 0.5])];
+                    for x in [&mut r.server.standing[0].1[0], &mut r.at[0]] {
+                        *x += 48.0;
+                    }
+                    r.go(0, 1.0, 0.1);
+                    r.server.standing[0].1[1] += 2.0;
+                    r.server.velocity = [0.0; 3];
+                    r.server.grounded = false;
+                    for _ in 0..=COLLIDING + 1 {
+                        r.tick([0.0; 3]);
+                    }
+                    for x in [&mut r.server.standing[0].1[0], &mut r.at[0]] {
+                        *x += 16.0;
+                    }
+                    r.go(0, 1.0, 0.1);
+                    assert!(rider.stop_riding(&mut r.server));
+                    r.go(0, 1.0, 0.1);
+                    assert_eq!(r.server.teleports.len(), 1);
                 }
             },
         );

@@ -849,6 +849,17 @@ pub fn lies_at(last: Option<V>, now: V) -> V {
         .unwrap_or(now)
 }
 
+/// How many ticks the game takes to bring another player to where they are told to be.
+const EASED: f64 = 3.0;
+
+/// Where another player on a structure is drawn on it, `told` of a place there and drawn at `last`.
+pub fn eased(last: Option<V>, told: V) -> V {
+    match last.map(|l| (l, sub(told, l))) {
+        Some((l, way)) if length(way) < 4.0 => add(l, scale(way, 1.0 / EASED)),
+        _ => told,
+    }
+}
+
 /// What `AbstractContraptionEntity.canCollideWith` reads of a body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Candidate {

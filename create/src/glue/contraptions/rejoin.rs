@@ -2,16 +2,17 @@
 //! and place on it, standing or on a seat, are kept in their own data as they log out and as the
 //! world is saved. Back in the world, their client holds them where they are until it has the
 //! structure and puts them on it as it is drawn; the server takes them along if it went on, and
-//! seats them once the client says they are there. Create forgets both. A cart's structure is not
-//! kept: the game sends the cart itself.
+//! seats them once the client says they are there. Create forgets both. On a cart's structure only a
+//! seat is kept: the game sends the cart itself. So is a seat block in the world as it is saved: a
+//! dedicated server leaves out what its players ride until they leave, and it may be killed first.
 
 use super::super::server::ServerLevel;
 use super::super::world::{known_level_index, level_id, with_world};
 use super::colliders::{self, Owner};
-use super::contacts::Placing;
+use super::contacts::{self, Placing};
 use super::{footing, moving_seats, seats};
 use crate::glue::names::Named as _;
-use crate::glue::trains::riding;
+use crate::glue::trains::{self, riding};
 use crate::platform::{
     Compound, Dist, EntityRef, HostBlockStates as _, PlayerRef, ServerHost, Tag,
 };
@@ -44,16 +45,20 @@ const ELSEWHERE: f64 = 16.0;
 
 /// A structure as it is found again after a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum On {
+pub(super) enum On {
     Anchor([i32; 3], u8),
     Gantry([i32; 3]),
     /// The train's durable key and the carriage.
     Carriage(u128, u16),
+    /// The cart's UUID.
+    Cart(u128),
+    /// No structure: the seat block at this place in the world.
+    Seat([i32; 3]),
 }
 
-/// A player's place on a structure.
+/// A player's place on a structure, or a mob's on its seat.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
+pub(super) struct Place {
     on: On,
     /// Their feet, in the structure's blocks' space.
     at: [f64; 3],
@@ -135,7 +140,7 @@ pub fn world_closed() {
 }
 
 impl On {
-    fn of(owner: Owner) -> Option<On> {
+    fn of(dim: usize, owner: Owner) -> Option<On> {
         Some(match owner {
             Owner::Anchor(at, n) => On::Anchor(at, n),
             Owner::Gantry(key) => On::Gantry(key),
@@ -147,8 +152,59 @@ impl On {
                 .flatten()?,
                 u16::try_from(car).ok()?,
             ),
-            Owner::Cart(_) => return None,
+            Owner::Cart(cart) => On::Cart(trains::cart_uuid(dim, cart)?),
         })
+    }
+
+    /// The structure in level `lv`, not a carriage; none if its cart isn't there.
+    fn owner(self, lv: &ServerLevel<'_>) -> Option<Owner> {
+        match self {
+            On::Anchor(at, n) => Some(Owner::Anchor(at, n)),
+            On::Gantry(key) => Some(Owner::Gantry(key)),
+            On::Cart(cart) => trains::cart_by_uuid(lv, cart).map(Owner::Cart),
+            On::Carriage(..) | On::Seat(_) => None,
+        }
+    }
+}
+
+impl Place {
+    /// The seat at `seat` of the structure `owner`, whose rider is at `left`.
+    pub(super) fn on_seat(
+        dim: usize,
+        owner: Owner,
+        seat: [i32; 3],
+        left: [f64; 3],
+    ) -> Option<Place> {
+        Some(Place {
+            on: On::of(dim, owner)?,
+            at: on_seat(seat),
+            seat: Some(seat),
+            left,
+        })
+    }
+
+    /// The structure, if it stands in level `lv` now, and the seat; else whether it could: its
+    /// anchor's chunk, or the one the rider at `left` is in, ticks.
+    pub(super) fn seat_now(
+        &self,
+        lv: &ServerLevel<'_>,
+        left: [f64; 3],
+    ) -> Result<(Owner, [i32; 3]), Found> {
+        let owner = self.on.owner(lv);
+        if let (Some(owner), Some(seat)) = (owner, self.seat)
+            && colliders::pose(lv.dim, owner).is_some()
+        {
+            return Ok((owner, seat));
+        }
+        if matches!(self.on, On::Cart(_)) && owner.is_some() {
+            return Err(Found::Away);
+        }
+        let cell = match self.on {
+            On::Anchor(at, _) => at,
+            _ => left.map(|v| v.floor() as i32),
+        };
+        let ticking = lv.level.entity_ticking(&*lv.host, cell) == Some(true);
+        Err(Found::Missing { ticking })
     }
 }
 
@@ -156,14 +212,17 @@ fn doubles(v: [f64; 3]) -> Tag {
     Tag::List(v.map(|v| Tag::Double(v.to_bits())).to_vec())
 }
 
-fn save(p: &Place) -> Tag {
+fn ints(uuid: u128) -> [i32; 4] {
+    [96, 64, 32, 0].map(|by| (uuid >> by) as u32 as i32)
+}
+
+pub(super) fn save(p: &Place) -> Tag {
     let (kind, id) = match p.on {
         On::Anchor([x, y, z], n) => (0, vec![x, y, z, i32::from(n)]),
         On::Gantry([x, y, z]) => (1, vec![x, y, z, 0]),
-        On::Carriage(key, car) => {
-            let key = [96, 64, 32, 0].map(|by| (key >> by) as u32 as i32);
-            (2, [&key[..], &[i32::from(car)]].concat())
-        }
+        On::Carriage(key, car) => (2, [&ints(key)[..], &[i32::from(car)]].concat()),
+        On::Cart(cart) => (3, ints(cart).to_vec()),
+        On::Seat(at) => (4, at.to_vec()),
     };
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(kind));
@@ -176,7 +235,7 @@ fn save(p: &Place) -> Tag {
     Tag::Compound(c)
 }
 
-fn load(tag: &Tag) -> Option<Place> {
+pub(super) fn load(tag: &Tag) -> Option<Place> {
     let Tag::Compound(c) = tag else {
         return None;
     };
@@ -198,14 +257,15 @@ fn load(tag: &Tag) -> Option<Place> {
             .collect();
         <[f64; 3]>::try_from(v).ok()
     };
+    let uuid = |key: [i32; 4]| key.iter().fold(0, |k, v| k << 32 | u128::from(*v as u32));
     let on = match (c.get(&"Kind".into())?, ints("Structure")?) {
         (Tag::Int(0), &[x, y, z, n]) => On::Anchor([x, y, z], u8::try_from(n).ok()?),
         (Tag::Int(1), &[x, y, z, _]) => On::Gantry([x, y, z]),
         (Tag::Int(2), &[a, b, c, d, car]) => {
-            let key = [a, b, c, d];
-            let key = key.iter().fold(0, |k, v| k << 32 | u128::from(*v as u32));
-            On::Carriage(key, u16::try_from(car).ok()?)
+            On::Carriage(uuid([a, b, c, d]), u16::try_from(car).ok()?)
         }
+        (Tag::Int(3), &[a, b, c, d]) => On::Cart(uuid([a, b, c, d])),
+        (Tag::Int(4), &[x, y, z]) => On::Seat([x, y, z]),
         _ => return None,
     };
     Some(Place {
@@ -284,7 +344,7 @@ fn stands(player: u128, dim: usize, left: [f64; 3]) -> Option<Place> {
     };
     let (_, at) = rejoin::taken(touched, said, dim, near)?;
     Some(Place {
-        on: On::of(owner)?,
+        on: On::of(dim, owner)?,
         at,
         seat: None,
         left,
@@ -345,12 +405,7 @@ fn place(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<Place> {
             Some(t) => (Owner::Carriage(t.train, usize::from(t.car)), t.local),
             None => moving_seats::seat_of(player.uuid())?,
         };
-        return Some(Place {
-            on: On::of(owner)?,
-            at: on_seat(seat),
-            seat: Some(seat),
-            left,
-        });
+        return Place::on_seat(lv.dim, owner, seat, left);
     }
     stands(player.uuid(), lv.dim, left)
 }
@@ -387,7 +442,10 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         return;
     }
     stood(lv.dim, placed);
-    for player in lv.players() {
+    let players = lv.players();
+    let watched = players.len() > 1;
+    let mut standing: HashMap<u32, contacts::Standing> = HashMap::new();
+    for player in players {
         let uuid = player.uuid();
         HEARD.with_borrow_mut(|h| h.get_mut(&uuid).map(Budget::tick));
         // Who came from another level stands on nothing of the last one.
@@ -476,7 +534,22 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                     }
                 }
             }
+            // Off its floor for a tick or two, as on a bump, they still go along.
+            if let Some((place, ago, _)) = on.get(&uuid)
+                && let Some(carrier) = touched.filter(|_| watched)
+                && place.seat.is_none()
+                && *ago < 3
+            {
+                standing
+                    .entry(carrier)
+                    .or_default()
+                    .push((e.id(), place.at));
+            }
         });
+    }
+    for p in placed.iter().filter(|p| p.held.is_none()) {
+        let on = standing.remove(&p.carrier.id()).unwrap_or_default();
+        contacts::set_standing(&mut *lv.host, p.carrier, on);
     }
 }
 
@@ -489,6 +562,14 @@ fn to_keep(host: &dyn ServerHost, player: PlayerRef) -> Option<Place> {
     }
     let e = player.entity();
     let dim = dim_of(host, e)?;
+    if let Some(seat) = seats::under(host, dim, e) {
+        return Some(Place {
+            on: On::Seat(seat),
+            at: on_seat(seat),
+            seat: Some([0; 3]),
+            left: e.position(host)?,
+        });
+    }
     let (on, _, _) = ON.with_borrow(|on| on.get(&uuid).copied().filter(|on| on.2 == dim))?;
     let Some(now) = e.position(host) else {
         return Some(on);
@@ -505,9 +586,12 @@ fn to_keep(host: &dyn ServerHost, player: PlayerRef) -> Option<Place> {
 }
 
 /// Puts the place of `player` in the data the game is about to write of them, or takes out the
-/// one an earlier save left there.
-fn keep(host: &mut dyn ServerHost, player: PlayerRef) {
-    let place = to_keep(&*host, player).map(|p| save(&p));
+/// one an earlier save left there. A seat in the world goes with who `leaves` as the game saves
+/// what they ride, which a dedicated server does only then.
+fn keep(host: &mut dyn ServerHost, player: PlayerRef, leaves: bool) {
+    let place = to_keep(&*host, player)
+        .filter(|p| !leaves || !matches!(p.on, On::Seat(_)))
+        .map(|p| save(&p));
     let _ = player.set_persistent_data_key(host, &KEY.into(), place.as_ref());
 }
 
@@ -516,7 +600,7 @@ fn keep(host: &mut dyn ServerHost, player: PlayerRef) {
 pub fn save_starts(host: &mut dyn ServerHost) {
     for player in host.players().server_players() {
         if HERE.with_borrow(|h| h.contains(&player.uuid())) {
-            keep(host, player);
+            keep(host, player, false);
         }
     }
 }
@@ -524,7 +608,7 @@ pub fn save_starts(host: &mut dyn ServerHost) {
 /// A player logs out: their place on a structure goes with them.
 pub fn logged_out(host: &mut dyn ServerHost, player: u128) {
     if let Some(p) = host.player(player) {
-        keep(host, p);
+        keep(host, p, true);
         SPARED.with_borrow_mut(|s| s.remove(&p.entity().id()));
     }
     forget(player);
@@ -568,13 +652,10 @@ pub fn seated_on(host: &mut dyn ServerHost, player: PlayerRef, at: Target) {
     if BACK.with_borrow(|b| b.contains_key(&player.uuid())) {
         return;
     }
-    if let (Some(on), Some(left)) = (On::of(owner), player.entity().position(&*host)) {
-        let place = Place {
-            on,
-            at: on_seat(at.local),
-            seat: Some(at.local),
-            left,
-        };
+    let left = player.entity().position(&*host);
+    if let Some((left, place)) =
+        left.and_then(|left| Some((left, Place::on_seat(0, owner, at.local, left)?)))
+    {
         waits(host, player, place, left);
     }
 }
@@ -677,10 +758,24 @@ struct There {
     at: [f64; 3],
 }
 
-fn find(lv: &ServerLevel<'_>, place: &mut Place, player: EntityRef) -> (Found, Option<There>) {
+fn find(lv: &mut ServerLevel<'_>, place: &mut Place, player: EntityRef) -> (Found, Option<There>) {
     let there = match place.on {
-        On::Anchor(at, n) => standing(lv, Owner::Anchor(at, n), place),
-        On::Gantry(key) => standing(lv, Owner::Gantry(key), place),
+        On::Anchor(..) | On::Gantry(_) => {
+            let owner = place.on.owner(lv);
+            owner.and_then(|owner| standing(lv, owner, place))
+        }
+        On::Cart(_) => match place.on.owner(lv) {
+            // It is there, but its structure isn't placed yet.
+            Some(cart) => match standing(lv, cart, place) {
+                None => return (Found::Away, None),
+                there => there,
+            },
+            None => None,
+        },
+        On::Seat(at) if lv.level.entity_ticking(&*lv.host, at) == Some(true) => {
+            return (Found::Gone, None);
+        }
+        On::Seat(_) => None,
         On::Carriage(key, car) => {
             if !crate::glue::trains::railway_loaded() {
                 return (Found::Missing { ticking: false }, None);
@@ -751,6 +846,11 @@ fn comes_back(lv: &mut ServerLevel<'_>, player: PlayerRef, mut back: Back) -> Op
         done(lv);
         return None;
     };
+    // The game had them on it still.
+    if matches!(back.place.on, On::Seat(_)) && e.is_passenger(&*lv.host) == Some(true) {
+        done(lv);
+        return None;
+    }
     let (found, there) = find(lv, &mut back.place, e);
     let step = back.waiting.step(found, back.answered);
     let moved = (0..3).any(|i| (at[i] - back.put[i]).abs() > ELSEWHERE);
@@ -834,8 +934,8 @@ fn held(lv: &mut ServerLevel<'_>, last: Option<EntityRef>, at: [f64; 3]) -> Opti
     kicks.then(|| footing::hold(lv, last, at)).flatten()
 }
 
-/// The free seat block in the world where the seat a player `left` on was.
-fn seat_block(lv: &ServerLevel<'_>, left: [f64; 3]) -> Option<[i32; 3]> {
+/// The free seat block in the world where the seat a rider `left` on was.
+pub(super) fn seat_block(lv: &ServerLevel<'_>, left: [f64; 3]) -> Option<[i32; 3]> {
     let block = [left[0], left[1] + 0.5, left[2]].map(|v| v.floor() as i32);
     (seats::is_seat(lv, block) && !seats::occupied(lv.dim, block)).then_some(block)
 }
@@ -962,7 +1062,9 @@ mod tests {
             seat: Some([-2, 1, 0]),
             ..there(On::Carriage(u128::MAX - 3, 2))
         };
-        for place in [anchor, there(On::Gantry([1, -2, 3])), seat] {
+        let cart = there(On::Cart(u128::MAX - 7));
+        let block = there(On::Seat([-5, 64, 9]));
+        for place in [anchor, there(On::Gantry([1, -2, 3])), seat, cart, block] {
             assert_eq!(load(&save(&place)), Some(place));
         }
         let Tag::Compound(mut broken) = save(&anchor) else {
@@ -1050,6 +1152,7 @@ mod tests {
         let (mut s, mut world) = TestServer::with_extra_states(&[], &[(BENCH, 0)], |r| {
             r.block_key(BENCH);
             crate::api::contraptions::register_seat(r, BENCH).unwrap();
+            contacts::register(r);
         });
         let train = one_car_train(&mut world);
         world.railway.trains[0].key = TRAIN;
@@ -1127,6 +1230,37 @@ mod tests {
     }
 
     #[test]
+    fn the_others_are_told_where_a_player_stands_on_a_train() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::the_others_are_told_where_a_player_stands_on_a_train",
+            || {
+                riding(|r| {
+                    let carrier = colliders::carrier(0, Owner::Carriage(r.train, 0)).unwrap();
+                    let at = [0.75, 1.0, 0.5];
+                    r.says(at);
+                    r.tick();
+                    let told = |r: &mut Ride| contacts::standing_for_test(&mut r.s, carrier);
+                    assert_eq!(told(r), [], "nobody else to tell");
+                    r.s.fake.join(2, 102);
+                    r.s.standing.push((2, [900.0, 64.0, 0.0]));
+                    r.s.online = vec![1, 2];
+                    r.tick();
+                    assert_eq!(told(r), [(101, at)]);
+                    // Off its floor for a moment, then for good.
+                    r.tells(&[]);
+                    r.s.standing[0].1[1] += 9.0;
+                    let player = r.s.player(1).unwrap().entity();
+                    player.set_on_ground(&mut r.s, false).unwrap();
+                    r.tick();
+                    assert_eq!(told(r), [(101, at)]);
+                    (0..4).for_each(|_| r.tick());
+                    assert_eq!(told(r), []);
+                });
+            },
+        );
+    }
+
+    #[test]
     fn who_rides_a_structure_goes_onto_its_blocks_however_late_their_client_is() {
         isolated_assembly(
             "glue::contraptions::rejoin::tests::who_rides_a_structure_goes_onto_its_blocks_however_late_their_client_is",
@@ -1168,6 +1302,27 @@ mod tests {
                         assert!(falls(), "{late}: a fall after");
                         SPARED.with_borrow_mut(HashMap::clear);
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_seat_in_the_world_stays_where_it_is_as_a_structure_lands() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::a_seat_in_the_world_stays_where_it_is_as_a_structure_lands",
+            || {
+                riding(|r| {
+                    let (feet, body) = (r.at(), r.s.in_reach[0]);
+                    let placed = Pose::translated([feet[0] - 0.5, feet[1] - 7.0, feet[2] - 0.5]);
+                    let owner = Owner::Carriage(r.train, 0);
+                    r.s.teleports.clear();
+                    contacts::seats_for_test(&r.s, body);
+                    colliders::lift_riders(&mut r.s.level(), owner, placed);
+                    assert_eq!((r.s.teleports.as_slice(), r.at()), (&[][..], feet));
+                    contacts::players_for_test(&r.s, body);
+                    colliders::lift_riders(&mut r.s.level(), owner, placed);
+                    assert_eq!(r.s.teleports, [body], "another body goes with it");
                 });
             },
         );
@@ -1672,6 +1827,54 @@ mod tests {
                         (0..10).for_each(|_| r.tick());
                         assert_eq!(seats::occupied(0, [40, 72, 40]), sits);
                         assert_eq!(r.told(), Some(Vec::new()), "let go");
+                    });
+                }
+            },
+        );
+    }
+
+    /// `save-all` and a crash of a dedicated server, which leaves out of its players what they ride.
+    #[test]
+    fn who_sat_on_a_seat_as_the_server_died_sits_on_it_again() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_sat_on_a_seat_as_the_server_died_sits_on_it_again",
+            || {
+                for (taken, rides) in [(false, false), (false, true), (true, false)] {
+                    riding(|r| {
+                        let block = [40, 72, 40];
+                        r.s.place([40, 69, 40], crate::glue::trains::test_server::STONE);
+                        r.s.place([40, 71, 40], crate::glue::trains::test_server::STONE);
+                        r.s.place(block, BENCH);
+                        r.s.rider = None;
+                        r.s.standing[0].1 = [40.5, 71.81, 40.5];
+                        let player = r.s.player(1).unwrap();
+                        HERE.with_borrow_mut(|h| h.insert(1));
+                        assert!(seats::sit_down(&mut r.s.level(), block, player.entity()));
+                        save_starts(&mut r.s);
+                        let kept = r.s.player_data.get(&KEY.into()).cloned();
+                        logged_out(&mut r.s, 1);
+                        assert!(
+                            !r.s.player_data.contains_key(&KEY.into()),
+                            "the game keeps it"
+                        );
+                        r.s.player_data
+                            .insert(KEY.into(), kept.expect("kept in a save"));
+                        if !rides {
+                            r.s.mounted = None;
+                            seats::forget_for_test();
+                            r.s.rider = None;
+                        }
+                        logged_in(&mut r.s, player);
+                        if taken {
+                            r.s.place(block, crate::glue::trains::test_server::STONE);
+                        }
+                        client_loaded(1);
+                        (0..10).for_each(|_| r.tick());
+                        assert_eq!(seats::occupied(0, block), !taken, "{rides}");
+                        assert!(!BACK.with_borrow(|b| b.contains_key(&1)));
+                        assert_eq!(r.told(), Some(Vec::new()), "let go");
+                        let feet = if taken { 73.0 } else { 71.81 };
+                        assert_eq!(r.at()[1], feet, "on top of what is there, or on it");
                     });
                 }
             },

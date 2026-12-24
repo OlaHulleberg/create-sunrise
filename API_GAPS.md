@@ -102,8 +102,8 @@ API, and remove it once the API has it and the port uses it.
   where it goes from one section into another, so a structure uses that for the one tick a body does
   (`contacts::enter_section`). On a floor on a section's border a body stays filed in the section below, which its own
   fall put it in, until it is 0.1 above that one or leaves the structure. A vehicle with a player on it can't be
-  teleported without it slipping under them: it is kept by id from the tick before, and other searches miss it until it
-  goes into another section by itself or they get off. sunrise-org/sunrise#8344.
+  teleported without it slipping under them, and moves its rider's client sends don't file it either: structures keep it
+  by its id, and other searches miss it until its rider gets off. sunrise-org/sunrise#8344.
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
   dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside
