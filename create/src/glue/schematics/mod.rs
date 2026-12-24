@@ -6012,24 +6012,27 @@ mod hardening_tests {
         };
         let window = Tag::compound([("Window", Tag::Byte(1))]);
         assert_eq!(print(false), Compound::from([("FluidTank".into(), window)]));
-        assert!(says(print(true), "minecraft:water"));
-        assert_eq!(print(true), data);
-        let amount = |data: &mut Compound, n: Option<i32>| {
-            let Some(Tag::Compound(tank)) = data.get_mut(&"FluidTank".into()) else {
-                unreachable!()
-            };
-            let Some(Tag::Compound(contents)) = tank.get_mut(&"Contents".into()) else {
-                unreachable!()
-            };
-            if let Some(n) = n {
-                contents.insert("Amount".into(), Tag::Int(n));
-            }
-            contents.get(&"Amount".into()).cloned()
+        let holds = |n| {
+            let contents = Tag::compound([
+                ("FluidName", Tag::String("minecraft:water".into())),
+                ("Amount", Tag::Int(n)),
+                ("Window", Tag::Byte(1)),
+            ]);
+            let tank = [("Window", Tag::Byte(1)), ("Contents", contents)];
+            Compound::from([("FluidTank".into(), Tag::compound(tank))])
         };
-        let mut over = data.clone();
-        amount(&mut over, Some(i32::MAX));
+        assert_eq!(print(true), holds(5000));
+        // One that says it leads a tank of 3x3x32, or is part of one elsewhere, holds what one does.
+        let mut over = holds(i32::MAX);
+        if let Some(Tag::Compound(tank)) = over.get_mut(&"FluidTank".into()) {
+            tank.insert("Controller".into(), Tag::IntArray(vec![1, 2, 3]));
+            if let Some(Tag::Compound(contents)) = tank.get_mut(&"Contents".into()) {
+                contents.insert("Size".into(), Tag::Int(3));
+                contents.insert("Height".into(), Tag::Int(32));
+            }
+        }
         saved_data::keep_printed(Block::FluidTank, (true, false), &mut over, |_| true);
-        assert_eq!(amount(&mut over, None), Some(Tag::Int(8000)));
+        assert_eq!(over, holds(8000));
     }
 
     /// A printed block shows the filter it printed with, as one set by hand does.

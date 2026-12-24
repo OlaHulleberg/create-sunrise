@@ -31,15 +31,20 @@ Main (`544823e1`) beside it, in single player and on a server with a joined clie
   its old directions; my train didn't leave its station there, on main neither. Create doesn't turn the data either, and takes out
   a curve whose other end isn't there (`TrackBlockEntity.validateConnections`). A structure file made by Create itself, which names its
   block entities `create:track`, comes without curves: the port's are `create:kinetic`, and the game doesn't load the others' data.
-- **A tank of 2x2x3 with 60,000 mB**, tagged, is printed as one with 32,000: it is put together as it is printed.
+- **A tank of 2x2x3 with 60,000 mB**, tagged, is printed as one with 8,000: only its first block has the contents, and holds that much alone.
 - By a test only: a curve beside a track that asks for exact stacks, plain tracks sorted with the ordinary blocks in a saved file.
 
 **Review**, in both modes beside main `bfcd6b00`: 0 items lost or doubled under structures over level, sloped, encased and waterlogged belts, at either end of a
 belt, set six times in a row and by two structure blocks in one tick; standing on the belt in survival did no damage. Cannons did as last pressed after a load, and ten
 of them paid 216 for 216 blocks. Play, Pause and Stop clicked in the screen, in survival. Untagged hand-made files with an item, a list or a holder under 738 keys of 146
 blocks brought nothing in but what the cannon pays. Found and cured: with "replace block entities" off the cannon left five of Create's own blocks standing (rose
-quartz lamp, powered latches, redstone contact, controller rail), as the port keeps data on them; a tagged tank printed with more than it holds.
+quartz lamp, powered latches, redstone contact, controller rail), as the port keeps data on them; a tagged tank printed with more than it holds,
+even from a quill round one block of a big tank. Each printed block now has at most its own 8,000 mB.
 Also cured: plain tracks stayed with the option off, on main too; Create prints over them (`HAS_BE`).
+
+Played again after those cures, both modes: 17 of 17 cannon cases with the option off; a train on a printed-over track stands as when a player breaks it; five hoses
+with a block set under them by hand (30 of 30; their landed state was set by command); an addon's block, block entity and basin filled by spouts as on main; a
+quill's schematic of 37 cells with a curve printed whole.
 
 Not played: the idle spout's cost, a file made by Java Create itself, the Nether and End.
 
