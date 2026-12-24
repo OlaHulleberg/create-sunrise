@@ -134,6 +134,8 @@ struct Plan {
     has: Columns,
     /// The cells where what it gave back is still to land.
     lands: BTreeSet<[i32; 3]>,
+    /// Whether a column written now names it.
+    named: bool,
 }
 
 impl Plan {
@@ -144,6 +146,15 @@ impl Plan {
             columns: Columns::new(),
             has: Columns::new(),
             lands: BTreeSet::new(),
+            named: false,
+        }
+    }
+
+    /// Its columns written from now on name it.
+    fn name(&mut self) {
+        if !std::mem::replace(&mut self.named, true) {
+            let columns = self.columns.clone();
+            with_world(|w| w.dims[self.dim].on_disk.changed(self.id, columns));
         }
     }
 }
@@ -716,12 +727,14 @@ pub(crate) struct Recovery {
 }
 
 /// Level `lv`'s columns were loaded, not yet read, each with the changes of trains in `has` on
-/// disk and `state` at its cells: what goes from them now. What is to be put back lands in this
+/// disk, `state` at its cells and the last change the log has to one it brings up (`logged`):
+/// what goes from them now. What is to be put back lands in this
 /// tick, once they were read ([`land_left`]).
 pub(crate) fn recover(
     lv: &ServerLevel<'_>,
     has: &BTreeMap<[i32; 2], BTreeSet<i64>>,
     state: impl Fn([i32; 3]) -> Option<BlockState>,
+    logged: impl Fn([i32; 3]) -> Option<i64>,
 ) -> Recovery {
     let dim = lv.dim;
     let all: Vec<_> = ALL.with_borrow(|l| {
@@ -748,7 +761,10 @@ pub(crate) fn recover(
         let was = super::car_state(*was).map(|s| s.block());
         was.is_some() && state(p).map(|s| s.block()) == was
     };
-    let lack = train_changes::lack(in_order, has_change, stands);
+    // The log's cells are as every change before their last one left them, though the column names
+    // only those it was logged with.
+    let cell_has = |p: [i32; 3], id| has_change(column(p), id) || logged(p).is_some_and(|l| l > id);
+    let lack = train_changes::lack(in_order, cell_has, stands);
     if let Some(air) = lv.host.block_state_id("minecraft:air") {
         let cleared = lack.cleared.iter();
         let left = |p: &[i32; 3]| (*p, state(*p).map_or(air, |s| emptied(lv, s, air)));
@@ -767,10 +783,22 @@ pub(crate) fn recover(
                 .copied()
                 .collect(),
             columns,
+            named: false,
         }
     });
     PLANS.with_borrow_mut(|l| l.extend(plans));
     recovery
+}
+
+/// Level `dim`'s columns are as the log left them, and read. The game may write one before this
+/// tick ends: with nothing left to land in them, it names the changes already.
+pub(crate) fn put_back(dim: usize) {
+    PLANS.with_borrow_mut(|l| {
+        let mut plans: Vec<_> = l.iter_mut().filter(|p| p.dim == dim).collect();
+        if plans.iter().all(|p| p.lands.is_empty()) {
+            plans.iter_mut().for_each(|p| p.name());
+        }
+    });
 }
 
 /// The blocks trains gave back to level `lv` that its columns on disk didn't have land, once.
@@ -780,7 +808,7 @@ pub(super) fn land_left(lv: &mut ServerLevel<'_>) {
         return;
     }
     let plans: Vec<Plan> = PLANS.with_borrow_mut(|l| l.extract_if(.., |p| p.dim == dim).collect());
-    for plan in plans {
+    for mut plan in plans {
         let id = plan.id;
         LEDGER.with_borrow_mut(|l| l.next_unread(|n| n == id));
         let gave = ALL.with_borrow(|l| {
@@ -793,7 +821,7 @@ pub(super) fn land_left(lv: &mut ServerLevel<'_>) {
         if let Some(gave) = gave {
             give_back_again(lv, &plan, &gave);
         }
-        with_world(|w| w.dims[dim].on_disk.changed(id, plan.columns.clone()));
+        plan.name();
         for c in plan.columns {
             if !named(dim, id, c) {
                 crate::glue::persist::rewrite(lv, c);
@@ -1121,6 +1149,10 @@ mod tests {
         players_save(&*s, None);
         turn(s);
         AGAIN_LANDED.set(PLANS.with_borrow(|l| l.iter().map(|p| p.lands.len()).sum()));
+        if WRITES_EARLY.get() {
+            let data = write(s, SECOND);
+            EARLY.set(Some(data));
+        }
         land_left(&mut s.level());
     }
 
@@ -1129,6 +1161,9 @@ mod tests {
         static OLDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// The blocks that landed again as the world was last opened.
         static AGAIN_LANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Whether the game writes the second column before the first tick ends, and what it wrote.
+        static WRITES_EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static EARLY: std::cell::Cell<Option<Compound>> = const { std::cell::Cell::new(None) };
     }
 
     fn without_log(s: &TestServer) {
@@ -1499,6 +1534,63 @@ mod tests {
             );
             nothing_dropped(s);
         }
+    }
+
+    /// An older version's world, opened after a crash that left it as before its changes: the train
+    /// was assembled and taken apart twice, which leaves the blocks as they were.
+    fn older(s: &mut TestServer) -> Shot {
+        let before = shot(s);
+        for again in [true, false] {
+            assert!(assemble(&mut s.level(), STATION));
+            assert!(disassemble(&mut s.level(), STATION, None));
+            if again {
+                let place = create_engine::network::Place {
+                    dim: 0,
+                    pos: STATION,
+                };
+                with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+            }
+        }
+        OLDER.set(true);
+        dies(s, &before, &[]);
+        holds_all(s);
+        OLDER.set(false);
+        before
+    }
+
+    /// Killed again once the first of its columns was written after it opened: the log has what
+    /// landed in the other one, which names none of the changes before.
+    #[test]
+    fn blocks_put_back_as_an_older_world_opened_stay_when_it_is_killed_again() {
+        let test = "blocks_put_back_as_an_older_world_opened_stay_when_it_is_killed_again";
+        run(test, |s| {
+            let before = older(s);
+            let first = write(s, FIRST);
+            for _ in 0..2 {
+                dies(s, &before, &[(FIRST, &first)]);
+                assert_eq!(trains(), 0);
+                holds_all(s);
+                nothing_dropped(s);
+            }
+        });
+    }
+
+    /// And killed once more when the game wrote the other one in the middle of the first tick.
+    #[test]
+    fn a_column_written_as_an_older_world_opens_again_names_every_change() {
+        let test = "a_column_written_as_an_older_world_opens_again_names_every_change";
+        run(test, |s| {
+            let before = older(s);
+            let first = write(s, FIRST);
+            WRITES_EARLY.set(true);
+            dies(s, &before, &[(FIRST, &first)]);
+            WRITES_EARLY.set(false);
+            let second = EARLY.take().unwrap();
+            dies(s, &before, &[(FIRST, &first), (SECOND, &second)]);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
+        });
     }
 
     /// A driver put away with its carriage, which doesn't tick, when the train is taken apart.

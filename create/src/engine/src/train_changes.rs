@@ -5,7 +5,6 @@
 //! disk: until it is in the level and a save ended since, its chunk was unloaded with it, or a
 //! player holding it was saved.
 
-use crate::kept::column;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Something a train taken apart let off.
@@ -17,7 +16,6 @@ pub enum Off {
 }
 
 type Pos = [i32; 3];
-type Column = [i32; 2];
 
 /// What a change did to a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,16 +36,16 @@ pub struct Lack {
 }
 
 /// What `steps`, in the order they happened, leave to do on disk, all in one: a block given back
-/// and taken again is never put there. `has` says whether a column has a change, and `stands`
+/// and taken again is never put there. `has` says whether a cell has a change, and `stands`
 /// whether a cell on disk has the block that was taken: another stays.
 pub fn lack<T>(
     steps: impl IntoIterator<Item = (i64, Pos, Did<T>)>,
-    has: impl Fn(Column, i64) -> bool,
+    has: impl Fn(Pos, i64) -> bool,
     stands: impl Fn(Pos, &T) -> bool,
 ) -> Lack {
     let mut lack = Lack::default();
     for (id, p, did) in steps {
-        if has(column(p), id) {
+        if has(p, id) {
             continue;
         }
         match did {
@@ -261,7 +259,7 @@ mod tests {
             (4, q, Gave),
         ];
         let lacks = |n: usize, had: [i64; 2], on_disk: &'static str| {
-            let has = move |c: Column, id| id <= had[usize::from(c == column(q))];
+            let has = move |p: Pos, id| id <= had[usize::from(p == q)];
             let stands = move |_, block: &&str| on_disk.contains(*block);
             lack(steps[..n].iter().copied(), has, stands)
         };

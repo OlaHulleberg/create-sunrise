@@ -578,7 +578,8 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
             Some(block) => unnum(state_of_text(&*lv.host, &block.state)?),
             None => lv.block_state(p),
         };
-        crate::glue::trains::changes::recover(lv, &has, state)
+        let logged = |p: [i32; 3]| Some(torn.get(&column(p))?.cells.get(&p)?.0);
+        crate::glue::trains::changes::recover(lv, &has, state, logged)
     };
     for (p, state) in &left_by_trains.cleared {
         if let Some(state) = text(lv, num(*state)) {
@@ -628,6 +629,7 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     for (c, _) in there {
         crate::glue::column_came(lv, c);
     }
+    crate::glue::trains::changes::put_back(dim);
 }
 
 /// Whether a structure moves on the anchor that has `data`.

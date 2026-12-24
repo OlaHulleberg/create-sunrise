@@ -16811,10 +16811,19 @@ on the ground.
   apart, with its load aboard (#1416). In one round a gantry shaft lay on the ground after opening: its
   two chunks were saved before and after the line turned round, and 0.2.8 breaks the shaft in that world as well.
 - **Versions:** worlds from 0.2.6, 0.2.7 and 0.2.8 with one train standing and one under way, closed and killed after a
-  save, open whole (both modes). A world that crashed with the fix and is opened by 0.2.8 first is whole (8 worlds). Opened by 0.2.6 or
+  save, open whole (both modes). A 0.2.6 world killed in the middle of a change can have no record of the train on disk; it
+  can't come back (6 of 6 openings). A world that crashed with the fix and is opened by 0.2.8 first is whole (8 worlds). Opened by 0.2.6 or
   0.2.7 first, that version can spill or double a load itself, as it does after its own crashes; the fix adds nothing to that.
 - **Cost:** two trains made and taken apart once a second on a server, five runs each, on a shared machine: 4.5 ms a tick on
   main and 4.1 ms now (P99 25 and 21 ms), `save-all flush` 57 and 55 ms. No difference beyond the noise.
+
+- **Second round, by a reviewer,** own scenes (a train over a chunk corner, two trains and a piston in one tick, a player
+  building where the train stood), killed as a chosen file changes: 55 and 47 rounds in single player and on the server,
+  whole. With `structures.nbt` missing, damaged or older and `railway.nbt` damaged: whole. 0.2.8 spilled the vault in 4 of 8.
+- **A world of 0.2.7 or 0.2.8 killed again as it opens** lost cargo in 3 of 3 (a column asked instead of each cell) and 9 of 9
+  (a column written before its changes were named). Cured: 3 of 3 and 10 of 10 whole, 28 more rounds whole, and 92 of 96
+  openings of 24 older worlds. The other four are one world's big tank, with 80,000 of 123,456 mB; 0.2.8 loses all of it.
+- **`railway.nbt` unwritable** while a train is assembled, then a crash: the train is lost, as with 0.2.8.
 
 Not covered: a hopper that moves items between a block a train took or gave back and one in another chunk, between two
 saves. Not played: a train in the End, a world left by a crash of the computer instead of the game.
