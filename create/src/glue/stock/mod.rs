@@ -173,6 +173,8 @@ struct Net {
     requesters: HashMap<[i32; 3], Req>,
     /// Factory gauges' active panels (network 0: none set).
     gauges: HashMap<PanelPos, Panel<Key>>,
+    /// What panels were saved with of items the game does not know now.
+    unknown: HashMap<PanelPos, gauge::Unknown>,
     /// Panels with an item, and the tick each is looked at next; the earliest of them.
     due: HashMap<PanelPos, u64>,
     /// Gauges whose panels changed, sent to their clients in the level's tick.
@@ -1180,6 +1182,10 @@ impl Subsystem for Stock {
             shop::load(lv, &cloths);
         }
         let own = super::entity_data::join(tag, pos, "Pos", saved_of(block));
+        if block == Block::FactoryGauge && present() {
+            let listed: Vec<u8> = list(&own, "gauges").iter().map(gauge::slot_of).collect();
+            with(lv.dim, |n| gauge::keep_only(n, pos, &listed));
+        }
         if !own.is_empty() {
             chunk_load(lv, &own);
         }
@@ -3124,6 +3130,7 @@ fn chunk_unload(dim: usize, chunk: [i32; 2]) {
         n.tickers.retain(|p, _| !inside(p));
         n.requesters.retain(|p, _| !inside(p));
         n.gauges.retain(|p, _| !inside(&p.0));
+        n.unknown.retain(|p, _| !inside(&p.0));
         n.due.retain(|p, _| !inside(&p.0));
         n.gauge_lazy.retain(|p, _| !inside(p));
         n.panel_lazy.retain(|p, _| !inside(&p.0));

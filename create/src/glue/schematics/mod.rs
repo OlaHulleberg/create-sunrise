@@ -585,7 +585,9 @@ impl Subsystem for Schematics {
             return;
         }
         let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
-        if !own.is_empty() {
+        if own.is_empty() {
+            emptied(lv, pos);
+        } else {
             chunk_load(lv, &own);
         }
     }
@@ -3663,6 +3665,25 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
     });
 }
 
+/// The cannon at `pos` read data without what it saves (`read`): it stands as a new one does, but
+/// the blocks in flight and the printer stay.
+fn emptied(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let now = now(lv);
+    with(lv.dim, |d| {
+        let Some(was) = d.cannons.remove(&pos) else {
+            return;
+        };
+        let mut cannon = Cannon::new(pos, Options::default());
+        cannon.place = was.place();
+        cannon.flying = was.flying;
+        cannon.only_play = true;
+        cannon.last = now;
+        d.cannons.insert(pos, cannon);
+        d.sent.remove(&pos);
+        d.wake(pos, now);
+    });
+}
+
 /// A paused cannon with fuel, options of its own and a block in flight, for tests.
 #[cfg(test)]
 pub(super) fn fill_cannon(pos: [i32; 3]) {
@@ -3957,6 +3978,35 @@ mod hardening_tests {
                             assert!(stays || !d.wake_of.contains_key(&pos));
                         });
                     }
+                });
+            },
+        );
+    }
+
+    /// `/data remove` of what a cannon saves: `read` finds no settings, so it has a new one's.
+    #[test]
+    fn a_cannon_whose_data_was_taken_stands_as_a_new_one() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_whose_data_was_taken_stands_as_a_new_one",
+            || {
+                const CANNON: &str = "create:schematicannon";
+                let pos = [3, 64, 5];
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(CANNON, 0)], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    s.place(pos, CANNON);
+                    fill_cannon(pos);
+                    let none = Compound::new();
+                    Schematics.load_entity(&mut s.level(), pos, Block::Schematicannon, &none);
+                    with(0, |d| {
+                        let c = &d.cannons[&pos];
+                        let new = Cannon::new(pos, Options::default());
+                        assert_eq!((c.state, c.fuel), (new.state, 0));
+                        assert_eq!(c.options, new.options);
+                        assert!(c.missing.is_none() && c.blocks_placed == 0);
+                        // Create's `read` leaves these when the data has none.
+                        assert!(c.flying.len() == 1 && c.place.is_some());
+                    });
                 });
             },
         );

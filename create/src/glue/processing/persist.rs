@@ -5,8 +5,9 @@
 
 use crate::glue::entity_data::Entities;
 use crate::glue::logistics::{items, names};
-use crate::glue::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::glue::world::{level_id, with_world};
+use crate::glue::world_data;
+use crate::platform::{Compound, ServerHost, Tag};
 use create_engine::{
     Block, basin, basin_operator, burner, crafter, crafter_input, crusher, deployer, press, tank,
 };
@@ -28,6 +29,94 @@ pub fn load(dim: usize, data: &Compound) {
         d.crafter_inputs.extend(inputs);
         d.crafter_covers.extend(covers);
         d.basin_fluids.extend(basins);
+    });
+}
+
+/// The world's file for the crafter chains cut where they were not loaded ([`crafter::Cut`]),
+/// four numbers each under their level's id.
+const CRAFTER_CUTS: &str = "crafter_cuts.nbt";
+
+#[derive(Default)]
+struct SavedCuts {
+    /// What the file holds; none while it isn't read or can't be.
+    file: Option<Compound>,
+    read: bool,
+    /// The levels whose cuts the engine has.
+    levels: Vec<usize>,
+    /// A column was unloaded, and so saved, since the file was written.
+    left: bool,
+}
+
+thread_local! {
+    static CUTS: std::cell::RefCell<SavedCuts> = std::cell::RefCell::default();
+}
+
+pub fn forget_crafter_cuts() {
+    CUTS.take();
+}
+
+/// Before the first column of level `dim` is there.
+pub fn load_crafter_cuts(host: &dyn ServerHost, dim: usize) {
+    let cuts = CUTS.with_borrow_mut(|saved| {
+        if saved.levels.contains(&dim) {
+            return None;
+        }
+        if !saved.read {
+            saved.file = match world_data::read_file(host, CRAFTER_CUTS)? {
+                Ok(file) => Some(file.unwrap_or_default()),
+                Err(e) => {
+                    log::error!("create: {CRAFTER_CUTS} can't be read and is not saved: {e}");
+                    None
+                }
+            };
+            saved.read = true;
+        }
+        saved.levels.push(dim);
+        let level = level_id(dim)?;
+        match saved.file.as_ref()?.get(&level.as_str().into()) {
+            Some(Tag::IntArray(v)) => Some(crate::glue::records::<4, _>(v)?.to_vec()),
+            _ => None,
+        }
+    });
+    if let Some(cuts) = cuts {
+        let cuts = cuts.into_iter().filter_map(crafter::Cut::from_ints);
+        with_world(|w| w.load_crafter_cuts(dim, cuts));
+    }
+}
+
+pub fn column_left() {
+    CUTS.with_borrow_mut(|saved| saved.left = true);
+}
+
+/// The cuts go to the disk with the columns they belong to: after some were unloaded, and with
+/// the world ([`save_crafter_cuts`]).
+pub fn save_left_cuts(host: &dyn ServerHost) {
+    if CUTS.with_borrow(|saved| saved.left) {
+        save_crafter_cuts(host);
+    }
+}
+
+/// Written if they changed.
+pub fn save_crafter_cuts(host: &dyn ServerHost) {
+    CUTS.with_borrow_mut(|saved| {
+        saved.left = false;
+        let Some(file) = &saved.file else {
+            return;
+        };
+        let mut data = file.clone();
+        for &dim in &saved.levels {
+            let Some(level) = level_id(dim) else {
+                continue;
+            };
+            let cuts = with_world(|w| w.crafter_cuts(dim).map(crafter::Cut::to_ints).collect());
+            let mut cuts: Vec<[i32; 4]> = cuts.unwrap_or_default();
+            cuts.sort_unstable();
+            let cuts = (!cuts.is_empty()).then(|| Tag::IntArray(cuts.concat()));
+            crate::glue::put_or_remove(&mut data, &level, cuts);
+        }
+        if data != *file && world_data::write_file(host, CRAFTER_CUTS, data.clone()) {
+            saved.file = Some(data);
+        }
     });
 }
 
@@ -979,6 +1068,46 @@ mod tests {
             let saved = written(&Compound::from([("Fluid".into(), fluid_tag(held))]));
             assert_eq!(fluid_of(saved.get(&"Fluid".into()).unwrap()), held);
         }
+    }
+
+    #[test]
+    fn cut_crafter_chains_are_kept_in_a_file_of_the_world() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::processing::persist::tests::cut_crafter_chains_are_kept_in_a_file_of_the_world",
+            || {
+                let (s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let kept = || {
+                        let ints = |w: &mut create_engine::world::CreateWorld| {
+                            w.crafter_cuts(0).map(crafter::Cut::to_ints).collect()
+                        };
+                        with_world(ints).unwrap_or_else(Vec::new)
+                    };
+                    // As a world that opens again.
+                    let reopen = || {
+                        forget_crafter_cuts();
+                        with_world(|w| w.load_crafter_cuts(0, std::iter::empty()));
+                        with_world(|w| w.cut_chains_came(0, |_| Some((0, true))));
+                        assert!(kept().is_empty());
+                        load_crafter_cuts(&s, 0);
+                        kept()
+                    };
+                    assert!(reopen().is_empty());
+                    let cut = crafter::Cut::from_ints([15, 64, -3, 64]).unwrap();
+                    with_world(|w| w.load_crafter_cuts(0, std::iter::once(cut)));
+                    column_left();
+                    save_left_cuts(&s);
+                    assert_eq!(reopen(), [cut.to_ints()]);
+                    // One that can't be read is left alone.
+                    let file = world_data::folder(&s).unwrap().join(CRAFTER_CUTS);
+                    std::fs::write(&file, b"damaged").unwrap();
+                    assert!(reopen().is_empty());
+                    save_crafter_cuts(&s);
+                    assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+                });
+            },
+        );
     }
 
     fn tag(entries: &[(&str, Tag)]) -> Compound {
