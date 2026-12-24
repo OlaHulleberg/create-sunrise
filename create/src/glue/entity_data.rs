@@ -58,6 +58,8 @@ struct Arrived {
     state: u32,
     block: Block,
     data: Compound,
+    /// It loaded other data since.
+    changed: bool,
 }
 
 thread_local! {
@@ -156,7 +158,13 @@ impl BlockEntityPart for SavedFields {
         {
             super::contraptions::ropes::loaded(level, dim, pos, event.tag);
         }
+        if let Some(dim) = super::world::level_of(at)
+            && !new
+        {
+            untold_loads(dim, pos);
+        }
         attached(at, pos, states::id_or_none(state), entity);
+        super::kinetics::data_loaded(at, pos);
         loaded_held(at, pos, block);
         if matches!(block, Block::Chute | Block::SmartChute)
             && let Some(dim) = super::world::level_of(at)
@@ -403,6 +411,7 @@ pub fn note_clock(lv: &ServerLevel<'_>) {
 /// reads its fields in `data` as one placed with them does, once the engine has the block.
 pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let fields = own_fields(SUBSYSTEMS, block, data);
+    super::kinetics::data_loaded(lv.level, pos);
     forget_loaded(lv.level, pos);
     loaded_held(lv.level, pos, block);
     PLACED.with_borrow_mut(|p| p.insert((lv.level, pos)));
@@ -489,6 +498,30 @@ pub fn told_of(dim: usize, pos: [i32; 3]) {
     ARRIVED.with_borrow_mut(|a| a.remove(&(dim, pos)));
 }
 
+/// The block entity at `pos` of level `dim`, which the mod may not be told of yet, loads other
+/// data than it came with.
+fn untold_loads(dim: usize, pos: [i32; 3]) {
+    ARRIVED.with_borrow_mut(|a| {
+        if let Some(a) = a.get_mut(&(dim, pos)) {
+            a.changed = true;
+        }
+    });
+}
+
+/// What `entity` at `pos` of level `dim`, which the engine has from here on ([`told_of`]), holds.
+pub fn data_of(
+    host: &dyn crate::platform::Host,
+    dim: usize,
+    pos: [i32; 3],
+    entity: BlockEntityRef,
+) -> Option<Compound> {
+    ARRIVED
+        .with_borrow_mut(|a| a.remove(&(dim, pos)))
+        .filter(|a| a.entity == entity && !a.changed)
+        .map(|a| a.data)
+        .or_else(|| entity.data(host))
+}
+
 fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]: [i32; 2]) {
     let all = level.block_entities(host, [x, i32::MIN, z], [x + 16, i32::MAX, z + 16]);
     for pos in all.into_iter().flatten().map(|e| e.pos) {
@@ -542,6 +575,7 @@ fn note_arrived(
         state: id,
         block,
         data,
+        changed: false,
     };
     ARRIVED.with_borrow_mut(|a| a.insert((dim, pos), arrived));
     Some(id)
@@ -564,6 +598,8 @@ pub fn untold(dim: usize, pos: [i32; 3]) {
         with_world(|w| {
             w.column_loaded(dim, p[0] >> 4, p[2] >> 4);
             super::kinetics::read_entity(w, dim, p, state, &data);
+            // Read as the tick started: a command may have given it other data since.
+            w.data_given(dim, p);
         });
         Some((block, data))
     };
@@ -1144,6 +1180,7 @@ pub fn clear() {
     HELD.with_borrow_mut(Vec::clear);
     ENTITIES.with_borrow_mut(HashMap::clear);
     TOLD.with_borrow_mut(HashSet::clear);
+    super::kinetics::clear();
 }
 
 #[cfg(test)]
@@ -2120,6 +2157,89 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_entity_told_of_is_read_again_only_if_it_loaded_other_data() {
+        use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::entity_data::tests::an_entity_told_of_is_read_again_only_if_it_loaded_other_data",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(SHAFT_X, 0)], |_| {});
+                let at = [0, 64, 0];
+                s.place(at, SHAFT_X);
+                s.stand_entity(at);
+                let holds = |n| Compound::from([("N".into(), Tag::Int(n))]);
+                crate::glue::world::with_test_world(world, || {
+                    for changed in [false, true] {
+                        let lv = s.level();
+                        let arrived = Arrived {
+                            entity: lv.host.block_entity(lv.level, at).unwrap(),
+                            state: lv.block(at),
+                            block: Block::Shaft,
+                            data: holds(1),
+                            changed: false,
+                        };
+                        ARRIVED.with_borrow_mut(|a| a.insert((0, at), arrived));
+                        s.entity_data.insert(at, holds(2));
+                        if changed {
+                            untold_loads(0, at);
+                        }
+                        let lv = s.level();
+                        let entity = lv.host.block_entity(lv.level, at).unwrap();
+                        let data = data_of(&*lv.host, 0, at, entity).unwrap();
+                        let n = if changed { 2 } else { 1 };
+                        assert_eq!(data.get(&"N".into()), Some(&Tag::Int(n)));
+                        assert!(ARRIVED.with_borrow(HashMap::is_empty));
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_part_read_before_the_mod_is_told_of_it_is_written_again() {
+        use crate::glue::kinetics::{SAVED_KINETICS, read_entity, saved_kinetics_to_nbt};
+        use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::entity_data::tests::a_part_read_before_the_mod_is_told_of_it_is_written_again",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(SHAFT_X, 0)], |_| {});
+                let at = [0, 64, 0];
+                s.place(at, SHAFT_X);
+                s.stand_entity(at);
+                crate::glue::world::with_test_world(world, || {
+                    let written = |s: &mut TestServer, told: bool| {
+                        with_world(|w| w.dims[0] = Default::default());
+                        let kinetics = Tag::Compound(saved_kinetics_to_nbt(Default::default()));
+                        let data = Compound::from([(SAVED_KINETICS.into(), kinetics)]);
+                        let lv = s.level();
+                        let (entity, state) =
+                            (lv.host.block_entity(lv.level, at).unwrap(), lv.block(at));
+                        if told {
+                            with_world(|w| read_entity(w, 0, at, state, &data));
+                        } else {
+                            let arrived = Arrived {
+                                entity,
+                                state,
+                                block: Block::Shaft,
+                                data,
+                                changed: false,
+                            };
+                            ARRIVED.with_borrow_mut(|a| a.insert((0, at), arrived));
+                            untold(0, at);
+                        }
+                        with_world(|w| {
+                            w.tick(0, &mut Vec::new());
+                            w.take_kinetic_changes(0).contains(&at)
+                        })
+                        .unwrap()
+                    };
+                    assert!(!written(&mut s, true));
+                    assert!(written(&mut s, false));
+                });
+            },
+        );
+    }
+
     /// `/clone … move` by the data the game has of `from`, and the writes of other commands.
     struct Commands<'a> {
         s: &'a mut crate::glue::trains::test_server::TestServer,
@@ -2163,6 +2283,7 @@ mod tests {
                 state: lv.block(pos),
                 block: self.block,
                 data,
+                changed: false,
             };
             ARRIVED.with_borrow_mut(|a| a.insert((0, pos), arrived));
         }

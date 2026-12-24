@@ -53,7 +53,8 @@ pub type BeltInputFn = fn(&dyn ServerHost, &BeltInputBlock) -> bool;
 
 /// Takes items moving toward the direction given and answers how many of the stack are left
 /// (`InsertionCallback`). With `true` (`simulate`) it changes nothing and answers how many would
-/// be left; a belt itself doesn't ask first.
+/// be left; a belt itself doesn't ask first. An ejector, a crafter and [`insert`] call it for a side
+/// [`BeltInput::only_insert_when`] refuses too.
 ///
 /// If it panics, what it wrote is undone and the whole stack stays where it was.
 pub type BeltInsertFn =
@@ -86,7 +87,8 @@ impl BeltInput {
     }
 
     /// Takes items only where `f` says so (`onlyInsertWhen`). Elsewhere a belt keeps its items
-    /// waiting at its end, a tunnel passes the block by and a funnel waits.
+    /// waiting at its end, a tunnel passes the block by and a funnel waits. A weighted ejector, and
+    /// a mechanical crafter at a block with an `ITEMS` capability, don't ask, as in Java.
     pub fn only_insert_when(mut self, f: BeltInputSideFn) -> Self {
         self.can_insert = Some(f);
         self

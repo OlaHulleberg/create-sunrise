@@ -804,9 +804,9 @@ fn funnel_direct_input(
     left
 }
 
-/// `ChuteBlockEntity`'s `DirectBeltInputBehaviour`: while it may take items
-/// (`canDirectlyInsert`) its handler takes the whole stack when empty (`ChuteItemHandler.insertItem`),
-/// of a larger one as much as its slot holds. The count left.
+/// `ChuteBlockEntity`'s `DirectBeltInputBehaviour`: its handler takes the whole stack when empty
+/// (`ChuteItemHandler.insertItem`), of a larger one as much as its slot holds. Whether it may
+/// (`canDirectlyInsert`) is for the caller to ask, as in Create. The count left.
 fn chute_direct_input(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -815,9 +815,6 @@ fn chute_direct_input(
     item: &belt::Item,
     simulate: bool,
 ) -> u8 {
-    if !super::chute::can_directly_insert(lv, pos) {
-        return item.count;
-    }
     let part = slot_part(&*lv.host, item);
     let Some(stack) = belt_stack(lv, &part) else {
         return item.count;
@@ -833,6 +830,10 @@ fn chute_direct_input(
         };
     }
     if super::chute::chute_take(lv, pos, &stack) {
+        // `setItem`: from the bottom unless it leads down.
+        if super::chute::chute_motion(lv, pos) >= 0.0 {
+            with_world(|w| w.set_chute_position(lv.dim, pos, 0.0));
+        }
         item.count - part.count
     } else {
         item.count
@@ -1239,7 +1240,7 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         publish_belts(lv, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
-            let records = with_world(|w| w.belt_records(dim, c)).unwrap_or_default();
+            let records = with_world(|w| w.take_belt_records(dim, c)).unwrap_or_default();
             for (pos, saved) in records {
                 let fields = saved.map_or_else(crate::platform::Compound::new, |saved| {
                     crate::platform::Compound::from([
@@ -1251,7 +1252,9 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
                         ("Length".into(), crate::platform::Tag::Int(saved.length)),
                     ])
                 });
-                lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields);
+                if !lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields) {
+                    with_world(|w| w.belt_record_read(dim, pos, None));
+                }
             }
         }
     }

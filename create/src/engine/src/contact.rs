@@ -818,7 +818,10 @@ impl Afloat {
         // At the end of its way a lift throws them up a little, and they would come down on it.
         let rose = self.moves[0][1];
         let thrown = takes.is_none() && lift > LEVEL && rose != 0.0 && rose < lift - LEVEL;
-        self.ticks = if falls || over || thrown {
+        // A lift that turns round goes down from under them at once, and they after it.
+        let straight = takes.is_some_and(|t| t[0].hypot(t[2]) < LEVEL);
+        let turned = straight && self.lift > LEVEL && lift < -LEVEL;
+        self.ticks = if falls || over || thrown || turned {
             0
         } else {
             self.ticks.saturating_add(1)
@@ -2359,6 +2362,21 @@ mod tests {
                     assert!(reached, "{lift}: {by} on");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_lift_that_turns_round_takes_the_footing_away_at_once() {
+        for (sideways, stays) in [(0.0, false), (0.2, true)] {
+            let mut on = Afloat::at([0.5, 64.0, 0.5]);
+            for t in 1..30 {
+                let y = 64.0 + 0.125 * f64::from(t);
+                on.needs_footing([0.5, y, 0.5], Some([sideways, 0.125, 0.0]));
+            }
+            // Their client doesn't know yet, and they rise once more.
+            let at = add(on.at, [0.0, 0.125, 0.0]);
+            assert_eq!(on.needs_footing(at, Some([sideways, -0.9, 0.0])), stays);
+            assert_eq!(on.needs_footing(at, Some([sideways, -0.125, 0.0])), stays);
         }
     }
 

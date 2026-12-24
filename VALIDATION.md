@@ -26,6 +26,83 @@ kill it did, and nothing was lost.
 
 Not played: an addon's callback panicking during a landing. The fuzzer was not run against a server.
 
+## The display link's screen and cleared board lines (branch `fix/display-link-screen`)
+
+From the review of #1438. Display boards now clear a line whose text is gone (before, without any addon, a depot's item
+stayed on the board after it was taken away). An addon's mode tooltip is drawn over the rows below it, an option too long
+for its input ends in `...`, a mode past the last one steps from the last, and the marks of coloured text are taken out of a
+label. A spectator or adventure player can't set a link, though they had its screen open before.
+
+Played in survival at 20 health, in single player and on a dedicated server with a joined client, with a throwaway addon: a depot's item put on
+and taken off three times, lists that get shorter or empty, a single line over a list, all of it again after rejoining; cleared lines are blank on the client and
+other lines keep their text and turn their flaps. A link was set through the real screen from up to 23.8 blocks away and refused from 25.2; a player who became adventure
+or spectator with the screen open set nothing. The tooltips of the addon's modes, the scoreboard's objective and the station summary lie over the rows below. 15 of
+Create's own sources have whole names and options in English and French.
+
+Not played: a second client watching, boards over 128 rpm or standing still, boiler and station summary lines being cleared.
+
+## Addon API: display source modes, labels and progress bars (branch `feat/addon-display-options`), in game on Dev `814d486`
+
+First run, before the branch was rebased onto `1940c91e` (#1436), with a throwaway addon (`optionprobe`, in
+`/work/.tmp/opencode/display-options-probe`) in single-player creative on a private display (build
+`native-814d486-1be901d3b324`, logs `sp.log` and
+`reopen.log` in `/work/.tmp/opencode/display-options-probe-run/`) and on a dedicated server built from the
+same sources (`ds.log`) joined by a remote client (`18-ds-screen.png`, `19-ds-screen-net.png`). It declares
+`optionprobe:meter` and `optionprobe:board`, registers six addon sources on `meter` in order — Battery
+(`with_modes` Display/Bar/Percent/Stored width 95, `with_label`, `with_progress_bar` active in mode 0,
+returning `q.progress_bar(0.5)`, `"50%"` or `"Stored N"`), LED (`with_label`, `"Online"`), Status (several
+lines `Mode=… Label=…` and `Second line`), Count (`numeric`, `"42"`), Bar (`with_modes` Chart/Text/Bar/Empty
+width 80, `with_progress_bar` active in mode 1, returning `"Plain 75"`, `q.progress_bar(0.75)` or empty) and
+Single (`single_line`, `"Single line"` then an ignored `"ignored below"`) — and registers `optionprobe:board`
+as a 3×24 display target that logs the lines it receives. A block part on the meter increments `N` and calls
+`notify_source_changed`. Its server tick places links at `1 100 0`, `1 100 3`, `1 100 6` and `1 100 -3`
+targeting a sign, the addon board, a lit 6×1 display board (26 characters) and a nixie tube, then binds the
+initial sources. The client was driven with `sunrise-ctl`.
+
+| Case | Result |
+| --- | --- |
+| registration | `battery=Ok(()) led=Ok(()) status=Ok(()) count=Ok(()) bar=Ok(()) single=Ok(()) target=Ok(())`; modes with no options, 65 options, width 0 or width 138 -> `InvalidModes`; 64 options and width 137 -> `Ok(())`; invalid/reserved block ids, source ids and target id -> `InvalidId` / `ReservedNamespace`. The dedicated server logged the same values |
+| link screen and settings | opening link `1 100 0` showed source `Battery`, title `Display` with the translated options `Bar`, `Percent`, `Stored`, the label placeholder and `Bar` selected, and the mode tooltip `Display -> Bar / > Percent / > Stored / Scroll to Select`; typing `Mix` set the label; clicking past the 95-wide input did not step it, clicking inside selected `Percent`, and confirming made the sign `Mix 50%` and the query log `mode=1 label="Mix"`. Reopening showed `Battery`, `Mix`, `Percent`. Selecting another source reset both settings: `LED` with label `On` gave `On Online` and `mode=0 label="On"`; `Status` has neither a mode input nor a label box and gave `Mode=0 Label=""` / `Second line` with `mode=0 label=""`; `Count` gave `42`; `Bar` showed title `Chart` with `Text/Bar/Empty` and no label box, selecting `Bar` gave `███████▒▒▒` and `mode=1 label=""`; `Single` gave only `Single line` with `mode=0 label=""` |
+| progress and notify | with Battery in mode 2 (`Stored`), the sign read `Mix Stored 0`; right-clicking the meter incremented the probe value and notified the link, and the sign updated to `Mix Stored 1` (`mode=2 label="Mix"` logged) |
+| addon target | stats logged `3×24`; Battery mode 0 with label `Mix` received `["Mix ██████████▒▒▒▒▒▒▒▒▒▒"]`, mode 1 `["Mix 50%"]`, mode 2 `["Mix Stored 1"]`; Status received both lines `["Mode=0 Label=\"\"", "Second line"]`; Bar mode 0 received `["Plain 75"]`, mode 1 the 18+6 bar `["██████████████████▒▒▒▒▒▒"]`, mode 2 `[""]`; the final bind was Battery mode 0, label `Mix` |
+| display board sections | on the 26-character board, Battery mode 0 label `Mix` gave `3_Labeled_Progress["Mix ", "████████▒▒▒▒▒▒▒▒▒"]`; LED label `On` gave `2_Labeled_Default["On ", "Online"]`; Count gave `Number["42"]`; Bar mode 0 `Number["Plain 75"]`, mode 1 `Progress["███████████████▒▒▒▒▒"]`, mode 2 `Number[""]`; Status wrote `Default["Mode=0 Label=\"\""] | Default["Second line"]`, and Single then wrote `Default["Single line"]` leaving the line below as `Default["Second line"]`; Battery mode 0 without a label gave `Progress["██████████▒▒▒▒▒▒▒▒▒▒"]`; mode 1 label `Mix` gave `3_Labeled_Number["Mix ", "50%"]`, mode 2 `Stored 1`, and the final state is `3_Labeled_Number["Mix ", "Stored 1"] | Default["Second line"]`. The nixie tube showed `Mix 50%` for Battery mode 1 label `Mix` |
+| save and reopen | after saving and reopening the same world, the server logged `REOPEN existing=true` and did not bind again; the refresh logged mode 1 label `Mix` for link `1 100 0`, mode 0 label `Mix` for link `1 100 3` (accepting `["Mix ██████████▒▒▒▒▒▒▒▒▒▒"]`), mode 2 label `Mix` for link `1 100 6` and mode 1 label `Mix` for link `1 100 -3`. The sign and nixie still read `Mix 50%`, the board read `3_Labeled_Number["Mix ", "Stored 0"] | Default["Second line"]` (the probe's counter starts at 0 again after reopening), and the reopened link screen showed `Battery`, `Mix`, `Percent` |
+| dedicated server and remote client | `sunrise-launcher native-build --server-output` built the exported server and probe; the offline server on `127.0.0.1:25580` placed and bound the same rigs and logged the same registration, query and addon-target values. A remote client joined, opened the link screen with the server-sent `Battery`, mode title and `Bar/Percent/Stored` options, typed `Net`, selected `Percent` and confirmed; the server logged `mode=1 label="Net"` and its sign became `Net 50%`, while the board state was `3_Labeled_Progress["Mix ", "████████▒▒▒▒▒▒▒▒▒"]` |
+
+After rebasing onto `1940c91e` (#1436), the same probe was built and played again as `native-814d486-33fa6bd0653f`:
+
+- **Single player** (fresh world, `/work/.tmp/opencode/display-options-probe-run2/`: `smoke-server.log`, `smoke.out`,
+  screenshots `01-screen.png` through `05-sign-after-notify.png`): the link screen showed `Battery` with the
+  translated mode title `Display` and `Bar/Percent/Stored`, and its tooltip; typing `Mix`, selecting `Percent` and
+  confirming made the sign `Mix 50%` (`mode=1 label="Mix"` in the query log) and the addon board received
+  `["Mix ██████████▒▒▒▒▒▒▒▒▒▒"]`. Reopening showed `Mix` and `Percent` again, and the sign behind the screen read
+  `Mix 50%`. With `create_debug display_link ... Mode=2 Label=Mix` the sign read `Mix Stored 0`; right-clicking the
+  meter called `notify_source_changed` and the sign updated on the next tick to `Mix Stored 1` (`mode=2 label="Mix"`
+  logged).
+- **Dedicated server and remote client** (server exported from the final sources; fresh world on `127.0.0.1:25580`,
+  `ds.log`, `ds-smoke.out`, screenshots `18-ds-screen.png`, `19-ds-screen-net.png`, `20-ds-sign.png`): the server
+  logged the registration values and initial rig setup; a remote `ProbeClient` opened the server-sent screen with
+  `Battery`, the mode title and `Bar/Percent/Stored`, typed `Net`, selected `Percent` and confirmed; the server
+  logged `mode=1 label="Net"` and `display_state` reported the sign as `["Net 50%", "", "", ""]`.
+
+Not played in game (covered by unit tests): a panicking `with_progress_bar` callback beyond the existing panicking
+source/target role calls; schematic printing or contraption movement carrying an addon source's `Mode` and `Label`
+(the link's `Config` save/load path is the same as Create's sources and the unit test saves and reloads it); the
+clamping of a saved mode past the last option or below zero in game (unit test: `Mode=9` takes the last, `-1` the
+first); mode widths other than 95 and 80 in the screen; and a multi-line addon source clearing more than the board's
+two rows. Logs and screenshots are in `/work/.tmp/opencode/display-options-probe-run/`: `sp.log`, `reopen.log`,
+`ds.log`, `01-screen-initial.png`, `02-screen-label.png`, `03-screen-mode-percent.png`, `04-screen-reopened.png`,
+`05-screen-led.png`, `06-screen-led-label.png`, `07-screen-status.png`, `08-screen-count.png`, `09-screen-bar.png`,
+`10-screen-bar-selected.png`, `11-screen-single.png`, `12-screen-final.png`, `13-sign.png`, `14-board.png`,
+`15-screen-after-reopen.png`, `16-sign-after-reopen.png`, `17-board-after-reopen.png`, `18-ds-screen.png`,
+`19-ds-screen-net.png`. The rerun's logs and screenshots are in `/work/.tmp/opencode/display-options-probe-run2/`.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`, after the rebase onto
+#1436): `sunrise-mod check`, `create/` fmt/clippy/test — 1919 unit tests and 9 doctests (8 ignored); engine
+fmt/clippy/test — 2198 + 1; fuzz fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77;
+`create-data registry --check` matches 3674 overlays, 726
+item definitions and 451 visual assets.
+
 ## Addon API: filter slots on addon blocks (branch `feat/addon-filter-slot`), in game on Dev `814d486`
 
 Played with a throwaway addon (`slotprobe`, in `/work/.tmp/opencode/filter-slot-probe`) in single-player creative and
@@ -68,6 +145,61 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
 item definitions and 451 visual assets.
 
+## Riders when the game stutters or lags (branch `fix/riders-lag`, #1110, #970, #1070, #1081, #1228), in game on Dev `814d486`
+
+Survival, 20 health, no effects. "Server" is a dedicated server with a joined client, "100 ms" that much delay each way. Main (`0c3f0c7f`) beside this
+branch from the same starts, on a machine busy with other work (load 5 to 29 on 14 cores). Scripts and outputs in `/root/orch/rig-b7`.
+
+| Case | Main | Now |
+| --- | --- | --- |
+| Seated in the first or last carriage, nothing else keeping the chunks loaded, server, 100 ms | 6 of 6 put off after 168 to 174 blocks | 0 of 16, rides of 285 and 306 blocks |
+| The same without delay on the server, and in single player | not run | 0 of 6, 0 of 6 |
+| Seated through a portal and on, server, 100 ms | 0 of 12 seated at the end | 18 of 18 |
+| A piston at 64 rpm turned round by a gearshift: largest step of who stands on it, server | 1.0 to 1.9 blocks (16) | 0.7 to 1.4 (12) |
+| The same, 100 ms / single player | 1.0 to 1.9 (12) / 0.9 to 1.75 (8) | 0.9 to 1.4 (12) / 0.7 to 1.3 (6) |
+| The same going up, server: ticks the rider hangs in the air | about 4 in 4 of 4 traced | none in 5 of 6, 4 in the one near the end of its way |
+| Two riders side by side, 100 ms: how far one sees the other off their seat, median | 0.8 blocks, the one watched put off on the way in both rides | 0.3 |
+| Seated, 200 blocks from where they sat down, whose chunk is unloaded: the client leaves and joins, or `save-all` and `kill -9` | seated again, one stand-in, 8 of 8 (server 4, single player 4) | the same, 12 of 12 (server 4, at 100 ms 4, single player 4) |
+
+**Why riders were put off.** Each tick the seat under a player was teleported. The game tells a teleport to the riders too, and until the client has
+answered the last one the server takes no move of theirs. With delay an answer was always missing, so the server never moved the
+loaded area along. A build that teleported only each tenth tick kept its riders in both rides. Now the seat under a player is moved, as
+`positionRider` does; mobs are still teleported. A train with a player seated on it also waits for the chunks 16 blocks ahead, as in
+`DimensionalCarriageEntity.alignEntity`: unit tests only, no ride was seen to need it.
+
+**Why the piston jumped.** On a turn the server puts it back to a whole block, as Create does. The client now goes over to that place in about four ticks
+(`LinearActuatorBlockEntity`, `clientOffsetDiff`), also for pulleys and gantries. On a server the rider then still hung on the footing the
+port keeps under them; it now goes in the tick a lift turns round. A piston whose motor is taken away and put back
+stops on a whole block and is blocks again for a moment: up to 1.1 blocks on both, as in Create.
+
+Up from down it is put there at once, as on main: eased, it rose faster than it goes and threw its riders. In the review
+that hurt who stood on a pulley at 256 rpm turned ten times within a few ticks each, in 12 of 12 runs, and two died; main and the final code 0 of 12 and 0 of 8
+(server and single player). So the smaller step holds for turns to go down and sideways.
+
+**Also played on this branch, nothing different from main:** seated on a piston, gantry and bearing at 128 rpm to the end, and standing up on the way (server, 100 ms,
+single player); standing on pistons, gantries and pulleys at 256 rpm, 40 of 40 stay (server, with and without 100 ms), main 40 of 40; jumping on them at 64 rpm in single
+player: stays on upright pistons, is left behind on sideways ones and off the pulley at the end, as on main; standing past the ends of all carriages, up and down a slope: 64 of 64 stay within 0.05 blocks (server at 100 ms, single player), main 32 of 32 on the server without delay. Walking to and fro near both ends of carriage 2 going up, server: 18 of 18 end on the train, two of them 9 and 10 blocks along it; main 17 of 18, one died. Standing on a train while the server hangs again and again for 0.5 to 2 s: 8 of 8 in place, main 8 of 8.
+
+**Played on this branch only:** walking off a bearing at 4 and 8 rpm (10 of 10) and off a cart (7 of 7), all land unhurt; standing on a seat from the
+flat onto a climb, 16 of 16 stay; chorus fruit on a train at 100 ms, 12 of 12 on the ground where the server has them. A pig on the track: 20 of 26 killed, 1 hurt, 5 walked off;
+on main 5 of 6 killed and 1 pushed 61 blocks unhurt; nothing here changes that.
+
+**Played on main only (of this code the branch changes only how a turning piston is shown):** the last half block of each carriage's ends at 100 ms, 44 of 44 stay within 0.05 blocks; squeezed by a piston against a block, 2
+health lost and then out on the other side of the wall (12 of 12, both modes); hit by a train, damage by the train only in 5 of 6, and in one 2 more of a kind the client didn't name, never 1 at a time; mining while riding takes as long as standing still; standing up as the train crosses a portal: 5 of 6 end beside the train, unhurt.
+
+**By reading Create only:** two players pushing each other, sprint-jumps and gaps between carriages (`ContraptionCollider.collideEntities`), arrows (`AbstractContraptionEntity.canCollideWith`),
+a contact saved while calling (`ElevatorContactBlock.neighborChanged`). There was no running Create to compare with.
+
+**Also in the review**, on `694c6c05`: long seated rides at simulation distance 10, 5, 3 and 2, with uneven ping, and with the client frozen
+for up to 14 s, all seated; pulleys and gantries turned round. The wait for chunks never came by itself. Made to happen, the train stopped and went on, also when its rider
+stood up, died, turned spectator or left.
+
+**Not played:** lost packets, more than two players, a world of 0.2.0, signals and following trains while a train waits for chunks.
+The game was built on `03f0d8ec`; `e09b2cb1` (filter slots for addon blocks) came in afterwards. 12 of the 16 long rides, 12 of the 18 through the portal
+and the two riders are from earlier builds of this branch with the same seat code.
+
+Checks on the final code (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1914 + 9, engine 2197 + 1, data 77, fuzz 173 + 1.
+
 ## Addon API: belts feeding a registered block (branch `feat/addon-belt-input`), in game on Dev `814d486`
 
 Played with a throwaway addon (`beltprobe`, in `/work/.tmp/opencode/belt-input-probe`) in single-player creative on a
@@ -93,7 +225,7 @@ differed). Not played in game: the default `ITEMS` capability, a belt funnel on 
 `considered_occupied_when`, an item drain, a pulling belt funnel exporting to the inventory behind, a callback
 panicking and its rollback, and `allowing_belt_funnels()` without a predicate (the probe used
 `allowing_belt_funnels_when`); the first five are in `create/`'s unit tests, and `allowing_belt_funnels()` answers the
-same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter, arms)
+same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter)
 reach a registered block through the same `direct_input_at` / `direct_input_accepts` / `handle_insertion` calls as the
 played belt end and funnel, and were not run in game against one. The probe's `acts_as` check logged `beltprobe:alias
 can't act as create:shaft: it has no property axis` as the alias has no shaft properties.
@@ -102,6 +234,28 @@ Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04
 `create/` fmt/clippy/test — 1900 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
 fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
 item definitions and 451 visual assets.
+
+## Belt input in transactions, and what a crafter hands its result to (branch `fix/belt-input-followup`), in game on Dev `814d486`
+
+Played beside main `03f0d8ec` in survival with 20 health, in single player and on a dedicated server with a joined
+client, with a throwaway addon. Items counted in block entities, on belts and lying about.
+
+| Case | main | now |
+| --- | --- | --- |
+| `belt_input::insert` in a transaction that aborts, 16 targets, 3 ways each | left in a belt, item drain, saw and crushing wheels, and once in a weighted ejector; the others clean | nothing left in any; the joined client showed none of it |
+| a callback that hands 9 on to a belt, drain or saw, or twice one in the other, and panics | 18, 18, 10 and 13 items | 9 |
+| crafters (one with 4 planks, one with a remainder, two in a row) into 43 kinds of target | the result lies at the end of a belt that stands still or comes toward the crafter; a brass tunnel over it that deals out is passed by | the result waits in the crafter and goes once the belt runs away from it; the tunnel takes it. The other 39 are the same |
+| a weighted ejector onto a chute under a chute, and onto crushing wheels one above the other | holds its items | the chute takes them; at the wheels they are launched and lie loose |
+
+On main no items stay in a brass tunnel that deals out either, only the sides it meant to serve; that the items go
+back at once is shown by a unit test alone.
+
+The review played on `9c29efad` against main `e09b2cb1`, in the same two modes: undo in 47 cases, `export_to_belt_funnel` into Create's own machines among them
+(47 right in both modes, main 41), and crafters and ejectors into chutes going down and up, where each stack starts at the right end and arrives once. An
+ejector aimed at the foot of a rising chute column with a chute and a chest over it launches onto them now and the items lie loose, as by Java's rule; main
+kept them. An item drain that goes away in an aborted transaction no longer spills what the caller got back: unit test, a drain broken in game is put back.
+
+Not played: a save made while a transaction is open (unit test), and a basin's output into crushing wheels turned the other way later.
 
 ## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
 
@@ -17115,7 +17269,6 @@ machine that others kept busy (load 7 to 16 on 14 cores): the totals are noisy, 
   opened again. Nothing is written while the world idles or a train stands.
 - **Trains on one spot:** a tick took 127, 547 and 3,364 ms on main with 250, 500 and 1,000 of them, and 89, 242 and 1,263 ms now (load 14 to 19 for main and
   11 to 13 now; a calmer run of main gave 114, 531 and 3,070). 2,000 took 20 s in that run and still take 7.3 s. Each train looks at everything around it, so it grows with the square.
-
 - **Review**, again in both modes, survival, 20 health, no resistance. Medians on main and now: 31 to 34 and 9 to 10 ms at 100 trains, 194 and 27 ms at 400, so the
   54 above was a noisy high. Four trains over the same columns killed with 0.2.7 or 0.2.8 and up to 3 times more while opening: 14 of 14 whole in each mode. Torn
   tanks: 24 of 24 on a server, 12 of 12 in single player. Players, pigs, items and armour stands on and beside pistons, bearings, gantries, lifts, carts and trains: as on main.
@@ -17127,3 +17280,45 @@ machine that others kept busy (load 7 to 16 on 14 cores): the totals are noisy, 
 That a structure no longer asks about the stand-ins of others has no test of its own. Not played: the times in single player, a really slow or full disk (a folder in
 the file's place stood in), a big tank on a train across more than two chunks, other mods' blocks on trains, a crash as a train changes dimension, boilers torn by a
 crash, a `railway.nbt` that can't be read (it is never written then, so a train assembled there is lost in a crash, as on main).
+
+**Loading belts, addon display sources, a train without its track** (batch 6b of #1363: #1357, #1199 and #1072, against main
+`5aa45f2d`; played again on `97572459`: 1,000 belts and the addon). Single player and a server with a joined client; clicks in survival at 20 health.
+
+- **Loading belts of 64 over four chunks**, three items on each, all turning: the two outer columns first, then the two between.
+  Longest tick, median of three rounds on the server and of nine in single player (three for 100 belts), on a machine other work
+  kept at a load of 3 to 28:
+
+  | Belts | Server, main | Server, now | Single player, main | Single player, now |
+  |---|---|---|---|---|
+  | 100 | 450 ms | 278 ms | 409 ms | 223 ms |
+  | 1,000 | 4.7 s | 2.7 s | 4.0 s | 2.7 s |
+  | 4,000 | 27.7 s | 12.5 s | 23.2 s | 14.9 s |
+
+  One round of 4,000 took 29.4 s with the fix, more than any on main; the six after it took 9.9 to 16.6 s, and why isn't known.
+  Main wrote every block entity the speeds, kinetic state and chain record it had just read from it. What is left is reading
+  64,000 block entities, and the game's own part. They still come in one tick, so no belt stands half built. Loaded and running
+  costs the same as on main: about 5, 40 and 220 ms a tick.
+- **Nothing lost** with 100 and 1,000 belts, in both modes: items counted in the saved world after three more on each belt, four
+  reloads, each side of the border loaded alone and saved, and four `kill -9` (each side alone, four seconds after a save, while
+  they load). 14 of 14 checks each time, 9,000 items at the end of the large ones.
+- **What is saved otherwise.** A world with 71 turning parts (shafts, cogwheels, water wheels, a steam engine's shaft, a fluid
+  valve, gearshifts, clutches, chain drives, presses; 74 with sequenced gearshifts in the review), opened twice and saved by main and by the fix, in both modes: Create's data is the same.
+  So it is in five older worlds with 2 to 23 parts each (server).
+- **Seen by a player** who comes from 2,000 blocks away to 100 running belts, twice, in both modes: they turn and their items
+  move, as on main.
+- **A throwaway addon** (not committed) with a source of 100,000 characters and one of 300 such lines, on Create's display board, a
+  nixie tube, a sign, a lectern and its own board. On main the tube isn't saved (`refused malformed payload`). Now all are saved and
+  there after a reopen. The two colour marks are left out of an addon's
+  text, and what stood between them shows as text.
+- **The link's screen:** the list of sources changed while it was open: main took the wrong one, now the one chosen. With 300
+  sources it didn't open on main. An addon's names come from its language file and end in `...` where they don't fit; Create's own
+  stay whole, as in Java (seen in French).
+- **A train whose track was taken away** and `/create_debug railway`, at once, after ten seconds, after a reopen and with the
+  track back: no panic, on main neither (cured by #979). The test now fails with the old lookup.
+
+- **The review** played sloped and encased belts over the borders, columns that leave and come back within ticks, `kill -9` while
+  they load, blocks changed by command in the tick their column loads, an addon's parts over a border, and worlds of 0.2.7 and
+  0.2.8: nothing lost or stale that main keeps. Eleven rounds with 4,000 belts took 14.4 to 20.0 s, main 23.6 to 34.6 s.
+
+Not played: `notify_source_changed` inside one of Create's own writes (unit test, no hook gets there), a contraption landing, a
+piston or a schematic print in the tick a column loads, an addon's hinges, more than 4,000 belts.

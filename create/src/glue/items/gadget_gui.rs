@@ -91,7 +91,7 @@ const HEADER: &str = "#5391E1";
 
 /// `SelectionScrollInput.updateTooltip`: the title, the options round the chosen one (at most
 /// sixteen, "> ..." for the rest), and "Scroll to Select".
-pub(super) fn selection_tooltip(
+pub(crate) fn selection_tooltip(
     host: &dyn ClientHost,
     title: String,
     options: &[String],

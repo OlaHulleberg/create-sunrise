@@ -1115,6 +1115,7 @@ pub fn trains_from_nbt(
                     bound: false,
                     stalled: false,
                     speed_before_stall: None,
+                    waiting: false,
                     derailed,
                     // `Train.read` loads the graph if it was saved: a crashed train comes back
                     // graphless. A derailed train saved without the key crashed, as every
@@ -1746,6 +1747,7 @@ mod tests {
                 bound: false,
                 stalled: false,
                 speed_before_stall: None,
+                waiting: false,
                 derailed: false,
                 crashed: false,
                 backwards: false,

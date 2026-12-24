@@ -5,6 +5,7 @@
 //! right after the key or click (`Subsystem::input_handled`: the screen hooks are given a
 //! read-only client).
 
+use crate::glue::items::gadget_gui::selection_tooltip;
 use crate::glue::net;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
@@ -19,22 +20,59 @@ pub(super) const CHANNEL: &str = "create:display_link_screen";
 /// The mod whose own screen it is.
 const MOD: &str = "create";
 
+/// A source the screen offers.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Offered {
+    pub source: Source,
+    /// An addon source's id and label (Create's own sources translate by key).
+    pub addon: Option<(String, String)>,
+    /// Whether its label shows on this target (`allowsLabeling`).
+    pub labels: bool,
+    /// An addon source's modes, if it has any.
+    pub modes: Option<Modes>,
+}
+
+impl Offered {
+    fn addon_id(&self) -> Option<&str> {
+        self.addon.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// This source among those the block has now.
+    pub(super) fn among(&self, now: &[super::AvailableSource]) -> Option<super::AvailableSource> {
+        (now.iter().copied()).find(|a| a.matches(self.source, self.addon_id()))
+    }
+}
+
+/// An addon source's modes (`create::api::display::SourceModes`) as the screen shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Modes {
+    pub(super) title: String,
+    pub(super) options: Vec<String>,
+    pub(super) width: u8,
+}
+
+impl From<crate::api::display::SourceModes> for Modes {
+    fn from(modes: crate::api::display::SourceModes) -> Self {
+        Self {
+            title: modes.title.to_owned(),
+            options: modes.options.iter().map(|&o| o.to_owned()).collect(),
+            width: modes.width,
+        }
+    }
+}
+
 /// What the screen shows and sends back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Settings {
     pub pos: [i32; 3],
     /// The sources of the block the link is attached to, and the one chosen.
-    pub sources: Vec<Source>,
-    /// Display names of addon sources (empty for Create's own sources, which translate by key).
-    pub names: Vec<String>,
+    pub sources: Vec<Offered>,
     pub source: usize,
     pub config: Config,
     /// The target: none (0), one line (1, a nixie tube's) or lines (2); its rows; the line.
     pub target: u8,
     pub rows: i32,
     pub line: i32,
-    /// Whether the chosen source's label shows on this target (`allowsLabeling`).
-    pub labels: Vec<bool>,
     /// The blocks read and written, for their icons.
     pub source_pos: [i32; 3],
     pub target_pos: [i32; 3],
@@ -56,6 +94,13 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(b);
 }
 
+/// An id, whole: its length in two bytes.
+fn put_id(out: &mut Vec<u8>, id: &str) {
+    let n = u16::try_from(id.len()).unwrap_or(0);
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&id.as_bytes()[..usize::from(n)]);
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
@@ -71,32 +116,73 @@ impl Reader<'_> {
         self.bytes(4)
             .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
+    fn u16(&mut self) -> Option<usize> {
+        self.bytes(2)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+    }
+    fn text(&mut self, n: usize) -> Option<String> {
+        String::from_utf8(self.bytes(n)?.to_vec()).ok()
+    }
     fn str(&mut self) -> Option<String> {
         let n = usize::from(self.u8()?);
-        String::from_utf8(self.bytes(n)?.to_vec()).ok()
+        self.text(n)
+    }
+    fn id(&mut self) -> Option<String> {
+        let n = self.u16()?;
+        self.text(n)
     }
 }
 
 impl Settings {
+    pub(super) fn chosen(&self) -> Option<&Offered> {
+        self.sources.get(self.source)
+    }
+
+    fn chosen_source(&self) -> Option<Source> {
+        self.chosen().map(|o| o.source)
+    }
+
+    /// The settings as the client sends them back: of the sources only the one chosen
+    /// (`DisplayLinkConfigurationPacket`'s `Id`), without the modes the server knows.
+    fn answer(mut self) -> Settings {
+        let mut chosen: Vec<Offered> = self.chosen().cloned().into_iter().collect();
+        for o in &mut chosen {
+            o.modes = None;
+        }
+        self.sources = chosen;
+        self.source = 0;
+        self
+    }
+
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for v in self.pos {
             put_i32(&mut out, v);
         }
-        out.push(self.sources.len() as u8);
-        for (i, (s, label)) in self.sources.iter().zip(&self.labels).enumerate() {
-            if *s == Source::Addon {
+        let n = self.sources.len().min(usize::from(u16::MAX));
+        out.extend_from_slice(&(n as u16).to_le_bytes());
+        for o in &self.sources[..n] {
+            if let Some((id, label)) = &o.addon {
                 out.push(255);
-                put_str(
-                    &mut out,
-                    self.names.get(i).map(String::as_str).unwrap_or(""),
-                );
+                put_id(&mut out, id);
+                put_str(&mut out, label);
+                // No options: no modes.
+                let none = Modes::default();
+                let modes = o.modes.as_ref().unwrap_or(&none);
+                out.push(modes.options.len() as u8);
+                if !modes.options.is_empty() {
+                    put_str(&mut out, &modes.title);
+                    out.push(modes.width);
+                    for option in &modes.options {
+                        put_str(&mut out, option);
+                    }
+                }
             } else {
-                out.push(Source::ALL.iter().position(|a| a == s).unwrap_or(0) as u8);
+                out.push(Source::ALL.iter().position(|a| *a == o.source).unwrap_or(0) as u8);
             }
-            out.push(u8::from(*label));
+            out.push(u8::from(o.labels));
         }
-        out.push(self.source as u8);
+        out.extend_from_slice(&(self.source as u16).to_le_bytes());
         put_str(&mut out, &self.config.label);
         put_i32(&mut out, self.config.directional);
         put_i32(&mut out, self.config.mode);
@@ -122,24 +208,36 @@ impl Settings {
     pub(super) fn decode(data: &[u8]) -> Option<Settings> {
         let mut r = Reader(data);
         let pos = [r.i32()?, r.i32()?, r.i32()?];
-        let n = usize::from(r.u8()?);
-        let mut sources = Vec::with_capacity(n);
-        let mut names = Vec::with_capacity(n);
-        let mut labels = Vec::with_capacity(n);
+        let n = r.u16()?;
+        let mut sources = Vec::new();
         for _ in 0..n {
-            let tag = r.u8()?;
-            if tag == 255 {
-                sources.push(Source::Addon);
-                names.push(r.str()?);
+            let (source, addon) = match r.u8()? {
+                255 => (Source::Addon, Some((r.id()?, r.str()?))),
+                tag => (*Source::ALL.get(usize::from(tag))?, None),
+            };
+            let modes = if addon.is_some() {
+                match r.u8()? {
+                    0 => None,
+                    n => Some(Modes {
+                        title: r.str()?,
+                        width: r.u8()?,
+                        options: (0..n).map(|_| r.str()).collect::<Option<_>>()?,
+                    }),
+                }
             } else {
-                sources.push(*Source::ALL.get(usize::from(tag))?);
-                names.push(String::new());
-            }
-            labels.push(r.u8()? != 0);
+                None
+            };
+            sources.push(Offered {
+                source,
+                addon,
+                labels: r.u8()? != 0,
+                modes,
+            });
         }
-        let source = usize::from(r.u8()?);
+        let source = r.u16()?;
         let mut config = Config {
-            label: r.str()?,
+            // Without the marks of Create's own coloured text.
+            label: r.str()?.replace(['\u{e000}', '\u{e001}'], ""),
             directional: r.i32()?,
             mode: r.i32()?,
             cycle: r.i32()?,
@@ -163,13 +261,11 @@ impl Settings {
         Some(Settings {
             pos,
             sources,
-            names,
             source,
             config,
             target,
             rows,
             line,
-            labels,
             source_pos,
             target_pos,
             station,
@@ -252,6 +348,36 @@ fn choice_on_first_row(source: Source) -> bool {
     !source.single_line() && source != Source::Scoreboard
 }
 
+/// The chosen source's choice, an addon's modes among them, on the row it sits on.
+struct Choice<'a> {
+    /// [`choice`]'s.
+    key: &'static str,
+    options: Vec<&'a str>,
+    rect: [f32; 4],
+    /// An addon's modes' title.
+    title: Option<&'a str>,
+}
+
+fn choice_of(s: &Settings) -> Option<Choice<'_>> {
+    let offered = s.chosen()?;
+    if offered.source == Source::Addon {
+        let modes = offered.modes.as_ref()?;
+        return Some(Choice {
+            key: "Mode",
+            options: modes.options.iter().map(String::as_str).collect(),
+            rect: choice_input(f32::from(modes.width), false),
+            title: Some(&modes.title),
+        });
+    }
+    let (key, options, width) = choice(offered.source)?;
+    Some(Choice {
+        key,
+        options: options.to_vec(),
+        rect: choice_input(width, choice_on_first_row(offered.source)),
+        title: None,
+    })
+}
+
 fn choice_value<'a>(config: &'a mut Config, key: &str) -> &'a mut i32 {
     match key {
         "Directional" => &mut config.directional,
@@ -311,12 +437,12 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         host.mod_screen_close(MOD);
     }
     for s in send {
-        net::send_to_server(host, CHANNEL, &s.encode());
+        net::send_to_server(host, CHANNEL, &s.answer().encode());
     }
     if host.mod_screen() != Some(MOD)
         && let Some(open) = OPEN.with_borrow_mut(Option::take)
     {
-        net::send_to_server(host, CHANNEL, &open.settings.encode());
+        net::send_to_server(host, CHANNEL, &open.settings.answer().encode());
     }
 }
 
@@ -351,7 +477,7 @@ const PLATFORM_COLUMN: [f32; 4] = [96.0, 68.0, 22.0, 18.0];
 /// The text a source's first-row text box edits: the station summary's filter, the scoreboard's
 /// objective, else the label.
 fn text_of(s: &mut Settings) -> &mut String {
-    match s.sources.get(s.source) {
+    match s.chosen_source() {
         Some(Source::StationSummary) => s.config.filter.get_or_insert_with(String::new),
         Some(Source::Scoreboard) => s.config.objective.get_or_insert_with(String::new),
         _ => &mut s.config.label,
@@ -361,11 +487,9 @@ fn text_of(s: &mut Settings) -> &mut String {
 /// Whether the chosen source has a text box (`addTextInput`): a label, the summary's filter or
 /// the scoreboard's objective.
 fn has_text_box(s: &Settings) -> bool {
-    s.labels.get(s.source).copied().unwrap_or(false)
-        || matches!(
-            s.sources.get(s.source),
-            Some(Source::StationSummary | Source::Scoreboard)
-        )
+    s.chosen().is_some_and(|o| {
+        o.labels || matches!(o.source, Source::StationSummary | Source::Scoreboard)
+    })
 }
 
 /// A scroll input: its rect, value, range end (exclusive), shift step, suffix and title key.
@@ -435,12 +559,35 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     draw(host, event.draw, &open.0, open.1, event.screen.mouse);
 }
 
-fn source_name(host: &dyn ClientHost, s: &Settings, index: usize) -> String {
-    match s.sources.get(index) {
-        Some(Source::Addon) => s.names.get(index).cloned().unwrap_or_default(),
-        Some(source) => tr(host, source.name_key()),
-        None => String::new(),
+/// `DisplaySource.getName`: an addon source without that key in the client's language shows its
+/// label.
+fn source_name(o: &Offered, translate: impl Fn(&str) -> Option<String>) -> String {
+    match &o.addon {
+        Some((id, label)) => id
+            .split_once(':')
+            .and_then(|(namespace, path)| translate(&format!("{namespace}.display_source.{path}")))
+            .unwrap_or_else(|| label.clone()),
+        None => {
+            let key = o.source.name_key();
+            translate(key).unwrap_or_else(|| key.to_owned())
+        }
     }
+}
+
+/// `Label.setTextAndTrim`: `text`, or as much of it as fits in `room` with three dots after.
+fn trimmed(text: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= room {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        out.push(c);
+        if width(&format!("{out}...")) > room {
+            out.pop();
+            break;
+        }
+    }
+    out + "..."
 }
 
 /// `DisplayLinkScreen.renderWindow` and its widgets.
@@ -466,21 +613,23 @@ fn draw(
         0xFF59_2424,
         false,
     );
-    let source = s.sources.get(s.source).copied();
-    match source {
+    // Drawn last, over the rows below.
+    let mut tip = Vec::new();
+    match s.chosen() {
         None => draw.text(
             &tr(host, "create.display_link.no_source"),
             [x + 65.0, y + 30.0],
             0xFFD3_D3D3,
             true,
         ),
-        Some(source) => {
-            draw.text(
-                &source_name(host, s, s.source),
-                [x + 65.0, y + 30.0],
-                0xFFFF_FFFF,
-                true,
-            );
+        Some(chosen) => {
+            let source = chosen.source;
+            let mut name = source_name(chosen, |key| host.translate(key));
+            if chosen.addon.is_some() {
+                let room = SOURCE_INPUT[0] + SOURCE_INPUT[2] - 65.0;
+                name = trimmed(&name, room, |t| draw.text_width(t));
+            }
+            draw.text(&name, [x + 65.0, y + 30.0], 0xFFFF_FFFF, true);
             if s.sources.len() > 1 && inside(at(SOURCE_INPUT, x, y), mouse) {
                 let tip = tr(host, "create.display_link.information_type");
                 draw.text(&tip, [mouse[0] + 8.0, mouse[1] - 12.0], 0xFFFF_FFFF, true);
@@ -503,14 +652,13 @@ fn draw(
                     text.push('_');
                 }
                 draw.text(&text, [r[0] + 5.0, r[1] + 5.0], 0xFFFF_FFFF, true);
-                let mut tips = Vec::new();
                 if inside(r, mouse) {
                     let title = if source == Source::Scoreboard {
                         "create.display_source.scoreboard.objective"
                     } else {
                         "create.display_source.station_summary.filter"
                     };
-                    tips = vec![
+                    tip = vec![
                         styled(tr(host, title), "#5391E1", false),
                         styled(tr(host, "create.gui.schedule.lmb_edit"), "dark_gray", true),
                     ];
@@ -533,7 +681,7 @@ fn draw(
                     );
                     if inside(r, mouse) {
                         // `ScrollInput.updateTooltip`.
-                        tips = vec![
+                        tip = vec![
                             styled(tr(host, title), "#5391E1", false),
                             styled(
                                 tr(host, "create.gui.scrollInput.scrollToModify"),
@@ -548,12 +696,9 @@ fn draw(
                         ];
                     }
                 }
-                if !tips.is_empty() {
-                    let _ = draw.gui_tooltip(&tips, mouse);
-                }
             }
             // The first row: the label (`addLabelingTextBox`).
-            if s.labels.get(s.source).copied().unwrap_or(false) {
+            if chosen.labels {
                 let r = at(LABEL_INPUT, x, y);
                 draw.fill(r, 0xFF39_3939);
                 draw.fill(
@@ -575,23 +720,29 @@ fn draw(
                     draw.text(&text, [r[0] + 4.0, r[1] + 5.0], 0xFFFF_FFFF, true);
                 }
             }
-            // The second row: the source's choice.
-            if let Some((key, options, width)) = choice(source) {
-                let r = at(choice_input(width, choice_on_first_row(source)), x, y);
+            // The second row: the source's choice, an addon's modes among them.
+            if let Some(choice) = choice_of(s) {
+                let options = &choice.options;
+                let r = at(choice.rect, x, y);
                 draw.fill(r, 0xFF39_3939);
                 draw.fill(
                     [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
                     0xFF5A_4A3A,
                 );
                 let mut c = s.config.clone();
-                let v = *choice_value(&mut c, key);
+                let v = *choice_value(&mut c, choice.key);
                 let i = (v.max(0) as usize).min(options.len() - 1);
-                draw.text(
-                    &tr(host, options[i]),
-                    [r[0] + 4.0, r[1] + 5.0],
-                    0xFFFF_FFFF,
-                    true,
-                );
+                let mut option = tr(host, options[i]);
+                if choice.title.is_some() {
+                    option = trimmed(&option, r[2] - 8.0, |t| draw.text_width(t));
+                }
+                draw.text(&option, [r[0] + 4.0, r[1] + 5.0], 0xFFFF_FFFF, true);
+                if let Some(title) = choice.title
+                    && inside(r, mouse)
+                {
+                    let options: Vec<String> = options.iter().map(|o| tr(host, o)).collect();
+                    tip = selection_tooltip(host, tr(host, title), &options, i);
+                }
             }
         }
     }
@@ -645,6 +796,9 @@ fn draw(
         [b[0] + 1.0, b[1] + 1.0, 16.0, 16.0],
         None,
     );
+    if !tip.is_empty() {
+        let _ = draw.gui_tooltip(&tip, mouse);
+    }
 }
 
 fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
@@ -682,7 +836,7 @@ fn host_millis() -> u128 {
 /// line. True when one took it.
 fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool) -> bool {
     let (x, y) = corner(size);
-    if s.sources.get(s.source) == Some(&Source::StationSummary) {
+    if s.chosen_source() == Some(Source::StationSummary) {
         // `ScrollInput.mouseScrolled`: up adds, shift by its shift step (then to a multiple).
         for (i, (rect, value, max, shift_step, _, _)) in
             summary_inputs(&s.config).into_iter().enumerate()
@@ -717,22 +871,20 @@ fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool
         // `DisplayLinkConfigurationPacket`: another source starts from its own settings
         // (`populateData` fills the station summary's).
         s.config = Config::default();
-        if s.sources.get(s.source) == Some(&Source::StationSummary) {
+        if s.chosen_source() == Some(Source::StationSummary) {
             let station = (!s.station.is_empty()).then_some(s.station.as_str());
             super::summary::populate(&mut s.config, station);
         }
         return true;
     }
-    if let Some(source) = s.sources.get(s.source).copied()
-        && let Some((key, options, width)) = choice(source)
-        && inside(
-            at(choice_input(width, choice_on_first_row(source)), x, y),
-            mouse,
-        )
+    if let Some(choice) = choice_of(s)
+        && inside(at(choice.rect, x, y), mouse)
     {
+        let (key, max) = (choice.key, choice.options.len() as i32 - 1);
         let v = choice_value(&mut s.config, key);
-        let max = options.len() as i32 - 1;
-        *v = (if up { *v - 1 } else { *v + 1 }).clamp(0, max);
+        // An addon's modes may be fewer than when the link was set.
+        let now = (*v).clamp(0, max);
+        *v = (if up { now - 1 } else { now + 1 }).clamp(0, max);
         return true;
     }
     if s.target >= 2 && s.rows > 1 && inside(at(LINE_INPUT, x, y), mouse) {
@@ -849,8 +1001,7 @@ pub(super) fn screen_char_typed(
             && o.editing
         {
             // `EditBox`'s 32 characters for the filter.
-            let summary =
-                o.settings.sources.get(o.settings.source) == Some(&Source::StationSummary);
+            let summary = o.settings.chosen_source() == Some(Source::StationSummary);
             let text = text_of(&mut o.settings);
             if text.chars().count() < if summary { 32 } else { 64 } {
                 text.push(c);
@@ -874,12 +1025,29 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
 mod tests {
     use super::*;
 
+    fn own(source: Source, labels: bool) -> Offered {
+        Offered {
+            source,
+            addon: None,
+            labels,
+            modes: None,
+        }
+    }
+
+    fn addon(id: &str, label: &str) -> Offered {
+        Offered {
+            source: Source::Addon,
+            addon: Some((id.into(), label.into())),
+            labels: false,
+            modes: None,
+        }
+    }
+
     #[test]
     fn settings_cross_the_wire() {
         let s = Settings {
             pos: [1, -2, 3],
-            sources: vec![Source::TimeOfDay, Source::StopWatch],
-            names: vec![String::new(), String::new()],
+            sources: vec![own(Source::TimeOfDay, true), own(Source::StopWatch, false)],
             source: 1,
             config: Config {
                 label: "Clock".into(),
@@ -889,7 +1057,6 @@ mod tests {
             target: 2,
             rows: 4,
             line: 2,
-            labels: vec![true, false],
             source_pos: [1, -2, 2],
             target_pos: [9, 9, 9],
             station: "Main".into(),
@@ -898,18 +1065,132 @@ mod tests {
     }
 
     #[test]
-    fn an_addon_source_name_crosses_the_wire() {
+    fn any_number_of_addon_sources_crosses_the_wire_and_the_chosen_ones_id_comes_back() {
+        let long = format!("mymod:{}", "a".repeat(300));
+        let mut sources: Vec<Offered> = (0..300)
+            .map(|i| addon(&format!("mymod:s{i}"), &format!("Source {i}")))
+            .collect();
+        sources.push(addon(&long, "Long"));
         let s = Settings {
-            sources: vec![Source::Addon, Source::Addon],
-            names: vec!["Trades Completed".into(), "Trade Product Sum".into()],
+            sources,
+            source: 300,
+            target: 2,
+            ..Default::default()
+        };
+        let mut opened = Settings::decode(&s.encode()).unwrap();
+        assert_eq!(opened, s);
+        let answer = |s: &Settings| Settings::decode(&s.clone().answer().encode()).unwrap();
+        assert_eq!(answer(&opened).chosen().unwrap().addon_id(), Some(&*long));
+        opened.source = 299;
+        let back = answer(&opened);
+        assert_eq!(back.chosen().unwrap().addon_id(), Some("mymod:s299"));
+        assert_eq!(back.sources.len(), 1);
+    }
+
+    #[test]
+    fn an_addon_s_modes_cross_the_wire_and_the_answer_leaves_them_out() {
+        let modes = Modes {
+            title: "Display".into(),
+            options: vec!["Bar".into(), "Percent".into(), "Stored".into()],
+            width: 95,
+        };
+        let s = Settings {
+            sources: vec![
+                own(Source::TimeOfDay, true),
+                Offered {
+                    source: Source::Addon,
+                    addon: Some(("mymod:battery".into(), "Battery".into())),
+                    labels: true,
+                    modes: Some(modes),
+                },
+                addon("mymod:plain", "Plain"),
+            ],
             source: 1,
             target: 2,
-            labels: vec![false, false],
             ..Default::default()
         };
         let decoded = Settings::decode(&s.encode()).unwrap();
-        assert_eq!(decoded.sources, [Source::Addon, Source::Addon]);
-        assert_eq!(decoded.names, ["Trades Completed", "Trade Product Sum"]);
-        assert_eq!(decoded.source, 1);
+        assert_eq!(decoded, s);
+        let answer = Settings::decode(&s.answer().encode()).unwrap();
+        assert_eq!(answer.sources.len(), 1);
+        assert_eq!(answer.source, 0);
+        assert_eq!(
+            answer.sources[0]
+                .addon
+                .as_ref()
+                .map(|(id, label)| (id.as_str(), label.as_str())),
+            Some(("mymod:battery", "Battery"))
+        );
+        assert_eq!(answer.sources[0].modes, None);
+    }
+
+    /// An addon's modes sit on the second row, scroll like Create's own choices and start over
+    /// with another source.
+    #[test]
+    fn an_addon_s_modes_step() {
+        let modes = Modes {
+            title: "Display".into(),
+            options: vec!["Bar".into(), "Percent".into(), "Stored".into()],
+            width: 60,
+        };
+        let mut s = Settings {
+            sources: vec![
+                Offered {
+                    source: Source::Addon,
+                    addon: Some(("mymod:battery".into(), "Battery".into())),
+                    labels: true,
+                    modes: Some(modes),
+                },
+                Offered {
+                    source: Source::Addon,
+                    addon: Some(("mymod:state".into(), "State".into())),
+                    labels: false,
+                    modes: None,
+                },
+            ],
+            target: 2,
+            rows: 1,
+            ..Default::default()
+        };
+        let size = SIZE;
+        let on = [100.0, 75.0];
+        assert!(has_text_box(&s));
+        for (up, mode) in [(false, 1), (false, 2), (false, 2), (true, 1)] {
+            assert!(step(&mut s, on, size, up, false));
+            assert_eq!(s.config.mode, mode);
+        }
+        // Past the input's width, and on the label's row.
+        for off in [[121.0, 75.0], [100.0, 55.0]] {
+            assert!(!step(&mut s, off, size, false, false));
+        }
+        // Set when the source had more modes: the first step leaves the last one.
+        s.config.mode = 9;
+        assert!(step(&mut s, on, size, true, false));
+        assert_eq!(s.config.mode, 1);
+        s.config.label = "\u{e000}FF0000red\u{e001}".into();
+        let read = Settings::decode(&s.encode()).unwrap();
+        assert_eq!(read.config.label, "FF0000red");
+        assert!(step(&mut s, [100.0, 30.0], size, false, false));
+        assert_eq!((s.source, s.config.mode), (1, 0));
+        assert!(!has_text_box(&s));
+        assert!(!step(&mut s, on, size, false, false));
+    }
+
+    #[test]
+    fn an_addon_source_is_named_by_its_key_else_by_its_label() {
+        let o = addon("mymod:meter/out", "Energy Output");
+        let german = |key: &str| {
+            (key == "mymod.display_source.meter/out").then(|| "Energieausgabe".to_owned())
+        };
+        assert_eq!(source_name(&o, german), "Energieausgabe");
+        assert_eq!(source_name(&o, |_| None), "Energy Output");
+    }
+
+    #[test]
+    fn a_long_source_name_stays_in_its_field() {
+        let width = |t: &str| t.chars().count() as f32 * 6.0;
+        assert_eq!(trimmed("Energy", 60.0, width), "Energy");
+        assert_eq!(trimmed("Energy Output", 60.0, width), "Energy ...");
+        assert_eq!(trimmed("ÆØÅÆØÅÆØÅÆØÅ", 60.0, width), "ÆØÅÆØÅÆ...");
     }
 }
