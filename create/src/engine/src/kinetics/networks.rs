@@ -288,6 +288,23 @@ impl TorquePropagator {
             }
         }
     }
+    /// What isn't loaded of network `id` is what is missing here from figures of another moment.
+    pub(super) fn rebase(
+        &mut self,
+        id: Option<i64>,
+        stress: f32,
+        capacity: f32,
+        size: u32,
+        nodes: &[Node],
+    ) {
+        let Some(n) = id.and_then(|id| self.networks.get_mut(&id)) else {
+            return;
+        };
+        (n.unloaded_stress, n.unloaded_capacity) = (0.0, 0.0);
+        n.unloaded_stress = (stress - n.stress_now(nodes)).max(0.0);
+        n.unloaded_capacity = (capacity - n.capacity_now(nodes)).max(0.0);
+        n.unloaded_members = size.saturating_sub(n.members.len() as u32);
+    }
     pub(super) fn update_network(
         &mut self,
         id: Option<i64>,

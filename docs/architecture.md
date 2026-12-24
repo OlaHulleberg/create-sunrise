@@ -132,6 +132,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    kept as `structures.nbt.damaged`. The rules are `engine/src/structure_log.rs`. A structure on a cart is in the entities' own
    files, so it isn't covered, nor are blocks lying about as items.
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
+   Kinetic parts keep their speed in their own columns. Two columns that load from different moments can disagree about a
+   line. The engine then takes the speed of the side its source is on, and breaks nothing (`join_moments` in
+   `engine/src/kinetics/propagation.rs`). Create's rules, which break a part, hold between parts of one moment. A
+   kinetic part that goes before the engine has read its column tells its neighbours over the border too (`gone_unread`).
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, and the whole log goes in it: the train with its cargo, and the cells it took or gave
    back with what they hold, are on disk in one write or not at all. Of that log and `structures.nbt` the later one counts (each

@@ -2913,6 +2913,9 @@ impl CreateWorld {
             self.diode_removed(dim, pos);
         }
         self.block_entity_removed(dim, pos, old, new);
+        if self.table.is_kinetic(old) && old_block != new_block {
+            self.dims[dim].kinetics.gone_unread(pos);
+        }
         if is {
             if new_block.is_some_and(follows_power) && old_block != new_block {
                 self.dims[dim].redstone.push(pos);
@@ -3519,6 +3522,7 @@ impl CreateWorld {
                 d.generator_changes.extend(told);
             }
             None => {
+                d.kinetics.gone_unread(pos);
                 d.kinetics.remove(pos);
                 d.block_entities.remove(pos);
                 d.moved.remove(&pos);
@@ -9399,6 +9403,55 @@ mod tests {
             load_addon(&mut w, m, motor, motor_saved);
         }
         w
+    }
+
+    /// A shaft goes before the mod reads the column it came with: what it turned stops in the same
+    /// tick, in that column and in one read before, however the rest is read.
+    #[test]
+    fn a_line_cut_before_it_is_read_stops_at_once() {
+        use crate::kinetics::Dir;
+        let motor = generator(Dir::East, 16.0, 8.0);
+        let line: Vec<[i32; 3]> = (11..20).map(|x| [x, 64, 0]).collect();
+        let mut before = world();
+        before.column_loaded(0, 0, 0);
+        before.column_loaded(0, 1, 0);
+        before.set_addon_part(0, [10, 64, 0], Some(motor));
+        for p in &line {
+            before.block_changed(0, *p, 0, 2);
+        }
+        addon_ticks(&mut before, 4);
+        let saved = |p: [i32; 3]| before.dims[0].kinetics.saved_state(p).unwrap();
+        for cut in [13, 15] {
+            for forward in [true, false] {
+                let mut w = world();
+                let read = |w: &mut CreateWorld, column: i32| {
+                    let there = line.iter().filter(|p| p[0] >> 4 == column && p[0] != cut);
+                    let mut there: Vec<_> = there.collect();
+                    if !forward {
+                        there.reverse();
+                    }
+                    for p in there {
+                        w.block_loaded(0, *p, 2);
+                        assert!(w.restore_kinetic_state(0, *p, saved(*p)));
+                    }
+                };
+                w.column_loaded(0, 1, 0);
+                read(&mut w, 1);
+                assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+                assert_eq!(w.dims[0].kinetics.speed([19, 64, 0]), Some(16.0));
+                w.block_changed(0, [cut, 64, 0], 2, 0);
+                w.column_loaded(0, 0, 0);
+                let motor_saved = addon_save(&before, [10, 64, 0]);
+                load_addon(&mut w, [10, 64, 0], motor, motor_saved);
+                read(&mut w, 0);
+                assert_eq!(addon_tick(&mut w), NO_BREAKS);
+                for p in line.iter().filter(|p| p[0] != cut) {
+                    let want = if p[0] < cut { 16.0 } else { 0.0 };
+                    let speed = w.dims[0].kinetics.speed(*p);
+                    assert_eq!(speed, Some(want), "{p:?} cut at {cut}, {forward}");
+                }
+            }
+        }
     }
 
     fn addon_load(impact: f32) -> crate::kinetics::Part {
