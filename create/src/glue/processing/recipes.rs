@@ -3,6 +3,7 @@
 //! typed and indexed by input item, as the engine's books. Matching runs on these; a crafting
 //! grid is matched by the game (`LevelRef::recipe_for`).
 
+use super::recipe_forms::{self as forms, Components, LeftOut, Read};
 use crate::glue::server::ServerLevel;
 use crate::platform::prelude::RecipesHost;
 use crate::platform::serde_json::Value;
@@ -484,6 +485,7 @@ pub(crate) fn clear_addon_basin_types_for_test() {
 /// Reads every book from the server's recipes in force and replaces the old ones at once.
 /// None at all when Create's milling and pressing recipes are missing (its data isn't there).
 pub fn publish(host: &dyn ReloadContext) {
+    forms::begin();
     let milling = read_book(host, "create:milling");
     let pressing = read_book(host, "create:pressing");
     if milling.is_empty() && pressing.is_empty() {
@@ -575,53 +577,25 @@ pub fn publish(host: &dyn ReloadContext) {
             .collect(),
     };
     replace(next);
+    forms::log_left();
 }
 
-/// An ingredient's items in its order, from recipe-file JSON: an item, a `#tag` or a list of
-/// them (the game's reading), or a `neoforge:block_tag` as Create's data writes it (the items
-/// of the tag's blocks, in the host's block order), which the game reads only in its own recipe
-/// types.
-pub(super) fn ingredient(host: &dyn ReloadContext, json: &Value) -> Option<Vec<String>> {
-    ingredient_of(host, json, |i| item_name(host, i))
-}
-
-/// [`ingredient`] on either side, its items named by `name`.
-fn ingredient_of<H>(
-    host: &H,
-    json: &Value,
-    name: impl Fn(crate::platform::ItemKey) -> String,
-) -> Option<Vec<String>>
-where
-    H: RecipesHost
-        + crate::platform::prelude::KeysHost
-        + crate::platform::prelude::BlockStatesHost
-        + crate::platform::prelude::TagsHost
-        + ?Sized,
-{
-    if json["type"].as_str() == Some("neoforge:block_tag") {
-        let tag = json["tag"].as_str()?;
-        let items: Vec<String> = host
-            .block_keys()
-            .into_iter()
-            .filter(|&b| crate::glue::block_in_tag(host.tags(), b, tag) == Some(true))
-            .filter_map(|b| host.block_item(b))
-            .map(name)
-            .filter(|i| i != "minecraft:air")
-            .collect();
-        return (!items.is_empty()).then_some(items);
-    }
-    let ing = host.recipe_ingredient(&json.to_string()).ok()??;
-    Some(ing.order.clone())
+/// An ingredient's items in its order, from recipe-file JSON.
+pub(super) fn ingredient(host: &dyn ReloadContext, json: &Value) -> Read<Vec<String>> {
+    forms::items(host, json, &|i| item_name(host, i), Components::Refused)
 }
 
 /// A result stack from recipe-file JSON.
-pub(super) fn result(host: &dyn ReloadContext, json: &Value) -> Option<ItemStack> {
-    host.recipe_result(&json.to_string()).ok()?
+pub(super) fn result(host: &dyn ReloadContext, json: &Value) -> Read<ItemStack> {
+    host.recipe_result(&json.to_string())
+        .ok()
+        .flatten()
+        .ok_or_else(|| forms::no_result(host, json))
 }
 
-fn output(host: &dyn ReloadContext, o: &Value) -> Option<Output> {
+fn output(host: &dyn ReloadContext, o: &Value) -> Read<Output> {
     let stack = result(host, o)?;
-    Some(Output {
+    Ok(Output {
         item: stack_name(host, &stack),
         count: stack.count().min(255) as u8,
         chance: chance(o)?,
@@ -650,44 +624,47 @@ fn stack_name(host: &dyn ReloadContext, stack: &ItemStack) -> String {
     crate::glue::logistics::names::from_nbt(&nbt)
 }
 
-/// A result's `chance`, 1 when it has none; None for one that isn't above 0, whose file Create
-/// refuses (`ExtraCodecs.POSITIVE_FLOAT`).
-pub(super) fn chance(o: &Value) -> Option<f32> {
+/// A result's `chance`, 1 when it has none; Create refuses the file of one that isn't above 0
+/// (`ExtraCodecs.POSITIVE_FLOAT`).
+pub(super) fn chance(o: &Value) -> Read<f32> {
     match &o["chance"] {
-        Value::Null => Some(1.0),
+        Value::Null => Ok(1.0),
         chance => chance
             .as_f64()
             .map(|c| c as f32)
-            .filter(|c| c.is_finite() && *c > 0.0),
+            .filter(|c| c.is_finite() && *c > 0.0)
+            .ok_or_else(|| LeftOut::Refused(format!("the `chance` {chance} isn't above 0"))),
     }
+}
+
+/// A file's list `key`.
+pub(super) fn list<'a>(json: &'a Value, key: &str) -> Read<&'a Vec<Value>> {
+    json[key]
+        .as_array()
+        .ok_or_else(|| LeftOut::Refused(format!("it has no `{key}`")))
 }
 
 /// Whether recipe file `r` keeps to its type's `limits`; one that doesn't isn't loaded, and the
 /// log says why (`ProcessingRecipe.validate`).
 pub(super) fn within(limits: &Limits, r: &crate::platform::Recipe) -> bool {
     let json = &*r.json;
-    let count = |list: &str, fluids: bool| {
-        json[list].as_array().map_or(0, |l| {
-            l.iter()
-                .filter(|v| v.get("amount").is_some() == fluids)
-                .count()
-        })
+    let count = |list: &str, is_fluid: fn(&Value) -> bool, fluids: bool| {
+        json[list]
+            .as_array()
+            .map_or(0, |l| l.iter().filter(|v| is_fluid(v) == fluids).count())
     };
     let heat = json["heat_requirement"].as_str();
     let errors = limits.errors(&Limits {
-        inputs: count("ingredients", false),
-        outputs: count("results", false),
-        fluid_inputs: count("ingredients", true),
-        fluid_outputs: count("results", true),
+        inputs: count("ingredients", forms::is_fluid, false),
+        outputs: count("results", forms::is_fluid_result, false),
+        fluid_inputs: count("ingredients", forms::is_fluid, true),
+        fluid_outputs: count("results", forms::is_fluid_result, true),
         duration: processing_time(json) > 0,
         heat: heat.is_some_and(|h| h != "none"),
     });
     if !errors.is_empty() {
-        log::warn!(
-            "create: recipe `{}` isn't loaded: it has {}",
-            r.id,
-            errors.join(", ")
-        );
+        let why = format!("it has {}", errors.join(", "));
+        forms::leave(&r.id, LeftOut::Refused(why));
     }
     errors.is_empty()
 }
@@ -708,10 +685,9 @@ pub(super) fn processing_time(json: &Value) -> i32 {
     json["processing_time"].as_i64().unwrap_or(0) as i32
 }
 
-/// A recipe file's `ingredients`, each the items it takes; None with one that isn't of items.
-pub(super) fn ingredients(host: &dyn ReloadContext, json: &Value) -> Option<Vec<Vec<String>>> {
-    json["ingredients"]
-        .as_array()?
+/// A recipe file's `ingredients`, each the items it takes.
+fn ingredients(host: &dyn ReloadContext, json: &Value) -> Read<Vec<Vec<String>>> {
+    list(json, "ingredients")?
         .iter()
         .map(|i| ingredient(host, i))
         .collect()
@@ -719,23 +695,23 @@ pub(super) fn ingredients(host: &dyn ReloadContext, json: &Value) -> Option<Vec<
 
 /// A recipe's fluid ingredient (`SizedFluidIngredient`): a fluid by id, or a tag, any fluid in
 /// it matching (`SizedFluidIngredient.test`), its members read now (`tags`, `fluids`).
-pub fn recipe_ingredient(
+pub(super) fn recipe_ingredient(
     host: &dyn ReloadContext,
     json: &Value,
-) -> Option<(tank::Ingredient, u32)> {
+) -> Read<(tank::Ingredient, u32)> {
     ingredient_with(json, |tag| tag_fluids(host, tag))
 }
 
 fn ingredient_with(
     json: &Value,
     members: impl FnOnce(&str) -> Vec<String>,
-) -> Option<(tank::Ingredient, u32)> {
-    if let Some(tag) = json["tag"].as_str() {
-        let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
+) -> Read<(tank::Ingredient, u32)> {
+    let amount = forms::fluid_amount(json)?;
+    if let Some(tag) = forms::fluid_tag(json) {
         let tag = tank::learn_tag(tag, members(tag));
-        return Some((tank::Ingredient::Tag(tag), amount));
+        return Ok((tank::Ingredient::Tag(tag), amount));
     }
-    recipe_fluid(json).map(|(f, n)| (tank::Ingredient::Fluid(f), n))
+    Ok((tank::Ingredient::Fluid(fluid_named(json)?), amount))
 }
 
 /// The ids of the fluids in tag `tag`: none for a tag the game doesn't bind (`Missing`), and
@@ -799,20 +775,30 @@ pub(crate) fn read_pending_tags(host: &dyn crate::platform::Host) {
     });
 }
 
-/// A recipe's fluid stack (a result, or an ingredient naming one fluid): its fluid by id, and
-/// amount.
-pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
-    let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
-    let id = json["fluid"]
-        .as_str()
-        .or_else(|| json["id"].as_str())
-        .or_else(|| json["fluids"].as_str())?;
+/// A result's fluid and its amount.
+pub(super) fn recipe_fluid(json: &Value) -> Read<(tank::Fluid, u32)> {
+    Ok((fluid_named(json)?, forms::fluid_amount(json)?))
+}
+
+/// The one fluid a result or an ingredient names.
+fn fluid_named(json: &Value) -> Read<tank::Fluid> {
+    let of_list = |l: &'_ Value| match l.as_array().map(Vec::as_slice) {
+        Some([Value::String(only)]) => Some(only.clone()),
+        _ => l.as_str().map(str::to_owned),
+    };
+    let id = of_list(&json["fluid"])
+        .or_else(|| of_list(&json["id"]))
+        .or_else(|| of_list(&json["fluids"]))
+        .ok_or_else(|| LeftOut::Refused(format!("the fluid {json} isn't read")))?;
+    let unknown = || LeftOut::Missing(format!("no fluid \"{id}\""));
     // A potion fluid named by its components (`neoforge:components`: the potion and its
     // bottle, `DataComponentFluidIngredient`), as the spout's glowstone, redstone and
     // gunpowder recipes take.
     if id == "create:potion" {
         let c = &json["components"];
-        let potion = c["minecraft:potion_contents"]["potion"].as_str()?;
+        let potion = c["minecraft:potion_contents"]["potion"]
+            .as_str()
+            .ok_or_else(|| LeftOut::Refused(format!("the potion {json} isn't named")))?;
         let bottle = match c["create:potion_fluid_bottle_type"]
             .as_str()
             .unwrap_or("regular")
@@ -821,35 +807,30 @@ pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
             "lingering" => tank::Bottle::Lingering,
             _ => tank::Bottle::Regular,
         };
-        return Some((
-            tank::Fluid::Potion(tank::Potion::of(potion, bottle)?),
-            amount,
-        ));
+        return tank::Potion::of(potion, bottle)
+            .map(tank::Fluid::Potion)
+            .ok_or_else(|| LeftOut::Missing(format!("no potion \"{potion}\"")));
     }
-    Some((tank::Fluid::of_registry_id(id)?, amount))
+    tank::Fluid::of_registry_id(&id).ok_or_else(unknown)
 }
 
 fn read_book(host: &dyn ReloadContext, kind: &str) -> Book {
     let files = host.recipes_of_type(kind);
     Book::new(
         files_of(kind, &files)
-            .filter_map(|r| processing_of(host, r))
+            .filter_map(|r| forms::kept(&r.id, processing_of(host, r)))
             .collect(),
     )
 }
 
 /// A `ProcessingRecipe` file of items alone.
-pub(super) fn processing_of(
-    host: &dyn ReloadContext,
-    r: &crate::platform::Recipe,
-) -> Option<Recipe> {
+pub(super) fn processing_of(host: &dyn ReloadContext, r: &crate::platform::Recipe) -> Read<Recipe> {
     let json = &*r.json;
-    let results = json["results"]
-        .as_array()?
+    let results = list(json, "results")?
         .iter()
         .map(|o| output(host, o))
-        .collect::<Option<Vec<_>>>()?;
-    Some(Recipe {
+        .collect::<Read<Vec<_>>>()?;
+    Ok(Recipe {
         id: r.id.clone(),
         ingredients: ingredients(host, json)?,
         results,
@@ -964,7 +945,7 @@ fn read_potion_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
             continue;
         };
         // A brewing reagent names its items as `item` (an id, a `#tag` or a list).
-        let Some(reagent) = ingredient(host, &json["reagent"]["item"]) else {
+        let Ok(reagent) = ingredient(host, &json["reagent"]["item"]) else {
             continue;
         };
         let potions: Vec<&str> = match &json["input"]["potion_contents"]["potions"] {
@@ -1002,13 +983,14 @@ fn basin_of<'a>(
 ) -> Vec<basin::Recipe> {
     files
         .filter_map(|r| {
-            parse_basin_recipe(
+            let read = parse_basin_recipe(
                 &r.id,
                 &r.json,
                 &mut |i| ingredient(host, i),
                 &mut |i| recipe_ingredient(host, i),
                 &mut |o| output(host, o),
-            )
+            );
+            forms::kept(&r.id, read)
         })
         .collect()
 }
@@ -1016,14 +998,14 @@ fn basin_of<'a>(
 fn parse_basin_recipe(
     id: &str,
     json: &Value,
-    item_ingredient: &mut impl FnMut(&Value) -> Option<Vec<String>>,
-    fluid_ingredient: &mut impl FnMut(&Value) -> Option<(tank::Ingredient, u32)>,
-    item_output: &mut impl FnMut(&Value) -> Option<Output>,
-) -> Option<basin::Recipe> {
+    item_ingredient: &mut impl FnMut(&Value) -> Read<Vec<String>>,
+    fluid_ingredient: &mut impl FnMut(&Value) -> Read<(tank::Ingredient, u32)>,
+    item_output: &mut impl FnMut(&Value) -> Read<Output>,
+) -> Read<basin::Recipe> {
     let mut ingredients = Vec::new();
     let mut fluids = Vec::new();
-    for i in json["ingredients"].as_array()? {
-        if i.get("amount").is_some() {
+    for i in list(json, "ingredients")? {
+        if forms::is_fluid(i) {
             fluids.push(fluid_ingredient(i)?);
         } else {
             ingredients.push(item_ingredient(i)?);
@@ -1031,14 +1013,14 @@ fn parse_basin_recipe(
     }
     let mut results = Vec::new();
     let mut fluid_results = Vec::new();
-    for o in json["results"].as_array()? {
-        if o.get("amount").is_some() {
+    for o in list(json, "results")? {
+        if forms::is_fluid_result(o) {
             fluid_results.push(recipe_fluid(o)?);
             continue;
         }
         results.push(item_output(o)?);
     }
-    Some(basin::Recipe {
+    Ok(basin::Recipe {
         id: id.to_owned(),
         ingredients,
         results,
@@ -1057,7 +1039,7 @@ fn parse_basin_recipe(
 fn read_application(host: &dyn ReloadContext, kind: &str, manual: bool) -> Vec<deployer::Recipe> {
     files_of(kind, &host.recipes_of_type(kind))
         .filter(|r| manual || can_be_automated(&r.id))
-        .filter_map(|r| application_of(host, r))
+        .filter_map(|r| forms::kept(&r.id, application_of(host, r)))
         .collect()
 }
 
@@ -1065,20 +1047,20 @@ fn read_application(host: &dyn ReloadContext, kind: &str, manual: bool) -> Vec<d
 pub(super) fn application_of(
     host: &dyn ReloadContext,
     r: &crate::platform::Recipe,
-) -> Option<deployer::Recipe> {
+) -> Read<deployer::Recipe> {
     let json = &*r.json;
-    let mut ingredients = json["ingredients"]
-        .as_array()?
-        .iter()
-        .map(|i| ingredient(host, i));
-    let target = ingredients.next()??;
-    let tool = ingredients.next()??;
-    let results = json["results"]
-        .as_array()?
+    let [target, tool, ..] = &list(json, "ingredients")?[..] else {
+        return Err(LeftOut::Refused(
+            "it has fewer than two `ingredients`".into(),
+        ));
+    };
+    let target = ingredient(host, target)?;
+    let tool = ingredient(host, tool)?;
+    let results = list(json, "results")?
         .iter()
         .map(|o| output(host, o))
-        .collect::<Option<Vec<_>>>()?;
-    Some(deployer::Recipe {
+        .collect::<Read<Vec<_>>>()?;
+    Ok(deployer::Recipe {
         id: r.id.clone(),
         target,
         tool,
@@ -1089,67 +1071,69 @@ pub(super) fn application_of(
 
 /// `create:emptying`: each item its fluid and what is left of it.
 fn read_emptying(host: &dyn ReloadContext) -> Vec<(String, drain::Emptying)> {
-    let mut out = Vec::new();
     let kind = "create:emptying";
-    for r in files_of(kind, &host.recipes_of_type(kind)) {
-        let json = &*r.json;
-        let Some(items) = json["ingredients"].get(0).and_then(|i| ingredient(host, i)) else {
-            continue;
-        };
-        let results = json["results"].as_array().cloned().unwrap_or_default();
-        let Some((fluid, amount)) = results.iter().find_map(recipe_fluid) else {
-            continue;
-        };
-        let leftover = results
-            .iter()
-            .find(|o| o.get("amount").is_none())
-            .and_then(|o| result(host, o))
-            .map(|s| stack_name(host, &s));
-        for item in items {
-            out.push((
-                item,
-                drain::Emptying {
-                    fluid,
-                    amount,
-                    leftover: leftover.clone(),
-                },
-            ));
-        }
-    }
-    out
+    files_of(kind, &host.recipes_of_type(kind))
+        .filter_map(|r| forms::kept(&r.id, emptying_of(host, &r.json)))
+        .flatten()
+        .collect()
+}
+
+fn emptying_of(host: &dyn ReloadContext, json: &Value) -> Read<Vec<(String, drain::Emptying)>> {
+    let results = list(json, "results")?;
+    let items = ingredient(host, &json["ingredients"][0])?;
+    let (fluid, amount) = results
+        .iter()
+        .find(|o| forms::is_fluid_result(o))
+        .ok_or_else(|| LeftOut::Refused("it has no fluid in its `results`".into()))
+        .and_then(recipe_fluid)?;
+    let leftover = results
+        .iter()
+        .find(|o| !forms::is_fluid_result(o))
+        .map(|o| result(host, o).map(|s| stack_name(host, &s)))
+        .transpose()?;
+    let emptying = drain::Emptying {
+        fluid,
+        amount,
+        leftover,
+    };
+    Ok(items
+        .into_iter()
+        .map(|item| (item, emptying.clone()))
+        .collect())
 }
 
 /// `create:filling`: an item and a fluid, in either order, what it becomes.
 fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
-    let mut out = Vec::new();
     let kind = "create:filling";
-    for r in files_of(kind, &host.recipes_of_type(kind)) {
-        let json = &*r.json;
-        let ingredient_with = |fluid: bool| {
-            let mut all = json["ingredients"].as_array()?.iter();
-            all.find(|i| i.get("amount").is_some() == fluid)
-        };
-        let Some(items) = ingredient_with(false).and_then(|i| ingredient(host, i)) else {
-            continue;
-        };
-        let Some((fluid, amount)) = ingredient_with(true).and_then(|i| recipe_ingredient(host, i))
-        else {
-            continue;
-        };
-        let Some(made) = json["results"].get(0).and_then(|o| result(host, o)) else {
-            continue;
-        };
-        let made = stack_name(host, &made);
-        for item in items {
-            out.push(spout::Filling {
-                item,
-                fluid,
-                amount,
-                result: made.clone(),
-            });
-        }
-    }
-    out
+    files_of(kind, &host.recipes_of_type(kind))
+        .filter_map(|r| forms::kept(&r.id, filling_of(host, &r.json)))
+        .flatten()
+        .collect()
+}
+
+fn filling_of(host: &dyn ReloadContext, json: &Value) -> Read<Vec<spout::Filling>> {
+    let all = list(json, "ingredients")?;
+    let one = |fluid: bool| {
+        all.iter()
+            .find(|i| forms::is_fluid(i) == fluid)
+            .ok_or_else(|| {
+                let what = if fluid { "fluid" } else { "item" };
+                LeftOut::Refused(format!("it has no {what} in its `ingredients`"))
+            })
+    };
+    let name = |i| item_name(host, i);
+    let items = forms::items(host, one(false)?, &name, Components::Read)?;
+    let (fluid, amount) = recipe_ingredient(host, one(true)?)?;
+    let made = stack_name(host, &result(host, &json["results"][0])?);
+    Ok(items
+        .into_iter()
+        .map(|item| spout::Filling {
+            item,
+            fluid,
+            amount,
+            result: made.clone(),
+        })
+        .collect())
 }
 
 /// `create:sequenced_assembly` (`SequencedAssemblyRecipeSerializer`): the starting items, the
@@ -1163,15 +1147,10 @@ fn read_sequenced(
     let read = host
         .recipes_of_type("create:sequenced_assembly")
         .iter()
-        .filter_map(|r| match read_assembly(host, &r.id, &r.json) {
-            Ok((assembly, steps)) => {
-                texts.insert(r.id.clone(), steps);
-                Some(assembly)
-            }
-            Err(why) => {
-                log::warn!("create: recipe `{}` isn't loaded: {why}", r.id);
-                None
-            }
+        .filter_map(|r| {
+            let (assembly, steps) = forms::kept(&r.id, read_assembly(host, &r.id, &r.json))?;
+            texts.insert(r.id.clone(), steps);
+            Some(assembly)
         })
         .collect();
     (read, texts)
@@ -1182,40 +1161,37 @@ pub(super) fn read_assembly(
     host: &dyn ReloadContext,
     id: &str,
     json: &Value,
-) -> Result<(sequenced::Assembly, Vec<String>), String> {
+) -> Read<(sequenced::Assembly, Vec<String>)> {
     use sequenced::{Assembly, Outcome};
     if let Some(kind) = unsupported_step(json) {
-        return Err(format!("`{kind}` is not supported in sequenced assembly"));
+        return Err(LeftOut::Refused(format!(
+            "`{kind}` is not supported in sequenced assembly"
+        )));
     }
-    let written = json["sequence"].as_array().ok_or("it has no `sequence`")?;
-    let steps = read_steps(json, &OnServer(host)).ok_or("a step has no `type`")?;
-    let results = json["results"]
-        .as_array()
-        .ok_or("it has no `results`")?
+    let written = list(json, "sequence")?;
+    let steps = read_steps(json, &OnServer(host))?;
+    let results = list(json, "results")?
         .iter()
         .map(|o| {
-            let stack = result(host, o).ok_or_else(|| format!("no item for the result {o}"))?;
+            let stack = result(host, o)?;
             Ok(Outcome {
                 item: stack_name(host, &stack),
                 count: stack.count().min(255) as u8,
-                weight: chance(o)
-                    .ok_or_else(|| format!("the `chance` {} isn't above 0", o["chance"]))?,
+                weight: chance(o)?,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Read<Vec<_>>>()?;
     let assembly = Assembly {
         id: id.to_owned(),
-        ingredient: ingredient(host, &json["ingredient"])
-            .ok_or_else(|| format!("no item for the `ingredient` {}", json["ingredient"]))?,
-        transitional: result(host, &json["transitional_item"])
-            .map(|stack| stack_name(host, &stack))
-            .ok_or_else(|| {
-                let item = &json["transitional_item"];
-                format!("no item for the `transitional_item` {item}")
-            })?,
+        ingredient: ingredient(host, &json["ingredient"])?,
+        transitional: stack_name(host, &result(host, &json["transitional_item"])?),
         steps,
-        loops: loops(json)
-            .ok_or_else(|| format!("the `loops` {} isn't a whole number from 0", json["loops"]))?,
+        loops: loops(json).ok_or_else(|| {
+            LeftOut::Refused(format!(
+                "the `loops` {} isn't a whole number from 0",
+                json["loops"]
+            ))
+        })?,
         results,
     };
     Ok((assembly, written.iter().map(ToString::to_string).collect()))
@@ -1243,80 +1219,85 @@ fn unsupported_step(json: &Value) -> Option<&str> {
         .find(|kind| !super::assembly_steps::known(kind))
 }
 
-/// How a side reads what a step's JSON names.
+/// How a side reads what a step's JSON names. Create refuses the whole file of a step it can't
+/// read, and so does the server; a client only describes the steps and leaves out what it can't.
 trait StepReader {
     /// An ingredient's items.
-    fn items(&self, json: &Value) -> Option<Vec<String>>;
+    fn items(&self, json: &Value) -> Read<Vec<String>>;
     /// A fluid ingredient, with its amount.
-    fn fluid(&self, json: &Value) -> Option<(tank::Ingredient, u32)>;
+    fn fluid(&self, json: &Value) -> Read<Option<(tank::Ingredient, u32)>>;
     /// A result's item.
-    fn made(&self, json: &Value) -> Option<String>;
+    fn made(&self, json: &Value) -> Read<Option<String>>;
 }
 
 struct OnServer<'a>(&'a dyn ReloadContext);
 
 impl StepReader for OnServer<'_> {
-    fn items(&self, json: &Value) -> Option<Vec<String>> {
+    fn items(&self, json: &Value) -> Read<Vec<String>> {
         ingredient(self.0, json)
     }
-    fn fluid(&self, json: &Value) -> Option<(tank::Ingredient, u32)> {
-        recipe_ingredient(self.0, json)
+    fn fluid(&self, json: &Value) -> Read<Option<(tank::Ingredient, u32)>> {
+        recipe_ingredient(self.0, json).map(Some)
     }
-    fn made(&self, json: &Value) -> Option<String> {
-        Some(stack_name(self.0, &result(self.0, json)?))
+    fn made(&self, json: &Value) -> Read<Option<String>> {
+        Ok(Some(stack_name(self.0, &result(self.0, json)?)))
     }
 }
 
-/// A client reads what a step is described by; what it makes isn't told there.
 struct OnClient<'a>(&'a dyn crate::platform::ClientHost);
 
 impl StepReader for OnClient<'_> {
-    fn items(&self, json: &Value) -> Option<Vec<String>> {
+    fn items(&self, json: &Value) -> Read<Vec<String>> {
         use crate::glue::names::Named as _;
-        ingredient_of(self.0, json, |i| i.name(self.0))
+        let name = |i: crate::platform::ItemKey| i.name(self.0);
+        Ok(forms::items(self.0, json, &name, Components::Refused).unwrap_or_default())
     }
-    fn fluid(&self, json: &Value) -> Option<(tank::Ingredient, u32)> {
+    fn fluid(&self, json: &Value) -> Read<Option<(tank::Ingredient, u32)>> {
         use crate::glue::names::Named as _;
         let name = |f: crate::platform::FluidKey| Some(f.name(self.0)).filter(|n| !n.is_empty());
         // A single player's server reads the same tags: what it learned stays when the client
         // can't tell.
-        if let Some(tag) = json["tag"].as_str()
+        if let Some(tag) = forms::fluid_tag(json)
             && read_tag(self.0.tags(), &name, tag).is_none()
         {
-            let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
-            return Some((tank::Ingredient::Tag(tank::FluidTag::of(tag)), amount));
+            let amount = forms::fluid_amount(json).ok();
+            return Ok(amount.map(|n| (tank::Ingredient::Tag(tank::FluidTag::of(tag)), n)));
         }
-        ingredient_with(json, |tag| {
+        Ok(ingredient_with(json, |tag| {
             read_tag(self.0.tags(), &name, tag).unwrap_or_default()
         })
+        .ok())
     }
-    fn made(&self, _: &Value) -> Option<String> {
-        None
+    fn made(&self, _: &Value) -> Read<Option<String>> {
+        Ok(None)
     }
 }
 
 /// An assembly's steps: each its recipe type with a deployer's second ingredient, a spout's fluid
 /// (`getRequiredFluid`, the first of its ingredients that is one) and the first item it says it
 /// makes.
-fn read_steps(json: &Value, read: &dyn StepReader) -> Option<Vec<sequenced::Step>> {
-    let list = |step: &Value, key: &str| step[key].as_array().cloned().unwrap_or_default();
-    let is_fluid = |v: &Value| v.get("amount").is_some();
-    json["sequence"]
-        .as_array()?
+fn read_steps(json: &Value, read: &dyn StepReader) -> Read<Vec<sequenced::Step>> {
+    let all = |step: &Value, key: &str| step[key].as_array().cloned().unwrap_or_default();
+    list(json, "sequence")?
         .iter()
         .map(|step| {
-            let (fluids, items): (Vec<Value>, Vec<Value>) =
-                list(step, "ingredients").into_iter().partition(is_fluid);
-            let made = list(step, "results").into_iter().find(|o| !is_fluid(o));
-            let fluid = fluids.first().and_then(|i| read.fluid(i));
-            Some(sequenced::Step {
-                kind: step["type"].as_str()?.to_string(),
-                // One with no items the game knows is one nothing is taken for.
-                with: items.get(1).map(|i| read.items(i).unwrap_or_default()),
+            let (fluids, items): (Vec<Value>, Vec<Value>) = all(step, "ingredients")
+                .into_iter()
+                .partition(forms::is_fluid);
+            let made = all(step, "results")
+                .into_iter()
+                .find(|o| !forms::is_fluid_result(o));
+            let fluid = fluids.first().map(|i| read.fluid(i)).transpose()?.flatten();
+            Ok(sequenced::Step {
+                kind: step["type"]
+                    .as_str()
+                    .ok_or_else(|| LeftOut::Refused("a step has no `type`".into()))?
+                    .to_string(),
+                with: items.get(1).map(|i| read.items(i)).transpose()?,
                 fluid: fluid.map(|(f, n)| (f.key(), n)),
                 keep_held: step["keep_held_item"].as_bool().unwrap_or(false),
                 time: step["processing_time"].as_i64().unwrap_or(0) as i32,
-                made: made.and_then(|o| read.made(&o)),
+                made: made.map(|o| read.made(&o)).transpose()?.flatten(),
             })
         })
         .collect()
@@ -1331,7 +1312,7 @@ pub(super) fn steps_on_client<'a>(
     if unsupported_step(json).is_some() {
         return None;
     }
-    let steps = read_steps(json, &OnClient(host))?;
+    let steps = read_steps(json, &OnClient(host)).ok()?;
     let written = json["sequence"].as_array()?;
     Some((loops(json)?, steps.into_iter().zip(written).collect()))
 }
@@ -1354,53 +1335,48 @@ fn read_mechanical_crafting(host: &dyn ReloadContext) -> Vec<MechanicalRecipe> {
                     })
                 },
             );
-            match read {
-                Ok(m) => m,
-                Err(e) => {
-                    crate::create_log!("[create] mechanical crafting recipe {}: {e}", r.id);
-                    None
-                }
-            }
+            forms::kept(&r.id, read)
         })
         .collect()
 }
 
 /// A `create:mechanical_crafting` file's recipe, its ingredients and result read by
-/// `ingredient` and `result`: Ok(None) for a file whose ingredients or result this game
-/// doesn't have (as before `copy_from`, left out quietly), Err for one the recipe's own
-/// rules refuse.
+/// `ingredient` and `result`. One the recipe's own rules refuse is told so before what this game
+/// lacks of it.
 fn mechanical_recipe<R>(
     json: &Value,
-    ingredient: impl Fn(&Value) -> Option<Vec<String>>,
-    result: impl Fn(&Value) -> Option<((String, u8), R)>,
-) -> Result<Option<MechanicalRecipeOf<R>>, String> {
-    let Some(rows) = json["pattern"].as_array() else {
-        return Ok(None);
-    };
+    ingredient: impl Fn(&Value) -> Read<Vec<String>>,
+    result: impl Fn(&Value) -> Read<((String, u8), R)>,
+) -> Read<MechanicalRecipeOf<R>> {
+    let refused = |e: &dyn std::fmt::Display| LeftOut::Refused(e.to_string());
+    let rows = list(json, "pattern")?;
     let pattern: Vec<&str> = rows.iter().filter_map(|l| l.as_str()).collect();
     let copy_from = match &json["copy_from"] {
         Value::Null => None,
         Value::String(s) => Some(s.as_str()),
-        other => return Err(format!("copy_from must be a string, not {other}")),
+        other => {
+            return Err(refused(&format!("copy_from must be a string, not {other}")));
+        }
     };
-    let Some((out, stack)) = result(&json["result"]) else {
+    let made = result(&json["result"]);
+    if made.is_err() {
         create_engine::crafter::Shaped::check_copy_from(
             &pattern,
             |c| !json["key"][c.to_string()].is_null(),
             copy_from,
             json["result"]["count"].as_u64().unwrap_or(1).min(64) as u8,
         )
-        .map_err(|e| e.to_string())?;
-        return Ok(None);
-    };
+        .map_err(|e| refused(&e))?;
+    }
+    let (out, stack) = made?;
     // Each symbol's items, once. The file's own rules are checked against its key as written;
     // a symbol whose items this game lacks then makes the recipe none, as before.
     let symbols = pattern
         .iter()
         .flat_map(|l| l.chars())
         .chain(copy_from.into_iter().flat_map(str::chars));
-    let mut key: std::collections::HashMap<char, Option<Vec<String>>> =
-        std::collections::HashMap::new();
+    let mut key: std::collections::BTreeMap<char, Read<Vec<String>>> =
+        std::collections::BTreeMap::new();
     for c in symbols {
         let entry = &json["key"][c.to_string()];
         if c != ' ' && !entry.is_null() && !key.contains_key(&c) {
@@ -1414,12 +1390,14 @@ fn mechanical_recipe<R>(
         out,
         copy_from,
     )
-    .map_err(|e| e.to_string())?;
-    let lacking = key.values().any(Option::is_none);
-    Ok((!lacking).then_some(MechanicalRecipeOf {
+    .map_err(|e| refused(&e))?;
+    for items in key.into_values() {
+        items?;
+    }
+    Ok(MechanicalRecipeOf {
         shape,
         result: stack,
-    }))
+    })
 }
 
 /// A mechanical crafting recipe with a result of any type, as [`mechanical_recipe`] reads it.
@@ -1479,7 +1457,7 @@ mod tests {
         let oil = tank::Fluid::of_registry_id("lane_test:oil").unwrap();
         assert_eq!(
             ingredient_with(&json!({"fluid": "lane_test:oil", "amount": 250}), members),
-            Some((tank::Ingredient::Fluid(oil), 250))
+            Ok((tank::Ingredient::Fluid(oil), 250))
         );
         let (tag, n) =
             ingredient_with(&json!({"tag": "c:lane_test_oils", "amount": 100}), members).unwrap();
@@ -1490,10 +1468,7 @@ mod tests {
         let (empty, _) =
             ingredient_with(&json!({"tag": "c:lane_test_none", "amount": 1}), members).unwrap();
         assert!(!empty.test(tank::Fluid::Water));
-        assert_eq!(
-            recipe_fluid(&json!({"tag": "c:lane_test_oils", "amount": 1})),
-            None
-        );
+        assert!(recipe_fluid(&json!({"tag": "c:lane_test_oils", "amount": 1})).is_err());
     }
 
     #[test]
@@ -1511,11 +1486,11 @@ mod tests {
                     {"id": "minecraft:bowl", "count": 2, "chance": 0.75}
                 ]
             }),
-            &mut |v| v["item"].as_str().map(|s| vec![s.to_owned()]),
+            &mut |v| Ok(vec![v["item"].as_str().unwrap().to_owned()]),
             &mut |v| ingredient_with(v, |_| Vec::new()),
             &mut |v| {
-                Some(Output {
-                    item: v["id"].as_str()?.to_owned(),
+                Ok(Output {
+                    item: v["id"].as_str().unwrap().to_owned(),
                     count: v["count"].as_u64().unwrap_or(1) as u8,
                     chance: v["chance"].as_f64().unwrap_or(1.0) as f32,
                 })
@@ -1543,11 +1518,11 @@ mod tests {
                 "processing_time": 400,
                 "heat_requirement": "heated"
             }),
-            &mut |v| v["item"].as_str().map(|s| vec![s.to_owned()]),
+            &mut |v| Ok(vec![v["item"].as_str().unwrap().to_owned()]),
             &mut |v| ingredient_with(v, |_| Vec::new()),
             &mut |v| {
-                Some(Output {
-                    item: v["id"].as_str()?.to_owned(),
+                Ok(Output {
+                    item: v["id"].as_str().unwrap().to_owned(),
                     count: v["count"].as_u64().unwrap_or(1) as u8,
                     chance: 1.0,
                 })
@@ -1761,17 +1736,23 @@ mod tests {
     }
     /// [`mechanical_recipe`] with each key entry naming one item (`{"item": id}`) or a
     /// missing one (`{"item": "missing"}`), and the result's id and count.
-    fn read_jetpack_like(json: Value) -> Result<Option<MechanicalRecipeOf<()>>, String> {
+    fn read_jetpack_like(json: Value) -> Read<MechanicalRecipeOf<()>> {
+        let known = |id: Option<&str>| {
+            id.filter(|id| *id != "missing")
+                .map(str::to_owned)
+                .ok_or_else(|| LeftOut::Missing("missing".into()))
+        };
         mechanical_recipe(
             &json,
+            |v| Ok(vec![known(v.as_str().or_else(|| v["item"].as_str()))?]),
             |v| {
-                let id = v.as_str().or_else(|| v["item"].as_str())?;
-                (id != "missing").then(|| vec![id.to_owned()])
-            },
-            |v| {
-                let id = v["id"].as_str()?;
-                (id != "missing")
-                    .then(|| ((id.to_owned(), v["count"].as_u64().unwrap_or(1) as u8), ()))
+                Ok((
+                    (
+                        known(v["id"].as_str())?,
+                        v["count"].as_u64().unwrap_or(1) as u8,
+                    ),
+                    (),
+                ))
             },
         )
     }
@@ -1801,7 +1782,7 @@ mod tests {
 
     #[test]
     fn copy_from_is_read_from_the_file_before_its_key() {
-        let r = read_jetpack_like(jetpack("X".into(), 1)).unwrap().unwrap();
+        let r = read_jetpack_like(jetpack("X".into(), 1)).unwrap();
         // The backtank is the third of the second row of the 5 x 4 pattern.
         assert_eq!((r.shape.width, r.shape.height), (5, 4));
         assert_eq!(r.shape.copy_from, Some(7));
@@ -1812,7 +1793,7 @@ mod tests {
         // Without the field: no copying, the rest as it was.
         let mut plain = jetpack(Value::Null, 1);
         plain.as_object_mut().unwrap().remove("copy_from");
-        let p = read_jetpack_like(plain).unwrap().unwrap();
+        let p = read_jetpack_like(plain).unwrap();
         assert_eq!(p.shape.copy_from, None);
         assert_eq!(p.shape.cells, r.shape.cells);
     }
@@ -1826,9 +1807,7 @@ mod tests {
                 "create_jetpack:netherite_jetpack",
             ),
         ] {
-            let r = read_jetpack_like(jetpack_like("X".into(), 1, tank, made))
-                .unwrap()
-                .unwrap();
+            let r = read_jetpack_like(jetpack_like("X".into(), 1, tank, made)).unwrap();
             assert_eq!((r.shape.width, r.shape.height), (5, 4));
             assert_eq!(r.shape.copy_from, Some(7));
             assert_eq!(r.shape.cells[7], Some(vec![tank.to_owned()]));
@@ -1855,11 +1834,14 @@ mod tests {
         // A key this game lacks items of: the recipe is quietly none, as before.
         let mut lacking = jetpack("X".into(), 1);
         lacking["key"]["E"] = crate::platform::serde_json::json!({"item": "missing"});
-        assert!(matches!(read_jetpack_like(lacking), Ok(None)));
+        assert!(matches!(
+            read_jetpack_like(lacking),
+            Err(LeftOut::Missing(_))
+        ));
         // But a file whose copy symbol is lacking items is still checked first.
         let mut both = jetpack("Z".into(), 1);
         both["key"]["E"] = crate::platform::serde_json::json!({"item": "missing"});
-        assert!(read_jetpack_like(both).is_err());
+        assert!(matches!(read_jetpack_like(both), Err(LeftOut::Refused(_))));
     }
 
     #[test]
@@ -1875,11 +1857,12 @@ mod tests {
         ] {
             let mut json = jetpack(copy.clone(), count);
             json["result"]["id"] = Value::from("missing");
-            assert!(read_jetpack_like(json).is_err(), "{copy} x{count}");
+            let read = read_jetpack_like(json);
+            assert!(matches!(read, Err(LeftOut::Refused(_))), "{copy} x{count}");
         }
         let mut good = jetpack("X".into(), 1);
         good["result"]["id"] = Value::from("missing");
-        assert!(matches!(read_jetpack_like(good), Ok(None)));
+        assert!(matches!(read_jetpack_like(good), Err(LeftOut::Missing(_))));
     }
 
     #[test]
@@ -1889,7 +1872,7 @@ mod tests {
             "key": {"A": "a", "B": "b"},
             "result": {"id": "r", "count": 2}
         });
-        let r = read_jetpack_like(json).unwrap().unwrap();
+        let r = read_jetpack_like(json).unwrap();
         assert_eq!((r.shape.width, r.shape.height), (2, 1));
         assert_eq!(r.shape.result, ("r".to_owned(), 2));
     }
@@ -2015,6 +1998,208 @@ mod tests {
                     .map(|(item, e)| (item, e.amount, e.leftover))
                     .collect();
                 assert_eq!(poured, [(TEA.to_owned(), 250, Some(CUP.to_owned()))]);
+            },
+        );
+    }
+
+    /// Every form Create's Java reads of a fluid, and what is left out has its reason.
+    #[test]
+    fn fluid_and_item_forms_are_told_apart_without_an_amount() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::serde_json::json;
+        isolated_assembly(
+            "glue::processing::recipes::tests::fluid_and_item_forms_are_told_apart_without_an_amount",
+            || {
+                const CUP: &str = "test:cup";
+                const MUG: &str = "test:mug";
+                const TEA: &str = "test:tea";
+                let (mut s, _world) = TestServer::with_create(&[], &[CUP, MUG, TEA]);
+                s.resolve_fluids(&[]);
+                let file = |ingredients: Vec<Value>| json!({"ingredients": ingredients, "results": [{"id": TEA}]});
+                let cup = json!(CUP);
+                let water = tank::Ingredient::Fluid(tank::Fluid::Water);
+                let tag = tank::Ingredient::Tag(tank::FluidTag::of("test:teas"));
+                let single = json!({"type": "neoforge:single", "fluid": "minecraft:water"});
+                let good = [
+                    ("a", single.clone(), water, 1000),
+                    (
+                        "b",
+                        json!({"type": "neoforge:tag", "tag": "test:teas"}),
+                        tag,
+                        1000,
+                    ),
+                    (
+                        "c",
+                        json!({"type": "fluid_stack", "fluid": "minecraft:water", "amount": 5}),
+                        water,
+                        5,
+                    ),
+                    (
+                        "d",
+                        json!({"type": "fluid_tag", "fluid_tag": "test:teas", "amount": 7}),
+                        tag,
+                        7,
+                    ),
+                    ("e", json!({"tag": "test:teas", "amount": 8}), tag, 8),
+                ];
+                let mut files: Vec<(&str, Value)> = good
+                    .iter()
+                    .map(|(id, fluid, ..)| (*id, file(vec![fluid.clone(), cup.clone()])))
+                    .collect();
+                let both =
+                    json!({"type": "neoforge:compound", "children": [{"item": CUP}, MUG, [CUP]]});
+                files.push(("both", file(vec![single.clone(), both.clone()])));
+                let bad = [
+                    (
+                        "bad_old",
+                        json!({"type": "fluid_tag", "fluid_tag": "test:teas"}),
+                        "has no `amount`",
+                    ),
+                    (
+                        "bad_plain",
+                        json!({"fluid": "minecraft:water"}),
+                        "has no `amount`",
+                    ),
+                ];
+                files.extend(
+                    bad.iter()
+                        .map(|(id, f, _)| (*id, file(vec![f.clone(), cup.clone()]))),
+                );
+                files.push((
+                    "bad_type",
+                    file(vec![single.clone(), json!({"type": "test:odd", "x": 1})]),
+                ));
+                let refused = |id: &str,
+                               left: &std::collections::BTreeMap<String, LeftOut>,
+                               why: &str| {
+                    assert!(
+                        matches!(left.get(id), Some(LeftOut::Refused(said)) if said.contains(why)),
+                        "{id}: {:?}",
+                        left.get(id)
+                    );
+                };
+
+                s.set_recipes("create:filling", &files);
+                forms::begin();
+                let filled = read_filling(&s);
+                let left = forms::take_left();
+                let of = |item: &str, fluid, amount| spout::Filling {
+                    item: item.into(),
+                    fluid,
+                    amount,
+                    result: TEA.into(),
+                };
+                let mut want: Vec<_> = good.iter().map(|g| of(CUP, g.2, g.3)).collect();
+                want.extend([of(CUP, water, 1000), of(MUG, water, 1000)]);
+                assert_eq!(filled, want);
+                for (id, _, why) in &bad {
+                    refused(id, &left, why);
+                }
+                refused("bad_type", &left, "`test:odd`");
+                assert_eq!(left.len(), 3);
+
+                s.set_recipes("create:mixing", &files);
+                forms::begin();
+                let mixed: Vec<_> = read_basin(&s, "create:mixing")
+                    .into_iter()
+                    .map(|r| (r.ingredients, r.fluids))
+                    .collect();
+                let mut want: Vec<_> = good
+                    .iter()
+                    .map(|g| (vec![vec![CUP.to_owned()]], vec![(g.2, g.3)]))
+                    .collect();
+                want.push((
+                    vec![vec![CUP.to_owned(), MUG.to_owned()]],
+                    vec![(water, 1000)],
+                ));
+                assert_eq!(mixed, want);
+                assert_eq!(forms::take_left().len(), 3);
+
+                // A step's: the amount left out, and one that can't be read leaves the file out.
+                let assembly = |fluid: &Value| {
+                    json!({
+                        "ingredient": CUP, "transitional_item": {"id": MUG}, "results": [{"id": TEA}],
+                        "sequence": [{"type": "create:filling", "ingredients": [MUG, fluid], "results": [{"id": MUG}]}],
+                    })
+                };
+                let (read, _) = read_assembly(&s, "x", &assembly(&single)).unwrap();
+                assert_eq!(read.steps[0].fluid, Some((water.key(), 1000)));
+                assert!(read_assembly(&s, "x", &assembly(&bad[0].1)).is_err());
+
+                // What this game lacks is told from what is written wrong.
+                s.missing_items.insert("mod:gone".into());
+                s.set_recipes(
+                    "create:milling",
+                    &[(
+                        "gone",
+                        json!({"ingredients": [CUP], "results": [{"id": "mod:gone"}]}),
+                    )],
+                );
+                forms::begin();
+                assert!(read_book(&s, "create:milling").is_empty());
+                assert_eq!(
+                    forms::take_left().remove("gone"),
+                    Some(LeftOut::Missing("no item \"mod:gone\"".into()))
+                );
+            },
+        );
+    }
+
+    /// `neoforge:components`: a spout fills only the stacks whose components it names, and no
+    /// machine that looks at the item alone takes the file.
+    #[test]
+    fn a_filling_recipe_asks_for_an_items_components() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::serde_json::json;
+        isolated_assembly(
+            "glue::processing::recipes::tests::a_filling_recipe_asks_for_an_items_components",
+            || {
+                const CUP: &str = "test:cup";
+                const TEA: &str = "test:tea";
+                let (mut s, _world) = TestServer::with_create(&[], &[CUP, TEA]);
+                s.resolve_fluids(&[]);
+                let file = |strict: bool| {
+                    json!({
+                        "ingredients": [
+                            {"type": "neoforge:components", "items": CUP, "strict": strict,
+                             "components": {"minecraft:rarity": "epic"}},
+                            {"type": "neoforge:single", "fluid": "minecraft:water"},
+                        ],
+                        "results": [{"id": TEA}],
+                    })
+                };
+                let stack = |components: Value| {
+                    s.recipe_result(&json!({"id": CUP, "components": components}).to_string())
+                        .unwrap()
+                        .unwrap()
+                };
+                let plain = s.stack(CUP, 1);
+                let epic = stack(json!({"minecraft:rarity": "epic"}));
+                let rare = stack(json!({"minecraft:rarity": "rare"}));
+                let more = stack(json!({"minecraft:rarity": "epic", "minecraft:damage": 3}));
+                for (strict, takes_more) in [(false, true), (true, false)] {
+                    s.set_recipes("create:filling", &[("fill", file(strict))]);
+                    forms::begin();
+                    let filling = read_filling(&s);
+                    let fills = |stack: &ItemStack| {
+                        let asked = forms::asked_of(&s, stack);
+                        let water = tank::Fluid::Water;
+                        spout::fillable(&asked, &filling)
+                            && spout::filling(&asked, water, &filling) == Some((1000, TEA.into()))
+                    };
+                    assert_eq!(
+                        [&plain, &epic, &rare, &more].map(fills),
+                        [false, true, false, takes_more],
+                        "strict {strict}"
+                    );
+                }
+                s.set_recipes("create:mixing", &[("mix", file(false))]);
+                forms::begin();
+                assert!(read_basin(&s, "create:mixing").is_empty());
+                assert!(matches!(
+                    forms::take_left().get("mix"),
+                    Some(LeftOut::Refused(_))
+                ));
             },
         );
     }

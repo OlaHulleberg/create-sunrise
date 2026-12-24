@@ -1,6 +1,7 @@
 //! Create's spout (`SpoutBlockEntity`, `FillingBySpout`, `GenericItemFilling`): a one-bucket
 //! tank that fills the container held on the depot or belt two below, one per 20-tick cycle.
 
+use crate::processing::takes;
 use crate::sound::{self, Played};
 use crate::tank::{BUCKET, Codes, Fluid, Ingredient};
 
@@ -57,10 +58,11 @@ pub const WATER_BOTTLE: &str = "minecraft:potion|minecraft:water";
 pub fn filling(item: &str, fluid: Fluid, recipes: &[Filling]) -> Option<(u32, String)> {
     if let Some(r) = recipes
         .iter()
-        .find(|r| r.item == item && r.fluid.test(fluid))
+        .find(|r| takes(&r.item, item) && r.fluid.test(fluid))
     {
         return Some((r.amount, r.result.clone()));
     }
+    let item = item.split('~').next().unwrap_or(item);
     if item == "minecraft:glass_bottle" {
         return match fluid {
             Fluid::Water => Some((BOTTLE, WATER_BOTTLE.to_owned())),
@@ -133,8 +135,9 @@ impl Spout {
 /// `FillingBySpout.canItemBeFilled`: a filling recipe takes the item (with any fluid), or it is
 /// an empty bucket or a glass bottle.
 pub fn fillable(item: &str, recipes: &[Filling]) -> bool {
-    matches!(item, "minecraft:bucket" | "minecraft:glass_bottle")
-        || recipes.iter().any(|r| r.item == item)
+    takes("minecraft:bucket", item)
+        || takes("minecraft:glass_bottle", item)
+        || recipes.iter().any(|r| takes(&r.item, item))
 }
 
 /// What a spout does to a stack on the belt below.

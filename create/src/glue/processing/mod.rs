@@ -52,6 +52,7 @@ mod millstone;
 mod operator;
 pub(crate) mod persist;
 pub(in crate::glue) mod press;
+pub(crate) mod recipe_forms;
 pub mod recipes;
 pub(crate) mod saw;
 pub(crate) mod sequenced_api;
