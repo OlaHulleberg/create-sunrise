@@ -4,11 +4,15 @@
 //! Register a block with [`register_scroll_value`] from `Hooks::register` on both sides, after
 //! declaring the block and its block entity type, which must list the block. Its value is stored
 //! in the block entity's data under [`DATA_KEY`] (`"ScrollValue"`), read and written with
-//! [`get_value`] and [`set_value`], and edited through Create's value box, hover tip and one-row
-//! settings board. The value box is a
+//! [`get_value`] and [`set_value`], and edited through Create's value box, hover tip and settings
+//! board (one row, or the creative motor's speed board for a kinetic setting). The value box is a
 //! centred side box (`CenteredSideValueBoxTransform`) with a configurable south offset, scale and
 //! side predicate; its activity, wrench requirement, formatting, change and short-click callbacks
 //! and clipboard key are set on [`ScrollValueSpec`].
+//!
+//! A kinetic part ([`register_part`](super::kinetics::register_part)) may have a setting:
+//! [`ScrollValueSpec::kinetic`] is the creative motor's speed board
+//! (`KineticScrollValueBehaviour`), and Create's update tag then tells clients the value.
 //!
 //! Clients see the value Create sends them (see [`ValueQuery`]); any other block entity data an
 //! [`ActiveFn`] or [`SideFn`] reads on a client must be in the addon's own update tag
@@ -18,7 +22,7 @@
 #[doc(inline)]
 pub use crate::glue::interaction::addon_settings::{
     ActiveFn, ChangeFn, DATA_KEY, FormatFn, MAX_BOARD_COLUMNS, ScrollValueSpec, SettingsError,
-    ShortFn, ShortInteract, SideFn, ValueBoxPlacement, ValueChange, ValueQuery, get_value,
+    ShiftFn, ShortFn, ShortInteract, SideFn, ValueBoxPlacement, ValueChange, ValueQuery, get_value,
     register_scroll_value, set_value, spec_of,
 };
 

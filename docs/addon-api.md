@@ -204,6 +204,7 @@ ck::register_part(r, "mymod:motor", &kind, motor_part)?;
 - **State changes** are picked up automatically—no call needed.
 - **Block entity data changes** (e.g. a speed setting changed in code or a screen): call
   `ck::refresh(host, level, pos)` on the server after updating the block entity's data.
+  - A [settings widget](addon-settings.md#a-setting-on-a-kinetic-part) on the block calls it from its change callback.
   - Shape changes (axis, shafts, cog, rotation) detach and reattach on Create's next tick (`switchToBlockState`).
   - Generated speed changes apply immediately (`updateGeneratedRotation`).
   - Stress figure changes alone update the network in place (`updateCapacityFor` / `updateStressFor`) with no detach
@@ -249,7 +250,8 @@ Once a block is registered with `register_part` (on both sides):
 ### Syncing update tags (`synced_keys`)
 
 Create attaches an update-tag handler to your block entity type that sends `Speeds`, `Theory`, `Over`,
-`create:source_face`, `Gen`, and `Freezes`.
+`create:source_face`, `Gen`, and `Freezes`, and `ScrollValue` when the block has a
+[setting](addon-settings.md#a-setting-on-a-kinetic-part).
 
 The Sunrise SDK sends the **first** update tag returned by a block entity type's parts, in attachment order. If your
 block entity sends an update tag of its own (for example, to sync a custom setting your `PartFn` reads on the client):
@@ -1166,8 +1168,11 @@ reads must be synced by the addon's own update tag ([§3](#syncing-update-tags-s
 the id, reserved namespace, roles of the block and its type both ways (`ActsAsCreate`, `ConflictingRole`), range,
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
-limits (one integer setting per block, one addon role per block so no setting on a kinetic part or Redstone Link, one
-row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents).
+limits (one integer setting per block, none on a Redstone Link, no `ScrollOptionBehaviour`/icons boards, no arbitrary
+`ValueBoxTransform` or custom value-box contents).
+A kinetic part may have a setting too: `ScrollValueSpec::kinetic` is the creative motor's speed setting, and
+`value_in` reads the value in the part's `PartFn` ([a setting on a kinetic
+part](addon-settings.md#a-setting-on-a-kinetic-part)).
 A printed schematic keeps the value, as with Create's own blocks.
 
 ---
