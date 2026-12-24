@@ -467,8 +467,6 @@ pub fn register_part(
         || crate::glue::trains::bogeys::has_type(kind)
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
-        || crate::glue::interaction::addon_settings::is_registered_id(block)
-        || crate::glue::interaction::addon_settings::has_type(kind)
     {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),

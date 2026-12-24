@@ -9,6 +9,43 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: scroll settings on kinetic parts (branch `feat/addon-kinetic-settings`), in game on Dev `814d486`
+
+Played with a throwaway addon (`kinprobe`, in `/work/.tmp/opencode/kinetic-settings-probe`) in single-player creative and
+on a dedicated server with a remote client, on a private display (`run-local.sh` / `run-in-client.sh` in
+`/work/GitHub/create-api-probes` and `/work/GitHub/Sunrise-Mods`). It declares `kinprobe:motor`,
+`kinprobe:motor_first` and `kinprobe:blocked` as blocks and block entity types; registers `motor` with
+`register_part` then `register_scroll_value`, and `motor_first` in the opposite order; both parts are
+`KineticPart::shaft(Axis::X).generating(rpm, 8.0)` reading `ScrollValueSpec::kinetic("Speed", -128, 128, 16).value_in(q.data)`
+(or `First Speed` with `-64..=64`), with the change callback calling `kinetics::refresh`; the `motor` placement uses
+`with_shift` moving its box a pixel out on every side but up (where it returns NaN, counting as no shift). Logs and
+screenshots are in `/work/.tmp/opencode/kinetic-settings-probe-run/`: `sp1.log` (first single-player run, probe build
+`native-814d486-b246ed2121aa`), `reopen.log` and `ds1-server.log` / `ds1-client.log` / `ds2-server.log` (probe build
+`native-814d486-b6a71a8b959b`, same Create source).
+
+| Case | Result |
+| --- | --- |
+| registration | `register_part` then `register_scroll_value` -> `(Ok(()), Ok(()))`; setting then part -> `(Ok(()), Ok(()))`. `create:copper` -> `ReservedNamespace`; `kinprobe:bad id` -> `InvalidId`; kinetic range `-300..=64` -> `BoardTooLarge`; kinetic step `2` -> `InvalidStep`; default `100` outside `-64..=64` -> `InvalidDefault`. `register_forwarder` on `kinprobe:forwarder` was `Ok(())` and a setting there -> `ConflictingRole { id: "kinprobe:forwarder" }`; a setting on `kinprobe:blocked` was `Ok(())` and a forwarder there -> `ConflictingRole { block: "kinprobe:blocked" }`. `set_value` on unregistered `[5, 100, 5]` -> `NotRegistered` |
+| default / `set_value` / callbacks | `t=50`: motor and `motor_first` both `Some(16.0)` on a Create shaft, `get_value` `Some(16)` each, data `None` until set. `set_value(motor, -64)` -> `Ok(-64)`, callback `16 -> -64 refreshed=true`, speed `Some(-64.0)` on motor and shaft; `400` -> `Ok(128)`, callback `-64 -> 128`, speed `Some(128.0)` and client `scroll=Some(128)`; `-400` -> `Ok(-128)`, callback `128 -> -128`, speed `Some(-128.0)`; `16` -> `Ok(16)`, callback `-128 -> 16`, speed `Some(16.0)` |
+| board pick and row | holding right-click on the shifted box opened the two-row `Speed` board (`16↺` cursor, `Release Right Button to Confirm`); scrolling the wheel up 5 columns showed `21↺`, and releasing logged `changed pos=[0, 100, 0] 16 -> 21 refreshed=true`, server motor/shaft `Some(21.0)`, client `motor=Some(21.0) scroll=Some(21)`. Re-opening and moving the mouse up to the clockwise row showed `21↻` and releasing logged `21 -> -21 refreshed=true`, server and shaft `Some(-21.0)`, data `Some(-21)`, client `scroll=Some(-21)`. On the final build a wheel down 3 columns from `16` gave `13`, callback `16 -> 13 refreshed=true`, server speed `Some(13.0)`, client `scroll=Some(13)` and `motor=Some(13.0)`; looking at the motor showed the value text `13` on the shifted box |
+| clipboard | with `create:clipboard` in hand, right-clicking the box copied `{Speed: {Value: 21, Row: 0}}` (actionbar `Copying settings from block.kinprobe.motor`); left-clicking `motor_first` pasted it: its stored and synced `ScrollValue` became `-21` (`values=Some(-21)/Some(-21) data=Some(-21)/Some(-21)`, client `scroll=Some(-21)/Some(-21)`); after the probe rebuild added `motor_first`'s change callback, reopening read `-21` speed through `value_in` for it too |
+| save and reopen | `sp1.log` ended with motor and `motor_first` both `-21`; after quitting and reopening the same single-player world on the final probe build, client t=40 read `motor=Some(-21.0) shaft=Some(-21.0) first=Some(-21.0) first_shaft=Some(-21.0) scroll=Some(-21)/Some(-21)`, and server t=50 read the same speeds with `values=Some(-21)/Some(-21) data=Some(-21)/Some(-21)` before the probe's scripted `set_value` reset them |
+| dedicated server + remote client | `sunrise-launcher native-build --server-output` built the server and the probe; offline server on `127.0.0.1:25577`, client `KinProbe` joined. The registration and `set_value` sequence matched single player. After `op` and teleport, the client opened the board and scrolled down 4 columns: server logged `changed pos=[0, 100, 0] 16 -> 12 refreshed=true` and t=820 motor/shaft `Some(12.0)`; `ds1-client.log` read `scroll=Some(12)` and at t=480 `motor=Some(12.0) shaft=Some(12.0)` (one client tick after the `ScrollValue` update). After stopping and restarting the server, t=50 logged `motor speed=Some(12.0) shaft=Some(12.0) values=Some(12) data=Some(12)` before the probe's scripted reset |
+
+Not played in game (covered by unit tests): a `Redstone Link` or `acts_as` conflict with a kinetic setting, re-registering a
+kinetic block's setting to replace its spec/type, `with_active`/wrench/side predicates combined with a kinetic part,
+schematic printing preserving a kinetic part's setting, overstress from a kinetic part with capacity, actual rendered
+rotation of the probe block or shaft (speeds were read through `kinetics::speed` and `client::speed`), short-click
+callbacks on a kinetic setting, and dedicated-server clipboard copy/paste (single-player clipboard was tested). The
+probe's first run had its desired shift inside a solid cube model, so the value text was hidden there; the final probe
+moved the box outward and showed the value text and board visibly (screenshots `reopen-hover.png`, `reopen-board.png`,
+`reopen-after-pick.png`).
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1867 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2185 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
 ## Belts, crafters, gauges and cannons under commands (branch `fix/commands-batch5`, #1106, #1120, #1131, #1032, #1260, #1409), in game on Dev `814d486`
 
 Played in single player and on a dedicated server with a joined client, with main (`ff244dc8`) beside it, mostly in one of the two modes. Crafters

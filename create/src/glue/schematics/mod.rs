@@ -1410,9 +1410,15 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
     let picks = saved_data::has_pick(&data);
     if let Err(e) = be.merge_data(&mut *lv.host, data) {
         crate::create_log!("[create] a printed block's data was refused at {pos:?}: {e:?}");
-    } else if picks {
+        return;
+    }
+    if picks {
         super::trains::tracks::printed(lv.dim, pos);
         super::trains::points::data_replaced(&*lv.host, lv.level, pos);
+    }
+    if super::addon_parts::is_registered(&*lv.host, state) {
+        // Its speed or impact may go by what was printed, as its scroll value.
+        super::addon_parts::refresh(&*lv.host, lv.level, pos);
     }
 }
 
@@ -5466,6 +5472,55 @@ mod hardening_tests {
                     let odd = Tag::List(vec![item("minecraft:diamond", 64)]);
                     assert_eq!(print(PANEL, odd), Compound::new());
                     assert_eq!(print(OTHER, Tag::Int(7)), Compound::new());
+                });
+            },
+        );
+    }
+
+    /// A kinetic part's figures go by the scroll value it was printed with (its block entity's
+    /// `initialize` after `loadWithComponents`).
+    #[test]
+    fn a_printed_part_turns_at_its_printed_setting() {
+        use crate::api::kinetics::{Axis, KineticPart, register_part};
+        use crate::glue::interaction::addon_settings::{ScrollValueSpec, register_scroll_value};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const MOTOR: &str = "setprobe:motor";
+        fn spec() -> ScrollValueSpec {
+            ScrollValueSpec::kinetic("Speed", -256, 256, 16)
+        }
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_part_turns_at_its_printed_setting",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(MOTOR, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key(MOTOR);
+                    let kind = r.block_entity_type(MOTOR).blocks(&[MOTOR]).build();
+                    register_part(r, MOTOR, &kind, |q| {
+                        let speed = spec().value_in(q.data) as f32;
+                        Some(KineticPart::shaft(Axis::X).generating(speed, 8.0))
+                    })
+                    .unwrap();
+                    register_scroll_value(r, MOTOR, &kind, spec()).unwrap();
+                });
+                let kind = crate::glue::kinetics::kind().unwrap();
+                with_test_world(world, || {
+                    let pos = [1, 64, 0];
+                    s.with_entity(pos, MOTOR, kind, Compound::new());
+                    let state = s.state(MOTOR);
+                    let speed = || {
+                        crate::glue::world::with_world(|w| {
+                            w.dims[0].kinetics.solve(&mut Vec::new());
+                            w.dims[0].kinetics.speed(pos)
+                        })
+                        .flatten()
+                    };
+                    let lv = s.level();
+                    crate::glue::world::note_level(lv.level, 0);
+                    crate::glue::addon_parts::refresh(&*lv.host, lv.level, pos);
+                    assert_eq!(speed(), Some(16.0));
+                    let file = nbt(&[("ScrollValue", Tag::Int(-64))]);
+                    merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                    assert_eq!(speed(), Some(-64.0));
                 });
             },
         );

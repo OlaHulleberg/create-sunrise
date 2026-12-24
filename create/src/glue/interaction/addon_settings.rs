@@ -42,8 +42,8 @@ pub enum SettingsError {
     /// The block acts as one of Create's (`create::api::blocks::acts_as`), or its block entity
     /// type is Create's kinetic type or the type of a block acting as one of Create's.
     ActsAsCreate { id: String },
-    /// The block, or its block entity type, already has another addon role (a kinetic part or
-    /// forwarder, a belt processing machine, a Redstone Link, a spouting target, a railway edge
+    /// The block, or its block entity type, already has another addon role (a kinetic forwarder,
+    /// a hinge, a belt processing machine, a Redstone Link, a spouting target, a railway edge
     /// point, a track material, a bogey, a rope pulley part, a pole, a bracket or a girder).
     ConflictingRole { id: String },
     /// `min` is greater than `max`.
@@ -204,6 +204,11 @@ impl<'a> ValueChange<'a> {
     }
 }
 
+/// How far a side's box lies from where [`ValueBoxPlacement::south_offset`] puts it, in blocks
+/// along the world's axes (`ValueBoxTransform.getLocalOffset` overridden, as the creative motor's
+/// box, a pixel back from the side it faces).
+pub type ShiftFn = fn(Direction, &ValueQuery<'_>) -> [f64; 3];
+
 /// Changes when the registered value changes (`whenScrollValueChanged`). Runs once after the new
 /// value is stored, before the block entity is synced.
 pub type ChangeFn = fn(&mut ValueChange<'_>);
@@ -276,6 +281,9 @@ pub struct ValueBoxPlacement {
     /// Which sides show the box (`ValueBoxTransform.Sided.isSideActive`); `None` shows it on
     /// every side.
     pub side_active: Option<SideFn>,
+    /// Moves a side's box (`ValueBoxTransform.getLocalOffset`); `None` leaves it in place. A
+    /// shift that isn't finite counts as none.
+    pub shift: Option<ShiftFn>,
 }
 
 impl Default for ValueBoxPlacement {
@@ -293,6 +301,11 @@ impl PartialEq for ValueBoxPlacement {
                 (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
                 _ => false,
             }
+            && match (self.shift, other.shift) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                _ => false,
+            }
     }
 }
 
@@ -304,6 +317,7 @@ impl ValueBoxPlacement {
             south_offset: [0.5, 0.5, 15.5 / 16.0],
             scale: 0.5,
             side_active: None,
+            shift: None,
         }
     }
 
@@ -325,6 +339,13 @@ impl ValueBoxPlacement {
         self
     }
 
+    /// Moves a side's box from where the south offset puts it
+    /// (`ValueBoxTransform.getLocalOffset`).
+    pub fn with_shift(mut self, shift: ShiftFn) -> Self {
+        self.shift = Some(shift);
+        self
+    }
+
     fn placement(&self) -> Result<(), SettingsError> {
         if self.south_offset.iter().any(|v| !v.is_finite())
             || !self.scale.is_finite()
@@ -335,8 +356,16 @@ impl ValueBoxPlacement {
         Ok(())
     }
 
-    fn slot(&self, side: Dir) -> [f64; 3] {
-        create_engine::board::sided_offset(self.south_offset, side)
+    fn slot(&self, side: Dir, query: &ValueQuery<'_>) -> [f64; 3] {
+        let slot = create_engine::board::sided_offset(self.south_offset, side);
+        match self
+            .shift
+            .map(|f| f(Direction::ALL[side as usize], query))
+            .filter(|by| by.iter().all(|v| v.is_finite()))
+        {
+            Some(by) => std::array::from_fn(|i| slot[i] + by[i]),
+            None => slot,
+        }
     }
 
     fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
@@ -356,7 +385,11 @@ pub struct ScrollValueSpec {
     /// The value before one is stored; must lie on the step grid within `min..=max`.
     pub default: i32,
     pub step: i32,
-    /// Columns between milestones on the board (`ValueSettingsBoard`); default `10`.
+    /// Whether the value is a speed picked as a direction and a magnitude
+    /// (`KineticScrollValueBehaviour`), as [`Self::kinetic`] makes it.
+    pub kinetic: bool,
+    /// Columns between milestones on the board (`ValueSettingsBoard`); default `10`, `32` on a
+    /// kinetic board.
     pub milestone: i32,
     /// Whether the box is shown and usable only with a wrench in the main hand
     /// (`onlyVisibleWithWrench`).
@@ -382,6 +415,7 @@ impl std::fmt::Debug for ScrollValueSpec {
             .field("max", &self.max)
             .field("default", &self.default)
             .field("step", &self.step)
+            .field("kinetic", &self.kinetic)
             .field("milestone", &self.milestone)
             .field("requires_wrench", &self.requires_wrench)
             .field("placement", &self.placement)
@@ -405,6 +439,7 @@ impl Clone for ScrollValueSpec {
             max: self.max,
             default: self.default,
             step: self.step,
+            kinetic: self.kinetic,
             milestone: self.milestone,
             requires_wrench: self.requires_wrench,
             placement: self.placement,
@@ -433,6 +468,7 @@ impl PartialEq for ScrollValueSpec {
             && self.max == other.max
             && self.default == other.default
             && self.step == other.step
+            && self.kinetic == other.kinetic
             && self.milestone == other.milestone
             && self.requires_wrench == other.requires_wrench
             && self.placement == other.placement
@@ -453,6 +489,7 @@ impl ScrollValueSpec {
             max,
             default,
             step,
+            kinetic: false,
             milestone: 10,
             requires_wrench: false,
             placement: ValueBoxPlacement::default(),
@@ -461,6 +498,21 @@ impl ScrollValueSpec {
             on_change: None,
             on_short_interact: None,
             clipboard_key: "Settings".to_owned(),
+        }
+    }
+
+    /// Builds a speed setting (`KineticScrollValueBehaviour`), as the creative motor's: a signed
+    /// value within `min..=max` (`between`) on Create's board of a clockwise row (negative
+    /// values) and a counter-clockwise one, 256 columns wide whatever the range, with a milestone
+    /// every 32. A pick is never 0, a pick past the range is set to its end, the value box shows
+    /// the magnitude and the clipboard key is `"Speed"`, so clipboards copy between it and
+    /// Create's own motor.
+    pub fn kinetic(label: impl Into<String>, min: i32, max: i32, default: i32) -> Self {
+        Self {
+            kinetic: true,
+            milestone: 32,
+            clipboard_key: "Speed".to_owned(),
+            ..Self::new(label, min, max, default, 1)
         }
     }
 
@@ -532,14 +584,25 @@ impl ScrollValueSpec {
             return Err(SettingsError::InvalidMilestone);
         }
         self.placement.placement()?;
-        if (max - min) / step > i64::from(MAX_BOARD_COLUMNS) {
+        let wide = if self.kinetic {
+            if step != 1 {
+                return Err(SettingsError::InvalidStep);
+            }
+            min.abs().max(max.abs())
+        } else {
+            (max - min) / step
+        };
+        if wide > i64::from(MAX_BOARD_COLUMNS) {
             return Err(SettingsError::BoardTooLarge);
         }
         Ok(())
     }
 
-    /// The number of board columns (`(max - min) / step`).
+    /// The number of board columns (`(max - min) / step`, always 256 on a kinetic board).
     pub fn columns(&self) -> i32 {
+        if self.kinetic {
+            return MAX_BOARD_COLUMNS;
+        }
         let span = i64::from(self.max) - i64::from(self.min);
         (span / i64::from(self.step.max(1))).min(i64::from(MAX_BOARD_COLUMNS)) as i32
     }
@@ -565,24 +628,63 @@ impl ScrollValueSpec {
         snapped.clamp(min, max) as i32
     }
 
-    /// The board column showing `value` (`getValueSettings`).
+    /// The board column showing `value` (`getValueSettings`); a kinetic board's is its magnitude.
     pub fn column_of(&self, value: i32) -> i32 {
+        if self.kinetic {
+            return self.clamp(value).abs();
+        }
         let clamped = self.clamp(value);
         ((i64::from(clamped) - i64::from(self.min)) / i64::from(self.step.max(1))) as i32
     }
 
-    /// The value of board column `column`, clamped to the board.
+    /// The value of board column `column`, clamped to the board; on a kinetic board, that of its
+    /// counter-clockwise (positive) row.
     pub fn value_at_column(&self, column: i32) -> i32 {
+        if self.kinetic {
+            return self.picked(Settings {
+                row: 1,
+                value: column,
+            });
+        }
         let column = i64::from(column).clamp(0, i64::from(self.columns()));
         let value = i64::from(self.min) + column * i64::from(self.step);
         let clamped = value.clamp(i64::from(self.min), i64::from(self.max)) as i32;
         self.clamp(clamped)
     }
 
+    /// The row and column showing `value` (`getValueSettings`).
+    fn settings_of(&self, value: i32) -> Settings {
+        if self.kinetic {
+            create_engine::board::kinetic_settings(self.clamp(value))
+        } else {
+            Settings {
+                row: 0,
+                value: self.column_of(value),
+            }
+        }
+    }
+
+    /// The value a pick sets (`setValueSettings`).
+    fn picked(&self, pick: Settings) -> i32 {
+        if self.kinetic {
+            self.clamp(create_engine::board::kinetic_value(pick, MAX_BOARD_COLUMNS))
+        } else {
+            self.value_at_column(pick.value)
+        }
+    }
+
+    /// The value of this setting in a block entity's `data`: the spec's default before one is
+    /// stored, and 0, clamped, for one that isn't a number. What a kinetic part's `PartFn` reads
+    /// its speed or impact with ([`PartQuery::data`](crate::api::kinetics::PartQuery::data)).
+    pub fn value_in(&self, data: &Compound) -> i32 {
+        stored_value(data, self)
+    }
+
     /// The formatted text for `value` (`formatValue`).
     pub fn format_value(&self, value: i32) -> String {
         match self.formatter {
             Some(f) => f(value),
+            None if self.kinetic => value.unsigned_abs().to_string(),
             None => create_engine::board::number(value),
         }
     }
@@ -607,6 +709,12 @@ impl Registered {
     /// board draws [`Self::title`], the spec's label, owned here (an engine `Board`'s title is a
     /// `&'static str`, and a label leaked for it would leak again on each re-registration).
     pub(crate) fn board(&self) -> Board {
+        if self.spec.kinetic {
+            return Board {
+                milestone: self.spec.milestone,
+                ..create_engine::board::kinetic("")
+            };
+        }
         create_engine::board::scroll_value_with("", self.columns, self.spec.milestone)
     }
 
@@ -616,13 +724,15 @@ impl Registered {
     }
 
     pub(crate) fn pick(&self, value: i32) -> Settings {
-        Settings {
-            row: 0,
-            value: self.spec.column_of(value),
-        }
+        self.spec.settings_of(value)
     }
 
+    /// The board's text for `settings`: a kinetic board's own (`formatSettings`), whatever the
+    /// value box's formatter.
     pub(crate) fn text(&self, settings: Settings) -> String {
+        if self.spec.kinetic {
+            return create_engine::board::kinetic_text(settings);
+        }
         self.format(self.spec.value_at_column(settings.value))
     }
 
@@ -640,6 +750,10 @@ impl Registered {
 
     fn is_active(&self, query: &ValueQuery<'_>) -> bool {
         self.call("active", || self.spec.is_active(query)) == Some(true)
+    }
+
+    fn slot(&self, side: Dir, query: &ValueQuery<'_>) -> Option<[f64; 3]> {
+        self.call("shift", || self.spec.placement.slot(side, query))
     }
 
     fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
@@ -678,8 +792,7 @@ pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
 }
 
 fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
-    crate::glue::addon_parts::is_registered_id(block)
-        || crate::glue::addon_parts::has_type(kind)
+    crate::glue::addon_parts::is_forwarder(block)
         || crate::glue::contraptions::hinge::is_registered_id(block)
         || crate::glue::contraptions::hinge::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
@@ -706,6 +819,11 @@ fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
 /// check this here. The value lives in the block entity, so a block placed without one, or with
 /// a block entity of another type, shows no value box and [`get_value`] and [`set_value`] find
 /// nothing there. Several blocks may share one `kind`.
+///
+/// The block may be a kinetic part too, registered before or after
+/// ([`register_part`](crate::api::kinetics::register_part)), as a `KineticBlockEntity` with a
+/// scroll value: its part reads the value with [`ScrollValueSpec::value_in`], and its change
+/// callback calls [`refresh`](crate::api::kinetics::refresh) (`updateGeneratedRotation`).
 ///
 /// Re-registering `block` replaces its spec and type. Ids in `create:` or `minecraft:`, malformed
 /// ids, blocks acting as one of Create's or whose type is Create's kinetic type, and blocks or
@@ -890,7 +1008,9 @@ pub(crate) fn server_box_hit(
     if !entry.side_ok(side, &query) {
         return false;
     }
-    let slot = entry.spec.placement.slot(side);
+    let Some(slot) = entry.slot(side, &query) else {
+        return false;
+    };
     local.is_none_or(|local| {
         create_engine::board::hits_box_scaled(slot, local, entry.spec.placement.scale)
     })
@@ -923,7 +1043,7 @@ fn client_box(host: &dyn ClientHost, pos: [i32; 3], side: Dir, wrench: bool) -> 
         return None;
     }
     Some(ClientBox {
-        slot: entry.spec.placement.slot(side),
+        slot: entry.slot(side, &query)?,
         scale: entry.spec.placement.scale,
         entry,
         side,
@@ -1005,9 +1125,11 @@ pub(crate) fn settings_at(
         return None;
     }
     if let Some(pick) = pick {
-        let target = entry.spec.value_at_column(pick.value);
+        let target = entry.spec.picked(pick);
+        // `KineticScrollValueBehaviour` answers any other pick than the one shown.
+        let heard = entry.spec.kinetic && pick != entry.pick(current);
         let new = write_value(&mut *lv.host, lv.level, pos, &entry, current, target).ok()?;
-        if new != current {
+        if new != current || heard {
             crate::glue::logistics::amount::feedback_sound(lv, pos);
         }
         return Some(new);
@@ -1130,19 +1252,25 @@ pub(crate) fn client_value(host: &dyn ClientHost, pos: [i32; 3], entry: &Registe
 /// What the clipboard copies from the registered addon block at `pos`, under its key
 /// (`ScrollValueBehaviour.writeToClipboard`): `{Value: <the value>, Row: 0}`. The value itself,
 /// not its board column, so it pastes onto any block reading `Value` under the same key (a
-/// weighted ejector's stack size under `"Settings"`).
+/// weighted ejector's stack size under `"Settings"`). A speed is copied as Create's motor copies
+/// its own: its magnitude and its direction's row.
 pub(crate) fn clipboard_write(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
     let state = lv.block_state(pos)?;
     let (entry, _) = entry_for_state(&*lv.host, state)?;
     let entity = lv.host.block_entity(lv.level, pos)?;
     let data = entity.data(&*lv.host).unwrap_or_default();
     let value = stored_value(&data, &entry.spec);
+    let Settings { row, value } = if entry.spec.kinetic {
+        entry.pick(value)
+    } else {
+        Settings { row: 0, value }
+    };
     let mut tag = Compound::new();
     tag.insert(
         entry.spec.clipboard_key.as_str().into(),
         Tag::Compound(Compound::from([
             ("Value".into(), Tag::Int(value)),
-            ("Row".into(), Tag::Int(0)),
+            ("Row".into(), Tag::Int(row)),
         ])),
     );
     Some(tag)
@@ -1174,10 +1302,14 @@ pub(crate) fn clipboard_read(
     let Some(Tag::Compound(saved)) = tag.get(&entry.spec.clipboard_key.as_str().into()) else {
         return false;
     };
-    let (Some(value), Some(_row)) = (int(saved, "Value"), int(saved, "Row")) else {
+    let (Some(value), Some(row)) = (int(saved, "Value"), int(saved, "Row")) else {
         return false;
     };
-    let pick = entry.pick(entry.spec.clamp(value));
+    let pick = if entry.spec.kinetic {
+        Settings { row, value }
+    } else {
+        entry.pick(entry.spec.clamp(value))
+    };
     settings_at(lv, player, pos, Some(pick), false).is_some()
 }
 
