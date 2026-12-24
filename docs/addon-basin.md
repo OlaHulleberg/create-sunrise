@@ -41,6 +41,10 @@ Recipes follow Create's `BasinRecipe` / `StandardProcessingRecipe` JSON format:
 - `processing_time`: optional integer ticks (defaults to `0`).
 - `heat_requirement`: optional `"none"`, `"heated"`, or `"superheated"` (defaults to `"none"`).
 
+A recipe of a registered type may have any number of ingredients and results. Create's own `create:basin`, `create:mixing` and
+`create:compacting` files keep to `BasinRecipe`'s limits (64 item and 2 fluid ingredients, 4 item and 2 fluid results):
+one over them isn't loaded, and the log says why.
+
 ## How Create's press selects and runs them
 
 When a turning mechanical press sits two blocks above a `create:basin`, it indexes `create:compacting`

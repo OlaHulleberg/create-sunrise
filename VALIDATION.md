@@ -9,6 +9,35 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
+
+Played with a throwaway addon (`limitprobe`, in `/work/.tmp/opencode/recipe-limits-probe`) in single-player
+creative on a private display (build `native-814d486-a6b716800371`, log
+`/work/.tmp/opencode/recipe-limits-probe-run/sp.log`) and on a dedicated server built from the same sources
+(`ds.log`). It adds custom items and 13 `limitprobe:` recipe files: one valid file for each of
+`create:mixing`, `create:compacting`, `create:basin`, `create:filling` (two: item-first and fluid-first) and
+`create:emptying`, plus over-limit filling (two results), filling with heat, emptying with two item results,
+emptying with two fluid results, mixing with 65 item inputs, compacting with 5 item results and basin with 3 fluid
+inputs. Its server tick queries loaded recipes through `create::api::basin::recipes`, tests
+`CompiledFilter::test_fluid` for emptying recipes, and logs four spout/depot rigs.
+
+| Case | Result |
+| --- | --- |
+| refused files and log | Create's loader logged each over-limit file and why: `limitprobe:compact_over_results` `more item outputs (5) than supported (4)`, `limitprobe:mix_over_items` `more item inputs (65) than supported (64)`, `limitprobe:basin_over_fluids` `more fluid inputs (3) than supported (2)`, `limitprobe:empty_over` `more item outputs (2) than supported (1)`, `limitprobe:empty_over_fluid` `more fluid outputs (2) than supported (1)`, `limitprobe:fill_heat` `a heat condition, which has no impact on this type of recipe`, `limitprobe:fill_over` `more item outputs (2) than supported (1)`. The valid files were not named. The same seven lines appeared again after `/reload` (14 in all) |
+| basin-loaded books | `basin::recipes("create:mixing")` returned only `limitprobe:mix_ok[t=20,heat=Heated,items=1/1,fluids=0/0]`; `create:compacting` only `limitprobe:compact_ok[...]`; `create:basin` only `limitprobe:basin_ok[...]`. The over-limit files were absent from every book; the valid files with duration 20 and `heated` loaded |
+| emptying-loaded check | `CompiledFilter::test_fluid` on `limitprobe:wet_ok` gave `Some(true)` for water and `Some(false)` for lava (valid `empty_ok` loaded); `limitprobe:wet_over` (two item results) and `limitprobe:wet_over_fluid` (two fluid results) both gave `Some(false)` for water (refused files not loaded) |
+| filling on spouts | four water spouts over depots with one item each: valid `fill_ok` turned `limitprobe:cup` into `limitprobe:full_ok` at t=120 and its tank went 1000 -> 750; valid fluid-first `fill_turned` turned `limitprobe:cup_turned` into `limitprobe:full_turned` and its tank went 1000 -> 750; over-limit `fill_over` left `limitprobe:cup_over` on its depot with tank 1000; heated `fill_heat` left `limitprobe:cup_heat` on its depot with tank 1000. The same at t=200 and on the dedicated server |
+
+Not played in game: an item drain consuming an emptying recipe (its loaded state was checked through
+`CompiledFilter::test_fluid`), running a loaded basin recipe through a real basin, the remaining combinations of
+limits for each type (covered by the unit test `fluid_recipe_files_over_creates_limits_are_left_out`), and a
+client joining the dedicated server (the server probe's tick ran and logged its rigs).
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1892 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
 ## Addon API: scroll settings on kinetic parts (branch `feat/addon-kinetic-settings`), in game on Dev `814d486`
 
 Played with a throwaway addon (`kinprobe`, in `/work/.tmp/opencode/kinetic-settings-probe`) in single-player creative and
