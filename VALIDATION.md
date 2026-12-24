@@ -26,6 +26,15 @@ kill it did, and nothing was lost.
 
 Not played: an addon's callback panicking during a landing. The fuzzer was not run against a server.
 
+## The display link's screen and cleared board lines (branch `fix/display-link-screen`)
+
+From the review of #1438. Display boards now clear a line whose text is gone (before, without any addon, a depot's item
+stayed on the board after it was taken away). An addon's mode tooltip is drawn over the rows below it, an option too long
+for its input ends in `...`, a mode past the last one steps from the last, and the marks of coloured text are taken out of a
+label. A spectator or adventure player can't set a link, though they had its screen open before.
+
+PLAYED
+
 ## Addon API: display source modes, labels and progress bars (branch `feat/addon-display-options`), in game on Dev `814d486`
 
 First run, before the branch was rebased onto `1940c91e` (#1436), with a throwaway addon (`optionprobe`, in

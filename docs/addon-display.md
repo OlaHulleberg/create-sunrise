@@ -131,7 +131,8 @@ register_source(
 
 - **Modes:** `SourceQuery::mode` is the index of the option chosen, 0 until a player picks another. The title and the
   options are translation keys of the client's or the text itself. `with_width` sets the input's width, 120 unless set
-  and 137 at most. No options, more than 64 or a width out of range is refused (`DisplayError::InvalidModes`).
+  and 137 at most; a longer option is cut in it and ends in `...`. No options, more than 64 or a width out of range is
+  refused (`DisplayError::InvalidModes`).
 - **A single line** shows the first line `provide_text` gives; none is an empty line (`EMPTY_LINE`). On a display board
   it leaves the lines below as they are, where a source of several lines clears them. `with_label`, `numeric` and
   `with_progress_bar` each make the source a single line.
@@ -148,6 +149,8 @@ register_source(
 
 No signature changed, so addons compile as before. What is different:
 
+- New: modes, single lines, labels, digits and progress bars (`with_modes`, `single_line`, `with_label`, `numeric`,
+  `with_progress_bar`; `SourceQuery::mode`, `label` and `progress_bar`).
 - `provide_text`: at most 256 lines of 1,024 characters are taken, without `U+E000` and `U+E001`.
 - A source's name comes from `<namespace>.display_source.<path>` if the player's language has it; a long one is cut.
 - `notify_source_changed` may be called from any server hook; the links refresh in the level's next tick.

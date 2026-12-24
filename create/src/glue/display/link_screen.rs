@@ -236,7 +236,8 @@ impl Settings {
         }
         let source = r.u16()?;
         let mut config = Config {
-            label: r.str()?,
+            // Without the marks of Create's own coloured text.
+            label: r.str()?.replace(['\u{e000}', '\u{e001}'], ""),
             directional: r.i32()?,
             mode: r.i32()?,
             cycle: r.i32()?,
@@ -612,6 +613,8 @@ fn draw(
         0xFF59_2424,
         false,
     );
+    // Drawn last, over the rows below.
+    let mut tip = Vec::new();
     match s.chosen() {
         None => draw.text(
             &tr(host, "create.display_link.no_source"),
@@ -733,18 +736,16 @@ fn draw(
                 let mut c = s.config.clone();
                 let v = *choice_value(&mut c, choice.key);
                 let i = (v.max(0) as usize).min(options.len() - 1);
-                draw.text(
-                    &tr(host, options[i]),
-                    [r[0] + 4.0, r[1] + 5.0],
-                    0xFFFF_FFFF,
-                    true,
-                );
+                let mut option = tr(host, options[i]);
+                if choice.title.is_some() {
+                    option = trimmed(&option, r[2] - 8.0, |t| draw.text_width(t));
+                }
+                draw.text(&option, [r[0] + 4.0, r[1] + 5.0], 0xFFFF_FFFF, true);
                 if let Some(title) = choice.title
                     && inside(r, mouse)
                 {
                     let options: Vec<String> = options.iter().map(|o| tr(host, o)).collect();
-                    let tip = selection_tooltip(host, tr(host, title), &options, i);
-                    let _ = draw.gui_tooltip(&tip, mouse);
+                    tip = selection_tooltip(host, tr(host, title), &options, i);
                 }
             }
         }
@@ -799,6 +800,9 @@ fn draw(
         [b[0] + 1.0, b[1] + 1.0, 16.0, 16.0],
         None,
     );
+    if !tip.is_empty() {
+        let _ = draw.gui_tooltip(&tip, mouse);
+    }
 }
 
 fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
@@ -882,7 +886,9 @@ fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool
     {
         let (key, max) = (choice.key, choice.options.len() as i32 - 1);
         let v = choice_value(&mut s.config, key);
-        *v = (if up { *v - 1 } else { *v + 1 }).clamp(0, max);
+        // An addon's modes may be fewer than when the link was set.
+        let now = (*v).clamp(0, max);
+        *v = (if up { now - 1 } else { now + 1 }).clamp(0, max);
         return true;
     }
     if s.target >= 2 && s.rows > 1 && inside(at(LINE_INPUT, x, y), mouse) {
@@ -1161,6 +1167,13 @@ mod tests {
         for off in [[121.0, 75.0], [100.0, 55.0]] {
             assert!(!step(&mut s, off, size, false, false));
         }
+        // Set when the source had more modes: the first step leaves the last one.
+        s.config.mode = 9;
+        assert!(step(&mut s, on, size, true, false));
+        assert_eq!(s.config.mode, 1);
+        s.config.label = "\u{e000}FF0000red\u{e001}".into();
+        let read = Settings::decode(&s.encode()).unwrap();
+        assert_eq!(read.config.label, "FF0000red");
         assert!(step(&mut s, [100.0, 30.0], size, false, false));
         assert_eq!((s.source, s.config.mode), (1, 0));
         assert!(!has_text_box(&s));
