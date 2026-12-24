@@ -2077,11 +2077,18 @@ fn held_items(
             let e = entries
                 .get(printer.at(*rel)? as usize)
                 .filter(|e| e.safe_nbt)?;
-            let block = block_of(states::id(interned(e.state)?)?)?;
+            let state = interned(e.state)?;
             let Tag::Compound(data) = body::to_game(&data.unpack()) else {
                 return None;
             };
-            Some((*rel, saved_data::held(&*lv.host, block, &data)))
+            let held = match states::id(state).and_then(block_of) {
+                Some(block) => saved_data::held(&*lv.host, block, &data),
+                None => {
+                    let name = state.block().name(&*lv.host);
+                    saved_data::addon_held(&*lv.host, &name, &data)
+                }
+            };
+            Some((*rel, held))
         })
         .collect()
 }
@@ -5466,6 +5473,114 @@ mod hardening_tests {
                     let odd = Tag::List(vec![item("minecraft:diamond", 64)]);
                     assert_eq!(print(PANEL, odd), Compound::new());
                     assert_eq!(print(OTHER, Tag::Int(7)), Compound::new());
+                });
+            },
+        );
+    }
+
+    /// A kinetic part's figures go by the scroll value it was printed with (its block entity's
+    /// `initialize` after `loadWithComponents`): never by its default first, which would break it
+    /// beside a line running the other way.
+    #[test]
+    fn a_printed_part_turns_at_its_printed_setting() {
+        use crate::api::kinetics::{Axis, KineticPart, engine_part, register_part};
+        use crate::glue::interaction::addon_settings::{ScrollValueSpec, register_scroll_value};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const MOTOR: &str = "setprobe:motor";
+        fn spec() -> ScrollValueSpec {
+            ScrollValueSpec::kinetic("Speed", -256, 256, 16)
+        }
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_part_turns_at_its_printed_setting",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(MOTOR, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key(MOTOR);
+                    let kind = r.block_entity_type(MOTOR).blocks(&[MOTOR]).build();
+                    register_part(r, MOTOR, &kind, |q| {
+                        let speed = spec().value_in(q.data) as f32;
+                        Some(KineticPart::shaft(Axis::X).generating(speed, 8.0))
+                    })
+                    .unwrap();
+                    register_scroll_value(r, MOTOR, &kind, spec()).unwrap();
+                });
+                let kind = crate::glue::kinetics::kind().unwrap();
+                with_test_world(world, || {
+                    let pos = [1, 64, 0];
+                    s.with_entity(pos, MOTOR, kind, Compound::new());
+                    let state = s.state(MOTOR);
+                    let speed = || {
+                        crate::glue::world::with_world(|w| {
+                            w.dims[0].kinetics.solve(&mut Vec::new());
+                            w.dims[0].kinetics.speed(pos)
+                        })
+                        .flatten()
+                    };
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let line = KineticPart::shaft(Axis::X).generating(-16.0, 8.0);
+                    crate::glue::world::with_world(|w| {
+                        w.set_addon_part(0, [0, 64, 0], Some(engine_part(line)));
+                    });
+                    assert_eq!(speed(), None);
+                    let file = nbt(&[("ScrollValue", Tag::Int(-64))]);
+                    merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                    // The game tells of the block as it was placed, then of its block entity.
+                    let printed = s.entity_data.insert(pos, Compound::new()).unwrap();
+                    let empty = s.state("minecraft:air");
+                    let view = s.level_view();
+                    crate::glue::addon_parts::placed(&view, 0, pos, empty, state, place_flags());
+                    s.entity_data.insert(pos, printed);
+                    let lv = s.level();
+                    let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                    crate::glue::addon_parts::entity_came(&mut *lv.host, entity);
+                    assert_eq!(speed(), Some(-64.0));
+                });
+            },
+        );
+    }
+
+    /// `FilteringBehaviour.isSafeNBT` and `getRequiredItems` on another mod's block: its filter slot
+    /// is printed, for the filter item in it.
+    #[test]
+    fn an_addon_s_filter_is_printed_and_charged() {
+        use crate::glue::interaction::addon_filters::{FilterSlotSpec, register_filter_slot};
+        use crate::glue::interaction::addon_settings::ValueBoxPlacement;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const HOPPER: &str = "mymod:hopper";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::an_addon_s_filter_is_printed_and_charged",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(HOPPER, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key(HOPPER);
+                    let kind = r.block_entity_type(HOPPER).blocks(&[HOPPER]).build();
+                    let spec = FilterSlotSpec::new(ValueBoxPlacement::centred());
+                    register_filter_slot(r, HOPPER, &kind, spec).unwrap();
+                });
+                let kind = crate::glue::kinetics::kind().unwrap();
+                with_test_world(world, || {
+                    let pos = [1, 64, 0];
+                    s.with_entity(pos, HOPPER, kind, Compound::new());
+                    let state = s.state(HOPPER);
+                    assert!(safe_nbt(&*s.level().host, state));
+                    for (id, count, charged) in
+                        [("create:filter", 1, 1), ("minecraft:cobblestone", 5, 0)]
+                    {
+                        let slot = [
+                            ("Filter", item(id, count)),
+                            ("FilterAmount", Tag::Int(3)),
+                            ("UpTo", Tag::Byte(0)),
+                        ];
+                        let mut file = nbt(&slot);
+                        let stock = Tag::List(vec![item("minecraft:diamond", 64)]);
+                        file.insert("Items".into(), stock);
+                        merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                        assert_eq!(s.entity_data[&pos], nbt(&slot), "{id}");
+                        let held = saved_data::addon_held(&*s.level().host, HOPPER, &file);
+                        assert_eq!(held.len(), charged, "{id}");
+                        assert!(held.iter().all(|h| h.item == id && h.count == 1));
+                        s.entity_data.insert(pos, Compound::new());
+                    }
                 });
             },
         );

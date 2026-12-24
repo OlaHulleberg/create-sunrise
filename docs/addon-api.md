@@ -17,8 +17,8 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
-[sequenced assembly](addon-sequenced-assembly.md),
-[settings widgets](addon-settings.md) and [wrench items](addon-wrench.md).
+[sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
+[settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -51,15 +51,15 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
 - **What was in hand stays:** the spout keeps its fluid, the arm, depot and belt their stack, the block its last
   setting, the link its frequency, the schedule its progress.
 - **What your callback wrote before it panicked** is undone where Create holds goods for it: a spouting target's commit,
-  an arm point's `insert` and `extract`, a belt machine's `process`, and a package's unpacking. That covers blocks,
-  block entity data, items, fluids, spawned items, and `apply_recipe` in a basin. Create runs these in a transaction of
-  the host, so what the host refuses in one (`player_touch_item`, a fake player's `perform_action`) is refused there.
-  Elsewhere it stands, so check first and write last.
+  an arm point's `insert` and `extract`, a belt machine's `process`, a belt input's insertion and a package's unpacking.
+  That covers blocks, block entity data, items, fluids, spawned items, and `apply_recipe` in a basin. Create runs these
+  in a transaction of the host, so what the host refuses in one (`player_touch_item`, a fake player's `perform_action`)
+  is refused there. Elsewhere it stands, so check first and write last.
 - **Not undone, there either:** what your mod keeps in its own memory, and calls that change what Create knows but no
   goods (a link's `set_frequency`, `refresh` and virtual transmitters, `refresh` of a kinetic part or an edge point).
 - **Create hears of block changes made in such a callback only once it returned.** A cogwheel set there has no speed yet.
 - **The whole registration goes**, not only the callback that panicked: an arm point with its input, a fan type, a
-  display target, a link, a settings widget with its formatter. A display source is dropped for the block it panicked on.
+  display target, a link, a filter slot, a settings widget with its formatter. A display source is dropped for the block it panicked on.
   Registrations of another kind on the same block stay.
 - **What you answered before stands until the block is next asked:** a kinetic part goes on turning, a link sends its last
   signal and an edge point keeps its cost, until the block changes, is removed or loads again.
@@ -204,6 +204,7 @@ ck::register_part(r, "mymod:motor", &kind, motor_part)?;
 - **State changes** are picked up automatically—no call needed.
 - **Block entity data changes** (e.g. a speed setting changed in code or a screen): call
   `ck::refresh(host, level, pos)` on the server after updating the block entity's data.
+  - A [settings widget](addon-settings.md#a-setting-on-a-kinetic-part) on the block calls it from its change callback.
   - Shape changes (axis, shafts, cog, rotation) detach and reattach on Create's next tick (`switchToBlockState`).
   - Generated speed changes apply immediately (`updateGeneratedRotation`).
   - Stress figure changes alone update the network in place (`updateCapacityFor` / `updateStressFor`) with no detach
@@ -249,7 +250,8 @@ Once a block is registered with `register_part` (on both sides):
 ### Syncing update tags (`synced_keys`)
 
 Create attaches an update-tag handler to your block entity type that sends `Speeds`, `Theory`, `Over`,
-`create:source_face`, `Gen`, and `Freezes`.
+`create:source_face`, `Gen`, and `Freezes`, and `ScrollValue` when the block has a
+[setting](addon-settings.md#a-setting-on-a-kinetic-part).
 
 The Sunrise SDK sends the **first** update tag returned by a block entity type's parts, in attachment order. If your
 block entity sends an update tag of its own (for example, to sync a custom setting your `PartFn` reads on the client):
@@ -1125,7 +1127,8 @@ attributes are always false on a client.
 
 See [Addon filter matching](addon-filter.md) for the rules each filter type applies, fluids (deny lists
 and potion bottles), keeping a filter in a block entity, and the read-only limits: editing filter
-stacks, opening their menus and the settings widgets are not exposed.
+stacks and opening their menus are not exposed. The box a player puts a filter in is
+[§24](#24-filter-slots-createapifilter_slot).
 
 ---
 
@@ -1166,8 +1169,11 @@ reads must be synced by the addon's own update tag ([§3](#syncing-update-tags-s
 the id, reserved namespace, roles of the block and its type both ways (`ActsAsCreate`, `ConflictingRole`), range,
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
-limits (one integer setting per block, one addon role per block so no setting on a kinetic part or Redstone Link, one
-row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents).
+limits (one integer setting per block, none on a Redstone Link, no `ScrollOptionBehaviour`/icons boards, no arbitrary
+`ValueBoxTransform` or custom value-box contents).
+A kinetic part may have a setting too: `ScrollValueSpec::kinetic` is the creative motor's speed setting, and
+`value_in` reads the value in the part's `PartFn` ([a setting on a kinetic
+part](addon-settings.md#a-setting-on-a-kinetic-part)).
 A printed schematic keeps the value, as with Create's own blocks.
 
 ---
@@ -1198,7 +1204,8 @@ addon needs, one area at a time.
 
 **Not needed in `create::api`:**
 - **Items:** Create's funnels, chutes and belts already interact with other mods through Sunrise's
-  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8).
+  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8), and a belt that ends at one
+  through `register_belt_input` (§23).
 - **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.
 
 ---
@@ -1398,3 +1405,22 @@ the source recipe's id, and so its `_manual_only` exclusion, and keep result com
 recipe above the priority found so far is taken, and `DeployerAnswer::Cancel` ends the search.
 See [Addon recipe types and recipes for Create's saw and deployer](addon-recipes.md) for the
 JSON, callbacks, priorities and limits.
+
+## 23. Belts feeding a block (`create::api::belt_input`)
+
+`belt_input::register_belt_input("mymod:table", BeltInput::new())` from `Hooks::register` has belts, tunnels and Create's
+machines put items into the block (`DirectBeltInputBehaviour`), through its `ITEMS` capability or a callback
+(`with_insertion`). `only_insert_when` limits the sides, and `allowing_belt_funnels` has funnels on top become belt
+funnels, which `considered_occupied_when` holds back. An addon machine hands its own items on with `accepts`, `insert`
+and `export_to_belt_funnel`. See [Belts feeding an addon's block](addon-belt-input.md).
+
+---
+
+## 24. Filter slots (`create::api::filter_slot`)
+
+`filter_slot::register_filter_slot(r, "mymod:hopper", &kind, FilterSlotSpec::new(ValueBoxPlacement::centred()))` from
+`Hooks::register` on both sides gives a block the value box that takes a filter or a plain item (`FilteringBehaviour`),
+kept in its block entity of type `kind`. Create draws it, takes its clicks and pastes, prints it and drops its filter
+item. The machine asks `test`, `test_fluid` and `amount`. The spec adds a label, a predicate, an activity predicate, the
+amount board and a change callback. A block entity with an update tag of its own puts `synced_keys` in it. See [Filter
+slots](addon-filter-slot.md) for clicks, saved data, syncing and limits.

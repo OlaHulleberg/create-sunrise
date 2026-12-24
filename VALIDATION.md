@@ -9,6 +9,187 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon filter slots when a contraption lands (branch `fix/addon-slot-landing`), in game on Dev `814d486`
+
+An addon block's filter item was lost when a moving structure landed on another block of the same addon block, and when
+the block that held it had nowhere to land. Now it drops, as a basin's does. Java loses it when the block has nowhere to
+land (by reading); dropping it is deliberate.
+
+Replayed with a throwaway addon on a Mechanical Bearing, Mechanical Piston, Gantry Carriage, Rope Pulley, cart
+contraption and train, each landing on another of the block and against bedrock, in single player and on a dedicated
+server with a joined client. The player stood by in creative or spectator. On the server it was killed (`kill -9`) and
+opened again during the ride, except the cart's, which was before it. Without the change the filter item of the block
+landed on was gone on all six in single player; with it all seven filter items of each scene were there once afterwards,
+none lost and none doubled. After the kill the bearing let go at another angle, so there it met neither block; without a
+kill it did, and nothing was lost.
+`a_slot_landed_on_by_its_own_block_drops_its_filter` covers both cases.
+
+Not played: an addon's callback panicking during a landing. The fuzzer was not run against a server.
+
+## Addon API: filter slots on addon blocks (branch `feat/addon-filter-slot`), in game on Dev `814d486`
+
+Played with a throwaway addon (`slotprobe`, in `/work/.tmp/opencode/filter-slot-probe`) in single-player creative and
+survival on a private display (build `native-814d486-14266329e580`, logs `sp.log` and `reopen.log` in
+`/work/.tmp/opencode/filter-slot-probe-run/`) and on a dedicated server built from the same sources (`ds.log`). It
+declares `slotprobe:hopper`, `slotprobe:guarded`, `slotprobe:plain`, `slotprobe:tank` and `slotprobe:bad` on one block
+entity type and registers a filter slot on each: `hopper` on side faces only (`with_side_active`), with a predicate
+refusing coal, active and showing its amount board only while its `lit` block state is true, and with a change callback;
+`guarded` with `FilterLabel::Recipes` and the same coal predicate; `plain` with defaults plus a callback; `tank` with
+`FilterLabel::Fluids`; `bad` with a callback that panics. It also declares `slotprobe:setting`/`setting_rev` and
+`slotprobe:part`/`part_rev` for role-conflict checks. From its server tick it checks registration, `set_filter`,
+`set_amount`, `test`, `test_fluid`, `amount`, `filter`, `compiled` and `synced_keys`, places the blocks and logs their
+state; its client tick logs the synced `Filter`, `FilterAmount` and `UpTo` keys. The player was teleported to the blocks
+and interacted with through `sunrise-ctl`.
+
+| Case | Result |
+| --- | --- |
+| registration | `hopper=Ok(()) guarded=Ok(()) plain=Ok(()) tank=Ok(()) bad=Ok(()) again=Ok(())`; `bad_id` `"slotprobe:bad id"` -> `InvalidId`; `"create:depot"` -> `ReservedNamespace`; setting then filter -> `ConflictingRole { id: "slotprobe:setting" }`, filter then setting -> `SettingsError::ConflictingRole { id: "slotprobe:setting_rev" }`; part then filter -> `ConflictingRole { id: "slotprobe:part" }`, filter then part -> `RegisterPartError::ConflictingRole { block: "slotprobe:part_rev" }`. The dedicated server logged the same |
+| API checks | hopper with no filter: `test` pearl, coal and dirt all `Some(true)`, `amount` `(64, true)`, `compiled` false, air `None`. `set_filter` pearl x5 -> `Ok(())`, callback heard and stored `minecraft:ender_pearl` x5 with fitted amount `(16, true)`, then tests pearl `Some(true)`, coal `Some(false)` (predicate) and dirt `Some(false)` (plain filter), `compiled.is_filter_item()` false; raw data `Filter` stack, `FilterAmount` 0, `UpTo` 1; `set_amount(3, false)` -> `Ok(())`, amount `(3, false)`; `synced_keys` length 3 with keys `Filter`, `FilterAmount`, `UpTo`. `set_filter` coal -> `Err(Refused)` leaving pearl x5 `(3, false)`; `set_amount(9, true)` -> `(9, true)`. `hopper[lit=false]`: tests pearl and coal both `Some(true)` and amount still `(9, true)`; `lit=true`: pearl `Some(true)`, coal `Some(false)`. `set_filter` `create:filter` x1 -> `Ok(())`, callback heard and stored it, `compiled.is_filter_item()` true. `tank`: `set_filter` water bucket -> `Ok(())`, `test_fluid` water `Some(true)`, lava `Some(false)`, compiled fluid water `Some(true)`. `bad`: `set_filter` `create:filter` -> `Ok(())`, then `filter` `None` (slot dropped), `set_filter` again `Err(NotRegistered)`, raw data still `Filter` `create:filter`; `set_filter` on air `Err(NotRegistered)`. The dedicated server logged the same values |
+| real clicks | creative: right-click on `plain` with 5 ender pearls in hand set the filter to `minecraft:ender_pearl` x5 (callback heard and stored it; client read `Filter` pearls, `FilterAmount` 0, `UpTo` 1; hand kept all 5). Right-click on `guarded` with coal showed actionbar `Cannot use this item here.`, called no callback and kept coal in hand. In survival, `guarded` with 1 `create:filter` took it from the hand into the slot; a following click with 2 pearls returned `create:filter` to the inventory and set the slot to pearls x2 with amount `(16, true)`. Wrench and mechanical arm clicks changed nothing and called no callback; an empty hand cleared the slot (callback heard and stored `None`, amount `(64, true)`) |
+| amount board | holding right button on `hopper[lit=true]` (filter pearls x4, amount 9 up to) opened Create's two-row `Extracted Amount` board with `Up to`/`Exactly` and `≤9`; moving the mouse down to the `Exactly` row showed `=9`, and releasing stored `(9, false)` (client `UpTo` 0, no change callback). Holding again and scrolling -3 steps showed `=6`, and releasing stored `(6, false)` |
+| drawing and hover tips | screenshots show the pearl icon on the hopper's side box (not its top face), the water bucket icon on the tank's top and south faces, and the hover tips `Filter`, `Click with item to replace`, `Click and hold for amount` on the hopper; `Fluid Filter`, `Click with item to replace` on the tank; and `Recipe Filter`, `Click with item to set` on the empty guarded block. With `hopper[lit=false]` no icon or tip was drawn and a click with dirt passed through to the block's use |
+| clipboard | with `create:clipboard` in hand, right-clicking the hopper showed `Copying settings from block.slotprobe.hopper` and its entity data held `copied_values: {Filtering: {Filter: {count: 4, id: "minecraft:ender_pearl"}, Value: 6, Row: 1}}`. Left-clicking `plain` showed `Applied settings to block.slotprobe.plain` and changed its filter from 5 to 4 pearls (callback heard and stored pearl x4; its amount stayed `(16, true)` as it shows no amount board) |
+| panic and drop | Create logged `the mod slotprobe panicked in on_change of its filter slot slotprobe:bad ... That registration is dropped`; breaking the block dropped 1 `create:filter` (the raw data still held it) and left air |
+| save and reopen | after quitting and reopening the same world, the server logged `REOPEN existing=true` with hopper pearl x4 amount `(6, false)`, tank water bucket and plain pearl x4; after teleporting the client logged the same `Filter`/`FilterAmount`/`UpTo` values and the reopened hopper showed its pearl icon and hover tip |
+
+Not played in game (covered by unit tests): schematic printing and charging of the filter
+(`an_addon_s_filter_is_printed_and_charged`); clipboard pasting of a filter item with the inventory requirement, its
+clearing, and pasting an amount onto a target showing its board (`a_clipboard_copies_the_filter_and_its_amount`);
+role conflicts by block entity type (a Redstone Link, a filter slot with a belt processor allowed beside it, and a
+Create block entity type as `ActsAsCreate`) (`registration_refuses_what_a_slot_cannot_share`); the remaining
+label/show-count variants, a shifted box, and a client joining the dedicated server (its tick ran the same API
+sequence). Logs and screenshots are in
+`/work/.tmp/opencode/filter-slot-probe-run/`: `sp.log`, `reopen.log`, `ds.log`, `hover-hopper.png`, `hover-tank.png`,
+`hover-guarded.png`, `board-open.png`, `board-moved.png`, `board-scrolled.png`, `plain-set.png`, `guard-refused.png`,
+`clipboard-copy.png`, `clipboard-paste.png`, `hopper-inactive.png`, `reopen-hopper.png`.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1909 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
+item definitions and 451 visual assets.
+
+## Addon API: belts feeding a registered block (branch `feat/addon-belt-input`), in game on Dev `814d486`
+
+Played with a throwaway addon (`beltprobe`, in `/work/.tmp/opencode/belt-input-probe`) in single-player creative on a
+private display (build `native-814d486-4d10606ad51c`, log `/work/.tmp/opencode/belt-input-probe-run/sp.log`) and on a
+dedicated server built from the same sources (`ds.log`). It adds `beltprobe:table` and `beltprobe:alias` and registers
+`table` twice with an insertion callback that takes up to 4 items into the block entity's `Received` data, an east-only
+side predicate and a belt-funnel predicate, both switched by its tick; it also checks invalid, reserved and `acts_as`
+conflicts. From t=40 its server tick builds a 5-long east-facing belt at `(0..4, 200, 0)` driven by a creative motor at
+`(0, 200, -1)` at -64 rpm, ends it at the table at `(5, 200, 0)`, summons coal stacks and logs the table's data, loose
+item entities, predicate and callback calls, `accepts`/`insert`/`export_to_belt_funnel`, and the shape of a funnel placed
+above.
+
+| Case | Result |
+| --- | --- |
+| registration | `table_first=Ok(()) table_again=Ok(())`; `bad_ids` `"table"`, `":table"`, `"beltprobe:"` and `"BeltProbe:table"` -> `InvalidId`; `"create:basin"` and `"minecraft:chest"` -> `ReservedNamespace`; `acts_as(alias, create:shaft)` `Ok(())` then `register_belt_input(alias)` -> `ActsAsCreate`; `table` registered then `acts_as(table, create:shaft)` -> `AlreadyRegistered` |
+| belt end | 9 coal on the belt moved through the callback in `4 + 4 + 1` items (`side=East`, `simulate=false`, angle and side offset logged, `Received` `None -> 4 -> 8 -> 9`); at t=160 `received=Some(9)` and no loose item entities |
+| `only_insert_when` | at t=170 the predicate switched to `false` and 5 more coal were summoned: the predicate was asked with `accept=false`, the callback was not called, and at t=250 `received=Some(9)` with no loose item entities; switched back to `true` at t=260, the 5 coal entered `4 + 1` (`Received` `9 -> 13 -> 14`) and at t=340 `received=Some(14)` |
+| `accepts`, `insert`, `export_to_belt_funnel` | t=340: `accepts` East `Some(true)`, West `Some(false)`, air `None`; `insert` of 9 coal simulate `Some(5)` (callback `simulate=true`, `Received` stayed 14) and real `Some(5)` (callback `simulate=false`, `Received=18`); `export_to_belt_funnel` with no funnel `None` |
+| belt funnel | t=360 with the funnel predicate `true`, placing a plain `create:andesite_funnel[extracting=true]` above the table made it `create:andesite_belt_funnel` (`belt_funnel=true plain_funnel=false` at t=400); at t=420 with the predicate `false`, setting a plain funnel left it `create:andesite_funnel` (`belt_funnel=false plain_funnel=true` at t=460) |
+
+Both runs logged the same results (the callback's angle and side offset, and how often the per-tick predicate was asked,
+differed). Not played in game: the default `ITEMS` capability, a belt funnel on top pushing into the block with
+`considered_occupied_when`, an item drain, a pulling belt funnel exporting to the inventory behind, a callback
+panicking and its rollback, and `allowing_belt_funnels()` without a predicate (the probe used
+`allowing_belt_funnels_when`); the first five are in `create/`'s unit tests, and `allowing_belt_funnels()` answers the
+same funnel check without a predicate. The other Create machines (tunnel, saw, crusher, basin, mechanical crafter, arms)
+reach a registered block through the same `direct_input_at` / `direct_input_accepts` / `handle_insertion` calls as the
+played belt end and funnel, and were not run in game against one. The probe's `acts_as` check logged `beltprobe:alias
+can't act as create:shaft: it has no property axis` as the alias has no shaft properties.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1900 unit tests and 9 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays, 726
+item definitions and 451 visual assets.
+
+## Create recipe limits for basin, filling and emptying (branch `fix/addon-recipe-limits`), in game on Dev `814d486`
+
+Played with a throwaway addon (`limitprobe`, in `/work/.tmp/opencode/recipe-limits-probe`) in single-player
+creative on a private display (build `native-814d486-a6b716800371`, log
+`/work/.tmp/opencode/recipe-limits-probe-run/sp.log`) and on a dedicated server built from the same sources
+(`ds.log`). It adds custom items and 13 `limitprobe:` recipe files: one valid file for each of
+`create:mixing`, `create:compacting`, `create:basin`, `create:filling` (two: item-first and fluid-first) and
+`create:emptying`, plus over-limit filling (two results), filling with heat, emptying with two item results,
+emptying with two fluid results, mixing with 65 item inputs, compacting with 5 item results and basin with 3 fluid
+inputs. Its server tick queries loaded recipes through `create::api::basin::recipes`, tests
+`CompiledFilter::test_fluid` for emptying recipes, and logs four spout/depot rigs.
+
+| Case | Result |
+| --- | --- |
+| refused files and log | Create's loader logged each over-limit file and why: `limitprobe:compact_over_results` `more item outputs (5) than supported (4)`, `limitprobe:mix_over_items` `more item inputs (65) than supported (64)`, `limitprobe:basin_over_fluids` `more fluid inputs (3) than supported (2)`, `limitprobe:empty_over` `more item outputs (2) than supported (1)`, `limitprobe:empty_over_fluid` `more fluid outputs (2) than supported (1)`, `limitprobe:fill_heat` `a heat condition, which has no impact on this type of recipe`, `limitprobe:fill_over` `more item outputs (2) than supported (1)`. The valid files were not named. The same seven lines appeared again after `/reload` (14 in all) |
+| basin-loaded books | `basin::recipes("create:mixing")` returned only `limitprobe:mix_ok[t=20,heat=Heated,items=1/1,fluids=0/0]`; `create:compacting` only `limitprobe:compact_ok[...]`; `create:basin` only `limitprobe:basin_ok[...]`. The over-limit files were absent from every book; the valid files with duration 20 and `heated` loaded |
+| emptying-loaded check | `CompiledFilter::test_fluid` on `limitprobe:wet_ok` gave `Some(true)` for water and `Some(false)` for lava (valid `empty_ok` loaded); `limitprobe:wet_over` (two item results) and `limitprobe:wet_over_fluid` (two fluid results) both gave `Some(false)` for water (refused files not loaded) |
+| filling on spouts | four water spouts over depots with one item each: valid `fill_ok` turned `limitprobe:cup` into `limitprobe:full_ok` at t=120 and its tank went 1000 -> 750; valid fluid-first `fill_turned` turned `limitprobe:cup_turned` into `limitprobe:full_turned` and its tank went 1000 -> 750; over-limit `fill_over` left `limitprobe:cup_over` on its depot with tank 1000; heated `fill_heat` left `limitprobe:cup_heat` on its depot with tank 1000. The same at t=200 and on the dedicated server |
+
+Not played in game: an item drain consuming an emptying recipe (its loaded state was checked through
+`CompiledFilter::test_fluid`), running a loaded basin recipe through a real basin, the remaining combinations of
+limits for each type (covered by the unit test `fluid_recipe_files_over_creates_limits_are_left_out`), and a
+client joining the dedicated server (the server probe's tick ran and logged its rigs).
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1892 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2194 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
+## Addon API: scroll settings on kinetic parts (branch `feat/addon-kinetic-settings`), in game on Dev `814d486`
+
+Played with a throwaway addon (`kinprobe`, in `/work/.tmp/opencode/kinetic-settings-probe`) in single-player creative and
+on a dedicated server with a remote client, on a private display (`run-local.sh` / `run-in-client.sh` in
+`/work/GitHub/create-api-probes` and `/work/GitHub/Sunrise-Mods`). It declares `kinprobe:motor`,
+`kinprobe:motor_first` and `kinprobe:blocked` as blocks and block entity types; registers `motor` with
+`register_part` then `register_scroll_value`, and `motor_first` in the opposite order; both parts are
+`KineticPart::shaft(Axis::X).generating(rpm, 8.0)` reading `ScrollValueSpec::kinetic("Speed", -128, 128, 16).value_in(q.data)`
+(or `First Speed` with `-64..=64`), with the change callback calling `kinetics::refresh`; the `motor` placement uses
+`with_shift` moving its box a pixel out on every side but up (where it returns NaN, counting as no shift). Logs and
+screenshots are in `/work/.tmp/opencode/kinetic-settings-probe-run/`: `sp1.log` (first single-player run, probe build
+`native-814d486-b246ed2121aa`), `reopen.log` and `ds1-server.log` / `ds1-client.log` / `ds2-server.log` (probe build
+`native-814d486-b6a71a8b959b`, same Create source).
+
+| Case | Result |
+| --- | --- |
+| registration | `register_part` then `register_scroll_value` -> `(Ok(()), Ok(()))`; setting then part -> `(Ok(()), Ok(()))`. `create:copper` -> `ReservedNamespace`; `kinprobe:bad id` -> `InvalidId`; kinetic range `-300..=64` -> `BoardTooLarge`; kinetic step `2` -> `InvalidStep`; default `100` outside `-64..=64` -> `InvalidDefault`. `register_forwarder` on `kinprobe:forwarder` was `Ok(())` and a setting there -> `ConflictingRole { id: "kinprobe:forwarder" }`; a setting on `kinprobe:blocked` was `Ok(())` and a forwarder there -> `ConflictingRole { block: "kinprobe:blocked" }`. `set_value` on unregistered `[5, 100, 5]` -> `NotRegistered` |
+| default / `set_value` / callbacks | `t=50`: motor and `motor_first` both `Some(16.0)` on a Create shaft, `get_value` `Some(16)` each, data `None` until set. `set_value(motor, -64)` -> `Ok(-64)`, callback `16 -> -64 refreshed=true`, speed `Some(-64.0)` on motor and shaft; `400` -> `Ok(128)`, callback `-64 -> 128`, speed `Some(128.0)` and client `scroll=Some(128)`; `-400` -> `Ok(-128)`, callback `128 -> -128`, speed `Some(-128.0)`; `16` -> `Ok(16)`, callback `-128 -> 16`, speed `Some(16.0)` |
+| board pick and row | holding right-click on the shifted box opened the two-row `Speed` board (`16↺` cursor, `Release Right Button to Confirm`); scrolling the wheel up 5 columns showed `21↺`, and releasing logged `changed pos=[0, 100, 0] 16 -> 21 refreshed=true`, server motor/shaft `Some(21.0)`, client `motor=Some(21.0) scroll=Some(21)`. Re-opening and moving the mouse up to the clockwise row showed `21↻` and releasing logged `21 -> -21 refreshed=true`, server and shaft `Some(-21.0)`, data `Some(-21)`, client `scroll=Some(-21)`. On the final build a wheel down 3 columns from `16` gave `13`, callback `16 -> 13 refreshed=true`, server speed `Some(13.0)`, client `scroll=Some(13)` and `motor=Some(13.0)`; looking at the motor showed the value text `13` on the shifted box |
+| clipboard | with `create:clipboard` in hand, right-clicking the box copied `{Speed: {Value: 21, Row: 0}}` (actionbar `Copying settings from block.kinprobe.motor`); left-clicking `motor_first` pasted it: its stored and synced `ScrollValue` became `-21` (`values=Some(-21)/Some(-21) data=Some(-21)/Some(-21)`, client `scroll=Some(-21)/Some(-21)`); after the probe rebuild added `motor_first`'s change callback, reopening read `-21` speed through `value_in` for it too |
+| save and reopen | `sp1.log` ended with motor and `motor_first` both `-21`; after quitting and reopening the same single-player world on the final probe build, client t=40 read `motor=Some(-21.0) shaft=Some(-21.0) first=Some(-21.0) first_shaft=Some(-21.0) scroll=Some(-21)/Some(-21)`, and server t=50 read the same speeds with `values=Some(-21)/Some(-21) data=Some(-21)/Some(-21)` before the probe's scripted `set_value` reset them |
+| dedicated server + remote client | `sunrise-launcher native-build --server-output` built the server and the probe; offline server on `127.0.0.1:25577`, client `KinProbe` joined. The registration and `set_value` sequence matched single player. After `op` and teleport, the client opened the board and scrolled down 4 columns: server logged `changed pos=[0, 100, 0] 16 -> 12 refreshed=true` and t=820 motor/shaft `Some(12.0)`; `ds1-client.log` read `scroll=Some(12)` and at t=480 `motor=Some(12.0) shaft=Some(12.0)` (one client tick after the `ScrollValue` update). After stopping and restarting the server, t=50 logged `motor speed=Some(12.0) shaft=Some(12.0) values=Some(12) data=Some(12)` before the probe's scripted reset |
+
+Not played in game (covered by unit tests): a `Redstone Link` or `acts_as` conflict with a kinetic setting, re-registering a
+kinetic block's setting to replace its spec/type, `with_active`/wrench/side predicates combined with a kinetic part,
+schematic printing preserving a kinetic part's setting, overstress from a kinetic part with capacity, actual rendered
+rotation of the probe block or shaft (speeds were read through `kinetics::speed` and `client::speed`), short-click
+callbacks on a kinetic setting, and dedicated-server clipboard copy/paste (single-player clipboard was tested). The
+probe's first run had its desired shift inside a solid cube model, so the value text was hidden there; the final probe
+moved the box outward and showed the value text and board visibly (screenshots `reopen-hover.png`, `reopen-board.png`,
+`reopen-after-pick.png`).
+
+**The review** (#1423 merged with main `ba5b112c`) played it with its own addon beside Create's creative motor, in single player and on a server
+with two clients, survival with 20 health; building and the creative print tool in creative. Rig `/root/orch/rig-rv1423`.
+
+- **As Create's motor:** the board and the box with a real mouse (untouched, wheel, shift, rows, ends, short click), two players at
+  one board, the clipboard both ways with Create's motor and the speed controller, networks (reversed, a second motor slower,
+  faster and against it, overstressed), presses at five speeds, moving structures, `/clone`, chunk borders, `kill -9`, and a world
+  from main's build.
+- **A motor printed onto the end of a running line** started on its default speed, which broke it or turned the line round.
+  Without the `refresh` in `merge_block_data` it is as Create's:
+
+  | Against Create's motor | main | #1423 | Now |
+  | --- | --- | --- | --- |
+  | Cannon, the new setting | none yet | 6 of 12 wrong | 12 of 12 right |
+  | Cannon, an addon by the docs of 0.2.8, tagged `create:safe_nbt` | 12 of 12 right | 6 of 12 wrong | 12 of 12 right |
+  | Creative print tool, the new setting | none yet | 4 of 6 wrong | 6 of 6 right |
+
+- **A new motor where one with a stored value was broken** gave clients 0 instead of its default; right now (server).
+- An addon by the docs of 0.2.8 compiles unchanged and gives the same values, boards and reloads.
+
+Not played: sounds, packets forged on the wire, a schematic file saved by the released 0.2.8.
+
+Checks on the branch (Rust 1.99.1, SDK/tool of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`): `sunrise-mod check`,
+`create/` fmt/clippy/test — 1867 unit tests and 7 doctests (8 ignored); engine fmt/clippy/test — 2185 + 1; fuzz
+fmt/clippy/test — 173 + 1; create-data fmt/clippy/test — 77; `create-data registry --check` matches 3674 overlays,
+726 item definitions and 451 visual assets.
+
 ## Belts, crafters, gauges and cannons under commands (branch `fix/commands-batch5`, #1106, #1120, #1131, #1032, #1260, #1409), in game on Dev `814d486`
 
 Played in single player and on a dedicated server with a joined client, with main (`ff244dc8`) beside it, mostly in one of the two modes. Crafters

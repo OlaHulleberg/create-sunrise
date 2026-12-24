@@ -13,16 +13,18 @@
 //! in hand (an item, a fluid, a setting) stays as it was before the call. What the callback itself
 //! wrote to the world before it panicked is undone only where Create holds goods for it: a
 //! spouting target's commit, an arm point's `insert` and `extract`, a belt machine's `process`, a
-//! package's unpacking. Create hears of block changes made in one of these once it returned.
+//! belt input's insertion, a package's unpacking. Create hears of block changes made in one of these once it returned.
 
 pub mod arms;
 pub mod basin;
+pub mod belt_input;
 pub mod blocks;
 pub mod boiler;
 pub mod contraptions;
 pub mod display;
 pub mod fan;
 pub mod filter;
+pub mod filter_slot;
 pub mod goggles;
 pub mod kinetics;
 pub mod links;

@@ -37,7 +37,17 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Those of Create's own types of items alone.
+    /// `BasinRecipe`'s, for `create:basin`, `create:mixing` and `create:compacting`.
+    const BASIN: Limits = Limits {
+        inputs: 64,
+        outputs: 4,
+        fluid_inputs: 2,
+        fluid_outputs: 2,
+        duration: true,
+        heat: true,
+    };
+
+    /// Those of Create's own processing types; None for a type that isn't one.
     pub fn of_create(kind: &str) -> Option<Limits> {
         let (inputs, outputs, duration) = match kind.strip_prefix("create:")? {
             "crushing" => (1, 7, true),
@@ -46,6 +56,23 @@ impl Limits {
             "splashing" | "haunting" => (1, 12, false),
             "sandpaper_polishing" => (1, 1, false),
             "deploying" | "item_application" => (2, 4, false),
+            "basin" | "mixing" | "compacting" => return Some(Self::BASIN),
+            "filling" => {
+                return Some(Limits {
+                    inputs: 1,
+                    outputs: 1,
+                    fluid_inputs: 1,
+                    ..Limits::default()
+                });
+            }
+            "emptying" => {
+                return Some(Limits {
+                    inputs: 1,
+                    outputs: 1,
+                    fluid_outputs: 1,
+                    ..Limits::default()
+                });
+            }
             _ => return None,
         };
         Some(Limits {
@@ -366,7 +393,14 @@ mod tests {
                 .iter()
                 .any(|e| e.contains("duration"))
         );
-        assert_eq!(Limits::of_create("create:mixing"), None);
+        let mixing = Limits::of_create("create:mixing").unwrap();
+        assert!(mixing.errors(&Limits { outputs: 4, ..over }).is_empty());
+        for (kind, fluids) in [("create:filling", (1, 0)), ("create:emptying", (0, 1))] {
+            let limits = Limits::of_create(kind).unwrap();
+            assert_eq!((limits.fluid_inputs, limits.fluid_outputs), fluids);
+            assert_eq!(limits.errors(&over).len(), 5, "{kind}");
+        }
+        assert_eq!(Limits::of_create("create:sequenced_assembly"), None);
         assert_eq!(Limits::of_create("mymod:pressing"), None);
     }
 

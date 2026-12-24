@@ -1,7 +1,8 @@
 # Settings widgets (`create::api::settings`)
 
 Use `create::api::settings` to give an addon block an integer scroll-value setting (`ScrollValueBehaviour`) with
-Create's value box, hover tip, one-row settings board, value text and clipboard copy/paste. The addon keeps its own
+Create's value box, hover tip, settings board (one row, or the creative motor's speed board for
+`ScrollValueSpec::kinetic`), value text and clipboard copy/paste. The addon keeps its own
 block entity and rules; Create draws and hit-tests the box, opens the board, runs the registered callbacks and stores
 the value in the block entity's data.
 
@@ -9,7 +10,9 @@ the value in the block entity's data.
 |---|---|---|
 | `register_scroll_value(r, block, &kind, spec)` | Registers or replaces the setting of `block`, whose block entity type is `kind`; `Result<(), SettingsError>` | `ScrollValueBehaviour` registration |
 | `ScrollValueSpec::new(label, min, max, default, step)` | Range, default, step and label; chain `.with_milestone`, `.with_requires_wrench`, `.with_placement`, `.with_formatter`, `.with_active`, `.with_on_change`, `.with_on_short_interact`, `.with_clipboard_key` | `ScrollValueBehaviour` constructor, `createBoard`, `onlyActiveWhen`, `onlyVisibleWithWrench`, `formatValue`, `whenScrollValueChanged`, `onShortInteract`, `getClipboardKey` |
-| `ValueBoxPlacement::centred()` | Create's centred side box: `.with_south_offset`, `.with_scale`, `.with_side_active` | `CenteredSideValueBoxTransform`, `ValueBoxTransform.Sided` |
+| `ScrollValueSpec::kinetic(label, min, max, default)` | A signed speed setting, as the creative motor's; the same `.with_…` methods | `KineticScrollValueBehaviour`, `between` |
+| `spec.value_in(&data)` | The setting's value in a block entity's data, for a kinetic part's `PartFn` | `ScrollValueBehaviour.getValue` |
+| `ValueBoxPlacement::centred()` | Create's centred side box: `.with_south_offset`, `.with_scale`, `.with_side_active`, `.with_shift` | `CenteredSideValueBoxTransform`, `ValueBoxTransform.Sided` |
 | `get_value(host, level, pos)` / `set_value(host, level, pos, value)` | Read the clamped value (`None` without a registered block entity) / write a clamped, snapped value; `Result<i32, SettingsError>` | `ScrollValueBehaviour.getValue`, `setValue` |
 | `spec_of(block)` | The registered spec, if any | — |
 | `DATA_KEY` (`"ScrollValue"`), `MAX_BOARD_COLUMNS` (`256`) | Saved data key and largest board span (Create's widest board, the creative motor's) | `ScrollValueBehaviour` NBT key, `KineticScrollValueBehaviour` board |
@@ -26,10 +29,10 @@ Re-registering the same block replaces its spec and type.
 The block id must be a valid `namespace:path` outside `create:` and `minecraft:`; malformed ids, reserved namespaces,
 blocks acting as one of Create's (`acts_as`) and Create's kinetic block entity type (or that of a block acting as one
 of Create's) are refused (`ActsAsCreate`), and so are blocks or block entity types with another addon role
-(`ConflictingRole`). Roles that may not also be a settings block or share its type are an `acts_as` block, a kinetic
-part or forwarder, a belt processor, a Redstone Link, a spouting target, a railway edge point, a bogey, a track
-material, a rope pulley family member, an encased pole, a bracket or a girder; those registrations also refuse a block
-or type already registered here.
+(`ConflictingRole`), except a kinetic part ([below](#a-setting-on-a-kinetic-part)). Roles that may not also be a
+settings block or share its type are an `acts_as` block, a kinetic forwarder, a belt processor, a Redstone Link, a
+spouting target, a railway edge point, a bogey, a track material, a rope pulley family member, an encased pole, a
+bracket or a girder; those registrations also refuse a block or type already registered here.
 
 The spec is validated at registration:
 
@@ -67,6 +70,44 @@ reads `default`; a non-numeric entry reads as `0` clamped to the spec, as Java's
 onto the step grid from `min`, returns the stored value, writes nothing and runs no callback when the value is
 already there, otherwise stores the value, runs the change callback and syncs the block entity. Ranges whose `max`
 is not on the step grid have `min + columns * step` as their highest reachable value.
+
+## A setting on a kinetic part
+
+A block registered with `create::api::kinetics::register_part` may have a setting too, registered before or after it, as
+a `KineticBlockEntity` in Java has a `ScrollValueBehaviour`. The part reads the value from its data, and the change
+callback has Create look at the part again (`updateGeneratedRotation`):
+
+```rust
+use create::api::kinetics::{self as ck, KineticPart};
+use create::api::settings::{ScrollValueSpec, register_scroll_value};
+
+fn speed() -> ScrollValueSpec {
+    ScrollValueSpec::kinetic("Generated Speed", -256, 256, 16).with_on_change(|change| {
+        let (level, pos) = (change.level(), change.pos());
+        ck::refresh(change.host(), level, pos);
+    })
+}
+
+// In the block's PartFn:
+let rpm = speed().value_in(query.data) as f32;
+```
+
+- **`kinetic`** is the creative motor's setting (`KineticScrollValueBehaviour`): the board has a counter-clockwise row
+  (positive values) and a clockwise one (negative values), always 256 columns wide with a milestone every 32. The first
+  column is 1, never 0. A pick past `min..=max` is set to its end, so one on the clockwise row of `0..=64` sets 0. The
+  value box shows the magnitude, and the board its own text whatever the formatter. The range must lie within
+  `-256..=256` and has no step.
+- **Clipboard:** its key is `"Speed"`, with the magnitude and the row, so a speed is copied between an addon's motor
+  and Create's.
+- **Any other setting works as well** (`ScrollValueSpec::new`): a stress figure, a ratio.
+- **`with_shift`** moves the box from where the south offset puts it, for each side and state
+  (`ValueBoxTransform.getLocalOffset`): the creative motor's lies a pixel back from its shaft.
+- **Clients:** Create's update tag for a kinetic part carries `ScrollValue` beside its own keys, so a `PartFn` reads the
+  same value there. A block entity sending its own tag starts from `synced_keys`, which doesn't have it: insert
+  `DATA_KEY` too.
+- **Schematics:** a printed part turns at its printed setting at once.
+- **Data written past Create** (`/data merge`, another mod) doesn't run the change callback: the part keeps its figures
+  until something calls `refresh` for it.
 
 ## Value box, board and callbacks
 
@@ -122,30 +163,29 @@ from what each side knows:
   picks a value, so a predicate on `query.value` turns the box on or off on clients as on the server. The board opens
   on the same value.
 - **Other data:** `data` on a client is its copy of the block entity's data, which holds only what the block entity's
-  update tag carries. Create attaches no update tag to a settings block's type, and its value packet carries only the
-  value. Any other key an `ActiveFn` or `SideFn` reads (and `ScrollValue` itself, if the addon's client code reads it
-  from data) must be synced by the addon: attach a `BlockEntityPart` to `kind` whose `block_entity_update_tag`
-  includes those keys, and sync the block entity when they change (see [addon API §3, Syncing update
-  tags](addon-api.md#syncing-update-tags-synced_keys)). Block state properties need no syncing.
+  update tag carries. Create attaches no update tag to a settings block's type (a kinetic part's has one), and its value
+  packet carries only the value. Any other key an `ActiveFn` or `SideFn` reads (and `ScrollValue` itself, if the addon's
+  client code reads it from data) must be synced by the addon: attach a `BlockEntityPart` to `kind` whose
+  `block_entity_update_tag` includes those keys, and sync the block entity when they change (see [addon API §3, Syncing
+  update tags](addon-api.md#syncing-update-tags-synced_keys)). Block state properties need no syncing.
 
 `get_value` and `set_value` are server functions. The change and short-click callbacks run on the server only.
 
 ## Limits
 
-This slice ports one integer `ScrollValueBehaviour` per block with Create's one-row board, and gives a block one addon
-role only. A kinetic part (`register_part`) or a Redstone Link (`register_link`) can't also have a setting, though in
-Java an addon often puts a `ScrollValueBehaviour` on a `KineticBlockEntity` (`KineticScrollValueBehaviour` for a
-motor-like speed) or beside a `LinkBehaviour`: each of those roles owns its block and block entity type here, and
-combining their parts, saved data and syncing with a setting's isn't designed yet. Such a block is refused with
-`ConflictingRole`, either way round.
+A block has one integer `ScrollValueBehaviour`, with Create's one-row board or its motor's two rows. A Redstone Link
+(`register_link`) can't also have a setting, though in Java an addon may put a `ScrollValueBehaviour` beside a
+`LinkBehaviour`: a link owns its block and block entity type here, and combining their parts, saved data and syncing
+with a setting's isn't designed yet. Such a block is refused with `ConflictingRole`, either way round; so are a kinetic
+forwarder and a hinge. The box can't be turned as Java's motor turns its own on top (`ValueBoxTransform.rotate`).
 
 A schematic keeps the setting: a printed block has the `ScrollValue` it was saved with, clamped to the spec, as
 `SmartBlockEntity.writeSafe` does for Create's own blocks. Nothing else in the block entity's data is printed unless the
 block is tagged `create:safe_nbt`. `on_change` doesn't run for a print.
 
-Also not exposed: option boards and icons boards (`ScrollOptionBehaviour`), multiple rows or custom row labels, dynamic
+Also not exposed: option boards and icons boards (`ScrollOptionBehaviour`), custom rows or row labels, dynamic
 milestone intervals, custom `ValueBox` contents such as item icons, arbitrary `ValueBoxTransform` geometry beyond a
-centred side box with an offset, scale and side predicate, translation keys for the label, client-side change or
+centred side box with an offset, shift, scale and side predicate, translation keys for the label, client-side change or
 short-click callbacks, custom feedback sounds, multiple settings on one block, and `ValueSettingsBoard`/screen
 extensions. The block's model, drops,
 saving its own other data and its block entity's sync handler are the addon's own.

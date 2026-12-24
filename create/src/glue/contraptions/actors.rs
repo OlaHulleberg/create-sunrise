@@ -2305,8 +2305,9 @@ trait HeldRelease<T> {
     fn entity_kind(&self, entity: Self::Entity) -> Option<String>;
     /// Loads `saved` into the vanilla block entity `entity`; whether it took it.
     fn replace_data(&mut self, entity: Self::Entity, saved: &Compound) -> bool;
-    /// Streams each stack in the `Items` of `saved` into `push`.
-    fn push_items_of(&self, saved: &Compound, push: impl FnMut(T));
+    /// Streams each stack in the `Items` of `saved` into `push`, and the filter item in an addon's
+    /// slot on a block entity of type `kind`.
+    fn push_items_of(&self, kind: Option<&str>, saved: &Compound, push: impl FnMut(T));
     /// The Create block at `p`.
     fn create_block(&self, p: [i32; 3]) -> Option<Block>;
     /// Merges `own` into `entity`, the block entity of the `block` at `p`, and reads it as it
@@ -2394,7 +2395,12 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         done
     }
 
-    fn push_items_of(&self, saved: &Compound, mut push: impl FnMut(ItemStack)) {
+    fn push_items_of(&self, kind: Option<&str>, saved: &Compound, mut push: impl FnMut(ItemStack)) {
+        if let Some(filter) = kind.and_then(|kind| {
+            crate::glue::interaction::addon_filters::unlanded_filter(&*self.0.host, kind, saved)
+        }) {
+            push(filter);
+        }
         let Some(Tag::List(items)) = saved.get(&"Items".into()) else {
             return;
         };
@@ -2563,7 +2569,8 @@ fn release_held_data<T>(
                 })
                 .is_some_and(|e| world.replace_data(e, &saved));
             if !restored {
-                world.push_items_of(&saved, |stack| drops.push((p, stack)));
+                let kind = data.entity_kind.as_deref();
+                world.push_items_of(kind, &saved, |stack| drops.push((p, stack)));
             }
             continue;
         }
@@ -6819,7 +6826,7 @@ mod tests {
             true
         }
 
-        fn push_items_of(&self, _: &Compound, mut push: impl FnMut(Stack)) {
+        fn push_items_of(&self, _: Option<&str>, _: &Compound, mut push: impl FnMut(Stack)) {
             if let Some(stack) = self.saved_items {
                 push(stack);
             }

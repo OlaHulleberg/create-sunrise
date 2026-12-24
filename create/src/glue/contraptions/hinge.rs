@@ -120,7 +120,9 @@ fn conflicting_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
         || crate::glue::interaction::addon_settings::is_registered_id(block)
+        || crate::glue::interaction::addon_filters::is_registered_id(block)
         || crate::glue::interaction::addon_settings::has_type(kind)
+        || crate::glue::interaction::addon_filters::has_type(kind)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
 }

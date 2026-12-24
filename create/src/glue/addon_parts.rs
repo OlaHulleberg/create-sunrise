@@ -489,18 +489,23 @@ pub(crate) fn entity_came(
     });
 }
 
-/// The keys a part's update tag tells: Create's speeds, and an addon hinge's where its block
-/// entity type is one too. The game sends the first update tag of a type's parts, so whichever
+/// The keys a part's update tag tells: Create's speeds, a scroll value's where its block entity
+/// type has one (`ScrollValueBehaviour.write`: the part's figures may go by it on a client too),
+/// and an addon hinge's where it is one. The game sends the first update tag of a type's parts, so whichever
 /// of the two parts was attached first tells both
 /// ([`crate::glue::contraptions::hinge::update_keys`] does the same).
 pub(crate) fn update_keys(kind: Option<BlockEntityTypeKey>) -> impl Iterator<Item = &'static str> {
     let hinge = kind.is_some_and(|k| super::contraptions::hinge::has_type(&k));
-    super::kinetics::SPEED_KEYS.into_iter().chain(
-        hinge
-            .then_some(super::contraptions::hinge::SYNCED_KEYS)
-            .into_iter()
-            .flatten(),
-    )
+    let setting = kind.is_some_and(|k| super::interaction::addon_settings::has_type(&k));
+    super::kinetics::SPEED_KEYS
+        .into_iter()
+        .chain(setting.then_some(super::interaction::addon_settings::DATA_KEY))
+        .chain(
+            hinge
+                .then_some(super::contraptions::hinge::SYNCED_KEYS)
+                .into_iter()
+                .flatten(),
+        )
 }
 
 /// Create's part on a registered block's block entity type.

@@ -407,6 +407,7 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                     "setprobe:alias_first",
                     "setprobe:settings_first",
                     "setprobe:kinetic",
+                    "setprobe:passing",
                     "setprobe:linked",
                     "setprobe:shared_kind",
                     "setprobe:create_kind",
@@ -418,6 +419,7 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                 let alias_first = kind(r, "setprobe:alias_first");
                 let settings_first = kind(r, "setprobe:settings_first");
                 let kinetic = kind(r, "setprobe:kinetic");
+                let passing = kind(r, "setprobe:passing");
                 let linked = kind(r, "setprobe:linked");
 
                 // An acts_as block refuses settings, both before and after routing.
@@ -463,14 +465,26 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                     Ok(())
                 );
                 assert_eq!(
+                    crate::api::kinetics::register_forwarder(r, "setprobe:passing", |_| [true; 3]),
+                    Ok(())
+                );
+                assert_eq!(
                     register_scroll_value(
                         r,
-                        "setprobe:kinetic",
-                        &kinetic,
+                        "setprobe:passing",
+                        &passing,
                         ScrollValueSpec::new("A", 0, 4, 0, 1)
                     ),
                     Err(SettingsError::ConflictingRole {
-                        id: "setprobe:kinetic".into()
+                        id: "setprobe:passing".into()
+                    })
+                );
+                assert_eq!(
+                    crate::api::kinetics::register_forwarder(r, "setprobe:settings_first", |_| {
+                        [true; 3]
+                    }),
+                    Err(RegisterPartError::ConflictingRole {
+                        block: "setprobe:settings_first".into()
                     })
                 );
                 assert_eq!(
@@ -509,12 +523,6 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                     Ok(())
                 );
                 assert_eq!(
-                    register_part(r, "setprobe:settings_first", &settings_first, |_| None),
-                    Err(RegisterPartError::ConflictingRole {
-                        block: "setprobe:settings_first".into()
-                    })
-                );
-                assert_eq!(
                     crate::api::links::register_link(
                         r,
                         "setprobe:settings_first",
@@ -528,17 +536,6 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
 
                 // Block entity types conflict too: a setting on a type with another role (or
                 // Create's kinetic type) is refused, and a role on a setting's type is refused.
-                assert_eq!(
-                    register_scroll_value(
-                        r,
-                        "setprobe:shared_kind",
-                        &kinetic,
-                        ScrollValueSpec::new("A", 0, 4, 0, 1)
-                    ),
-                    Err(SettingsError::ConflictingRole {
-                        id: "setprobe:shared_kind".into()
-                    })
-                );
                 assert_eq!(
                     register_scroll_value(
                         r,
@@ -560,12 +557,6 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                     ),
                     Err(SettingsError::ActsAsCreate {
                         id: "setprobe:create_kind".into()
-                    })
-                );
-                assert_eq!(
-                    register_part(r, "setprobe:shared_kind", &settings_first, |_| None),
-                    Err(RegisterPartError::ConflictingRole {
-                        block: "setprobe:shared_kind".into()
                     })
                 );
                 assert_eq!(
@@ -975,6 +966,176 @@ fn a_panicking_formatter_leaves_creates_number() {
             for _ in 0..2 {
                 assert_eq!(entry.text(Settings { row: 0, value: 3 }), "3,000");
             }
+        },
+    );
+}
+
+/// `KineticScrollValueBehaviour` on a `GeneratingKineticBlockEntity`, as the creative motor's.
+#[test]
+fn a_kinetic_part_turns_at_the_speed_its_setting_gives() {
+    use crate::api::kinetics::{Axis, KineticPart, PartQuery, refresh, register_part};
+    use crate::glue::world::with_world;
+
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::a_kinetic_part_turns_at_the_speed_its_setting_gives",
+        || {
+            const PART_FIRST: &str = "setprobe:part_first";
+            const SETTING_FIRST: &str = "setprobe:setting_first";
+            static KINDS: Mutex<Vec<BlockEntityTypeKey>> = Mutex::new(Vec::new());
+            fn spec() -> ScrollValueSpec {
+                ScrollValueSpec::kinetic("Speed", -128, 128, 16).with_on_change(|change| {
+                    let (level, pos) = (change.level(), change.pos());
+                    assert!(refresh(change.host(), level, pos));
+                })
+            }
+            fn part(q: &PartQuery<'_>) -> Option<KineticPart> {
+                let speed = spec().value_in(q.data) as f32;
+                Some(KineticPart::shaft(Axis::X).generating(speed, 8.0))
+            }
+            fn setup(r: &mut dyn Registrar) {
+                crate::glue::kinetics::register_kinetics(r);
+                let kinds = [PART_FIRST, SETTING_FIRST].map(|id| {
+                    r.block_key(id);
+                    r.block_entity_type(id).blocks(&[id]).build()
+                });
+                register_part(r, PART_FIRST, &kinds[0], part).unwrap();
+                register_scroll_value(r, PART_FIRST, &kinds[0], spec()).unwrap();
+                register_scroll_value(r, SETTING_FIRST, &kinds[1], spec()).unwrap();
+                register_part(r, SETTING_FIRST, &kinds[1], part).unwrap();
+                for kind in kinds {
+                    // Clients are told the value a part's figures go by.
+                    let keys: Vec<_> = crate::glue::addon_parts::update_keys(Some(kind)).collect();
+                    assert!(keys.contains(&DATA_KEY) && keys.contains(&"Speeds"));
+                    KINDS.lock().unwrap().push(kind);
+                }
+            }
+            let states = [(PART_FIRST, 0), (SETTING_FIRST, 0)];
+            let (mut s, world) = TestServer::with_extra_states(&[], &states, setup);
+            let kinds = KINDS.lock().unwrap().clone();
+            with_test_world(world, || {
+                s.join(PLAYER);
+                for (i, (name, _)) in states.into_iter().enumerate() {
+                    let pos = [0, 64, 4 * i as i32];
+                    s.with_entity(pos, name, kinds[i], Compound::new());
+                    let speed = || {
+                        with_world(|w| {
+                            w.dims[0].kinetics.solve(&mut Vec::new());
+                            w.dims[0].kinetics.speed(pos)
+                        })
+                        .flatten()
+                    };
+                    let mut lv = TestServer::level(&mut s);
+                    let player = lv.host.player(PLAYER).unwrap();
+                    crate::glue::world::note_level(lv.level, 0);
+                    assert!(refresh(&*lv.host, lv.level, pos));
+                    assert_eq!(speed(), Some(16.0), "its default");
+                    let mut pick = |row, value| {
+                        let pick = Some(Settings { row, value });
+                        let set = settings_at(&mut lv, player, pos, pick, false);
+                        (set, speed())
+                    };
+                    assert_eq!(pick(0, 64), (Some(-64), Some(-64.0)));
+                    assert_eq!(pick(1, 64), (Some(64), Some(64.0)));
+                    // Never stopped, and no faster than its range though the board is wider.
+                    assert_eq!(pick(0, 0), (Some(-1), Some(-1.0)));
+                    assert_eq!(pick(1, 256), (Some(128), Some(128.0)));
+                    assert_eq!(pick(0, 32), (Some(-32), Some(-32.0)));
+
+                    // Copied as the creative motor's: a magnitude and a direction.
+                    let copied = |row, value| {
+                        Compound::from([(
+                            "Speed".into(),
+                            Tag::Compound(Compound::from([
+                                ("Value".into(), Tag::Int(value)),
+                                ("Row".into(), Tag::Int(row)),
+                            ])),
+                        )])
+                    };
+                    assert_eq!(clipboard_write(&mut lv, pos), Some(copied(0, 32)));
+                    assert!(clipboard_read(&mut lv, player, pos, &copied(1, 48)));
+                    assert_eq!(speed(), Some(48.0));
+                    assert!(clipboard_read(&mut lv, player, pos, &copied(0, i32::MIN)));
+                    assert_eq!(speed(), Some(-1.0));
+
+                    // Any other pick than the one shown is heard, though it sets the same speed.
+                    s.sounds.clear();
+                    let heard = [256, 200, 128].map(|value| {
+                        let mut lv = TestServer::level(&mut s);
+                        let pick = Some(Settings { row: 1, value });
+                        assert_eq!(settings_at(&mut lv, player, pos, pick, false), Some(128));
+                        !std::mem::take(&mut s.sounds).is_empty()
+                    });
+                    assert_eq!(heard, [true, true, false]);
+                }
+            });
+        },
+    );
+}
+
+/// `KineticScrollValueBehaviour.createBoard` and `formatSettings`, and the creative motor's box
+/// (`MotorValueBox.getLocalOffset`).
+#[test]
+fn a_kinetic_board_and_box_are_the_creative_motors() {
+    let refused = |spec: ScrollValueSpec| spec.validate().unwrap_err();
+    assert_eq!(
+        refused(ScrollValueSpec::kinetic("Speed", -300, 64, 16)),
+        SettingsError::BoardTooLarge
+    );
+    let mut stepped = ScrollValueSpec::kinetic("Speed", -64, 64, 16);
+    stepped.step = 2;
+    assert_eq!(refused(stepped), SettingsError::InvalidStep);
+
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::a_kinetic_board_and_box_are_the_creative_motors",
+        || {
+            const NORTH: &str = "setprobe:motor[facing=north]";
+            fn back(side: Direction, query: &ValueQuery<'_>) -> [f64; 3] {
+                assert_eq!(query.property("facing"), Some("north"));
+                if side == Direction::Up {
+                    return [f64::NAN; 3];
+                }
+                [0.0, 0.0, 1.0 / 16.0]
+            }
+            let (s, _world) = TestServer::with_extra_states(&[], &[(NORTH, 0)], |r| {
+                r.block_key("setprobe:motor");
+                let kind = r
+                    .block_entity_type("setprobe:motor")
+                    .blocks(&["setprobe:motor"])
+                    .build();
+                let placement = ValueBoxPlacement::centred()
+                    .with_south_offset([0.5, 0.5, 12.5 / 16.0])
+                    .with_shift(back);
+                let spec = ScrollValueSpec::kinetic("Speed", -64, 64, 16).with_placement(placement);
+                register_scroll_value(r, "setprobe:motor", &kind, spec).unwrap();
+            });
+            let entry = entry_of("setprobe:motor").unwrap();
+            let motor = create_engine::board::MOTOR;
+            assert_eq!(entry.board(), Board { title: "", ..motor });
+            for (value, row, column, board, shown) in [
+                (-32, 0, 32, "32\u{27f3}", "32"),
+                (16, 1, 16, "16\u{27f2}", "16"),
+                (900, 1, 64, "64\u{27f2}", "900"),
+            ] {
+                let pick = entry.pick(value);
+                assert_eq!(pick, Settings { row, value: column });
+                assert_eq!(entry.text(pick), board);
+                assert_eq!(entry.format(value), shown);
+            }
+            assert_eq!(entry.text(Settings { row: 0, value: 0 }), "1\u{27f3}");
+
+            let data = Compound::new();
+            let properties = [("facing", "north")];
+            let query = ValueQuery::new(s.state(NORTH), &properties, &data, 0);
+            for side in [Dir::East, Dir::West] {
+                let expected = create_engine::board::motor_slot(Dir::North, side);
+                assert_eq!(entry.slot(side, &query), expected);
+            }
+            // A block placed where clients were told another's value starts on its default.
+            let gone = Compound::from([(DATA_KEY.into(), crate::glue::kinetics::absent())]);
+            assert_eq!(entry.spec.value_in(&gone), 16);
+            // A shift that isn't a number is none.
+            let up = create_engine::board::sided_offset([0.5, 0.5, 12.5 / 16.0], Dir::Up);
+            assert_eq!(entry.slot(Dir::Up, &query), Some(up));
         },
     );
 }

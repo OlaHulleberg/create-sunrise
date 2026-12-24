@@ -6,6 +6,7 @@
 //! column. A smart chute's client tells whether it extracts as if its stack falls (it cannot
 //! see the fans' pull); the server's answer is the one that counts.
 
+use super::super::interaction::addon_filters;
 use super::super::items::filters;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -215,6 +216,9 @@ fn client_filter_max(host: &dyn ClientHost, pos: [i32; 3]) -> i32 {
 /// `isCountVisible` as this client sees it: the board's top value when it shows (`shown`; a
 /// smart chute's stacks taken to fall).
 pub(crate) fn client_shown(host: &dyn ClientHost, pos: [i32; 3]) -> Option<i32> {
+    if addon_filters::is_client_slot(host, pos) {
+        return addon_filters::client_shown(host, pos);
+    }
     let (block, info) = client_info(host, pos)?;
     let below = [pos[0], pos[1] - 1, pos[2]];
     let visible = match block {
@@ -247,13 +251,16 @@ pub(crate) fn client_shown(host: &dyn ClientHost, pos: [i32; 3]) -> Option<i32> 
 }
 
 /// Whether a hit at `point` on face `face` of the block at `pos` lands on a filter slot of a
-/// brass funnel, smart chute or brass tunnel side, as this client sees it.
+/// brass funnel, smart chute or brass tunnel side, or on an addon's, as this client sees it.
 pub(crate) fn client_filter_slot_hit(
     host: &dyn ClientHost,
     pos: [i32; 3],
     face: [i32; 3],
     point: [f64; 3],
 ) -> bool {
+    if let Some(hit) = addon_filters::client_hit(host, pos, face, point) {
+        return hit;
+    }
     let Some((block, info)) = client_info(host, pos) else {
         return false;
     };
@@ -269,14 +276,19 @@ pub(crate) fn client_filter_slot_hit(
 /// its amount board how to open it.
 pub(crate) fn client_tip(host: &dyn ClientHost, pos: [i32; 3]) -> Vec<String> {
     let t = |key: &str, en: &str| host.translate(key).unwrap_or_else(|| en.to_owned());
-    let filled = host
+    let addon = addon_filters::client_label(host, pos);
+    let shown = || {
+        host
         .level(host.dimension())
         .and_then(|l| host.block_entity(l, pos))
         .and_then(|e| e.data(host))
         .is_some_and(|d| {
             matches!(d.get(&super::FILTER_SHOWN.into()), Some(Tag::String(s)) if !s.to_string_lossy().is_empty())
-        });
-    let mut lines = vec![t("create.logistics.filter", "Filter")];
+        })
+    };
+    let (label, filled) =
+        addon.unwrap_or_else(|| (t("create.logistics.filter", "Filter"), shown()));
+    let mut lines = vec![label];
     lines.push(if filled {
         t(
             "create.logistics.filter.click_to_replace",
