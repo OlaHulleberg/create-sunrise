@@ -45,6 +45,11 @@ pub const CARRIAGE: &str = "create:carriage_contraption";
 /// the shaft it started on to draw it stands on it by its entity alone.
 const KINDS: [(&str, i32, i32); 3] = [(STATIONARY, 20, 40), (GANTRY, 10, 1), (CARRIAGE, 15, 3)];
 
+/// Whether an entity type is one of a structure's stand-ins.
+pub(super) fn is_structure(kind: &str) -> bool {
+    KINDS.iter().any(|k| k.0 == kind)
+}
+
 /// Whether clients who have turn `told.0` of a stand-in of `kind` since tick `told.1` are told of
 /// `turn` at tick `now`.
 fn turn_due(kind: &str, told: ([f32; 4], i64), turn: [f32; 4], now: i64) -> bool {

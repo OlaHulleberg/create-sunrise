@@ -98,7 +98,12 @@ impl WorldData {
     /// Writes it from whichever level the server is in. False when it was not written: what the
     /// file held stays, and the caller saves again.
     pub(super) fn save(&self, host: &dyn ServerHost, data: Compound) -> bool {
-        write_file(host, self.file, data)
+        self.save_encoded(host, encoded(&Tag::Compound(data)))
+    }
+
+    /// [`Self::save`] of a compound that was [`encoded`].
+    pub(super) fn save_encoded(&self, host: &dyn ServerHost, raw: io::Result<Vec<u8>>) -> bool {
+        folder(host).is_some_and(|dir| put_encoded(&dir, self.file, raw))
     }
 }
 
@@ -114,7 +119,11 @@ pub(super) fn write_file(host: &dyn ServerHost, file: &str, data: Compound) -> b
 
 /// Writes `file` of the world's folder `dir`; whether it was written.
 pub(super) fn put(dir: &Path, file: &str, data: Compound) -> bool {
-    write(dir, file, data)
+    put_encoded(dir, file, encoded(&Tag::Compound(data)))
+}
+
+fn put_encoded(dir: &Path, file: &str, raw: io::Result<Vec<u8>>) -> bool {
+    raw.and_then(|raw| write(dir, file, &raw))
         .inspect_err(|e| log::error!("create: {} can't be saved: {e}", dir.join(file).display()))
         .is_ok()
 }
@@ -156,10 +165,25 @@ pub(super) fn read(dir: &Path, file: &str) -> io::Result<Option<Compound>> {
     }
 }
 
+/// `tag` as a file has it, before it is compressed.
+pub(super) fn encoded(tag: &Tag) -> io::Result<Vec<u8>> {
+    tag.to_network_bytes().map_err(invalid)
+}
+
+/// `tag` [`encoded`] for a file that has it `inside` as many lists and compounds, one at least:
+/// nested too deep to be read back there, it is an error, as it is for the whole file.
+pub(super) fn encoded_inside(tag: Tag, inside: usize) -> io::Result<Vec<u8>> {
+    let nested = (0..inside).fold(tag, |t, _| Tag::List(vec![t]));
+    // After a list's own type come its elements' type and how many there are, one here.
+    let raw = encoded(&nested)?;
+    let mut own = raw[5 * inside..].to_vec();
+    own[0] = raw[5 * inside - 4];
+    Ok(own)
+}
+
 /// The new file takes the old one's place only once all of it is on the disk.
-fn write(dir: &Path, file: &str, data: Compound) -> io::Result<()> {
-    let raw = Tag::Compound(data).to_network_bytes().map_err(invalid)?;
-    let bytes = gzip::encode(&raw)?;
+fn write(dir: &Path, file: &str, raw: &[u8]) -> io::Result<()> {
+    let bytes = gzip::encode(raw)?;
     fs::create_dir_all(dir)?;
     let staged = dir.join(format!("{file}.new"));
     let mut out = fs::File::create(&staged)?;
@@ -184,10 +208,10 @@ mod tests {
         let world = TempDir::new("create-world");
         let dir = world.path().join("sunrise-mod-data").join("create");
         assert!(read(&dir, "a.nbt").unwrap().is_none());
-        write(&dir, "a.nbt", data(1)).unwrap();
+        assert!(put(&dir, "a.nbt", data(1)));
         // A backup made of hard links keeps what it had.
         fs::hard_link(dir.join("a.nbt"), dir.join("backup.nbt")).unwrap();
-        write(&dir, "a.nbt", data(2)).unwrap();
+        assert!(put(&dir, "a.nbt", data(2)));
         assert!(read(&dir, "a.nbt").unwrap() == Some(data(2)));
         assert!(read(&dir, "backup.nbt").unwrap() == Some(data(1)));
     }
@@ -199,14 +223,24 @@ mod tests {
             "l".into(),
             Tag::List((0..200_000).map(|n| Tag::Compound(data(n))).collect()),
         )]);
-        write(world.path(), "a.nbt", many.clone()).unwrap();
+        assert!(put(world.path(), "a.nbt", many.clone()));
         assert!(read(world.path(), "a.nbt").unwrap() == Some(many));
+    }
+
+    #[test]
+    fn a_part_of_a_file_is_encoded_as_on_its_own_unless_it_is_nested_too_deep() {
+        let deep = |n| (0..n).fold(Tag::Int(7), |t, _| Tag::List(vec![t]));
+        for tag in [Tag::Compound(data(3)), deep(1), deep(507)] {
+            let own = encoded(&tag).unwrap();
+            assert!(encoded_inside(tag, 5).unwrap() == own);
+        }
+        assert!(encoded(&deep(508)).is_ok() && encoded_inside(deep(508), 5).is_err());
     }
 
     #[test]
     fn a_damaged_file_is_an_error_not_an_empty_world() {
         let world = TempDir::new("create-world");
-        write(world.path(), "a.nbt", data(1)).unwrap();
+        assert!(put(world.path(), "a.nbt", data(1)));
         let whole = fs::read(world.path().join("a.nbt")).unwrap();
         for bytes in [&whole[..whole.len() / 2], &[][..]] {
             fs::write(world.path().join("a.nbt"), bytes).unwrap();

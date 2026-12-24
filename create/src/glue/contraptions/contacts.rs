@@ -713,6 +713,8 @@ struct Kinds {
     player: Option<EntityTypeKey>,
     item: Option<EntityTypeKey>,
     seat: Option<EntityTypeKey>,
+    /// Structures themselves, which nothing pushes (`AbstractContraptionEntity`).
+    structures: HashSet<EntityTypeKey>,
     minecarts: HashSet<EntityTypeKey>,
     boats: HashSet<EntityTypeKey>,
     /// `#minecraft:impact_projectiles` and `PROJECTILES`: the projectiles a client can't narrow.
@@ -742,6 +744,9 @@ fn kinds(host: &dyn Host) -> Rc<Kinds> {
             "minecraft:item" => k.item = Some(key),
             super::seats::ENTITY_TYPE => k.seat = Some(key),
             _ => {}
+        }
+        if super::colliders::is_structure(&name) {
+            k.structures.insert(key);
         }
         if name.ends_with("minecart") {
             k.minecarts.insert(key);
@@ -843,6 +848,10 @@ fn collides(
     projectile: &dyn Fn(EntityRef, Option<EntityTypeKey>) -> bool,
 ) -> bool {
     let kind = e.kind(host);
+    // Asked first: where many trains stand together they are most of what is near.
+    if kind.is_some_and(|k| kinds.structures.contains(&k)) {
+        return false;
+    }
     let carrying =
         std::iter::successors(p.carrier.vehicle(host), |v| v.vehicle(host)).any(|v| v == e);
     let candidate = Candidate {

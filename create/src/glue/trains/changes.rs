@@ -13,6 +13,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, level_index, with_world};
+use super::super::world_data::encoded_inside;
 use super::riding::Rider;
 use super::{assembly, cargo, conductor, railway_data, riding, saved};
 use crate::glue::contraptions::{emptied, kept, log as structures};
@@ -20,17 +21,19 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{BlockState, Compound, EntityRef, EntityUuid, Host, ServerHost, Tag};
 use create_engine::glue::Glue;
 use create_engine::kept::column;
+use create_engine::nbt_parts;
 use create_engine::schedule::Schedule;
 use create_engine::train_changes::{self, Changes, Did, Off as Thing};
 use create_engine::trains::TrainOnTrack;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io;
 
 type Cell = ([i32; 3], u32);
 type Columns = BTreeSet<[i32; 2]>;
 
 /// The file's key for them, in the order they happened.
-const CHANGES: &str = "changes";
+pub(super) const CHANGES: &str = "changes";
 /// The file's key for changes let go of that columns may still name.
 const UNNAMED: &str = "unnamed";
 const ID: &str = "id";
@@ -92,6 +95,50 @@ struct Change {
     id: i64,
     dim: usize,
     what: What,
+    /// It as the file has it, once it was written: only [`strip`] changes one.
+    encoded: Option<Vec<u8>>,
+}
+
+impl Change {
+    fn new(id: i64, dim: usize, what: What) -> Self {
+        Self {
+            id,
+            dim,
+            what,
+            encoded: None,
+        }
+    }
+
+    fn to_nbt(&self, host: &dyn Host) -> Option<Compound> {
+        let mut t = Compound::from([
+            (ID.into(), Tag::Long(self.id)),
+            (
+                LEVEL.into(),
+                Tag::String(level_id(self.dim)?.as_str().into()),
+            ),
+        ]);
+        match &self.what {
+            What::Took(cells) => {
+                let named: Vec<_> = cells
+                    .iter()
+                    .filter_map(|(p, s)| Some((p, super::car_text(host, *s)?)))
+                    .collect();
+                let blocks = named.iter().flat_map(|(p, _)| **p).collect();
+                let states = named.iter().map(|(_, s)| Tag::String(s.as_str().into()));
+                t.insert(BLOCKS.into(), Tag::IntArray(blocks));
+                t.insert(STATES.into(), Tag::List(states.collect()));
+            }
+            What::GaveBack(g) => {
+                let lands = g.lands.iter();
+                let lands = lands.flat_map(|l| [l.cell[0], l.cell[1], l.cell[2], l.quarter]);
+                t.insert(TRAIN.into(), Tag::Compound(g.train.clone()));
+                t.insert(LANDS.into(), Tag::IntArray(lands.collect()));
+                t.insert(STATION.into(), Tag::IntArray(g.station.to_vec()));
+                saved::riders_to_nbt(&mut t, &g.riders);
+            }
+        }
+        Some(t)
+    }
 }
 
 /// What a train let off that only the file has.
@@ -134,8 +181,8 @@ struct Plan {
     has: Columns,
     /// The cells where what it gave back is still to land.
     lands: BTreeSet<[i32; 3]>,
-    /// Whether a column written now names it.
-    named: bool,
+    /// Those that name it once written.
+    named: Columns,
 }
 
 impl Plan {
@@ -146,14 +193,15 @@ impl Plan {
             columns: Columns::new(),
             has: Columns::new(),
             lands: BTreeSet::new(),
-            named: false,
+            named: Columns::new(),
         }
     }
 
-    /// Its columns written from now on name it.
-    fn name(&mut self) {
-        if !std::mem::replace(&mut self.named, true) {
-            let columns = self.columns.clone();
+    /// Its columns written from now on name it, but for those `yet` to have some of it.
+    fn name(&mut self, yet: &Columns) {
+        let columns: Columns = self.columns.difference(yet).copied().collect();
+        if columns.len() > self.named.len() {
+            self.named.clone_from(&columns);
             with_world(|w| w.dims[self.dim].on_disk.changed(self.id, columns));
         }
     }
@@ -191,16 +239,17 @@ fn happened(lv: &mut ServerLevel<'_>, columns: Columns, what: What) -> i64 {
     let (id, dim) = (kept::new_id(), lv.dim);
     structures::train_changed(lv, id);
     with_world(|w| w.dims[dim].on_disk.changed(id, columns));
-    ALL.with_borrow_mut(|l| l.push(Change { id, dim, what }));
+    ALL.with_borrow_mut(|l| l.push(Change::new(id, dim, what)));
     LEDGER.with_borrow_mut(|l| l.happened(id, false));
     id
 }
 
-/// The file is written with what changed, before any column can be.
-fn write_now(lv: &mut ServerLevel<'_>) {
+/// The file is written with what changed, before any column can be. Whether it was.
+fn write_now(lv: &mut ServerLevel<'_>) -> bool {
     railway_data::mark_unsaved();
     let written = railway_data::flush_change(lv);
     AGAIN.set(if written { 0 } else { GRACE_TICKS });
+    written
 }
 
 /// A write that failed is tried again a little later, not only at the next save.
@@ -316,11 +365,12 @@ fn write_overworld(host: &mut dyn ServerHost) {
     }
 }
 
-/// A train took the blocks `cells`: on disk before any column without them.
-pub(super) fn took(lv: &mut ServerLevel<'_>, cells: Vec<Cell>) {
+/// A train took the blocks `cells`: on disk before any column without them. False when it couldn't
+/// be written: only the game has the train. (A railway that couldn't be read is never written.)
+pub(super) fn took(lv: &mut ServerLevel<'_>, cells: Vec<Cell>) -> bool {
     let columns = cells.iter().map(|(p, _)| column(*p)).collect();
     happened(lv, columns, What::Took(cells));
-    write_now(lv);
+    write_now(lv) || !railway_data::loaded()
 }
 
 /// The train saved as `train` was taken apart at `station` into blocks in `columns`. Its schedule
@@ -386,8 +436,11 @@ pub(super) fn gave_back(
 /// What change `id` let off is on disk elsewhere: the file forgets it. Whether it had it.
 fn strip(id: i64, thing: Thing) -> bool {
     ALL.with_borrow_mut(|l| {
-        let gave = l.iter_mut().find(|c| c.id == id).map(|c| &mut c.what);
-        let Some(What::GaveBack(g)) = gave else {
+        let Some(change) = l.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        change.encoded = None;
+        let What::GaveBack(g) = &mut change.what else {
             return false;
         };
         match thing {
@@ -520,42 +573,35 @@ fn rewrite(lv: &mut ServerLevel<'_>, dim: usize, columns: &[[i32; 2]]) {
     }
 }
 
-pub(super) fn to_nbt(lv: &ServerLevel<'_>, data: &mut Compound) {
+/// The changes go into the file's compound `file`, which is encoded.
+pub(super) fn encode(host: &dyn Host, file: &mut Vec<u8>) -> io::Result<()> {
+    ALL.with_borrow_mut(|l| {
+        for c in l.iter_mut().filter(|c| c.encoded.is_none()) {
+            // In the list of them, in the file.
+            let change = c.to_nbt(host);
+            let change = change.map(|t| encoded_inside(Tag::Compound(t), 2));
+            c.encoded = change.transpose()?;
+        }
+        let list: Vec<&[u8]> = l.iter().filter_map(|c| c.encoded.as_deref()).collect();
+        if !list.is_empty() {
+            nbt_parts::insert(file, CHANGES, &nbt_parts::list(&list));
+        }
+        Ok(())
+    })
+}
+
+/// The changes as [`encode`] is to have them, none kept from before.
+#[cfg(test)]
+pub(super) fn to_nbt(host: &dyn Host) -> Option<Tag> {
     let list: Vec<Tag> = ALL.with_borrow(|l| {
-        l.iter()
-            .filter_map(|c| {
-                let mut t = Compound::from([
-                    (ID.into(), Tag::Long(c.id)),
-                    (LEVEL.into(), Tag::String(level_id(c.dim)?.as_str().into())),
-                ]);
-                match &c.what {
-                    What::Took(cells) => {
-                        let named: Vec<_> = cells
-                            .iter()
-                            .filter_map(|(p, s)| Some((p, super::car_text(&*lv.host, *s)?)))
-                            .collect();
-                        let blocks = named.iter().flat_map(|(p, _)| **p).collect();
-                        let states = named.iter().map(|(_, s)| Tag::String(s.as_str().into()));
-                        t.insert(BLOCKS.into(), Tag::IntArray(blocks));
-                        t.insert(STATES.into(), Tag::List(states.collect()));
-                    }
-                    What::GaveBack(g) => {
-                        let lands = g.lands.iter();
-                        let lands =
-                            lands.flat_map(|l| [l.cell[0], l.cell[1], l.cell[2], l.quarter]);
-                        t.insert(TRAIN.into(), Tag::Compound(g.train.clone()));
-                        t.insert(LANDS.into(), Tag::IntArray(lands.collect()));
-                        t.insert(STATION.into(), Tag::IntArray(g.station.to_vec()));
-                        saved::riders_to_nbt(&mut t, &g.riders);
-                    }
-                }
-                Some(Tag::Compound(t))
-            })
-            .collect()
+        let all = l.iter().filter_map(|c| c.to_nbt(host));
+        all.map(Tag::Compound).collect()
     });
-    if !list.is_empty() {
-        data.insert(CHANGES.into(), Tag::List(list));
-    }
+    (!list.is_empty()).then_some(Tag::List(list))
+}
+
+/// The changes let go of that columns may still name go into the file's `data`.
+pub(super) fn unnamed_to_nbt(data: &mut Compound) {
     let dims = with_world(|w| w.dims.len()).unwrap_or(0);
     let mut unnamed = Vec::new();
     for dim in 0..dims {
@@ -629,7 +675,7 @@ fn read(host: &dyn Host, c: &Compound) -> Option<Change> {
             What::Took(cells.collect())
         }
     };
-    Some(Change { id, dim, what })
+    Some(Change::new(id, dim, what))
 }
 
 fn read_changes(host: &dyn Host, data: &Compound) {
@@ -783,7 +829,7 @@ pub(crate) fn recover(
                 .copied()
                 .collect(),
             columns,
-            named: false,
+            named: Columns::new(),
         }
     });
     PLANS.with_borrow_mut(|l| l.extend(plans));
@@ -791,12 +837,14 @@ pub(crate) fn recover(
 }
 
 /// Level `dim`'s columns are as the log left them, and read. The game may write one before this
-/// tick ends: with nothing left to land in them, it names the changes already.
+/// tick ends: it names the changes up to the first with something left to land in it. One it
+/// names is on disk with all before it ([`train_changes::lack`]).
 pub(crate) fn put_back(dim: usize) {
     PLANS.with_borrow_mut(|l| {
-        let mut plans: Vec<_> = l.iter_mut().filter(|p| p.dim == dim).collect();
-        if plans.iter().all(|p| p.lands.is_empty()) {
-            plans.iter_mut().for_each(|p| p.name());
+        let mut yet = Columns::new();
+        for p in l.iter_mut().filter(|p| p.dim == dim) {
+            yet.extend(p.lands.iter().map(|p| column(*p)));
+            p.name(&yet);
         }
     });
 }
@@ -821,7 +869,7 @@ pub(super) fn land_left(lv: &mut ServerLevel<'_>) {
         if let Some(gave) = gave {
             give_back_again(lv, &plan, &gave);
         }
-        plan.name();
+        plan.name(&Columns::new());
         for c in plan.columns {
             if !named(dim, id, c) {
                 crate::glue::persist::rewrite(lv, c);
@@ -1172,6 +1220,36 @@ mod tests {
         assert!(crate::glue::world_data::write_file(s, "railway.nbt", data));
         let folder = crate::glue::world_data::folder(s).unwrap();
         let _ = std::fs::remove_file(folder.join("structures.nbt"));
+    }
+
+    /// Both files' logs lose what they have of column `chunk`.
+    fn log_without(s: &TestServer, chunk: [i32; 2]) {
+        let at = Tag::IntArray(chunk.to_vec());
+        let strip = |log: &mut Compound| {
+            let Some(Tag::List(levels)) = log.get_mut(&"levels".into()) else {
+                return;
+            };
+            for level in levels {
+                if let Tag::Compound(level) = level
+                    && let Some(Tag::List(columns)) = level.get_mut(&"columns".into())
+                {
+                    columns.retain(
+                        |c| !matches!(c, Tag::Compound(c) if c.get(&"at".into()) == Some(&at)),
+                    );
+                }
+            }
+        };
+        let folder = crate::glue::world_data::folder(s).unwrap();
+        for file in ["railway.nbt", "structures.nbt"] {
+            let Some(mut data) = crate::glue::world_data::read(&folder, file).unwrap() else {
+                continue;
+            };
+            match data.get_mut(&"structures".into()) {
+                Some(Tag::Compound(log)) => strip(log),
+                _ => strip(&mut data),
+            }
+            assert!(crate::glue::world_data::put(&folder, file, data));
+        }
     }
 
     /// The level's turn begins.
@@ -1590,6 +1668,67 @@ mod tests {
             assert_eq!(trains(), 0);
             holds_all(s);
             nothing_dropped(s);
+        });
+    }
+
+    /// The same with blocks still to be placed in the first one, of which the log says nothing: the
+    /// second, whole by then, names every change all the same.
+    #[test]
+    fn a_column_written_before_the_rest_of_a_train_landed_names_every_change() {
+        let test = "a_column_written_before_the_rest_of_a_train_landed_names_every_change";
+        run(test, |s| {
+            let before = older(s);
+            write(s, SECOND);
+            log_without(s, FIRST);
+            WRITES_EARLY.set(true);
+            dies(s, &before, &[]);
+            WRITES_EARLY.set(false);
+            assert_eq!(AGAIN_LANDED.get(), 3, "the first one's");
+            let second = EARLY.take().unwrap();
+            log_without(s, FIRST);
+            dies(s, &before, &[(SECOND, &second)]);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
+        });
+    }
+
+    /// Assembled again without a block the train gave back, which is still to land where the game
+    /// writes: the column names the second assembly no sooner than what came before it.
+    #[test]
+    fn a_column_names_no_change_before_the_earlier_ones_landed_there() {
+        let test = "a_column_names_no_change_before_the_earlier_ones_landed_there";
+        run(test, |s| {
+            assert!(assemble(&mut s.level(), STATION));
+            let gone = shot(s);
+            assert!(disassemble(&mut s.level(), STATION, None));
+            let place = create_engine::network::Place {
+                dim: 0,
+                pos: STATION,
+            };
+            with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+            assert!(assemble(&mut s.level(), STATION));
+            let left = cells().into_iter().find(|p| column(*p) == SECOND).unwrap();
+            ALL.with_borrow_mut(|l| {
+                let last = l.last_mut().unwrap();
+                last.encoded = None;
+                let What::Took(took) = &mut last.what else {
+                    panic!("the last change is an assembly");
+                };
+                took.retain(|c| c.0 != left);
+            });
+            assert!(write_now(&mut s.level()));
+            OLDER.set(true);
+            WRITES_EARLY.set(true);
+            dies(s, &gone, &[]);
+            WRITES_EARLY.set(false);
+            assert_eq!(AGAIN_LANDED.get(), 1);
+            let second = EARLY.take().unwrap();
+            dies(s, &gone, &[(SECOND, &second)]);
+            for p in cells() {
+                let stands = s.level().block_name(p).as_deref() != Some(AIR);
+                assert_eq!(stands, p == left, "{p:?}");
+            }
         });
     }
 
@@ -2022,6 +2161,34 @@ mod tests {
             assert!(good.contains_key(&CHANGES.into()));
             assert!(again.get(&CHANGES.into()) == good.get(&CHANGES.into()));
             assert_eq!(AGAIN.get(), 0);
+        });
+    }
+
+    /// A train the file can't be written with goes back at once: a crash would lose it.
+    #[test]
+    fn a_train_that_can_not_be_saved_is_not_assembled() {
+        run("a_train_that_can_not_be_saved_is_not_assembled", |s| {
+            let folder = crate::glue::world_data::folder(s).unwrap();
+            let file = folder.join("railway.nbt");
+            let good = std::fs::read(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            std::fs::write(file.join("in the way"), "").unwrap();
+            assert!(!assemble(&mut s.level(), STATION));
+            let failure = assembly::failure(0, STATION).unwrap();
+            assert_eq!(failure.key, crate::glue::lang::NOT_SAVED);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
+            let after = shot(s);
+            let columns = [FIRST, SECOND].map(|c| (c, write(s, c)));
+            let disk = columns.each_ref().map(|(c, data)| (*c, data));
+            std::fs::remove_dir_all(&file).unwrap();
+            std::fs::write(&file, good).unwrap();
+            dies(s, &after, &disk);
+            assert_eq!(trains(), 0);
+            holds_all(s);
+            nothing_dropped(s);
         });
     }
 

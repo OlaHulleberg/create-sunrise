@@ -836,7 +836,6 @@ fn commit_assembly(
     }
     super::railway_data::mark_unsaved();
     clear_failure(dim, pos);
-    crate::glue::advancements::train_assembled(lv, pos, &cars);
     // A train assembled here: its comparators read `trainPresent` again.
     crate::glue::redstone::analog_touched(dim, pos);
     super::super::persist::mark_pos_unsaved(dim, pos);
@@ -854,7 +853,18 @@ fn commit_assembly(
         car.iter()
             .map(move |(o, s)| ([b[0] + o[0], b[1] + o[1], b[2] + o[2]], *s))
     });
-    changes::took(lv, taken.collect());
+    // Saved nowhere, it would be lost in a crash once the game wrote the columns without it.
+    if !changes::took(lv, taken.collect()) && disassemble(lv, pos, None) {
+        let failure = Failure {
+            key: crate::glue::lang::NOT_SAVED.to_owned(),
+            args: Vec::new(),
+            block: None,
+            carriage: -1,
+        };
+        FAILURES.with_borrow_mut(|f| f.insert((dim, pos), failure));
+        return false;
+    }
+    crate::glue::advancements::train_assembled(lv, pos, &cars);
     true
 }
 

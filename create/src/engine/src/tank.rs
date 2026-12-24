@@ -982,6 +982,26 @@ impl Tanks {
         Some((c, self.multis.get(&c)?))
     }
 
+    /// Of the blocks `cells` of a tank that lands, those that do now (`lands`) and those of it that
+    /// stand there already, as a crash between the writes of two columns leaves some.
+    pub fn whole_again(
+        &self,
+        cells: &[[i32; 3]],
+        lands: impl Fn([i32; 3]) -> bool,
+    ) -> Vec<[i32; 3]> {
+        let corner = cells
+            .iter()
+            .copied()
+            .reduce(|a, b| std::array::from_fn(|i| a[i].min(b[i])));
+        let stands = |p| {
+            self.parts
+                .get(&p)
+                .is_some_and(|s| Some(s.controller) == corner)
+        };
+        let there = |p: &[i32; 3]| lands(*p) || stands(*p);
+        cells.iter().copied().filter(there).collect()
+    }
+
     pub fn get_mut(&mut self, p: [i32; 3]) -> Option<([i32; 3], &mut Multi)> {
         let c = self.controller(p)?;
         Some((c, self.multis.get_mut(&c)?))
