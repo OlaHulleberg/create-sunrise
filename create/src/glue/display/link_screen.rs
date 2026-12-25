@@ -69,6 +69,8 @@ pub(super) struct Settings {
     pub sources: Vec<Offered>,
     pub source: usize,
     pub config: Config,
+    /// The settings and source the link has saved, on the screen alone.
+    pub saved: (Config, usize),
     /// The target: none (0), one line (1, a nixie tube's) or lines (2); its rows; the line.
     pub target: u8,
     pub rows: i32,
@@ -262,6 +264,7 @@ impl Settings {
             pos,
             sources,
             source,
+            saved: (config.clone(), source),
             config,
             target,
             rows,
@@ -359,7 +362,10 @@ struct Choice<'a> {
 }
 
 fn choice_of(s: &Settings) -> Option<Choice<'_>> {
-    let offered = s.chosen()?;
+    choice_in(s.chosen()?)
+}
+
+fn choice_in(offered: &Offered) -> Option<Choice<'_>> {
     if offered.source == Source::Addon {
         let modes = offered.modes.as_ref()?;
         return Some(Choice {
@@ -376,6 +382,24 @@ fn choice_of(s: &Settings) -> Option<Choice<'_>> {
         rect: choice_input(width, choice_on_first_row(offered.source)),
         title: None,
     })
+}
+
+/// `ModularGuiLine.saveValues`: the settings `from` that the source has inputs for, written over
+/// `into`'s; the others stay as they are there.
+pub(super) fn save_values(offered: &Offered, from: &Config, into: &mut Config) {
+    match offered.source {
+        Source::StationSummary => {
+            into.filter.clone_from(&from.filter);
+            into.name_column = from.name_column;
+            into.platform_column = from.platform_column;
+        }
+        Source::Scoreboard => into.objective.clone_from(&from.objective),
+        _ if offered.labels => into.label.clone_from(&from.label),
+        _ => {}
+    }
+    if let Some(choice) = choice_in(offered) {
+        *choice_value(into, choice.key) = *choice_value(&mut from.clone(), choice.key);
+    }
 }
 
 fn choice_value<'a>(config: &'a mut Config, key: &str) -> &'a mut i32 {
@@ -868,9 +892,16 @@ fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool
         } else {
             (s.source + 1) % n
         };
-        // `DisplayLinkConfigurationPacket`: another source starts from its own settings
-        // (`populateData` fills the station summary's).
-        s.config = Config::default();
+        // `initGathererSourceSubOptions`: each source's inputs show the settings the link has
+        // saved (`loadValues`; `populateData` fills the station summary's), so what was set on
+        // the screen before is gone and coming back to the link's source shows its own again.
+        let (saved, of) = &s.saved;
+        s.config = saved.clone();
+        // Every addon's modes are kept as one setting here, where each has a key of its own.
+        let addon = |i: usize| s.sources.get(i).is_some_and(|o| o.addon.is_some());
+        if s.source != *of && (addon(s.source) || addon(*of)) {
+            s.config.mode = 0;
+        }
         if s.chosen_source() == Some(Source::StationSummary) {
             let station = (!s.station.is_empty()).then_some(s.station.as_str());
             super::summary::populate(&mut s.config, station);
@@ -1054,6 +1085,8 @@ mod tests {
                 cycle: 1,
                 ..Config::default()
             },
+            // The screen's alone, off the wire.
+            saved: Default::default(),
             target: 2,
             rows: 4,
             line: 2,
@@ -1061,7 +1094,132 @@ mod tests {
             target_pos: [9, 9, 9],
             station: "Main".into(),
         };
-        assert_eq!(Settings::decode(&s.encode()), Some(s));
+        let saved = (s.config.clone(), s.source);
+        assert_eq!(Settings::decode(&s.encode()), Some(Settings { saved, ..s }));
+    }
+
+    /// `DisplayLinkScreen.initGathererSourceSubOptions`: each source shows what the link has
+    /// saved under its inputs' keys, not what was set on the screen, so coming back to the
+    /// link's own source shows its own settings again; an addon's modes are its own.
+    #[test]
+    fn another_source_shows_the_links_saved_settings() {
+        let modes = Modes {
+            title: "Display".into(),
+            options: vec!["Bar".into(), "Percent".into()],
+            width: 95,
+        };
+        let battery = Offered {
+            labels: true,
+            modes: Some(modes),
+            ..addon("mymod:battery", "Battery")
+        };
+        let sources = vec![
+            own(Source::KineticSpeed, true),
+            own(Source::FillLevel, true),
+            own(Source::StationSummary, false),
+            battery.clone(),
+            Offered {
+                addon: addon("mymod:other", "Other").addon,
+                ..battery
+            },
+        ];
+        let turn = |s: &mut Settings, up| step(s, [100.0, 30.0], SIZE, up, false);
+        let open = |source, config| {
+            let s = Settings {
+                sources: sources.clone(),
+                source,
+                config,
+                station: "Main".into(),
+                ..Default::default()
+            };
+            Settings::decode(&s.encode()).unwrap()
+        };
+        let config = Config {
+            label: "Speed".into(),
+            directional: 1,
+            mode: 1,
+            ..Config::default()
+        };
+        let mut s = open(1, config.clone());
+        s.config.label = "Typed".into();
+        s.config.mode = 2;
+        assert!(turn(&mut s, true));
+        assert_eq!((s.source, &s.config), (0, &config));
+        assert!(turn(&mut s, false));
+        assert_eq!((s.source, &s.config), (1, &config));
+        assert!(turn(&mut s, false));
+        let summary = Config {
+            filter: Some("Main".into()),
+            name_column: Some(50),
+            platform_column: Some(3),
+            ..config.clone()
+        };
+        assert_eq!((s.source, &s.config), (2, &summary));
+        assert!(turn(&mut s, false));
+        assert_eq!((s.source, s.config.mode, &*s.config.label), (3, 0, "Speed"));
+
+        let mut s = open(3, config.clone());
+        s.config.mode = 0;
+        assert!(turn(&mut s, false));
+        assert_eq!((s.source, s.config.mode), (4, 0));
+        assert!(turn(&mut s, true));
+        assert_eq!((s.source, &s.config), (3, &config));
+        for _ in 0..2 {
+            assert!(turn(&mut s, true));
+        }
+        assert_eq!((s.source, s.config.mode), (1, 0));
+    }
+
+    /// `ModularGuiLine.saveValues`: only the settings the source has inputs for are written.
+    #[test]
+    fn a_source_saves_only_its_own_settings() {
+        let sent = Config {
+            label: "new".into(),
+            directional: 1,
+            mode: 1,
+            cycle: 1,
+            format: 1,
+            interval: 1,
+            filter: Some("new".into()),
+            objective: Some("new".into()),
+            name_column: Some(9),
+            platform_column: Some(9),
+            ..Config::default()
+        };
+        let before = Config {
+            label: "old".into(),
+            collected: 7,
+            ..Config::default()
+        };
+        let saved = |offered: &Offered| {
+            let mut into = before.clone();
+            save_values(offered, &sent, &mut into);
+            into
+        };
+        let speed = Config {
+            directional: 1,
+            ..before.clone()
+        };
+        assert_eq!(saved(&own(Source::KineticSpeed, false)), speed);
+        let labelled = Config {
+            label: "new".into(),
+            ..speed
+        };
+        assert_eq!(saved(&own(Source::KineticSpeed, true)), labelled);
+        let summary = Config {
+            filter: Some("new".into()),
+            name_column: Some(9),
+            platform_column: Some(9),
+            ..before.clone()
+        };
+        assert_eq!(saved(&own(Source::StationSummary, false)), summary);
+        let scores = Config {
+            objective: Some("new".into()),
+            format: 1,
+            ..before.clone()
+        };
+        assert_eq!(saved(&own(Source::Scoreboard, false)), scores);
+        assert_eq!(saved(&addon("mymod:plain", "Plain")), before);
     }
 
     #[test]
@@ -1078,6 +1236,7 @@ mod tests {
             ..Default::default()
         };
         let mut opened = Settings::decode(&s.encode()).unwrap();
+        opened.saved = Default::default();
         assert_eq!(opened, s);
         let answer = |s: &Settings| Settings::decode(&s.clone().answer().encode()).unwrap();
         assert_eq!(answer(&opened).chosen().unwrap().addon_id(), Some(&*long));
@@ -1110,6 +1269,8 @@ mod tests {
             ..Default::default()
         };
         let decoded = Settings::decode(&s.encode()).unwrap();
+        let saved = (s.config.clone(), s.source);
+        let s = Settings { saved, ..s };
         assert_eq!(decoded, s);
         let answer = Settings::decode(&s.answer().encode()).unwrap();
         assert_eq!(answer.sources.len(), 1);

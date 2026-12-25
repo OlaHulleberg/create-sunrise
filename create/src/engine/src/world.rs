@@ -12299,7 +12299,7 @@ mod tests {
                 let d = w.dims[0].drains.get_mut(&drain).unwrap();
                 match turn {
                     EntityTurn::Drain(_) => {
-                        crate::drain::tick(d, &[]);
+                        crate::drain::tick(d, &[], || 0.0);
                     }
                     EntityTurn::Pump(_) => d.fluid = None,
                     _ => panic!("unexpected turn"),
@@ -12355,6 +12355,7 @@ mod tests {
                             d.depots.get_mut(&p).unwrap().as_mut().unwrap(),
                             "minecraft:bucket",
                             &[],
+                            || 0.0,
                         );
                     }
                     _ => panic!("unexpected turn"),

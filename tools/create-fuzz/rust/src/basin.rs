@@ -72,7 +72,9 @@ pub fn limit(item: &str) -> u8 {
 
 /// `getCraftingRemainingItem` of the families' items: what emptying a container leaves.
 pub fn remainder(item: &str) -> Option<String> {
-    crate::fluid_recipes::contents(item).and_then(|e| e.leftover)
+    crate::fluid_recipes::contents(item)
+        .and_then(|e| e.leftover)
+        .map(|o| o.item)
 }
 
 /// The recipes both sides run: Create's mixing ones, then the shapeless crafting ones the

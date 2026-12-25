@@ -453,7 +453,6 @@ pub fn use_basin(
     // A potion by its whole contents (`PotionFluidHandler.getFluidFromPotionItem`).
     let held = crate::glue::logistics::items::potion_name(&*lv.host, stack)
         .unwrap_or_else(|| stacks::id(&*lv.host, stack));
-    let asked = super::recipe_forms::asked_of(&*lv.host, stack);
     let mut tanks = basin_tanks(dim, pos);
     let emptying = crate::glue::fluids::clicks::emptying(&held);
     // `tryEmptyItemIntoBE`: all of it through the basin's handler (into its inputs), or nothing.
@@ -461,12 +460,9 @@ pub fn use_basin(
         let mut filled = tanks;
         if filled.fill_handler(e.fluid, e.amount) == e.amount {
             if !creative {
-                let left = e
-                    .leftover
-                    .as_deref()
-                    .and_then(|l| crate::glue::logistics::items::stack_of(&*lv.host, l, 1));
+                let left = crate::glue::fluids::clicks::left_of(lv, e);
                 if stack.count() <= 1 {
-                    if !items::set_held(lv.host, player, hand, left) {
+                    if !items::replace_held(lv.host, player, hand, left) {
                         return true;
                     }
                 } else {
@@ -493,7 +489,7 @@ pub fn use_basin(
         let Some((fluid, have)) = *slot else {
             continue;
         };
-        let Some((need, out)) = crate::glue::fluids::clicks::filling(&asked, fluid) else {
+        let Some((need, out)) = crate::glue::fluids::clicks::filling(&held, fluid) else {
             continue;
         };
         if need > have {
@@ -512,10 +508,7 @@ pub fn use_basin(
         return true;
     }
     // An item that could be emptied or filled is used up all the same.
-    emptying.is_some()
-        || held == "minecraft:bucket"
-        || held == "minecraft:glass_bottle"
-        || recipes::with(|r| create_engine::spout::fillable(&asked, &r.filling)).unwrap_or(false)
+    emptying.is_some() || crate::glue::fluids::clicks::can_be_filled(&held)
 }
 
 /// A basin that is no longer loaded forgets its `recipeBackupCheck` count (a new block entity

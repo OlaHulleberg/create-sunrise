@@ -77,7 +77,7 @@ enum State {
 /// the train) and what the rider is doing. A seat has one `Seated` rider; riders waiting for it
 /// to be free are other entries. A `Pending` mob may carry its saved data
 /// (`Entity.saveAsPassenger`), and counts the ticks its carriage was back without it found, or until it is
-/// asked for again; a
+/// asked for again; a `Crossing` player counts those they wait. A
 /// `Seated` mob keeps its data as last read, for a stand-in that goes before it is put away.
 #[derive(Clone, Debug)]
 struct Seat {
@@ -474,7 +474,7 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
 }
 
 fn missed(seat: &Seat, misses: u8) {
-    let of = |s: &&mut Seat| s.at == seat.at && s.rider == seat.rider && s.state == State::Pending;
+    let of = |s: &&mut Seat| s.at == seat.at && s.rider == seat.rider && s.state == seat.state;
     SEATS.with_borrow_mut(|s| {
         if let Some(s) = s.iter_mut().find(of) {
             s.misses = misses;
@@ -515,6 +515,12 @@ fn put_away(lv: &mut ServerLevel<'_>, seat: &Seat, stand: EntityRef, rider: Enti
 /// the other level: each sits down once they are in this level and the carriage shows their seat
 /// here. Create runs it when the range changes; the game moves a player after the tick, so it
 /// runs every tick for the riders waiting.
+///
+/// A player sits down only once the carriage's entity would be here (`carried`): as they arrive
+/// the chunks may not tick yet, and a carriage out of the ticking ones lets its players off
+/// (`put_away`). Who can't within `GRACE_TICKS` is taken along to where the train is, or put on
+/// the ground out of its way, as one who comes back to it (`contraptions::rejoin`); in Create they
+/// stay where they arrived.
 fn seat_crossing(lv: &mut ServerLevel<'_>) {
     let crossing: Vec<(Seat, bool)> = SEATS.with_borrow(|s| {
         s.iter()
@@ -543,9 +549,7 @@ fn seat_crossing(lv: &mut ServerLevel<'_>) {
             remove(&seat);
             continue;
         };
-        if !here || !range.contains(block_coord(heading, at.local)) {
-            continue;
-        }
+        let shown = here && range.contains(block_coord(heading, at.local));
         let rider = if player {
             let Some(p) = lv.host.player(uuid) else {
                 remove(&seat);
@@ -561,9 +565,16 @@ fn seat_crossing(lv: &mut ServerLevel<'_>) {
         if rider.level(&*lv.host) != Some(lv.level) {
             continue;
         }
-        // A refused sit (the seat taken meanwhile) keeps the rider waiting for it.
-        if sit_entity(lv.host, dim, rider, at) {
+        let ready = shown && (!player || carried(lv, at).is_some());
+        // A refused sit (the seat taken meanwhile) keeps the rider waiting for it, a player not for
+        // longer than the chunks.
+        if ready && sit_entity(lv.host, dim, rider, at) {
             remove(&seat);
+        } else if player && seat.misses < GRACE_TICKS {
+            missed(&seat, seat.misses + 1);
+        } else if let Some(p) = lv.host.player(uuid).filter(|_| player) {
+            remove(&seat);
+            crate::glue::contraptions::rejoin::seated_on(lv.host, p, at);
         }
     }
 }
@@ -774,6 +785,15 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
 /// The carriage seat entity `rider` sits on, if it rides one of ours.
 pub fn seat_of(host: &dyn ServerHost, rider: EntityRef) -> Option<Target> {
     seat_on(rider.vehicle(host)?.id()).map(|s| s.at)
+}
+
+/// The carriage seat player `rider` was taken across a portal for and doesn't sit on yet.
+pub fn crosses_to(rider: u128) -> Option<Target> {
+    SEATS.with_borrow(|s| {
+        s.iter()
+            .find(|s| s.rider == rider && s.state == (State::Crossing { player: true }))
+            .map(|s| s.at)
+    })
 }
 
 /// Whether nobody sits on the carriage seat `at`.
@@ -1370,6 +1390,103 @@ pub(in crate::glue) mod tests {
         );
     }
 
+    /// `rider` came across a portal to the seat of a train in a chunk that doesn't tick yet.
+    fn arrives(player: bool, test: impl FnOnce(&mut TestServer, Target)) {
+        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+        let train = one_car_train(&mut world);
+        let local = [0, 0, 0];
+        let at = Target {
+            train,
+            car: 0,
+            local,
+        };
+        if player {
+            s.fake.join(1, 101);
+            s.online = vec![1];
+            s.standing.push((1, [2.5, 64.0, 0.5]));
+        } else {
+            s.mob(VILLAGER, 1, Compound::new());
+        }
+        with_test_world(world, || {
+            crossing(1, at, player);
+            s.not_ticking.insert(anchor_chunk(at));
+            test(&mut s, at);
+            forget();
+        });
+    }
+
+    fn state() -> Option<State> {
+        SEATS.with_borrow(|v| v.first().map(|s| s.state))
+    }
+
+    #[test]
+    fn a_player_who_crossed_sits_down_once_the_chunks_there_tick() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_player_who_crossed_sits_down_once_the_chunks_there_tick",
+            || {
+                arrives(true, |s, at| {
+                    for _ in 0..3 {
+                        tick(&mut s.level());
+                        assert_eq!(state(), Some(State::Crossing { player: true }));
+                    }
+                    s.not_ticking.clear();
+                    tick(&mut s.level());
+                    assert!(
+                        matches!(state(), Some(State::Seated { .. })),
+                        "{:?}",
+                        state()
+                    );
+                    assert!(!is_free(at));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_that_crossed_goes_on_with_its_train_before_the_chunks_there_tick() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_that_crossed_goes_on_with_its_train_before_the_chunks_there_tick",
+            || {
+                arrives(false, |s, at| {
+                    tick(&mut s.level());
+                    assert_eq!(state(), Some(State::Pending));
+                    assert!(riders_of(at.train)[0].3.is_some(), "with its data");
+                    assert!(s.mobs[0].gone);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_player_whose_train_is_gone_on_across_a_portal_stands_beside_the_track() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_player_whose_train_is_gone_on_across_a_portal_stands_beside_the_track",
+            || {
+                use crate::glue::contraptions::rejoin;
+                arrives(true, |s, _| {
+                    super::super::railway_loaded_for_test();
+                    for (x, z) in (-12..=16).flat_map(|x| (-12..=12).map(move |z| (x, z))) {
+                        s.place([x, 63, z], super::super::test_server::STONE);
+                    }
+                    for _ in 0..GRACE_TICKS {
+                        tick(&mut s.level());
+                    }
+                    assert_eq!(state(), Some(State::Crossing { player: true }));
+                    tick(&mut s.level());
+                    assert_eq!(state(), None, "no wait for ever");
+                    for _ in 0..300 {
+                        tick(&mut s.level());
+                        rejoin::tick(&mut s.level(), &[]);
+                    }
+                    let [_, y, z] = s.standing[0].1;
+                    assert!(y == 64.0 && (z - 0.5).abs() > 1.8, "{:?}", s.standing);
+                    let told = s.sent.iter().rfind(|(_, c, _)| c == rejoin::PLACE);
+                    assert!(told.is_some_and(|(_, _, d)| d.is_empty()), "let go");
+                });
+            },
+        );
+    }
+
     #[test]
     fn seats_report_riders_players_and_passengers_still_loading() {
         isolated_assembly(
@@ -1427,7 +1544,7 @@ pub(in crate::glue) mod tests {
     }
 
     /// `rider` was let off the seat `at` to cross a portal and waits to sit down on it.
-    pub(in crate::glue::trains) fn crossing(rider: u128, at: Target, player: bool) {
+    pub(in crate::glue) fn crossing(rider: u128, at: Target, player: bool) {
         SEATS.with_borrow_mut(|s| s.push(waiting(State::Crossing { player }, at, rider)));
     }
 

@@ -5,6 +5,7 @@
 //! on (`DirectBeltInputBehaviour`) or thrown off.
 
 use crate::kinetics::Dir;
+use crate::processing::Output;
 use crate::spout::FILLING_TIME;
 use crate::tank::{BUCKET, Fluid};
 
@@ -35,12 +36,12 @@ pub struct Drain {
 }
 
 /// What emptying an item gives (`GenericItemEmptying`): a fluid and how much, and what is left
-/// of the item.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// of the item, if anything, its count and chance not rolled yet.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Emptying {
     pub fluid: Fluid,
     pub amount: u32,
-    pub leftover: Option<String>,
+    pub leftover: Option<Output>,
 }
 
 /// `GenericItemEmptying.emptyItem`: a potion's quarter bucket leaving its glass bottle
@@ -52,7 +53,7 @@ pub fn contents(item: &str, recipes: &[(String, Emptying)]) -> Option<Emptying> 
         return Some(Emptying {
             fluid,
             amount: crate::spout::BOTTLE,
-            leftover: Some("minecraft:glass_bottle".into()),
+            leftover: Some(Output::one("minecraft:glass_bottle")),
         });
     }
     let item = crate::arm::item_id(item);
@@ -62,7 +63,7 @@ pub fn contents(item: &str, recipes: &[(String, Emptying)]) -> Option<Emptying> 
     Fluid::of_bucket(item).map(|fluid| Emptying {
         fluid,
         amount: BUCKET,
-        leftover: Some("minecraft:bucket".into()),
+        leftover: Some(Output::one("minecraft:bucket")),
     })
 }
 
@@ -109,8 +110,9 @@ pub enum Tick {
     Out(Dir),
 }
 
-/// `tick` and `continueProcessing` on the server.
-pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)]) -> Tick {
+/// `tick` and `continueProcessing` on the server. `next` is a random number in 0..1, asked for
+/// what is left of an emptied item (`EmptyingRecipe.rollResults`).
+pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)], next: impl FnMut() -> f32) -> Tick {
     let Some(held) = d.held.as_mut() else {
         d.processing = 0;
         return Tick::Idle;
@@ -143,8 +145,11 @@ pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)]) -> Tick {
             }
             Some(_) => {}
         }
-        match e.leftover {
-            Some(left) => held.item = left,
+        match e.leftover.and_then(|left| left.rolled(next)) {
+            Some((left, count)) => {
+                held.item = left;
+                held.count = count;
+            }
             None => d.held = None,
         }
         return Tick::Emptied;
@@ -197,22 +202,22 @@ mod tests {
         assert_eq!(insert(&mut d, "minecraft:water_bucket", 1, Dir::Up, &[]), 1);
         d.processing = FILLING_TIME;
         assert_eq!(running_out(&d, &[]), None);
-        tick(&mut d, &[]);
+        tick(&mut d, &[], || 0.0);
         assert_eq!(running_out(&d, &[]), Some((Fluid::Water, FILLING_TIME - 1)));
         // No room: the cycle starts over, tick after tick.
         d.fluid = Some((Fluid::Lava, 1));
-        tick(&mut d, &[]);
+        tick(&mut d, &[], || 0.0);
         assert_eq!(running_out(&d, &[]), None);
         d.fluid = None;
         while d.processing > 5 {
-            tick(&mut d, &[]);
+            tick(&mut d, &[], || 0.0);
         }
         assert_eq!(running_out(&d, &[]), None);
     }
 
     fn run(d: &mut Drain, recipes: &[(String, Emptying)], ticks: usize) -> Vec<Tick> {
         (0..ticks)
-            .map(|_| tick(d, recipes))
+            .map(|_| tick(d, recipes, || 0.0))
             .filter(|t| *t != Tick::Idle)
             .collect()
     }
@@ -320,7 +325,7 @@ mod tests {
                     1
                 );
             }
-            if let Tick::Out(_) = tick(&mut world.drain, &[]) {
+            if let Tick::Out(_) = tick(&mut world.drain, &[], || 0.0) {
                 world.drain.held = None;
             }
             world.clock = clock;
@@ -351,7 +356,7 @@ mod tests {
         insert(&mut d, "minecraft:water_bucket", 1, Dir::North, &[]);
         d.processing = 6;
         d.fluid = Some((Fluid::Water, 1490));
-        assert_eq!(tick(&mut d, &[]), Tick::Emptied);
+        assert_eq!(tick(&mut d, &[], || 0.0), Tick::Emptied);
         assert_eq!(d.processing, 5);
         assert_eq!(d.fluid, Some((Fluid::Water, 1500)));
         assert_eq!(d.held.unwrap().item, "minecraft:bucket");
@@ -400,7 +405,7 @@ mod tests {
             Emptying {
                 fluid: Fluid::Honey,
                 amount: 250,
-                leftover: Some("minecraft:glass_bottle".into()),
+                leftover: Some(Output::one("minecraft:glass_bottle")),
             },
         )];
         let mut d = Drain::default();
@@ -411,5 +416,31 @@ mod tests {
         assert_eq!(run(&mut d, &recipes, 30)[0], Tick::Emptied);
         assert_eq!(d.fluid, Some((Fluid::Honey, 250)));
         assert_eq!(d.held.as_ref().unwrap().item, "minecraft:glass_bottle");
+    }
+
+    /// `ItemDrainBlockEntity.continueProcessing` keeps what `EmptyingRecipe.rollResults` gives,
+    /// its whole count, and nothing when it gives nothing.
+    #[test]
+    fn what_is_left_of_an_emptied_item_is_rolled() {
+        for (roll, left) in [(0.5, Some(4)), (0.51, None)] {
+            let recipes = vec![(
+                "a".to_owned(),
+                Emptying {
+                    fluid: Fluid::Honey,
+                    amount: 250,
+                    leftover: Some(Output {
+                        count: 4,
+                        chance: 0.5,
+                        ..Output::one("b")
+                    }),
+                },
+            )];
+            let mut d = Drain::default();
+            insert(&mut d, "a", 1, Dir::South, &recipes);
+            while tick(&mut d, &recipes, || roll) != Tick::Emptied {}
+            assert_eq!(d.fluid, Some((Fluid::Honey, 250)));
+            let held = d.held.map(|h| (h.item, h.count));
+            assert_eq!(held, left.map(|n| ("b".to_owned(), n)));
+        }
     }
 }

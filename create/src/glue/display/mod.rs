@@ -57,7 +57,7 @@ use create_engine::Block;
 use create_engine::block_use;
 use create_engine::display::{
     self, Board, BoardState, Config, Face, Lang, Link, NixieState, Reading, Shown, Source, Stats,
-    Target,
+    Target, Throughput,
 };
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
@@ -2560,15 +2560,15 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         .unwrap_or(0);
     let rows = target.map_or(0, |t| stats_of(lv, pos, target_pos, t).rows);
     let sources = available.iter().map(|a| a.offered(target)).collect();
-    let mut config = if link.source.is_some_and(|s| {
-        available
-            .get(source)
-            .is_some_and(|a| a.matches(s, link.addon_source.as_deref()))
-    }) {
-        link.config.clone()
-    } else {
-        Config::default()
-    };
+    // `getSourceConfig`, whichever source the link had.
+    let mut config = link.config.clone();
+    if let (Some(old), Some(now)) = (link.source, available.get(source))
+        && !now.matches(old, link.addon_source.as_deref())
+        && (old == Source::Addon || now.addon.is_some())
+    {
+        // An addon's modes have a key of their own.
+        config.mode = 0;
+    }
     let source_pos = source_of(lv, pos, facing);
     let station = summary::station_name(lv, source_pos);
     if available
@@ -2582,6 +2582,7 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         sources,
         source,
         config,
+        saved: Default::default(),
         target: match target {
             None => 0,
             Some(Target::Nixie) => 1,
@@ -2602,8 +2603,8 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     );
 }
 
-/// `DisplayLinkConfigurationPacket.applySettings`: a link given another source starts from the
-/// settings sent; the same source merges them; then the line, and the link refreshes
+/// `DisplayLinkConfigurationPacket.applySettings`: a link given another source starts from what
+/// that source has inputs for, the same source has it written over what it has; then the line, and the link refreshes
 /// (`updateGatheredData`). Only for a player near the link (`BlockEntityConfigurationPacket`).
 fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     let Some(s) = link_screen::Settings::decode(data) else {
@@ -2620,7 +2621,19 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
         return;
     };
     let available = available_sources(&lv, source_of(&lv, pos, facing));
-    let source = s.chosen().and_then(|c| c.among(&available));
+    let target = with_world(|w| {
+        w.dims[lv.dim]
+            .displays
+            .links
+            .get(&pos)
+            .map(|l| l.target(pos))
+    })
+    .flatten()
+    .and_then(|at| target_at(&lv, at));
+    let source = s
+        .chosen()
+        .and_then(|c| c.among(&available))
+        .map(|a| (a, a.offered(target)));
     let dim = lv.dim;
     let now = lv.game_time();
     with_world(|w| {
@@ -2629,28 +2642,16 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
             return;
         };
         l.target_line = s.line.max(0);
-        let same = l
-            .source
-            .is_some_and(|old| source.is_some_and(|a| a.matches(old, l.addon_source.as_deref())));
-        match source {
-            Some(a) if !same => {
+        let same = l.source.is_some_and(|old| {
+            (source.as_ref()).is_some_and(|(a, _)| a.matches(old, l.addon_source.as_deref()))
+        });
+        if let Some((a, offered)) = source {
+            if !same {
                 l.source = Some(a.source);
                 l.addon_source = a.addon.map(|src| src.id.to_owned());
-                l.config = s.config.clone();
+                l.config = Config::default();
             }
-            Some(_) => {
-                l.config.label = s.config.label.clone();
-                l.config.directional = s.config.directional;
-                l.config.mode = s.config.mode;
-                l.config.cycle = s.config.cycle;
-                l.config.format = s.config.format;
-                l.config.interval = s.config.interval;
-                l.config.filter.clone_from(&s.config.filter);
-                l.config.objective.clone_from(&s.config.objective);
-                l.config.name_column = s.config.name_column;
-                l.config.platform_column = s.config.platform_column;
-            }
-            None => {}
+            link_screen::save_values(&offered, &s.config, &mut l.config);
         }
         l.last = None;
         d.schedule(pos, now);
@@ -2966,6 +2967,7 @@ fn save_entities(dim: usize, chunk: [i32; 2], out: &mut crate::glue::entity_data
             if let Some(n) = config.name_column {
                 c.insert("NameColumn".into(), Tag::Int(n));
             }
+            keep_throughput(&mut c, &config.throughput);
             if let Some(n) = config.platform_column {
                 c.insert("PlatformColumn".into(), Tag::Int(n));
             }
@@ -3078,7 +3080,7 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
                         platform_column: c
                             .get(&"PlatformColumn".into())
                             .map(|_| int("PlatformColumn")),
-                        ..Config::default()
+                        throughput: throughput_of(c),
                     },
                     panels_of(&ints("LinkedGauges")),
                 );
@@ -3140,6 +3142,7 @@ pub(crate) fn printed_link(
             kept.insert(key.clone(), value.clone());
         }
     }
+    keep_throughput(&mut kept, &throughput_of(saved));
     Some(kept)
 }
 
@@ -3154,6 +3157,58 @@ const PRINTED_INTS: [&str; 9] = [
     "NameColumn",
     "PlatformColumn",
 ];
+
+/// `ItemThroughputDisplaySource`'s part of a link's settings (`Throughput`) as saved, carried and
+/// printed, put into `link`: its running rate goes on from there. Nothing before any item came.
+fn keep_throughput(link: &mut Compound, t: &Throughput) {
+    let Some(last) = t.last_received else {
+        return;
+    };
+    let rates = t.rates.iter().map(|r| Tag::Float(r.to_bits())).collect();
+    let mut c = Compound::from([
+        ("LastReceived".into(), Tag::Long(last)),
+        ("LastReceivedAmount".into(), Tag::Int(t.last_amount)),
+        ("PrevRates".into(), Tag::List(rates)),
+        ("Index".into(), Tag::Int(t.index)),
+        ("Inactive".into(), Tag::Byte(i8::from(t.inactive))),
+    ]);
+    if let Some(rate) = t.rate {
+        c.insert("Rate".into(), Tag::Float(rate.to_bits()));
+    }
+    link.insert(THROUGHPUT.into(), Tag::Compound(c));
+}
+
+const THROUGHPUT: &str = "Throughput";
+
+/// What [`keep_throughput`] put into `c`; none when it has none or its numbers are no rate's.
+fn throughput_of(c: &Compound) -> Throughput {
+    let Some(Tag::Compound(c)) = c.get(&THROUGHPUT.into()) else {
+        return Throughput::default();
+    };
+    let Some(Tag::Long(last)) = c.get(&"LastReceived".into()) else {
+        return Throughput::default();
+    };
+    let int = |k: &str| match c.get(&k.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let float = |t: &Tag| match t {
+        Tag::Float(bits) => Some(f32::from_bits(*bits)).filter(|f| f.is_finite()),
+        _ => None,
+    };
+    let rates: Option<Vec<f32>> = match c.get(&"PrevRates".into()) {
+        Some(Tag::List(l)) if l.len() == display::POOL_SIZE => l.iter().map(float).collect(),
+        _ => None,
+    };
+    Throughput {
+        last_received: Some(*last),
+        last_amount: int("LastReceivedAmount"),
+        rates: rates.unwrap_or_default(),
+        index: int("Index"),
+        rate: c.get(&"Rate".into()).and_then(float),
+        inactive: matches!(c.get(&"Inactive".into()), Some(Tag::Byte(1))),
+    }
+}
 
 /// A display link's joined gauges as saved and carried (`LinkedGauges`): each a position and a
 /// slot, 0 to 3.
@@ -3553,6 +3608,31 @@ mod tests {
         assert_eq!(entries[1], (named, 1));
     }
 
+    /// `saved` with `len` previous rates of `rate`.
+    fn broken(
+        saved: &crate::platform::Compound,
+        rate: f32,
+        len: usize,
+    ) -> crate::platform::Compound {
+        use super::*;
+        let mut saved = saved.clone();
+        let Some(Tag::Compound(t)) = saved.get_mut(&THROUGHPUT.into()) else {
+            panic!("{saved:?}");
+        };
+        t.insert(
+            "PrevRates".into(),
+            Tag::List(vec![Tag::Float(rate.to_bits()); len]),
+        );
+        saved
+    }
+
+    fn rates_less(config: &create_engine::display::Config) -> create_engine::display::Throughput {
+        create_engine::display::Throughput {
+            rates: Vec::new(),
+            ..config.throughput.clone()
+        }
+    }
+
     #[test]
     fn addon_display_source_and_target_exchange_lines() {
         use super::*;
@@ -3791,7 +3871,33 @@ mod tests {
                     assert_eq!(link.addon_source.as_deref(), Some("mymod:status"));
                     assert_eq!(link.target_offset, [2, 0, 0]);
 
-                    // A carried link keeps the addon source id too.
+                    // A carried link keeps the addon source id too, and every setting.
+                    let settings = Config {
+                        label: "label".into(),
+                        directional: 1,
+                        mode: 2,
+                        cycle: 3,
+                        start_time: Some(4),
+                        format: 5,
+                        collected: 6,
+                        interval: 7,
+                        filter: Some("filter".into()),
+                        objective: Some("deaths".into()),
+                        name_column: Some(8),
+                        platform_column: Some(9),
+                        throughput: Throughput {
+                            last_received: Some(10),
+                            last_amount: 11,
+                            rates: (0..10).map(|i| i as f32 - 1.0).collect(),
+                            index: 12,
+                            rate: Some(13.5),
+                            inactive: true,
+                        },
+                    };
+                    with_world(|w| {
+                        let l = w.dims[0].displays.links.get_mut(&link_pos).unwrap();
+                        l.config = settings.clone();
+                    });
                     let mut carried = crate::platform::Compound::new();
                     carried::carry_out(
                         &s.level(),
@@ -3815,6 +3921,34 @@ mod tests {
                     assert_eq!(link.source, Some(Source::Addon));
                     assert_eq!(link.addon_source.as_deref(), Some("mymod:status"));
                     assert_eq!(link.target_offset, [2, 0, 0]);
+                    assert_eq!(link.config, settings);
+
+                    // As saved and as printed.
+                    let mut out = crate::glue::entity_data::Entities::new();
+                    save_entities(0, [0, 0], &mut out);
+                    let mut tag = out.remove(&link_pos).unwrap();
+                    let Some(Tag::Compound(saved)) = tag.get(&LINK.into()).cloned() else {
+                        panic!("{tag:?}");
+                    };
+                    let turn = create_engine::printed::Turn::default();
+                    let printed = printed_link(&saved, turn).unwrap();
+                    for (link, want) in [
+                        (saved.clone(), settings.throughput.clone()),
+                        (printed, settings.throughput.clone()),
+                        // Rates that are no numbers are left out, with fewer than there are.
+                        (broken(&saved, f32::NAN, 10), rates_less(&settings)),
+                        (broken(&saved, 1.0, 9), rates_less(&settings)),
+                    ] {
+                        tag.insert(LINK.into(), Tag::Compound(link));
+                        load_entity(0, link_pos, create_engine::Block::DisplayLink, &tag);
+                        let now =
+                            with_world(|w| w.dims[0].displays.links[&link_pos].config.clone());
+                        let want = Config {
+                            throughput: want,
+                            ..settings.clone()
+                        };
+                        assert_eq!(now, Some(want));
+                    }
 
                     // A no-longer-registered source id is dropped with its settings.
                     with_world(|w| {
@@ -3978,6 +4112,15 @@ mod tests {
                     s.spectators.clear();
                     configure_from_client(&mut s, player, &answer.encode());
                     assert_eq!(mode(), Some(2));
+                    // Another source starts with what it has inputs for alone, and the first
+                    // starts over in turn.
+                    let config = || with_world(|w| w.dims[0].displays.links[&link].config.clone());
+                    for (source, label, mode) in [(1, "", 0), (0, "Mix", 2)] {
+                        answer.source = source;
+                        configure_from_client(&mut s, player, &answer.encode());
+                        let config = config().unwrap();
+                        assert_eq!((&*config.label, config.mode), (label, mode));
+                    }
                     bind(&mut s.level(), link, board, &bound);
 
                     let mut out = crate::glue::entity_data::Entities::new();

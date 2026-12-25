@@ -124,11 +124,24 @@ pub(crate) fn emptying(item: &str) -> Option<Emptying> {
     create_engine::drain::contents(item, &recipes)
 }
 
-/// How much of `fluid` filling `item` (`recipe_forms::asked`) takes and what it becomes
-/// (`GenericItemFilling.getRequiredAmountForItem`, `fillItem`).
+/// How much of `fluid` filling `item` takes by hand and what it becomes
+/// (`GenericItemFilling.getRequiredAmountForItem`, `fillItem`): `create:filling` recipes are the
+/// spout's alone (`FillingBySpout`).
 pub(crate) fn filling(item: &str, fluid: Fluid) -> Option<(u32, String)> {
-    let recipes = recipes::with(|r| r.filling.clone()).unwrap_or_default();
-    create_engine::spout::filling(item, fluid, &recipes)
+    let (need, out) = create_engine::spout::filling(item, fluid, &[])?;
+    Some((need, out?.item))
+}
+
+/// `GenericItemFilling.canItemBeFilled`: an empty bucket or a glass bottle.
+pub(crate) fn can_be_filled(item: &str) -> bool {
+    create_engine::spout::fillable(item, &[])
+}
+
+/// What is left of an item emptied by hand, its count and chance rolled
+/// (`EmptyingRecipe.rollResults`): None when nothing is.
+pub(crate) fn left_of(lv: &mut ServerLevel<'_>, e: &Emptying) -> Option<ItemStack> {
+    let (item, count) = e.leftover.as_ref()?.rolled(|| lv.random_float())?;
+    stack(lv, &item, count.into())
 }
 
 /// A stack of `count` of item `id`.
@@ -239,12 +252,6 @@ fn use_tank(
     emptying(&id).is_some() || can_be_filled(&asked)
 }
 
-/// `GenericItemFilling.canItemBeFilled`.
-fn can_be_filled(item: &str) -> bool {
-    recipes::with(|r| create_engine::spout::fillable(item, &r.filling))
-        .unwrap_or(item == "minecraft:bucket")
-}
-
 /// `ItemDrainBlock.useItemOn`: a block item passes; an item is emptied into the drain's tank
 /// whole when it fits (a survival player's swapped for what is left of it); one that could be
 /// emptied is used up all the same; otherwise the drain gives its held stack back.
@@ -276,9 +283,9 @@ fn use_drain(
             return true;
         }
         if !items::creative(&*lv.host, player) {
-            let left = e.leftover.as_deref().and_then(|l| stack(lv, l, 1));
+            let left = left_of(lv, &e);
             if held.count() <= 1 {
-                if !items::set_held(lv.host, player, hand, left) {
+                if !items::replace_held(lv.host, player, hand, left) {
                     return true;
                 }
             } else {
