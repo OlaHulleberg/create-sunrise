@@ -154,7 +154,7 @@ API, and remove it once the API has it and the port uses it.
   fall through. sunrise-org/sunrise#5076.
 - **A block's own landing and running particles** (`IBlockExtension.addLandingEffects`, `addRunningEffects`): no hook has them, so a
   sticker facing up gives its own particles, not slime's ([`StickerBlock.java:130`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/chassis/StickerBlock.java#L130)), and the
-  controller between crushing wheels has whatever its template gives.
+  controller between crushing wheels has whatever its template gives. sunrise-org/sunrise#1102, sunrise-org/sunrise#5543.
 - **Editing a body's motion at each downward block contact before restitution** (`restituteMovementAfterCollisions`):
   seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
   vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
