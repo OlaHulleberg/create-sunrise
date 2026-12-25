@@ -237,8 +237,8 @@ impl BlockPart for RedstoneBlock {
 
     /// `ControllerRailBlock.getStateForPlacement`: straight across the player's facing,
     /// backwards when facing a positive way. A rose quartz lamp is `powered` as placed
-    /// (`RoseQuartzLampBlock.getStateForPlacement`: `hasNeighborSignal`). A smart observer or threshold switch looks for
-    /// what it will watch once placed (`place_detectors`).
+    /// (`RoseQuartzLampBlock.getStateForPlacement`: `hasNeighborSignal`). A smart observer or threshold switch turns to
+    /// what it will watch, and again once placed (`place_detectors`) for what is not told here.
     fn state_for_placement(
         &self,
         level: crate::platform::LevelSide<'_>,
@@ -281,8 +281,7 @@ impl BlockPart for RedstoneBlock {
                 )?;
                 Some(Some(state))
             }
-            // The server selects the first adjacent inventory it can watch after placing.
-            Block::ContentObserver | Block::StockpileSwitch if server => {
+            Block::ContentObserver | Block::StockpileSwitch => {
                 let pos = [c.pos.x, c.pos.y, c.pos.z];
                 let ctx = create_engine::place::Context {
                     yaw,
@@ -291,21 +290,32 @@ impl BlockPart for RedstoneBlock {
                     clicked_face: Dir::ALL[c.face as usize],
                     operator: false,
                 };
-                PLACING.with_borrow_mut(|p| {
-                    p.push(Placing {
-                        dimension: event.dimension.key().id().to_owned(),
-                        pos,
-                        looking: create_engine::place::nearest_looking_directions(
-                            ctx,
-                            c.replace_clicked,
-                        ),
-                        nearest: create_engine::place::ordered_by_nearest(yaw, pitch)[0],
-                        horizontal: create_engine::place::horizontal_direction(yaw),
-                        sneaking,
-                        switch: block == Block::StockpileSwitch,
-                    })
-                });
-                None
+                let placing = Placing {
+                    dimension: event.dimension.key().id().to_owned(),
+                    pos,
+                    looking: create_engine::place::nearest_looking_directions(
+                        ctx,
+                        c.replace_clicked,
+                    ),
+                    nearest: create_engine::place::ordered_by_nearest(yaw, pitch)[0],
+                    horizontal: create_engine::place::horizontal_direction(yaw),
+                    sneaking,
+                    switch: block == Block::StockpileSwitch,
+                };
+                let (target, facing) =
+                    placing.toward(|at| detectors::detects_placing(level, at, !placing.switch));
+                let state = with_properties(
+                    level,
+                    event.state,
+                    &[
+                        ("target", target.name()),
+                        ("facing", crate::glue::kinetics::dir_name(facing)),
+                    ],
+                )?;
+                if server {
+                    PLACING.with_borrow_mut(|p| p.push(placing));
+                }
+                Some(Some(state))
             }
             _ => None,
         }
@@ -338,6 +348,19 @@ struct Placing {
     switch: bool,
 }
 
+impl Placing {
+    /// The `target` and `facing` it takes with something to watch where `detects` says.
+    fn toward(&self, detects: impl Fn([i32; 3]) -> bool) -> (create_engine::steam::Face, Dir) {
+        create_engine::observe::placement(
+            self.looking,
+            self.nearest,
+            self.horizontal,
+            self.sneaking,
+            |d| detects(offset(self.pos, d)),
+        )
+    }
+}
+
 thread_local! {
     static PLACING: RefCell<Vec<Placing>> = const { RefCell::new(Vec::new()) };
 }
@@ -349,8 +372,8 @@ pub(super) fn forget() {
 
 /// `SmartObserverBlock.getStateForPlacement` / `ThresholdSwitchBlock`'s for the detectors placed
 /// in `lv` since its last tick: the first side, the clicked one and then the nearest the
-/// placer's look first, with something to watch, and the facing (`target`, `facing`) set at once. The game's placement reads no
-/// item handlers, so it is set here, after placing.
+/// placer's look first, with something to watch. The placement did so already (`state_for_placement`),
+/// but for other mods' fluid handlers, which it can't read.
 pub(super) fn place_detectors(lv: &mut ServerLevel<'_>) {
     if PLACING.with_borrow(Vec::is_empty) {
         return;
@@ -374,17 +397,12 @@ pub(super) fn place_detectors(lv: &mut ServerLevel<'_>) {
         if block != want {
             continue;
         }
-        let found: Vec<Dir> = Dir::ALL
+        let found: Vec<[i32; 3]> = Dir::ALL
             .into_iter()
-            .filter(|&d| detectors::detects(lv, offset(p.pos, d), !p.switch))
+            .map(|d| offset(p.pos, d))
+            .filter(|&at| detectors::detects(lv, at, !p.switch))
             .collect();
-        let (target, facing) = create_engine::observe::placement(
-            p.looking,
-            p.nearest,
-            p.horizontal,
-            p.sneaking,
-            |d| found.contains(&d),
-        );
+        let (target, facing) = p.toward(|at| found.contains(&at));
         let Some(state) = lv.block_state(p.pos) else {
             continue;
         };
@@ -503,6 +521,7 @@ pub(in crate::glue) fn use_block(
     let mut lv = ServerLevel::new(host, &dimension)?;
     let pos = click.pos;
     let wrench = held.is_some_and(crate::glue::items::is_wrench_id);
+    let in_hand = click.stack.map(|s| s.item().name(&*lv.host));
     match block {
         Block::AnalogLever => detectors::lever_use_item_on(held).or_else(|| {
             detectors::use_lever(&mut lv, pos, back).then_some(InteractionResult::SuccessServer)
@@ -512,7 +531,7 @@ pub(in crate::glue) fn use_block(
             click,
             block == Block::StockpileSwitch,
             &info,
-            held,
+            in_hand.as_deref(),
             back,
             may_build,
         )

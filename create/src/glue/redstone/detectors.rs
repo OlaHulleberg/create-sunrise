@@ -93,7 +93,7 @@ pub(crate) fn use_lever(lv: &mut ServerLevel<'_>, pos: [i32; 3], back: bool) -> 
 
 /// A click on a smart observer or threshold switch: on its filter slot
 /// (`FilteredDetectorFilterSlot`, `FilteringBehaviour.onShortInteract`) the held stack becomes
-/// its filter (`filters::take_filter`), an empty hand clears it; elsewhere a switch opens its
+/// its filter (`filters::swap_filter`), an empty hand clears it; elsewhere a switch opens its
 /// screen (`switch_screen`). True when it was taken.
 pub(super) fn use_detector(
     lv: &mut ServerLevel<'_>,
@@ -123,31 +123,26 @@ pub(super) fn use_detector(
         crate::glue::aim(&*lv.host, player, click),
         crate::glue::items::wrench::engine_held(held),
     );
-    // `canShortInteract`: a deployer's wrench or arm does nothing, its click is still the slot's.
-    if on_slot == FilterClick::Keep && fake {
+    // `canShortInteract`: a wrench or an arm changes nothing, the click is still the slot's.
+    if on_slot == FilterClick::Keep {
         return true;
     }
     if crate::glue::items::is_wrench_opt(held) {
         return false;
     }
     if on_slot == FilterClick::Set {
-        // `FilteringBehaviour.onShortInteract`: the hand's stack becomes the filter (a filter
-        // item taken from it), the one it held goes back, with the frame sound.
-        let Some(filter) = filters::take_filter(lv.host, player, click.hand) else {
-            return true;
-        };
-        let dim = lv.dim;
-        let old = with_world(|w| w.dims[dim].detectors.set_filter(pos, filter));
-        let old = match old {
-            Some(Ok(old)) => {
-                persist::mark_pos_unsaved(dim, pos);
-                old
+        filters::swap_filter(lv, player, click.hand, pos, |lv, filter| {
+            let dim = lv.dim;
+            match with_world(|w| w.dims[dim].detectors.set_filter(pos, filter)) {
+                Some(Ok(old)) => {
+                    persist::mark_pos_unsaved(dim, pos);
+                    old
+                }
+                // No detector there: the filter taken goes back.
+                Some(Err(back)) => back,
+                None => None,
             }
-            // No detector there: the filter taken goes back.
-            Some(Err(back)) => back,
-            None => None,
-        };
-        filters::return_filter(lv, player, pos, old);
+        });
         return true;
     }
     // ThresholdSwitchBlock.useItemOn: SUCCESS, and the screen.
@@ -155,6 +150,37 @@ pub(super) fn use_detector(
         super::switch_screen::open(lv, player, pos);
     }
     switch
+}
+
+/// Whether an observer watches Create's `block` though it may be no item or fluid handler: a belt,
+/// depot, ejector, funnel or anything with a pipe behaviour.
+fn observed_block(block: Option<Block>) -> bool {
+    matches!(
+        block,
+        Some(
+            Block::Belt
+                | Block::Depot
+                | Block::WeightedEjector
+                | Block::AndesiteFunnel
+                | Block::BrassFunnel
+                | Block::AndesiteBeltFunnel
+                | Block::BrassBeltFunnel
+        )
+    ) || block.is_some_and(crate::glue::fluids::is_pipe)
+}
+
+/// [`detects`] while the block is being placed, but for other mods' fluid handlers, which no view
+/// of a level tells of there.
+pub(super) fn detects_placing(
+    level: &dyn crate::platform::LevelHost,
+    at: [i32; 3],
+    observer: bool,
+) -> bool {
+    let block = crate::glue::states::level_info_at(level, at).map(|(b, _)| b);
+    matches!(block, Some(Block::ItemVault))
+        || block.is_some_and(crate::glue::fluids::holds_fluids)
+        || observer && observed_block(block)
+        || level.block_entity(at).is_some() && level.has_item_capability(at, None) == Some(true)
 }
 
 /// Whether a smart observer (`observer`) or threshold switch placed beside `at` would look at it
@@ -167,20 +193,7 @@ pub(super) fn detects(lv: &mut ServerLevel<'_>, at: [i32; 3], observer: bool) ->
     {
         return true;
     }
-    if observer
-        && (matches!(
-            block,
-            Some(
-                Block::Belt
-                    | Block::Depot
-                    | Block::WeightedEjector
-                    | Block::AndesiteFunnel
-                    | Block::BrassFunnel
-                    | Block::AndesiteBeltFunnel
-                    | Block::BrassBeltFunnel
-            )
-        ) || crate::glue::fluids::pipe_inflows(lv, at).is_some())
-    {
+    if observer && observed_block(block) {
         return true;
     }
     lv.level

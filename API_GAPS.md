@@ -480,6 +480,11 @@ API, and remove it once the API has it and the port uses it.
   no way to move it as it is, while a write erases it. The port leaves it in its slot, so a basin, a millstone, or a chute
   that holds one waits until it is taken out, and a moving structure can't take it along. An opaque stack
   that can only be moved, stored and dropped would do. sunrise-org/sunrise#8473.
+- **Another mod's fluid handler while a block is placed**: in `BlockPart::state_for_placement` a level answers
+  `has_item_capability` but nothing for fluids. A smart observer or threshold switch set down beside a tank of another
+  mod turns to it a moment later (`place_detectors`), once the server may ask; beside items, and all of Create's own, it
+  is right at once. A `has_fluid_capability` beside the item one would do. Create uses: `Level.getCapability` in
+  `SmartObserverBlock.getStateForPlacement` ([`SmartObserverBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/smartObserver/SmartObserverBlock.java#L68)).
 
 ## Client
 

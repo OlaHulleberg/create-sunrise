@@ -71,8 +71,8 @@ use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::logistics::names;
 use crate::platform::{
-    BlockState, BlockUpdateFlags, Compound, HostBlockStates, Registrar, RegistrationContext,
-    StateConstraint, Tag,
+    BlockState, BlockUpdateFlags, ClientHost, Compound, HostBlockStates, PlayerRef, Registrar,
+    RegistrationContext, ServerHost, StateConstraint, Tag,
 };
 use create_engine::Block;
 use create_engine::parts::StateInfo;
@@ -93,12 +93,9 @@ pub(crate) fn empties_water(item: &str) -> bool {
     clicks::emptying(item).is_some_and(|e| e.fluid == Fluid::Water)
 }
 
-/// What a smart observer looking at the pipe-like block at `pos` sees of its flows
-/// (`FluidTransportBehaviour.getFlow`: each side's inbound, complete flow); None for a block
-/// with no pipe behaviour (pipes, encased, glass and smart pipes, valves and pumps have one).
-pub(crate) fn pipe_inflows(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Fluid>> {
-    let (block, _) = info_at(lv, pos)?;
-    if !matches!(
+/// Whether `block` has a pipe behaviour (`FluidTransportBehaviour`).
+pub(crate) fn is_pipe(block: Block) -> bool {
+    matches!(
         block,
         Block::FluidPipe
             | Block::EncasedFluidPipe
@@ -106,7 +103,28 @@ pub(crate) fn pipe_inflows(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Fl
             | Block::SmartFluidPipe
             | Block::FluidValve
             | Block::MechanicalPump
-    ) {
+    )
+}
+
+/// Whether Create's `block` is a fluid handler ([`fluid_handler_tanks`]).
+pub(crate) fn holds_fluids(block: Block) -> bool {
+    matches!(
+        block,
+        Block::FluidTank
+            | Block::CreativeFluidTank
+            | Block::Basin
+            | Block::Spout
+            | Block::ItemDrain
+            | Block::HosePulley
+            | Block::PortableFluidInterface
+    )
+}
+
+/// What a smart observer looking at the pipe-like block at `pos` sees of its flows
+/// (`FluidTransportBehaviour.getFlow`: each side's inbound, complete flow); None for a block
+/// with no pipe behaviour (pipes, encased, glass and smart pipes, valves and pumps have one).
+pub(crate) fn pipe_inflows(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Fluid>> {
+    if !is_pipe(info_at(lv, pos)?.0) {
         return None;
     }
     let flows = flows::provided(lv.dim, pos, lv.game_time());
@@ -210,6 +228,7 @@ pub struct Fluids;
 impl Subsystem for Fluids {
     fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {
         handler::relearn();
+        clicks::forget_told();
     }
 
     /// The steam engines' and whistles' jets (`engine::render_jets`).
@@ -404,9 +423,23 @@ impl Subsystem for Fluids {
         plumbing::tick(lv);
         rims::tick(lv);
         engine::tick(lv);
+        clicks::tell_level(lv);
+    }
+
+    fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        clicks::tell(host, &[player]);
+    }
+
+    fn server_message(&self, _: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+        let mine = channel == clicks::EMPTIED;
+        if mine {
+            clicks::from_server(data);
+        }
+        mine
     }
 
     fn client_reset(&self) {
+        clicks::client_reset();
         client::reset();
     }
 
@@ -447,6 +480,7 @@ impl Subsystem for Fluids {
         flows::reset();
         place::reset();
         rims::reset();
+        clicks::forget_told();
         drawn::reset();
         engine::reset();
     }

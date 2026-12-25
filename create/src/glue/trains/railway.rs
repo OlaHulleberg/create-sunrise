@@ -1571,25 +1571,11 @@ fn on_filter_slot(
         return FilterClick::Miss;
     }
     let held = click.stack.map(|s| s.item().name(host));
-    match filter_click(
+    filter_click(
         Some([0.5, 15.5 / 16.0, 0.5]),
         at,
         crate::glue::items::wrench::engine_held(held.as_deref()),
-    ) {
-        // `canShortInteract`: a player's wrench or mechanical arm is used on the block instead.
-        FilterClick::Keep if at.is_some() => FilterClick::Miss,
-        taken => taken,
-    }
-}
-
-/// The filter slot's click on the client: `ValueSettingsInputHandler` cancels it with SUCCESS.
-fn predict_observer(
-    host: &mut dyn crate::platform::ClientHost,
-    click: &BlockClick<'_>,
-) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
-    (on_filter_slot(&*host, player, click) != create_engine::board::FilterClick::Miss)
-        .then_some(InteractionResult::Success)
+    )
 }
 
 /// A track observer's part: the click on its filter slot.
@@ -1604,7 +1590,7 @@ impl BlockPart for Observer {
     ) -> Option<InteractionResult> {
         match host {
             crate::platform::HostSide::Server(host) => use_observer(host, event.click),
-            crate::platform::HostSide::Client(host) => predict_observer(host, event.click),
+            crate::platform::HostSide::Client(_) => None,
         }
     }
 
@@ -1615,7 +1601,7 @@ impl BlockPart for Observer {
     ) -> Option<InteractionResult> {
         match host {
             crate::platform::HostSide::Server(host) => use_observer(host, event.click),
-            crate::platform::HostSide::Client(host) => predict_observer(host, event.click),
+            crate::platform::HostSide::Client(_) => None,
         }
     }
 
@@ -1656,24 +1642,27 @@ pub(in crate::glue) fn use_observer(
     let pos = click.pos;
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
-    let Some(filter) = filters::take_filter(lv.host, player, click.hand) else {
-        return Some(InteractionResult::Fail);
-    };
-    let dim = lv.dim;
-    let old = with_world(|w| {
-        let d = &mut w.dims[dim];
-        w.railway
-            .set_observer_filtered(Place { dim, pos }, filter.is_some());
-        match filter {
-            Some(f) => d.observer_filters.insert(pos, f),
-            None => d.observer_filters.remove(&pos),
-        }
+    let set = filters::swap_filter(&mut lv, player, click.hand, pos, |lv, filter| {
+        let dim = lv.dim;
+        let old = with_world(|w| {
+            let d = &mut w.dims[dim];
+            w.railway
+                .set_observer_filtered(Place { dim, pos }, filter.is_some());
+            match filter {
+                Some(f) => d.observer_filters.insert(pos, f),
+                None => d.observer_filters.remove(&pos),
+            }
+        })
+        .flatten();
+        crate::glue::logistics::show_held_filter(lv, pos);
+        persist::mark_pos_unsaved(dim, pos);
+        old
+    });
+    Some(if set {
+        InteractionResult::Success
+    } else {
+        InteractionResult::Fail
     })
-    .flatten();
-    crate::glue::logistics::show_held_filter(&mut lv, pos);
-    persist::mark_pos_unsaved(dim, pos);
-    filters::return_filter(&mut lv, player, pos, old);
-    Some(InteractionResult::Success)
 }
 
 /// `TrackBlockEntity.read`, then `validateConnections`: the curves its data lists are kept by the

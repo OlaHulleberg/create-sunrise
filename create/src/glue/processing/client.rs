@@ -1157,47 +1157,6 @@ fn draw_crafter_grid(
     draw.pop();
 }
 
-/// Whether `click` on the processing block `block` lands on its filter slot and is the slot's
-/// (not a wrench's, an arm's or a clipboard's), which the client then takes as used.
-pub fn filter_slot_click(
-    host: &dyn ClientHost,
-    block: Block,
-    click: &crate::platform::BlockClick<'_>,
-) -> bool {
-    if !matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer) {
-        return false;
-    }
-    let Some(player) = host.player(click.player) else {
-        return false;
-    };
-    if !crate::glue::interaction::values::may_use_value_box(host, player) {
-        return false;
-    }
-    if click.stack.is_some_and(|s| {
-        let id = stacks::id(host, s);
-        matches!(id.as_str(), "create:mechanical_arm" | "create:clipboard")
-            || crate::glue::items::is_wrench_id(&id)
-    }) {
-        return false;
-    }
-    let Some(state) = host
-        .level(host.dimension())
-        .and_then(|l| l.block_state(host, click.pos))
-    else {
-        return false;
-    };
-    let Some((_, info)) = crate::glue::client_state(host, state) else {
-        return false;
-    };
-    let flipped = host
-        .block_state_string(state)
-        .is_some_and(|s| s.contains("flipped=true"));
-    let Some(face) = Dir::from_offset(click.hit.face) else {
-        return false;
-    };
-    super::filtering::hit(block, &info, flipped, click.pos, face, click.hit.point)
-}
-
 /// `FilteringRenderer` for the basin, upward saw and deployer: the filter (`logistics::FILTER_SHOWN`)
 /// in each slot, at half the value box's half scale for a flat item and its half scale for a
 /// block.

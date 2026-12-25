@@ -19,6 +19,7 @@ pub(crate) mod addon_settings;
 mod board;
 mod commands;
 mod crank;
+mod filter_slots;
 mod ghost;
 mod hover;
 mod hud;
@@ -91,13 +92,19 @@ impl Subsystem for Interaction {
                 if values::right_click(host, event) == Flow::Cancel {
                     return Flow::Cancel;
                 }
+                if filter_slots::taken(host, event.click) {
+                    *event.cancellation_result = crate::platform::InteractionResult::Success;
+                    return Flow::Cancel;
+                }
                 item_use_overrides::right_click(host, event)
             }
             HostSide::Client(host) => {
                 if board::right_click(host, event) == Flow::Cancel {
                     return Flow::Cancel;
                 }
-                if placement::takes_click(&*host, event.click) {
+                if filter_slots::client_hit(&*host, event.click)
+                    || placement::takes_click(&*host, event.click)
+                {
                     *event.cancellation_result = crate::platform::InteractionResult::Success;
                     return Flow::Cancel;
                 }

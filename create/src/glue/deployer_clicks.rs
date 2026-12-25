@@ -9,6 +9,7 @@ pub(super) const FAKE: u128 = create_engine::deployer::FAKE_UUID;
 pub(super) const POS: [i32; 3] = [0, 64, 0];
 const COAL: &str = "minecraft:coal";
 const WRENCH: &str = "create:wrench";
+const ARM: &str = "create:mechanical_arm";
 
 /// Runs `f` as the test `test` (its path) with the whole mod, a player and a deployer.
 pub(super) fn run(
@@ -18,7 +19,7 @@ pub(super) fn run(
     f: impl FnOnce(&mut TestServer),
 ) {
     isolated_assembly(test, || {
-        let (mut s, world) = TestServer::with_create(states, items);
+        let (mut s, world) = TestServer::with_create(states, &[items, &[ARM]].concat());
         with_test_world(world, || {
             s.join(PLAYER);
             let lv = s.level();
@@ -111,8 +112,8 @@ pub(super) fn coal(n: u32) -> Vec<(String, u32)> {
 }
 
 /// A filter slot of the block at [`POS`], on `face` at `slot`: a player's click sets it there
-/// only, a deployer's from anywhere on the face, a deployer's wrench leaves it, and no coal is
-/// spent.
+/// only, a deployer's from anywhere on the face, a wrench and a mechanical arm leave it, and no
+/// coal is spent.
 fn filter_slot(
     s: &mut TestServer,
     face: Dir,
@@ -131,6 +132,8 @@ fn filter_slot(
     let on = s.click(PLAYER, Some(&held), at(face, slot), uses);
     assert!(on.consumes_action() && filled(), "a player's click on it");
     assert_eq!(s.carried(PLAYER), coal(2));
+    keeps(s, at(face, slot));
+    assert!(filled(), "a player's wrench and arm");
     s.click(PLAYER, None, at(face, slot), uses);
     assert!(!filled(), "a player's empty hand");
     assert!(
@@ -145,6 +148,162 @@ fn filter_slot(
         assert!(s.click(FAKE, None, to, uses).consumes_action());
         assert!(!filled(), "a deployer's empty hand");
     }
+}
+
+/// A player's click with a wrench or a mechanical arm at `slot` ends there: neither the block nor
+/// the item is used.
+fn keeps(s: &mut TestServer, slot: ([i32; 3], Dir, [f64; 3])) {
+    for id in [WRENCH, ARM] {
+        let held = s.stack(id, 3);
+        assert!(
+            s.click(PLAYER, Some(&held), slot, &[]).consumes_action(),
+            "{id}"
+        );
+        assert_eq!(s.carried(PLAYER), [(id.to_owned(), 3)]);
+    }
+}
+
+/// `ValueSettingsInputHandler.onBlockActivated` cancels a click on a filter slot before
+/// `FilteringBehaviour.canShortInteract` refuses what is held, on every block with one.
+#[test]
+fn a_wrench_and_an_arm_do_nothing_on_a_filter_slot() {
+    const SAW: &str = "create:mechanical_saw[axis_along_first=true,facing=up,flipped=false]";
+    const FLIPPED: &str = "create:mechanical_saw[axis_along_first=true,facing=up,flipped=true]";
+    const PIPE: &str = "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]";
+    const CRATE: &str = "create:creative_crate";
+    const HATCH: &str = "create:item_hatch[facing=north,open=false,waterlogged=false]";
+    const CONTROLS: &str =
+        "create:contraption_controls[facing=south,open=false,virtual=false,waterlogged=false]";
+    const ROLLER: &str = "create:mechanical_roller[facing=south,waterlogged=false]";
+    const BASIN: &str = "create:basin[facing=down,open=false]";
+    const DEPLOYER: &str = "create:deployer[axis_along_first=false,facing=west]";
+    run(
+        "glue::deployer_clicks::a_wrench_and_an_arm_do_nothing_on_a_filter_slot",
+        &[
+            (SAW, 0),
+            (FLIPPED, 1),
+            (PIPE, 0),
+            (CRATE, 0),
+            (HATCH, 0),
+            (CONTROLS, 0),
+            (ROLLER, 0),
+            (BASIN, 0),
+            (DEPLOYER, 0),
+        ],
+        &[],
+        |s| {
+            let pipe = create_engine::fluids::smart_pipe_filter_slot(
+                create_engine::steam::Face::Floor,
+                Dir::North,
+            );
+            for (block, face, slot) in [
+                (SAW, Dir::Up, [11.0 / 16.0, 0.75, 0.5]),
+                (FLIPPED, Dir::Up, [5.0 / 16.0, 0.75, 0.5]),
+                (PIPE, Dir::Up, pipe.0),
+                (CRATE, Dir::Up, create_engine::decor::CRATE_SLOT),
+                (HATCH, Dir::South, [0.5, 0.197, 0.406]),
+                (
+                    CONTROLS,
+                    Dir::Up,
+                    create_engine::actors::controls_slot(Dir::South).0,
+                ),
+                (
+                    ROLLER,
+                    Dir::Up,
+                    create_engine::actors::roller_slot(Dir::South, true).0,
+                ),
+                (BASIN, Dir::South, [0.5, 0.75, 1.0]),
+                (DEPLOYER, Dir::Up, [10.0 / 16.0, 1.0, 0.5]),
+            ] {
+                place(s, POS, block);
+                keeps(s, at(face, slot));
+                // An arm in hand picks a basin and a deployer as its targets anywhere else.
+                if ![BASIN, DEPLOYER].contains(&block) {
+                    let held = s.stack(ARM, 3);
+                    let off = at(face, [0.03, 0.03, 0.97]);
+                    let used = s.click(PLAYER, Some(&held), off, &[]);
+                    assert!(!used.consumes_action(), "{block}");
+                }
+            }
+        },
+    );
+}
+
+/// `FilteringBehaviour.onShortInteract` gives the slot's filter item back before the hand is
+/// emptied: a deployer ends with an empty hand, not with the old filter to set again.
+#[test]
+fn a_filter_item_set_does_not_leave_the_old_one_in_the_hand() {
+    const OBSERVER: &str = "create:content_observer[facing=north,powered=false,target=wall]";
+    const FILTER: &str = "create:filter";
+    const ATTRIBUTES: &str = "create:attribute_filter";
+    run(
+        "glue::deployer_clicks::a_filter_item_set_does_not_leave_the_old_one_in_the_hand",
+        &[(OBSERVER, 0)],
+        &[],
+        |s| {
+            let old = s.stack(ATTRIBUTES, 1);
+            let new = s.stack(FILTER, 1);
+            let two = s.stack(FILTER, 2);
+            for uuid in [FAKE, PLAYER] {
+                place(s, POS, OBSERVER);
+                let slot = at(Dir::Up, create_engine::observe::filter_slot(Dir::Up));
+                s.click(uuid, Some(&old), slot, REDSTONE);
+                assert_eq!(s.carried(uuid), []);
+                s.click(uuid, Some(&new), slot, REDSTONE);
+                assert_eq!(s.carried(uuid), [(ATTRIBUTES.to_owned(), 1)]);
+                let player = crate::glue::player_of(s, uuid).unwrap();
+                let hand = crate::platform::Hand::Main;
+                assert_eq!(crate::glue::items::held(s, player, hand), None);
+                // One like it goes on the hand's stack.
+                s.empty(uuid);
+                s.click(uuid, Some(&two), slot, REDSTONE);
+                assert_eq!(s.carried(uuid), [(FILTER.to_owned(), 2)]);
+                clear(s, POS);
+                s.empty(uuid);
+            }
+        },
+    );
+}
+
+/// `SailBlock.useItemOn` answers a deployer as a player: a dye, shears and another sail.
+#[test]
+fn a_sail_s_dye_shears_and_neighbour() {
+    const SAIL: &str = "create:white_sail[facing=north]";
+    const RED: &str = "create:red_sail[facing=north]";
+    const FRAME: &str = "create:sail_frame[facing=north]";
+    run(
+        "glue::deployer_clicks::a_sail_s_dye_shears_and_neighbour",
+        &[(SAIL, 0), (RED, 0), (FRAME, 0)],
+        &["minecraft:red_dye", "minecraft:shears", "create:white_sail"],
+        |s| {
+            let sail = s.stack("create:white_sail", 1).item();
+            s.block_items.push((s.state(SAIL).block(), sail));
+            let uses: &[BlockUse] =
+                &[|h, state, c| crate::glue::decor::clicks::use_sail(h, state, c)];
+            for uuid in [PLAYER, FAKE] {
+                for (item, left, becomes) in [
+                    ("minecraft:red_dye", 2, RED),
+                    ("minecraft:shears", 2, FRAME),
+                ] {
+                    place(s, POS, SAIL);
+                    let held = s.stack(item, 2);
+                    let used = s.click(uuid, Some(&held), middle(Dir::North), uses);
+                    assert!(used.consumes_action(), "{uuid:x} {item}");
+                    assert_eq!(s.level().block_state(POS), Some(s.state(becomes)));
+                    assert_eq!(s.carried(uuid), [(item.to_owned(), left)]);
+                }
+                place(s, POS, SAIL);
+                let held = s.stack("create:white_sail", 2);
+                let to = at(Dir::North, [0.5, 0.95, 0.0]);
+                assert!(s.click(uuid, Some(&held), to, uses).consumes_action());
+                let above = [POS[0], POS[1] + 1, POS[2]];
+                assert_eq!(s.level().block_state(above), Some(s.state(SAIL)));
+                assert_eq!(s.carried(uuid), [("create:white_sail".to_owned(), 1)]);
+                clear(s, above);
+                clear(s, POS);
+            }
+        },
+    );
 }
 
 const LOGISTICS: &[BlockUse] = &[crate::glue::logistics::use_block];

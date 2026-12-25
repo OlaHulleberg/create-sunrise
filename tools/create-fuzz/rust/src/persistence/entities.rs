@@ -156,7 +156,7 @@ pub fn deployer_of(c: &Compound) -> Option<create_engine::deployer::Deployer> {
         fist_bump: false,
         activated: false,
         initialized: false,
-        yaw: 0.0,
+        look: create_engine::deployer::Look::default(),
         owner: match c.get("Owner") {
             Some(Tag::IntArray(v)) if v.len() == 4 => Some(
                 v.iter()

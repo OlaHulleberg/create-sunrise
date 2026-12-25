@@ -45,7 +45,7 @@ mod grid_stacks;
 #[cfg(test)]
 mod journal_tests;
 pub(crate) use fan::flow_limit_from;
-mod filtering;
+pub(crate) mod filtering;
 mod fist;
 pub(crate) mod fx;
 mod millstone;
@@ -1049,14 +1049,13 @@ impl Subsystem for Processing {
                     .and_then(|state| super::client_state(&*host, state));
                 let block = shown.map(|(block, _)| block);
                 if let Some((block, info)) = shown
-                    && (client::filter_slot_click(&*host, block, click)
-                        || predict_machine(&*host, block, &info, click).is_some())
+                    && predict_machine(&*host, block, &info, click).is_some()
                 {
                     *event.cancellation_result = crate::platform::InteractionResult::Success;
                     return crate::platform::Flow::Cancel;
                 }
                 if let Some(block) = block
-                    && passes_item_use(&*host, block, click.stack)
+                    && passes_item_use(block, click.stack)
                 {
                     *event.use_block = crate::platform::TriState::False;
                 }
@@ -1066,7 +1065,7 @@ impl Subsystem for Processing {
     }
 }
 
-/// `useItemOn` of the deployer, the saw and the blaze burners on the client: a click on a
+/// `useItemOn` of the basin, the deployer, the saw and the blaze burners on the client: a click on a
 /// deployer's front half is its own, a burner answers from what it shows.
 fn predict_machine(
     host: &dyn ClientHost,
@@ -1080,6 +1079,11 @@ fn predict_machine(
     }
     let pos = click.pos;
     match block {
+        // `BasinBlock.useItemOn`: an empty hand, or an item that gives or takes a fluid.
+        Block::Basin => click
+            .stack
+            .is_none_or(|s| crate::glue::fluids::clicks::client_takes(host, s))
+            .then_some(create_engine::block_use::Answer::Success),
         Block::Deployer => {
             let wrench = crate::glue::items::is_wrench_stack(host, click.stack);
             let point = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]) - 0.5);
@@ -1133,26 +1137,11 @@ impl BlockPart for ToolboxPart {
     }
 }
 
-/// Whether a click with `stack` on `block` passes to the item's own use (a block placed against
-/// it), the block taking no part: `PASS_TO_DEFAULT_BLOCK_INTERACTION` and no `useWithoutItem`.
+/// Whether a click with `stack` that `block` did not take passes to the item's own use (a block
+/// placed against it), the block taking no part: `PASS_TO_DEFAULT_BLOCK_INTERACTION` and no `useWithoutItem`.
 /// These blocks are templated on the barrel for their slots, whose own use would take the click.
-fn passes_item_use(
-    host: &dyn crate::platform::Host,
-    block: Block,
-    stack: Option<&crate::platform::ItemStack>,
-) -> bool {
-    let Some(stack) = stack else {
-        return false;
-    };
-    match block {
-        Block::Millstone => true,
-        // `BasinBlock.useItemOn`: what isn't a fluid container (only buckets here).
-        Block::Basin => {
-            let id = stacks::id(host, stack);
-            id != "minecraft:bucket" && create_engine::tank::Fluid::of_bucket(&id).is_none()
-        }
-        _ => false,
-    }
+fn passes_item_use(block: Block, stack: Option<&crate::platform::ItemStack>) -> bool {
+    stack.is_some() && matches!(block, Block::Millstone | Block::Basin)
 }
 
 /// After logistics' block-entity walk: what the machines' turns leave for their clients (the
@@ -1426,7 +1415,7 @@ fn use_block(
         *event.cancellation_result = crate::platform::InteractionResult::Success;
         return crate::platform::Flow::Cancel;
     }
-    if passes_item_use(&*lv.host, block, click.stack) {
+    if passes_item_use(block, click.stack) {
         *event.use_block = crate::platform::TriState::False;
     }
     crate::platform::Flow::Continue

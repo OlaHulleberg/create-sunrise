@@ -100,9 +100,9 @@ pub struct Deployer {
     /// `owner`: the player who placed it (`DeployerBlock.setPlacedBy`). Its fake player acts as
     /// [`FAKE_UUID`] all the same (`API_GAPS.md`).
     pub owner: Option<u128>,
-    /// The fake player's yaw, set before each use as Create's `setYRot` (not saved): [`yaw`], or
-    /// [`riding_yaw`] on a contraption.
-    pub yaw: f32,
+    /// How its fake player looks and clicks, set before each use (not saved): [`Look::standing`],
+    /// or [`Look::riding`] on a contraption.
+    pub look: Look,
 }
 
 /// `DeployerFakePlayer`'s fallback profile, `9e2faded-cafe-4ec2-c314-dad129ae971d`.
@@ -138,11 +138,22 @@ impl Deployer {
     /// `Inventory.placeItemBackInInventory` for the fake player: `s` goes onto the held stack or
     /// one in the inventory of the same item with room (the hand first), then into the first free
     /// slot (the hand's when it is empty); `max` is its stack size. What finds no room.
-    pub fn place_back(&mut self, mut s: Stack, max: u8) -> Option<Stack> {
+    pub fn place_back(&mut self, s: Stack, max: u8) -> Option<Stack> {
+        self.place(s, max, true)
+    }
+
+    /// `s`, which the fake player ended a use with outside its hand, into the slots past it: an
+    /// empty hand stays empty. What finds no room.
+    pub fn place_beside_hand(&mut self, s: Stack, max: u8) -> Option<Stack> {
+        self.place(s, max, false)
+    }
+
+    fn place(&mut self, mut s: Stack, max: u8, hand: bool) -> Option<Stack> {
         let same = |a: &Stack, b: &Stack| {
             a.item == b.item && a.damage == b.damage && a.components == b.components
         };
-        if let Some(mut h) = self.held_stack()
+        if hand
+            && let Some(mut h) = self.held_stack()
             && same(&h, &s)
             && h.count < max
         {
@@ -165,7 +176,7 @@ impl Deployer {
             let n = s.count.min(max);
             let mut part = s.clone();
             part.count = n;
-            if self.held.is_none() {
+            if hand && self.held.is_none() {
                 self.set_held(Some(part));
             } else {
                 let Some(free) =
@@ -750,25 +761,81 @@ fn yaw_from_vector(v: [f64; 3]) -> f32 {
     ((270.0 + v[2].atan2(v[0]).to_degrees()) as f32).rem_euclid(360.0)
 }
 
-/// The yaw of a riding deployer's fake player (`DeployerMovementBehaviour.activate`): its facing
-/// turned with the contraption (`turns`, `context.rotation`), or, when that is within a degree of
-/// straight up or down, its carrier's `initial` turned with the contraption.
-pub fn riding_yaw(facing: Dir, turns: &crate::actors::Turns, carrier: Carrier) -> f32 {
-    use crate::actors::turn_all;
-    let v = turn_all(facing.offset().map(f64::from), turns);
-    let x_rot = v[1].clamp(-1.0, 1.0).acos().to_degrees() - 90.0;
-    let look = if x_rot.abs() > 89.0 {
-        turn_all(carrier.initial(), turns)
-    } else {
-        v
-    };
-    yaw_from_vector(look)
-}
-
 /// The face the fake player clicks: the ray starts and ends inside the block it reaches, so
 /// the hit (or the miss, `Direction.getNearest(from - to)`) faces back toward the deployer.
 pub fn clicked_face(facing: Dir) -> Dir {
     facing.opposite()
+}
+
+/// `Direction.getNearest`.
+fn nearest(v: [f64; 3]) -> Dir {
+    let along = |d: Dir| -> f64 { (0..3).map(|i| v[i] * f64::from(d.offset()[i])).sum() };
+    Dir::ALL
+        .into_iter()
+        .reduce(|best, d| if along(d) > along(best) { d } else { best })
+        .unwrap_or(Dir::North)
+}
+
+/// How a deployer's fake player looks and where its click lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// `setYRot`.
+    pub yaw: f32,
+    /// `setXRot`.
+    pub pitch: f32,
+    /// `extensionVector` where it is not the way the deployer points: the level look of one
+    /// riding up or down.
+    level: Option<[f64; 3]>,
+}
+
+impl Look {
+    /// `DeployerBlockEntity.activate`'s: `Direction.toYRot`, and straight up or down.
+    pub fn standing(facing: Dir) -> Look {
+        Look {
+            yaw: yaw(facing),
+            pitch: -90.0 * facing.offset()[1] as f32,
+            level: None,
+        }
+    }
+
+    /// `DeployerMovementBehaviour.activate`'s: the facing turned with the contraption (`turns`,
+    /// `context.rotation`), or, when that is within a degree of straight up or down, the carrier's
+    /// `initial` turned with the contraption, which the click then goes along too.
+    pub fn riding(facing: Dir, turns: &crate::actors::Turns, carrier: Carrier) -> Look {
+        use crate::actors::turn_all;
+        let v = turn_all(facing.offset().map(f64::from), turns);
+        let pitch = v[1].clamp(-1.0, 1.0).acos().to_degrees() - 90.0;
+        let level = (pitch.abs() > 89.0).then(|| turn_all(carrier.initial(), turns));
+        Look {
+            yaw: yaw_from_vector(level.unwrap_or(v)),
+            pitch: pitch as f32,
+            level,
+        }
+    }
+
+    /// The face the fake player of a deployer facing `facing` clicks: [`clicked_face`], or the one
+    /// facing back along the level look.
+    pub fn face(&self, facing: Dir) -> Dir {
+        match self.level {
+            Some(v) => nearest(v.map(|x| -x)),
+            None => clicked_face(facing),
+        }
+    }
+
+    /// The point clicked by the deployer at `pos` facing `facing`: the middle of that face. A
+    /// level ray's miss ends beside the deployer, two above or below the block; the game takes
+    /// only a hit on the block, so it is the block's nearest point to that.
+    pub fn point(&self, pos: [i32; 3], facing: Dir) -> [f64; 3] {
+        let o = facing.offset().map(f64::from);
+        std::array::from_fn(|i| {
+            let at = f64::from(pos[i]) + 0.5;
+            let block = at + 2.0 * o[i];
+            match self.level {
+                Some(v) => (at + v[i] * (5.0 / 2.0 - 1.0 / 64.0)).clamp(block - 0.5, block + 0.5),
+                None => block - o[i] / 2.0,
+            }
+        })
+    }
 }
 
 /// `RaycastHelper.rayTraceRange(player, 10)` of the deployer's fake player clicking `face` of the
@@ -1185,6 +1252,13 @@ mod tests {
         let mut e = Deployer::default();
         e.place_back(st("minecraft:dirt", 1), 64);
         assert_eq!(e.held, Some(("minecraft:dirt".into(), 1)));
+        // What a use left past the hand stays there: a filter swapped out of a slot.
+        let mut f = Deployer::default();
+        f.place_beside_hand(st("create:filter", 1), 64);
+        assert_eq!(
+            (f.held, f.inventory),
+            (None, vec![(1, st("create:filter", 1))])
+        );
         // The scan: all but the held stack, which its filter lets through.
         let moved = d.sort_inventory(0, true);
         assert_eq!(moved, [st("minecraft:cobblestone", 3)]);
@@ -1553,6 +1627,34 @@ mod tests {
         pub fn yaw_from_vector(v: [f64; 3]) -> f64 {
             (3.0 * std::f64::consts::PI / 2.0 + v[2].atan2(v[0])) / std::f64::consts::PI * 180.0
         }
+    }
+
+    fn riding_yaw(facing: Dir, turns: &crate::actors::Turns, carrier: Carrier) -> f32 {
+        Look::riding(facing, turns, carrier).yaw
+    }
+
+    /// `DeployerMovementBehaviour.activate`, `activateInner`: riding up or down, the click goes
+    /// along the level look two above or below the block, so it is on the side facing back.
+    #[test]
+    fn a_riding_deployer_facing_down_clicks_a_side() {
+        use crate::actors::one_turn;
+        use crate::kinetics::Axis;
+        let pos = [4, 70, 4];
+        for (deg, back) in [(0.0, Dir::North), (90.0, Dir::West), (180.0, Dir::South)] {
+            let look = Look::riding(Dir::Down, &one_turn(Axis::Y, deg), Carrier::Controlled);
+            assert_eq!((look.face(Dir::Down), look.pitch), (back, 90.0));
+            let at = look.point(pos, Dir::Down);
+            assert_eq!(at[1], 69.0, "{at:?}");
+            let up = Look::riding(Dir::Up, &one_turn(Axis::Y, deg), Carrier::Controlled);
+            assert_eq!((up.face(Dir::Up), up.pitch), (back, -90.0));
+            assert_eq!(up.point(pos, Dir::Up)[1], 72.0);
+        }
+        let standing = Look::standing(Dir::Down);
+        assert_eq!(standing.face(Dir::Down), Dir::Up);
+        assert_eq!(standing.point(pos, Dir::Down), [4.5, 69.0, 4.5]);
+        let ahead = Look::riding(Dir::East, &one_turn(Axis::Z, 30.0), Carrier::Controlled);
+        assert_eq!(ahead.face(Dir::East), Dir::West);
+        assert!((ahead.pitch.abs() - 30.0).abs() < 1e-3, "{}", ahead.pitch);
     }
 
     fn same_yaw(a: f32, b: f64) -> bool {

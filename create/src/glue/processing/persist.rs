@@ -840,7 +840,7 @@ pub(crate) fn deployers_from_nbt(data: &Compound) -> Vec<([i32; 3], deployer::De
                         ),
                         _ => None,
                     },
-                    yaw: 0.0,
+                    look: create_engine::deployer::Look::default(),
                 },
             ))
         })

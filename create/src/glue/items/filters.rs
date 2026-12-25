@@ -32,7 +32,9 @@ use super::super::processing::recipes::{self, Recipes};
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::filter_screen;
-use super::{creative, custom, give_back, held, set_custom, set_held, set_slot, slot_stack};
+use super::{
+    creative, custom, give_back, held, set_custom, set_held, set_slot, shrink_held, slot_stack,
+};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -708,35 +710,41 @@ impl Passes for Detector<'_> {
     }
 }
 
-/// `FilteringBehaviour.onShortInteract`'s hand: what the slot is set to (None: the hand is
-/// empty), a filter item taken from the hand outside creative. The outer None: the hand
-/// refused the filter item's removal, and the click does nothing.
-pub(crate) fn take_filter(
-    host: &mut dyn ServerHost,
+/// `FilteringBehaviour.onShortInteract` once it may: `set` puts the stack in `hand` (None: empty)
+/// in the slot at `pos` and says what it held. A filter item leaves the hand outside creative; the
+/// one the slot held goes back first, so not where the new one was, unless the two are alike.
+/// False when the hand refused the filter item's removal: the click then does nothing.
+pub(crate) fn swap_filter(
+    lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     hand: Hand,
-) -> Option<Option<Filter>> {
-    let Some(stack) = held(&*host, player, hand) else {
-        return Some(None);
-    };
-    let f = filter_of(&*host, &stack);
-    if f.is_filter_item()
-        && !creative(&*host, player)
-        && !set_held(host, player, hand, stack.shrink(1))
-    {
-        return None;
+    pos: [i32; 3],
+    set: impl FnOnce(&mut ServerLevel<'_>, Option<Filter>) -> Option<Filter>,
+) -> bool {
+    let stack = held(&*lv.host, player, hand);
+    let filter = stack.as_ref().map(|s| filter_of(&*lv.host, s));
+    let taken = stack.filter(|_| {
+        filter.as_ref().is_some_and(Filter::is_filter_item) && !creative(&*lv.host, player)
+    });
+    if taken.is_some() && !shrink_held(lv.host, player, hand, 1) {
+        return false;
     }
-    Some(Some(f))
+    let old = set(lv, filter);
+    // The hand is full while the old one looks for its place.
+    let full = old.as_ref().is_some_and(Filter::is_filter_item)
+        && taken
+            .filter(|s| s.count() == 1)
+            .is_some_and(|s| set_held(lv.host, player, hand, Some(s)));
+    return_filter(lv, player, pos, old);
+    if full && !shrink_held(lv.host, player, hand, 1) {
+        crate::create_log!("[create] a filter set by hand stayed in the hand");
+    }
+    true
 }
 
 /// The filter the slot held before, given back when it was a filter item (in creative only
 /// when the inventory has none like it), and the frame sound.
-pub(crate) fn return_filter(
-    lv: &mut ServerLevel<'_>,
-    player: PlayerRef,
-    pos: [i32; 3],
-    old: Option<Filter>,
-) {
+fn return_filter(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], old: Option<Filter>) {
     if let Some(stack) = old
         .filter(Filter::is_filter_item)
         .and_then(|f| filter_stack(&*lv.host, &f))

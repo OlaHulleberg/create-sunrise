@@ -556,10 +556,7 @@ impl Subsystem for Logistics {
         ) {
             *event.use_block = crate::platform::TriState::False;
         }
-        match host {
-            crate::platform::HostSide::Client(host) => client::predict_click(host, event),
-            crate::platform::HostSide::Server(_) => crate::platform::Flow::Continue,
-        }
+        crate::platform::Flow::Continue
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {

@@ -482,53 +482,6 @@ pub fn animated(
     }
 }
 
-/// A click on a filter slot (`ValueSettingsInputHandler` cancels it on both sides), so the other
-/// hand is not used after it.
-pub fn predict_click(
-    host: &mut dyn ClientHost,
-    event: &mut crate::platform::RightClickBlockEvent<'_>,
-) -> crate::platform::Flow {
-    let click = event.click;
-    let Some(player) = host.player(click.player) else {
-        return crate::platform::Flow::Continue;
-    };
-    if crate::glue::items::sneaking(&*host, player) {
-        return crate::platform::Flow::Continue;
-    }
-    let Some(state) = host
-        .level(host.dimension())
-        .and_then(|l| l.block_state(&*host, click.pos))
-    else {
-        return crate::platform::Flow::Continue;
-    };
-    let Some((block, info)) = crate::glue::client_state(&*host, state) else {
-        return crate::platform::Flow::Continue;
-    };
-    if filter_slot_hit(block, &info, click)
-        && click
-            .stack
-            .is_none_or(|s| s.item().name(&*host) != "create:clipboard")
-    {
-        *event.cancellation_result = crate::platform::InteractionResult::Success;
-        return crate::platform::Flow::Cancel;
-    }
-    crate::platform::Flow::Continue
-}
-
-/// Whether `click` lands on a filter slot of the logistics block `block` (a brass funnel's, a
-/// smart chute's, a brass tunnel's side's).
-fn filter_slot_hit(
-    block: Block,
-    info: &create_engine::parts::StateInfo,
-    click: &crate::platform::BlockClick<'_>,
-) -> bool {
-    let Some(side) = Dir::from_offset(click.hit.face) else {
-        return false;
-    };
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(click.pos[i]));
-    filter_slot(block, info, side).is_some_and(|s| create_engine::board::hits_box(s, local))
-}
-
 /// The centre of the filter slot on side `side` of the logistics block `block` (a brass
 /// funnel's, a smart chute's, a brass tunnel side's), if it has one there.
 pub(crate) fn filter_slot(

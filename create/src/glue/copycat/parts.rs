@@ -372,11 +372,12 @@ impl BlockPart for CopycatBlock {
     }
 }
 
-/// The material of the server's copycat at `pos` in `player`'s level (`CopycatBlock.getMaterial`).
+/// The material of the server's copycat at `pos` in the level of `player`, a deployer's fake one
+/// too (`CopycatBlock.getMaterial`).
 fn server_material(host: &mut dyn ServerHost, player: u32, pos: [i32; 3]) -> Option<String> {
-    let uuid = host.entity(player)?.uuid(host)?;
-    let dimension = host.player(uuid)?.dimension(&*host)?;
-    material_at(host, &dimension.to_string(), pos)
+    let level = host.entity(player)?.level(&*host)?;
+    let dimension = level.dimension().id(&*host)?.to_owned();
+    material_at(host, &dimension, pos)
 }
 
 /// The material of the server's copycat at `pos` in the dimension named (`CopycatBlock.getMaterial`).
@@ -834,6 +835,34 @@ pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submi
 #[cfg(test)]
 mod tests {
     use super::uv_rectangle;
+
+    /// `CopycatBlock.canHarvestBlock` asks the material whoever digs, a deployer too.
+    #[test]
+    fn a_deployer_s_dig_finds_the_material() {
+        use crate::glue::deployer_clicks::{FAKE, PLAYER, POS, run};
+        run(
+            "glue::copycat::parts::tests::a_deployer_s_dig_finds_the_material",
+            &[("minecraft:obsidian", 0)],
+            &[],
+            |s| {
+                let material = Some(s.state("minecraft:obsidian"));
+                super::with(0, |d| {
+                    let copycat = super::super::Copycat {
+                        material,
+                        item: None,
+                    };
+                    d.copycats.insert(POS, copycat);
+                });
+                let lv = s.level();
+                let fake = lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+                let player = crate::glue::player_of(s, PLAYER).unwrap();
+                for digger in [player, fake] {
+                    let found = super::server_material(s, digger.entity().id(), POS);
+                    assert_eq!(found.as_deref(), Some("minecraft:obsidian"));
+                }
+            },
+        );
+    }
 
     #[test]
     fn a_baked_quad_s_uvs_become_quad_s_rectangle() {
