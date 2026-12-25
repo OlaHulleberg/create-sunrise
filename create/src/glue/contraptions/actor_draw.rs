@@ -736,24 +736,37 @@ fn draw_gantry_cogs(
 /// Each interface chases half its stationary interface's reach while the structure is stopped at
 /// one, and 0 once it has none (`PortableStorageInterfaceMovement.findInterface`, `reset`).
 pub(super) fn show_actors(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, carried: &Carried) {
+    show_parts(lv, anchor, &[carried]);
+}
+
+/// [`show_actors`] of an anchor's structures that stall apart, a clock's hands.
+pub(super) fn show_parts(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, parts: &[&Carried]) {
     let anchor = anchor.into();
     let key = anchor.key;
     let dim = lv.dim;
     let now = lv.game_time();
-    if carried.actors.is_empty() && carried.controls.is_empty() {
+    if parts
+        .iter()
+        .all(|c| c.actors.is_empty() && c.controls.is_empty())
+    {
         return;
     }
     let mut sent = SENT
         .with_borrow_mut(|m| m.remove(&(dim, key)))
         .unwrap_or_default();
-    let mut c = switched_rows(dim, key, carried);
-    c.insert("S".into(), Tag::Byte(i8::from(carried.stalled)));
+    let mut c = switched_rows(dim, key, parts);
+    let stalled = parts.iter().all(|c| c.stalled);
+    c.insert("S".into(), Tag::Byte(i8::from(stalled)));
+    if !stalled && parts.iter().any(|c| c.stalled) {
+        let held = parts.iter().filter(|c| c.stalled).flat_map(|c| &c.actors);
+        let held = held.flat_map(|a| a.local).collect();
+        c.insert("Held".into(), Tag::IntArray(held));
+    }
     let mut chases = Vec::new();
-    for a in carried
-        .actors
+    let actors = parts
         .iter()
-        .filter(|a| matches!(a.kind, Kind::Interface { .. }))
-    {
+        .flat_map(|c| c.actors.iter().map(|a| (c.stalled, a)));
+    for (stalled, a) in actors.filter(|(_, a)| matches!(a.kind, Kind::Interface { .. })) {
         let (mut value, target, since, from) = sent
             .chase
             .get(&a.local)
@@ -761,7 +774,7 @@ pub(super) fn show_actors(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, c
             .unwrap_or((0.0, 0.0, now, 0.0));
         // `tickChaser`: 0.25 a tick towards its target.
         value = approach(value, target, 0.25);
-        let still = carried.stalled || a.motion.iter().all(|v| *v == 0.0);
+        let still = stalled || a.motion.iter().all(|v| *v == 0.0);
         let new_target = match a.interface.working {
             None => 0.0,
             Some(at) if still => with_world_distance(dim, at).map_or(target, |d| d / 2.0),
@@ -792,15 +805,15 @@ pub(super) fn show_actors(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, c
     SENT.with_borrow_mut(|m| m.insert((dim, key), sent));
 }
 
-/// Which of the actors and contraption controls of `carried` are off, and which of its deployers
+/// Which of the actors and contraption controls of `parts` are off, and which of its deployers
 /// punch, as [`view_of`] reads them.
-fn switched_rows(dim: usize, key: [i32; 3], carried: &Carried) -> Compound {
+fn switched_rows(dim: usize, key: [i32; 3], parts: &[&Carried]) -> Compound {
     let mut c = Compound::new();
     let locals = |f: &dyn Fn(&actors::Actor) -> bool| {
         Tag::IntArray(
-            carried
-                .actors
+            parts
                 .iter()
+                .flat_map(|c| &c.actors)
                 .filter(|a| f(a))
                 .flat_map(|a| a.local)
                 .collect(),
@@ -810,11 +823,11 @@ fn switched_rows(dim: usize, key: [i32; 3], carried: &Carried) -> Compound {
     c.insert(
         "CtlOff".into(),
         Tag::IntArray(
-            carried
-                .controls
+            parts
                 .iter()
-                .filter(|c| actors::stays_disabled(&carried.disabled, &c.1.filter))
-                .flat_map(|c| c.0)
+                .flat_map(|p| p.controls.iter().map(|c| (&p.disabled, c)))
+                .filter(|(off, c)| actors::stays_disabled(off, &c.1.filter))
+                .flat_map(|(_, c)| c.0)
                 .collect(),
         ),
     );
@@ -828,7 +841,7 @@ fn switched_rows(dim: usize, key: [i32; 3], carried: &Carried) -> Compound {
 /// What the clients drawing carriage `key` are told of its actors, beside its blocks: how
 /// they are switched. How it moves and stalls they know from the train.
 pub(crate) fn carriage_rows(dim: usize, key: [i32; 3], carried: &Carried) -> (&'static str, Tag) {
-    (ACTORS, Tag::Compound(switched_rows(dim, key, carried)))
+    (ACTORS, Tag::Compound(switched_rows(dim, key, &[carried])))
 }
 
 /// The structure of `anchor` is gone: its actors' state with it.
@@ -860,6 +873,8 @@ fn approach(value: f32, target: f32, step: f32) -> f32 {
 #[derive(Clone, Debug, Default)]
 pub struct View {
     stalled: bool,
+    /// Those of a clock's hand that is held while the other turns.
+    held: Vec<[i32; 3]>,
     off: Vec<[i32; 3]>,
     punch: Vec<[i32; 3]>,
     /// Each interface's chase: its block, the value it started from, its target and since when.
@@ -913,6 +928,7 @@ fn view_of(c: &Compound) -> View {
     };
     View {
         stalled: matches!(c.get(&"S".into()), Some(Tag::Byte(1))),
+        held: locals(c, "Held"),
         off: locals(c, "Off"),
         punch: locals(c, "Punch"),
         chases,
@@ -1368,7 +1384,7 @@ pub fn draw_moving(
         ),
     };
     let disabled = view.off.contains(&local);
-    let stalled = view.stalled;
+    let stalled = view.stalled || view.held.contains(&local);
     let mut d = Doing {
         punch: view.punch.contains(&local),
         lit: true,

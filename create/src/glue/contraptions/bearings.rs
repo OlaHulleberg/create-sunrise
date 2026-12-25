@@ -23,7 +23,7 @@ use create_engine::contraption;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::piston::Held;
 use create_engine::pos::saturating_sub;
-use create_engine::world::BearingKind;
+use create_engine::world::{BearingKind, Structure};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -526,7 +526,7 @@ pub(in crate::glue) fn use_bearing(
 fn cancel_bearing_actors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     if let Some(mut c) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
-        actors::cancel_actors(lv, pos, &mut c);
+        actors::stop(lv, pos, &mut c);
     }
 }
 
@@ -909,7 +909,13 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
                 continue;
             }
             BEARING_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-            with_world(|w| w.dims[dim].windmill_changes.push(pos));
+            with_world(|w| {
+                let d = &mut w.dims[dim];
+                if let Some(m) = d.windmills.get_mut(&pos) {
+                    m.extras.contexts.clear();
+                }
+                d.windmill_changes.push(pos);
+            });
         }
     }
     let keys: Vec<[i32; 3]> =
@@ -926,7 +932,7 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
         })
         .flatten();
         let (Some(facing), Some((hinge, turn))) = (super::anchor_facing(lv, pos), held) else {
-            actors::cancel_actors(lv, pos, &mut carried);
+            actors::stop(lv, pos, &mut carried);
             continue;
         };
         let rpm = speed(dim, pos);
@@ -937,6 +943,11 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
         } else {
             f64::from(turn.angle)
         };
+        let delta = carried.angle.map_or(0.0, |before| deg - before);
+        carried.angle = Some(deg);
+        for a in &mut carried.actors {
+            a.axle = Some((facing, delta));
+        }
         let was = carried.stalled;
         let stalled = actors::tick_turning_actors(lv, pos, &mut carried, pos, facing.axis(), deg);
         carried.stalled = stalled;
@@ -958,6 +969,9 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
             });
         }
         BEARING_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
+        if stalled || delta != 0.0 {
+            super::moved_on(lv, pos);
+        }
     }
 }
 
@@ -1342,39 +1356,29 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             show_gantry(lv, &g);
         }
         let key = g.key();
-        // Its actors first; while one stalls, the gantry holds (`isStalled`).
-        if !g.carried.actors.is_empty() {
-            let o = g.shaft_facing.offset();
-            let at =
-                [0, 1, 2].map(|a| f64::from(g.start[a]) + f64::from(o[a]) * f64::from(g.offset));
-            let stalled = actors::tick_actors(lv, key, &mut g.carried, at);
-            g.carried.stalled = stalled;
-            super::actor_draw::show_actors(lv, gantry_anchor(&g), &g.carried);
-            if stalled {
-                if g.per_tick != Some(0.0) {
-                    g.per_tick = Some(0.0);
-                    show_gantry(lv, &g);
-                }
-                keep.push(g);
-                continue;
-            }
-        }
         let sp = g.shaft_pos();
         // Loaded moving, it goes on once its shaft has a speed.
-        if super::unsolved(dim, sp) {
-            keep.push(g);
-            continue;
-        }
+        let unsolved = super::unsolved(dim, sp);
         let shaft = gantry_shaft(lv, sp).map(|(facing, part, powered)| Shaft {
             facing,
             part,
             powered,
             speed: speed(dim, sp),
         });
+        // `checkPinionShaft`, then its actors, which don't work on once it comes apart.
         let step = g.step(shaft);
+        let gone = !unsolved && step == Step::Stop;
+        if !gone && !g.carried.actors.is_empty() {
+            let o = g.shaft_facing.offset();
+            let at =
+                [0, 1, 2].map(|a| f64::from(g.start[a]) + f64::from(o[a]) * f64::from(g.offset));
+            g.carried.stalled = actors::tick_actors(lv, key, &mut g.carried, at);
+            super::actor_draw::show_actors(lv, gantry_anchor(&g), &g.carried);
+        }
         // Nor does it come apart at a column that isn't loaded: it waits for it.
-        if matches!(step, Step::Move(v) if gantry_enters(&g, v).1.iter().any(|&(p, _)| !lv.is_loaded(p)))
-        {
+        let waits = unsolved
+            || matches!(step, Step::Move(v) if gantry_enters(&g, v).1.iter().any(|&(p, _)| !lv.is_loaded(p)));
+        if waits {
             if g.per_tick != Some(0.0) {
                 g.per_tick = Some(0.0);
                 show_gantry(lv, &g);
@@ -1389,15 +1393,27 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         };
         match step {
             Step::Move(v) => {
+                let turned = g.driven(v);
+                // While one of its actors stalls it, it holds (`isStalled`).
+                let v = if g.carried.stalled { 0.0 } else { v };
                 if g.per_tick != Some(v) || anew {
                     g.per_tick = Some(v);
                     show_gantry(lv, &g);
                 }
                 g.moved(v);
-                // Saved with the column it started from as it starts, now and then while it
-                // moves, and as it stops (`gantries`).
-                if v != 0.0 && (g.offset == v || lv.game_time() % 10 == 0) {
+                // Saved with the column it started from as it starts, as it moves or its actors
+                // work ([`gantries_written`]), and as it stops.
+                let shaft = g.start_shaft();
+                let near = [0, 2].iter().all(|&a| shaft[a] >> 4 == g.start[a] >> 4);
+                let first = v != 0.0 && g.offset == v;
+                let on = (v != 0.0 || g.carried.stalled)
+                    && !(near && super::super::entity_data::went_on(lv, shaft))
+                    && lv.game_time() % 10 == 0;
+                if first || on {
                     super::super::persist::mark_pos_unsaved(dim, g.start);
+                }
+                if turned {
+                    actors::stop(lv, key, &mut g.carried);
                 }
                 keep.push(g);
             }
@@ -1408,6 +1424,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
                 super::contraption_sound(lv, at, false);
+                actors::stop(lv, key, &mut g.carried);
                 let shift = saturating_sub(at, g.start);
                 let blocks: Vec<([i32; 3], u32)> = g
                     .blocks
@@ -1535,6 +1552,7 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
         shaft_facing: sf,
         offset: 0.0,
         per_tick: Some(0.0),
+        axis_motion: 0.0,
         blocks,
         carried,
         limit,
@@ -1785,7 +1803,7 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         try_disassemble_piston(lv, pos);
         return;
     }
-    let (mut limited, mut locked) = (false, false);
+    let mut locked = false;
     let end = with_world(|w| {
         let m = w.dims[dim].pistons.get_mut(&pos)?;
         let v = m.step(rpm, facing);
@@ -1794,7 +1812,7 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         if let Some(l) = m.limit.filter(|l| *l > 0.0) {
             let left = (l - v.abs()).max(0.0);
             m.limit = Some(left);
-            (limited, locked) = (true, left == 0.0);
+            locked = left == 0.0;
         }
         if !stalled {
             m.offset += v;
@@ -1809,14 +1827,10 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     if locked {
         show_piston(lv, pos);
     }
-    if limited {
-        super::limited_move(lv, pos);
-    }
     if end == Some(true) {
         try_disassemble_piston(lv, pos);
-    } else if lv.game_time() % 10 == 0 {
-        // Its offset is saved now and then while it moves (and whenever it stops).
-        super::super::persist::mark_pos_unsaved(dim, pos);
+    } else {
+        super::moved_on(lv, pos);
     }
 }
 
@@ -1892,13 +1906,24 @@ fn tick_piston_actors(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) {
     let changed = stalled != carried.stalled;
     carried.stalled = stalled;
     super::actor_draw::show_actors(lv, pos, &carried);
+    put_piston_carried(lv, pos, carried);
+    if changed {
+        with_world(|w| w.dims[dim].piston_changes.push(pos));
+    }
+}
+
+/// What the piston at `pos` carries goes back to its structure, which waits to land where one of
+/// its own actors broke the piston.
+pub(super) fn put_piston_carried(lv: &ServerLevel<'_>, pos: [i32; 3], carried: Carried) {
     with_world(|w| {
-        let d = &mut w.dims[dim];
-        if let Some(m) = d.pistons.get_mut(&pos) {
+        let d = &mut w.dims[lv.dim];
+        let mut removed = d.removed_anchors.iter_mut().rev();
+        let gone = removed.find_map(|r| match &mut r.structure {
+            Structure::Piston(m) if r.pos == pos => Some(m),
+            _ => None,
+        });
+        if let Some(m) = d.pistons.get_mut(&pos).or(gone) {
             m.carried = carried;
-            if changed {
-                d.piston_changes.push(pos);
-            }
         }
     });
 }
@@ -2098,6 +2123,7 @@ fn put_back_piston(
     written: Option<&HashSet<[i32; 3]>>,
 ) -> HashSet<[i32; 3]> {
     super::contraption_sound(lv, pos, false);
+    actors::stop(lv, pos, &mut m.carried);
     let Some(facing) = m.facing else {
         return HashSet::new();
     };
@@ -2338,6 +2364,15 @@ fn hinge_from_nbt(c: &Compound) -> Option<bearing::Hinge> {
     Some(bearing::Hinge { facing, rpm })
 }
 
+/// What the actors of the structure turning at `pos` are doing now, once they are found.
+fn turning_actors(c: &mut Compound, dim: usize, pos: [i32; 3]) {
+    BEARING_CARRIED.with_borrow(|m| {
+        if let Some(carried) = m.get(&(dim, pos)) {
+            super::actor_state::save(c, carried);
+        }
+    });
+}
+
 pub(super) fn windmills_to_nbt(
     lv: &dyn Names,
     all: &[([i32; 3], create_engine::world::Windmill)],
@@ -2351,6 +2386,7 @@ pub(super) fn windmills_to_nbt(
                     c.insert("storage".into(), t);
                 }
                 actors::extras_to_nbt(&mut c, &w.extras);
+                turning_actors(&mut c, lv.dim(), *p);
                 structure_to_nbt(lv, &mut c, &w.blocks);
                 // Its column is written when its turn changes, not each tick: the turn as it
                 // follows from then (the angle, game time and speed it was set at, and its
@@ -2398,6 +2434,7 @@ pub(super) fn live_turn(dim: usize, pos: [i32; 3], c: &mut Compound) {
             turn_numbers(c, w.turn);
         }
     });
+    turning_actors(c, dim, pos);
 }
 
 /// Blocks (offsets and states) as a save keeps them: `blocks` offsets, `states` texts.
@@ -2489,6 +2526,7 @@ pub(super) fn live_piston(dim: usize, pos: [i32; 3], c: &mut Compound) {
             && let Some(facing) = m.facing
         {
             piston_numbers(c, m, facing.index());
+            super::actor_state::save(c, &m.carried);
         }
     });
 }
@@ -2565,19 +2603,52 @@ fn gantries_to_nbt(lv: &ServerLevel<'_>, all: &[create_engine::gantry::Moving]) 
                 }
                 structure_to_nbt(lv, &mut c, &g.blocks);
                 actors::extras_to_nbt(&mut c, &g.carried);
-                super::limit_to_nbt(&mut c, g.limit);
-                c.insert(
-                    "gantry".into(),
-                    Tag::IntArray(vec![
-                        g.carriage_facing.index(),
-                        g.shaft_facing.index(),
-                        g.offset.to_bits() as i32,
-                    ]),
-                );
+                gantry_numbers(&mut c, g);
                 Tag::Compound(c)
             })
             .collect(),
     )
+}
+
+/// How the gantry is on its way, into its saved compound.
+fn gantry_numbers(c: &mut Compound, g: &create_engine::gantry::Moving) {
+    super::limit_to_nbt(c, g.limit);
+    c.insert(
+        "gantry".into(),
+        Tag::IntArray(vec![
+            g.carriage_facing.index(),
+            g.shaft_facing.index(),
+            g.offset.to_bits() as i32,
+        ]),
+    );
+}
+
+/// Column `chunk` of level `dim` is written now: the gantries that started there as they are,
+/// moved since their column's data was set. None when there are none.
+pub(crate) fn gantries_written(dim: usize, chunk: [i32; 2]) -> Option<impl FnOnce(&mut Compound)> {
+    let all = with_world(|w| {
+        let all = w.dims[dim].gantries.iter();
+        all.filter(|g| [g.start[0] >> 4, g.start[2] >> 4] == chunk)
+            .cloned()
+            .collect::<Vec<_>>()
+    })
+    .filter(|all| !all.is_empty())?;
+    Some(move |data: &mut Compound| {
+        let Some(Tag::List(list)) = data.get_mut(&"gantries".into()) else {
+            return;
+        };
+        for c in list {
+            let Tag::Compound(c) = c else { continue };
+            let named = |g: &&create_engine::gantry::Moving| {
+                matches!(c.get(&"pos".into()), Some(Tag::IntArray(p)) if p[..] == g.start)
+                    && matches!(c.get(&"nth".into()), Some(Tag::Int(n)) if *n == g.nth)
+            };
+            if let Some(g) = all.iter().find(named) {
+                gantry_numbers(c, g);
+                super::actor_state::save(c, &g.carried);
+            }
+        }
+    })
 }
 
 fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine::gantry::Moving> {
@@ -2633,6 +2704,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                 shaft_facing,
                 offset: crate::glue::f32_from_int_bits(offset),
                 per_tick: None,
+                axis_motion: 0.0,
                 carried: actors::with_extras(
                     actors::bearing_actors(&*lv.host, &blocks),
                     &actors::extras_from_nbt(&*lv.host, c),

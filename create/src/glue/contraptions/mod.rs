@@ -97,6 +97,7 @@
 //! indicator turns toward the floor called (`ContraptionControlsMovement` elevator mode).
 
 pub mod actor_draw;
+mod actor_state;
 pub mod actors;
 pub(crate) mod addon;
 pub(super) mod bearings;
@@ -430,9 +431,10 @@ impl Subsystem for Contraptions {
     }
 
     /// Before the kinetic solve, in this order: mechanical bearings and their actors,
-    /// gantries, windmills, stickers, pistons' actors, mounted blocks, then pulleys' actors and
-    /// elevators, as Create's contraption entities tick before its block entities. Assemblies
-    /// and stops, and the movement of bearings, pistons, pulleys and clocks, are the anchors'
+    /// gantries, windmills, stickers, pistons' actors, mounted blocks, then elevators', pulleys'
+    /// and clocks' actors, as Create's contraption entities tick before its block entities.
+    /// Assemblies and stops, and the movement of bearings, pistons, pulleys, elevators and clocks,
+    /// are the anchors'
     /// own turns in logistics' block-entity walk ([`anchor_turn`]).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         actors::settle_arriving_tanks(lv);
@@ -647,6 +649,7 @@ pub fn anchor_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         (Block::RopePulley, true) => lifts::pulley_turn(lv, pos),
         (Block::RopePulley, false) => lifts::move_pulley(lv, pos),
         (Block::ElevatorPulley, true) => lifts::elevator_turn(lv, pos),
+        (Block::ElevatorPulley, false) => lifts::move_elevator(lv, pos),
         _ => {}
     }
 }
@@ -673,11 +676,11 @@ fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
     super::put_or_remove(c, SEQUENCED_LIMIT, limit);
 }
 
-/// The anchor at `pos` moved its structure by a sequenced limit: marked for its chunk's next save
-/// each tick, as the gearshift turning it is, so both are saved as of the same tick.
-fn limited_move(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    if let Some(entity) = lv.host.block_entity(lv.level, pos) {
-        let _ = entity.set_changed(&mut *lv.host);
+/// The structure of the anchor at `pos` moved, or its actors worked, this tick: its chunk's next
+/// save has where it is then (`live_fields`), as of the same tick as the gearshift turning it.
+fn moved_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    if !super::entity_data::went_on(lv, pos) && lv.game_time() % 10 == 0 {
+        super::persist::mark_pos_unsaved(lv.dim, pos);
     }
 }
 
@@ -725,6 +728,7 @@ pub fn set_scroll_option(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, 
         return;
     }
     let value = value.clamp(0, 2) as u8;
+    let changed = option_at(dim, pos) != i32::from(value);
     with_world(|w| {
         let d = &mut w.dims[dim];
         if value == 0 {
@@ -740,6 +744,18 @@ pub fn set_scroll_option(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, 
             with_world(|w| w.windmill_direction(dim, pos, state, value == 0));
         }
         Block::ClockworkBearing => lifts::clock_hands_set(lv, pos, value),
+        // `LinearActuatorBlockEntity.addBehaviours`: one that waits looks at its new mode.
+        Block::MechanicalPiston | Block::StickyMechanicalPiston | Block::RopePulley if changed => {
+            with_world(|w| {
+                let d = &mut w.dims[dim];
+                if let Some(m) = d.pistons.get_mut(&pos) {
+                    m.waiting = false;
+                }
+                if let Some(p) = d.lifts.pulleys.get_mut(&pos) {
+                    p.waiting = false;
+                }
+            });
+        }
         _ => {}
     }
 }
@@ -2234,6 +2250,8 @@ mod hinge_tests;
 mod log_tests;
 #[cfg(test)]
 mod removed_tests;
+#[cfg(test)]
+mod working_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

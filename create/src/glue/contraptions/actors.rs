@@ -27,7 +27,7 @@ use crate::platform::{
     SoundSource, Tag, UseItemOnEvent,
 };
 use create_engine::Block;
-use create_engine::actors::{self, Actor, Carried, Effect, Kind};
+use create_engine::actors::{self, Actor, Bell, Carried, Effect, Kind};
 use create_engine::block_use;
 use create_engine::deployer::Carrier;
 use create_engine::filter::Filter;
@@ -1393,15 +1393,8 @@ pub(super) fn carry(
     blocks: &[([i32; 3], u32)],
     skip: impl Fn([i32; 3]) -> bool,
 ) -> (Carried, AssemblyRollback) {
-    let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
+    let (carried, original_glue) = carry_actors(lv, origin, blocks, skip);
     board_seats(lv, key, origin, blocks);
-    for (o, state) in blocks {
-        if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
-            carried.actors.push(a);
-        }
-    }
-    apply_rollers(&mut carried);
-    apply_disabled(&mut carried);
     let (taken_parts, failed_storage) = carry_storage(lv, key, origin, blocks);
     (
         carried,
@@ -1411,6 +1404,24 @@ pub(super) fn carry(
             original_glue,
         },
     )
+}
+
+/// [`carry`] but for its storage and seats: its actors and [`carry_extras`].
+pub(super) fn carry_actors(
+    lv: &mut ServerLevel<'_>,
+    origin: [i32; 3],
+    blocks: &[([i32; 3], u32)],
+    skip: impl Fn([i32; 3]) -> bool,
+) -> (Carried, Vec<(usize, Glue)>) {
+    let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
+    for (o, state) in blocks {
+        if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
+            carried.actors.push(a);
+        }
+    }
+    apply_rollers(&mut carried);
+    apply_disabled(&mut carried);
+    (carried, original_glue)
 }
 
 /// What any moving structure takes besides its blocks, actors and storage as it assembles: its
@@ -1503,6 +1514,7 @@ pub(crate) fn with_extras(mut carried: Carried, extras: &Carried) -> Carried {
     carried.controls.clone_from(&extras.controls);
     carried.disabled.clone_from(&extras.disabled);
     carried.glue.clone_from(&extras.glue);
+    carried.resume(&extras.contexts);
     apply_disabled(&mut carried);
     carried
 }
@@ -1616,7 +1628,7 @@ pub(crate) fn put_glue(dim: usize, glued: impl IntoIterator<Item = (usize, Glue)
 /// `Disabled` and `Powered`): `Glue` corners, `Controls` (x, y, z and the flags, with `Filters`),
 /// `Rollers` (the rollers' settings, [`rollers_to_nbt`]; absent in saves from before they were
 /// kept, which load with the rollers' defaults) and `Off` (the kinds turned off, an empty stack for
-/// all; an older version's items by name, "*" for all).
+/// all; an older version's items by name, "*" for all). `Actors` is `actor_state`'s.
 pub(crate) fn extras_to_nbt(c: &mut Compound, carried: &Carried) {
     if !carried.glue.is_empty() {
         let v = carried
@@ -1641,6 +1653,7 @@ pub(crate) fn extras_to_nbt(c: &mut Compound, carried: &Carried) {
         let off = carried.disabled.iter().map(filter_tag).collect();
         c.insert("Off".into(), Tag::List(off));
     }
+    super::actor_state::save(c, carried);
 }
 
 /// What [`extras_to_nbt`] wrote; a damaged `Glue` or `Controls` record reads as nothing.
@@ -1665,6 +1678,7 @@ pub(crate) fn extras_from_nbt(host: &dyn Host, c: &Compound) -> Carried {
             })
             .collect();
     }
+    carried.contexts = super::actor_state::load(c);
     carried
 }
 
@@ -3281,8 +3295,8 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
 /// What a contraption carried goes back with its blocks (`addBlocksToWorld`, `stop`): its
 /// storage blocks' items into the storage blocks now at `origin` + their offset (dropped where
 /// one couldn't be put back or was not written, `placed`), what the engine kept for its blocks,
-/// its rollers' settings and controls only into cells written back as theirs, its glue, and its
-/// breakers' cracks gone.
+/// its rollers' settings and controls only into cells written back as theirs, and its glue. Its
+/// actors have stopped ([`stop`]) before its blocks went back.
 pub(super) fn release(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
@@ -3290,8 +3304,6 @@ pub(super) fn release(
     carried: &mut Carried,
     placed: impl Fn([i32; 3]) -> bool,
 ) {
-    stop_actors(lv, &mut carried.actors, Actor::cancel);
-    cancel_deployers(lv, key, carried);
     let at = |o: [i32; 3]| add(origin, o);
     release_storage(lv, key, at, &placed);
     release_extras(lv, carried, at, placed);
@@ -3435,7 +3447,7 @@ impl actors::Probe for Reader<'_, '_> {
                 return 0;
             };
             list.iter()
-                .filter(|(_, s)| s.exposed())
+                .filter(|(o, s)| s.exposed() && in_reach(*o))
                 .flat_map(|(_, s)| s.iter().flatten())
                 .filter(|stack| filters::passes(&*self.lv.host, filter, stack))
                 .fold(0u32, |n, stack| n.saturating_add(stack.count()))
@@ -3556,17 +3568,13 @@ impl actors::Probe for Reader<'_, '_> {
 // ---------------------------------------------------------------------------------------------
 // What actors do
 
-/// Each actor stops by `stop` (`cancelStall`, or `Contraption.stop`): a breaker's cracks go, a
-/// contact it powered looks again.
-fn stop_actors(
-    lv: &mut ServerLevel<'_>,
-    list: &mut [Actor],
-    stop: impl Fn(&mut Actor, &mut Vec<Effect>),
-) {
+/// Each actor stops (`stopMoving`): a breaker's cracks go, a contact it powered looks again, a
+/// bell tolls.
+fn stop_actors(lv: &mut ServerLevel<'_>, list: &mut [Actor]) {
     for a in list.iter_mut() {
         super::addon::stop(lv, a);
         let mut effects = Vec::new();
-        stop(a, &mut effects);
+        a.stop(&mut effects);
         for e in effects {
             match e {
                 Effect::Crack(p, stage) => {
@@ -3574,10 +3582,22 @@ fn stop_actors(
                         .set_break_progress(&mut *lv.host, a.breaker_id, p, stage);
                 }
                 Effect::ContactLeft(p) => contact_left(lv, p),
+                Effect::Toll(p, bell) => toll(lv, p, bell),
                 _ => {}
             }
         }
     }
+}
+
+/// `BellMovementBehaviour.playSound`.
+fn toll(lv: &mut ServerLevel<'_>, at: [i32; 3], bell: Bell) {
+    let (sound, volume, pitch) = match bell {
+        Bell::Vanilla => ("minecraft:block.bell.use", 2.0, 1.0),
+        Bell::Desk => ("create:desk_bell", 1.0, 1.0),
+        Bell::Peculiar => ("create:peculiar_bell_use", 2.0, 0.94),
+        Bell::Haunted => ("create:haunted_bell_use", 4.0, 1.0),
+    };
+    lv.block_sound(sound, at, volume, pitch);
 }
 
 /// `deactivateLastVisitedContact`: the contact at `p` looks at what it faces a tick later.
@@ -3641,7 +3661,7 @@ fn store(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Option<It
         let mut left = count;
         for slot in list
             .iter_mut()
-            .filter(|(_, s)| takes_any(s))
+            .filter(|(o, s)| takes_any(s) && in_reach(*o))
             .flat_map(|(_, s)| s.iter_mut())
         {
             if left == 0 {
@@ -3755,22 +3775,15 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
     Some(actor)
 }
 
-/// A turning contraption's actors stop (`stopMoving`): what they were breaking is left as it
-/// was, its cracks gone.
-pub(crate) fn cancel_actors(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
-    stop_actors(lv, &mut carried.actors, Actor::cancel);
-    cancel_deployers(lv, key, carried);
-}
-
 /// `Contraption.stop` of the pistons', pulleys' and bearings' structures turned round or stopped
 /// since their actors last ticked (`LinearActuatorBlockEntity.onSpeedChanged`,
 /// `MechanicalBearingBlockEntity.onSpeedChanged`).
-pub(super) fn stop_turned(lv: &mut ServerLevel<'_>) {
+pub(crate) fn stop_turned(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let turned =
         with_world(|w| std::mem::take(&mut w.dims[dim].turned_structures)).unwrap_or_default();
     for key in turned {
-        let Some((holder, mut carried, _)) = take_carried(lv, key) else {
+        let Some((holder, mut carried, _)) = take_carried(lv, key, None) else {
             continue;
         };
         stop(lv, key, &mut carried);
@@ -3778,9 +3791,10 @@ pub(super) fn stop_turned(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `Contraption.stop`: its actors stop where they are and go on once it moves again.
+/// `Contraption.stop`: its actors stop where they are, and go on if it moves again. A structure
+/// that comes apart stops before its blocks go back (`AbstractContraptionEntity.disassemble`).
 pub(crate) fn stop(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
-    stop_actors(lv, &mut carried.actors, Actor::stop);
+    stop_actors(lv, &mut carried.actors);
     cancel_deployers(lv, key, carried);
 }
 
@@ -4015,6 +4029,8 @@ fn apply(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, e: Effect) -> Optio
         Effect::Deploy(p) => return Some(deploy(lv, key, a, Some(p))),
         Effect::Contact(p) => contact_reached(lv, p, actors::posed_facing(a.facing, &a.turns)),
         Effect::ContactLeft(p) => contact_left(lv, p),
+        Effect::Toll(p, bell) => toll(lv, p, bell),
+        Effect::Pulse(p) => crate::glue::decor::souls::carried(lv.dim, p),
         Effect::Redeploy => return Some(deploy(lv, key, a, None)),
         Effect::Entities { pos, damage, boost } => hit_entities(lv, a, pos, damage, boost),
         Effect::Smoke { at, signal } => campfire_smoke(lv, at, signal),
@@ -4073,6 +4089,22 @@ thread_local! {
     static ON_VEHICLE: Cell<bool> = const { Cell::new(false) };
     /// What carries the actors ticking, for a deployer's look and a breaker's lowest speed.
     static CARRIER: Cell<Carrier> = const { Cell::new(Carrier::Controlled) };
+    /// The blocks of the clock hand whose actors tick: a clock keeps the storage of both under
+    /// one key, and each hand has only its own.
+    static HAND: RefCell<Option<HashSet<[i32; 3]>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` for the actors of the clock hand made of `blocks`.
+pub(super) fn on_hand<R>(blocks: HashSet<[i32; 3]>, f: impl FnOnce() -> R) -> R {
+    HAND.set(Some(blocks));
+    let r = f();
+    HAND.set(None);
+    r
+}
+
+/// Whether the actors ticking now reach the storage block at `local` of their structure.
+fn in_reach(local: [i32; 3]) -> bool {
+    HAND.with_borrow(|h| h.as_ref().is_none_or(|h| h.contains(&local)))
 }
 
 /// Runs `f` for the actors of a structure on a cart or a train (`carrier`), with `ids` left alone
@@ -4284,7 +4316,7 @@ fn extract_one(
     change_storage(dim, key, |list| {
         let one = list
             .iter_mut()
-            .filter(|(_, s)| s.exposed())
+            .filter(|(o, s)| s.exposed() && in_reach(*o))
             .flat_map(|(_, s)| s.iter_mut())
             .find(|slot| slot.as_ref().is_some_and(&accepts))
             .and_then(|slot| {
@@ -6037,7 +6069,8 @@ fn click_depot(
         true
     })
     .unwrap_or(false);
-    if swapped && let Some((holder, carried, place)) = take_carried(lv, clicked.key()) {
+    if swapped && let Some((holder, carried, place)) = take_carried(lv, clicked.key(), Some(local))
+    {
         let at = place(local);
         put_carried(lv, clicked.key(), holder, carried);
         let (sound, volume, pitch) = create_engine::moving_use::DEPOT_PLOP;
@@ -6099,7 +6132,7 @@ pub(super) fn in_click_reach(
         };
         (pos, blocks, Some((1, [0; 3])))
     } else if let Some(blocks) = with_structure_blocks(dim, key, offsets) {
-        let Some((holder, carried, place)) = take_carried(lv, key) else {
+        let Some((holder, carried, place)) = take_carried(lv, key, Some(local)) else {
             return false;
         };
         let origin = place([0; 3]).map(f64::from);
@@ -6160,7 +6193,7 @@ enum Holder {
     Piston,
     Gantry,
     Bearing,
-    Lift,
+    Lift(super::lifts::Hand),
     Cart(crate::platform::EntityRef),
     Carriage,
 }
@@ -6170,7 +6203,12 @@ pub(crate) type Place = Box<dyn Fn([i32; 3]) -> [i32; 3]>;
 
 /// What the moving contraption keyed at `key` carries, taken out to be changed, and where each
 /// of its blocks is now; put back with [`put_carried`].
-fn take_carried(lv: &mut ServerLevel<'_>, key: [i32; 3]) -> Option<(Holder, Carried, Place)> {
+/// Of a clock's hands, the one with the block at `local`, or the hour hand.
+fn take_carried(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    local: Option<[i32; 3]>,
+) -> Option<(Holder, Carried, Place)> {
     let dim = lv.dim;
     let world = with_world(|w| {
         let d = &mut w.dims[dim];
@@ -6190,8 +6228,8 @@ fn take_carried(lv: &mut ServerLevel<'_>, key: [i32; 3]) -> Option<(Holder, Carr
     if let Some((carried, place)) = super::bearings::take_turning(lv, key) {
         return Some((Holder::Bearing, carried, place));
     }
-    if let Some((carried, place)) = super::lifts::take_lift(lv, key) {
-        return Some((Holder::Lift, carried, place));
+    if let Some((hand, carried, place)) = super::lifts::take_lift(lv, key, local) {
+        return Some((Holder::Lift(hand), carried, place));
     }
     if let Some((carried, place)) = crate::glue::trains::take_carriage_carried(lv, key) {
         return Some((Holder::Carriage, carried, place));
@@ -6205,23 +6243,22 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
     let dim = lv.dim;
     match holder {
         Holder::Piston => {
-            with_world(|w| {
-                if let Some(m) = w.dims[dim].pistons.get_mut(&key) {
-                    m.carried = carried;
-                }
-            });
+            super::bearings::put_piston_carried(lv, key, carried);
             mark_pos_unsaved(dim, key);
         }
         Holder::Gantry => {
-            with_world(|w| {
-                if let Some(g) = w.dims[dim].gantries.iter_mut().find(|g| g.key() == key) {
-                    g.carried = carried;
-                }
+            let start = with_world(|w| {
+                let mut gantries = w.dims[dim].gantries.iter_mut();
+                let g = gantries.find(|g| g.key() == key)?;
+                g.carried = carried;
+                Some(g.start)
             });
-            mark_pos_unsaved(dim, key);
+            if let Some(start) = start.flatten() {
+                mark_pos_unsaved(dim, start);
+            }
         }
         Holder::Bearing => super::bearings::put_turning(lv, key, carried),
-        Holder::Lift => super::lifts::put_lift(lv, key, carried),
+        Holder::Lift(hand) => super::lifts::put_lift(lv, key, hand, carried),
         Holder::Cart(rider) => crate::glue::trains::put_cart_carried(lv, rider, carried),
         Holder::Carriage => crate::glue::trains::put_carriage_carried(lv, key, carried),
     }
@@ -6270,7 +6307,7 @@ fn toggle_controls(
     filter: Option<actors::Filter>,
     which: Option<[i32; 3]>,
 ) -> String {
-    let Some((holder, mut carried, place)) = take_carried(lv, key) else {
+    let Some((holder, mut carried, place)) = take_carried(lv, key, which) else {
         return format!("no moving contraption at {} {} {}", key[0], key[1], key[2]);
     };
     let (filter, at) = match filter {

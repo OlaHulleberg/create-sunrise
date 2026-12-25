@@ -258,6 +258,14 @@ impl Elevator {
         }
     }
 
+    /// `tick` while an actor stalls it: it takes up speed and stays where it is.
+    pub fn hold(&mut self, pulley_y: i32, rpm: f32, target: Option<i32>) {
+        let target_offset = self
+            .reachable(target)
+            .map_or(self.offset as i32, |t| pulley_y - t + self.contact_y - 1);
+        self.speed(target_offset, rpm);
+    }
+
     /// Runs it on by `ticks` ticks, or until it stands at its floor: a client that comes to see it
     /// hears where it was as it was last told of, `ticks` ago.
     pub fn run_on(&mut self, ticks: i64, pulley_y: i32, rpm: f32, target: Option<i32>) {

@@ -14,8 +14,8 @@ A train conductor block is registered separately with
 [`create::api::trains::conductors`](addon-conductor-interactions.md); its valid states
 take Create's conductor clicks on carriages instead of a moving interaction.
 It rebuilds actors from the structure's blocks, not saved callback numbers. Bearings,
-linear structures, minecart contraptions and carriages share this actor path. Create ticks
-actors on clockwork bearings too; this port does not yet (#1062). An addon block that holds
+clockwork bearings (each hand a structure of its own), linear structures, minecart contraptions
+and carriages share this actor path. An addon block that holds
 and turns a bearing's structure registers as a hinge with
 [`create::api::contraptions::hinge`](addon-hinge.md); its moving blocks travel by this same path.
 
@@ -133,10 +133,10 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   shift-key read, `ItemStack` components); the item is not consumed or changed.
 - `actors(host, contraption)` lists the structure's actors in the structure's order, each
   with its `local` offset and block `state`: drills, saws, harvesters, ploughs, rollers,
-  deployers, redstone contacts, portable storage and fluid interfaces, lit campfires, and addon
-  blocks that act as one of these or are registered with `register_movement_behaviour`. This is
+  deployers, redstone contacts, portable storage and fluid interfaces, lit campfires, bells, and
+  addon blocks that act as one of these or are registered with `register_movement_behaviour`. This is
   shorter than Java's `Contraption.getActors`, which also has, among others, seats,
-  contraption and train controls, funnels, bells, sliding doors, dispensers, droppers, basins,
+  contraption and train controls, funnels, sliding doors, dispensers, droppers, basins,
   blaze burners, fluid tanks, stabilized bearings and unlit campfires. It works on anchored structures (pistons, bearings, gantries,
   pulleys, elevators, clocks...), carts and train carriages alike. `actors` returns `None`
   when the structure is gone, outside the callback that handed out the reference, or inside

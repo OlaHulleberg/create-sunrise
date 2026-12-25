@@ -693,8 +693,8 @@ impl Dimension {
     }
 
     /// Whether the contraption anchor `block` at `pos` has anything for the host at its turn: an
-    /// answer to `assembleNextTick`, or a running piston's, pulley's or clock's movement. One
-    /// saved before its kinetic state was waits for its network, as its base tick does.
+    /// answer to `assembleNextTick`, or a running piston's, pulley's, elevator's or clock's movement.
+    /// One saved before its kinetic state was waits for its network, as its base tick does.
     pub fn anchor_ticks(&mut self, block: Block, pos: [i32; 3]) -> bool {
         if self.kinetics.awaiting_legacy_load(pos) {
             return false;
@@ -709,6 +709,7 @@ impl Dimension {
                 }
                 Block::RopePulley => self.lifts.pulleys.contains_key(&pos),
                 Block::ClockworkBearing => self.lifts.clocks.contains_key(&pos),
+                Block::ElevatorPulley => self.lifts.elevators.contains_key(&pos),
                 _ => false,
             }
     }

@@ -68,6 +68,15 @@ pub(super) fn rung(dim: usize, pos: [i32; 3]) {
     });
 }
 
+/// `HauntedBellMovementBehaviour.visitNewPosition`: a haunted bell on a moving structure sends a
+/// pulse as far as one in the hand.
+pub(in crate::glue) fn carried(dim: usize, pos: [i32; 3]) {
+    LEVELS.with_borrow_mut(|l| {
+        let pulses = &mut l.entry(dim).or_default().pulses;
+        pulses.push(Pulse::new(pos, soul::HELD_DISTANCE));
+    });
+}
+
 /// `hauntedBellCreatesPulse`: a player (not a spectator) holding a haunted bell.
 pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(living) = host.living(player.entity()) else {

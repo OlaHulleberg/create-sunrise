@@ -45,6 +45,18 @@ pub enum Kind {
         soul: bool,
         signal: bool,
     },
+    /// A bell (`BellMovementBehaviour`, `HauntedBellMovementBehaviour`): it tolls as it starts,
+    /// turns round and stops.
+    Bell(Bell),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bell {
+    Vanilla,
+    Desk,
+    Peculiar,
+    /// It also wakes the souls around each block it reaches, once its recharge is over.
+    Haunted,
 }
 
 impl Kind {
@@ -68,16 +80,20 @@ impl Kind {
                 identity: 0,
                 kind: crate::mounted_fluids::DEFAULT_KIND,
             },
+            crate::Block::DeskBell => Kind::Bell(Bell::Desk),
+            crate::Block::PeculiarBell => Kind::Bell(Bell::Peculiar),
+            crate::Block::HauntedBell => Kind::Bell(Bell::Haunted),
             _ => return None,
         })
     }
 
-    /// The actor of a vanilla block's state (`AllMovementBehaviours`): a lit campfire's.
+    /// The actor of a vanilla block's state (`AllMovementBehaviours`): a lit campfire's, a bell's.
     pub fn of_vanilla(name: &str, props: &[(&str, &str)]) -> Option<Kind> {
         let prop = |k: &str| props.iter().any(|(n, v)| *n == k && *v == "true");
         let soul = match name {
             "minecraft:campfire" => false,
             "minecraft:soul_campfire" => true,
+            "minecraft:bell" => return Some(Kind::Bell(Bell::Vanilla)),
             _ => return None,
         };
         prop("lit").then_some(Kind::Campfire {
@@ -94,7 +110,7 @@ impl Kind {
             Kind::Deployer => 2.0,
             Kind::Contact => 0.65,
             Kind::Interface { .. } => crate::psi::REACH,
-            Kind::Campfire { .. } | Kind::Addon { .. } => 0.0,
+            Kind::Campfire { .. } | Kind::Bell(_) | Kind::Addon { .. } => 0.0,
         }
     }
 
@@ -113,6 +129,10 @@ impl Kind {
             Kind::Interface { fluid: true, .. } => "create:portable_fluid_interface",
             Kind::Campfire { soul: false, .. } => "minecraft:campfire",
             Kind::Campfire { soul: true, .. } => "minecraft:soul_campfire",
+            Kind::Bell(Bell::Vanilla) => "minecraft:bell",
+            Kind::Bell(Bell::Desk) => "create:desk_bell",
+            Kind::Bell(Bell::Peculiar) => "create:peculiar_bell",
+            Kind::Bell(Bell::Haunted) => "create:haunted_bell",
         }
     }
 
@@ -190,6 +210,22 @@ pub struct Carried {
     pub controls: Vec<([i32; 3], Controls)>,
     pub disabled: Vec<Filter>,
     pub stalled: bool,
+    /// The turn a bearing's actors last ticked at (`ControlledContraptionEntity.prevAngle`).
+    pub angle: Option<f64>,
+    /// What a save said its actors were in the middle of, by offset, until they are found again
+    /// from its blocks.
+    pub contexts: Vec<([i32; 3], Context)>,
+}
+
+impl Carried {
+    /// Its actors, found again, go on where their save left them.
+    pub fn resume(&mut self, contexts: &[([i32; 3], Context)]) {
+        for (o, c) in contexts {
+            if let Some(a) = self.actors.iter_mut().find(|a| a.local == *o) {
+                a.resume(c.clone());
+            }
+        }
+    }
 }
 
 /// The block a breaker works on (`BreakingPos`, `Progress`, `TicksUntilNextProgress`).
@@ -238,9 +274,107 @@ pub struct Actor {
     /// item; empty for a block with no item, which only controls without a filter turn off);
     /// None for Create's own, whose item is its kind's ([`Actor::disabled_via`]).
     pub item: Option<String>,
+    /// On a bearing's structure, the bearing's facing and the degrees turned since the last tick
+    /// (`ControlledContraptionEntity.angleDelta`).
+    pub axle: Option<(Dir, f64)>,
+    /// `StationaryTimer`: the ticks until an actor on the bearing's axis works again.
+    pub stationary: i32,
+    /// On an elevator, whether it stands at a floor (`ElevatorContraption.arrived`), and whether
+    /// this bell has moved since it last tolled.
+    pub lift: Option<bool>,
+    pub moved: bool,
+}
+
+/// A deployer's `Timer` before it punches again.
+const PUNCH: i32 = 20;
+/// `StationaryTimer` as an actor on the axis worked.
+const STATIONARY: i32 = 20;
+/// `HauntedBellBlockEntity.RECHARGE_TICKS`.
+const RECHARGE: i32 = 65;
+/// The most ticks any breaker waits between two hits: beyond the hardest block at the lowest
+/// speed. A bound on saved data only.
+const LONGEST_WAIT: i32 = 100_000;
+
+/// `MovementContext.writeToNBT`: what an actor is in the middle of, as a save keeps it beside its
+/// block, from which the rest is found again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Context {
+    pub position: Option<[f64; 3]>,
+    pub motion: [f64; 3],
+    pub relative_motion: [f64; 3],
+    pub stall: bool,
+    pub first_movement: bool,
+    pub breaking: Option<Breaking>,
+    pub waiting: Option<(i32, [i32; 3])>,
+    pub reference: Option<[i32; 3]>,
+    pub working: Option<[i32; 3]>,
+    pub timer: i32,
+    pub stationary: i32,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Actor::new([0; 3], Kind::Drill, Dir::North, 0).context()
+    }
+}
+
+impl Context {
+    /// What a save said, held to what an actor can be.
+    fn sound(mut self) -> Context {
+        let finite = |v: [f64; 3]| v.iter().all(|c| c.is_finite());
+        self.position = self.position.filter(|p| finite(*p));
+        for v in [&mut self.motion, &mut self.relative_motion] {
+            if !finite(*v) {
+                *v = [0.0; 3];
+            }
+        }
+        if let Some(b) = &mut self.breaking {
+            b.progress = b.progress.clamp(0, 9);
+            b.ticks_until = b.ticks_until.clamp(0, LONGEST_WAIT);
+        }
+        if let Some(w) = &mut self.waiting {
+            w.0 = w.0.clamp(0, 10);
+        }
+        self.timer = self.timer.clamp(0, RECHARGE);
+        self.stationary = self.stationary.clamp(0, STATIONARY);
+        self
+    }
 }
 
 impl Actor {
+    pub fn context(&self) -> Context {
+        Context {
+            position: self.position,
+            motion: self.motion,
+            relative_motion: self.relative_motion,
+            stall: self.stall,
+            first_movement: self.first_movement,
+            breaking: self.breaking,
+            waiting: self.waiting,
+            reference: self.reference,
+            working: self.interface.working,
+            timer: self.timer,
+            stationary: self.stationary,
+        }
+    }
+
+    /// `MovementContext.readNBT`: it goes on where a save left it. A deployer doesn't: its fake
+    /// player isn't saved, and one that comes back breaks nothing.
+    pub fn resume(&mut self, saved: Context) {
+        let c = saved.sound();
+        self.position = c.position;
+        self.motion = c.motion;
+        self.relative_motion = c.relative_motion;
+        self.stall = c.stall && self.kind != Kind::Deployer;
+        self.first_movement = c.first_movement;
+        self.breaking = c.breaking.filter(|_| self.kind.breaks());
+        self.waiting = c.waiting.filter(|_| self.kind.breaks());
+        self.reference = c.reference;
+        self.interface.working = c.working;
+        self.timer = c.timer;
+        self.stationary = c.stationary;
+    }
+
     /// `startMoving` (and `MovementContext`'s defaults: `firstMovement`).
     pub fn new(local: [i32; 3], kind: Kind, facing: Dir, breaker_id: i32) -> Actor {
         Actor {
@@ -263,6 +397,10 @@ impl Actor {
             interface: crate::psi::Moving::default(),
             timer: 0,
             item: None,
+            axle: None,
+            stationary: 0,
+            lift: None,
+            moved: false,
         }
     }
 
@@ -304,6 +442,10 @@ pub enum Effect {
     /// A moving contact reaches a block (`visitNewPosition`): a redstone contact there facing it
     /// is powered.
     Contact([i32; 3]),
+    /// `BellMovementBehaviour.playSound`: the bell tolls in the block it is in.
+    Toll([i32; 3], Bell),
+    /// `HauntedBellPulser.sendPulse` around a block a haunted bell reached.
+    Pulse([i32; 3]),
     /// A stationary contact a moving one powered is left (`deactivateLastVisitedContact`): it
     /// looks at what it faces again a tick later.
     ContactLeft([i32; 3]),
@@ -550,6 +692,34 @@ impl Actor {
             || (self.first_movement
                 && (matches!(self.kind, Kind::Interface { .. })
                     || length(self.relative_motion) > 0.0))
+            || self.axle_trigger()
+    }
+
+    /// `ControlledContraptionEntity.shouldActorTrigger` for an actor on a bearing's axis working
+    /// along it, which reaches no new block: it works every 21st tick, as if it moved along the
+    /// axis by the share of a turn made.
+    fn axle_trigger(&mut self) -> bool {
+        let Some((facing, delta)) = self.axle else {
+            return false;
+        };
+        let axis = facing.axis();
+        let along = [
+            crate::kinetics::Axis::X,
+            crate::kinetics::Axis::Y,
+            crate::kinetics::Axis::Z,
+        ];
+        let off_axis = (0..3).any(|i| along[i] != axis && self.local[i] != 0);
+        if off_axis || (self.kind.reach() != 0.0 && self.facing.axis() != axis) {
+            return false;
+        }
+        self.motion = facing.offset().map(|o| f64::from(o) * (delta / 360.0));
+        self.relative_motion = self.motion;
+        if self.stationary > 0 {
+            self.stationary -= 1;
+            return false;
+        }
+        self.stationary = STATIONARY;
+        true
     }
 
     /// `isActive`: not turned off; a drill, saw, plough or harvester not moving away from its
@@ -564,6 +734,7 @@ impl Actor {
             | Kind::Contact
             | Kind::Interface { .. }
             | Kind::Campfire { .. }
+            | Kind::Bell(_)
             | Kind::Addon { .. } => !self.disabled,
         }
     }
@@ -793,9 +964,14 @@ impl Actor {
         effects: &mut Vec<Effect>,
     ) -> bool {
         let grid = position.map(|v| v.floor() as i32);
+        let before = self.motion;
         let visit = !self.stall && self.trigger(position, grid);
         self.position = Some(position);
         if !self.active() {
+            return false;
+        }
+        if let Kind::Bell(bell) = self.kind {
+            self.tick_bell(bell, grid, before, visit, effects);
             return false;
         }
         if let Kind::Campfire { signal, .. } = self.kind {
@@ -824,12 +1000,43 @@ impl Actor {
         if !self.stall {
             return;
         }
-        if self.timer < 20 {
+        if self.timer < PUNCH {
             self.timer += 1;
             return;
         }
         self.timer = 0;
         effects.push(Effect::Redeploy);
+    }
+
+    /// `visitNewPosition`, `onSpeedChanged` and `tick` of a bell.
+    fn tick_bell(
+        &mut self,
+        bell: Bell,
+        grid: [i32; 3],
+        before: [f64; 3],
+        visit: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        if visit {
+            if bell == Bell::Haunted && self.timer == 0 {
+                self.timer = RECHARGE;
+                effects.extend([Effect::Pulse(grid), Effect::Toll(grid, bell)]);
+            }
+            self.first_movement = false;
+        }
+        if before != self.motion && self.lift.is_none() {
+            let dot: f64 = (0..3).map(|i| before[i] * self.motion[i]).sum();
+            if dot <= 0.0 && length(self.relative_motion) != 0.0 || self.first_movement {
+                effects.push(Effect::Toll(grid, bell));
+            }
+        }
+        if bell == Bell::Haunted {
+            self.timer = (self.timer - 1).max(0);
+        } else if self.lift == Some(false) {
+            self.moved = true;
+        } else if std::mem::take(&mut self.moved) {
+            effects.push(Effect::Toll(grid, bell));
+        }
     }
 
     /// `visitNewPosition`.
@@ -990,7 +1197,7 @@ impl Actor {
         self.breaking = Some(b);
     }
 
-    /// `cancelStall` (`stopMoving`, turned off by controls): its cracks go.
+    /// `cancelStall` (turned off by controls): its cracks go.
     pub fn cancel(&mut self, effects: &mut Vec<Effect>) {
         if let Some(b) = self.breaking.take() {
             effects.push(Effect::Crack(b.pos, -1));
@@ -1003,7 +1210,9 @@ impl Actor {
         }
         // An interface's `reset`.
         self.interface.working = None;
-        self.timer = 0;
+        if self.kind == Kind::Deployer {
+            self.timer = 0;
+        }
         self.stall = false;
     }
 
@@ -1022,6 +1231,11 @@ impl Actor {
             Kind::Contact => {
                 if let Some(last) = self.reference.take() {
                     effects.push(Effect::ContactLeft(last));
+                }
+            }
+            Kind::Bell(bell) if self.active() => {
+                if let Some(at) = self.position {
+                    effects.push(Effect::Toll(at.map(|v| v.floor() as i32), bell));
                 }
             }
             _ => {}

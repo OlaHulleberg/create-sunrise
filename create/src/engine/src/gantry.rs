@@ -135,6 +135,8 @@ pub struct Moving {
     pub offset: f32,
     /// None until its clients were told of it, as after a load.
     pub per_tick: Option<f32>,
+    /// `axisMotion`: the speed its shaft last gave it, held or not; 0 after a load.
+    pub axis_motion: f32,
     pub blocks: Vec<([i32; 3], u32)>,
     /// Its actors, glue and turned-off actor kinds.
     pub carried: crate::actors::Carried,
@@ -272,6 +274,14 @@ impl Moving {
         }
     }
 
+    /// Its shaft gives it `v` now. Whether that turns it round, or stops it, so that its actors
+    /// stop (`GantryContraptionEntity.tickContraption`).
+    pub fn driven(&mut self, v: f32) -> bool {
+        let sign = |v: f32| (v > 0.0) as i32 - (v < 0.0) as i32;
+        let before = std::mem::replace(&mut self.axis_motion, v);
+        before != 0.0 && sign(before) != sign(v)
+    }
+
     /// Moved `v` this tick: the limit is used up as it goes.
     pub fn moved(&mut self, v: f32) {
         self.offset += v;
@@ -379,6 +389,7 @@ mod tests {
             shaft_facing: Dir::East,
             offset: 0.0,
             per_tick: None,
+            axis_motion: 0.0,
             blocks: vec![],
             carried: Default::default(),
             limit: None,
@@ -418,6 +429,7 @@ mod tests {
             shaft_facing: Dir::East,
             offset,
             per_tick: Some(v),
+            axis_motion: 0.0,
             blocks: vec![],
             carried: Default::default(),
             limit,

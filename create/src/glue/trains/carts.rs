@@ -45,8 +45,9 @@ use crate::platform::{
     SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
+use create_engine::actors::{Actor, Kind};
 use create_engine::cart::{self, Assembler, RailType};
-use create_engine::coupling::{self, Body, Couplings};
+use create_engine::coupling::{self, Body, Couplings, Stall};
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::mounted::{self, Mode, Mounted, RailShape};
@@ -332,9 +333,9 @@ struct OnCart {
     /// Its actors (drills, saws, harvesters, ploughs, rollers, deployers) and what they work
     /// on (`MovementContext`), made again from its blocks when it loads.
     carried: create_engine::actors::Carried,
-    /// The motion its cart had when its actors stalled it (`setStalledExternally`'s
-    /// `StallData`), while they do.
-    stall: Option<[f64; 3]>,
+    /// How its cart was when its actors stalled it (`setStalledExternally`'s `StallData`), while
+    /// they do.
+    stall: Option<Stall>,
 }
 
 impl OnCart {
@@ -771,9 +772,12 @@ struct State {
     told: HashMap<usize, (Vec<(u32, u32)>, i64)>,
     /// Riders whose storage is lent to interfaces until `write_entities`: level, cart, rider.
     lent: Vec<(usize, u128, EntityRef)>,
-    /// The motion each cart had when its coupling's other cart went missing
-    /// (`MinecartController.StallData`), given back when it comes back.
-    stalled: HashMap<u128, [f64; 3]>,
+    /// How each cart was when its coupling's other cart went missing or was held still
+    /// (`MinecartController.StallData`, the internal one).
+    stalled: HashMap<u128, Stall>,
+    /// Carts whose contraption was taken apart while its actors held them: they stand until a
+    /// contraption rides them again.
+    left: HashMap<u128, Stall>,
     /// The carts each level holds still (`StallData.tick`), by entity, and how they were turned
     /// when it began.
     pinned: HashMap<usize, HashMap<u32, Option<[f32; 2]>>>,
@@ -793,7 +797,10 @@ struct State {
 impl State {
     /// The one test a level tick makes while nothing is on a cart.
     fn idle(&self) -> bool {
-        self.known.is_empty() && self.couplings.is_empty() && self.busy.is_empty()
+        self.known.is_empty()
+            && self.couplings.is_empty()
+            && self.busy.is_empty()
+            && self.left.is_empty()
     }
 }
 
@@ -2044,6 +2051,12 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     {
         minecart.set_push(lv.host, [0.0; 3]);
     }
+    // One still held from its last contraption goes on once this one's actors don't hold it.
+    let stall = CARTS.with_borrow_mut(|c| {
+        let left = c.left.remove(&nc.uuid);
+        c.dirty |= left.is_some();
+        left
+    });
     let on = OnCart {
         cart: nc.uuid,
         m,
@@ -2052,7 +2065,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         glue,
         held,
         carried,
-        stall: None,
+        stall,
     };
     if !save_rider(lv.host, rider, Arc::new(on.clone())) {
         // The blocks left the world around `pos`, so they return there, whatever the cart's
@@ -2234,6 +2247,15 @@ impl EntityPart for ContraptionRider {
 fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: OnCart) {
     use crate::glue::contraptions::actors;
     reclaim_lent(lv, &mut on);
+    if let Some(stall) = on.stall
+        && let Some(cart) = lv.level.entity_by_uuid(&*lv.host, EntityUuid(on.cart))
+        && cart.is_alive(&*lv.host) == Some(true)
+    {
+        CARTS.with_borrow_mut(|c| {
+            c.left.insert(on.cart, stall);
+            c.dirty = true;
+        });
+    }
     let m = &on.m;
     let origin = [
         at[0].floor() as i32,
@@ -2262,7 +2284,7 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     // deployers letting go of what they broke (the deployers' state is the staged held data).
     let mut carried = on.carried;
     carried.glue = on.glue;
-    actors::cancel_actors(lv, key, &mut carried);
+    actors::stop(lv, key, &mut carried);
     // `addBlocksToWorld` (`Contraption.java:1104-1206`), as every contraption puts its blocks
     // back: sturdy blocks fitted first, then brittle ones; what is in the way breaks, and a block
     // that can't land drops (delivered with the cart's other drops).
@@ -2495,12 +2517,8 @@ fn encode_payload(
     }
     // Its contraption controls and the kinds they turned off (its glue is `Glue` above).
     crate::glue::contraptions::actors::extras_to_nbt(&mut c, &on.carried);
-    if let Some(motion) = on.stall {
-        let motion = motion.iter().map(|v| Tag::Double(v.to_bits())).collect();
-        c.insert(
-            "StallData".into(),
-            Tag::Compound(Compound::from([("Motion".into(), Tag::List(motion))])),
-        );
+    if let Some(stall) = on.stall {
+        c.insert("StallData".into(), Tag::Compound(stall_to_nbt(stall)));
     }
     c.insert("Placed".into(), Tag::IntArray(vec![i32::from(m.placed)]));
     c.insert("Cart".into(), Tag::IntArray(uuid_ints(on.cart)));
@@ -2636,6 +2654,35 @@ fn contraption_of(
     })
 }
 
+/// `StallData.serialize`.
+fn stall_to_nbt(stall: Stall) -> Compound {
+    let motion = stall.motion.map(|v| Tag::Double(v.to_bits())).to_vec();
+    let mut c = Compound::from([("Motion".into(), Tag::List(motion))]);
+    if let Some([yaw, pitch]) = stall.turn {
+        c.insert("Yaw".into(), Tag::Float(yaw.to_bits()));
+        c.insert("Pitch".into(), Tag::Float(pitch.to_bits()));
+    }
+    c
+}
+
+/// `StallData.read`.
+fn stall_from_nbt(c: &Compound) -> Option<Stall> {
+    let Some(Tag::List(v)) = get(c, "Motion") else {
+        return None;
+    };
+    let [x, y, z] = v.as_slice() else {
+        return None;
+    };
+    let angle = |key: &str| match get(c, key) {
+        Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)).filter(|v| v.is_finite()),
+        _ => None,
+    };
+    Some(Stall {
+        motion: [x, y, z].map(|t| double(Some(t)).filter(|v| v.is_finite()).unwrap_or(0.0)),
+        turn: angle("Yaw").zip(angle("Pitch")).map(|(y, p)| [y, p]),
+    })
+}
+
 fn decode_payload(
     host: &dyn Host,
     tag: &Compound,
@@ -2643,12 +2690,8 @@ fn decode_payload(
 ) -> Option<OnCart> {
     let mut on = contraption_of(host, tag, state_id)?;
     on.cart = uuid_of(&ints(get(tag, "Cart")))?;
-    if let Some(Tag::Compound(d)) = get(tag, "StallData")
-        && let Some(Tag::List(v)) = get(d, "Motion")
-        && let [x, y, z] = v.as_slice()
-    {
-        let m = [x, y, z].map(|t| double(Some(t)).filter(|v| v.is_finite()).unwrap_or(0.0));
-        on.stall = Some(m);
+    if let Some(Tag::Compound(d)) = get(tag, "StallData") {
+        on.stall = stall_from_nbt(d);
     }
     if ["Main", "Connected", "Length"]
         .iter()
@@ -2966,6 +3009,11 @@ fn take_up(
     actors::lend_storage(lv.dim, key, on.storage);
     actors::storage_from_nbt(lv, key, on.held.as_ref());
     actors::stop(lv, key, &mut on.carried);
+    // Its interfaces let go (`PortableStorageInterfaceMovement.reset`).
+    let interface = |a: &&mut Actor| matches!(a.kind, Kind::Interface { .. });
+    for a in on.carried.actors.iter_mut().filter(interface) {
+        a.cancel(&mut Vec::new());
+    }
     on.storage = actors::lent_back(lv.dim, key);
     on.held = actors::held_to_nbt(lv, key);
     let on = Arc::new(on);
@@ -3281,7 +3329,10 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             .collect();
         CARTS.with_borrow_mut(|c| {
             c.known.retain(|id, known| {
-                known.dim != lv.dim || c.couplings.carts.contains_key(id) || held.contains(id)
+                known.dim != lv.dim
+                    || c.couplings.carts.contains_key(id)
+                    || c.left.contains_key(id)
+                    || held.contains(id)
             });
         });
     }
@@ -3311,6 +3362,7 @@ fn find_carts(lv: &mut ServerLevel<'_>) {
         c.couplings
             .carts
             .keys()
+            .chain(c.left.keys())
             .filter(|u| !c.known.get(u).is_some_and(|k| k.dim == dim))
             .copied()
             .collect()
@@ -3404,6 +3456,7 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
             continue;
         }
         let mut turn = before.m.turn;
+        let mut turning = false;
         let pair = before
             .link
             .and_then(|link| Some((carts.get(&link.main)?, carts.get(&link.connected)?)));
@@ -3418,7 +3471,7 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
             let prev = CARTS.with_borrow(|c| c.known[&uuid].prev);
             let moved = [0, 1, 2].map(|k| nc.pos[k] - prev[k]);
             let size = mounted::x_size(&before.m.blocks);
-            mounted::orient(
+            turning = mounted::orient(
                 &mut turn,
                 before.m.mode,
                 before.stall.is_some(),
@@ -3455,7 +3508,10 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         }
         let mut on = (*before).clone();
         on.m.turn = turn;
-        tick_cart_actors(lv, nc, &mut on);
+        // `tickContraption`: in `ROTATE_PAUSED` its actors wait while it turns.
+        if !turning || on.m.mode != Mode::RotatePaused {
+            tick_cart_actors(lv, nc, &mut on);
+        }
         let given = stall_for_actors(lv, nc, &mut on);
         // The coal burnt is only taken from the saved storage; the fuel it gives is set once
         // that is saved. A stalled contraption fuels none.
@@ -3498,7 +3554,11 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
 /// goes on at the motion it had after. The motion it was given, if any.
 fn stall_for_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) -> Option<[f64; 3]> {
     let internal = CARTS.with_borrow(|c| c.stalled.contains_key(&nc.uuid));
-    let given = coupling::set_stalled(&mut on.stall, on.carried.stalled, internal, nc.velocity);
+    let now = Stall {
+        motion: nc.velocity,
+        turn: nc.entity.rotation(&*lv.host),
+    };
+    let given = coupling::set_stalled(&mut on.stall, on.carried.stalled, internal, now);
     if let Some(motion) = given {
         let _ = nc.entity.set_delta_movement(lv.host, motion);
     }
@@ -3623,7 +3683,8 @@ fn killed_cart(lv: &mut ServerLevel<'_>, dead: u128, pos: [f64; 3]) {
         let coupled = !c.couplings.get(dead).is_empty();
         let drops = c.couplings.killed(dead);
         c.dirty |= coupled;
-        c.stalled.remove(&dead);
+        let held = [c.stalled.remove(&dead), c.left.remove(&dead)];
+        c.dirty |= held != [None, None];
         c.known.remove(&dead);
         drops
     });
@@ -3657,9 +3718,14 @@ fn killed_cart(lv: &mut ServerLevel<'_>, dead: u128, pos: [f64; 3]) {
             freed.contains(u) && payload(lv.host, *rider).is_some_and(|on| on.stall.is_some())
         })
         .map(|(u, _)| u)
+        .chain(CARTS.with_borrow(|c| c.left.keys().copied().collect::<Vec<_>>()))
         .collect();
     for uuid in freed {
-        let Some(motion) = CARTS.with_borrow_mut(|c| c.stalled.remove(&uuid)) else {
+        let Some(Stall { motion, .. }) = CARTS.with_borrow_mut(|c| {
+            let held = c.stalled.remove(&uuid);
+            c.dirty |= held.is_some();
+            held
+        }) else {
             continue;
         };
         if external.contains(&uuid) {
@@ -3689,6 +3755,7 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
         .iter()
         .filter(|on| on.stall.is_some())
         .map(|on| on.cart)
+        .chain(CARTS.with_borrow(|c| c.left.keys().copied().collect::<Vec<_>>()))
         .collect();
     let mut waiting = HashSet::new();
     for link in &pairs {
@@ -3721,12 +3788,16 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
                 &mut kept,
                 waiting.contains(&u),
                 external.contains(&u),
-                motion[&u],
+                Stall {
+                    motion: motion[&u],
+                    turn: nc.entity.rotation(&*lv.host),
+                },
             );
-            match kept {
+            let before = match kept {
                 Some(m) => c.stalled.insert(u, m),
                 None => c.stalled.remove(&u),
             };
+            c.dirty |= before != kept;
             given
         });
         if let Some(m) = given {
@@ -3776,23 +3847,20 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
 /// The carts of this level a coupling or their contraption's actors hold still, for
 /// [`hold_stalled`] and [`holds`], turned as they were when it began.
 fn pin_stalled(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders: &[Arc<OnCart>]) {
-    let mut held: Vec<u128> = CARTS.with_borrow(|c| c.stalled.keys().copied().collect());
-    held.extend(
-        riders
-            .iter()
-            .filter(|on| on.stall.is_some())
-            .map(|on| on.cart),
-    );
+    // Of a cart both hold still, the turn its contraption's stall keeps is the last set.
+    let mut held: HashMap<u128, Stall> = CARTS.with_borrow(|c| c.stalled.clone());
+    held.extend(CARTS.with_borrow(|c| c.left.clone()));
+    held.extend(riders.iter().filter_map(|on| Some((on.cart, on.stall?))));
     let old = CARTS.with_borrow_mut(|c| c.pinned.remove(&lv.dim).unwrap_or_default());
     let pins: HashMap<u32, Option<[f32; 2]>> = held
         .iter()
-        .filter_map(|u| carts.get(u))
-        .map(|nc| {
+        .filter_map(|(u, stall)| Some((carts.get(u)?, stall)))
+        .map(|(nc, stall)| {
             let id = nc.entity.id();
-            let turn = match old.get(&id) {
-                Some(turn) => *turn,
-                None => nc.entity.rotation(&*lv.host),
-            };
+            let turn = stall
+                .turn
+                .or_else(|| old.get(&id).copied().flatten())
+                .or_else(|| nc.entity.rotation(&*lv.host));
             (id, turn)
         })
         .collect();
@@ -3926,7 +3994,8 @@ fn uuid_of(v: &[i32]) -> Option<u128> {
     })
 }
 
-/// Save ordinary links from their leading cart and assembler modes that aren't the default.
+/// Save ordinary links from their leading cart, the carts held still but by the contraption on
+/// them, and assembler modes that aren't the default.
 /// The state stays dirty until the write is accepted, so a refused one is tried again.
 fn save(lv: &ServerLevel<'_>) {
     let (couplings, stations) = CARTS.with_borrow(|c| {
@@ -3969,14 +4038,31 @@ fn save(lv: &ServerLevel<'_>) {
             ])))
         })
         .collect();
-    let data = Compound::from([
+    let mut data = Compound::from([
         ("Couplings".into(), Tag::List(links)),
         ("Assemblers".into(), Tag::List(stations)),
     ]);
+    let (stalled, left) = CARTS.with_borrow(|c| (c.stalled.clone(), c.left.clone()));
+    for (key, held) in [(INTERNAL_STALLS, stalled), (STALLS, left)] {
+        let mut held: Vec<_> = held.into_iter().collect();
+        held.sort_unstable_by_key(|h| h.0);
+        let list = held.into_iter().map(|(cart, stall)| {
+            let mut c = stall_to_nbt(stall);
+            c.insert("Cart".into(), Tag::IntArray(uuid_ints(cart)));
+            Tag::Compound(c)
+        });
+        let list: Vec<Tag> = list.collect();
+        if !list.is_empty() {
+            data.insert(key.into(), Tag::List(list));
+        }
+    }
     if SAVED.save(&*lv.host, data) {
         CARTS.with_borrow_mut(|c| c.dirty = false);
     }
 }
+
+const INTERNAL_STALLS: &str = "InternalStallData";
+const STALLS: &str = "StallData";
 
 /// Before riders stored their own links, a level link marked `[I;1]` spent no coupling item.
 fn old_contraption_link(tag: &Compound) -> bool {
@@ -4035,7 +4121,15 @@ fn load(lv: &mut ServerLevel<'_>) {
     for (dim, pos) in stations.keys() {
         crate::glue::persist::mark_pos_unsaved(*dim, *pos);
     }
+    let stalls = |key: &str| {
+        let list = list(key).into_iter();
+        list.filter_map(|c| Some((uuid_of(&ints(get(&c, "Cart")))?, stall_from_nbt(&c)?)))
+            .collect::<HashMap<_, _>>()
+    };
+    let (stalled, left) = (stalls(INTERNAL_STALLS), stalls(STALLS));
     CARTS.with_borrow_mut(|c| {
+        c.stalled = stalled;
+        c.left = left;
         c.couplings = couplings;
         c.stations = stations;
         c.dirty |= obsolete;
@@ -4073,6 +4167,13 @@ mod tests {
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
     const ASSEMBLER_POS: [i32; 3] = [0, 64, 0];
+
+    fn stall(motion: [f64; 3]) -> Stall {
+        Stall {
+            motion,
+            turn: Some([90.0, 5.0]),
+        }
+    }
 
     /// The cart record of the `i`th minecart the fake level holds.
     fn cart(s: &TestServer, i: usize) -> Cart {
@@ -5049,7 +5150,7 @@ mod tests {
             glue: vec![Glue::span([0, 1, 0], [1, 2, 3])],
             held: Some(Tag::List(Vec::new())),
             carried: Default::default(),
-            stall: Some([0.25, 0.0, -0.5]),
+            stall: Some(stall([0.25, 0.0, -0.5])),
         };
         let body = encode_payload(
             &on,
@@ -5256,7 +5357,7 @@ mod tests {
             // The far cart is not here: the near one waits, its motion kept on the side.
             tick_couplings(&mut s.level(), &here, &[]);
             assert_eq!(
-                CARTS.with_borrow(|c| c.stalled.get(&near.uuid).copied()),
+                CARTS.with_borrow(|c| c.stalled.get(&near.uuid).map(|s| s.motion)),
                 Some([0.3, 0.0, 0.0])
             );
             assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.0; 3]));
@@ -5364,7 +5465,7 @@ mod tests {
                         assert_eq!(tick(&mut lv, &at(0.5), &mut on), None);
                         // The drill reaches stone: the cart stands, its motion kept.
                         assert_eq!(tick(&mut lv, &at(1.5), &mut on), Some([0.0; 3]));
-                        assert_eq!(on.stall, Some([0.4, 0.0, 0.0]));
+                        assert_eq!(on.stall.map(|s| s.motion), Some([0.4, 0.0, 0.0]));
                         assert_eq!(tick(&mut lv, &still, &mut on), Some([0.0; 3]));
                     }
                     // The stone is gone: it goes on as it went.
@@ -5382,6 +5483,129 @@ mod tests {
                     assert_eq!(freed, Some([0.4, 0.0, 0.0]));
                     assert_eq!(on.stall, None);
                 });
+            },
+        );
+    }
+
+    /// `CartAssemblerBlockEntity.disassemble` leaves `StallData` on the cart: it stands there, turned
+    /// as it was, until a contraption that doesn't hold it rides it.
+    #[test]
+    fn a_held_cart_taken_apart_stands_until_the_next_contraption_lets_it_go() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_held_cart_taken_apart_stands_until_the_next_contraption_lets_it_go",
+            || {
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], ROLLER);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.unwrap();
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    assert_eq!(on.stall, None);
+                    on.stall = Some(stall([0.4, 0.0, 0.0]));
+                    put_back(&mut s.level(), rider, nc.pos, on);
+                    let here = HashMap::from([(nc.uuid, nc.clone())]);
+                    follow_cart(&nc);
+                    tick_couplings(&mut s.level(), &here, &[]);
+                    pin_stalled(&mut s.level(), &here, &[]);
+                    assert!(
+                        s.motions.iter().all(|(_, m)| *m == [0.0; 3]),
+                        "{:?}",
+                        s.motions
+                    );
+                    let pinned = CARTS.with_borrow(|c| c.pinned.clone());
+                    assert_eq!(pinned[&0][&nc.entity.id()], Some([90.0, 5.0]));
+                    // The world closes and opens.
+                    save(&s.level());
+                    CARTS.with_borrow_mut(|c| c.left.clear());
+                    load(&mut s.level());
+
+                    s.place(ASSEMBLER_POS, ASSEMBLER);
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.unwrap();
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    assert!(CARTS.with_borrow(|c| c.left.is_empty()));
+                    let given = stall_for_actors(&mut s.level(), &nc, &mut on);
+                    assert_eq!((given, on.stall), (Some([0.4, 0.0, 0.0]), None));
+                });
+            },
+        );
+    }
+
+    /// `MinecartController.serializeNBT` keeps `InternalStallData` with the motion, yaw and pitch.
+    #[test]
+    fn what_a_coupling_holds_is_saved_with_its_motion_and_turn() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_coupling_holds_is_saved_with_its_motion_and_turn",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register_attachments);
+                with_test_world(world, || {
+                    let held = HashMap::from([
+                        (7, stall([0.3, 0.0, 0.1])),
+                        (
+                            9,
+                            Stall {
+                                motion: [0.0; 3],
+                                turn: None,
+                            },
+                        ),
+                    ]);
+                    CARTS.with_borrow_mut(|c| {
+                        c.stalled = held.clone();
+                        c.dirty = true;
+                    });
+                    save(&s.level());
+                    CARTS.with_borrow_mut(|c| c.stalled.clear());
+                    load(&mut s.level());
+                    assert_eq!(CARTS.with_borrow(|c| c.stalled.clone()), held);
+                });
+            },
+        );
+    }
+
+    /// `OrientedContraptionEntity.tickContraption`: in `ROTATE_PAUSED` its working blocks wait while
+    /// it turns.
+    #[test]
+    fn working_blocks_wait_while_their_cart_turns_only_in_the_paused_mode() {
+        isolated_assembly(
+            "glue::trains::carts::tests::working_blocks_wait_while_their_cart_turns_only_in_the_paused_mode",
+            || {
+                for (mode, waits) in [(Mode::Rotate, false), (Mode::RotatePaused, true)] {
+                    let (mut s, world) =
+                        TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                    let nc = cart(&s, 0);
+                    s.place(ASSEMBLER_POS, ASSEMBLER);
+                    s.place([0, 65, 0], ROLLER);
+                    with_test_world(world, || {
+                        assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                        let rider = s.rider.unwrap();
+                        follow_cart(&nc);
+                        CARTS.with_borrow_mut(|c| {
+                            c.known.get_mut(&nc.uuid).unwrap().rider = Some(rider)
+                        });
+                        let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                        on.m.mode = mode;
+                        assert!(save_rider(&mut s, rider, Arc::new(on)));
+                        s.place(ASSEMBLER_POS, AIR);
+                        let mut worked = |velocity| {
+                            let nc = Cart {
+                                velocity,
+                                ..nc.clone()
+                            };
+                            let here = HashMap::from([(nc.uuid, nc)]);
+                            let live = tick_mounted(&mut s.level(), &here);
+                            live[0].carried.actors[0].position.is_some()
+                        };
+                        assert_eq!((0..5).any(|_| worked([0.0, 0.0, 0.3])), !waits, "{mode:?}");
+                        assert!(
+                            (0..60).any(|_| worked([0.0, 0.0, 0.3])),
+                            "{mode:?}: it has turned"
+                        );
+                    });
+                    CARTS.with_borrow_mut(|c| *c = State::default());
+                }
             },
         );
     }
@@ -5410,9 +5634,13 @@ mod tests {
                 })
             };
             s.velocity = [0.3, 0.0, 0.0];
-            tick_couplings(&mut s.level(), &here, &[rider(Some([0.3, 0.0, 0.0]))]);
+            tick_couplings(
+                &mut s.level(),
+                &here,
+                &[rider(Some(stall([0.3, 0.0, 0.0])))],
+            );
             assert_eq!(
-                CARTS.with_borrow(|c| c.stalled.get(&other.uuid).copied()),
+                CARTS.with_borrow(|c| c.stalled.get(&other.uuid).map(|s| s.motion)),
                 Some([0.3, 0.0, 0.0])
             );
             assert!(s.motions.contains(&(other.entity, [0.0; 3])));
@@ -5665,7 +5893,7 @@ mod tests {
             || {
                 riding(STONE, |s, nc, rider| {
                     let mut stalled = (*payload(s, rider).unwrap()).clone();
-                    stalled.stall = Some([0.2, 0.0, 0.0]);
+                    stalled.stall = Some(stall([0.2, 0.0, 0.0]));
                     assert!(save_rider(s, rider, Arc::new(stalled)));
                     let on = payload(s, rider).unwrap();
                     let mut got = Vec::new();
@@ -5699,6 +5927,38 @@ mod tests {
                     assert_eq!(back.held, on.held);
                     assert_eq!(back.carried.disabled, on.carried.disabled);
                 });
+            },
+        );
+    }
+
+    /// A cart picked up beside the interface that holds it has let go of it where it is put down.
+    #[test]
+    fn a_cart_picked_up_at_an_interface_lets_go_of_it() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_picked_up_at_an_interface_lets_go_of_it",
+            || {
+                riding(
+                    super::super::test_server::PORTABLE_STORAGE_INTERFACE,
+                    |s, nc, rider| {
+                        let mut on = (*payload(s, rider).unwrap()).clone();
+                        let [a] = &mut on.carried.actors[..] else {
+                            panic!("{:?}", on.carried.actors)
+                        };
+                        (a.interface.working, a.stall) = (Some([0, 65, -2]), true);
+                        assert!(save_rider(s, rider, Arc::new(on)));
+                        let mut got = None;
+                        let taken = take_up(&mut s.level(), &nc, |_, stack| {
+                            got = Some(stack);
+                            true
+                        });
+                        assert!(taken.is_ok());
+                        let data = item_contraption(&got.unwrap()).unwrap();
+                        let back =
+                            contraption_of(s, &data, |n| super::super::car_of_text(s, n)).unwrap();
+                        let a = &back.carried.actors[0];
+                        assert_eq!((a.interface.working, a.stall), (None, false));
+                    },
+                );
             },
         );
     }

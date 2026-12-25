@@ -11,7 +11,7 @@ use super::super::world::with_world;
 use crate::glue::contraptions::{actors, colliders, contacts, footing, rejoin};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use create_engine::actors::Carried;
+use create_engine::actors::{Carried, Context, Kind};
 use create_engine::train_controls::Frame;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -80,9 +80,19 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     }
     super::structure_renderer::prune(dim, |t, c| poses.iter().any(|p| (p.0, p.1) == (t, c)));
     super::structure_renderer::set_shown(dim);
-    CARRIED.with_borrow_mut(|m| {
-        m.retain(|k, _| k.0 != dim || poses.iter().any(|(t, c, _)| (*t, *c) == (k.1, k.2)));
+    let here =
+        |lv: &ServerLevel<'_>, frame: &Frame| lv.is_loaded(frame.pivot.map(|v| v.floor() as i32));
+    let mut gone: Vec<((usize, u32, usize), Carried)> = CARRIED.with_borrow_mut(|m| {
+        let stays = |k: &(usize, u32, usize)| {
+            let pose = poses.iter().find(|(t, c, _)| (*t, *c) == (k.1, k.2));
+            k.0 != dim || pose.is_some_and(|p| here(lv, &p.2))
+        };
+        m.extract_if(|k, _| !stays(k)).collect()
     });
+    gone.sort_unstable_by_key(|g| g.0);
+    for ((_, train, car), mut carried) in gone {
+        leave(lv, train, car, &mut carried);
+    }
     LAST.with_borrow_mut(|m| {
         m.retain(|k, _| k.0 != dim || poses.iter().any(|(t, c, _)| (*t, *c) == (k.1, k.2)));
     });
@@ -94,6 +104,9 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     }
     let mut stalled: HashMap<u32, bool> = HashMap::new();
     for (train, car, frame) in poses {
+        if !here(lv, &frame) {
+            continue;
+        }
         let key = (dim, train, car);
         let mut carried = match CARRIED.with_borrow_mut(|m| m.remove(&key)) {
             Some(c) => c,
@@ -104,15 +117,12 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 })
                 .flatten()
                 .unwrap_or_default();
-                carriage_actors(&*lv.host, train, car, &blocks)
+                let found = carriage_actors(&*lv.host, train, car, &blocks);
+                super::cargo::keep_contexts(super::cargo::key(train, car), Vec::new());
+                found
             }
         };
         if carried.actors.is_empty() {
-            CARRIED.with_borrow_mut(|m| m.insert(key, carried));
-            continue;
-        }
-        let under = frame.pivot.map(|v| v.floor() as i32);
-        if !lv.is_loaded(under) {
             CARRIED.with_borrow_mut(|m| m.insert(key, carried));
             continue;
         }
@@ -137,9 +147,34 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     });
 }
 
+/// `Carriage.removeAndSaveEntity`: carriage `car` of train `train` left level `lv`, or the chunk
+/// under it isn't loaded: its actors are kept as they are, and stop.
+fn leave(lv: &mut ServerLevel<'_>, train: u32, car: usize, carried: &mut Carried) {
+    let key = super::cargo::key(train, car);
+    if with_world(|w| w.railway.trains.iter().any(|t| t.id == train)) == Some(true) {
+        super::cargo::keep_contexts(key, contexts(carried));
+        super::railway_data::mark_unsaved();
+    }
+    actors::stop(lv, key, carried);
+}
+
+fn contexts(carried: &Carried) -> Vec<([i32; 3], Context)> {
+    let now = carried.actors.iter().map(|a| (a.local, a.context()));
+    now.filter(|(_, c)| *c != Context::default()).collect()
+}
+
+/// What the actors of carriage `car` of train `train` are in the middle of, where it ticks.
+pub(super) fn contexts_now(train: u32, car: usize) -> Option<Vec<([i32; 3], Context)>> {
+    CARRIED.with_borrow(|m| {
+        let mut levels = 0..crate::glue::world::level_count();
+        levels.find_map(|dim| m.get(&(dim, train, car)).map(contexts))
+    })
+}
+
 /// Carriage `car` of train `train`'s actors found again from its `blocks`, with the contraption
 /// controls it carries (`cargo`'s extras) turning their kinds off (`startMoving`). A carriage's
-/// interfaces never stall it (`onCarriage`): `cargo` runs them.
+/// interfaces never stall it (`onCarriage`): `cargo` runs them. Its bells never ring
+/// (`BellMovementBehaviour.isActive`).
 fn carriage_actors(
     host: &dyn crate::platform::Host,
     train: u32,
@@ -150,7 +185,7 @@ fn carriage_actors(
     let mut carried = super::cargo::with_extras(super::cargo::key(train, car), found);
     carried
         .actors
-        .retain(|a| !matches!(a.kind, create_engine::actors::Kind::Interface { .. }));
+        .retain(|a| !matches!(a.kind, Kind::Interface { .. } | Kind::Bell(_)));
     carried
 }
 
@@ -293,7 +328,7 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
             .collect()
     });
     for ((_, t, c), mut carried) in list {
-        actors::cancel_actors(lv, super::cargo::key(t, c), &mut carried);
+        actors::stop(lv, super::cargo::key(t, c), &mut carried);
     }
 }
 
@@ -789,6 +824,63 @@ mod tests {
                 });
                 let hurt: Vec<_> = s.hurts.iter().map(|h| h.0).collect();
                 assert_eq!(hurt, people[2..]);
+            },
+        );
+    }
+
+    /// `Carriage.removeAndSaveEntity`: a carriage whose chunk goes keeps what its drill was in the
+    /// middle of, and stops it; it digs on as it comes back. Its bell never rings.
+    #[test]
+    fn a_carriage_that_leaves_stops_its_actors_and_goes_on_when_it_is_back() {
+        const DRILL: &str = "create:mechanical_drill[facing=east]";
+        const BELL: &str = "create:desk_bell[facing=up,powered=false]";
+        isolated_assembly(
+            "glue::trains::actors::tests::a_carriage_that_leaves_stops_its_actors_and_goes_on_when_it_is_back",
+            || {
+                let states = [(DRILL, 0), (BELL, 0)];
+                let (mut s, mut world) = TestServer::with_extra_states(&[], &states, |_| {});
+                let id = super::super::riding::tests::one_car_train(&mut world);
+                world.railway.trains[0].cars = vec![vec![
+                    ([0, 2, 0], num(s.state(DRILL))),
+                    ([0, 3, 0], num(s.state(BELL))),
+                ]];
+                with_test_world(world, || {
+                    tick(&mut s.level());
+                    let actors = CARRIED.with_borrow(|m| m[&(0, id, 0)].actors.clone());
+                    assert_eq!(actors.len(), 1, "no bell: {actors:?}");
+                    let reach = Kind::Drill.reach();
+                    let at = actors[0].position.unwrap();
+                    for x in -2..=2 {
+                        let p = [at[0] + reach * f64::from(x), at[1], at[2]];
+                        s.place(p.map(|v| v.floor() as i32), STONE);
+                    }
+                    let stone = s.state(STONE);
+                    s.destroy_speeds.insert(stone, 50.0);
+                    CARRIED.with_borrow_mut(|m| {
+                        let a = &mut m.get_mut(&(0, id, 0)).unwrap().actors[0];
+                        a.position = Some([at[0] - 1.0, at[1], at[2]]);
+                    });
+                    let progress = |id| contexts_now(id, 0)?[0].1.breaking.map(|b| b.progress);
+                    for _ in 0..2000 {
+                        tick(&mut s.level());
+                        if progress(id).is_some_and(|p| p >= 4) {
+                            break;
+                        }
+                    }
+                    assert_eq!((progress(id), s.cracks.len()), (Some(4), 1));
+                    let chunk = [at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4];
+                    s.unloaded.insert(chunk);
+                    tick(&mut s.level());
+                    assert!(CARRIED.with_borrow(HashMap::is_empty));
+                    assert!(s.cracks.is_empty(), "{:?}", s.cracks);
+                    // Saved while it is away, and read by the next run.
+                    let saved = super::super::cargo::to_nbt(&s.level(), id, 1);
+                    super::super::cargo::forget();
+                    super::super::cargo::from_nbt(&s.level(), id, saved.as_ref());
+                    s.unloaded.clear();
+                    tick(&mut s.level());
+                    assert_eq!(progress(id), Some(4));
+                });
             },
         );
     }

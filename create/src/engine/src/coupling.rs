@@ -366,23 +366,32 @@ pub fn can_add_motion(furnace: bool, push: [f64; 3], stalled: bool) -> bool {
     !stalled
 }
 
+/// `MinecartController.StallData`: the motion a cart had as it was held still, and its yaw and
+/// pitch, which it keeps while it is; no turn where an older version saved none. Create saves the
+/// cart's position too and never reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stall {
+    pub motion: [f64; 3],
+    pub turn: Option<[f32; 2]>,
+}
+
 /// `MinecartController.setStalled` for one of a cart's two stalls (`StallData`), `held`: the
 /// coupling's (internal) or its contraption's (external); `other` is whether the other one holds
-/// the cart. Held, the cart keeps in `held` the motion it had and stands (`StallData.tick`, each
+/// the cart. Held, the cart keeps in `held` how it is `now` and stands (`StallData.tick`, each
 /// tick); let go, it goes on at that motion, unless the other still holds it, and the motion is
 /// dropped. The motion to give the cart, if any.
 pub fn set_stalled(
-    held: &mut Option<[f64; 3]>,
+    held: &mut Option<Stall>,
     stall: bool,
     other: bool,
-    motion: [f64; 3],
+    now: Stall,
 ) -> Option<[f64; 3]> {
     if stall {
-        held.get_or_insert(motion);
+        held.get_or_insert(now);
         return Some([0.0; 3]);
     }
     let kept = held.take()?;
-    (!other).then_some(kept)
+    (!other).then_some(kept.motion)
 }
 
 /// `MinecartSim2020.predictNextPositionOf`.
@@ -820,27 +829,34 @@ mod tests {
 
     #[test]
     fn a_stalled_cart_stands_and_goes_on_at_the_motion_it_had() {
+        let at = |motion| Stall {
+            motion,
+            turn: Some([90.0, 0.0]),
+        };
         let mut held = None;
-        assert_eq!(set_stalled(&mut held, false, false, [0.4, 0.0, 0.0]), None);
+        assert_eq!(
+            set_stalled(&mut held, false, false, at([0.4, 0.0, 0.0])),
+            None
+        );
         // Held: it stands, each tick, and keeps the motion it first had.
         assert_eq!(
-            set_stalled(&mut held, true, false, [0.4, 0.0, 0.1]),
+            set_stalled(&mut held, true, false, at([0.4, 0.0, 0.1])),
             Some([0.0; 3])
         );
         assert_eq!(
-            set_stalled(&mut held, true, false, [0.0; 3]),
+            set_stalled(&mut held, true, false, at([0.0; 3])),
             Some([0.0; 3])
         );
-        assert_eq!(held, Some([0.4, 0.0, 0.1]));
+        assert_eq!(held, Some(at([0.4, 0.0, 0.1])));
         // Let go: that motion back.
         assert_eq!(
-            set_stalled(&mut held, false, false, [0.0; 3]),
+            set_stalled(&mut held, false, false, at([0.0; 3])),
             Some([0.4, 0.0, 0.1])
         );
         assert_eq!(held, None);
         // Let go while the other stall holds it: it stays put, and the motion is dropped.
-        set_stalled(&mut held, true, false, [0.3, 0.0, 0.0]);
-        assert_eq!(set_stalled(&mut held, false, true, [0.0; 3]), None);
+        set_stalled(&mut held, true, false, at([0.3, 0.0, 0.0]));
+        assert_eq!(set_stalled(&mut held, false, true, at([0.0; 3])), None);
         assert_eq!(held, None);
     }
 

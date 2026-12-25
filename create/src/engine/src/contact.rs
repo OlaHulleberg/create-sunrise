@@ -1307,8 +1307,17 @@ pub fn take_along(
         let up = was.fallen_into(body);
         body.shift(sweep(body.bounds, [0.0, up, 0.0]));
     }
+    // On one that goes straight up or down, only as far off the floor as they aren't yet: a little more
+    // each tick, and they fall from it in the end.
+    let clear = if sideways {
+        CLEAR
+    } else {
+        let mut lower = Body { ..*body };
+        lower.shift([0.0, -CLEAR, 0.0]);
+        (was.fallen_into(&lower) - CLEAR).max(0.0)
+    };
     let [x, y, z] = s.contact_point_motion(body.position);
-    let way = [x, y + CLEAR, z];
+    let way = [x, y + clear, z];
     let there = [0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] + way[i % 3]);
     // A sweep goes up or down first and then sideways: over many ticks of a slope or a bend that is
     // through the ground beside the track, not along it.
@@ -3755,6 +3764,60 @@ mod tests {
         let lift = floor(40.0, 45.0);
         let holds = |up: f64| lift.keeps(Walker::at([1.0, 40.5 + up, 1.0]).body.bounds);
         assert!(holds(0.0) && holds(0.2) && !holds(0.5) && !holds(4.0));
+    }
+
+    /// An elevator that is under way when its client hears of it: its first tick is faster than
+    /// one that sets off, and who stood still on it is taken along.
+    #[test]
+    fn who_stood_still_on_a_lift_stays_on_it_all_the_way_down() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        for first in [0.02, 0.07, 0.25, 0.49] {
+            let mut b = Walker::at([1.0, 0.5002, 1.0]).body;
+            b.velocity = [0.0; 3];
+            let mut stood = Some(0.5002);
+            let (mut y, mut step) = (0.0, first);
+            for t in 0..200 {
+                // `LivingEntity.aiStep` and `travel`.
+                if b.velocity[1].abs() < 0.003 {
+                    b.velocity[1] = 0.0;
+                }
+                b.moved = b.velocity;
+                b.shift(b.moved);
+                b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+                let (left, tick_ago) = (([0.0, y, 0.0], level), y);
+                y -= step;
+                step = (step + 0.03_f64).min(first.max(0.25));
+                let s = Structure {
+                    boxes: &WIDE,
+                    at: [0.0, y, 0.0],
+                    rotation: level,
+                    before: ([0.0, tick_ago, 0.0], level),
+                    shift: [0.0; 3],
+                    surface: &plain,
+                };
+                let mut on = Stood {
+                    left,
+                    touching: true,
+                    height: stood,
+                    taken: [0.0; 3],
+                    taker: Taker::None,
+                };
+                if take_along(&s, &mut b, &on, false, &mut |_, d| d, &|_| true).is_some() {
+                    on.taker = Taker::This;
+                }
+                let r = carry(&s, &mut b, &mut on, &mut |_, d| d);
+                let held = r.is_some_and(|r| r.surface);
+                assert!(
+                    held,
+                    "{first}, tick {t}: {} over it",
+                    b.position[1] - y - 0.5
+                );
+                let r = r.unwrap();
+                b.shift(sub(r.position, b.position));
+                b.velocity = r.velocity;
+                stood = Some(r.position[1] - y);
+            }
+        }
     }
 
     /// What is no carriage of their train still runs into who a structure took along.

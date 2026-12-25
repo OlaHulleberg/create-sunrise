@@ -528,6 +528,7 @@ mod tests {
                             shaft_facing: Dir::East,
                             offset: 0.0,
                             per_tick: None,
+                            axis_motion: 0.0,
                             blocks,
                             carried: Default::default(),
                             limit: None,

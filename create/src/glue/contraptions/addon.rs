@@ -307,7 +307,7 @@ mod tests {
                     for pos in [origin, destination, destination] {
                         actors::tick_actors(&mut level, origin, &mut carried, pos.map(f64::from));
                     }
-                    actors::cancel_actors(&mut level, origin, &mut carried);
+                    actors::stop(&mut level, origin, &mut carried);
                     EVENTS.with_borrow(|events| {
                         assert_eq!(
                             *events,
@@ -370,7 +370,7 @@ mod tests {
                         let at = origin.map(f64::from);
                         actors::tick_actors(&mut level, origin, &mut carried, at);
                     }
-                    actors::cancel_actors(&mut level, origin, &mut carried);
+                    actors::stop(&mut level, origin, &mut carried);
                     use MovementEvent::{StartMoving, StopMoving, Tick};
                     EVENTS.with_borrow(|events| {
                         assert_eq!(
