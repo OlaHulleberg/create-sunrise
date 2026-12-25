@@ -402,9 +402,7 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
         // the cart's own.
         let mut back = actors::lent_back(dim, key);
         let held = actors::held_to_nbt(lv, key);
-        if on.held.is_some() {
-            on.held = held;
-        }
+        on.held = held;
         let after = back
             .iter()
             .position(|(o, _)| *o == CART_INVENTORY)
@@ -2284,7 +2282,9 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     // deployers letting go of what they broke (the deployers' state is the staged held data).
     let mut carried = on.carried;
     carried.glue = on.glue;
+    actors::lend_storage(lv.dim, key, on.storage);
     actors::stop(lv, key, &mut carried);
+    let storage = actors::lent_back(lv.dim, key);
     // `addBlocksToWorld` (`Contraption.java:1104-1206`), as every contraption puts its blocks
     // back: sturdy blocks fitted first, then brittle ones; what is in the way breaks, and a block
     // that can't land drops (delivered with the cart's other drops).
@@ -2317,7 +2317,7 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     drops.extend(actors::release_cart_held(lv, key, place, |p| {
         placed.contains_key(&p)
     }));
-    for (o, stored) in on.storage {
+    for (o, stored) in storage {
         let (p, slots) = (place(o), stored.slots);
         if placed.contains_key(&p) {
             drops.extend(
@@ -5027,6 +5027,123 @@ mod tests {
                         panic!("the storage block should still ride: {:?}", on.storage);
                     };
                     assert_eq!(slots[0].as_ref().map(ItemStack::count), Some(2));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_keeps_what_an_addons_actor_keeps_and_lends_it_when_controls_turn_it_off() {
+        use crate::api::contraptions::{self as api, MovementEvent};
+        const BLOCK: &str = "example:digger";
+        thread_local! {
+            static SEEN: std::cell::RefCell<Vec<(MovementEvent, bool)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_keeps_what_an_addons_actor_keeps_and_lends_it_when_controls_turn_it_off",
+            || {
+                let positions = [[0.5, 64.0, 0.5]];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&positions, &[(BLOCK, 0)], |r| {
+                        register_attachments(r);
+                        r.block_key(BLOCK);
+                        api::register_movement_behaviour(r, BLOCK, |_, c, event| {
+                            let kept = !c.data().is_empty();
+                            SEEN.with_borrow_mut(|seen| seen.push((event, kept)));
+                            c.set_stalled(true);
+                            c.set_data(Compound::from([("kept".into(), Tag::Int(1))]));
+                        })
+                        .unwrap();
+                    });
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], BLOCK);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    assert!(on.held.is_none(), "nothing else is carried");
+                    tick_cart_actors(&mut s.level(), &nc, &mut on);
+                    assert!(on.carried.stalled);
+                    tick_cart_actors(&mut s.level(), &nc, &mut on);
+                    let held = on.held.clone().expect("its data rides the cart");
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    CARTS.with_borrow_mut(|c| {
+                        c.known.insert(
+                            nc.uuid,
+                            Known {
+                                dim: 0,
+                                entity: nc.entity,
+                                rider: Some(rider),
+                                pos: nc.pos,
+                                prev: nc.pos,
+                            },
+                        );
+                    });
+                    let key = [0, 64, 0];
+                    actors::debug_controls(&mut s.level(), None, key, Some(None));
+                    let off = payload(&mut s, rider).unwrap();
+                    assert!(off.carried.actors.iter().all(|a| a.disabled && !a.stall));
+                    assert_eq!(off.held.as_ref(), Some(&held), "it keeps its data");
+                    assert!(!actors::has_test_held(0, held_key(nc.uuid)));
+                    use MovementEvent::{StartMoving, StopMoving, Tick};
+                    SEEN.with_borrow(|seen| {
+                        assert_eq!(
+                            *seen,
+                            [
+                                (StartMoving, false),
+                                (Tick, true),
+                                (Tick, true),
+                                (StopMoving, true)
+                            ]
+                        );
+                    });
+                });
+            },
+        );
+    }
+
+    /// `Contraption.stop` before `addBlocksToWorld`: what an addon's actor hands over as its cart
+    /// comes apart goes into the structure's storage.
+    #[test]
+    fn an_addons_actor_still_reaches_its_carts_storage_as_it_comes_apart() {
+        use crate::api::contraptions::{self as api, MovementEvent};
+        const BLOCK: &str = "example:digger";
+        isolated_assembly(
+            "glue::trains::carts::tests::an_addons_actor_still_reaches_its_carts_storage_as_it_comes_apart",
+            || {
+                let positions = [[0.5, 64.0, 0.5]];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&positions, &[(BLOCK, 0)], |r| {
+                        register_attachments(r);
+                        r.block_key(BLOCK);
+                        api::register_movement_behaviour(r, BLOCK, |host, c, event| {
+                            if event == MovementEvent::StopMoving {
+                                let diamond = Identifier::parse("minecraft:diamond").unwrap();
+                                let diamond = host.item_key(&diamond).unwrap();
+                                c.collect_or_drop(host, ItemStack::new(diamond, 1).unwrap());
+                            }
+                        })
+                        .unwrap();
+                    });
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], BLOCK);
+                let diamond = s
+                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+                    .unwrap();
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    tick_cart_actors(&mut s.level(), &nc, &mut on);
+                    // No block stands for this storage, so all it holds drops at its place.
+                    on.storage = vec![([0, 2, 0], vec![ItemStack::new(diamond, 3)].into())];
+                    *KEYS.write().unwrap() = None;
+                    put_back(&mut s.level(), rider, nc.pos, on);
+                    assert_eq!(s.dropped, [([0.5, 66.5, 0.5], 4)]);
+                    assert!(actors::lent_back(0, held_key(nc.uuid)).is_empty());
                 });
             },
         );

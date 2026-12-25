@@ -32,6 +32,7 @@ moving::register_movement_behaviour(r, "example:counter", |host, actor, event| {
         record_visit(host, actor.level, cell);
     }
 }).unwrap();
+moving::register_active_area(r, "example:counter", |_| [0.0, -1.0, 0.0]).unwrap();
 moving::controlled(r, "example:counter").unwrap();
 moving::register_moving_interaction(r, "example:panel", use_panel).unwrap();
 moving::register_attachment(r, "example:panel", |_, face| face == Direction::Down).unwrap();
@@ -48,6 +49,24 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   `motion` is its displacement and `relative_motion` is that vector turned back into
   the structure's frame. `local` and `state` describe the mounted block, not a block
   in the level at `position`.
+- `register_active_area` is `getActiveAreaOffset`: `position` and the cells visited are that far
+  from the block's centre, turning with the structure. The callback gets the state properties
+  and is asked once, as the structure assembles or loads.
+- The `actor` (`MovementContext`) also has, during its callback:
+  - `set_stalled(true)` holds the structure still until `set_stalled(false)`, as a drill does
+    while it digs: pistons, bearings, pulleys, carts and trains alike. A stalling actor gets
+    `Tick` and no `VisitNewPosition`. Controls that turn it off let go, and so does a panic; a
+    plain `StopMoving` doesn't.
+  - `data()` and `set_data(compound)` are the actor's own `MovementContext.data`: saved with the
+    structure, together with its stall, and gone when it lands. After a reload the
+    actor goes on with `Tick`, without another `StartMoving`, as Create's do. On a cart put down
+    from its item it gets one more, with its data and stall, which Create's don't. Clients don't
+    get the data.
+  - `block_data(host)` is the block entity data the block was taken with.
+  - `collect_or_drop(host, stack)` puts items into the structure's storage and drops the rest.
+  - `fluids(host)` and `drain_fluid(host, &fluid)` read and drain the structure's tanks, those
+    with a storage kind of their own left out.
+  - `contraption` tells structures apart (an `Eq` and `Hash` id, for the running game only).
 - A stop, reversal through Create's stop path or disabling by controls ends an active
   run with `StopMoving`. Resuming starts another. Turning an actor off by controls sends
   `StopMoving` (Create only cancels its stall there). Do not rely on a final callback on
@@ -167,5 +186,7 @@ connected-deployer search is the addon's (using `actors`); this API only supplie
 hook, actor list and filter write bulk-applying a pattern schematic needs, as an addon doing
 the same in Java through `AbstractContraptionEntity` and `MovementContext` does.
 
-This is a server behaviour subset, not a virtual level, a saved per-actor data API,
-custom rendering, arbitrary active offsets, stalling or mounted kinetic networks.
+This is a server behaviour subset, not a virtual level, custom rendering or mounted kinetic
+networks. Of Java's `MovementBehaviour`, `mustTickWhileDisabled`, `onSpeedChanged` (compare
+`motion` between ticks), `canBeDisabledVia` other than the block's own item, an active area that
+changes on the way and an actor's own `blockEntityData` writes are not here.
