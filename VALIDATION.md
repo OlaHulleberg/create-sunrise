@@ -54,6 +54,57 @@ fail with their fixes taken out, but for the one that reads whom a controller sa
 between the wheels, a package touching it, a tank's light in the glue and the sticker's block part have none. The fuzzer was not run
 against a server.
 
+## Lines that change while a part of them is unloaded (branch `fix/free-turning`, #1458, #1450), in game on Dev `814d486`
+
+Main (`fdcf1111`) beside it, in survival with 20 health and no effects, in single player and on a server with a joined client.
+Lines of 285 blocks, changed at home while the far end is unloaded, then away and back. Read from the saved world.
+
+| Case | Main, both modes | Now, both modes |
+| --- | --- | --- |
+| Clutch off, motor taken, shaft broken; walk away and back | all three turn at 32 again over their whole length, a minute later too | all three stand |
+| Seven lines (shafts, belts with chain drives, clutches, gearshifts, a speed controller, a water wheel, two motors), 11 trips on foot, by elytra and by `/tp` with 2 to 5 levers or motors changed before each | wrong at home on 8 of 11 trips | wrong on 1: the speed limit, below |
+| The same, another 11 trips with other changes | a line stands overloaded though its load was cut off, on 1 trip | right on all 11 |
+| Clutch off, away and back, on, away and back, gearshift turned, away and back | the gearshift breaks off, once in each mode | whole, 6 trips a mode |
+| Large cog over the speed limit once the far end is back, a line of shafts behind it | the large cog and three shafts break | the large cog, as with all loaded |
+| Halves saved at two speeds or directions: belts (empty, with items), chain drives, chain conveyors, shafts; 4 variants each, opened 4 times | 0 of 80 wrong, no stack lost from a belt | the same |
+
+- **The trip that is still wrong at home:** a speed controller set to 256 with a cog that doubles it. 512 is over the limit, and the cog breaks, as in Create.
+- **Two motors made to work against each other** while the middle is unloaded: a shaft breaks where they meet, on main the far motor. With all of it loaded something breaks as well.
+- **Create has the fault too, by reading** `KineticBlockEntity.tick`: a part attaches before it validates, so the stopped half takes
+  its speed back from the returning one, and each then names the other as its source.
+- **Engine tests**, main and now: 3,840 cuts (10 kinds, 4 directions, 4 load orders, also with the world closed and opened in between) about 2,695 and 0 wrong; random lines with loops and
+  two motors held against the same line built anew, 9,043 of 20,000 and 0 of 200,000. In 100,000 others 1 was off, a stress shown on
+  parts that stand: a motor stopped in the very tick its line's column left, and two columns came back in one tick. With a tick between it is right.
+- **Open:** a loop that runs through an unloaded column, the world closed and opened, and then a gearshift or motor of it changed: that part can break off. 9 of
+  20,000 random lines whose world is reopened now and then (main 8,359 wrong in all). What turned the unloaded side is only known while the world is open.
+- **Stress.** The share of unloaded parts is kept. Create forgets it at the next count, and an overloaded line then runs. While a part is away
+  the figure was off in about 300 of 5,000 random lines (main 597), and right again once all was loaded. Counted before the last two fixes.
+- **Cost**, engine only, 41,600 shafts in 14 columns a tick, noisy: leaving 37 ms (main 15), reading 52 (42), the first ticks after it 205 together (99),
+  the worst of them 27 (11). An idle tick is the same. Taking the motor of one network that large 40 ms (1,780).
+
+- **A sequenced gearshift** was in the middle of its programme when looked at on 2 trips a run, on both builds, and right a few seconds later.
+- **The fuzzer's cases on the engine alone**, main's against this one, with no Java server: of the 262 cases in `cases/` and seeds 0 to 3999, 678 need the server. Of the
+  other 3,584 its comparer tells 9 apart. In 2 a valve handle's shaft is reloaded as it turns: main goes on turning past the handle's end, now it stops. In 6 a
+  part at rest asks to attach once more, in 1 a network no longer counts a part twice after a reload. Against Java these would now be reported as differences.
+
+**Review**, built in creative, then in survival with 20 health and no effects, in single player and on a server with a joined client, beside main `3742bd13`:
+
+| Case | Main | Now |
+| --- | --- | --- |
+| Factory of about 4,200 parts over 480 blocks (belts, chain drives and conveyors, clutches, gearshifts, controllers, loops, several motors, a water wheel at its limit, gantries, windmills): walk, elytra, teleport, forceloads, reopen, `kill -9` in flight, two players at both ends on the server. Main on the server only had teleport, reopen and two players on the whole factory | no part lost, no wrong speed, stress figures off on up to 368 parts | no part lost, no wrong speed, no figure off |
+| An overloaded line slowed down at home by its speed controller, 64 or 16 to 8, the load unloaded | turns within 10 s | as first written it stood until the player had been at the far end; fixed, turns within 10 s |
+| A world of `3742bd13` with three lines turning for free | - | they turn on until all columns between are loaded together, then stand; nothing breaks, here or back on main |
+
+- The mean server tick with that factory, flights in spectator, was 4.6 to 6.1 ms here and 4.0 to 6.4 on main, on a busy machine.
+- Random lines with the reviewer's seeds: 0 of 160,000 wrong after the fix. 3 of 100,000 end with a part standing that a fresh line turns: two of them on main as well, the third is Create's rule.
+- A motor taken out and put back between a world's opening and its first tick is counted twice in the capacity until the rest of the line is loaded (engine only).
+
+Not played: a belt cut while its far end is unloaded (engine test only), steam engines, addon parts, a deleted region, the Nether and End. The merge with main `9949b7dc` was not played.
+The fuzzer was not run against a server.
+
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1976 unit tests and 9 doctests (8 ignored); engine, 2249 + 1;
+fuzz, 173 + 1; create-data, 78.
+
 ## Riders stay on a train that comes back from the Nether: #1465 (branch `fix/nether-return`), in game on Dev `814d486`
 
 The rider was seated on their first tick in the overworld. If the exit's chunks were loaded but didn't tick yet, the
