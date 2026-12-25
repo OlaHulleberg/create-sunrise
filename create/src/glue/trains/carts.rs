@@ -546,6 +546,24 @@ pub(crate) fn cart_key_of(lv: &ServerLevel<'_>, rider: u32) -> Option<([i32; 3],
     })
 }
 
+/// The UUID of the cart `entity` in level `dim`.
+pub(crate) fn cart_uuid(dim: usize, entity: u32) -> Option<u128> {
+    CARTS.with_borrow(|c| {
+        let of = |k: &Known| k.dim == dim && k.entity.id() == entity;
+        c.known.iter().find(|(_, k)| of(k)).map(|(uuid, _)| *uuid)
+    })
+}
+
+/// The entity id of the cart `uuid` in level `lv`, if it is there.
+pub(crate) fn cart_by_uuid(lv: &ServerLevel<'_>, uuid: u128) -> Option<u32> {
+    let known = CARTS.with_borrow(|c| {
+        let known = c.known.get(&uuid).filter(|k| k.dim == lv.dim)?;
+        Some(known.entity)
+    });
+    let cart = known.or_else(|| lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid)))?;
+    Some(cart.id())
+}
+
 /// The rider carrying the contraption of the cart in block `key`.
 fn rider_at(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<EntityRef> {
     CARTS.with_borrow(|c| {

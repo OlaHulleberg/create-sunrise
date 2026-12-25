@@ -298,6 +298,8 @@ pub(super) struct FakeMob {
     pub(super) nbt: Compound,
     pub(super) gone: bool,
     pub(super) persistent: bool,
+    /// Where a summoned one stands.
+    pub(super) at: Option<[f64; 3]>,
 }
 
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
@@ -417,7 +419,7 @@ pub(in crate::glue) struct TestServer {
     /// What was summoned: the kind, where, and the data it was given.
     pub(super) summons: Vec<(String, [f64; 3], Compound)>,
     /// Loaded chunks that do not tick entities (`isPositionEntityTicking`).
-    pub(super) not_ticking: HashSet<[i32; 2]>,
+    pub(in crate::glue) not_ticking: HashSet<[i32; 2]>,
     /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.
     pub(super) refuse_persistent: bool,
     /// What every crafting grid matches: the recipe's id and the item it makes, one.
@@ -970,6 +972,7 @@ impl TestServer {
             nbt,
             gone: false,
             persistent: true,
+            at: None,
         });
         entity
     }
@@ -4354,6 +4357,7 @@ impl LevelSpawningBackendMut for TestServer {
             return Ok(None);
         }
         let entity = self.mob(kind, uuid, nbt);
+        self.mobs.last_mut().unwrap().at = Some(pos);
         if kind == MINECART {
             self.carts.push(FakeCart { entity, uuid, pos });
         }
@@ -4525,6 +4529,7 @@ impl EntityPositionBackend for TestServer {
             .map(|cart| cart.pos)
             .or_else(|| self.standing_at(entity))
             .or_else(|| self.loose(entity).map(|(at, _)| at))
+            .or_else(|| self.live_mob(entity)?.at)
     }
 
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
@@ -4878,7 +4883,9 @@ impl EntityPositionBackendMut for TestServer {
         _: Option<[f32; 2]>,
     ) -> bool {
         self.teleports.push(entity);
-        // A seat test's stand-in has no place of its own to move.
+        if let Some(mob) = self.mobs.iter_mut().find(|m| m.entity == entity) {
+            mob.at = mob.at.map(|_| pos);
+        }
         if let Some(cart) = self.carts.iter_mut().find(|cart| cart.entity == entity) {
             cart.pos = pos;
         }
