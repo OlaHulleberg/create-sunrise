@@ -32,7 +32,13 @@ Also played: a player who quits on a train's seat sits there after coming back (
 all kinds of chute into a chest. The second client drew the track after each of 44 joins on main (22 beside it, 22
 teleported to it); a run thrown away before those had one first join without track, not seen again.
 
-By tests only: a coupling pulled too far, as no ordinary play was found that does it. Not played: other mods' trains, sounds.
+**Review**, survival, 20 health: worlds of 0.2.8 and 0.2.9 with trains under way up, down and up again, each time ended with `kill -9`: trains and schedules whole, the owner
+is lost on the way down. One message for a train without a station in 72,000 ticks, for 100 such trains one each (as far as the client's log of 256 lines shows). The wrench puts a derailed train back
+straight on both clients. The schedule box with 1,200 stations, unusual letters, copy and paste, gui scales 1 to 3. A full inventory gets one drop of 13 tracks. A tilted
+join made on main stays and trains drive over it. After a restart a train still off the track says so once more, as in Create.
+
+By tests only: a coupling pulled too far, as no ordinary play was found that does it. Not played: other mods' trains, sounds, light beside the new shapes of chute
+and station, structures that carry them, gui scale 4.
 
 Checks (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1958 + 9, engine 2239 + 1, data 78, fuzz 173 + 1.
 The new tests fail with their fixes taken out; the value settings frame, the station's shape and the place of the schedule
