@@ -442,7 +442,7 @@ fn stop_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
     let mut carried = PULLEY_CARRIED
         .with_borrow_mut(|c| c.remove(&(lv.dim, pos)))
         .unwrap_or_default();
-    actors::stop(lv, pos, &mut carried);
+    actors::land(lv, pos, &mut carried);
     carried
 }
 
@@ -450,7 +450,7 @@ fn stop_minute(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
     let mut carried = MINUTE_CARRIED
         .with_borrow_mut(|c| c.remove(&(lv.dim, pos)))
         .unwrap_or_default();
-    actors::stop(lv, pos, &mut carried);
+    actors::land(lv, pos, &mut carried);
     carried
 }
 

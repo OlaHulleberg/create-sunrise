@@ -222,6 +222,57 @@ The fuzzer was not run against a server.
 Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1976 unit tests and 9 doctests (8 ignored); engine, 2249 + 1;
 fuzz, 173 + 1; create-data, 78.
 
+## Contraption actors stall, keep data, read block data, collect or drop items, use carried fluids and have an active area (branch `feat/addon-actor-context`), in game on Dev `814d486`
+
+`create::api::contraptions` gains `register_active_area(..)` (`MovementBehaviour.getActiveAreaOffset`), and
+`MovementContext` gains `contraption` (an equality/hash id for the running structure), `stalled`/`set_stalled`
+(`MovementContext.stall`), `data`/`set_data` (`MovementContext.data`), `block_data(host)` (the block entity data
+the block was taken with), `collect_or_drop(host, stack)`, `fluids(host)` and `drain_fluid(host, &fluid)`.
+`Actor.area` is added in `translated_position`, so the offset turns with the structure. An addon actor's stall and
+data ride in its carried entry's `actor` compound (`Stall`, `Data`), saved and loaded with the structure, restored
+before the first callback after a load, and cleared when the structure lands (`land`); controls turning an actor off
+release its stall (`Stop::Off`), a panic while stalled lets go, and a plain `StopMoving` keeps it.
+`assembly::disassemble` stops a train's actors before its blocks land, and a cart keeps and lends its actors' memory
+when controls switch it. `Role::ActiveArea` is added and `docs/addon-contraptions.md` documents the callbacks and
+limits.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (2,016 tests and 9 doctests, 8 ignored; new `an_addon_actor_stalls_keeps_its_data_through_a_save_and_collects`, `a_callback_that_panics_while_it_stalls_lets_the_contraption_go`, `an_addon_actor_reads_and_drains_its_structures_fluids_and_works_at_its_active_area`, `a_train_taken_apart_stops_its_actors_before_its_blocks_get_their_data_back`, `a_cart_keeps_what_an_addons_actor_keeps_and_lends_it_when_controls_turn_it_off`) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,257 + 1; new `a_stalling_addon_actor_visits_nothing_and_keeps_its_stall_through_a_stop`, `an_addon_actors_active_area_turns_with_its_contraption`) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (79) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch was rebased from `870f0a6f` onto `e74ba6be`, bringing #1479 (train riding), #1483 (lines with unloaded
+far ends), #1484 (crushing wheels), #1486 (filter slots) and #1489 (working blocks on every moving structure); the
+Rust checks and the in-game and dedicated-server runs below were done again on the final rebased code.
+
+In game on `814d486`, in single player (creative, world `ActorProbeSP`) and on a dedicated server from a
+`--server-output` export driven through its console (no client joined; this API is server-side), with the throwaway
+`actorprobe` addon (`/work/.tmp/opencode/actor-context-probe`). It registers `actorprobe:digger` (movement
+behaviour), `actorprobe:area` (movement and active area `[1,0,0]`) and `actorprobe:tank` (mounted fluid storage via
+`block_fluids` and `register_mounted_fluid`). Build `native-814d486-2d91bdfcdd73` from
+`/work/.tmp/opencode/actor-context-build`; server export `/home/dev/apitest-server-actor-context`, run
+`/home/dev/apitest-run-actor-context`. Transcripts and logs are in
+`/work/.tmp/opencode/actor-context-probe/{sp-run,ds-run}`:
+
+| Case | Single player | Dedicated server |
+| --- | --- | --- |
+| Digger rig on a mechanical bearing `[20,109,4]` facing up (motor below), glued 2x2 at y 110: stone pivot `[20,110,4]`, barrel `[20,110,3]` with 26 cobblestone stacks in slots 0-25, `actorprobe:tank` `[21,110,4]` with `fluids: [{Fluid:"minecraft:water", Amount:2000}]`, `actorprobe:digger` `[21,110,3]` with `Note:"hello"`. On its first tick it stalls (`set_stalled(true)`) and writes `n`, then ticks while stalled | Bearing NBT at game time 32: `Actors.S:1b`, `Contraption.Angle 4.8f`, `Rpm 0.0f`; held digger `actor: {Stall:1b, Data:{n:1}}`, `data: {Note:"hello"}`; tank mounted `[{amount:2000, fluid:"minecraft:water", capacity:4000}]`; barrel 26 stone stacks; logs `StartMoving n=0`, `digger stalled`, `Tick stalled=true n=0` | The same at game time 74 |
+| Save/quit/reopen (single player) and stop/restart the server (dedicated), then let it tick | Logs after reload: `Tick stalled=true n=1` (memory restored before the first callback), then `collect=70_diamonds fluids_before=[water 2000] drained=500 fluids_after=[water 1500] released`; bearing NBT then `Actor {Stall:0b, Data:{n:2}}`, tank `Amount:1500`, barrel slot 26 `minecraft:diamond` x64, time 57; post-landing `StopMoving` logged `data: {n:2}` and `block_data=Some(...)` with `Note` and `hello` | The same after `sunrise-server stop` and `start`: at time 139 `Actor {Stall:0b, Data:{n:2}}`, tank 1500, barrel slot 26 diamond x64, same logs |
+| `collect_or_drop` 70 diamonds and fluid read/drain, then land the structure | Barrel at `[19,110,4]` holds the 26 cobblestone stacks and slot 26 `minecraft:diamond` x64; the overflow is one item entity of 6 diamonds near the rig (`[19.68,111.02,3.35]`); landed tank at `[20,110,3]` has `fluids: [{Fluid:"minecraft:water", Amount:1500}]`; landed digger at `[19,110,3]` keeps `Note:"hello"`; `block_data` returned the same block entity data on every callback and `contraption` stayed `ContraptionId((Some(0), [20,109,4]))` | Barrel at `[20,110,3]` has the 26 cobblestone stacks and slot 26 diamond x64; overflow item entity 6 diamonds at `[21.77,111.02,3.88]`; landed tank at `[21,110,4]` water 1500; landed digger at `[21,110,3]` `Note:"hello"`; same logs and ids |
+| Active area rig: `actorprobe:area` at `[26,110,5]` south of pivot `[26,110,4]` above bearing `[26,109,4]`, no state properties | Active-area callback asked once with `props=[]`; `StartMoving` at `[27.58,110.5,5.41]` (block centre `[26.5,110.5,5.5]` plus `[1,0,0]` offset near 0°), visits `[27,110,5]`, `[27,110,4]`, `[27,110,3]`; near 90° ticks log `[27.48,110.5,3.48]`, the block centre `[27.5,110.5,4.5]` with the offset turned north to `[0,0,-1]` | The same position sequence and callback log |
+
+No probe errors or panics appeared. Not played in game: pistons, gantries, pulleys, carts or trains (the stall and
+memory paths beyond a bearing, cart memory lending on controls and train disassembly order are covered by the
+tests above), controls turning an addon actor off or a callback panicking (unit tests), client sync of actor data
+(not sent by design), other dimensions, and schematic or `/clone` copying of an actor's kept data.
+
 ## Riders stay on a train that comes back from the Nether: #1465 (branch `fix/nether-return`), in game on Dev `814d486`
 
 The rider was seated on their first tick in the overworld. If the exit's chunks were loaded but didn't tick yet, the

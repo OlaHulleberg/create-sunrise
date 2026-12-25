@@ -15,6 +15,7 @@ use super::super::processing::{saw, stacks::write_slot};
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states;
 use super::super::world::with_world;
+use super::addon::Stop;
 use super::draw::Anchor;
 use super::{add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::names::Named as _;
@@ -22,9 +23,9 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockHit, BlockPart, BlockShapeKind, ClientHost, Command, CommandArgumentValue, CommandSource,
-    Compound, Flow, Hand, Host, HostBlockStates, HostTransaction, Identifier, InteractionResult,
-    ItemKey, ItemStack, PlayerAction, PlayerActionSetup, Registrar, ServerHost, SetPlacedByEvent,
-    SoundSource, Tag, UseItemOnEvent,
+    Compound, Flow, FluidStack, Hand, Host, HostBlockStates, HostTransaction, Identifier,
+    InteractionResult, ItemKey, ItemStack, PlayerAction, PlayerActionSetup, Registrar, ServerHost,
+    SetPlacedByEvent, SoundSource, Tag, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::actors::{self, Actor, Bell, Carried, Effect, Kind};
@@ -151,6 +152,22 @@ struct BlockData<T = ItemStack> {
     staged_belt_length: Option<i32>,
     /// Set by [`stage_held`] when its cell was free: what waited for it is still staged.
     staged: bool,
+    /// What another mod's actor there keeps; gone as the contraption lands.
+    memory: Memory,
+}
+
+/// What an addon's actor keeps from tick to tick and through a save (`MovementContext.stall` and
+/// `data`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Memory {
+    pub(crate) stall: bool,
+    pub(crate) data: Compound,
+}
+
+impl Memory {
+    fn is_empty(&self) -> bool {
+        !self.stall && self.data.is_empty()
+    }
 }
 
 impl<T> Default for BlockData<T> {
@@ -167,6 +184,7 @@ impl<T> Default for BlockData<T> {
             engine: None,
             staged_belt_length: None,
             staged: false,
+            memory: Memory::default(),
         }
     }
 }
@@ -3119,12 +3137,24 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
             if let Some(mounted) = &d.mounted {
                 super::mounted_fluids::put_mounted_nbt(&mut held, mounted);
             }
+            if !d.memory.is_empty() {
+                held.insert(
+                    ACTOR.into(),
+                    Tag::Compound(Compound::from([
+                        ("Stall".into(), Tag::Byte(i8::from(d.memory.stall))),
+                        ("Data".into(), Tag::Compound(d.memory.data.clone())),
+                    ])),
+                );
+            }
             c.insert("held".into(), Tag::Compound(held));
             blocks.push(Tag::Compound(c));
         }
     });
     (!blocks.is_empty()).then_some(Tag::List(blocks))
 }
+
+/// The key of an addon actor's [`Memory`] in a saved `held` block.
+const ACTOR: &str = "actor";
 
 /// The tank of a saved `held` block ([`storage_to_nbt`]).
 fn tank_from_nbt(h: &Compound) -> Option<create_engine::tank::Multi> {
@@ -3282,6 +3312,12 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         }
         d.tank = tank_from_nbt(h);
         d.mounted = super::mounted_fluids::mounted_from_nbt(h);
+        if let Some(Tag::Compound(c)) = h.get(&ACTOR.into()) {
+            d.memory.stall = matches!(c.get(&"Stall".into()), Some(Tag::Byte(1)));
+            if let Some(Tag::Compound(data)) = c.get(&"Data".into()) {
+                d.memory.data = data.clone();
+            }
+        }
         held.push(([x, y, z], d));
     }
     if !stored.is_empty() {
@@ -3568,11 +3604,11 @@ impl actors::Probe for Reader<'_, '_> {
 // ---------------------------------------------------------------------------------------------
 // What actors do
 
-/// Each actor stops (`stopMoving`): a breaker's cracks go, a contact it powered looks again, a
-/// bell tolls.
-fn stop_actors(lv: &mut ServerLevel<'_>, list: &mut [Actor]) {
+/// Each actor of contraption `key` stops (`stopMoving`) for `why`: a breaker's cracks go, a
+/// contact it powered looks again, a bell tolls.
+fn stop_actors(lv: &mut ServerLevel<'_>, key: [i32; 3], list: &mut [Actor], why: Stop) {
     for a in list.iter_mut() {
-        super::addon::stop(lv, a);
+        super::addon::stop(lv, key, a, why);
         let mut effects = Vec::new();
         a.stop(&mut effects);
         for e in effects {
@@ -3695,14 +3731,24 @@ fn store(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Option<It
 /// `collectOrDropItem`: into the contraption's storage (`moveItemsToStorage`), what is left
 /// dropped at the actor with `(motion + (0, .5, 0)) × random × .3`.
 fn collect(lv: &mut ServerLevel<'_>, key: [i32; 3], actor: &Actor, stack: ItemStack) {
+    collect_at(lv, key, actor.position, actor.motion, stack);
+}
+
+/// [`collect`] for an actor at `at` moving by `m`; what is left is gone when it is nowhere.
+fn collect_at(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    at: Option<[f64; 3]>,
+    m: [f64; 3],
+    stack: ItemStack,
+) {
     let Some(stack) = store(lv, key, stack) else {
         return;
     };
-    let Some(at) = actor.position else {
+    let Some(at) = at else {
         return;
     };
     let scale = f64::from(lv.random_float()) * 0.3;
-    let m = actor.motion;
     lv.drop_stack(
         at,
         [m[0] * scale, (m[1] + 0.5) * scale, m[2] * scale],
@@ -3772,7 +3818,17 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
                 .unwrap_or_default(),
         );
     }
+    if matches!(kind, Kind::Addon { .. }) {
+        actor.area = super::addon::active_area(host, state);
+    }
     Some(actor)
+}
+
+/// The structure is no more: its actors stop (`stopMoving`) as it lands, and let go of what
+/// another mod's actor kept.
+pub(crate) fn land(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
+    stop_actors(lv, key, &mut carried.actors, Stop::Landing);
+    cancel_deployers(lv, key, carried);
 }
 
 /// `Contraption.stop` of the pistons', pulleys' and bearings' structures turned round or stopped
@@ -3794,7 +3850,7 @@ pub(crate) fn stop_turned(lv: &mut ServerLevel<'_>) {
 /// `Contraption.stop`: its actors stop where they are, and go on if it moves again. A structure
 /// that comes apart stops before its blocks go back (`AbstractContraptionEntity.disassemble`).
 pub(crate) fn stop(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
-    stop_actors(lv, &mut carried.actors);
+    stop_actors(lv, key, &mut carried.actors, Stop::Halt);
     cancel_deployers(lv, key, carried);
 }
 
@@ -3932,7 +3988,7 @@ fn tick_each(
         let a = &mut carried.actors[i];
         let (position, facing) = pose(a);
         if matches!(a.kind, Kind::Addon { .. }) {
-            super::addon::tick(lv, a, position);
+            stalled |= super::addon::tick(lv, key, a, position);
             continue;
         }
         if let Kind::Interface { .. } = a.kind {
@@ -4329,6 +4385,127 @@ fn extract_one(
         (one, taken)
     })
     .flatten()
+}
+
+/// What the addon's actor at offset `local` of contraption `key` keeps.
+pub(super) fn actor_memory(dim: usize, key: [i32; 3], local: [i32; 3]) -> Memory {
+    with_held(dim, key, local, |d| d.memory.clone()).unwrap_or_default()
+}
+
+/// The addon's actor at offset `local` of contraption `key` keeps `memory` from now on: the
+/// structure is saved with it when it changed. A cart's is kept only while the cart lends what it
+/// carries (its rider's data is the one that is saved).
+pub(super) fn set_actor_memory(dim: usize, key: [i32; 3], local: [i32; 3], memory: Memory) {
+    let home = home(dim, key);
+    if crate::glue::trains::is_cart_key(key) && !STORAGE.with_borrow(|m| m.contains_key(&home)) {
+        return;
+    }
+    let changed = HELD.with_borrow_mut(|m| {
+        let held = m
+            .get_mut(&home)
+            .and_then(|list| list.iter_mut().find(|(o, _)| *o == local));
+        if let Some((_, d)) = held {
+            let changed = d.memory != memory;
+            d.memory = memory;
+            return changed;
+        }
+        if memory.is_empty() {
+            return false;
+        }
+        m.entry(home).or_default().push((
+            local,
+            BlockData {
+                memory,
+                ..BlockData::default()
+            },
+        ));
+        true
+    });
+    if changed {
+        contents_changed(dim, key);
+    }
+}
+
+/// Which contraption `key` is, for its addons' actors.
+pub(super) fn contraption_id(dim: usize, key: [i32; 3]) -> crate::api::contraptions::ContraptionId {
+    crate::api::contraptions::ContraptionId(home(dim, key))
+}
+
+/// `f` on the level an addon's actor of `query` works in.
+fn in_context<R>(
+    host: &mut dyn ServerHost,
+    query: &crate::api::contraptions::MovementContext,
+    f: impl FnOnce(&mut ServerLevel<'_>) -> R,
+) -> Option<R> {
+    let dimension = crate::glue::world::level_id(query.dim)?;
+    Some(f(&mut ServerLevel {
+        host,
+        level: query.level,
+        dim: query.dim,
+        dimension: &dimension,
+    }))
+}
+
+/// `MovementContext::collect_or_drop`.
+pub(crate) fn api_collect(
+    host: &mut dyn ServerHost,
+    query: &crate::api::contraptions::MovementContext,
+    stack: ItemStack,
+) {
+    in_context(host, query, |lv| {
+        collect_at(lv, query.key, Some(query.position), query.motion, stack);
+    });
+}
+
+/// `MovementContext::block_data`.
+pub(crate) fn api_block_data(
+    host: &dyn Host,
+    query: &crate::api::contraptions::MovementContext,
+) -> Option<Compound> {
+    with_held(query.dim, query.key, query.local, |d| {
+        (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d))
+    })
+    .flatten()
+}
+
+/// `MovementContext::fluids`.
+pub(crate) fn api_fluids(
+    host: &dyn Host,
+    query: &crate::api::contraptions::MovementContext,
+) -> Vec<FluidStack> {
+    carried_tanks(query.dim, query.key)
+        .iter()
+        .filter(|t| t.reached(create_engine::mounted_fluids::DEFAULT_KIND))
+        .filter_map(|t| {
+            let tank = t.mounted().tank;
+            crate::glue::fluids::handler::stack_of(host, tank.fluid?, tank.amount)
+        })
+        .collect()
+}
+
+/// `MovementContext::drain_fluid`.
+pub(crate) fn api_drain(
+    host: &dyn Host,
+    query: &crate::api::contraptions::MovementContext,
+    fluid: &FluidStack,
+) -> u32 {
+    let resource = crate::platform::FluidResource::of(fluid);
+    let Some(engine) = crate::glue::fluids::handler::fluid_of(host, &resource) else {
+        return 0;
+    };
+    let mut tanks = carried_tanks(query.dim, query.key);
+    let mut left = fluid.amount;
+    for tank in &mut tanks {
+        if tank.reached(create_engine::mounted_fluids::DEFAULT_KIND) {
+            left -= tank.drain(engine, left);
+        }
+    }
+    let drained = fluid.amount - left;
+    if drained > 0 {
+        set_carried_tanks(query.dim, query.key, &tanks);
+        tanks_changed(query.dim, query.key);
+    }
+    drained
 }
 
 /// `f` on the held data of the block at offset `local` of contraption `key`, if it holds any.
@@ -5413,7 +5590,7 @@ fn debug_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], mode: &str) -> String {
 /// a cart's blocks needs a moving entity). `block` clicks the first contraption controls block
 /// it carries, with that block's filter, its status and click sound; a filter names the kind
 /// directly.
-fn debug_controls(
+pub(crate) fn debug_controls(
     lv: &mut ServerLevel<'_>,
     player: Option<crate::platform::PlayerRef>,
     key: [i32; 3],
@@ -6264,11 +6441,13 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
     }
 }
 
-/// `Contraption.setActorsActive`: the actors of `carried` that `filter` names turn on or off. What
+/// `Contraption.setActorsActive`: the actors of `carried`, contraption `key`'s, that `filter`
+/// names turn on or off. What
 /// it returns ends what those turned off were doing (`cancelStall`: cracks go, contacts look
 /// again), once `carried` is back in its place.
 pub(crate) fn set_actors_active(
     lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
     carried: &mut Carried,
     filter: &actors::Filter,
     on: bool,
@@ -6279,7 +6458,7 @@ pub(crate) fn set_actors_active(
         let mut own = Vec::new();
         actors::set_active(std::slice::from_mut(a), filter, on, &mut own);
         if was_active && a.disabled {
-            super::addon::stop(lv, a);
+            super::addon::stop(lv, key, a, Stop::Off);
         }
         effects.extend(own.into_iter().map(|e| (a.breaker_id, e)));
     }
@@ -6333,7 +6512,23 @@ fn toggle_controls(
     });
     let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
-    let stopped = set_actors_active(lv, &mut carried, &filter, !disable);
+    // A cart keeps what its addons' actors do, and lends it to their last callback.
+    let any_addon = carried
+        .actors
+        .iter()
+        .any(|a| matches!(a.kind, Kind::Addon { .. }));
+    let mut switch =
+        |lv: &mut ServerLevel<'_>, key| set_actors_active(lv, key, &mut carried, &filter, !disable);
+    let stopped = match holder {
+        Holder::Cart(rider) if disable && any_addon => {
+            crate::glue::trains::with_cart_held(lv, rider, &mut switch)
+        }
+        _ => None,
+    };
+    let stopped = match stopped {
+        Some(stopped) => stopped,
+        None => switch(lv, key),
+    };
     put_carried(lv, key, holder, carried);
     stopped(lv);
     crate::glue::trains::carriage_switched(lv, key, &filter, disable);

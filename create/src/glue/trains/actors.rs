@@ -305,7 +305,7 @@ pub(crate) fn carriage_switched(
                 continue;
             };
             carried.disabled.clone_from(&off);
-            let stopped = actors::set_actors_active(&mut at, &mut carried, filter, !disable);
+            let stopped = actors::set_actors_active(&mut at, key, &mut carried, filter, !disable);
             CARRIED.with_borrow_mut(|m| m.insert((dim, train, c), carried));
             stopped(&mut at);
         }
@@ -328,7 +328,7 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
             .collect()
     });
     for ((_, t, c), mut carried) in list {
-        actors::stop(lv, super::cargo::key(t, c), &mut carried);
+        actors::land(lv, super::cargo::key(t, c), &mut carried);
     }
 }
 

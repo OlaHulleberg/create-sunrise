@@ -1647,6 +1647,12 @@ pub(super) mod tests {
     const COPYCAT: &str = "create:copycat_panel[facing=up,waterlogged=false]";
     pub(in crate::glue::trains) const SIGN_AT: [i32; 3] = [15, 67, 0];
     const CLOTH: &str = "create:white_table_cloth";
+    /// Another mod's block whose actor reads its data as it stops ([`PLATE_READ`]).
+    const PLATE: &str = "example:plate";
+    thread_local! {
+        static PLATE_READ: std::cell::RefCell<Vec<Option<Compound>>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
     pub(in crate::glue::trains) const KEPT: [([i32; 3], &str, Block); 4] = [
         ([16, 66, 0], PLACARD, Block::Placard),
         ([17, 66, 0], HATCH, Block::ItemHatch),
@@ -1722,12 +1728,25 @@ pub(super) mod tests {
                 (HATCH, 0),
                 (COPYCAT, 0),
                 (CLOTH, 0),
+                (PLATE, 0),
             ],
             &["create:schedule", "minecraft:stone"],
             |r| {
                 crate::glue::persist::register(r);
                 r.block_key(SIGN);
-                let _ = SIGN_KIND.set(r.block_entity_type("mymod:sign").blocks(&[SIGN]).build());
+                let _ = SIGN_KIND.set(
+                    r.block_entity_type("mymod:sign")
+                        .blocks(&[SIGN, PLATE])
+                        .build(),
+                );
+                r.block_key(PLATE);
+                use crate::api::contraptions::{MovementEvent, register_movement_behaviour};
+                register_movement_behaviour(r, PLATE, |host, c, event| {
+                    if event == MovementEvent::StopMoving {
+                        PLATE_READ.with_borrow_mut(|seen| seen.push(c.block_data(host)));
+                    }
+                })
+                .unwrap();
                 let own = r
                     .block_entity_type("create:placard")
                     .blocks(&[PLACARD, HATCH, COPYCAT, CLOTH])
@@ -1760,6 +1779,31 @@ pub(super) mod tests {
             s.with_entity(p, name, *OWN_KIND.get().unwrap(), Compound::new());
         }
         (s, world)
+    }
+
+    /// `Contraption.stop` before `addBlocksToWorld`: an addon's actor still reads its block
+    /// entity's data as its train comes apart.
+    #[test]
+    fn a_train_taken_apart_stops_its_actors_before_its_blocks_get_their_data_back() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::assembly::tests::a_train_taken_apart_stops_its_actors_before_its_blocks_get_their_data_back",
+            || {
+                let (mut s, world) = kept_rig();
+                s.with_entity(SIGN_AT, PLATE, *SIGN_KIND.get().unwrap(), sign_text());
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(assemble(&mut lv, TARGET.station));
+                    crate::glue::trains::actors::tick(&mut lv);
+                    assert!(disassemble(&mut lv, TARGET.station, None));
+                });
+                let seen = PLATE_READ.take();
+                assert_eq!(seen.len(), 1);
+                let text = seen[0].as_ref().and_then(|d| d.get(&"front_text".into()));
+                assert_eq!(text, sign_text().get(&"front_text".into()));
+                assert_eq!(s.entity_data[&SIGN_AT], sign_text());
+            },
+        );
     }
 
     #[test]

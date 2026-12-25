@@ -526,7 +526,7 @@ pub(in crate::glue) fn use_bearing(
 fn cancel_bearing_actors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     if let Some(mut c) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
-        actors::stop(lv, pos, &mut c);
+        actors::land(lv, pos, &mut c);
     }
 }
 
@@ -932,7 +932,7 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
         })
         .flatten();
         let (Some(facing), Some((hinge, turn))) = (super::anchor_facing(lv, pos), held) else {
-            actors::stop(lv, pos, &mut carried);
+            actors::land(lv, pos, &mut carried);
             continue;
         };
         let rpm = speed(dim, pos);
@@ -1424,7 +1424,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
                 super::contraption_sound(lv, at, false);
-                actors::stop(lv, key, &mut g.carried);
+                actors::land(lv, key, &mut g.carried);
                 let shift = saturating_sub(at, g.start);
                 let blocks: Vec<([i32; 3], u32)> = g
                     .blocks
@@ -2123,7 +2123,7 @@ fn put_back_piston(
     written: Option<&HashSet<[i32; 3]>>,
 ) -> HashSet<[i32; 3]> {
     super::contraption_sound(lv, pos, false);
-    actors::stop(lv, pos, &mut m.carried);
+    actors::land(lv, pos, &mut m.carried);
     let Some(facing) = m.facing else {
         return HashSet::new();
     };
