@@ -174,6 +174,30 @@ pub(crate) fn set_held(
     living.set_hand_item(host, hand, stack) == Ok(true)
 }
 
+/// The last item in `player`'s `hand` becomes `left` (None empties it). Java's hand holds any
+/// count; the game's holds one stack, so what is over goes to the inventory. False, and nothing
+/// done, when the hand did not take it.
+#[must_use]
+pub(crate) fn replace_held(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    hand: Hand,
+    left: Option<ItemStack>,
+) -> bool {
+    let mut stacks = left
+        .map_or_else(Vec::new, |left| {
+            crate::glue::logistics::items::full_stacks(host, &left)
+        })
+        .into_iter();
+    if !set_held(host, player, hand, stacks.next()) {
+        return false;
+    }
+    for stack in stacks {
+        give_back(host, player, stack);
+    }
+    true
+}
+
 /// `shrink(n)` of the stack in `player`'s `hand`. False when there was no stack or the hand
 /// did not take the rest.
 #[must_use]

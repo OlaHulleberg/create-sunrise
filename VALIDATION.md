@@ -43,6 +43,289 @@ Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1964 unit 
 fuzz, 173 + 1; create-data, 77. Each new test fails on main, or with its
 fix switched off, but for the one that a contact goes out the tick after its structure stopped: main does that already.
 
+## Riders stay on a train that comes back from the Nether: #1465 (branch `fix/nether-return`), in game on Dev `814d486`
+
+The rider was seated on their first tick in the overworld. If the exit's chunks were loaded but didn't tick yet, the
+same tick let them off again (`put_away`, a carriage out of the ticking chunks) and forgot their seat. Seen in DEBUG logs of
+main, since removed. Create seats them only once the carriage's entity is there, in ticking chunks (`Carriage.manageEntities`,
+`createEntity`). On a server the chunks weren't loaded at all yet: the seat's stand-in was refused and tried again until it
+stood. With nothing kept loaded, single player's overworld doesn't tick and keeps its chunks, so they were ready.
+
+Now a player sits down once the seat's chunks tick. After 40 ticks without that they are taken along to the train, or
+put on the ground beside the track after 200 more (`contraptions/rejoin.rs`); Create leaves them at the portal. Who logs out before
+they sit down keeps their seat.
+
+Played in survival at 20 health without effects, main `994d00b4` beside it. Return trips on which the rider kept their seat:
+
+| Case | main | here |
+| --- | --- | --- |
+| single player, far overworld chunk force-loaded, by command | 1 of 10 | 20 of 20 |
+| the same, by schedule (the rig can't go on after a loss) | 0 of 1 | 20 of 20 |
+| the same, three carriages, rider in the first / in the last | 5 / 7 of 20 (main `2305177c`) | 20 / 20 of 20 |
+| single player, nothing kept loaded | 20 of 20 (main `2305177c`) | 20 of 20 |
+| server with a joined client, far chunk force-loaded, by command | 10 of 10 (main `2305177c`) | 20 of 20 |
+| server, three carriages, rider in the last, by schedule | not played | 20 of 20 |
+| server, simulation distance 3, view distance 5 | not played | 6 of 6 |
+| villager on the seat, crossings counted one way, single player / server | 10 of 10 / not played | 20 of 20 / 10 of 10 |
+| quit right after the crossing, single player / server | 0 of 5 / 4 of 5 (main `2305177c`) | 5 of 5 / 5 of 5 |
+| `kill -9` right after the crossing | 5 of 5 / 5 of 5 (main `2305177c`) | 5 of 5 / 5 of 5 |
+| the same, just after a save | 0 of 5 / 5 of 5 (main `2305177c`) | 5 of 5 / 5 of 5 |
+
+After a `kill -9` without a save the world opens as last saved, in the Nether. The way into the Nether lost nobody on either
+side, and nobody was hurt. In a debug build that held seating
+back past the 40 ticks, the rider was handed on and sat on the seat at the end of all 32 crossings (single player and server, one carriage and
+the first of three, 8 each), off it for 1 to 7 samples and unhurt.
+
+Single player closed with "entity pass is lifted" (#1355) twice with this branch and twice with main. Those runs were played again.
+
+The game was played before the last rebase, which brought only #1476 (fluids).
+
+Not played: a chunk loader built by players. The port has none, and an ender pearl on a bubble column doesn't keep the
+overworld ticking here (it stands still while its thrower is in the Nether). Nor the End: trains only cross Nether portals. That a player is
+put beside the track when the train is gone is shown by a test only.
+
+Checks (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1974 + 9, engine 2242 + 1, data 78, fuzz 173 + 1. Four new tests in
+`trains/riding.rs` and `contraptions/rejoin.rs`; three fail on main, and the fourth (a
+mob isn't held back) fails if mobs wait too.
+
+## Display links keep their settings on contraptions and on the screen (branch `fix/addon-link-settings`), in game on Dev `814d486`
+
+A link on a moving structure now carries its scoreboard `Objective` and its `ItemThroughputDisplaySource` state
+(`DisplayLinkMore` / `Throughput`: `LastReceived`, `LastReceivedAmount`, `PrevRates`, `Index`, `Rate`,
+`Inactive`) as `carry_out` does, and puts them back in `carry_in`. `Throughput` is also kept by `save_entities`,
+`load_entity` and `printed_link` (`keep_throughput`/`throughput_of`, with non-finite rates dropped). The link
+screen keeps the saved `(Config, source)` beside the working one: switching the source resets the fields to the
+saved settings and resets an addon's `mode` when crossing an addon source (`initGathererSourceSubOptions`,
+`loadValues`). `configure_from_client` starts a new source's config from its own input values alone and writes
+only the settings that source has inputs for (`save_values`, `ModularGuiLine.saveValues`); the same source merges
+them. `open_screen` starts from `link.config` and resets an addon mode only when the source changed to or from an
+addon. `docs/addon-display.md` states the screen behaviour.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,972 tests and 9 doctests, 8 ignored; new `another_source_shows_the_links_saved_settings` and `a_source_saves_only_its_own_settings`; carry, print, save/load and source-write assertions added to the display tests) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,242 + 1) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (78) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch was rebased from `994d00b4` onto `045e260f` (main's #1476 added one `create/` test); the Rust checks
+above were run again on the final rebased commit. The in-game runs used `native-814d486-dd3425ef8b89`, built
+from this branch before that rebase, so they do not include #1476's fluid changes.
+
+In game on `814d486`, in single player and on a dedicated server from a `--server-output` export with a joined
+remote client (`ProbeClient`), with the throwaway `optionprobe` addon (build
+`native-814d486-dd3425ef8b89` from `/work/.tmp/opencode/link-settings-build`, export
+`/home/dev/apitest-server-link-settings`, run `/home/dev/apitest-run-link-settings`). Logs and screenshots
+are in `/work/.tmp/opencode/link-settings-probe/{sp-run,ds-run}`. Counts are as `/data get block` and
+`create_debug display_state` reported:
+
+| Case | Single player | Dedicated server |
+| --- | --- | --- |
+| `item_throughput` link attached to a tunnel over a powered belt, two gold ingots sent through | Link saved `Throughput: {Rate: 0.015873017f, LastReceived: 2858L, Index: 1, LastReceivedAmount: 1, PrevRates: [...]}`, `Label: "Rate"` | Link saved `Throughput: {Rate: 0.03125f, LastReceived: 1340L, Index: 1, LastReceivedAmount: 1, PrevRates: [...]}`; sign showed `Rate 0.62` |
+| Bearing contraption holding the belt, tunnel, link and target sign (`data get block` on the bearing's `Contraption`), turned 90° | Contraption data held `DisplayLinkMore: {Throughput: ...}`; link landed at `[8,101,5]` facing north with `TargetOffset: [0,0,-1]`, `Source: "item_throughput"`, `Label: "Rate"` and the same `Throughput`; sign at `[8,101,4]` kept `Rate 0.32` | Link landed at `[13,101,3]` facing north with `TargetOffset: [0,0,-1]`, `Source: "item_throughput"`, `Label: "Rate"` and the same `Throughput`; sign at `[13,101,2]` kept `Rate 0.62` |
+| Scoreboard link with `Objective=linkobj Format=1 Label=Deaths`, glued with its target sign and turned 90° by a bearing (the command block source stayed behind) | Link at `[11,100,0]` kept `Source: "scoreboard"`, `Objective: "linkobj"`, `Format: 1`, `Label: "Deaths"`; sign landed at `[11,100,-1]` showing `Alice 7` and `Bob 3` | `[21,100,8]` saved `Objective: "linkobj"`, `Format: 1`, `Source: "scoreboard"`; sign at `[22,100,8]` showed `Alice 7`, `Bob 3` |
+| Screen source switching on a battery link (`Mode=2`, `Label=Mix`): scroll source to LED, Bar and back; then edit label/mode and switch away and back | LED showed the saved label `Mix` without modes; Bar showed no label and `Text` (addon mode reset to 0); back on Battery showed `Label: Mix` and `Stored` (Mode 2). After typing `MixZed` and choosing `Percent`, switching away and back showed the saved `Mix` / `Stored` again; confirming left the link unchanged | The same (screenshots `ds-screen01-battery.png`–`ds-screen04-battery-back.png`); confirming after the scroll round left `Source: "optionprobe:battery"`, `Mode: 2`, `Label: "Mix"` |
+| Confirming another source on that screen (LED), then switching back and confirming | First confirm wrote `Source: "optionprobe:led"`, `Label: "Mix"`, `Mode: 0`; reopening, switching to Battery and confirming wrote `Source: "optionprobe:battery"`, `Mode: 0`, `Label: "Mix"` | Not separately run (same screen code and unit test) |
+| Scoreboard screen and format change | Screen showed `Scoreboard`, objective `linkobj`, `Full Number`; scrolling to `Shortened` and confirming wrote `Format: 0` while `Objective: "linkobj"` stayed | Screen showed `Scoreboard`, objective `linkobj`, `Full Number` |
+| Save/reopen or stop/restart | Link `[8,101,5]` kept `Source: "item_throughput"`, `Label: "Rate"` and its `Throughput` after quit and reopening `LinkProbeSP`; link `[15,100,0]` kept `Objective: "linkobj"` and `Format: 0`. The carried scoreboard link `[11,100,0]` cleared its source once ticks resumed because its command block source stayed behind, matching Create's source-gone rule | After `sunrise-server stop` and `start`, link `[13,101,3]` kept its `Throughput` and `Source: "item_throughput"` (sign refreshed to `Rate 0` because `Inactive: 1`, its saved state); link `[21,100,8]` kept `Objective: "linkobj"` and `Format: 1`; signs persisted (`Alice 7`, `Bob 3`) |
+
+Not played in game: schematic printing of a link's `Throughput` (covered by the save/print tests), a dedicated
+server bearing carry of the scoreboard `Objective` (played in single player; unit tests cover it in `carry_out`
+/ `carry_in`), a carried objective link whose source block travels with the link (the command block source
+stayed behind in the single-player bearing run), and Java Create itself. No probe errors or panics appeared in
+either mode.
+
+## Filling and emptying results, and tank and basin clicks (branch `fix/addon-filling-results`), in game on Dev `814d486`
+
+`create:filling` and `create:emptying` recipes now keep their result's count and chance. `Output` in
+`create/src/engine/src/processing.rs` gains `one` and `rolled` (the shared `ProcessingOutput.rollOutput` rolling
+`count` rolls of `chance`); filling results become `Option<Output>` (none for a file with no item result or a result
+item this game lacks, as `ProcessingOutput.CODEC`). The spout rolls the result when a cycle commits: a result's whole
+count is made, a miss or absent result consumes one of the held stack and the fluid, leaving the rest where it is on a
+depot or belt (and the belt is marked changed); `fill_held` stacks the made count into the depot's outputs, splitting
+or dropping what does not fit. The item drain and the emptying clicks roll the leftover's count and chance. Hand
+clicking a tank or basin no longer asks `create:filling` recipes (`GenericItemFilling` alone: buckets, glass bottles,
+water/tea/potion), matching Java. The fuzzer's mirrors and engine tests are updated.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,969 tests and 9 doctests, 8 ignored; new `a_spout_makes_a_results_count_or_nothing` and `filling_recipes_are_the_spouts_alone`) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,242 + 1; new `a_fill_rolls_its_result_and_a_miss_moves_nothing`, `what_is_left_of_an_emptied_item_is_rolled`, `a_held_stack_used_up_by_one_changes_the_belt`) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (78) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch was rebased from `cc85037a` onto `79eff545`, then onto `3742bd13` (only `VALIDATION.md` conflicted
+each time); the Rust checks above were run again on the final rebased commit, which changes no code. The in-game
+runs below were made on the code before those rebases (`native-814d486-7b0c530ef4e4`).
+
+In game on `814d486`, in single player and on a dedicated server from a `--server-output` export with a joined remote
+client (`ProbeClient`), using a throwaway addon (`fillprobe`, in `/work/.tmp/opencode/filling-results-probe`; build
+`native-814d486-7b0c530ef4e4`, export `/home/dev/apitest-server-filling`, run `/home/dev/apitest-run-filling`). The
+addon declares eight items and eight recipe files: `create:filling` with result count 3; with result count 1 chance
+0.000001; with `results: []`; with a missing result item (`fillprobe:gone`); with count 1 chance 0.5; and
+`create:emptying` with leftover count 3; with leftover count 2 chance 0.000001; and with leftover count 2 chance 0.5.
+The scripts, logs and transcripts are `/work/.tmp/opencode/filling-results-probe/{run-scenario.sh,sp.log,ds.log,sp-latest.log,ds-latest.log}`.
+Both modes gave the same results unless noted; counts are as `/data get block` reported (items in `Items`, spout and
+drain tank amounts in `SpoutTank`/`DrainTank`):
+
+| Rig or click | Single player | Dedicated server |
+| --- | --- | --- |
+| Spout water 1000 over depot, one `fillprobe:seed` (fill count 3) | Spout 900; depot slot 0 `fillprobe:sprout` x3 | The same |
+| Spout water 1000 over depot, two `fillprobe:seed_miss` (`results: []`) | Spout 800; depot empty (both used up) | The same |
+| Spout water 100 over depot, two `fillprobe:seed_miss` | Spout 0; depot slot 0 kept one `fillprobe:seed_miss`, locked (first consumed, rest held) | The same |
+| Spout water 100 over depot, two `fillprobe:pod` (missing result item) | Spout 0; depot slot 0 kept one `fillprobe:pod`, locked; no loader refusal for the recipe | The same |
+| Spout water 100 over depot, one `fillprobe:seed_tiny` (chance 0.000001) | Spout 0; depot empty (roll missed, item used up) | The same |
+| Spout water 800 over depot, eight `fillprobe:seed_roll` (count 1 chance 0.5), two rigs | Rigs made 4 and 4 `fillprobe:sprout` (spouts 0; the last made ones put in slot 0, others slot 1) | Rigs made 2 and 3 `fillprobe:sprout` (spouts 0; in output slot 1) |
+| Item drain machine (dropped item on drain -> depot north), one `fillprobe:pod` (emptying leftover count 3) | Drain water 250; north depot `fillprobe:seed` x3 | The same |
+| Item drain machine, one `fillprobe:pod_miss` (leftover chance 0.000001) | Drain water 250; north depot empty, drain held stack gone | The same |
+| Six item drain machines, one `fillprobe:pod_roll` each (leftover count 2 chance 0.5) | Drains water 250 each; north depots held 1, 1, 1, 1, 0 and 1 `fillprobe:seed` | Drains water 250 each; north depots held 2, 0, 2, 0, 2 and 1 `fillprobe:seed` |
+| Creative player clicks a water tank (1000 mB) holding `fillprobe:seed` (has a filling recipe) | Block unchanged; tank 1000; seed still held | The same |
+| Creative player clicks the same tank holding `minecraft:glass_bottle` (control) | Tank 750; bottle still held | The same |
+| Survival player clicks a water basin (1000 mB) holding `fillprobe:seed` (has a filling recipe) | Block unchanged; basin water 1000; seed still held | The same |
+| Survival player clicks the same basin holding `minecraft:glass_bottle` (control) | Basin water 750; bottle replaced by a water `minecraft:potion` | The same |
+| Survival player clicks the basin (750 mB) holding `fillprobe:pod` | Basin water 1000 (+250); pod replaced by 3 `fillprobe:seed` | The same |
+| Survival player clicks an empty basin holding `fillprobe:pod_miss` | Basin water 250; held item gone (miss left nothing) | The same |
+| Survival player clicks an empty item drain holding `fillprobe:pod` | Drain water 250; pod replaced by 3 `fillprobe:seed` | The same |
+| Survival player clicks an empty item drain holding `fillprobe:pod_miss` | Drain water 250; held item gone | The same |
+
+The chance rolls are random, so the exact counts above differ between runs; both hits and misses were seen in each
+mode. No probe errors or panics appeared, and the logs contained no refused `fillprobe` recipe files. Not played in
+game: a spout on a belt (the belt path is covered by `a_spout_makes_a_results_count_or_nothing` and
+`a_held_stack_used_up_by_one_changes_the_belt`), reload or reopen with these recipes, non-water fluids in the click
+rigs, a basin with fluid output, or `./run.sh fuzz check` against a running server.
+
+**Review**, survival, 20 health, in single player and on a server with a joined client, a data pack of 21 recipes. Counts of 3, 70 and 99, chances of 0.5 and misses on
+depots, moving belts, ejectors, drains and by hand: every item and every mB right, nothing lost or doubled, also over a `kill -9` with the belts running. 128 items at a chance of 0.5 on a moving belt
+made 72 and 65. Found and cured on `fix/leftover-stacks`: with one item in the hand and more than a stack left of it (70 gunpowder, 20 ender pearls, 3 swords) a click on
+a basin or drain did nothing, as a hand holds one stack here; now the rest goes to the inventory, all of it, in both modes. Not played: sequenced
+filling on a belt, an addon's own filling callback. The fuzzer's recipes all make one, always, so counts and chances aren't fuzzed.
+
+## Trains tell their owner what is wrong, derailed trains show it (branch `fix/train-messages`, #876, #980, #966, #929), in game on Dev `814d486`
+
+Played in survival at 20 health, in single player and on a dedicated server with two joined clients, main `3a0f53de` beside
+it (main / this branch):
+
+| Case | main | here |
+| --- | --- | --- |
+| no station of that name, no way to it, driver gone, driver at the wrong end, a new driver, driven by hand, end of the track, track gone, back on the track, a collision, a package no postbox takes, a carriage at a second portal while still in the first | nothing said | the train's owner is told, once each |
+| a train that can't go on, on the server: the owner in the Overworld, in the Nether, offline and back; the other player | nothing | told each time; the other player never |
+| train assembled on main, opened here | - | loads, says nothing; taken apart and assembled again, it tells the player who did it |
+| derailed train | looks like any other | askew bogeys, smoke, and the wrench hint |
+| typing a stop in the schedule editor | no names offered | names of the stations on the track; Tab takes one, Ctrl+A picks all |
+| value settings frame right of 256 pixels | torn | whole |
+| sneaking with a wrench on a curve's end | tracks dropped | tracks in the inventory |
+| flat track towards a station or a plain chute | ramp | flat; stone, an encased or a smart chute still give a ramp |
+| track joined to a cell a player stands in | 12 tracks paid | nothing paid, nothing laid |
+| joining onto a track tilted between two slopes | goes on | "Cannot start connection from a Turn" |
+| run over by a train, or hit by a potato nobody fired | "%1$s was run over by %2$s" | the same, see [API_GAPS.md](API_GAPS.md) |
+
+Also played: a player who quits on a train's seat sits there after coming back (since #1442); items still fall through
+all kinds of chute into a chest. The second client drew the track after each of 44 joins on main (22 beside it, 22
+teleported to it); a run thrown away before those had one first join without track, not seen again.
+
+**Review**, survival, 20 health: worlds of 0.2.8 and 0.2.9 with trains under way up, down and up again, each time ended with `kill -9`: trains and schedules whole, the owner
+is lost on the way down. One message for a train without a station in 72,000 ticks, for 100 such trains one each (as far as the client's log of 256 lines shows). The wrench puts a derailed train back
+straight on both clients. The schedule box with 1,200 stations, unusual letters, copy and paste, gui scales 1 to 3. A full inventory gets one drop of 13 tracks. A tilted
+join made on main stays and trains drive over it. After a restart a train still off the track says so once more, as in Create.
+
+By tests only: a coupling pulled too far, as no ordinary play was found that does it. Not played: other mods' trains, sounds, light beside the new shapes of chute
+and station, structures that carry them, gui scale 4.
+
+Checks (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1958 + 9, engine 2239 + 1, data 78, fuzz 173 + 1.
+The new tests fail with their fixes taken out; the value settings frame, the station's shape and the place of the schedule
+editor's tooltip have none. The fuzzer was not run against a server.
+
+## Seats and bodies when a structure lands or is left (branch `fix/seats-and-bodies`, #1065, #1064, #1053, #1108), in game on Dev `814d486`
+
+Survival, 20 health, no effects, in single player and on a dedicated server with a joined client (two for #1108), main (`544823e1`) beside this branch on a busy
+machine. Player, pig and villager on Create's own seats.
+
+| Case | Main | Now |
+| --- | --- | --- |
+| A piston, gantry, bearing and pulley land between two cells: player and pig on the seat block that landed | 6 of 24, 9 of 24 on the server, up to 1.5 blocks off | 24 of 24, 24 of 24 on the server |
+| A train taken apart and put together three times: all three on the landed seats | 3 of 3 | 3 of 3 |
+| The same, taken apart, `save-all flush` and `kill -9` | server: 0 of 4, the player on the ground under the train | 4 of 4, 4 of 4 on the server |
+| Never on a train: a player on a seat block, `save-all flush`, `kill -9`, server | 0 of 3 | 3 of 3 |
+| A pig on a bearing's, piston's, gantry's, pulley's, elevator's and cart's seat; left and opened, killed after a save, 35 s out of reach | stands loose or beside it: 0 of 18, 0 of 18 on the server | sits on it, one of it: 18 of 18, 18 of 18 on the server |
+| A player on a cart's seat, left and opened, or killed | on the ground beside the cart: 0 of 2, 0 of 2 on the server | sits, 2 of 2, 2 of 2 on the server |
+| A boat ridden along on a train that then stops, its rider gets out | flat to hill: falls through the train, 3 of 3, and 1 of 1 on the server (one of each with only logging added) | stays, 9 of 9, 9 of 9 on the server, uphill and down (6 and 6 of them on an earlier build with the same fix) |
+| How far off another player who stands on a moving train is drawn, server | median 2.6 blocks, 19 of 20 within 4.9 | median 0.4 blocks, 19 of 20 within 1.4 (12 rides each) |
+
+- **The landing.** The seats in the world were taken for bodies on the structure and carried along with it (`colliders::lift_riders`). `canCollideWith` leaves them out.
+- **After a kill.** On a server `save-all` writes no `RootVehicle` for a player who is on, not for a vanilla boat either. The port keeps the seat itself (`rejoin`).
+  In single player the player sat beside the seat once on the old code and once on an earlier build of this one, and in neither of two rounds now; that the save fell within three ticks of the landing is concluded from the code, not logged.
+- **Mobs.** The seat is saved with the mob's stand-in (`Contraption.seatMapping`), and the mob waits on it until the structure stands. If it doesn't, the mob sits on the block it left (unit test only).
+- **The boat.** A ridden boat is filed in the section where the ride began. The structure kept it by its id for three ticks after the last contact, so a bump lost it. Its client held it up until the rider got out.
+  A minecart, a pig without AI and an armour stand stay on a parked train, on main too. A minecart left on it comes off on the way uphill to flat on both.
+  An empty boat still comes off on the way uphill now and then on a server, on main too: 4 of 85 drives on main (3 of them with only logging added), 5 of 57 on this branch, 1 of 30 with only the seat change.
+  In the drive that was logged, the boat had no downward speed for one tick, and in that tick the contact lifts it but doesn't take it along (`ContinuousOBBCollider.collideMany` does the same, by reading). No player or other body was logged near it; what stopped its fall is not found.
+- **Another player.** In Create a client does nothing for other players on a train (`ContraptionCollider.collideEntities`, `PlayerType.REMOTE`), so they are drawn where the game last told, behind the train (by reading; there was no running Create). Here the server tells where on the train they stand.
+  Straight, in curves, on a slope and stopping; from beside the track it was within 0.9 (an earlier build with the same drawing code). The two clients are read up to 0.35 s apart, which is in the numbers: with the train parked they agree to 0.01. Nobody was lost in the 12 rides of either build; in an earlier run of 2 rides on this branch one rider came off, not seen again.
+  Who jumps on a moving train is still left behind, as before and as in Create's code.
+
+**Review**, after a rebase onto `fdcf1111`, both modes unless said: whoever rides, sits or jumps in survival, 20 health. Found and cured: other players saw a jump on a
+moving structure drop to the floor in mid-air (server, 12 of 12 jumps, main 0, now 0, also at 100 ms delay); a mob on a cart that is loaded but too far away to tick was
+put off after 10 s (now kept on cart, bearing, piston, gantry and pulley). Landing between two cells 24 of 24 a mode; villager, armoured zombie, tamed cat, baby pig and a rider on
+a chicken, killed twice in a row, none lost or left on a stand-in; a boat driven off, sunk, broken and through a portal, 19 of 19; worlds of 0.2.8 (both modes) and
+0.2.9 (server) with a player and pigs on seats, back on the old version and here again. Two players in line on a train slide along it on every build and one fell off in 3 of 94
+rides on main, 1 of 76 before the cure and 3 of 78 with it (#1470). 140 bodies around three moving structures: 8.7 ms a tick, main 8.1.
+
+Not played: an addon's full-height seat, more than three players, a rider in a cart going through a portal, a landing with an elevator, a mob that comes back to a structure
+that is gone (unit test).
+
+Checks with the cures (Rust 1.99.1): SDK check, format, clippy, and all tests.
+
+## Full postboxes keep the train's package (branch `fix/addon-full-postbox`), in game on Dev `814d486`
+
+`insert_stacked` (`create/src/glue/packages/station_ports.rs`) returned what was left of the package as `None` when all
+18 postbox slots were taken, so `mail_transfer` counted a full postbox as accepting the package, cleared the train's slot
+and stopped looking, and the package was gone. It now returns `Some(stack)` when the postbox has no room: the transfer
+tries the next matching postbox, and with none the package stays in the train's storage.
+`mail_a_full_postbox_can_t_take_stays_on_the_train` checks both cases.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,952 tests and 9 doctests, 8 ignored; new: `mail_a_full_postbox_can_t_take_stays_on_the_train`) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,227 + 1) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (77) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+In game on `814d486`, in single player (creative) and on a dedicated server (`sunrise-server` from a `--server-output`
+export) with a remote client (`ProbeClient`) joined, on this branch and on the previous testing-profile
+`feat/addon-display-options` build (`native-814d486-33fa6bd0653f`, whose `station_ports.rs` has main's `insert_stacked`
+unchanged). Both modes used the same commands and rigs: a straight track at y 100 along x, z 0 and z 20; stations at
+(10,100,1) and (10,100,21) named "Home"; small bogeys at (11,101,z) and (15,101,z); a stone deck at y 102, x 10 to 16;
+`create:controls[facing=east]` at (12,103,z); and a barrel at (14,103,z) holding one `create:cardboard_package_12x12`
+addressed `home` (put in with `/data merge block`). The carriage was glued with `/create_debug glue` and assembled with
+`/create_debug station ... assemble`. Postboxes were set with `/data merge block` `PackagePort` data (filter `home`,
+station set; full ones held 18 stone stacks) and read with `/create_debug packages`; packages were counted after
+`/create_debug station ... disassemble` with `/data get block` of the barrels and the free postbox's `PackagePort`.
+
+| Rig | Before (`native-814d486-33fa6bd0653f`) | Branch (`native-814d486-4e13fa9d7c4d` and server export) |
+| --- | --- | --- |
+| Single player, one full postbox | Full postbox stayed 18 stone; barrel after disassembly `Items: []` | Full postbox stayed 18 stone; barrel held the `create:cardboard_package_12x12` addressed `home` |
+| Single player, full postbox then a free one | Full postbox stayed 18 stone, free postbox stayed `items=[]`, barrel `Items: []` | Full postbox stayed 18 stone; free postbox `items=[create:cardboard_package_12x12 to "home"]`; barrel `Items: []` |
+| Dedicated server, one full postbox | Full postbox stayed 18 stone; barrel `Items: []` | Full postbox stayed 18 stone; barrel held the package addressed `home` |
+| Dedicated server, full postbox then a free one | Full postbox stayed 18 stone, free postbox `items=[]`, barrel `Items: []` | Full postbox stayed 18 stone; free postbox `items=[create:cardboard_package_12x12 to "home"]`; barrel `Items: []`; `PackagePort` data held `Address: "home"` |
+
+The checks were made from command output and block data, not screenshots (no drawing change). The probe configured
+postboxes by commands rather than the player UI; a reload from an older save was not tried.
+
 ## Trains share a line, reroute and keep what they hold (branch `fix/railway-small`), in game on Dev `814d486`
 
 The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). Two differences, on purpose: a

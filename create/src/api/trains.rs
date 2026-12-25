@@ -1506,6 +1506,7 @@ mod tests {
                 double_ended: false,
                 speed: 0.5,
                 announce: Default::default(),
+                status: Default::default(),
                 nav: to.map(|station| Nav {
                     station,
                     distance: 10.0,

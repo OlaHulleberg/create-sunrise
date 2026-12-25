@@ -143,7 +143,7 @@ register_source(
   columns beside the label, 128 at most, shorter on signs and display boards. `with_progress_bar` tells a display board when to
   show the line on its wide flaps; otherwise the line is numeric.
 - **Saved:** the link keeps the mode and the label as Create's own sources do (`Mode`, `Label`), on contraptions and in
-  schematics too. Choosing another source starts both over.
+  schematics too. On the screen another source shows the link's saved label and its own modes from the first.
 
 ## Changed after `6.0.11-0.2.8`
 

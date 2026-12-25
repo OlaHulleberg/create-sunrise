@@ -12,6 +12,7 @@
 //! network, whether the station is loaded) the glue measures before the tick ([`Probes`]).
 
 use crate::network::Place;
+use std::collections::BTreeSet;
 
 /// `TimedWaitCondition.TimeUnit`: ticks a unit.
 pub const TICKS: i32 = 1;
@@ -632,16 +633,21 @@ pub enum Order {
     NavigateTo(Vec<Place>),
     /// `ChangeThrottleInstruction`: the train's throttle is now this many percent.
     Throttle(i32),
+    /// A station or package instruction waits: no conductor drives the train either way.
+    NoConductor,
+    /// `DeliverPackagesInstruction`: no station takes the packages aboard, the first of which
+    /// goes to this address.
+    NoPackageTarget(String),
 }
 
 /// What the glue measured for one train before the tick, for its current entry: each probed
 /// condition's measure by (group, row) (items or full stacks, fluid in millibuckets, 1 for a
 /// powered link network or an unloaded station, else 0), and for a package instruction the
-/// stations it may go to and whether the train carries any package.
+/// stations it may go to and the address of the first package aboard, if any.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Probes {
     pub measures: Vec<((usize, usize), i32)>,
-    pub packages: Option<(Vec<Place>, bool)>,
+    pub packages: Option<(Vec<Place>, Option<String>)>,
 }
 
 impl Probes {
@@ -1032,7 +1038,7 @@ impl Runtime {
             )
         {
             self.no_path();
-            return Order::Nothing;
+            return Order::NoConductor;
         }
         match instruction {
             Instruction::Destination(filter) => Order::Navigate(filter.clone()),
@@ -1040,11 +1046,15 @@ impl Runtime {
             // and look again, or with none aboard, on to the next entry.
             Instruction::DeliverPackages => match &probes.packages {
                 Some((stations, _)) if !stations.is_empty() => Order::NavigateTo(stations.clone()),
-                Some((_, true)) | None => {
+                Some((_, Some(address))) => {
+                    self.no_path();
+                    Order::NoPackageTarget(address.clone())
+                }
+                None => {
                     self.no_path();
                     Order::Nothing
                 }
-                Some((_, false)) => {
+                Some((_, None)) => {
                     self.state = State::PreTransit;
                     self.current += 1;
                     Order::Nothing
@@ -1372,9 +1382,96 @@ pub fn station_matches(filter: &str, name: &str) -> bool {
     true
 }
 
+/// A station as the schedule's editor knows it: its name, how far it is from the player, and the
+/// track network it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownStation {
+    pub name: String,
+    pub distance: i32,
+    pub network: u32,
+}
+
+/// `ScheduleScreen.getViableStations`: the stations offered for the stop `edited` (none for a new
+/// one), nearest first. They are on the networks the schedule's other stops can all be found on,
+/// or on any where there is no such network.
+pub fn viable_stations(
+    schedule: &Schedule,
+    edited: Option<usize>,
+    known: &[KnownStation],
+) -> Vec<String> {
+    let mut networks: BTreeSet<u32> = known.iter().map(|k| k.network).collect();
+    for (i, e) in schedule.entries.iter().enumerate() {
+        let Instruction::Destination(filter) = &e.instruction else {
+            continue;
+        };
+        if edited == Some(i) || filter.trim().is_empty() {
+            continue;
+        }
+        networks.retain(|n| {
+            (known.iter()).any(|k| k.network == *n && station_matches(filter, &k.name))
+        });
+    }
+    let mut viable: Vec<&KnownStation> = (known.iter())
+        .filter(|k| networks.is_empty() || networks.contains(&k.network))
+        .collect();
+    viable.sort_by_key(|k| k.distance);
+    let mut seen = BTreeSet::new();
+    (viable.into_iter())
+        .filter(|k| seen.insert(&k.name))
+        .map(|k| k.name.clone())
+        .collect()
+}
+
+/// `DestinationSuggestions.updateCommandInfo`: the names that go on from `typed`, the text before
+/// the cursor.
+pub fn suggested_stations<'a>(viable: &'a [String], typed: &str) -> Vec<&'a str> {
+    let start = typed.to_lowercase();
+    (viable.iter().map(String::as_str))
+        .filter(|name| *name != typed && name.to_lowercase().starts_with(&start))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stations_are_offered_as_the_other_stops_allow() {
+        let known: Vec<KnownStation> = [
+            ("Mine", 90, 0),
+            ("Mill", 40, 0),
+            ("Mine", 10, 0),
+            ("Market", 5, 1),
+            ("mint", 7, 0),
+        ]
+        .into_iter()
+        .map(|(name, distance, network)| KnownStation {
+            name: name.to_owned(),
+            distance,
+            network,
+        })
+        .collect();
+        let stops = |filters: &[&str]| Schedule {
+            entries: (filters.iter())
+                .map(|f| Entry {
+                    instruction: Instruction::Destination((*f).to_owned()),
+                    conditions: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let all = ["Market", "mint", "Mine", "Mill"];
+        assert_eq!(viable_stations(&stops(&[]), None, &known), all);
+        assert_eq!(viable_stations(&stops(&["Market"]), Some(0), &known), all);
+        assert_eq!(viable_stations(&stops(&[" "]), None, &known), all);
+        assert_eq!(viable_stations(&stops(&["Nowhere"]), None, &known), all);
+        let viable = viable_stations(&stops(&["Mi*l"]), None, &known);
+        assert_eq!(viable, ["mint", "Mine", "Mill"]);
+        assert_eq!(suggested_stations(&viable, ""), ["mint", "Mine", "Mill"]);
+        assert_eq!(suggested_stations(&viable, "MIN"), ["mint", "Mine"]);
+        assert_eq!(suggested_stations(&viable, "Mine"), Vec::<&str>::new());
+        assert_eq!(suggested_stations(&viable, "ine"), Vec::<&str>::new());
+    }
 
     fn none() -> Probes {
         Probes::default()
@@ -1811,8 +1908,8 @@ mod tests {
             dim: 1,
             pos: [1, 2, 3],
         };
-        let found = |stations: Vec<Place>, any| Probes {
-            packages: Some((stations, any)),
+        let found = |stations: Vec<Place>, any: bool| Probes {
+            packages: Some((stations, any.then(|| "Home".to_owned()))),
             ..Probes::default()
         };
         let mut r = Runtime::new();
@@ -1820,7 +1917,7 @@ mod tests {
         // Packages aboard but no postbox for them: it waits and looks again.
         assert_eq!(
             r.tick(&s, false, idle(0), &found(vec![], true)),
-            Order::Nothing
+            Order::NoPackageTarget("Home".into())
         );
         assert_eq!((r.current, r.cooldown), (0, INTERVAL));
         r.cooldown = 0;
@@ -1855,7 +1952,7 @@ mod tests {
             // No `Probes` stations or packages: a missing conductor still wins first.
             assert_eq!(
                 r.tick(&s, false, Inputs::default(), &none()),
-                Order::Nothing
+                Order::NoConductor
             );
             assert_eq!((r.current, r.cooldown), (0, INTERVAL));
             r.cooldown = 0;

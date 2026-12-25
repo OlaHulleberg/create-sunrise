@@ -24,8 +24,8 @@ use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 use create_engine::track::TrackShape;
 use create_engine::trains::{
-    AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Structure, Train,
-    TrainOnTrack, layout_spaced,
+    AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Status, Structure,
+    Train, TrainOnTrack, layout_spaced,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -584,6 +584,11 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
 /// direction, and what each carries, become carriages of a train on the track graph, by
 /// Create's rules; a failure is kept for the screen (`exception`). True when a train was made.
 pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    assemble_by(lv, pos, None)
+}
+
+/// [`assemble`] by the player `owner`, whose train it is (`Train.owner`).
+pub fn assemble_by(lv: &mut ServerLevel<'_>, pos: [i32; 3], owner: Option<u128>) -> bool {
     let dim = lv.dim;
     railway_ready();
     let Some(direction) =
@@ -692,6 +697,7 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
             station: pos,
             track: target,
             direction,
+            owner,
         },
         &laid,
         &bogeys,
@@ -703,6 +709,7 @@ struct AssemblyTarget {
     station: [i32; 3],
     track: [i32; 3],
     direction: [i32; 3],
+    owner: Option<u128>,
 }
 
 /// Validates every carriage's removals before taking any cargo, then publishes only the blocks
@@ -718,6 +725,7 @@ fn commit_assembly(
         station: pos,
         track: target,
         direction,
+        owner,
     } = at;
     let dim = lv.dim;
     let Some(kinds) = bogeys
@@ -802,6 +810,7 @@ fn commit_assembly(
     }
     let place = Place { dim, pos };
     train.at_station = Some(place);
+    train.status = Status::of(owner);
     // `CarriageContraption.assemble` counts the burners beside controls once.
     let block_conductors = super::conductor::block_conductors(&*lv.host, &cars, heading);
     let key_salt = super::fresh_train_key_salt();
@@ -1150,6 +1159,7 @@ pub(super) mod tests {
 
     pub(in crate::glue::trains) const STATION: [i32; 3] = TARGET.station;
     const TARGET: AssemblyTarget = AssemblyTarget {
+        owner: None,
         station: [14, 64, 1],
         track: [14, 64, 0],
         direction: [1, 0, 0],

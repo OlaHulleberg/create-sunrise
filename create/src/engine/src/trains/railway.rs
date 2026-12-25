@@ -9,7 +9,7 @@ use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
 use super::train::{Run, TrainOnTrack};
 use crate::network::{Network, Place, SignalType, dot};
-use crate::schedule::{Inputs, Order, Schedule, station_matches};
+use crate::schedule::{Inputs, KnownStation, Order, Schedule, station_matches};
 use crate::track::TrackShape;
 use crate::track_curves::Curves;
 use std::collections::HashMap;
@@ -354,6 +354,65 @@ impl Railway {
             .collect()
     }
 
+    /// Tells the owner of train `i` why its schedule's `order` leads nowhere (`start` of
+    /// `DestinationInstruction`, `DeliverPackagesInstruction` and `FetchPackagesInstruction`).
+    /// One derailed by its couplings has told of that.
+    pub(super) fn tell_unanswered(&mut self, i: usize, order: &Order) {
+        if self.trains[i].train.derailed {
+            return;
+        }
+        let status = &self.trains[i].train.status;
+        let matched = !status.navigation_failing()
+            && match order {
+                Order::Navigate(filter) => self.names_a_station(i, filter),
+                _ => true,
+            };
+        let status = &mut self.trains[i].train.status;
+        match order {
+            Order::Navigate(filter) if !matched => status.failed_navigation_no_target(filter),
+            Order::Navigate(_) | Order::NavigateTo(_) => status.failed_navigation(),
+            Order::NoConductor => status.missing_conductor(),
+            Order::NoPackageTarget(address) => status.failed_package_no_target(address),
+            Order::Nothing | Order::Throttle(_) => {}
+        }
+    }
+
+    /// Whether `filter` names a station on the track train `i` is on, open or not.
+    fn names_a_station(&self, i: usize, filter: &str) -> bool {
+        let Some(&here) = self.trains[i].train.points.first() else {
+            return false;
+        };
+        let named =
+            |p: &Place| (self.stations.get(p)).is_some_and(|name| station_matches(filter, name));
+        (self.net.stations.iter())
+            .filter(|(p, _)| named(p))
+            .any(|(_, at)| {
+                let there = crate::graph::Point {
+                    edge: at.edge,
+                    ..here
+                };
+                self.net.graph.joins(&[here, there])
+            })
+    }
+
+    /// The stations on track, for a schedule's editor held at `from`.
+    pub fn known_stations(&self, from: [f64; 3]) -> Vec<KnownStation> {
+        let networks = self.net.graph.networks();
+        (self.net.stations.iter())
+            .filter_map(|(p, at)| {
+                let d = [0.5, 0.0, 0.5];
+                let far: f64 = (0..3)
+                    .map(|i| (f64::from(p.pos[i]) + d[i] - from[i]).powi(2))
+                    .sum();
+                Some(KnownStation {
+                    name: self.stations.get(p)?.clone(),
+                    distance: far.sqrt() as i32,
+                    network: networks[self.net.graph.edges[at.edge].from],
+                })
+            })
+            .collect()
+    }
+
     /// Whether a tick has nothing to do: no trains, no signal changed, and nothing for clients;
     /// with signals or addon edge points, track or curves changed builds the graph (once) for
     /// their states and places.
@@ -451,7 +510,8 @@ impl Railway {
         self.occupancy.fill(&self.net, &self.trains);
         let turns = self.turns();
         for &i in &turns {
-            if !self.trains[i].train.bound {
+            // `Train.tick`: `graph == null`.
+            if !self.trains[i].train.bound || self.trains[i].train.crashed {
                 continue;
             }
             self.trains[i].idle = self.trains[i].idle.saturating_add(1);
@@ -482,6 +542,9 @@ impl Railway {
                 // `ChangeThrottleInstruction`: `train.throttle`.
                 t.train.set_throttle(p);
             }
+            if matches!(order, Order::NoConductor | Order::NoPackageTarget(_)) {
+                self.tell_unanswered(i, &order);
+            }
             if let Order::Navigate(filter) = &order {
                 let targets = self.matching(filter);
                 let here = self.trains[i].train.at_station;
@@ -490,39 +553,50 @@ impl Railway {
                         .get(&h)
                         .is_some_and(|n| station_matches(filter, n))
                 }) {
+                    self.trains[i].train.status.successful_navigation();
                     self.trains[i].runtime.already_there(&schedule);
                     self.trains[i].idle = 0;
                 } else if self.navigate(i, &targets) {
+                    self.trains[i].train.status.successful_navigation();
                     self.trains[i].runtime.started();
                 } else {
                     self.trains[i].runtime.no_path();
+                    self.tell_unanswered(i, &order);
                 }
             }
             if let Order::NavigateTo(stations) = &order {
                 let here = self.trains[i].train.at_station;
                 let targets = self.open_stations(stations);
                 if here.is_some_and(|h| stations.contains(&h)) {
+                    self.trains[i].train.status.successful_navigation();
                     self.trains[i].runtime.already_there(&schedule);
                     self.trains[i].idle = 0;
                 } else if self.navigate(i, &targets) {
+                    self.trains[i].train.status.successful_navigation();
                     self.trains[i].runtime.started();
                 } else {
                     self.trains[i].runtime.no_path();
+                    self.tell_unanswered(i, &order);
                 }
             }
             // `Navigation.tick`, after the runtime's: a path needs a driver at the end it
             // goes toward, not merely anywhere on the train. Losing that one cancels the
             // trip and interrupts it; a paused driver is exempt.
             let t = &mut self.trains[i];
-            if !t.runtime.paused
-                && t.train
-                    .nav
-                    .as_ref()
-                    .is_some_and(|n| !t.has_conductor(!n.behind))
-            {
-                t.train.nav = None;
-                t.train.reserved.clear();
-                t.runtime.interrupted();
+            let behind = t.train.nav.as_ref().map(|n| n.behind);
+            if let Some(behind) = behind.filter(|_| !t.runtime.paused) {
+                if t.has_conductor(!behind) {
+                    t.train.status.found_conductor();
+                } else {
+                    if behind && t.has_conductor(true) {
+                        t.train.status.missing_correct_conductor();
+                    } else {
+                        t.train.status.missing_conductor();
+                    }
+                    t.train.nav = None;
+                    t.train.reserved.clear();
+                    t.runtime.interrupted();
+                }
             }
             self.trains[i].schedule = Some(schedule);
         }
@@ -543,6 +617,12 @@ impl Railway {
                     }
                 }
                 Run::Blocked | Run::Derailed => t.runtime.interrupted(),
+                _ => {}
+            }
+            match run {
+                Run::Blocked => t.train.status.end_of_track(),
+                Run::Derailed => t.train.status.high_stress(),
+                _ if t.train.running_speed() != 0.0 => t.train.status.track_ok(),
                 _ => {}
             }
             if run != Run::Still || was != 0.0 {

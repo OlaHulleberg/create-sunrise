@@ -602,6 +602,19 @@ fn made_of(host: &dyn ReloadContext, json: &Value) -> Read<Option<String>> {
     }
 }
 
+/// The item a filling or emptying file's `results` make, with its count and chance: none, as in
+/// Java, when they list none or one this game lacks (`ProcessingOutput.CODEC`).
+fn made_by(host: &dyn ReloadContext, results: &[Value]) -> Read<Option<Output>> {
+    let Some(o) = results.iter().find(|o| !forms::is_fluid_result(o)) else {
+        return Ok(None);
+    };
+    match output(host, o) {
+        Ok(made) => Ok(Some(made)),
+        Err(LeftOut::Missing(_)) => Ok(None),
+        Err(why) => Err(why),
+    }
+}
+
 fn output(host: &dyn ReloadContext, o: &Value) -> Read<Output> {
     let stack = result(host, o)?;
     Ok(Output {
@@ -1102,12 +1115,7 @@ fn emptying_of(host: &dyn ReloadContext, json: &Value) -> Read<Vec<(String, drai
         .find(|o| forms::is_fluid_result(o))
         .ok_or_else(|| LeftOut::Refused("it has no fluid in its `results`".into()))
         .and_then(recipe_fluid)?;
-    let leftover = results
-        .iter()
-        .find(|o| !forms::is_fluid_result(o))
-        .map(|o| made_of(host, o))
-        .transpose()?
-        .flatten();
+    let leftover = made_by(host, results)?;
     let emptying = drain::Emptying {
         fluid,
         amount,
@@ -1141,7 +1149,7 @@ fn filling_of(host: &dyn ReloadContext, json: &Value) -> Read<Vec<spout::Filling
     let name = |i| item_name(host, i);
     let items = forms::items(host, one(false)?, &name, Components::Read)?;
     let (fluid, amount) = recipe_ingredient(host, one(true)?)?;
-    let made = stack_name(host, &result(host, &json["results"][0])?);
+    let made = made_by(host, list(json, "results")?)?;
     Ok(items
         .into_iter()
         .map(|item| spout::Filling {
@@ -1980,7 +1988,7 @@ mod tests {
                     .into_iter()
                     .map(|f| (f.item, f.amount, f.result))
                     .collect();
-                let of = |amount| (CUP.to_owned(), amount, TEA.to_owned());
+                let of = |amount| (CUP.to_owned(), amount, Some(Output::one(TEA)));
                 assert_eq!(filled, [of(250), of(500)]);
 
                 s.set_recipes(
@@ -2014,7 +2022,7 @@ mod tests {
                     .into_iter()
                     .map(|(item, e)| (item, e.amount, e.leftover))
                     .collect();
-                assert_eq!(poured, [(TEA.to_owned(), 250, Some(CUP.to_owned()))]);
+                assert_eq!(poured, [(TEA.to_owned(), 250, Some(Output::one(CUP)))]);
             },
         );
     }
@@ -2113,7 +2121,7 @@ mod tests {
                     item: item.into(),
                     fluid,
                     amount,
-                    result: TEA.into(),
+                    result: Some(Output::one(TEA)),
                 };
                 let mut want: Vec<_> = good.iter().map(|g| of(CUP, g.2, g.3)).collect();
                 want.extend([of(CUP, water, 1000), of(MUG, water, 1000)]);
@@ -2165,6 +2173,26 @@ mod tests {
                 let water = json!({"id": "minecraft:water", "amount": 250});
                 let drained = json!({"ingredients": [CUP], "results": [{"id": "mod:gone"}, water]});
                 assert_eq!(emptying_of(&s, &drained).unwrap()[0].1.leftover, None);
+                // The count and chance of what is made; none for a file without a result.
+                let filled = |results: Value| {
+                    let file = json!({"ingredients": [CUP, water], "results": results});
+                    filling_of(&s, &file).map(|f| f[0].result.clone())
+                };
+                let some = json!({"id": TEA, "count": 3, "chance": 0.25});
+                let three = Output {
+                    count: 3,
+                    chance: 0.25,
+                    ..Output::one(TEA)
+                };
+                assert_eq!(filled(json!([some])).unwrap(), Some(three.clone()));
+                assert_eq!(filled(json!([])).unwrap(), None);
+                assert_eq!(filled(json!([{"id": "mod:gone"}])).unwrap(), None);
+                assert!(filled(json!([{"id": TEA, "chance": 0}])).is_err());
+                let drained = json!({"ingredients": [CUP], "results": [some, water]});
+                assert_eq!(
+                    emptying_of(&s, &drained).unwrap()[0].1.leftover,
+                    Some(three)
+                );
                 let mut made = assembly(&single);
                 made["sequence"][0]["results"] = json!([{"id": "mod:gone"}]);
                 assert_eq!(read_assembly(&s, "x", &made).unwrap().0.steps[0].made, None);
@@ -2218,7 +2246,8 @@ mod tests {
                         let asked = forms::asked_of(&s, stack);
                         let water = tank::Fluid::Water;
                         spout::fillable(&asked, &filling)
-                            && spout::filling(&asked, water, &filling) == Some((1000, TEA.into()))
+                            && spout::filling(&asked, water, &filling)
+                                == Some((1000, Some(Output::one(TEA))))
                     };
                     assert_eq!(
                         [&plain, &epic, &rare, &more].map(fills),

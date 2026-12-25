@@ -174,6 +174,16 @@ pub(crate) fn occupied(dim: usize, pos: [i32; 3]) -> bool {
     SEATS.with_borrow(|s| s.contains_key(&(dim, pos)))
 }
 
+/// The seat block in level `dim` whose stand-in `rider` is on.
+pub(super) fn under(host: &dyn ServerHost, dim: usize, rider: EntityRef) -> Option<[i32; 3]> {
+    let on = rider.vehicle(host)?.id();
+    SEATS.with_borrow(|s| {
+        let mut seats = s.iter();
+        let (at, _) = seats.find(|(at, s)| at.0 == dim && s.id == on)?;
+        Some(at.1)
+    })
+}
+
 /// The rider of the seat stand-in at the block, if one sits there.
 pub(crate) fn rider_on(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef> {
     let seat = SEATS.with_borrow(|s| s.get(&(lv.dim, pos)).copied())?;
@@ -624,6 +634,11 @@ pub(in crate::glue) fn use_seat(
         SITS.with_borrow_mut(|s| s.push((dim, pos, player)));
         Some(InteractionResult::Success)
     })?
+}
+
+#[cfg(test)]
+pub(super) fn forget_for_test() {
+    SEATS.with_borrow_mut(HashMap::clear);
 }
 
 #[cfg(test)]

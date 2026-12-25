@@ -27,6 +27,7 @@ const RETRY: u32 = 100;
 struct Keys {
     crit: ParticleKey,
     poof: ParticleKey,
+    smoke: ParticleKey,
 }
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
@@ -35,6 +36,7 @@ pub fn register(r: &mut dyn Registrar) {
     let _ = KEYS.set(Keys {
         crit: r.particle_key("minecraft:crit"),
         poof: r.particle_key("minecraft:poof"),
+        smoke: r.particle_key("minecraft:campfire_cosy_smoke"),
     });
 }
 
@@ -131,7 +133,7 @@ fn camera(host: &mut dyn ClientHost) -> Option<Camera> {
 /// as they are, and only those of a train that left this client's level stop.
 pub fn tick(host: &mut dyn ClientHost, stands: bool) {
     let trains = super::client::rolling();
-    let (mut puffs, mut thrown) = (Vec::new(), Vec::new());
+    let (mut puffs, mut thrown, mut smoke) = (Vec::new(), Vec::new(), Vec::new());
     if trains.is_empty() && HEARD.with_borrow(|h| h.trains.is_empty()) {
         return;
     }
@@ -161,6 +163,9 @@ pub fn tick(host: &mut dyn ClientHost, stands: bool) {
             let now = (t.aloud).tick(cars, seed, &camera, &mut random, &mut puffs, &mut thrown);
             t.play(&*host, now);
         }
+        if !stands {
+            smoke = super::client::smoke(&mut || rng.next_float());
+        }
     });
     for p in &puffs {
         let play = SoundPlay::at(p.sound, SoundSource::Neutral, p.at)
@@ -174,6 +179,10 @@ pub fn tick(host: &mut dyn ClientHost, stands: bool) {
     for p in thrown {
         let kind = if p.spark { keys.crit } else { keys.poof };
         host.add_particle(&ParticleOptions::simple(kind), p.at, p.motion);
+    }
+    for at in smoke {
+        let motion = create_engine::trains::SMOKE_MOTION;
+        host.add_particle(&ParticleOptions::simple(keys.smoke), at, motion);
     }
 }
 

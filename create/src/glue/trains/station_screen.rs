@@ -432,7 +432,9 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
             }
         }
         Edit::Assemble { .. } => {
-            if assembly::assembling(dim, pos) && assembly::assemble(&mut lv, pos) {
+            if assembly::assembling(dim, pos)
+                && assembly::assemble_by(&mut lv, pos, Some(player.uuid()))
+            {
                 assembly::exit_assembly(&mut lv, pos);
             }
         }

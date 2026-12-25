@@ -3485,7 +3485,15 @@ mod carried_draw_tests {
 
     crate::platform::__mod_api_impl_client_host_areas!(
         TestServer,
-        except(client_view, draw, effects, menus, payloads, screens)
+        except(
+            client_text,
+            client_view,
+            draw,
+            effects,
+            menus,
+            payloads,
+            screens
+        )
     );
     impl ClientHost for TestServer {
         fn client_backend_mut(&mut self) -> Option<crate::platform::ClientBackendMutRef<'_>> {

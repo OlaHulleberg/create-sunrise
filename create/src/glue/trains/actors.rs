@@ -353,9 +353,9 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let mut now_touching = Vec::new();
     let mut now_grounded = Vec::new();
     if speed > 0.35 {
-        let (blocks, cars) = with_world(|w| {
+        let (blocks, cars, name) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
-            Some((t.cars.get(car).cloned()?, t.cars.len()))
+            Some((t.cars.get(car).cloned()?, t.cars.len(), t.name.clone()))
         })
         .flatten()
         .unwrap_or_default();
@@ -465,7 +465,12 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 damage *= 2.0;
             }
             let amount = (damage * 16.0).floor() as f32;
-            let _ = e.hurt(&mut *lv.host, "create:run_over", amount, None, None);
+            // The death message names the carriage, which goes by its train's name.
+            let by = colliders::carrier(dim, colliders::Owner::Carriage(train, car));
+            if let Some(by) = by {
+                let _ = by.set_custom_name(lv.host, Some(super::status::train_name(&name)));
+            }
+            let _ = e.hurt(&mut *lv.host, "create:run_over", amount, by, by);
             let at = e.position(&*lv.host).unwrap_or(frame.pivot);
             let _ = lv.level.play_sound(
                 &mut *lv.host,
@@ -738,13 +743,14 @@ mod tests {
                     let id = super::super::riding::tests::one_car_train(&mut world);
                     let stone = num(s.state(STONE));
                     world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
+                    world.railway.trains[0].name = "Express".to_owned();
                     let at = |x: f64| Frame::new([x, 65.0, 0.5], [1.0, 0.0, 0.0], [1, 0]);
                     s.fake.join(1, 101);
                     s.standing.push((1, at(21.0).to_world([0.5, 1.2, 0.5])));
                     let player = s.player(1).unwrap();
                     s.in_reach = vec![player.entity()];
                     let owner = colliders::Owner::Carriage(id, 0);
-                    with_test_world(world, || {
+                    let carrier = with_test_world(world, || {
                         let blocks = vec![([0, 1, 0], stone)];
                         let hash = colliders::blocks_hash(&blocks);
                         colliders::place(
@@ -763,7 +769,14 @@ mod tests {
                         }
                         run_over(&mut s.level(), id, 0, &at(20.0));
                         run_over(&mut s.level(), id, 0, &at(21.0));
+                        Some(carrier)
                     });
+                    if !says {
+                        // The death message names the train (#966).
+                        assert_eq!(s.hurt_by, [carrier; 2]);
+                        let train = super::super::status::train_name("Express");
+                        assert_eq!(s.named, [(carrier.unwrap(), Some(train))]);
+                    }
                     rejoin::world_closed();
                     crate::glue::Subsystem::world_closed(&colliders::Colliders);
                     s.hurts.len()

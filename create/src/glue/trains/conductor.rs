@@ -6,9 +6,7 @@
 //! conducts too (`CarriageContraption.blockConductors`), and takes and gives the schedule by a click
 //! of its own (`ConductorBlockInteractionBehavior`). Addon blocks registered through
 //! `create::api::trains::conductors` conduct the same way, by their validity predicate and with
-//! an optional schedule-update callback. Create's train status messages
-//! (`TrainStatus.missingConductor`) are not shown: the port keeps no train owner to send them
-//! to.
+//! an optional schedule-update callback.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -64,9 +62,7 @@ pub fn set_schedule(train: u32, schedule: Schedule, auto: bool) -> bool {
     with_world(|w| {
         let r = &mut w.railway;
         let t = r.trains.iter_mut().find(|t| t.id == train)?;
-        t.runtime = Runtime::for_schedule(&schedule, auto);
-        t.train.nav = None;
-        t.schedule = Some(schedule);
+        t.set_schedule(schedule, auto);
         Some(())
     })
     .flatten()
@@ -615,9 +611,7 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
         }
         let id = r.present_train(place)?.id;
         let t = r.trains.iter_mut().find(|t| t.id == id)?;
-        t.runtime = Runtime::for_schedule(&s, true);
-        t.train.nav = None;
-        t.schedule = Some(s);
+        t.set_schedule(s, true);
         Some(())
     })
     .flatten();

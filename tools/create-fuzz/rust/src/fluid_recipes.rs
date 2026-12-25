@@ -2,6 +2,7 @@
 //! This is the same exact-item/fluid subset parsed by glue/processing/recipes.rs.
 use create_engine::{
     drain::Emptying,
+    processing::Output,
     spout::Filling,
     tank::{Fluid, Ingredient},
 };
@@ -20,7 +21,7 @@ pub fn emptying() -> Vec<(String, Emptying)> {
             Emptying {
                 fluid: Fluid::Tea,
                 amount: 250,
-                leftover: Some("minecraft:glass_bottle".into()),
+                leftover: Some(Output::one("minecraft:glass_bottle")),
             },
         ),
         (
@@ -28,7 +29,7 @@ pub fn emptying() -> Vec<(String, Emptying)> {
             Emptying {
                 fluid: Fluid::Honey,
                 amount: 250,
-                leftover: Some("minecraft:glass_bottle".into()),
+                leftover: Some(Output::one("minecraft:glass_bottle")),
             },
         ),
     ]
@@ -39,19 +40,19 @@ pub fn filling() -> Vec<Filling> {
             item: "minecraft:glass_bottle".into(),
             fluid: Ingredient::Fluid(Fluid::Tea),
             amount: 250,
-            result: "create:builders_tea".into(),
+            result: Some(Output::one("create:builders_tea")),
         },
         Filling {
             item: "minecraft:glass_bottle".into(),
             fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
-            result: "minecraft:honey_bottle".into(),
+            result: Some(Output::one("minecraft:honey_bottle")),
         },
         Filling {
             item: "minecraft:sweet_berries".into(),
             fluid: Ingredient::Fluid(Fluid::Chocolate),
             amount: 250,
-            result: "create:chocolate_glazed_berries".into(),
+            result: Some(Output::one("create:chocolate_glazed_berries")),
         },
     ]
 }
