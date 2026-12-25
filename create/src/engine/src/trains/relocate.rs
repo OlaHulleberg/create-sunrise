@@ -110,6 +110,7 @@ impl Railway {
         train.remember(&self.net);
         train.presence.clear();
         train.manage(&self.net.graph);
+        train.status.successful_migration();
         t.runtime.interrupted();
         t.fresh = true;
         self.signals_dirty = true;

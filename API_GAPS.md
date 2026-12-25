@@ -208,6 +208,12 @@ API, and remove it once the API has it and the port uses it.
   once the portal's wait is over, so the player still gets the portal's overlay and wait (checked in game on Dev
   `814d486`). Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
   `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). sunrise-org/sunrise#974.
+- **The name of an attacker that is neither a player nor a mob in a death message**
+  (`DamageSource.getLocalizedDeathMessage`, which names any `Entity`): a player run over by a train reads "%1$s was run over
+  by %2$s". The port passes the carriage, named after its train, as direct entity and attacker, as Create does. On Dev
+  `814d486` `/damage` by an item display, minecart, arrow, armor stand or TNT leaves the placeholders too, also with
+  `minecraft:mob_attack`; a player's or a mob's name is filled in. No hook sets a player's death message
+  (`living_death_message` is for tamed pets). Create uses: [`CreateDamageSources.java:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/damageTypes/CreateDamageSources.java#L49).
 
 ## Contraptions
 
@@ -492,6 +498,10 @@ API, and remove it once the API has it and the port uses it.
   for the game's own blocks too (stone on stone: 15 shown, 16 held), and no hook tells the port of that refusal. The
   port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left.
   sunrise-org/sunrise#8356.
+- **Whether an entity stands in a block's way, on a client**: `LevelRef::is_unobstructed` answers `Unavailable` on every
+  client. The server refuses a track joined onto a cell somebody stands in, but the preview before the click still says
+  "Can Connect". Create uses: `BlockItem.getPlacementState` on both sides
+  ([`TrackPlacement.java:624`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackPlacement.java#L624)).
 - **Room for a payload's main-thread work on a client**: a client whose queue is full is disconnected (`payload create:net refused:
   Backpressure`), and a receiver can neither ask for room, wait for it nor drop the payload. 32 trains of 40,000 blocks sent to a joining
   player in one tick did it. The port spreads large sends over ticks, at a guessed rate; another server's flood still ends the

@@ -47,6 +47,10 @@ pub const CURVES: &str = "Curves";
 /// The key in a track block entity's data holding the tracks it is connected to, each end of
 /// each of its curves (`TrackBlockEntity.connections`' keys).
 pub const CONNECTED: &str = "Connected";
+/// The key that a track's clients read [`Curves::tilted`] from.
+///
+/// [`Curves::tilted`]: create_engine::track_curves::Curves::tilted
+pub const TILTED: &str = "Tilted";
 /// The key in a signal's block entity data: 1 while it shows red.
 pub const LIGHT: &str = "Light";
 
@@ -254,7 +258,7 @@ fn placement_shape(
 }
 
 /// The track `player` would place at `pos`, on either side (`TrackBlockItem.getPlacementState`);
-/// none on another track (`canSurvive`).
+/// none on another track (`canSurvive`) or where an entity is in the way.
 pub(super) fn placed_at(
     host: &dyn Host,
     level: LevelRef,
@@ -272,7 +276,9 @@ pub(super) fn placed_at(
         crate::glue::face_sturdy(level, host, p, face)
     });
     let base = super::track_materials::block_default(host, material)?;
-    super::with_props(host, base, &[("shape", shape.name())])
+    let state = super::with_props(host, base, &[("shape", shape.name())])?;
+    // `BlockItem.canPlace`'s `isUnobstructed`, which a client can't answer.
+    (level.is_unobstructed(host, pos, state) != Ok(false)).then_some(state)
 }
 
 /// The block a ramp toward one side of a track at `pos` along `axis` would rise to: one axis
@@ -412,6 +418,10 @@ fn use_track(
             say(lv, player, "track.junction_start", Some("red"));
             return true;
         }
+        if tilted(lv.dim, pos, shape) {
+            say(lv, player, "track.turn_start", Some("red"));
+            return true;
+        }
         mark_selection(lv, player, Hand::Main, Some(End::select(pos, shape, look)));
         return true;
     };
@@ -434,6 +444,7 @@ fn use_track(
         }
     };
     let dim = lv.dim;
+    let tilted = shape_of(&*lv.host, state2).is_some_and(|s| tilted(dim, pos2, s));
     let laid = lay_track(
         lv,
         from,
@@ -442,6 +453,7 @@ fn use_track(
             state: state2,
             look,
             player,
+            tilted,
             item: stack.item(),
             material,
             extended,
@@ -456,6 +468,10 @@ fn use_track(
         mark_selection(lv, player, Hand::Main, None);
     }
     true
+}
+
+fn tilted(dim: usize, pos: [i32; 3], shape: TrackShape) -> bool {
+    with_world(|w| w.dims[dim].track_curves.tilted(pos, shape)) == Some(true)
 }
 
 /// The two ends joined as `TrackPlacement.tryConnect` works it out, before anything is laid: the
@@ -483,6 +499,8 @@ pub(super) struct Second<'a> {
     pub(super) state: BlockState,
     pub(super) look: [f64; 3],
     pub(super) player: crate::platform::PlayerRef,
+    /// It holds a slope up on one side and down on the other (`isTilted`).
+    pub(super) tilted: bool,
     /// The track paid with.
     pub(super) item: crate::platform::ItemKey,
     /// The track material the stack lays (`TrackMaterial.fromItem`).
@@ -507,7 +525,7 @@ pub(super) fn join(host: &dyn Host, level: LevelRef, from: End, to: &Second<'_>)
         End::select(to.pos, shape2, to.look),
         Request {
             original_present: shape_of(host, state1).is_some(),
-            second_tilted: false,
+            second_tilted: to.tilted,
             max_length: track::MAX_PLACEMENT_LENGTH,
             maximise_turn: to.extended,
             preview: to.preview,
@@ -960,6 +978,30 @@ pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
         spawn_curve_items(lv, &s);
     }
     any
+}
+
+/// `TrackBlock.onSneakWrenched`: the curves that went with the track at `pos` go to `player`
+/// instead of dropping.
+pub(crate) fn give_curves_of(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    pos: [i32; 3],
+) {
+    let dim = lv.dim;
+    let gone = with_world(|w| {
+        w.settle_moves();
+        let dropped = &mut w.dims[dim].track_curves.dropped;
+        let (gone, kept) = std::mem::take(dropped)
+            .into_iter()
+            .partition(|s: &Saved| s.from == pos || s.to == pos);
+        *dropped = kept;
+        gone
+    });
+    let gone: Vec<Saved> = gone.unwrap_or_default();
+    for s in gone {
+        take_up_both_ends(lv, &s);
+        give_curve_items(lv, player, &s);
+    }
 }
 
 /// Curve `s` was taken up: no data of a track at its ends lists it any more. A column that was
@@ -1415,28 +1457,33 @@ pub(in crate::glue) fn takes_curve(
 /// entity's data (sent to clients).
 fn set_curves(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let (curves, connected) = with_world(|w| {
+    let shape = (lv.block_state(pos)).and_then(|s| shape_of(&*lv.host, s));
+    let (curves, connected, tilted) = with_world(|w| {
         let c = &w.dims[dim].track_curves;
         (
             c.drawn_from(pos),
             c.at.get(&pos)
                 .map_or_else(Vec::new, |l| l.iter().map(|c| c.to).collect()),
+            shape.is_some_and(|s| c.tilted(pos, s)),
         )
     })
     .unwrap_or_default();
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let has = entity
-        .data(&*lv.host)
-        .is_some_and(|d| d.contains_key(&CURVES.into()) || d.contains_key(&CONNECTED.into()));
+    let kept = entity.data(&*lv.host);
+    let keeps = |key: &str| kept.as_ref().is_some_and(|d| d.contains_key(&key.into()));
+    let has = keeps(CURVES) || keeps(CONNECTED);
     if curves.is_empty() && connected.is_empty() && !has {
         return;
     }
-    let data = Compound::from([
+    let mut data = Compound::from([
         (CURVES.into(), saved::curves_to_nbt(&curves)),
         (CONNECTED.into(), connected_to_nbt(&connected)),
     ]);
+    if tilted || keeps(TILTED) {
+        data.insert(TILTED.into(), Tag::Byte(tilted.into()));
+    }
     let _ = entity.merge_data(&mut *lv.host, data);
 }
 
@@ -3388,6 +3435,7 @@ mod tests {
             extended: false,
             preview: false,
             joined: &|_, _| false,
+            tilted: false,
         };
         let from = End::select(from, from_shape, look);
         let asked = super::join(&*lv.host, lv.level, from, &second).unwrap();
@@ -3401,6 +3449,51 @@ mod tests {
         let state = s.blocks.get(&pos).and_then(|b| super::shape_of(s, *b));
         assert_eq!(known, state, "the railway knows the track at {pos:?}");
         known
+    }
+
+    #[test]
+    fn nothing_joins_onto_a_track_tilted_between_two_slopes() {
+        run(
+            "glue::trains::tracks::tests::nothing_joins_onto_a_track_tilted_between_two_slopes",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                const MIDDLE: [i32; 3] = [10, 68, 0];
+                let slope = |x: i32, [y0, y1]: [i32; 2]| super::Saved {
+                    from: [x, y0, 0],
+                    to: [x + 10, y1, 0],
+                    starts: [
+                        [f64::from(x) + 1.0, f64::from(y0), 0.5],
+                        [f64::from(x) + 10.0, f64::from(y1), 0.5],
+                    ],
+                    axes: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
+                    normals: [[0.0, 1.0, 0.0]; 2],
+                    girder: false,
+                    material: create_engine::track::STOCK_MATERIAL.to_owned(),
+                };
+                place(s, MIDDLE, &track("xo", true));
+                let held = s.stack(TRACK, 64);
+                s.act(PLAYER, Some(&held));
+                let player = s.player(PLAYER).unwrap();
+                let mut click = |on_up: bool| {
+                    with_world(|w| {
+                        let c = &mut w.dims[0].track_curves;
+                        c.add(slope(0, [64, 68]));
+                        if on_up {
+                            c.add(slope(10, [68, 72]));
+                        }
+                    });
+                    s.action_bars.clear();
+                    let stack = s.stack(TRACK, 64);
+                    let up = [0, 1, 0];
+                    assert!(super::use_track(&mut s.level(), player, MIDDLE, up, &stack));
+                    let said = s.action_bars.iter().map(|(_, t)| format!("{t:?}"));
+                    said.filter(|t| t.contains("create.track.turn_start"))
+                        .count()
+                };
+                assert_eq!([click(false), click(true)], [0, 1]);
+            },
+        );
     }
 
     #[test]

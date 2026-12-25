@@ -553,6 +553,7 @@ impl Subsystem for Trains {
             super::station_draw::MARK,
             super::tracks::CURVES,
             super::tracks::CONNECTED,
+            super::tracks::TILTED,
             super::tracks::LIGHT,
             super::tracks::SIGNAL_STATE,
         ]
@@ -1100,6 +1101,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     if lv.dimension != "minecraft:overworld" || with_world(|w| w.railway_idle()) != Some(false) {
         return;
     }
+    super::status::tell(lv.host);
     let tick = lv.game_time().max(0) as u64;
     MOVED.set(tick);
     super::tracking::trains_move();
@@ -1525,19 +1527,20 @@ fn probe_schedules(
         }
         if let Some(instruction) = &want.packages {
             // The stations whose postboxes (`GlobalPackagePort`) take the packages aboard, or
-            // hold packages to fetch; whether packages are aboard decides what a delivery with
-            // none does.
-            let any = stacks.iter().any(|s| {
+            // hold packages to fetch; the first package aboard decides what a delivery with none
+            // does.
+            let first = stacks.iter().find(|s| {
                 create_engine::package::is_package(&crate::glue::packages::body::item_id(
                     &*lv.host, s,
                 ))
             });
+            let first = first.map(crate::glue::packages::body::address);
             let fetch = match &instruction {
                 create_engine::schedule::Instruction::FetchPackages(f) => Some(f.as_str()),
                 _ => None,
             };
             let stations = crate::glue::packages::package_stations(lv, fetch, &stacks);
-            p.packages = Some((stations, any));
+            p.packages = Some((stations, first));
         }
         out.push((id, p));
     }

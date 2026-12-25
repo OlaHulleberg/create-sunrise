@@ -134,6 +134,8 @@ pub struct Motion {
     pub kinds: Vec<BogeyKind>,
     /// `CarriageContraptionEntity.hasSchedule`.
     pub scheduled: bool,
+    /// `Train.derailed`: it left the track, or the track under it is gone.
+    pub off_track: bool,
 }
 
 const HEADINGS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
@@ -240,7 +242,7 @@ impl Motion {
     }
 
     /// The message: id, tick, heading, carriage and bogey counts, whether blocks follow (and 2
-    /// more when it has a schedule); each carriage's presence byte (2 more when stalled), then
+    /// more when it has a schedule, 4 when it is off the track); each carriage's presence byte (2 more when stalled), then
     /// (when present) its pose and the range that shows; each bogey's byte (0 not here, 1 small,
     /// 2 large, 2 more when hidden), then (when here) its pose; then each carriage's first bogey
     /// and whether it has a second; then each carriage's block count and blocks, and the gaps
@@ -262,7 +264,11 @@ impl Motion {
         );
         out.push(self.cars.len().min(MAX_CARS) as u8);
         out.push(self.bogeys.len().min(MAX_CARS) as u8);
-        out.push(u8::from(self.blocks.is_some()) + 2 * u8::from(self.scheduled));
+        out.push(
+            u8::from(self.blocks.is_some())
+                + 2 * u8::from(self.scheduled)
+                + 4 * u8::from(self.off_track),
+        );
         for c in self.cars.iter().take(MAX_CARS) {
             let stalled = c.as_ref().is_some_and(|c| c.stalled);
             out.push(u8::from(c.is_some()) + 2 * u8::from(stalled));
@@ -343,7 +349,7 @@ impl Motion {
         if n_cars > MAX_CARS || n_bogeys > MAX_CARS {
             return None;
         }
-        let scheduled = d[11] & 2 != 0;
+        let (scheduled, off_track) = (d[11] & 2 != 0, d[11] & 4 != 0);
         let mut k = 12;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
@@ -459,6 +465,7 @@ impl Motion {
             spacing,
             kinds,
             scheduled,
+            off_track,
         })
     }
 }
@@ -584,6 +591,7 @@ impl TrainOnTrack {
                 Vec::new()
             },
             scheduled: self.schedule.is_some(),
+            off_track: self.train.off_track(),
         }
     }
 
@@ -677,6 +685,7 @@ mod tests {
             spacing: Vec::new(),
             kinds: Vec::new(),
             scheduled: true,
+            off_track: false,
         };
         assert_eq!(Motion::decode(&motion.encode()), Ok(motion.clone()));
         let addon = BogeyKind {
@@ -690,6 +699,7 @@ mod tests {
             spacing: vec![3, 5],
             kinds: vec![STOCK_KIND, addon, STOCK_KIND],
             scheduled: false,
+            off_track: true,
             ..motion.clone()
         };
         assert_eq!(Motion::decode(&whole.encode()), Ok(whole.clone()));
@@ -777,6 +787,7 @@ mod tests {
             blocks: Some(cars),
             spacing,
             scheduled: false,
+            off_track: true,
         }
     }
 

@@ -517,10 +517,11 @@ fn use_controls(
             return;
         }
     }
-    let Some(heading) = with_world(|w| {
+    let Some((heading, name)) = with_world(|w| {
         let r = &mut w.railway;
-        let heading = r.trains.iter().find(|t| t.id == at.train)?.heading;
-        r.start_controlling(at.train).then_some(heading)
+        let t = r.trains.iter().find(|t| t.id == at.train)?;
+        let found = (t.heading, t.name.clone());
+        r.start_controlling(at.train).then_some(found)
     })
     .flatten() else {
         return;
@@ -538,7 +539,7 @@ fn use_controls(
     });
     send_client(host, player, ToClient::Start(at));
     if let Some(p) = host.player(player) {
-        let name = Text::translate("create.train.unnamed", Vec::new());
+        let name = super::status::train_name(&name);
         let line = Text::translate("create.contraption.controls.start_controlling", vec![name]);
         super::action_bar(host, p, line);
     }

@@ -746,8 +746,14 @@ fn brass_frame(draw: &mut dyn DrawContext, x: f32, y: f32, w: f32, h: f32) {
         );
     }
     if w > 8.0 {
-        cropped(draw, [0.0, 24.0], [x + 4.0, y], w - 8.0, 3.0);
-        cropped(draw, [0.0, 27.0], [x + 4.0, y + h - 3.0], w - 8.0, 3.0);
+        // The sheet is 256 wide; Java's texture starts again past its edge.
+        let mut from = 0.0;
+        while from < w - 8.0 {
+            let part = (w - 8.0 - from).min(256.0);
+            cropped(draw, [0.0, 24.0], [x + 4.0 + from, y], part, 3.0);
+            cropped(draw, [0.0, 27.0], [x + 4.0 + from, y + h - 3.0], part, 3.0);
+            from += part;
+        }
     }
 }
 

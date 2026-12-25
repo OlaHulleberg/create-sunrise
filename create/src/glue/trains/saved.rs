@@ -15,7 +15,7 @@ use create_engine::track::TrackShape;
 use create_engine::track_curves::Saved;
 use create_engine::trains::{
     AddonBogey, Announce, Bogey, BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion,
-    SavedStation, Train, TrainOnTrack,
+    SavedStation, Status, Train, TrainOnTrack,
 };
 use create_engine::world::CreateWorld;
 
@@ -114,6 +114,9 @@ pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) ->
     let mut c = Compound::new();
     if t.key != 0 {
         c.insert("key".into(), Tag::IntArray(key_to_ints(t.key).to_vec()));
+    }
+    if let Some(owner) = t.train.status.owner {
+        c.insert("owner".into(), Tag::IntArray(key_to_ints(owner).to_vec()));
     }
     if !pivots.is_empty() {
         c.insert("pivots".into(), Tag::IntArray(pivots));
@@ -1172,6 +1175,7 @@ pub fn trains_from_nbt(
                         Some(Tag::Byte(1)) => Announce::Loaded,
                         _ => Announce::No,
                     },
+                    status: Status::of(ints(c, "owner").and_then(|v| ints_to_key(v))),
                     at_station: m.at_station.map(|pos| Place {
                         dim: station_dim(0),
                         pos,
@@ -1808,6 +1812,7 @@ mod tests {
                 speed: 0.0,
                 nav: None,
                 announce: Default::default(),
+                status: Default::default(),
                 at_station: station,
                 manual: None,
                 throttle: 1.0,
@@ -1869,6 +1874,33 @@ mod tests {
                         t.train.nav = on_its_way.then(trip);
                         let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host));
                         assert_eq!(read[0].0.train.announce, now);
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_keeps_who_assembled_it_and_an_older_one_has_nobody() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_train_keeps_who_assembled_it_and_an_older_one_has_nobody",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    for owner in [Some(0x1234_5678_9ABC_DEF0_0FED_CBA9_8765_4321), None] {
+                        let mut t = train([0, 0], None);
+                        t.train.status.owner = owner;
+                        let data = saved(&t, &*lv.host);
+                        let Some(Tag::List(list)) = data.get(&"trains".into()) else {
+                            panic!("no trains");
+                        };
+                        let Tag::Compound(c) = &list[0] else {
+                            panic!("not a train");
+                        };
+                        assert_eq!(c.contains_key(&"owner".into()), owner.is_some());
+                        let read = trains_from_nbt(&*lv.host, 0, &data);
+                        assert_eq!(read[0].0.train.status.owner, owner);
                     }
                 });
             },

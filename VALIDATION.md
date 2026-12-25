@@ -9,6 +9,35 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains tell their owner what is wrong, derailed trains show it (branch `fix/train-messages`, #876, #980, #966, #929), in game on Dev `814d486`
+
+Played in survival at 20 health, in single player and on a dedicated server with two joined clients, main `3a0f53de` beside
+it (main / this branch):
+
+| Case | main | here |
+| --- | --- | --- |
+| no station of that name, no way to it, driver gone, driver at the wrong end, a new driver, driven by hand, end of the track, track gone, back on the track, a collision, a package no postbox takes, a carriage at a second portal while still in the first | nothing said | the train's owner is told, once each |
+| a train that can't go on, on the server: the owner in the Overworld, in the Nether, offline and back; the other player | nothing | told each time; the other player never |
+| train assembled on main, opened here | - | loads, says nothing; taken apart and assembled again, it tells the player who did it |
+| derailed train | looks like any other | askew bogeys, smoke, and the wrench hint |
+| typing a stop in the schedule editor | no names offered | names of the stations on the track; Tab takes one, Ctrl+A picks all |
+| value settings frame right of 256 pixels | torn | whole |
+| sneaking with a wrench on a curve's end | tracks dropped | tracks in the inventory |
+| flat track towards a station or a plain chute | ramp | flat; stone, an encased or a smart chute still give a ramp |
+| track joined to a cell a player stands in | 12 tracks paid | nothing paid, nothing laid |
+| joining onto a track tilted between two slopes | goes on | "Cannot start connection from a Turn" |
+| run over by a train, or hit by a potato nobody fired | "%1$s was run over by %2$s" | the same, see [API_GAPS.md](API_GAPS.md) |
+
+Also played: a player who quits on a train's seat sits there after coming back (since #1442); items still fall through
+all kinds of chute into a chest. The second client drew the track after each of 44 joins on main (22 beside it, 22
+teleported to it); a run thrown away before those had one first join without track, not seen again.
+
+By tests only: a coupling pulled too far, as no ordinary play was found that does it. Not played: other mods' trains, sounds.
+
+Checks (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1958 + 9, engine 2239 + 1, data 78, fuzz 173 + 1.
+The new tests fail with their fixes taken out; the value settings frame, the station's shape and the place of the schedule
+editor's tooltip have none. The fuzzer was not run against a server.
+
 ## Trains share a line, reroute and keep what they hold (branch `fix/railway-small`), in game on Dev `814d486`
 
 The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). Two differences, on purpose: a

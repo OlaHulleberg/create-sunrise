@@ -2,10 +2,10 @@
 //! as `TrackPlacement.placeTracks` adds it): each curve is kept at both of its track blocks, the
 //! first one's copy primary (it draws the curve), the other's the same curve reversed.
 
-use crate::bezier::{Curve, Vec3};
+use crate::bezier::{Curve, Vec3, dot, normalize};
 use crate::block_entity::SmartBlockEntity;
 use crate::schematic::{Mirror, Rotation};
-use crate::track::{STOCK_MATERIAL, curve_material};
+use crate::track::{STOCK_MATERIAL, TrackShape, curve_material};
 use std::collections::{HashMap, HashSet};
 
 /// What the curve `c` adds to its track block `item` (`TrackBlock.getRequiredItems`): one of the
@@ -343,6 +343,24 @@ impl Curves {
             .is_some_and(|l| l.iter().any(|c| c.to == to))
     }
 
+    /// `TrackBlockEntity.isTilted` of the track of `shape` at `pos`: a flat straight one that a
+    /// slope comes up to from one side and another goes on up from on the other
+    /// (`TrackBlockEntityTilt.tryApplySmoothing`). Nothing else joins onto it.
+    pub fn tilted(&self, pos: [i32; 3], shape: TrackShape) -> bool {
+        let ([along], Some(list)) = (shape.axes(), self.at.get(&pos)) else {
+            return false;
+        };
+        let mut slopes = (list.iter()).filter(|c| c.curve.starts[0][1] != c.curve.starts[1][1]);
+        let (Some(a), Some(b), None) = (slopes.next(), slopes.next(), slopes.next()) else {
+            return false;
+        };
+        let [way_a, way_b] = [a, b].map(|c| normalize(c.curve.axes[0]));
+        let climb = |c: &Connection| c.curve.starts[1][1] - c.curve.starts[0][1];
+        along[1] == 0.0
+            && dot(way_a, way_b) <= -1.0 + 1.0 / 64.0
+            && (climb(a) > 0.0) != (climb(b) > 0.0)
+    }
+
     /// The track at `pos` is gone (`TrackBlockEntity.removeInboundConnections`): its curves
     /// and their other ends' copies go too; the other ends, for the caller to update. Each gone
     /// curve is recorded once in `dropped` from its primary end, with its material.
@@ -639,6 +657,32 @@ mod tests {
             girder: false,
             material: STOCK_MATERIAL.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_flat_track_between_a_slope_up_to_it_and_one_on_up_is_tilted() {
+        let slope = |x: i32, [y0, y1]: [i32; 2]| Saved {
+            from: [x, y0, 0],
+            to: [x + 10, y1, 0],
+            starts: [
+                [f64::from(x) + 1.0, f64::from(y0), 0.5],
+                [f64::from(x) + 10.0, f64::from(y1), 0.5],
+            ],
+            axes: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
+            ..turn()
+        };
+        let tilted = |curves: &[Saved], shape| {
+            let mut c = Curves::default();
+            curves.iter().for_each(|s| c.add(s.clone()));
+            c.tilted([10, 68, 0], shape)
+        };
+        let (up, on) = (slope(0, [64, 68]), slope(10, [68, 72]));
+        assert!(tilted(&[up.clone(), on.clone()], TrackShape::Xo));
+        assert!(!tilted(std::slice::from_ref(&up), TrackShape::Xo));
+        // Over a top, on along the flat, and at a crossing.
+        assert!(!tilted(&[up.clone(), slope(10, [68, 64])], TrackShape::Xo));
+        assert!(!tilted(&[up.clone(), slope(10, [68, 68])], TrackShape::Xo));
+        assert!(!tilted(&[up, on], TrackShape::CrO));
     }
 
     #[test]

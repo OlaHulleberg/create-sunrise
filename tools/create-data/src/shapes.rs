@@ -292,9 +292,93 @@ pub fn belt_shapes() -> (Value, Value) {
     (table(outline), table(collision))
 }
 
+/// `AllShapes.STATION`: a plate and the smaller box on it.
+pub const STATION: [Px; 2] = [[0., 0., 0., 16., 2., 16.], [1., 0., 1., 15., 13., 15.]];
+
+/// `AllShapes.CHUTE`: a chute straight down, without its casing.
+const CHUTE: [Px; 2] = [[1., 8., 1., 15., 16., 15.], [2., 0., 2., 14., 8., 14.]];
+
+/// `ChuteShapes.getShape` and `getCollisionShape` (cut to the block and half of the next one up), by
+/// `facing` and `shape`: a chute straight down, a full block in its casing; one down a slope
+/// (`createSlope`), with a full block at its foot in its casing.
+pub fn chute_shapes() -> (Value, Value) {
+    const FULL: Px = [0., 0., 0., 16., 16., 16.];
+    let slope: Vec<Px> = (0..16)
+        .map(f64::from)
+        .map(|i| [1., i - 15., i, 15., i + 4., i + 1.])
+        .collect();
+    let mut outline = serde_json::Map::new();
+    let mut collision = serde_json::Map::new();
+    for facing in ["down", "north", "south", "west", "east"] {
+        for shape in ["normal", "window", "encased", "intersection"] {
+            let cased = matches!(shape, "encased" | "intersection");
+            let turned = slope.iter().map(|b| down_slope(*b, facing));
+            let boxes: Vec<Px> = match (facing, cased) {
+                ("down", false) => CHUTE.to_vec(),
+                ("down", true) => vec![FULL],
+                (_, false) => turned.collect(),
+                (_, true) => simplify(
+                    (turned.filter_map(|b| and(b, [0., -16., 0., 16., 16., 16.])))
+                        .chain([FULL])
+                        .collect(),
+                ),
+            };
+            let cut = |b: &Px| and(*b, [0., 0., 0., 16., 24., 16.]);
+            let cut = simplify(boxes.iter().filter_map(cut).collect());
+            let list = |boxes: &[Px]| json!(boxes.iter().map(|b| units(*b)).collect::<Vec<_>>());
+            outline.insert(format!("{facing},{shape}"), list(&boxes));
+            collision.insert(format!("{facing},{shape}"), list(&cut));
+        }
+    }
+    let table = |values: serde_json::Map<String, Value>| {
+        let default = values["down,normal"].clone();
+        json!({ "properties": ["facing", "shape"], "values": values, "default": default })
+    };
+    (table(outline), table(collision))
+}
+
+/// A box written for a chute facing south, turned to `facing` (`forHorizontal(SOUTH)`).
+fn down_slope(b: Px, facing: &str) -> Px {
+    match facing {
+        "north" => [16. - b[3], b[1], 16. - b[5], 16. - b[0], b[4], 16. - b[2]],
+        "east" => [b[2], b[1], 16. - b[3], b[5], b[4], 16. - b[0]],
+        "west" => [16. - b[5], b[1], b[0], 16. - b[2], b[4], b[3]],
+        _ => b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chutes_are_narrower_than_a_block_out_of_their_casing() {
+        let (outline, collision) = chute_shapes();
+        let px = |t: &Value, key: &str| -> Vec<Px> {
+            serde_json::from_value::<Vec<Px>>(t["values"][key].clone())
+                .unwrap()
+                .into_iter()
+                .map(|b| b.map(|v| v * 16.0))
+                .collect()
+        };
+        assert_eq!(px(&outline, "down,window"), CHUTE);
+        assert_eq!(px(&collision, "down,normal"), CHUTE);
+        let full = [[0., 0., 0., 16., 16., 16.]];
+        assert_eq!(px(&collision, "down,encased"), full);
+        assert_eq!(outline["default"], outline["values"]["down,normal"]);
+        // Rising toward the way it faces, and from the block below.
+        let slope = px(&outline, "east,normal");
+        assert_eq!(slope.len(), 16);
+        assert!(slope.contains(&[0., -15., 1., 1., 4., 15.]));
+        assert!(slope.contains(&[15., 0., 1., 16., 19., 15.]));
+        let cut = px(&collision, "east,normal");
+        assert!(cut.contains(&[0., 0., 1., 1., 4., 15.]));
+        assert!(cut.iter().all(|b| b[1] >= 0.));
+        let cased = px(&outline, "west,intersection");
+        assert!(cased.contains(&full[0]));
+        assert!(cased.contains(&[15., -15., 1., 16., 4., 15.]));
+        assert!(cased.iter().all(|b| b[4] <= 16.));
+    }
 
     #[test]
     fn poles_turn_to_their_axis_and_motors_to_their_facing() {
