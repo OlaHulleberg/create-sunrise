@@ -43,7 +43,8 @@ the redstone contact from a middle click on an elevator contact, and `/fill`ed b
 - Both modes: plain, shield, sneaking, in water: dead. A totem pops once. Protection IV netherite falls out below alive with about 8 health. 100 and 500 ms round trip: dead in 3.6 and 4.2 s, no kick.
 - A 0.2.10 world in single player, with a player, mobs, items, carts and stands on eleven of the changed shapes and two platforms under way: nobody hurt, stuck or thrown.
 - A 0.2.10 client on this server got in and shook without end on wheels that stood still. The network version is 7 now, and it is refused with the two versions named.
-- A hopper under wheels that stand still left an item lying in its own bowl. It takes it now, as on main and in Create.
+- A hopper under wheels that stand still left an item lying in its own bowl. It takes it now, as on main and in Create,
+  within 0.4 s in both modes, and leaves the eight that lie on top of the wheels, also after a reopen. A pair stopped in the middle of 32 cobblestone and started again gives 32 gravel.
 - A fan's wind stops at a pair of wheels, as `AirCurrent.getFlowLimit` has it. On main it blew through.
 
 Not played: the wheels' new block while flying, a player crawling into a sideways pair, falling blocks and experience orbs, a ridden cart, the
