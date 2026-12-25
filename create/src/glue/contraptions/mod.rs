@@ -136,6 +136,7 @@ pub(crate) mod rejoin;
 pub(crate) mod ropes;
 mod seated_view;
 pub mod seats;
+mod stickers;
 pub(crate) mod superglue;
 
 use super::server::ServerLevel;
@@ -194,6 +195,7 @@ impl Subsystem for Contraptions {
         bearings::register(r);
         lifts::register(r);
         actors::register(r);
+        stickers::register(r);
         superglue::register(r);
         mounted_menu::register(r);
     }

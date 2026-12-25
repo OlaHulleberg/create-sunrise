@@ -95,29 +95,27 @@ pub(crate) fn set_funnel_filter(
     p: crate::platform::PlayerRef,
     hand: crate::platform::Hand,
 ) {
-    use crate::glue::items::filters;
-    let Some(filter) = filters::take_filter(lv.host, p, hand) else {
-        return;
-    };
-    let max = super::amount::filter_max(&*lv.host, filter.as_ref());
-    let dim = lv.dim;
-    let old = with_world(|w| {
-        let d = &mut w.dims[dim];
-        let old = match filter {
-            Some(f) => d.chute_filters.insert(pos, f),
-            None => d.chute_filters.remove(&pos),
-        };
-        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        if let Some(a) = d.filter_amounts.get_mut(&pos) {
-            *a = a.fitted(max);
-        }
+    crate::glue::items::filters::swap_filter(lv, p, hand, pos, |lv, filter| {
+        let max = super::amount::filter_max(&*lv.host, filter.as_ref());
+        let dim = lv.dim;
+        let old = with_world(|w| {
+            let d = &mut w.dims[dim];
+            let old = match filter {
+                Some(f) => d.chute_filters.insert(pos, f),
+                None => d.chute_filters.remove(&pos),
+            };
+            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+            if let Some(a) = d.filter_amounts.get_mut(&pos) {
+                *a = a.fitted(max);
+            }
+            old
+        })
+        .flatten();
+        wake_funnel(lv.dim, pos);
+        let now = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
+        super::show_filter(lv, pos, now.as_ref());
         old
-    })
-    .flatten();
-    wake_funnel(lv.dim, pos);
-    let now = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
-    super::show_filter(lv, pos, now.as_ref());
-    filters::return_filter(lv, p, pos, old);
+    });
 }
 
 /// `withCallback(invVersionTracker.reset)` for the funnel at `pos`.

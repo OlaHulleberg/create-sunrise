@@ -159,6 +159,98 @@ pub fn by_horizontal(boxes: &[Px]) -> Value {
     json!({ "property": "facing", "values": values })
 }
 
+/// `FunnelBlock.getShape`: AllShapes.FUNNEL_FLOOR, FUNNEL_CEILING or FUNNEL_WALL by facing.
+pub fn funnel() -> Value {
+    let mut shapes = by_horizontal(&[
+        [2., 2., 14., 14., 14., 18.],
+        [1., 8., 12., 15., 15., 14.],
+        [0.1, 13., 7., 15.9, 15., 11.],
+        [0.1, 9., 8., 15.9, 13., 12.],
+        [0.1, 5., 9., 15.9, 9., 13.],
+        [0.1, 1., 10., 15.9, 5., 14.],
+        [0.1, -1., 11., 15.9, 1., 15.],
+    ]);
+    let vertical = [
+        (
+            "up",
+            [
+                [2., -2., 2., 14., 8., 14.],
+                [1., 1., 1., 15., 8., 15.],
+                [0., 4., 0., 16., 10., 16.],
+            ],
+        ),
+        (
+            "down",
+            [
+                [2., 8., 2., 14., 18., 14.],
+                [1., 8., 1., 15., 15., 15.],
+                [0., 6., 0., 16., 12., 16.],
+            ],
+        ),
+    ];
+    for (facing, boxes) in vertical {
+        shapes["values"][facing] = json!(boxes.map(units));
+    }
+    shapes
+}
+
+/// AllShapes.FUNNEL_COLLISION for a dropped item (`FunnelBlock.getCollisionShape`) on a horizontal
+/// funnel, `outline` on the others.
+pub fn funnel_for_items(outline: &Value) -> Value {
+    let mut shapes = by_facing(&[FUNNEL_COLLISION]);
+    for facing in ["up", "down"] {
+        shapes["values"][facing] = outline["values"][facing].clone();
+    }
+    shapes
+}
+
+const FUNNEL_COLLISION: Px = [0., 0., 0., 16., 4., 16.];
+
+/// `BeltFunnelBlock.getShape` by facing and shape, and what a dropped item collides with
+/// (`getCollisionShape`: AllShapes.FUNNEL_COLLISION on one across its belt).
+pub fn belt_funnel() -> (Value, Value) {
+    let retracted: &[Px] = &[[2., -2., 14., 14., 14., 18.], [0., -5., 8., 16., 16., 14.]];
+    let extended: &[Px] = &[
+        [2., -2., 14., 14., 14., 18.],
+        [3., -4., 10., 13., 13., 14.],
+        [2., -4., 6., 14., 14., 10.],
+        [0., -5., 0., 16., 16., 6.],
+    ];
+    let perpendicular: &[Px] = &[
+        [2., -2., 14., 14., 14., 18.],
+        [1., 8., 12., 15., 15., 14.],
+        [0.1, 13., 7., 15.9, 15., 11.],
+        [0.1, 9., 8., 15.9, 13., 12.],
+        [0.1, 5., 9., 15.9, 9., 13.],
+        [0.1, 1., 10., 15.9, 5., 14.],
+        [0.1, -3., 11., 15.9, 1., 15.],
+    ];
+    let flat = by_facing(&[FUNNEL_COLLISION]);
+    let (mut outline, mut items) = (serde_json::Map::new(), serde_json::Map::new());
+    for (shape, boxes) in [
+        ("retracted", retracted),
+        ("extended", extended),
+        ("pushing", perpendicular),
+        ("pulling", perpendicular),
+    ] {
+        let turned = by_horizontal(boxes);
+        for facing in ["north", "south", "west", "east"] {
+            let key = format!("{facing},{shape}");
+            let own = turned["values"][facing].clone();
+            let across = matches!(shape, "pushing" | "pulling");
+            let item = if across {
+                &flat["values"][facing]
+            } else {
+                &own
+            };
+            items.insert(key.clone(), item.clone());
+            outline.insert(key, own);
+        }
+    }
+    let table = |values| json!({ "properties": ["facing", "shape"], "values": values });
+    (table(outline), table(items))
+}
+
 /// A `shapes` object selecting by `face` and `facing`, from each face's box written facing north.
 pub fn by_face(floor: Px, ceiling: Px, wall: Px) -> Value {
     let mut values = serde_json::Map::new();

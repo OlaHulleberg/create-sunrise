@@ -750,17 +750,13 @@ pub(super) fn click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], 
         filters::deny(lv, player);
         return;
     }
-    if filters::take_filter(&mut *lv.host, player, hand).is_none() {
-        return;
-    }
-    let old = stack_in(&*lv.host, &slot.data).map(|s| filters::filter_of(&*lv.host, &s));
-    if write_filter(&mut *lv.host, lv.level, pos, slot, stack.as_ref()).is_ok() {
-        filters::return_filter(lv, player, pos, old);
-    } else if !items::creative(&*lv.host, player)
-        && let Some(stack) = stack.filter(|s| crate::api::filter::is_filter_stack(&*lv.host, s))
-    {
-        items::give_back(lv.host, player, stack);
-    }
+    filters::swap_filter(lv, player, hand, pos, |lv, filter| {
+        let old = stack_in(&*lv.host, &slot.data).map(|s| filters::filter_of(&*lv.host, &s));
+        match write_filter(&mut *lv.host, lv.level, pos, slot, stack.as_ref()) {
+            Ok(_) => old,
+            Err(_) => filter,
+        }
+    });
 }
 
 /// Whether `state`'s block has a filter slot.

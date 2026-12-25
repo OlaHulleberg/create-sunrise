@@ -90,14 +90,15 @@ struct Dim {
 
 thread_local! {
     static COPYCATS: RefCell<HashMap<usize, Dim>> = RefCell::new(HashMap::new());
-    /// A client's copycats whose block entity data just arrived: their light is asked again at
-    /// the next client tick (`CopycatBlockEntity.read` -> `redraw` -> `updateLight`).
+    /// A client's copycats and tanks whose block entity data just arrived: their light is asked
+    /// again at the next client tick (`CopycatBlockEntity.read` -> `redraw` -> `updateLight`,
+    /// `FluidTankBlockEntity.read`).
     static RELIGHT: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A client's copycat at `pos` shows a new material: ask its light again once the client level
-/// is writable.
-pub(super) fn relight(level: LevelRef, pos: [i32; 3]) {
+/// A client's block at `pos` may shine differently: ask its light again once the client level is
+/// writable.
+pub(in crate::glue) fn relight(level: LevelRef, pos: [i32; 3]) {
     RELIGHT.with_borrow_mut(|q| q.push((level, pos)));
 }
 
@@ -316,7 +317,7 @@ impl Subsystem for Copycats {
         RELIGHT.with_borrow_mut(Vec::clear);
     }
 
-    /// A client re-asks the light of each copycat whose material just reached it.
+    /// A client re-asks the light of each copycat and tank whose data just reached it.
     fn client_tick(&self, host: &mut dyn ClientHost) {
         let pending = RELIGHT.with_borrow_mut(std::mem::take);
         for (level, pos) in pending {

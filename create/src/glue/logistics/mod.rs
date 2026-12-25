@@ -529,7 +529,6 @@ impl Subsystem for Logistics {
         client::logistics_message(host, channel, data)
     }
 
-    /// The client's prediction of a click a belt takes (`client::predict_click`).
     /// `ArmInteractionPointHandler` and `EjectorTargetHandler.leftClickingBlocksDeselectsThem`.
     fn left_click_block(
         &self,
@@ -556,10 +555,7 @@ impl Subsystem for Logistics {
         ) {
             *event.use_block = crate::platform::TriState::False;
         }
-        match host {
-            crate::platform::HostSide::Client(host) => client::predict_click(host, event),
-            crate::platform::HostSide::Server(_) => crate::platform::Flow::Continue,
-        }
+        crate::platform::Flow::Continue
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {

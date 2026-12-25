@@ -1046,21 +1046,20 @@ pub(crate) fn set_smart_chute_filter(
     p: crate::platform::PlayerRef,
     hand: crate::platform::Hand,
 ) {
-    let Some(filter) = filters::take_filter(lv.host, p, hand) else {
-        return;
-    };
-    let max = super::amount::filter_max(&*lv.host, filter.as_ref());
-    let dim = lv.dim;
-    let shown = filter.clone();
-    let old = with_world(|w| {
-        if let Some(a) = w.dims[dim].filter_amounts.get_mut(&pos) {
-            *a = a.fitted(max);
-        }
-        w.set_chute_filter(dim, pos, filter)
-    })
-    .flatten();
-    super::show_filter(lv, pos, shown.as_ref());
-    filters::return_filter(lv, p, pos, old);
+    filters::swap_filter(lv, p, hand, pos, |lv, filter| {
+        let max = super::amount::filter_max(&*lv.host, filter.as_ref());
+        let dim = lv.dim;
+        let shown = filter.clone();
+        let old = with_world(|w| {
+            if let Some(a) = w.dims[dim].filter_amounts.get_mut(&pos) {
+                *a = a.fitted(max);
+            }
+            w.set_chute_filter(dim, pos, filter)
+        })
+        .flatten();
+        super::show_filter(lv, pos, shown.as_ref());
+        old
+    });
 }
 
 /// Item vaults whose blocks changed form or split (`updateConnectivity`), and their blocks

@@ -566,7 +566,6 @@ pub fn use_tunnel_filter(
     pos: [i32; 3],
     click: &crate::platform::BlockClick<'_>,
 ) -> bool {
-    use crate::glue::items::filters;
     let Some((axis, shape)) = tunnel_state(lv, pos) else {
         return false;
     };
@@ -591,21 +590,20 @@ pub fn use_tunnel_filter(
         FilterClick::Keep => return true,
         FilterClick::Set => {}
     }
-    let Some(filter) = filters::take_filter(lv.host, p, click.hand) else {
-        return true;
-    };
-    let dim = lv.dim;
-    let old = with_world(|w| {
-        let d = &mut w.dims[dim];
-        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        match filter {
-            Some(f) => d.tunnel_filters.insert((pos, side), f),
-            None => d.tunnel_filters.remove(&(pos, side)),
-        }
-    })
-    .flatten();
-    show_tunnel_filters(lv, pos);
-    filters::return_filter(lv, p, pos, old);
+    crate::glue::items::filters::swap_filter(lv, p, click.hand, pos, |lv, filter| {
+        let dim = lv.dim;
+        let old = with_world(|w| {
+            let d = &mut w.dims[dim];
+            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+            match filter {
+                Some(f) => d.tunnel_filters.insert((pos, side), f),
+                None => d.tunnel_filters.remove(&(pos, side)),
+            }
+        })
+        .flatten();
+        show_tunnel_filters(lv, pos);
+        old
+    });
     true
 }
 
