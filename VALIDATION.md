@@ -73,6 +73,12 @@ game: a spout on a belt (the belt path is covered by `a_spout_makes_a_results_co
 `a_held_stack_used_up_by_one_changes_the_belt`), reload or reopen with these recipes, non-water fluids in the click
 rigs, a basin with fluid output, or `./run.sh fuzz check` against a running server.
 
+**Review**, survival, 20 health, in single player and on a server with a joined client, a data pack of 21 recipes. Counts of 3, 70 and 99, chances of 0.5 and misses on
+depots, moving belts, ejectors, drains and by hand: every item and every mB right, nothing lost or doubled, also over a `kill -9` with the belts running. 128 items at a chance of 0.5 on a moving belt
+made 72 and 65. Found and cured on `fix/leftover-stacks`: with one item in the hand and more than a stack left of it (70 gunpowder, 20 ender pearls, 3 swords) a click on
+a basin or drain did nothing, as a hand holds one stack here; now the rest goes to the inventory, all of it, in both modes. Not played: sequenced
+filling on a belt, an addon's own filling callback. The fuzzer's recipes all make one, always, so counts and chances aren't fuzzed.
+
 ## Trains tell their owner what is wrong, derailed trains show it (branch `fix/train-messages`, #876, #980, #966, #929), in game on Dev `814d486`
 
 Played in survival at 20 health, in single player and on a dedicated server with two joined clients, main `3a0f53de` beside

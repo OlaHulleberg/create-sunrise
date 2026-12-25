@@ -243,6 +243,37 @@ fn a_cancelled_toss_leaves_the_rest_where_it_was() {
     });
 }
 
+/// `FluidHelper.tryEmptyItemIntoBE`: a hand holds one stack, so what is over of the last item's
+/// leftover goes to the inventory.
+#[test]
+fn the_last_item_s_leftover_of_more_than_one_stack_is_all_kept() {
+    machines(
+        "the_last_item_s_leftover_of_more_than_one_stack_is_all_kept",
+        |s| {
+            s.join(PLAYER);
+            let log = s.stack(LOG, 1);
+            s.act(PLAYER, Some(&log));
+            let player = s.players().acting_player().unwrap();
+            let left = crate::glue::logistics::items::with_count(&log, 70);
+            assert!(crate::glue::items::replace_held(
+                s,
+                player,
+                Hand::Main,
+                left
+            ));
+            let logs = |n| (LOG.to_owned(), n);
+            assert_eq!(s.carried(PLAYER), [logs(64), logs(6)]);
+            assert!(crate::glue::items::replace_held(
+                s,
+                player,
+                Hand::Main,
+                None
+            ));
+            assert_eq!(s.carried(PLAYER), [logs(6)]);
+        },
+    );
+}
+
 /// A stack with nowhere to go back to falls where the player stands when they can't throw it.
 #[test]
 fn a_cancelled_toss_of_a_taken_stack_falls_at_the_player() {
