@@ -404,26 +404,27 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
 pub(super) fn land_removed(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    held: &Held,
+    mut held: Held,
     written: &HashSet<[i32; 3]>,
 ) {
     let dim = lv.dim;
-    let origin = match held {
+    let origin = match &held {
         Held::Pulley(p) => p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range)),
         Held::Elevator(e) => e.placed_at(),
         // A clock's hands go back turned to 0, where they started.
         Held::Clock(_) => pos,
     };
-    let sound_at = match held {
+    let sound_at = match &held {
         Held::Pulley(_) | Held::Elevator(_) => origin,
         Held::Clock(c) => add(pos, c.facing.offset()),
     };
-    if !matches!(held, Held::Pulley(p) if p.blocks.is_empty()) {
+    if !matches!(&held, Held::Pulley(p) if p.blocks.is_empty()) {
         super::contraption_sound(lv, sound_at, false);
     }
-    let [mut carried, mut minute] = match held {
+    let [mut carried, mut minute] = match &mut held {
         Held::Clock(c) => stop_hands(lv, pos, c),
-        _ => [stop_carried(lv, pos), Carried::default()],
+        Held::Pulley(p) => [stop_carried(lv, pos, &mut p.blocks), Carried::default()],
+        Held::Elevator(e) => [stop_carried(lv, pos, &mut e.blocks), Carried::default()],
     };
     let landed = lift_put_back(lv, pos, origin, &held.put_back(pos), written);
     // What rode with it (its storage too, kept apart from its actors) goes back.
@@ -438,10 +439,14 @@ pub(super) fn land_removed(
     mark_unsaved(lv, pos);
 }
 
-/// What rode with the pulley or elevator at `pos`, its actors stopped before its blocks go back.
-fn stop_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
+/// What rode with the pulley or elevator at `pos`, its actors stopped before its `blocks` go back.
+fn stop_carried(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    blocks: &mut Vec<([i32; 3], u32)>,
+) -> Carried {
     let mut carried = Hand::First.take(lv.dim, pos).unwrap_or_default();
-    actors::stop(lv, pos, &mut carried);
+    actors::stop_with(lv, pos, blocks, &mut carried);
     carried
 }
 
@@ -449,11 +454,18 @@ fn stop_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
 fn stop_hands(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    clock: &create_engine::lifts::RunningClock,
+    clock: &mut create_engine::lifts::RunningClock,
 ) -> [Carried; 2] {
     [Hand::First, Hand::Minute].map(|hand| {
         let mut carried = hand.take(lv.dim, pos).unwrap_or_default();
-        actors::on_hand(hand.blocks(clock), || actors::stop(lv, pos, &mut carried));
+        let reach = hand.blocks(clock);
+        let blocks = match hand {
+            Hand::First => Some(&mut clock.hour),
+            Hand::Minute => clock.minute.as_mut().map(|m| &mut m.1),
+        };
+        if let Some(blocks) = blocks {
+            actors::on_hand(reach, || actors::stop_with(lv, pos, blocks, &mut carried));
+        }
         carried
     })
 }
@@ -819,14 +831,14 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
 /// `ClockworkBearingBlockEntity.disassemble`: the hands turn back to 0 and go back.
 pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some(c) = with_world(|w| w.dims[dim].lifts.clocks.remove(&pos)).flatten() else {
+    let Some(mut c) = with_world(|w| w.dims[dim].lifts.clocks.remove(&pos)).flatten() else {
         return;
     };
     CLOCK_SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
     // `ClockworkBearingBlockEntity.disassemble`: each hand's contraption goes back, and
     // `AbstractContraptionEntity.disassemble` sounds from the hour hand's anchor.
     super::contraption_sound(lv, add(pos, c.facing.offset()), false);
-    let mut carried = stop_hands(lv, pos, &c);
+    let mut carried = stop_hands(lv, pos, &mut c);
     let held = Held::Clock(c);
     let written = lift_put_back(lv, pos, pos, &held.put_back(pos), &HashSet::new());
     actors::release_storage(lv, pos, |o| add(pos, o), |p| written.contains(&p));
@@ -1105,8 +1117,8 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     if !p.blocks.is_empty() {
         super::contraption_sound(lv, origin, false);
     }
+    let mut carried = stop_carried(lv, pos, &mut p.blocks);
     let held = Held::Pulley(p);
-    let mut carried = stop_carried(lv, pos);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos), &HashSet::new());
     // What rode with it goes back with its blocks (`disassemble`).
     actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
@@ -1743,7 +1755,8 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         if let Some(id) = state_with(&*lv.host, name, &set) {
             changed.push((*i, id));
         }
-        if prop("half") != Some("lower") {
+        // An addon's door may have no `half`.
+        if prop("half") == Some("upper") {
             continue;
         }
         let here = add(
@@ -1956,7 +1969,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// nearest whole block (no rope: `shouldCreateRopes` is false).
 fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some(e) = with_world(|w| {
+    let Some(mut e) = with_world(|w| {
         let l = &mut w.dims[dim].lifts;
         l.travelling.remove(&pos);
         let e = l.elevators.remove(&pos)?;
@@ -1971,8 +1984,8 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     super::contraption_sound(lv, origin, false);
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    let mut carried = stop_carried(lv, pos, &mut e.blocks);
     let held = Held::Elevator(e);
-    let mut carried = stop_carried(lv, pos);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos), &HashSet::new());
     // Whatever it carried goes back, even a structure with no actors, controls or glue: its
     // storage and what the engine kept for its blocks always ride (`release`).
@@ -3298,14 +3311,26 @@ mod tests {
         const SHUT: &str = "example:sliding[facing=west,open=false]";
         const AJAR: &str = "example:sliding[facing=west,open=true]";
         const PLAIN: &str = "example:plain[facing=west,open=false]";
+        const WORLD: [&str; 2] = [
+            "example:oak_door[facing=west,open=false]",
+            "example:oak_door[facing=west,open=true]",
+        ];
 
         isolated_assembly(
             "glue::contraptions::lifts::tests::an_addons_sliding_door_opens_at_a_floor_and_closes_as_the_elevator_leaves",
             || {
-                let states = [(CONTACT, 0), (SHUT, 0), (AJAR, 1), (PLAIN, 0)];
+                let states = [
+                    (CONTACT, 0),
+                    (SHUT, 0),
+                    (AJAR, 1),
+                    (PLAIN, 0),
+                    (WORLD[0], 0),
+                    (WORLD[1], 1),
+                ];
                 let (mut s, world) = TestServer::with_extra_states(&[], &states, |r| {
                     r.block_key("example:sliding");
                     r.block_key("example:plain");
+                    r.block_key("example:oak_door");
                     crate::api::contraptions::register_sliding_door(r, "example:sliding").unwrap();
                 });
                 let [shut, ajar, plain] =
@@ -3331,7 +3356,7 @@ mod tests {
                         l.columns.entry(column).or_default().target = Some(70);
                         l.elevators.insert(pulley, e);
                     });
-                    let mut doors = |arrived| {
+                    let doors = |s: &mut TestServer, arrived| {
                         with_world(|w| {
                             let e = w.dims[0].lifts.elevators.get_mut(&pulley).unwrap();
                             e.arrived = arrived;
@@ -3340,10 +3365,22 @@ mod tests {
                         let e = with_world(|w| w.dims[0].lifts.elevators[&pulley].clone());
                         e.unwrap().blocks.iter().map(|b| b.1).collect::<Vec<_>>()
                     };
-                    assert_eq!(doors(true), [shut, plain], "not before it first moved");
-                    assert_eq!(doors(false), [shut, plain]);
-                    assert_eq!(doors(true), [ajar, plain]);
-                    assert_eq!(doors(false), [shut, plain]);
+                    assert_eq!(
+                        doors(&mut s, true),
+                        [shut, plain],
+                        "not before it first moved"
+                    );
+                    assert_eq!(doors(&mut s, false), [shut, plain]);
+                    assert_eq!(doors(&mut s, true), [ajar, plain]);
+                    assert_eq!(doors(&mut s, false), [shut, plain]);
+                    // The door in the world it faces goes with it, though it has no `half`.
+                    let front = [14, 76, 0];
+                    let [closed, open] = WORLD.map(|name| s.state(name));
+                    assert!(s.level().set_state(front, closed, update_all()));
+                    assert_eq!(doors(&mut s, true), [ajar, plain]);
+                    assert_eq!(s.level().block_state(front), Some(open));
+                    assert_eq!(doors(&mut s, false), [shut, plain]);
+                    assert_eq!(s.level().block_state(front), Some(closed));
                 });
             },
         );

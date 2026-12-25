@@ -320,7 +320,8 @@ pub fn relocated(train: u32) {
 
 /// Train `train` comes apart: its actors stop, in every level it was ticked in
 /// (`Contraption.stop`: their cracks go, deployers let go of what they broke).
-pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
+/// What its addons' actors change of `cars`, its carriages' blocks, lands.
+pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32, cars: &mut [Vec<([i32; 3], u32)>]) {
     let list: Vec<((usize, u32, usize), Carried)> = CARRIED.with_borrow_mut(|m| {
         let keys: Vec<_> = m.keys().filter(|k| k.1 == train).copied().collect();
         keys.into_iter()
@@ -328,7 +329,11 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
             .collect()
     });
     for ((_, t, c), mut carried) in list {
-        actors::stop(lv, super::cargo::key(t, c), &mut carried);
+        let key = super::cargo::key(t, c);
+        match cars.get_mut(c) {
+            Some(blocks) => drop(actors::stop_with(lv, key, blocks, &mut carried)),
+            None => actors::stop(lv, key, &mut carried),
+        }
     }
 }
 

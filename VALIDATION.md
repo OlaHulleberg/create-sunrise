@@ -9,6 +9,24 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What an addon's block changes as its structure stops (the review of #1491), in game on Dev `814d486`
+
+Survival, a throwaway addon (not committed) whose block changes itself and a neighbour. "Before" is #1491 as merged.
+
+- **Landing**: piston, gantry, bearing, both clock hands, pulley, elevator, cart and train of an actor that switches itself off in
+  `StopMoving`: before, `block` gave none there and the old state landed; now all land switched off, with the 33 gold in each barrel. In
+  single player and on a server with a joined client.
+- **Contraption controls** turning the actor off, everywhere but on the elevator (there they pick floors): before, a gantry's
+  clients kept the old block and a cart's was refused; now both change, in the world and on screen. A gantry that turns round gives
+  its actor its blocks too.
+- **Reopened**: single player, and a server killed right after a save with the client joined again: the same blocks are drawn.
+- **An elevator's door without `half`**: the door in the world in front of it now goes with it, for "all" and the doors' own side;
+  for the other sides and "none" both stay shut.
+- **Single player only**: a train changed on both sides of a portal, reloaded there and landed; a cart picked up, placed and landed.
+- Create's own andesite door on an elevator and a train: as before.
+
+Not played: a windmill, coupled pulleys and carts, a gantry on another axis, two clients at once, a 0.2.10 world.
+
 ## Addon API: moving-block reads and writes and sliding doors (branch `feat/addon-moving-blocks`), in game on Dev `814d486`
 
 `create::api::contraptions` gains `MovementContext::block`/`set_block` and `MovingInteraction::block`/`set_block`

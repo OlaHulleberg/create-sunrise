@@ -82,8 +82,8 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   host too) and `set_block(host, local, state)`, as `contraption.getBlocks()` and
   `AbstractContraptionEntity.setBlock` in Java. Players see the new state, and it is saved and
   lands. The block entity data and the actor stay, and `state` in the context stays what it was
-  until a reload. `set_block` answers false where the structure has no block, and in a
-  `StopMoving` as the structure lands or on a cart whose controls turned the actor off.
+  until a reload. What a `StopMoving` changes as the structure comes apart lands. `set_block`
+  answers false where the structure has no block.
 - `register_sliding_door` is Java's `SlidingDoorMovementBehaviour` on a door block of your own
   (with `facing` and `open`): trains at a station and elevators at a floor open it as the
   station's or floor's door control says, and close it as they leave. It changes the state only;

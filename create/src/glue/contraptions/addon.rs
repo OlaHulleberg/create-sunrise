@@ -820,4 +820,114 @@ mod tests {
             },
         );
     }
+
+    /// `AbstractContraptionEntity.disassemble` stops the actors before `addBlocksToWorld`: what
+    /// one changes in `StopMoving` lands.
+    #[test]
+    fn what_an_addons_actor_changes_as_it_stops_lands() {
+        use crate::glue::contraptions::{bearings, lifts};
+        use crate::glue::world::with_world;
+        use create_engine::world as engine;
+        isolated_assembly(
+            "glue::contraptions::addon::tests::what_an_addons_actor_changes_as_it_stops_lands",
+            || {
+                let states = [(CLOSED, 0), (OPEN, 1)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key("example:gate");
+                    api::register_movement_behaviour(r, "example:gate", |host, c, event| {
+                        if event == MovementEvent::StopMoving {
+                            let now = c.block(c.local).expect("it is on the structure");
+                            let to = flipped(host, now);
+                            assert!(c.set_block(host, c.local, to));
+                        }
+                    })
+                    .unwrap();
+                });
+                let [closed, open] = [CLOSED, OPEN].map(|name| server.state(name));
+                with_test_world(world, || {
+                    let mut lv = server.level();
+                    let written = std::collections::HashSet::new();
+                    let ticked = |lv: &mut ServerLevel<'_>, key: [i32; 3], blocks: &[_]| {
+                        let mut carried = actors::structure_actors(&*lv.host, blocks, unnum);
+                        actors::tick_actors(lv, key, &mut carried, key.map(f64::from));
+                        carried
+                    };
+
+                    let blocks = vec![([0, 1, 0], num(closed))];
+                    let key = [0, 64, 0];
+                    let moving = engine::Moving {
+                        anchor: key,
+                        carried: ticked(&mut lv, key, &blocks),
+                        blocks: blocks.clone(),
+                        facing: Some(Dir::Up),
+                        ..Default::default()
+                    };
+                    bearings::land_removed_piston(&mut lv, key, moving, &written);
+                    let landed = |lv: &ServerLevel<'_>, x: i32| {
+                        (60..75).find_map(|y| lv.block_state([x, y, 0]).filter(|s| *s == open))
+                    };
+                    assert_eq!(landed(&lv, 0), Some(open), "piston");
+
+                    let key = [4, 64, 0];
+                    let carried = ticked(&mut lv, key, &blocks);
+                    bearings::BEARING_CARRIED.with_borrow_mut(|c| c.insert((0, key), carried));
+                    let bearing = engine::Windmill {
+                        blocks: blocks.clone(),
+                        sails: 0,
+                        clockwise: true,
+                        kind: engine::BearingKind::Mechanical,
+                        turn: Default::default(),
+                        stalled: false,
+                        extras: Default::default(),
+                        hinge: None,
+                    };
+                    bearings::land_removed(&mut lv, key, Some(Dir::Up), bearing, &written);
+                    assert_eq!(landed(&lv, 4), Some(open), "bearing");
+
+                    let key = [8, 64, 0];
+                    let carried = ticked(&mut lv, key, &blocks);
+                    lifts::put_lift(&mut lv, key, lifts::Hand::First, carried);
+                    let column = create_engine::elevator::column_of([9, 64, 0], Dir::West);
+                    let elevator = create_engine::elevator::Elevator::new(
+                        64,
+                        key,
+                        3,
+                        20,
+                        column,
+                        0,
+                        blocks.clone(),
+                    );
+                    let held = create_engine::lifts::Held::Elevator(elevator);
+                    lifts::land_removed(&mut lv, key, held, &written);
+                    assert_eq!(landed(&lv, 8), Some(open), "elevator");
+
+                    let key = crate::glue::trains::cargo_key(7, 0);
+                    let carried = ticked(&mut lv, key, &blocks);
+                    crate::glue::trains::put_carriage_carried(&mut lv, key, carried);
+                    let [was, now] = [closed, open].map(crate::glue::trains::car_id);
+                    let mut cars = [vec![([0, 1, 0], was)]];
+                    crate::glue::trains::actors::disassembled(&mut lv, 7, &mut cars);
+                    assert_eq!(cars, [vec![([0, 1, 0], now)]], "train");
+
+                    // A gantry's clients are told through its shaft.
+                    let gantry = create_engine::gantry::Moving {
+                        start: [12, 64, 0],
+                        nth: 1,
+                        carriage_facing: Dir::Up,
+                        shaft_facing: Dir::East,
+                        offset: 0.0,
+                        per_tick: None,
+                        axis_motion: 0.0,
+                        blocks,
+                        carried: Default::default(),
+                        limit: None,
+                    };
+                    let key = gantry.key();
+                    with_world(|w| w.dims[0].gantries.push(gantry));
+                    assert_eq!(actors::gantry_shaft(0, key), Some([12, 63, 0]));
+                    assert_eq!(actors::gantry_shaft(0, KEY), None);
+                });
+            },
+        );
+    }
 }
