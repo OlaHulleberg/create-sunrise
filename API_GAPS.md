@@ -417,11 +417,20 @@ API, and remove it once the API has it and the port uses it.
   which `create::api::contraptions::controlled` now covers without the tag (PR #831). sunrise-org/sunrise#8321.
 - **A block entity in some of a block's states only**: a block entity type's `blocks` are whole blocks
   (`BlockEntityTypeBuilder` has `blocks`, `transform` and `ticker_when`), so an empty blaze burner (`blaze=none`) has
-  the `create:kinetic` block entity. The engine keeps no burner for it and reads none of its data, as Create does, but
-  `/data get block` shows that block entity's data, and the keys a `/setblock ...[blaze=none]{...}` gave it stay there
-  until it is next saved. Create returns no block entity for it
+  the `create:kinetic` block entity. The engine keeps no burner for one placed so and reads none of its data, as Create
+  does, but `/data get block` shows that block entity's data, and the keys a `/setblock ...[blaze=none]{...}` gave it stay
+  there until it is next saved. Create returns no block entity for it
   ([`BlazeBurnerBlock.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/BlazeBurnerBlock.java#L114)),
   so the command answers that it is not a block entity. sunrise-org/sunrise#8322.
+- **Tags of recipe serializers**: `registry_tag("minecraft:recipe_serializer", ..)` answers `Unavailable`, on Dev `814d486`.
+  `create:automation_ignore` is such a tag, so the port reads the data packs' tag files itself (`resource_stack`) and
+  tells clients (`glue/processing/automation.rs`). To ask for: that registry among those `registry_tag` serves, on both
+  sides.
+- **Another id for a block entity type**: a block has one type of its own, and the game drops saved data under an id it
+  doesn't know. Create has a type for each kind of block (`create:flap_display`), the port one for all. Display boards go
+  from one to the other (`own_boards` in `glue/kinetics.rs`: a second type let onto the block, its data handed over); what
+  Create saved for its other blocks is still dropped. To ask for: an alias on the type, as
+  `.aliases(&["create:flap_display"])`.
 - **A removal's effects where the same block stands again in the same tick**: a level's tick shows one write per cell,
   and where a block was broken and the same block placed (in any state, with a new block entity) the host runs no
   `pre_remove_side_effects` (Dev `814d486`: a chest broken and set again lost its

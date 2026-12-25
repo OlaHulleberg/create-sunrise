@@ -11,6 +11,33 @@ pub const INSERTION_THRESHOLD: i32 = 500;
 /// `AllSoundEvents.BLAZE_MUNCH`'s event (a generic eat).
 pub const MUNCH: (&str, f32, f32) = ("minecraft:entity.generic.eat", 0.5, 1.0);
 
+/// `BlazeBurnerBlockEntity.playSound`: a blaze taking fuel, from two `nextFloat`s.
+pub fn fuelled(volume: f32, pitch: f32) -> (&'static str, f32, f32) {
+    let [volume, pitch] = [0.125 + volume * 0.125, 0.75 - pitch * 0.25];
+    ("minecraft:entity.blaze.shoot", volume, pitch)
+}
+
+/// `tryUpdateFuel`: a blaze whose fuel changed the heat it shows, from two `nextFloat`s.
+pub fn heat_changed(volume: f32, pitch: f32) -> (&'static str, f32, f32) {
+    let [volume, pitch] = [0.125 + volume * 0.125, 1.15 - pitch * 0.25];
+    ("minecraft:entity.blaze.ambient", volume, pitch)
+}
+
+/// `BlazeBurnerHandler.extinguishLitBurners`: a flame put out, from two `nextFloat`s.
+pub fn extinguished(a: f32, b: f32) -> (&'static str, f32, f32) {
+    ("minecraft:block.fire.extinguish", 0.5, 2.6 + (a - b) * 0.8)
+}
+
+/// Where a splash bottle of water that hit block `hit` on its side `face` puts out burners with
+/// a flame and no blaze (`BlazeBurnerHandler.splashExtinguishesBurner`): before that side, the
+/// block itself, and around the first.
+pub fn splashed(hit: [i32; 3], face: [i32; 3]) -> [[i32; 3]; 6] {
+    let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let before = add(hit, face);
+    let around = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]].map(|o| add(before, o));
+    [before, hit, around[0], around[1], around[2], around[3]]
+}
+
 /// `BlazeBurnerHandler.thrownEggsGetEatenByBurner`: an egg gives the burner 80 ticks of
 /// normal fuel, up to the capacity, unless it burns special fuel; a creative one keeps its
 /// heat. The heat it shows after.
@@ -237,6 +264,29 @@ mod tests {
     use super::*;
 
     /// `BlazeBurnerMovementBehaviour`: a head at 0 looks north, and a conductor looks ahead.
+    #[test]
+    fn a_splash_reaches_the_block_it_hits_and_around_the_side_it_hit() {
+        let up = splashed([0, 64, 0], [0, 1, 0]);
+        assert_eq!(up[..2], [[0, 65, 0], [0, 64, 0]]);
+        for beside in [[1, 65, 0], [-1, 65, 0], [0, 65, 1], [0, 65, -1]] {
+            assert!(up[2..].contains(&beside));
+        }
+        assert_eq!(splashed([0, 64, 0], [1, 0, 0])[0], [1, 64, 0]);
+    }
+
+    #[test]
+    fn a_burner_s_sounds_vary_as_create_s() {
+        assert_eq!(fuelled(0.0, 0.0).1..fuelled(1.0, 1.0).1, 0.125..0.25);
+        assert_eq!([fuelled(0.0, 0.0).2, fuelled(0.0, 1.0).2], [0.75, 0.5]);
+        let ambient = [heat_changed(0.0, 0.0), heat_changed(1.0, 1.0)];
+        assert_eq!(ambient.map(|(_, volume, _)| volume), [0.125, 0.25]);
+        assert_eq!(
+            ambient.map(|(_, _, pitch)| (pitch * 100.0).round()),
+            [115.0, 90.0]
+        );
+        assert_eq!(extinguished(0.5, 0.5).1, 0.5);
+    }
+
     #[test]
     fn a_riding_head_looks_ahead_or_at_the_player() {
         let same = |a: f32, b: f32| shortest_angle(a, b).abs() < 1.0e-3;

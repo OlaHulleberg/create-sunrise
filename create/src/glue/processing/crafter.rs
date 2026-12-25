@@ -445,8 +445,8 @@ pub fn use_crafter(
 }
 
 /// `RecipeGridHandler.tryToApplyRecipe` on the grid's own stacks (`stacks`, one for each cell
-/// in order): a crafting recipe a crafter may use (`isRecipeAllowed`; the grid in a square of
-/// its larger side, up to 3), else a `create:mechanical_crafting` one; the stack it assembles,
+/// in order): a crafting recipe a crafter may use (`isRecipeAllowed`), the grid of any size
+/// (`MechanicalCraftingInput`), else a `create:mechanical_crafting` one; the stack it assembles,
 /// whole. A mechanical crafting recipe with `copy_from` lays its source's components over its
 /// result; a grid that reads two ways with two sources, or whose result the game would refuse,
 /// makes nothing.
@@ -456,22 +456,22 @@ fn crafter_recipe(
     stacks: &[ItemStack],
 ) -> Option<ItemStack> {
     let (w, h, places) = crafter::layout(grid);
-    let size = w.max(h);
-    if (1..=3).contains(&size) {
-        let mut square: Vec<Option<ItemStack>> = vec![None; size * size];
-        for r in 0..h {
-            for c in 0..w {
-                square[r * size + c] = places[r * w + c].map(|i| stacks[i].clone());
-            }
-        }
-        let items = square.iter().flatten().count();
-        if let Some(m) = super::recipes::craft_match(lv, square, size) {
-            let id = m.recipe.as_str();
-            let firework = super::recipes::with(|r| r.firework_rockets.iter().any(|f| f == id));
-            let max = crafter::MAX_FIREWORK_INGREDIENTS;
-            if crafter::crafting_allowed(id, firework == Some(true), items, max) {
-                return Some(m.output);
-            }
+    let cells: Vec<Option<ItemStack>> = places
+        .iter()
+        .map(|p| p.map(|i| stacks[i].clone()))
+        .collect();
+    let items = cells.iter().flatten().count();
+    if let Some(m) = super::recipes::craft_match(lv, cells, (w, h)) {
+        let id = m.recipe.as_str();
+        let (firework, ignored) = super::recipes::with(|r| {
+            let firework = r.firework_rockets.iter().any(|f| f == id);
+            (firework, r.ignored_crafting.contains(id))
+        })
+        .unwrap_or_default();
+        let automatable = !ignored && create_engine::processing::can_be_automated(id);
+        let max = crafter::MAX_FIREWORK_INGREDIENTS;
+        if crafter::crafting_allowed(automatable, firework, items, max) {
+            return Some(m.output);
         }
     }
     let (result, source) = super::recipes::with(|r| {

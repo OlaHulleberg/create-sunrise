@@ -392,7 +392,8 @@ pub struct Dimension {
     /// Straight tracks that were placed: they look for a portal beside them in the next tick
     /// (`TrackBlock.onPlace` schedules `tick`, whose `connectToPortal` does).
     pub portal_checks: Vec<[i32; 3]>,
-    burner_saved: HashMap<[i32; 3], crate::burner::Burner>,
+    /// And whether its column held it, which an empty burner reads too.
+    burner_saved: HashMap<[i32; 3], (crate::burner::Burner, bool)>,
     /// Redstone links and their networks; the saved frequencies and input of links not placed
     /// yet; links whose input to read again (placed, a neighbour changed, toggled); receivers
     /// whose signal changed (their block and its neighbours to update).
@@ -661,6 +662,15 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    /// A burner's block entity comes to `pos`.
+    fn add_burner(&mut self, pos: [i32; 3], burner: crate::burner::Burner) {
+        if burner.burning() {
+            self.burning.push(pos);
+        }
+        self.burners.insert(pos, burner);
+        self.burners_told.push(pos);
+    }
+
     /// The cell at `pos` holds `segment`, `before` until now: a chain that stopped there may go on,
     /// and one through a segment that was turned may go anywhere.
     fn belt_segment_came(
@@ -2129,18 +2139,18 @@ impl CreateWorld {
             d.mixers
                 .insert(pos, d.mixer_saved.remove(&pos).unwrap_or_default());
         }
-        // `BlazeBurnerBlock.newBlockEntity`: an empty burner (`blaze=none`) has none, so what was
-        // saved with it is not read; one lit later gets a new one then. One put out keeps its
-        // own, as the block stays the same.
-        if block == Block::BlazeBurner && info.heat == Some(crate::fan::Heat::None) {
-            d.burner_saved.remove(&pos);
-        } else if block == Block::BlazeBurner && !d.burners.contains_key(&pos) {
-            let b = d.burner_saved.remove(&pos).unwrap_or_default();
-            if b.burning() {
-                d.burning.push(pos);
+        // `BlazeBurnerBlock.newBlockEntity`: an empty burner (`blaze=none`) has none, so data
+        // placed with it is not read; one lit later gets a new one then. One put out keeps its
+        // own, as the block stays the same, also when its chunk loads (`BlockEntity.loadStatic`
+        // asks the type, not the block).
+        if block == Block::BlazeBurner && !d.burners.contains_key(&pos) {
+            let empty = info.heat == Some(crate::fan::Heat::None);
+            let saved = d.burner_saved.remove(&pos);
+            match saved {
+                Some((b, column)) if column || !empty => d.add_burner(pos, b),
+                _ if !empty => d.add_burner(pos, crate::burner::Burner::default()),
+                _ => {}
             }
-            d.burners.insert(pos, b);
-            d.burners_told.push(pos);
         }
         if block == Block::CrushingWheelController && !d.crushers.contains_key(&pos) {
             let c = d.crusher_saved.remove(&pos).unwrap_or_default();
@@ -6480,7 +6490,7 @@ impl CreateWorld {
         let Some(live) = d.burners.get_mut(&pos) else {
             // An empty burner has no block entity to read it (`newBlockEntity`).
             if !empty {
-                d.burner_saved.insert(pos, saved);
+                d.burner_saved.insert(pos, (saved, false));
             }
             return;
         };
@@ -6492,6 +6502,21 @@ impl CreateWorld {
         }
         d.burner_checks.push(pos);
         d.burners_told.push(pos);
+    }
+
+    /// [`Self::read_burner`] of one that came with its column: it had a block entity when it was
+    /// saved, so it has one also where its block shows an empty burner.
+    pub fn load_burner(&mut self, dim: usize, pos: [i32; 3], saved: crate::burner::Burner) {
+        let there = self.block_at(dim, pos) == Some(Block::BlazeBurner);
+        let d = &mut self.dims[dim];
+        if d.burners.contains_key(&pos) {
+            self.read_burner(dim, pos, saved);
+        } else if there {
+            d.add_burner(pos, saved);
+            d.burner_checks.push(pos);
+        } else {
+            d.burner_saved.insert(pos, (saved, true));
+        }
     }
 
     /// `BlazeBurnerBlockEntity.applyCreativeFuel` on the burner at `pos`, whose block shows
@@ -7347,6 +7372,7 @@ impl CreateWorld {
         dim: usize,
         saved: impl Iterator<Item = ([i32; 3], crate::burner::Burner)>,
     ) {
+        let saved = saved.map(|(pos, b)| (pos, (b, true)));
         self.dims[dim].burner_saved.extend(saved);
     }
 
@@ -19530,8 +19556,8 @@ mod tests {
             remaining: 90,
             ..Default::default()
         };
-        // `newBlockEntity` is null for `blaze=none`: what was saved with it is not read, placed
-        // first or loaded first.
+        // `newBlockEntity` is null for `blaze=none`: data placed with it is not read, whichever
+        // comes first.
         w.block_changed(0, at, 0, COLD_BURNER);
         w.read_burner(0, at, fed);
         assert!(!w.dims[0].burners.contains_key(&at));
@@ -19548,6 +19574,34 @@ mod tests {
         w.dims[0].burners.get_mut(&at).unwrap().remaining = 7;
         w.block_changed(0, at, BURNER, COLD_BURNER);
         assert_eq!(w.dims[0].burners[&at].remaining, 7);
+    }
+
+    /// `BlockEntity.loadStatic`: a burner put out keeps its block entity over a reload.
+    #[test]
+    fn a_burner_put_out_keeps_its_fuel_when_its_column_loads() {
+        use crate::burner::{Burner, Fuel};
+        let fed = Burner {
+            fuel: Fuel::Normal,
+            remaining: 900,
+            ..Default::default()
+        };
+        let mut w = basin_world();
+        let [read_first, placed_first, spent] = [[0, 8, 0], [0, 8, 2], [0, 8, 4]];
+        w.load_burner(0, read_first, fed);
+        w.block_changed(0, read_first, 0, COLD_BURNER);
+        w.block_changed(0, placed_first, 0, COLD_BURNER);
+        w.load_burner(0, placed_first, fed);
+        for at in [read_first, placed_first] {
+            assert_eq!(w.dims[0].burners[&at].remaining, 900);
+        }
+        let shown = w.tick_burners(0);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|(_, h)| *h == crate::fan::Heat::Kindled));
+        // Without fuel left its next tick shows that it smoulders.
+        w.block_changed(0, spent, 0, COLD_BURNER);
+        w.dims[0].burner_checks.clear();
+        w.load_burner(0, spent, Burner::default());
+        assert_eq!(w.dims[0].burner_checks, [spent]);
     }
 
     #[test]

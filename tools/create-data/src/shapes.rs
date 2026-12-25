@@ -251,6 +251,20 @@ pub fn belt_funnel() -> (Value, Value) {
     (table(outline), table(items))
 }
 
+/// `BeltTunnelBlock.getShape` by axis and shape.
+pub fn belt_tunnel() -> Value {
+    use create_engine::{kinetics::Axis, tunnel};
+    let mut values = serde_json::Map::new();
+    for (name, axis) in [("x", Axis::X), ("z", Axis::Z)] {
+        for shape in tunnel::Shape::ALL {
+            let boxes = tunnel::boxes(axis, shape);
+            let boxes: Vec<Value> = boxes.into_iter().map(units).collect();
+            values.insert(format!("{name},{}", shape.name()), json!(boxes));
+        }
+    }
+    json!({ "properties": ["axis", "shape"], "values": values })
+}
+
 /// A `shapes` object selecting by `face` and `facing`, from each face's box written facing north.
 pub fn by_face(floor: Px, ceiling: Px, wall: Px) -> Value {
     let mut values = serde_json::Map::new();
@@ -442,6 +456,27 @@ fn down_slope(b: Px, facing: &str) -> Px {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tunnel_s_closed_side_reaches_the_belt() {
+        let shapes = belt_tunnel();
+        // Along x the left is south: a wall down past the belt, or a lintel over an opening.
+        let wall = json!([0.125, -0.3125, 0.875, 0.875, 1.0, 1.0]);
+        let lintel = json!([0.125, 0.625, 0.875, 0.875, 1.0, 1.0]);
+        for (shape, open) in [
+            ("straight", false),
+            ("window", false),
+            ("closed", false),
+            ("t_right", false),
+            ("t_left", true),
+            ("cross", true),
+        ] {
+            let boxes = shapes["values"][format!("x,{shape}")].as_array().unwrap();
+            assert_eq!(boxes.contains(&lintel), open, "{shape}");
+            assert_eq!(boxes.contains(&wall), !open, "{shape}");
+        }
+        assert_eq!(shapes["values"].as_object().unwrap().len(), 12);
+    }
 
     #[test]
     fn chutes_are_narrower_than_a_block_out_of_their_casing() {

@@ -20,7 +20,7 @@ pub const FILLING_TIME: i32 = 20;
 pub struct Spout {
     pub fluid: Option<(Fluid, u32)>,
     pub processing: i32,
-    /// The addon behaviour a block-spouting cycle was started for, if any.
+    /// The behaviour a block-spouting cycle was started for, if any ([`CREATE_PROCESS`]).
     pub custom_process: Option<u64>,
 }
 
@@ -93,8 +93,52 @@ pub fn tick(s: &mut Spout) {
     }
 }
 
+/// The process of a cycle one of Create's own behaviours runs; addons' are numbered from 1.
+pub const CREATE_PROCESS: u64 = 0;
+
+/// What a spout makes of the block two below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockFill {
+    /// The block's default state.
+    Becomes(&'static str),
+    /// One of its number properties, a step up.
+    Step(&'static str, i32),
+}
+
+/// `AllBlockSpoutingBehaviours.registerDefaults`: how much of the fluid `fluid` (its registry
+/// id) block `block` takes of the `available`, and what it is then. `value` reads a number
+/// property of its state.
+pub fn block_fill(
+    block: &str,
+    value: impl Fn(&str) -> Option<i32>,
+    fluid: &str,
+    available: u32,
+) -> Option<(u32, BlockFill)> {
+    let water = fluid == "minecraft:water";
+    // `StateChangingBehavior.incrementingState`.
+    let step = |property, max| {
+        let now = value(property).filter(|&now| water && now < max)?;
+        Some(BlockFill::Step(property, now + 1))
+    };
+    let (amount, fill) = match block {
+        "minecraft:dirt" | "minecraft:coarse_dirt" | "minecraft:rooted_dirt" if water => {
+            (250, BlockFill::Becomes("minecraft:mud"))
+        }
+        "minecraft:farmland" => (100, step("moisture", 7)?),
+        "minecraft:water_cauldron" => (250, step("level", 3)?),
+        // `CauldronSpoutingBehavior.CAULDRON_INFO`.
+        "minecraft:cauldron" => match fluid {
+            "minecraft:water" => (250, BlockFill::Becomes("minecraft:water_cauldron")),
+            "minecraft:lava" => (1000, BlockFill::Becomes("minecraft:lava_cauldron")),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (available >= amount).then_some((amount, fill))
+}
+
 impl Spout {
-    /// Whether this spout is ready to ask an addon block-spouting behaviour: `None` process when
+    /// Whether this spout is ready to ask a block-spouting behaviour: `None` process when
     /// idle (`processing == -1`, simulate) or `Some(id)` at the commit tick (`processing == 5`,
     /// execute).
     pub fn block_request(&self) -> Option<(Fluid, u32, Option<u64>)> {
@@ -107,9 +151,9 @@ impl Spout {
         (available > 0).then_some((fluid, available, process))
     }
 
-    /// Starts or commits an addon block-spouting cycle with the `amount` the behaviour answered.
-    /// When idle (`processing == -1`), any `amount > 0` starts the cycle for `process`
-    /// and returns `None`. At the commit tick (`processing == 5`) for the matching `process`,
+    /// Starts or commits a block-spouting cycle with the `amount` the behaviour answered.
+    /// `None` unless something drains. When idle (`processing == -1`), any `amount > 0` starts the cycle for `process`
+    /// and counts this tick as its first, as Java's `tick` does. At the commit tick (`processing == 5`) for the matching `process`,
     /// clears `custom_process`, drains `amount` capped to what is in the tank, and returns the
     /// drained amount (or `None` when nothing drained).
     pub fn offer_block(&mut self, process: u64, amount: u32) -> Option<u32> {
@@ -120,7 +164,7 @@ impl Spout {
                     return None;
                 }
                 self.custom_process = Some(process);
-                self.processing = FILLING_TIME;
+                self.processing = FILLING_TIME - 1;
                 None
             }
             Some(id) if id == process => {
@@ -319,14 +363,14 @@ mod tests {
         assert_eq!(spout.processing, -1);
         // Any positive answer starts the cycle, even if it exceeds what is in the tank.
         assert_eq!(spout.offer_block(7, 600), None);
-        assert_eq!(spout.processing, FILLING_TIME);
+        assert_eq!(spout.processing, FILLING_TIME - 1);
         // While the cycle runs, on_belt holds a locked item just as Java does.
         assert_eq!(
             on_belt(&mut spout, "minecraft:bucket", &[], true, || 0.0),
             OnBelt::Hold
         );
-        // Commit is 15 ticks after the start (processing == 5).
-        for _ in 0..14 {
+        // Commit is 14 ticks after the start (processing == 5).
+        for _ in 0..13 {
             tick(&mut spout);
             assert_eq!(spout.block_request(), None);
         }
@@ -350,6 +394,49 @@ mod tests {
         tick(&mut spout);
         assert_eq!(spout.processing, 4);
         assert_eq!(spout.custom_process, None);
+    }
+
+    #[test]
+    fn a_spout_wets_dirt_farmland_and_cauldrons_as_create_does() {
+        let fill = |block: &str, now: i32, fluid: &str, available| {
+            block_fill(
+                &format!("minecraft:{block}"),
+                |_| Some(now),
+                fluid,
+                available,
+            )
+        };
+        let (water, lava) = ("minecraft:water", "minecraft:lava");
+        for dirt in ["dirt", "coarse_dirt", "rooted_dirt"] {
+            let mud = Some((250, BlockFill::Becomes("minecraft:mud")));
+            assert_eq!(fill(dirt, 0, water, 1000), mud);
+            assert_eq!(fill(dirt, 0, water, 250), mud);
+            assert_eq!(fill(dirt, 0, water, 249), None);
+            assert_eq!(fill(dirt, 0, lava, 1000), None);
+        }
+        assert_eq!(fill("grass_block", 0, water, 1000), None);
+        assert_eq!(fill("mud", 0, water, 1000), None);
+        let step = |amount, property, to| Some((amount, BlockFill::Step(property, to)));
+        assert_eq!(fill("farmland", 0, water, 100), step(100, "moisture", 1));
+        assert_eq!(fill("farmland", 6, water, 100), step(100, "moisture", 7));
+        assert_eq!(fill("farmland", 7, water, 1000), None);
+        assert_eq!(fill("farmland", 0, water, 99), None);
+        assert_eq!(fill("farmland", 0, lava, 1000), None);
+        assert_eq!(fill("water_cauldron", 1, water, 250), step(250, "level", 2));
+        assert_eq!(fill("water_cauldron", 3, water, 1000), None);
+        assert_eq!(fill("water_cauldron", 1, lava, 1000), None);
+        let becomes = |amount, block| Some((amount, BlockFill::Becomes(block)));
+        assert_eq!(
+            fill("cauldron", 0, water, 250),
+            becomes(250, "minecraft:water_cauldron")
+        );
+        assert_eq!(fill("cauldron", 0, water, 249), None);
+        assert_eq!(
+            fill("cauldron", 0, lava, 1000),
+            becomes(1000, "minecraft:lava_cauldron")
+        );
+        assert_eq!(fill("cauldron", 0, lava, 999), None);
+        assert_eq!(fill("cauldron", 0, "create:honey", 1000), None);
     }
 
     #[test]

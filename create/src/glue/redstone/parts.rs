@@ -99,13 +99,24 @@ impl BlockPart for WatchedContainer {
     }
 }
 
+/// `RoseQuartzLampBlock.getDistanceToPowered`: what a comparator reads of the row of lamps that
+/// starts at `pos` and goes on in `column`, away from it.
+fn lamp_distance(level: &dyn LevelHost, pos: [i32; 3], column: Dir) -> i32 {
+    let step = column.offset();
+    create_engine::lamp::distance_to_powered(|i| {
+        let at = [0, 1, 2].map(|axis| pos[axis] + step[axis] * i);
+        let (block, info) = states::id(level.block_state(at)?).and_then(info)?;
+        lamp_of(block, &info).map(|l| l.powering)
+    })
+}
+
 struct RedstoneBlock;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for RedstoneBlock {
     /// `BlockState.getSignal` / `getDirectSignal`. The hook names the face touching the reader;
     /// vanilla's direction points from the reader to the block.
-    fn block_signal(&self, _level: &dyn LevelHost, event: &mut BlockSignalEvent) {
+    fn block_signal(&self, level: &dyn LevelHost, event: &mut BlockSignalEvent) {
         let Some((block, info)) = states::id(event.state).and_then(info) else {
             return;
         };
@@ -124,7 +135,13 @@ impl BlockPart for RedstoneBlock {
                 try_with_world(|w| w.block_at(dim, reader) == Some(Block::RoseQuartzLamp))
                     == Some(true)
             });
-            create_engine::lamp::signal(&l, reader_is_lamp, event.direct)
+            let comparator = level.block_state(reader).and_then(|s| level.state_block(s))
+                == Some("minecraft:comparator");
+            if comparator && !event.direct {
+                lamp_distance(level, pos, side)
+            } else {
+                create_engine::lamp::signal(&l, reader_is_lamp, event.direct)
+            }
         } else if let Some((facing, receiver, _)) = link_of(block, &info) {
             let received = if receiver {
                 dim()
@@ -658,7 +675,36 @@ fn deployer_slots(
 
 #[cfg(test)]
 mod tests {
-    use super::toggles;
+    use super::{Dir, lamp_distance, toggles};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn a_comparator_reads_how_far_the_lit_lamp_is() {
+        isolated_assembly(
+            "glue::redstone::parts::tests::a_comparator_reads_how_far_the_lit_lamp_is",
+            || {
+                const DARK: &str =
+                    "create:rose_quartz_lamp[powered=false,powering=false,activated=false]";
+                const LIT: &str =
+                    "create:rose_quartz_lamp[powered=false,powering=true,activated=false]";
+                let states = [(DARK, 0), (LIT, 1)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |_| {});
+                with_test_world(world, || {
+                    let read =
+                        |s: &TestServer| lamp_distance(&s.level_view(), [0, 64, 0], Dir::East);
+                    for lit in 0..3 {
+                        for x in 0..3 {
+                            s.place([x, 64, 0], if x == lit { LIT } else { DARK });
+                        }
+                        assert_eq!(read(&s), 15 - lit);
+                    }
+                    s.place([1, 64, 0], "minecraft:air");
+                    assert_eq!(read(&s), 0);
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_click_flips_a_diode_or_latch_only_for_a_builder_with_a_free_hand() {

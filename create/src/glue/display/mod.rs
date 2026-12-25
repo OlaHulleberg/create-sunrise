@@ -33,6 +33,7 @@ pub(crate) mod clipboard;
 pub(crate) mod contact_screen;
 mod link_item;
 mod link_screen;
+mod saved_board;
 mod summary;
 
 use super::items::filters;
@@ -167,6 +168,13 @@ impl Subsystem for Display {
         block: create_engine::Block,
         tag: &Compound,
     ) {
+        let own = tag.contains_key(&BOARD.into());
+        if block == create_engine::Block::DisplayBoard && !own {
+            if let Some(board) = saved_board::read(&*lv.host, tag) {
+                with_world(|w| w.dims[lv.dim].displays.boards.insert(pos, board));
+            }
+            return;
+        }
         load_entity(lv.dim, pos, block, tag);
     }
 
@@ -180,7 +188,7 @@ impl Subsystem for Display {
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         match block {
             create_engine::Block::DisplayLink => &[LINK],
-            create_engine::Block::DisplayBoard => &[BOARD],
+            create_engine::Block::DisplayBoard => saved_board::keys(),
             b if display::is_nixie(b) => &[NIXIE],
             _ => &[],
         }
@@ -3482,6 +3490,94 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
 mod tests {
     use super::{Dir, ItemStack, board_placement, count_stacks, panels_of};
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
+
+    /// What `FlapDisplayBlockEntity.write` gives for a board two wide with a dyed, glowing line set
+    /// by hand and one a display link laid out.
+    #[test]
+    fn a_board_saved_by_create_keeps_its_text() {
+        use super::Display;
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        use crate::platform::{Compound, Tag};
+        use create_engine::display::Cycle;
+        isolated_assembly(
+            "glue::display::tests::a_board_saved_by_create_keeps_its_text",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], |_| {});
+                with_test_world(world, || {
+                    let string = |v: &str| Tag::String(v.into());
+                    let line = |key: &str, sections: Vec<Tag>| {
+                        Tag::Compound(Compound::from([
+                            ("Key".into(), string(key)),
+                            ("Sections".into(), Tag::List(sections)),
+                        ]))
+                    };
+                    let section = |width: f32, cycle: &str, text: &str, marks: &[&str]| {
+                        let mut c = Compound::from([
+                            ("Width".into(), Tag::Float(width.to_bits())),
+                            ("Cycle".into(), string(cycle)),
+                            ("Text".into(), string(text)),
+                        ]);
+                        for m in marks {
+                            c.insert((*m).into(), Tag::Byte(1));
+                        }
+                        Tag::Compound(c)
+                    };
+                    let plain = section(56.0, "alphabet", r#""Hello""#, &[]);
+                    let number =
+                        section(21.0, "number", r#"{"text":"12"}"#, &["RightAligned", "Gap"]);
+                    let saved = Compound::from([
+                        ("Controller".into(), Tag::Byte(1)),
+                        ("XSize".into(), Tag::Int(2)),
+                        ("YSize".into(), Tag::Int(1)),
+                        ("CustomLine0".into(), Tag::Byte(1)),
+                        ("GlowingLine0".into(), Tag::Byte(1)),
+                        ("Dye0".into(), string("LIGHT_BLUE")),
+                        ("Display0".into(), line("Default", vec![plain])),
+                        ("Display1".into(), line("Number", vec![number])),
+                    ]);
+                    let at = [0, 64, 0];
+                    let block = create_engine::Block::DisplayBoard;
+                    let keys = Display.saved_keys(block);
+                    assert!(
+                        saved
+                            .keys()
+                            .all(|k| keys.contains(&k.to_string_lossy().as_ref()))
+                    );
+                    Display.load_entity(&mut s.level(), at, block, &saved);
+                    let board =
+                        || with_world(|w| w.dims[0].displays.boards.get(&at).cloned()).flatten();
+                    let b = board().unwrap();
+                    assert_eq!((b.controller, b.x_size, b.y_size), (true, 2, 1));
+                    assert_eq!(b.colour, [Some(3), None]);
+                    assert_eq!(
+                        (b.glowing.clone(), b.manual.clone()),
+                        (vec![true, false], vec![true, false])
+                    );
+                    let lines = b.lines.as_ref().unwrap();
+                    assert_eq!(lines[0].sections[0].text.as_deref(), Some("Hello"));
+                    let n = &lines[1].sections[0];
+                    assert_eq!(
+                        (n.text.as_deref(), n.cycle, n.size),
+                        (Some("12"), Cycle::Number, 21.0)
+                    );
+                    assert!(n.right_aligned && n.has_gap && !n.single_flap && !n.wide);
+                    // The port's own data goes first, and a part of a board brings none.
+                    let mut out = crate::glue::entity_data::Entities::new();
+                    super::save_entities(0, [0, 0], &mut out);
+                    Display.load_entity(&mut s.level(), at, block, &out[&at]);
+                    assert_eq!(board().unwrap(), b);
+                    let part = Compound::from([("Controller".into(), Tag::Byte(0))]);
+                    Display.load_entity(&mut s.level(), [1, 64, 0], block, &part);
+                    assert!(
+                        with_world(|w| !w.dims[0].displays.boards.contains_key(&[1, 64, 0]))
+                            .unwrap()
+                    );
+                });
+            },
+        );
+    }
 
     #[test]
     fn beside_an_addon_board_the_item_places_creates_with_the_same_facing() {

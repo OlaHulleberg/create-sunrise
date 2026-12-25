@@ -1402,6 +1402,10 @@ fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
                         .iter()
                         .flat_map(|s| s.saved_keys(block));
                     for key in keys {
+                        // Create's own, which the port reads and saves as "FlapDisplay".
+                        if name == "display_board" && *key != "FlapDisplay" {
+                            continue;
+                        }
                         let elsewhere = ELSEWHERE.iter().any(|(blocks, keys, _)| {
                             (blocks.is_empty() || blocks.contains(&name)) && keys.contains(key)
                         });

@@ -226,6 +226,17 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// As [`load_entity`](Self::load_entity), for one that came with its column.
+    fn load_saved(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: create_engine::Block,
+        tag: &Compound,
+    ) {
+        self.load_entity(lv, pos, block, tag);
+    }
+
     /// As [`load_entity`](Self::load_entity), for one placed since: the data may be another's, of
     /// the same place in another level too.
     fn load_placed(

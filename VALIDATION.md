@@ -122,6 +122,44 @@ fuzz, 173 + 1; create-data, 78. Each new test fails on main, or with its
 fix switched off, but for two that hold on main already: a contact goes out the tick after its structure stopped, and a
 piston broken by its own drill lands with all it carried.
 
+## Spouts, lamps, tunnels, recipes and the blaze burner (branch `fix/spouts-and-recipes`, #931, #932, #1150, #1100, #845), in game on Dev `814d486`
+
+A spout fills the block two below it as `AllBlockSpoutingBehaviours` has it. Machines leave the recipes Create keeps from
+them (`AllRecipeTypes.shouldIgnoreInAutomation`). A burner's data comes with its column whatever the block shows, as in Create
+6.0.10 on a server. A display board saved by Create is read, and gets the port's block entity type on its first tick.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | `sunrise-mod check`, fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (2028 tests and 9 doctests, 8 ignored) |
+| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2263 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (80) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| each fix taken back | the 17 new tests | each fails |
+
+In game in survival at 20 health, in single player and on a dedicated server with a joined client, `0f4bd92f` beside this
+branch; both modes gave the same results. The setups were built with commands and the train was sent by one, for the mobs with
+the player in creative.
+
+| Played | Main | This branch |
+| --- | --- | --- |
+| Spout with water over dirt, coarse dirt, farmland, empty and part-full cauldron; lava over a cauldron | nothing | 250 mB makes mud, 100 mB a step of moisture, 250 mB a level, 1000 mB of lava; the tank counted to the millibucket; a fill every 21 ticks |
+| 249 mB over rooted dirt, 999 mB of lava, honey, lava on water, a waterlogged slab, grass, powder snow | nothing | nothing, no fluid lost |
+| Comparator on a row of rose quartz lamps, each lit in turn | 15 for its own lamp, else 0 | 15, 14, 13, 12 |
+| Splash and lingering bottle of water at a lit burner | stays lit | goes out, one bottle used; a bottle of swiftness does nothing |
+| Burner set to `blaze=none` over fuel, world reopened: normal, special, spent, creative | fuel stands still, never lights | normal lights, special burns down, spent smoulders, creative stays; one placed empty stays empty |
+| Firework rocket in a row of four and of nine in crafters | not made | made; ten refused |
+| Press: four kinds of planks; a `_manual_only` 2x2; 2x2, 3x3 and iron block | nothing; made; made | crafting table; left; made |
+| `create:automation_ignore` with the shaped, shapeless and stonecutting serializers: press, mixer, saw, crafter | all make them | all leave them, items stay |
+| A tunnel's closed side: an item thrown at it, a pig in it, a player left standing in it | item 0.125 further in | stops at the wall; pig and player unhurt, the player walks out |
+| A train past five mobs above its slab, five level with it, five at a whole block | hits 5, 5, 5 | 0, 5, 5 |
+| A player in survival at a passing train, 20 health: above its slab, level with it, at a whole block | loses 10, 10, 10 | 0, 10, 10 |
+| A board with the data Create 6.0.10 printed, from a structure, and after a reload | blank | "Hello Create" in lime and glowing, "Second line" |
+
+This branch's column is of the final build on `7108530e`. Not played: the sounds (their volumes and pitches are tested), an
+addon's own spout target (tested), a second player watching, and a world made in Create opened here: the board came from a
+structure file, and one read with its column is tested only.
+
 ## Filter slots and deployer clicks (branch `fix/deployer-clicks-2`), in game on Dev `814d486`
 
 A click on a filter slot is the slot's on both sides, whatever the hands hold (`interaction/filter_slots.rs`,
