@@ -37,7 +37,7 @@ thread_local! {
     /// The actors of bearings' turning structures (mechanical and windmill bearings), by
     /// dimension and bearing; only structures that have any. The structure's turn is the
     /// engine's (`Windmill.turn`).
-    static BEARING_CARRIED: RefCell<HashMap<(usize, [i32; 3]), Carried>> =
+    pub(super) static BEARING_CARRIED: RefCell<HashMap<(usize, [i32; 3]), Carried>> =
         RefCell::new(HashMap::new());
     /// The structures whose actors were looked for (once each: assembled or loaded).
     static BEARINGS_LOOKED: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
@@ -557,11 +557,14 @@ pub(super) fn land_removed(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     facing: Option<Dir>,
-    w: create_engine::world::Windmill,
+    mut w: create_engine::world::Windmill,
     written: &HashSet<[i32; 3]>,
 ) {
     // Its actors stop first, and go with it.
-    cancel_bearing_actors(lv, pos);
+    let carried = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(lv.dim, pos)));
+    if let Some(mut c) = carried {
+        actors::stop_with(lv, pos, &mut w.blocks, &mut c);
+    }
     land(lv, pos, facing, w, written);
     draw::hide(lv, pos);
 }
@@ -1376,12 +1379,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 actors::with_blocks_lent(dim, key, &mut g.blocks, &mut g.carried, |carried| {
                     actors::tick_actors(lv, key, carried, at)
                 });
-            for (o, state) in changed {
-                let text = super::unnum(state).and_then(|s| lv.host.block_state_string(s));
-                if let Some(text) = text {
-                    super::draw::restate(lv, gantry_anchor(&g), o, &text);
-                }
-            }
+            gantry_changed(lv, &g, changed);
             g.carried.stalled = stalled;
             super::actor_draw::show_actors(lv, gantry_anchor(&g), &g.carried);
         }
@@ -1423,7 +1421,8 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                     super::super::persist::mark_pos_unsaved(dim, g.start);
                 }
                 if turned {
-                    actors::stop(lv, key, &mut g.carried);
+                    let changed = actors::stop_with(lv, key, &mut g.blocks, &mut g.carried);
+                    gantry_changed(lv, &g, changed);
                 }
                 keep.push(g);
             }
@@ -1434,7 +1433,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
                 super::contraption_sound(lv, at, false);
-                actors::stop(lv, key, &mut g.carried);
+                actors::stop_with(lv, key, &mut g.blocks, &mut g.carried);
                 let shift = saturating_sub(at, g.start);
                 let blocks: Vec<([i32; 3], u32)> = g
                     .blocks
@@ -1455,6 +1454,24 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         }
     }
     with_world(|w| w.dims[dim].return_gantries(keep));
+}
+
+/// The blocks its addons' actors `changed` on the gantry `g`, to its clients and its save.
+fn gantry_changed(
+    lv: &mut ServerLevel<'_>,
+    g: &create_engine::gantry::Moving,
+    changed: Vec<([i32; 3], u32)>,
+) {
+    if changed.is_empty() {
+        return;
+    }
+    super::super::persist::mark_pos_unsaved(lv.dim, g.start);
+    for (o, state) in changed {
+        let text = super::unnum(state).and_then(|s| lv.host.block_state_string(s));
+        if let Some(text) = text {
+            super::draw::restate(lv, gantry_anchor(g), o, &text);
+        }
+    }
 }
 
 /// The column a gantry started from, which keeps it, loaded and read.
@@ -2133,7 +2150,7 @@ fn put_back_piston(
     written: Option<&HashSet<[i32; 3]>>,
 ) -> HashSet<[i32; 3]> {
     super::contraption_sound(lv, pos, false);
-    actors::stop(lv, pos, &mut m.carried);
+    actors::stop_with(lv, pos, &mut m.blocks, &mut m.carried);
     let Some(facing) = m.facing else {
         return HashSet::new();
     };

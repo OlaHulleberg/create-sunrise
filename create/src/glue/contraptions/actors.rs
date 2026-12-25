@@ -3831,6 +3831,19 @@ pub(crate) fn stop(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carrie
     cancel_deployers(lv, key, carried);
 }
 
+/// [`stop`] of contraption `key`, out of the world's tables with its `blocks`: what its addons'
+/// actors change there lands with it (`disassemble` stops it before `addBlocksToWorld`). What
+/// changed.
+pub(crate) fn stop_with(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    blocks: &mut Blocks,
+    carried: &mut Carried,
+) -> Blocks {
+    let dim = lv.dim;
+    with_blocks_lent(dim, key, blocks, carried, |carried| stop(lv, key, carried)).1
+}
+
 /// `DeployerMovementBehaviour.cancelStall` as contraption `key` stops: what its deployers'
 /// fake players were breaking is left as it was, their cracks gone.
 fn cancel_deployers(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &Carried) {
@@ -5823,6 +5836,16 @@ pub(crate) fn api_set_deployer_filters(
     })
 }
 
+/// The shaft the gantry kept under `key` started on ([`Clicked::Anchored`]'s anchor); None for
+/// any other structure.
+pub(super) fn gantry_shaft(dim: usize, key: [i32; 3]) -> Option<[i32; 3]> {
+    with_world(|w| {
+        let mut all = w.dims[dim].gantries.iter();
+        all.find(|g| g.key() == key).map(|g| g.start_shaft())
+    })
+    .flatten()
+}
+
 /// A player's click on the block at offset `local` of the structure the client drew for
 /// `anchor`, a gantry's key or a block (`ContraptionInteractionPacket`); on an elevator's
 /// controls, the floor its client chose.
@@ -5836,12 +5859,7 @@ pub(super) fn click_moving_controls(
 ) {
     let dim = lv.dim;
     let key = anchor;
-    let gantry = with_world(|w| {
-        let mut all = w.dims[dim].gantries.iter();
-        all.find(|g| g.key() == key).map(|g| g.start_shaft())
-    })
-    .flatten();
-    let anchor = gantry.unwrap_or(anchor);
+    let anchor = gantry_shaft(dim, key).unwrap_or(anchor);
     click_moving(
         lv,
         player,
@@ -6113,10 +6131,14 @@ pub(crate) fn with_blocks_lent<R>(
     (r, changed)
 }
 
-/// The state numbered `id` among the blocks of contraption `key`, and back: a cart's has numbers
-/// of its own.
+/// Whether contraption `key`'s blocks have the numbers carts and trains keep theirs by.
+fn on_rails(key: [i32; 3]) -> bool {
+    crate::glue::trains::is_cart_key(key) || crate::glue::trains::carriage_of(key).is_some()
+}
+
+/// The state numbered `id` among the blocks of contraption `key`, and back.
 fn state_numbered(key: [i32; 3], id: u32) -> Option<crate::platform::BlockState> {
-    if crate::glue::trains::is_cart_key(key) {
+    if on_rails(key) {
         crate::glue::trains::car_state(id)
     } else {
         super::unnum(id)
@@ -6124,7 +6146,7 @@ fn state_numbered(key: [i32; 3], id: u32) -> Option<crate::platform::BlockState>
 }
 
 fn number_of(key: [i32; 3], state: crate::platform::BlockState) -> u32 {
-    if crate::glue::trains::is_cart_key(key) {
+    if on_rails(key) {
         crate::glue::trains::car_id(state)
     } else {
         super::num(state)
@@ -6178,8 +6200,10 @@ pub(crate) fn api_set_riding_block(
     let clicked = if crate::glue::trains::carriage_of(key).is_some() {
         Clicked::Carriage { key }
     } else {
-        // Every other structure whose actors tick is kept under its anchor.
-        Clicked::Anchored { anchor: key, key }
+        // A gantry's clients are told through the shaft it started on, any other's through its
+        // anchor.
+        let anchor = gantry_shaft(dim, key).unwrap_or(key);
+        Clicked::Anchored { anchor, key }
     };
     in_level(host, query.level, dim, |lv| {
         set_clicked_blocks(lv, clicked, &[(local, state)]);
@@ -6664,19 +6688,36 @@ fn toggle_controls(
         .actors
         .iter()
         .any(|a| matches!(a.kind, Kind::Addon { .. }));
-    let mut switch =
-        |lv: &mut ServerLevel<'_>, key| set_actors_active(lv, key, &mut carried, &filter, !disable);
+    let switch = |lv: &mut ServerLevel<'_>, key, carried: &mut Carried| {
+        set_actors_active(lv, key, carried, &filter, !disable)
+    };
     let stopped = match holder {
         Holder::Cart(rider) if disable && any_addon => {
-            crate::glue::trains::with_cart_held(lv, rider, &mut switch)
+            let mut blocks =
+                crate::glue::trains::cart_structure(&mut *lv.host, rider).unwrap_or_default();
+            // Its actors know it by the key it is lent under.
+            let done = crate::glue::trains::with_cart_held(lv, rider, |lv, key| {
+                with_blocks_lent(lv.dim, key, &mut blocks, &mut carried, |carried| {
+                    switch(lv, key, carried)
+                })
+            });
+            let (stopped, changed) = done.map_or((None, Vec::new()), |(s, c)| (Some(s), c));
+            let changed: Vec<_> = changed
+                .into_iter()
+                .filter_map(|(o, s)| Some((o, crate::glue::trains::car_state(s)?)))
+                .collect();
+            if !changed.is_empty() {
+                crate::glue::trains::set_cart_states(lv, rider, &changed);
+            }
+            stopped
         }
         Holder::Lift(hand) => super::lifts::hand_blocks(lv.dim, key, hand)
-            .map(|blocks| on_hand(blocks, || switch(lv, key))),
+            .map(|blocks| on_hand(blocks, || switch(lv, key, &mut carried))),
         _ => None,
     };
     let stopped = match stopped {
         Some(stopped) => stopped,
-        None => switch(lv, key),
+        None => switch(lv, key, &mut carried),
     };
     put_carried(lv, key, holder, carried);
     stopped(lv);

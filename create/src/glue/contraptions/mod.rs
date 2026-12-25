@@ -981,7 +981,7 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
                 Structure::Bearing(facing, w) => {
                     bearings::land_removed(lv, r.pos, facing, w, &r.written);
                 }
-                Structure::Lift(held) => lifts::land_removed(lv, r.pos, &held, &r.written),
+                Structure::Lift(held) => lifts::land_removed(lv, r.pos, held, &r.written),
                 Structure::Unread => {}
             }
         }
