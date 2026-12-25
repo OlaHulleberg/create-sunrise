@@ -175,6 +175,7 @@ impl Kinetics {
         }
         let changed = n.state.seq.is_some() || n.state.overstressed;
         let before = n.state.speed;
+        self.leave_unread(id);
         let moved = self.set_speed(id, 0.0);
         self.nodes[id as usize].state.source = None;
         self.set_network(id, None);
@@ -239,6 +240,10 @@ impl Kinetics {
             }
         }
         for id in candidates {
+            if self.turns_by_gone(id, &HashSet::new()) {
+                self.let_go_of_claim(id);
+                continue;
+            }
             let n = &self.nodes[id as usize];
             if n.state.source.is_some() || n.part.generated != 0.0 {
                 self.propagate_new_source(id, events);
@@ -253,6 +258,28 @@ impl Kinetics {
             return;
         }
         self.drop_dependents(id, events);
+    }
+
+    /// Generator `id` drives nothing any more: what is left in its network turned by it through a
+    /// column that isn't loaded.
+    pub(super) fn leave_network_of(&mut self, id: u32) {
+        let state = &self.nodes[id as usize].state;
+        let net = network_id(self.nodes[id as usize].pos);
+        if state.source.is_some() || state.net != Some(net) {
+            return;
+        }
+        let gone = |m: &u32| {
+            let source = self.nodes[*m as usize].state.source;
+            source.is_some_and(|at| !self.is_column_loaded(at[0] >> 4, at[2] >> 4))
+        };
+        let left: Vec<u32> = self
+            .networks
+            .members(Some(net), &self.nodes)
+            .filter(gone)
+            .collect();
+        for m in left {
+            self.let_go(m);
+        }
     }
 
     /// The parts that turn by `id` lose their source.
@@ -281,57 +308,251 @@ impl Kinetics {
         potential
     }
 
-    /// Before anything attaches to the parts read since: a column written before a line turned round
-    /// or changed its speed, beside one written after. Create would break a part where the two meet.
-    /// What turns by a part of another column takes the speed that one gives it, with the figures of
-    /// its network, as if both had been written at once. In one save the two always agree.
-    pub(super) fn join_moments(&mut self, events: &mut Vec<Event>) {
-        let mut rebased = Vec::new();
-        for (id, stamp) in std::mem::take(&mut self.came) {
-            let n = &self.nodes[id as usize];
-            if !n.live || n.stamp != stamp || n.state.theoretical == 0.0 {
+    /// Before anything attaches to the parts read since: what turns by a part of another column
+    /// was written at another moment than that one may be in now. Create takes both as they are, and
+    /// a part at rest then takes its speed back from the one it once turned, or breaks where the
+    /// two meet. Here a part keeps its speed only as long as what it turns by gives it one: it
+    /// stops where that stands, went or is cut off, and takes the speed that it gives otherwise.
+    /// What stopped attaches again on its next tick, as a part just placed.
+    pub(super) fn join_moments(&mut self, ticking: bool) {
+        let mut came = std::mem::take(&mut self.came);
+        came.append(&mut self.look_again);
+        came.retain(|&(id, stamp)| self.is_part(id, stamp));
+        self.note_returning(&came);
+        let mut held: Vec<u32> = came.iter().map(|&(id, _)| id).collect();
+        held.retain(|&id| self.nodes[id as usize].state.source.is_some());
+        for &id in &held {
+            if !self.source_turns(id, ticking) {
+                self.let_go(id);
+            }
+        }
+        // What turned it through a column that isn't loaded may be a part here that stands now.
+        let none = HashSet::new();
+        for &id in &held {
+            let source = self.nodes[id as usize].state.source;
+            let away = source.is_some_and(|at| !self.at.contains_key(&at));
+            if away && self.turns_by_gone(id, &none) {
+                self.let_go(id);
+            }
+        }
+        self.let_go_of_rings(&held);
+        for &id in &held {
+            let source = self.nodes[id as usize].state.source;
+            if let Some(source) = self.resolve_source(source)
+                && self.of_other_moments(source, id)
+            {
+                self.follow_source(source, id);
+            }
+        }
+    }
+
+    fn is_part(&self, id: u32, stamp: u64) -> bool {
+        let n = &self.nodes[id as usize];
+        n.live && n.stamp == stamp && n.load_origin != LoadOrigin::Legacy
+    }
+
+    /// Whether what `id` turns may be in another column.
+    fn reaches_other_columns(&self, id: u32) -> bool {
+        let pos = self.nodes[id as usize].pos;
+        [pos[0], pos[2]].iter().any(|c| [0, 15].contains(&(c & 15)))
+            || self.far.contains_key(&pos)
+            || self.extra.links.contains_key(&pos)
+            || !self.extra.axes.is_empty()
+    }
+
+    /// The networks `came` were read in, and which of them run here: those have their totals due.
+    fn note_returning(&mut self, came: &[(u32, u64)]) {
+        for &at in came {
+            if let Some(net) = self.nodes[at.0 as usize].state.net
+                && !self.returned.contains_key(&net)
+            {
+                let runs = self.networks.runs(net, &self.nodes);
+                self.returned
+                    .insert(net, (at, runs, self.networks.knows(net)));
+            }
+        }
+        self.returning.extend(came);
+    }
+
+    /// After the walk: the totals of the networks that parts came back to. Their columns may have
+    /// been written at other moments than the figures that count them.
+    pub(super) fn settle_returning(&mut self) {
+        // The member that was to do it may have left since.
+        for net in std::mem::take(&mut self.telling) {
+            if self.networks.is_untold(net, &self.nodes) {
+                self.recount(net);
+            }
+        }
+        for at in std::mem::take(&mut self.returning) {
+            let n = &self.nodes[at.0 as usize];
+            if self.is_part(at.0, at.1)
+                && let Some(net) = n.state.net
+            {
+                let shown = (n.state.stress, n.state.capacity, n.state.network_size);
+                let off = shown != self.networks.figures(Some(net));
+                self.returned.entry(net).or_insert((at, false, false)).2 |= off;
+            }
+        }
+        for (net, (at, due, off)) in std::mem::take(&mut self.returned) {
+            if due {
+                self.recount(net);
+            }
+            self.open.entry(net).or_insert((at, false)).1 |= off;
+            self.columns_came = true;
+        }
+        if !std::mem::take(&mut self.columns_came) {
+            return;
+        }
+        let mut open = std::mem::take(&mut self.open);
+        open.retain(|&net, (at, off)| {
+            if !*off && !self.networks.has_unloaded(net) {
+                return false;
+            }
+            if self.is_part(at.0, at.1)
+                && self.nodes[at.0 as usize].state.net == Some(net)
+                && self.goes_on_unloaded(at.0)
+            {
+                return true;
+            }
+            let mut members = self.networks.members(Some(net), &self.nodes);
+            if let Some(id) = members.find(|&id| self.goes_on_unloaded(id)) {
+                *at = (id, self.nodes[id as usize].stamp);
+                return true;
+            }
+            drop(members);
+            self.networks.all_loaded(net);
+            self.recount(net);
+            false
+        });
+        self.open = open;
+    }
+
+    /// Network `net` adds up its totals again and tells all its members, at one's next tick.
+    fn recount(&mut self, net: i64) {
+        self.networks.recount(net, &mut self.nodes);
+        self.telling.push(net);
+    }
+
+    /// Whether what `id` joins may be in a column that isn't loaded.
+    fn goes_on_unloaded(&self, id: u32) -> bool {
+        let n = &self.nodes[id as usize];
+        let away = |p: [i32; 3]| !self.is_column_loaded(p[0] >> 4, p[2] >> 4);
+        let joins =
+            |o: &[i32; 3]| Dir::from_offset(*o).is_none_or(|d| self.can_connect_along(id, d));
+        let mut next = neighbour_offsets(&n.part).filter(joins);
+        self.reaches_other_columns(id)
+            && (next.any(|o| away(add(n.pos, o)))
+                || self.far.get(&n.pos).into_iter().flatten().any(|p| away(*p))
+                || self.extra_goes_on(n.pos, away))
+    }
+
+    /// Whether what `id` turns by still gives it a speed, as far as that is loaded.
+    fn source_turns(&mut self, id: u32, ticking: bool) -> bool {
+        let n = &self.nodes[id as usize];
+        let (pos, stamp) = (n.pos, n.stamp);
+        let Some(at) = n.state.source else {
+            return true;
+        };
+        let Some(source) = self.resolve_source(n.state.source) else {
+            if !self.is_column_loaded(at[0] >> 4, at[2] >> 4) {
+                self.awaiting.entry(column(at)).or_default().insert(pos);
+            } else if ticking {
+                return false;
+            } else {
+                // The rest of its column may not have been read yet.
+                self.look_again.push((id, stamp));
+            }
+            return true;
+        };
+        let s = &self.nodes[source as usize];
+        if s.load_origin == LoadOrigin::Legacy {
+            return true;
+        }
+        if s.state.theoretical == 0.0 {
+            let waits = s.state.lifecycle.is_new() && s.state.saved_waiting;
+            if waits {
+                self.look_again.push((id, stamp));
+            }
+            return waits;
+        }
+        // What joins two parts further apart may not be known yet (`check_restored_connections`).
+        self.extra.tracked(id, stamp) || self.get_conveyed_speed(source, id) != 0.0
+    }
+
+    /// What `id` turns by, up to the part that turns by one that isn't loaded, stands.
+    fn let_go_of_claim(&mut self, mut id: u32) {
+        while let Some(source) = self.resolve_source(self.nodes[id as usize].state.source) {
+            id = source;
+        }
+        self.let_go(id);
+    }
+
+    /// `id` and all that turns by it stand, until each attaches again on its next tick.
+    pub(super) fn let_go(&mut self, id: u32) {
+        let mut queue = std::collections::VecDeque::from([id]);
+        while let Some(id) = queue.pop_front() {
+            let pos = self.nodes[id as usize].pos;
+            if self.nodes[id as usize].state.source.is_none() {
                 continue;
             }
-            let mut pairs: Vec<(u32, u32)> = Vec::new();
-            pairs.extend(self.resolve_source(n.state.source).map(|s| (s, id)));
-            if [0, 15].contains(&(n.pos[0] & 15)) || [0, 15].contains(&(n.pos[2] & 15)) {
-                let turned = self.potential_neighbours(id).into_iter();
-                pairs.extend(turned.filter(|m| *m != id).map(|m| (id, m)));
-            }
-            for (source, id) in pairs {
-                if !self.of_other_moments(source, id) {
-                    continue;
+            queue.extend(self.potential_neighbours(id).into_iter().filter(|&m| {
+                let n = &self.nodes[m as usize];
+                n.live && n.state.source == Some(pos) && n.load_origin != LoadOrigin::Legacy
+            }));
+            self.remove_source(id);
+            // One that was no member yet still has them as it was saved.
+            let state = &mut self.nodes[id as usize].state;
+            (state.stress, state.capacity, state.network_size) = (0.0, 0.0, 0);
+            state.overstressed = false;
+            state.update_speed = true;
+            self.dirty.push(id);
+        }
+    }
+
+    /// Parts that turn each other in a ring, with nothing that drives them: a loop's columns may
+    /// have been written before and after it was driven the other way round.
+    fn let_go_of_rings(&mut self, held: &[u32]) {
+        let (mut last, mut seen) = std::mem::take(&mut self.walks);
+        if last > u32::MAX - held.len() as u32 {
+            (last, seen) = (0, Vec::new());
+        }
+        seen.resize(self.nodes.len(), 0);
+        let before = last;
+        for &start in held {
+            last += 1;
+            let mut id = start;
+            loop {
+                match std::mem::replace(&mut seen[id as usize], last) {
+                    earlier if earlier <= before => {}
+                    earlier if earlier == last => {
+                        let net = self.nodes[id as usize].state.net.map(network_pos);
+                        if net.is_none_or(|at| self.is_column_loaded(at[0] >> 4, at[2] >> 4)) {
+                            self.let_go(id);
+                        } else {
+                            self.rings.push((id, self.nodes[id as usize].stamp));
+                        }
+                        break;
+                    }
+                    _ => break,
                 }
-                if self.nodes[source as usize].state.source == Some(self.nodes[id as usize].pos) {
-                    // Each says the other turns it: neither does.
-                    self.propagate_missing_source(id, events);
-                    self.propagate_missing_source(source, events);
-                } else if self.follow_source(source, id)
-                    && self.nodes[source as usize].state.lifecycle.is_new()
-                {
-                    rebased.push(source);
+                match self.resolve_source(self.nodes[id as usize].state.source) {
+                    Some(source) => id = source,
+                    None => break,
                 }
             }
         }
-        for source in rebased {
-            let state = &self.nodes[source as usize].state;
-            let (stress, capacity) = (state.stress, state.capacity);
-            let (net, size) = (state.net, state.network_size);
-            self.networks
-                .rebase(net, stress, capacity, size, &self.nodes);
-        }
+        self.walks = (last, seen);
     }
 
     /// Whether `id` turns by `source`, in another column, and not as that one turns it.
     fn of_other_moments(&self, source: u32, id: u32) -> bool {
         let (s, n) = (&self.nodes[source as usize], &self.nodes[id as usize]);
-        let column = |p: [i32; 3]| (p[0] >> 4, p[2] >> 4);
         if n.state.source != Some(s.pos) || column(s.pos) == column(n.pos) {
             return false;
         }
-        let from_disk = n.load_origin == LoadOrigin::Saved && s.load_origin != LoadOrigin::Legacy;
+        let read = n.load_origin != LoadOrigin::Legacy && s.load_origin != LoadOrigin::Legacy;
         let turning = s.state.theoretical != 0.0 && n.state.theoretical != 0.0;
-        from_disk && s.live && n.live && turning && self.gives_another_speed(source, id)
+        read && turning && (s.state.net != n.state.net || self.gives_another_speed(source, id))
     }
 
     fn gives_another_speed(&self, source: u32, id: u32) -> bool {
@@ -340,12 +561,10 @@ impl Kinetics {
         given != 0.0 && (given - speed).abs() > speed.abs() / 65536.0 + 1e-4
     }
 
-    /// `id` and all that turns by it take the speeds that `source` gives them. Whether any had had
-    /// its first tick.
-    fn follow_source(&mut self, source: u32, id: u32) -> bool {
+    /// `id` and all that turns by it take the speeds that `source` gives them.
+    fn follow_source(&mut self, source: u32, id: u32) {
         let mut seen = HashSet::from([source]);
         let mut queue = std::collections::VecDeque::from([(source, id)]);
-        let mut ticked = false;
         while let Some((source, id)) = queue.pop_front() {
             if !seen.insert(id) {
                 continue;
@@ -355,6 +574,14 @@ impl Kinetics {
             let figures = (state.stress, state.capacity, state.network_size);
             let overstressed = state.overstressed;
             let given = self.get_conveyed_speed(source, id);
+            if given.abs() > MAX_SPEED {
+                // `source` breaks as it attaches again, and what it turned stands.
+                self.let_go(id);
+                self.nodes[source as usize].state.update_speed = true;
+                self.dirty.push(source);
+                continue;
+            }
+            self.leave_unread(id);
             let n = &mut self.nodes[id as usize];
             let before = n.state.speed;
             if matches!(n.part.context, super::SequenceContextSource::Inherited) {
@@ -366,7 +593,6 @@ impl Kinetics {
                 n.state.overstressed = overstressed;
                 self.set_speed(id, given);
             } else {
-                ticked = true;
                 self.set_network(id, net);
                 self.change_speed_from(id, before, given);
                 // It attaches again, for the speed limit.
@@ -395,52 +621,92 @@ impl Kinetics {
                 }
             }
         }
-        ticked
     }
 
-    /// Before the first `attachKinetics` of `id`, loaded with its saved state. Its column and its
-    /// source's may have been written before and after the source stopped. Attached first, the one
-    /// at rest would take its speed back from the part it once turned, and the two would hold each
-    /// other up; `validateKinetics` sees neither, so what it would clear goes here. So does a pair
-    /// saved like that.
-    pub(super) fn leave_stopped_source(&mut self, id: u32, events: &mut Vec<Event>) {
-        let n = &self.nodes[id as usize];
-        if n.load_origin != LoadOrigin::Saved {
-            return;
-        }
-        if n.state.theoretical == 0.0 {
-            if !n.state.saved_waiting {
-                self.drop_dependents(id, events);
+    /// Which of two parts that disagree has its speed from a column that isn't loaded, though what
+    /// drives it is: that turns the other, or is gone. Create breaks one of them, or lets it drive
+    /// the rest.
+    fn out_of_date(&self, a: u32, b: u32) -> Option<u32> {
+        let net = |id: u32| self.nodes[id as usize].state.net;
+        let late = |id: u32, other: u32| {
+            if self.turns_by_gone(id, &self.turned_by(other)) {
+                return true;
             }
-            return;
-        }
-        let Some(at) = n.state.source else {
-            return;
+            let known = net(id) == net(other) && !self.waits_for_column(other)
+                || self.generator_gone(net(id));
+            known && self.waits_for_column(id)
         };
-        let Some(source) = self.resolve_source(n.state.source) else {
-            // Its source went before this was read, or before its column was last written.
-            if self.is_column_loaded(at[0] >> 4, at[2] >> 4) {
-                self.propagate_missing_source(id, events);
+        if late(a, b) {
+            Some(a)
+        } else {
+            late(b, a).then_some(b)
+        }
+    }
+
+    /// Whether what `id` turns by goes through a column that isn't loaded and back to a part here
+    /// that stands or went, in a circle, or to one of `known`.
+    fn turns_by_gone(&self, id: u32, known: &HashSet<[i32; 3]>) -> bool {
+        let mut at = self.nodes[id as usize].pos;
+        let mut left = false;
+        let mut seen = HashSet::new();
+        while seen.insert(at) {
+            let source = if let Some(&id) = self.at.get(&at) {
+                let state = &self.nodes[id as usize].state;
+                if state.theoretical == 0.0 || left && known.contains(&at) {
+                    return left;
+                }
+                state.source
+            } else if let Some(source) = self.away.get(&at) {
+                left = true;
+                if source.is_none() {
+                    return true;
+                }
+                *source
+            } else {
+                return left && self.is_column_loaded(at[0] >> 4, at[2] >> 4);
+            };
+            let Some(source) = source else {
+                return false;
+            };
+            at = source;
+        }
+        left
+    }
+
+    /// What `id` turns by, as far as it is loaded.
+    fn turned_by(&self, id: u32) -> HashSet<[i32; 3]> {
+        let mut by = HashSet::new();
+        let mut next = Some(id);
+        while let Some(id) = next {
+            let n = &self.nodes[id as usize];
+            next = if by.insert(n.pos) {
+                self.resolve_source(n.state.source)
+            } else {
+                None
+            };
+        }
+        by
+    }
+
+    /// Whether what `id` turns by goes back to a column that isn't loaded.
+    fn waits_for_column(&self, mut id: u32) -> bool {
+        let mut seen = HashSet::new();
+        while seen.insert(id) {
+            let Some(at) = self.nodes[id as usize].state.source else {
+                return false;
+            };
+            match self.resolve_source(Some(at)) {
+                Some(source) => id = source,
+                None => return !self.is_column_loaded(at[0] >> 4, at[2] >> 4),
             }
-            return;
-        };
-        let s = &self.nodes[source as usize];
-        if !s.live || s.load_origin != LoadOrigin::Saved {
-            return;
         }
-        let each_other = s.state.source == Some(n.pos) && self.generator_gone(n.state.net);
-        if each_other || s.state.theoretical == 0.0 && !s.state.saved_waiting {
-            self.propagate_missing_source(id, events);
-        }
-        if each_other {
-            self.propagate_missing_source(source, events);
-        }
+        false
     }
 
     /// Whether nothing generates where network `net` started, in a loaded column.
     fn generator_gone(&self, net: Option<i64>) -> bool {
         let Some(at) = net.map(network_pos) else {
-            return true;
+            return false;
         };
         match self.resolve_source(Some(at)) {
             Some(g) => self.nodes[g as usize].part.generated == 0.0,
@@ -450,9 +716,7 @@ impl Kinetics {
 
     /// RotationPropagator.propagateNewSource. Explicit frames preserve Java's recursive order.
     pub(super) fn propagate_new_source(&mut self, start: u32, events: &mut Vec<Event>) {
-        if !self.came.is_empty() {
-            self.join_moments(events);
-        }
+        self.join_came(false);
         let mut stack = vec![(start, self.get_connected_neighbours(start), 0usize)];
         while let Some((id, neighbours, next)) = stack.last_mut() {
             if *next == neighbours.len() {
@@ -467,6 +731,20 @@ impl Kinetics {
             let new = self.get_conveyed_speed(cur, m);
             let opposite = self.get_conveyed_speed(m, cur);
             if new == 0.0 && opposite == 0.0 {
+                continue;
+            }
+            // `m` was read while `cur` waited to attach.
+            if self.of_other_moments(cur, m) {
+                self.follow_source(cur, m);
+                continue;
+            }
+            if current != 0.0
+                && other != 0.0
+                && (new - other).abs() > 1e-4
+                && let Some(late) = self.out_of_date(cur, m)
+            {
+                self.let_go_of_claim(late);
+                *next -= 1;
                 continue;
             }
             if new.abs() > MAX_SPEED
@@ -521,6 +799,59 @@ impl Kinetics {
                 self.set_source(m, cur);
             }
             stack.push((m, self.get_connected_neighbours(m), 0));
+        }
+    }
+
+    pub(super) fn join_came(&mut self, ticking: bool) {
+        if !self.came.is_empty() {
+            self.join_moments(ticking);
+        }
+    }
+
+    /// The part `id` leaves with its column: what turns by it in others is held against it when
+    /// that comes back.
+    pub(super) fn await_return(&mut self, id: u32) {
+        let state = &self.nodes[id as usize].state;
+        if state.source.is_some() || state.theoretical == 0.0 {
+            self.away.insert(self.nodes[id as usize].pos, state.source);
+        }
+        if !self.reaches_other_columns(id) {
+            return;
+        }
+        let pos = self.nodes[id as usize].pos;
+        for m in self.potential_neighbours(id) {
+            let n = &self.nodes[m as usize];
+            if n.live && n.state.source == Some(pos) && column(n.pos) != column(pos) {
+                let awaiting = self.awaiting.entry(column(pos)).or_default();
+                awaiting.insert(n.pos);
+            }
+        }
+    }
+
+    /// The part `id` went. What turns by it in a column that isn't loaded finds it gone, also when
+    /// its own column has left by then.
+    pub(super) fn gone_for_away(&mut self, id: u32) {
+        if self.away.is_empty() {
+            return;
+        }
+        let n = &self.nodes[id as usize];
+        let claims = |p: &[i32; 3]| self.away.get(p) == Some(&Some(n.pos));
+        let far = self.far.get(&n.pos).into_iter().flatten();
+        if neighbour_offsets(&n.part).any(|o| claims(&add(n.pos, o)))
+            || far.copied().any(|p| claims(&p))
+        {
+            self.away.insert(n.pos, None);
+        }
+    }
+
+    /// Column `at` has come, or a part of it: what waited for it is held against it.
+    pub(super) fn came_back(&mut self, at: (i32, i32)) {
+        if !self.awaiting.is_empty()
+            && let Some(waited) = self.awaiting.remove(&at)
+        {
+            let waited = waited.iter().filter_map(|pos| self.at.get(pos));
+            let waited = waited.map(|&id| (id, self.nodes[id as usize].stamp));
+            self.came.extend(waited);
         }
     }
 
@@ -597,6 +928,7 @@ impl Kinetics {
                 return;
             }
             self.handle_removed(id, events);
+            self.leave_network_of(id);
             self.set_speed(id, 0.0);
             self.set_network(id, None);
         } else if prev == 0.0 {
@@ -621,4 +953,8 @@ impl Kinetics {
             self.attach_kinetics(id, events);
         }
     }
+}
+
+pub(super) fn column(pos: [i32; 3]) -> (i32, i32) {
+    (pos[0] >> 4, pos[2] >> 4)
 }

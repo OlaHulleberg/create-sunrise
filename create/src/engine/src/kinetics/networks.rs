@@ -34,8 +34,27 @@ pub(super) struct KineticNetwork {
     unloaded_capacity: f32,
     unloaded_stress: f32,
     unloaded_members: u32,
+    /// The shares of members that left with their columns since the totals were last added up, none
+    /// for one that is back and has not joined yet.
+    gone_stress: HashMap<[i32; 3], Option<f32>>,
+    gone_capacity: HashMap<[i32; 3], Option<f32>>,
+    /// What left before the figures were read ([`KineticNetwork::leave_unread`]).
+    left: (f32, f32, u32),
+    /// Its members may show other figures than its own: the next update tells them all.
+    untold: bool,
 }
 impl KineticNetwork {
+    /// A member that has not joined yet and won't as it was saved: its share isn't unloaded.
+    pub(super) fn leave_unread(&mut self, pos: [i32; 3], capacity: f32, stress: f32) {
+        if self.initialized {
+            self.returns(pos, capacity, stress);
+        } else {
+            self.left.0 += capacity;
+            self.left.1 += stress;
+            self.left.2 += 1;
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn unloaded_count(&self) -> u32 {
         self.unloaded_members
@@ -53,9 +72,10 @@ impl KineticNetwork {
             return Vec::new();
         }
         self.initialized = true;
-        self.unloaded_capacity = capacity;
-        self.unloaded_stress = stress;
-        self.unloaded_members = size;
+        let left = std::mem::take(&mut self.left);
+        self.unloaded_capacity = (capacity - left.0).max(0.0);
+        self.unloaded_stress = (stress - left.1).max(0.0);
+        self.unloaded_members = size.saturating_sub(left.2);
         // initFromTE invokes updateStress then updateCapacity, including members
         // admitted before the first loaded entity initializes this network.
         let mut syncs = Vec::new();
@@ -80,13 +100,8 @@ impl KineticNetwork {
             self.add(id, nodes);
             return;
         }
-        if n.part.generated != 0.0 {
-            self.unloaded_capacity =
-                (self.unloaded_capacity - last_capacity * n.part.generated.abs()).max(0.0);
-        }
-        self.unloaded_stress =
-            (self.unloaded_stress - last_stress * n.state.theoretical.abs()).max(0.0);
-        self.unloaded_members = self.unloaded_members.saturating_sub(1);
+        let capacity = last_capacity * n.part.generated.abs();
+        self.returns(n.pos, capacity, last_stress * n.state.theoretical.abs());
         self.add(id, nodes);
     }
     /// KineticNetwork.add enrolls an entity; only a new member receives the initial
@@ -131,6 +146,41 @@ impl KineticNetwork {
         }
         true
     }
+    /// A member leaves with its column. Create forgets it when it next adds up; here it then counts
+    /// as unloaded.
+    fn unload(&mut self, id: u32, nodes: &[Node]) {
+        let n = &nodes[id as usize];
+        let entity = Entity(n.entity);
+        if let Some(member) = self.members.get(&entity).filter(|m| m.node == id) {
+            let stress = member.stress * n.state.theoretical.abs();
+            self.gone_stress.insert(n.pos, Some(stress));
+        }
+        if let Some(source) = self.sources.get(&entity).filter(|m| m.node == id) {
+            let capacity = source.stress * n.part.generated.abs();
+            self.gone_capacity.insert(n.pos, Some(capacity));
+        }
+        if n.state.unread {
+            // Read, but it never joined.
+            if let Some(stress) = self.gone_stress.get_mut(&n.pos) {
+                *stress = Some(n.state.last_stress * n.state.theoretical.abs());
+            }
+            if let Some(capacity) = self.gone_capacity.get_mut(&n.pos) {
+                *capacity = Some(n.state.last_capacity * n.part.generated.abs());
+            }
+        }
+    }
+
+    /// The share of the part at `pos` isn't unloaded any more.
+    fn returns(&mut self, pos: [i32; 3], capacity: f32, stress: f32) {
+        if self.gone_capacity.remove(&pos).is_none() {
+            self.unloaded_capacity = (self.unloaded_capacity - capacity).max(0.0);
+        }
+        if self.gone_stress.remove(&pos).is_none() {
+            self.unloaded_stress = (self.unloaded_stress - stress).max(0.0);
+            self.unloaded_members = self.unloaded_members.saturating_sub(1);
+        }
+    }
+
     pub(super) fn update_capacity_for(&mut self, id: u32, capacity: f32, nodes: &[Node]) {
         self.sources.insert(
             Entity(nodes[id as usize].entity),
@@ -151,6 +201,9 @@ impl KineticNetwork {
         // KineticNetwork.calculateCapacity prunes sources independently of members.
         self.sources
             .retain(|entity, source| source.live(nodes, entity));
+        for (_, capacity) in self.gone_capacity.extract_if(|_, c| c.is_some()) {
+            self.unloaded_capacity += capacity.unwrap_or_default();
+        }
         self.capacity_now(nodes)
     }
     /// KineticNetwork.calculateCapacity, summed over the sources still in the level.
@@ -161,11 +214,16 @@ impl KineticNetwork {
             .map(|(_, source)| source.stress * nodes[source.node as usize].part.generated.abs())
             .sum::<f32>()
             + self.unloaded_capacity
+            + self.gone_capacity.values().flatten().sum::<f32>()
     }
     fn calculate_stress(&mut self, nodes: &[Node]) -> f32 {
         // Java compares the world block entity with the retained object reference.
         self.members
             .retain(|entity, member| member.live(nodes, entity));
+        for (_, stress) in self.gone_stress.extract_if(|_, s| s.is_some()) {
+            self.unloaded_stress += stress.unwrap_or_default();
+            self.unloaded_members += 1;
+        }
         self.stress_now(nodes)
     }
     /// KineticNetwork.calculateStress, summed over the members still in the level.
@@ -176,6 +234,7 @@ impl KineticNetwork {
             .map(|(_, member)| member.stress * nodes[member.node as usize].state.theoretical.abs())
             .sum::<f32>()
             + self.unloaded_stress
+            + self.gone_stress.values().flatten().sum::<f32>()
     }
     /// KineticNetwork.updateCapacity recalculates and syncs capacity changes immediately.
     pub(super) fn update_capacity(&mut self, nodes: &[Node]) -> Option<NetworkSync> {
@@ -199,7 +258,8 @@ impl KineticNetwork {
     pub(super) fn update_network(&mut self, nodes: &[Node]) -> Option<NetworkSync> {
         let stress = self.calculate_stress(nodes);
         let capacity = self.calculate_capacity(nodes);
-        if stress == self.stress && capacity == self.capacity {
+        let untold = std::mem::take(&mut self.untold);
+        if stress == self.stress && capacity == self.capacity && !untold {
             return None;
         }
         self.stress = stress;
@@ -263,12 +323,55 @@ impl TorquePropagator {
     }
 
     pub(super) fn mark_dirty(&mut self, net: Option<i64>, nodes: &mut [Node]) {
-        if let Some((&entity, member)) = net
-            .and_then(|n| self.networks.get(&n))
-            .and_then(|n| n.members.iter().next())
-            && member.live(nodes, &entity)
-        {
+        // Java marks whichever comes first, one of an unloaded column too, and then nobody looks.
+        let first = net.and_then(|n| {
+            let members = &self.networks.get(&n)?.members;
+            members.iter().find(|(entity, m)| m.live(nodes, entity))
+        });
+        if let Some((&entity, member)) = first {
             self.dirty.insert((member.node, entity));
+        }
+    }
+
+    /// Network `id` adds up its totals again and tells all of its members.
+    pub(super) fn recount(&mut self, id: i64, nodes: &mut [Node]) {
+        if let Some(n) = self.networks.get_mut(&id) {
+            n.untold = true;
+        }
+        self.mark_dirty(Some(id), nodes);
+    }
+
+    pub(super) fn is_untold(&self, id: i64, nodes: &[Node]) -> bool {
+        self.networks.get(&id).is_some_and(|n| n.untold) && self.runs(id, nodes)
+    }
+
+    pub(super) fn knows(&self, id: i64) -> bool {
+        self.networks.contains_key(&id)
+    }
+
+    /// Whether network `id` has members here.
+    pub(super) fn runs(&self, id: i64, nodes: &[Node]) -> bool {
+        self.members(Some(id), nodes).next().is_some()
+    }
+
+    /// Whether network `id` counts parts that aren't loaded.
+    pub(super) fn has_unloaded(&self, id: i64) -> bool {
+        self.networks.get(&id).is_some_and(|n| {
+            n.unloaded_members != 0
+                || n.unloaded_stress != 0.0
+                || n.unloaded_capacity != 0.0
+                || !n.gone_stress.is_empty()
+                || !n.gone_capacity.is_empty()
+        })
+    }
+
+    /// All of network `id` is loaded: its members are all it has.
+    pub(super) fn all_loaded(&mut self, id: i64) {
+        if let Some(n) = self.networks.get_mut(&id) {
+            (n.unloaded_stress, n.unloaded_capacity) = (0.0, 0.0);
+            n.unloaded_members = 0;
+            n.gone_stress.clear();
+            n.gone_capacity.clear();
         }
     }
 
@@ -288,22 +391,17 @@ impl TorquePropagator {
             }
         }
     }
-    /// What isn't loaded of network `id` is what is missing here from figures of another moment.
-    pub(super) fn rebase(
-        &mut self,
-        id: Option<i64>,
-        stress: f32,
-        capacity: f32,
-        size: u32,
-        nodes: &[Node],
-    ) {
-        let Some(n) = id.and_then(|id| self.networks.get_mut(&id)) else {
-            return;
-        };
-        (n.unloaded_stress, n.unloaded_capacity) = (0.0, 0.0);
-        n.unloaded_stress = (stress - n.stress_now(nodes)).max(0.0);
-        n.unloaded_capacity = (capacity - n.capacity_now(nodes)).max(0.0);
-        n.unloaded_members = size.saturating_sub(n.members.len() as u32);
+    /// The part at `pos` was read: until it joins, it counts for nothing.
+    pub(super) fn back(&mut self, net: Option<i64>, pos: [i32; 3]) {
+        if let Some(n) = net.and_then(|net| self.networks.get_mut(&net)) {
+            n.gone_stress.get_mut(&pos).map(Option::take);
+            n.gone_capacity.get_mut(&pos).map(Option::take);
+        }
+    }
+    pub(super) fn unload(&mut self, net: Option<i64>, id: u32, nodes: &[Node]) {
+        if let Some(n) = net.and_then(|net| self.networks.get_mut(&net)) {
+            n.unload(id, nodes);
+        }
     }
     pub(super) fn update_network(
         &mut self,
@@ -325,6 +423,11 @@ impl TorquePropagator {
                     .filter(|(entity, m)| m.live(nodes, entity))
                     .map(|(_, m)| m.node)
             })
+    }
+    pub(super) fn is_member(&self, net: Option<i64>, id: u32, nodes: &[Node]) -> bool {
+        let network = net.and_then(|net| self.networks.get(&net));
+        let member = network.and_then(|n| n.members.get(&Entity(nodes[id as usize].entity)));
+        member.is_some_and(|m| m.node == id && nodes[id as usize].live)
     }
     pub(super) fn figures(&self, id: Option<i64>) -> (f32, f32, u32) {
         id.and_then(|id| self.networks.get(&id))
