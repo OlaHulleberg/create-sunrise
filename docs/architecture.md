@@ -145,6 +145,14 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    line. The engine then takes the speed of the side its source is on (`join_moments` in
    `engine/src/kinetics/propagation.rs`), and stress, the speed limit and other motors on it count as after any change. Create's rules, which break a part, hold between parts of one moment. A
    kinetic part that goes before the engine has read its column tells its neighbours over the border too (`gone_unread`).
+   A line can also change with no crash while a part of it is unloaded. As a column goes, the engine notes what turned its
+   parts and what stress and capacity they gave (`await_return`, `networks::unload`), and counts that share until the column
+   is back. Parts that come back turning, with a source that stands or no longer turns them, are let go (`let_go`), all of
+   them in the tick their columns are read, before anything takes a speed from them; so are parts that only turn each other
+   in a ring. This is where the port leaves Create: there each reloaded part keeps its saved speed and turns the stopped
+   line again, and an unloaded part's stress is forgotten at the next count. What a column was driven by is only known
+   while the world is open. After a restart the saved sources and speeds alone decide.
+   A speed over the limit isn't handed on: the part that would give it attaches again and breaks by Create's rule.
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, and the whole log goes in it: the train with its cargo, and the cells it took or gave
    back with what they hold, are on disk in one write or not at all. Of that log and `structures.nbt` the later one counts (each

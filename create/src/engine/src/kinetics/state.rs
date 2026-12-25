@@ -49,6 +49,9 @@ pub(super) struct KineticState {
     pub(super) update_speed: bool,
     /// Saved with `NeedsSpeedUpdate`: cleared, it was to attach again on its next tick.
     pub(super) saved_waiting: bool,
+    /// Read and not ticked yet: its network's figures still count it as it was saved.
+    pub(super) unread: bool,
+    pub(super) saved_at_rest: bool,
     /// `KineticBlockEntity.validationCountdown` ran out: the entity's next tick validates.
     pub(super) validate_pending: bool,
     pub(super) source: Option<[i32; 3]>,
@@ -74,6 +77,8 @@ impl Default for KineticState {
             lifecycle: Lifecycle::New,
             update_speed: true,
             saved_waiting: false,
+            unread: false,
+            saved_at_rest: false,
             validate_pending: false,
             source: None,
             reactivate_source: false,
