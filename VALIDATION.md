@@ -42,11 +42,21 @@ trains 19.1 and 19.6 ms against 17.4 and 16.9.
 
 Checking a schedule edit with every unknown part in another place: 1,000 parts 339 ms on main and 2 ms here, 2,500 parts 2.1 s and 6 ms; with nothing moved both take under 5 ms.
 
-Not played: the arrival tune and the train's loops by ear (tests only), a ring of cross signals, trains through portals,
+**Review**, survival, seven trains (four in a yard whose platforms end about 2 blocks before a signal, one through a portal and back, two with
+cargo), the same in both modes: on main yard trains made 2, 10, 0 and 0 trips in ten minutes (server 0, 10, 0, 0) and one stood all 600 s; on this
+branch one stood 231 s in 21 minutes, as a train at a platform still lost its place. Cured: 6, 5, 5 and 5 trips in ten minutes, 116 s at
+most. No collision, no train lost, all back on schedule after `kill -9` and a normal close. One world went main, branch, main and so on five times
+and kept all trains and schedules. Also cured: an entry changed to "Travel to Station" had no condition and would be waited at for ever
+(played); a loaded train off the track held the sections it had been given (by a test only).
+
+400 trains that start waiting at cross signals in one tick look for another way together: 55 to 67 ms in that tick (engine, main 1 to 5), 100 trains
+about 5 ms. Small rings and meshes of two-way track still lock up about as often as on main.
+
+Not played: the arrival tune and the train's loops by ear (tests only), a ring of cross signals, a world made by 0.2.8 or 0.2.9,
 railways of 100 and 400 trains in a real world. The fuzzer has no trains; it was not run against a server.
 
-Checks on the final code, on top of #1453 (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1949 + 9, engine
-2220 + 1, data 77, fuzz 173 + 1. The game was played before that rebase. Nineteen faults were put in one at a time; each fails a test.
+Checks before the review's cures (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1949 + 9, engine
+2220 + 1, data 77, fuzz 173 + 1; run again on the final code. The game was played before that rebase. Nineteen faults were put in one at a time; each fails a test.
 
 ## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
 
