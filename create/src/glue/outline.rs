@@ -2,10 +2,11 @@
 
 use super::pipelines::{self, Textured};
 use crate::platform::{
-    ClientHost, PipelineQuad, PrepareRenderBuffersEvent, SubmitCustomGeometryEvent, WorldDepth,
-    WorldQuad,
+    BlockShapeKind, ClientHost, PipelineQuad, PrepareRenderBuffersEvent, SubmitCustomGeometryEvent,
+    WorldDepth, WorldQuad,
 };
-use create_engine::outline::{self, Cluster, Corners};
+use create_engine::outline::{self, Cluster, Corners, Outliner};
+use std::hash::Hash;
 
 fn argb(rgb: u32, alpha: f32) -> u32 {
     (((alpha.clamp(0.0, 1.0) * 255.0) as u32) << 24) | (rgb & 0xFF_FFFF)
@@ -31,6 +32,14 @@ pub fn cluster_faces(
         .map(|&(p, d)| PipelineQuad::new(outline::face(p, d), outline::FACE_UV, argb(rgb, alpha)))
         .collect();
     let _ = event.draw.pipeline_quads(pipeline, &quads);
+}
+
+/// The box round the shape of the block at `pos` (`shape.bounds().move(pos)`), while it has one.
+pub fn block_bounds(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Corners> {
+    let level = host.level(host.dimension())?;
+    let state = level.block_state(host, pos)?;
+    let shape = super::block_shape(level, host, state, pos, BlockShapeKind::Outline)?;
+    create_engine::controller::bounds(&shape, pos)
 }
 
 /// The lines of a frame's outlines.
@@ -59,6 +68,19 @@ impl Lines {
     pub fn boxed(&mut self, bb: Corners, camera: [f64; 3], width: f64, rgb: u32, alpha: f32) {
         for line in outline::box_edges(bb, camera, width * f64::from(alpha)) {
             self.cuboid(line, argb(rgb, alpha));
+        }
+    }
+
+    /// `AABBOutline`s of `boxes` as they fade out, `width` blocks thick.
+    pub fn outliner<K: Eq + Hash>(
+        &mut self,
+        boxes: &Outliner<K, Corners>,
+        event: &PrepareRenderBuffersEvent<'_>,
+        width: f64,
+        rgb: u32,
+    ) {
+        for (bb, alpha) in boxes.drawn(event.view.partial_tick) {
+            self.boxed(*bb, event.view.camera.position, width, rgb, alpha);
         }
     }
 

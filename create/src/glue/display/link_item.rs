@@ -8,12 +8,15 @@ use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
+use crate::glue::outline::{Lines, block_bounds};
 use crate::platform::{
-    Compound, Hand, HostSide, InteractionResult, ItemPart, ItemStack, OnBlockPlacedByEvent,
-    PlayerRef, Registrar, RightClickBlockEvent, ServerHost, Tag, TriState, UseOnEvent,
+    ClientHost, Compound, Hand, Host, HostSide, InteractionResult, ItemPart, ItemStack,
+    OnBlockPlacedByEvent, PlayerRef, PrepareRenderBuffersEvent, Registrar, RightClickBlockEvent,
+    ServerHost, Tag, TriState, UseOnEvent,
 };
+use create_engine::outline::{Corners, Outliner};
 use create_engine::pos::closer_than;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const DATA: &str = "create:click_to_link_data";
 /// `AllConfigs.server().logistics.displayLinkRange`.
@@ -76,6 +79,54 @@ thread_local! {
 
 pub(super) fn forget() {
     PLACING.with_borrow_mut(Vec::clear);
+}
+
+/// The selected target last outlined, and its box as it was when first shown (`lastShownPos`,
+/// `lastShownAABB`).
+type Shown = ([i32; 3], Corners);
+
+thread_local! {
+    static SHOWN: Cell<Option<Shown>> = const { Cell::new(None) };
+    static OUTLINE: RefCell<Outliner<(), Corners>> = RefCell::default();
+}
+
+pub(super) fn client_forget() {
+    SHOWN.take();
+    OUTLINE.take();
+}
+
+/// `ClickToLinkBlockItem.clientTick`: the target selected with the link in the main hand stays
+/// outlined, in the level it is in.
+pub(super) fn client_tick(host: &dyn ClientHost) {
+    let target = || {
+        let stack = items::held(host, host.local_player()?, Hand::Main)?;
+        let (pos, dimension) = selection(&stack).filter(|_| is_link(host, &stack))?;
+        let shown = SHOWN.get().filter(|s| s.0 == pos);
+        if host.dimension() != dimension {
+            return None;
+        }
+        shown.or_else(|| Some((pos, block_bounds(host, pos)?)))
+    };
+    let shown = target();
+    if shown.is_some() {
+        SHOWN.set(shown);
+    }
+    OUTLINE.with_borrow_mut(|o| {
+        if let Some((_, bb)) = shown {
+            o.show((), bb, 1);
+        }
+        o.tick();
+    });
+}
+
+pub(super) fn prepare_render_buffers(event: &mut PrepareRenderBuffersEvent<'_>) {
+    let mut lines = Lines::default();
+    OUTLINE.with_borrow(|o| lines.outliner(o, event, 1.0 / 16.0, 0xFF_CB74));
+    lines.prepare(event);
+}
+
+fn is_link(host: &dyn Host, stack: &ItemStack) -> bool {
+    stack.item().name(host) == "create:display_link"
 }
 
 /// `ClickToLinkBlockItem.linkableItemAlwaysPlacesWhenUsed`: with the link item in hand, the

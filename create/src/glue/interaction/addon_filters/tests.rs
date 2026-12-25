@@ -361,11 +361,11 @@ fn a_client_sees_the_slot() {
 
         let exact = Settings { row: 1, value: 9 };
         assert_eq!(client_board(&client, AT), Some((exact, 16)));
-        use crate::glue::logistics::amount::client_tip;
-        let tip = client_tip(&client, AT);
-        assert_eq!((tip.len(), &*tip[0]), (3, "Filter"));
-        let tip = client_tip(&client, tank);
-        assert_eq!((tip.len(), &*tip[0]), (2, "Fluid Filter"));
+        let label = |at| client_slot(&client, at, Dir::South).unwrap().1;
+        assert_eq!(
+            (label(AT).as_str(), label(tank).as_str()),
+            ("Filter", "Fluid Filter")
+        );
         let hovered = super::super::board::hovered_box(&client).unwrap();
         assert_eq!((hovered.0, hovered.1.len()), (AT, 3));
 

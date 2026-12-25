@@ -13,7 +13,7 @@ use create_engine::kinetics::Dir;
 pub const TYPE: &str = "create:item_hatch";
 
 /// The key of the filter's stack in the hatch's block entity data (empty for none).
-pub(super) const FILTER: &str = "Filter";
+pub(crate) const FILTER: &str = "Filter";
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let kind = r

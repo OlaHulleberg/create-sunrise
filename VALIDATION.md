@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Super glue in the off hand, tagged wrenches, and Create's outlines and hints (branch `fix/wrench-and-glue`, #890, #920, #1183, #955, #891), in game on Dev `814d486`
+
+Glue in the off hand joins each block put down to the one clicked (`SuperGlueHandler`), and the glue shows Create's hints,
+outlines and slime (`contraptions/glue_client.rs`). The wrench switches rose quartz lamps, turns smart observers and
+threshold switches over the floor and ceiling, and splits and turns item vaults. An item with only the `c:tools/wrench` tag
+turns and takes Create's blocks (`WrenchEventHandler`). A sequenced gearshift leaves a click with another mod's kinetic
+block alone. Link frequencies, filter slots, girders and the display link's target are outlined as in Create.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | `sunrise-mod check`, fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (2033 tests and 9 doctests, 8 ignored) |
+| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2266 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (79) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| each fix taken back | the 24 new tests | each fails |
+
+In game in survival at 20 health, in single player and on a dedicated server with a joined client, `2aaa83ac` beside this
+branch. What a bearing takes along shows what is joined; items are counted on the server and the client.
+
+| Played | Main | This branch |
+| --- | --- | --- |
+| Glue in the off hand: one block, three in a row, torch, chest, one charge left, creative | nothing joined (a torch goes with its block anyway) | joined, one charge a block, none in creative; a second block after the last charge isn't; a stone beside it stays |
+| Slab, stairs, in grass, in water, falling sand | not played | slab, stairs, grass and water joined; sand falls, one charge gone |
+| Fence, wall, pane, trapdoor, gate, bars, ladder, lever, button (single player) | not played | joined, one charge each |
+| Two doors, a bed, a sunflower, a large fern, on the ground | placed whole, no glue used | placed whole, one charge each; server and client count the same |
+| A cow in the way; spawn protection (server) | not played; the client's count is one block short after spawn protection | nothing placed, used or joined; the client's count is short as on main |
+| Two players at one structure, clicking at once (server) | not played | both joined, one charge from each |
+| Left click with glue in hand, and with a stick | not played | the area is gone; with a stick it stays |
+| Lamp in a row; observer and switch from the side | nothing | that lamp alone; wall, floor, wall, ceiling, wall |
+| Vaults 1x3, 2x2x4 and 3x3x3, and one's end, wrenched four times and reloaded | stays joined | splits and joins again, every item there |
+| Vault with a funnel and a comparator at work, 26 turns and a reload | not played | nothing lost or doubled |
+| Create's, a registered, a tagged and a wrench known both ways, and a stick, on 16 blocks, turned and taken | the tagged one turns and takes nothing, a crafter and a deployer take it as an item | turned once, taken once; adventure and spawn protection: nothing |
+| A deployer holding Create's, a registered and a tagged wrench, or a stick, over a shaft (single player) | not played | each wrench turns it at the same pace, the stick doesn't |
+| Gearshift's shaft side with a test addon's kinetic block | the screen opens | the block is placed; its other sides, a barrel and a stick still open the screen |
+
+Screenshots were looked at beside the Java, main's only for the pipe: both link frequencies, 14 kinds of filter slot,
+girders, the linked controller's list of keys, the display link's box, glue's selection, area and slime; sneaking, in
+adventure, with something in each hand, and in German (link, observer, glue). Playing found two faults the tests had let
+through: slime at the joint wasn't drawn, and the client never picked out the area looked at, so a hit took no glue off.
+
+The branch was rebased onto `7108530e` after most of this; the glue, wrench and vault rows and the outlines were
+played again after it, some in one mode only. Not played: choosing a frogport's target with a tagged wrench, belts at a vault as it turns,
+taking blocks in adventure on a server, glue on a structure while it moves, other languages than German, and Create itself.
+
 ## Contraption actors stall, keep data, read block data, collect or drop items, use carried fluids and have an active area (branch `feat/addon-actor-context`), in game on Dev `814d486`
 
 `create::api::contraptions` gains `register_active_area(..)` (`MovementBehaviour.getActiveAreaOffset`), and

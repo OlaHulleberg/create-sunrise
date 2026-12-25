@@ -15,11 +15,11 @@ use super::super::states;
 use super::super::world::with_world;
 use super::{give_back, sneaking};
 use crate::platform::{
-    ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart, Registrar, ServerHost,
-    UseOnEvent,
+    ClientHost, Flow, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, Registrar,
+    RightClickBlockEvent, ServerHost, UseOnEvent,
 };
 use create_engine::Block;
-use create_engine::kinetics::Dir;
+use create_engine::kinetics::{Axis, Dir};
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,25 +94,91 @@ pub(super) struct Wrench;
 impl ItemPart for Wrench {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         match host {
-            HostSide::Server(host) => use_on(host, event),
-            HostSide::Client(host) => predict(host, event),
+            HostSide::Server(host) => use_on(host, &Use::of(event), true),
+            HostSide::Client(host) => predict(host, event.player, event.pos, true),
         }
     }
 }
 
+/// A wrench's use on a block.
+struct Use<'a> {
+    player: u128,
+    pos: [i32; 3],
+    face: [i32; 3],
+    point: [f64; 3],
+    stack: &'a ItemStack,
+}
+
+impl<'a> Use<'a> {
+    fn of(event: &UseOnEvent<'a>) -> Self {
+        Use {
+            player: event.player,
+            pos: event.pos,
+            face: event.face,
+            point: event.hit.point,
+            stack: event.stack,
+        }
+    }
+}
+
+/// Whether `stack` is a wrench where Create asks for the tag alone: `c:tools/wrench`, or one
+/// registered as a wrench.
+pub(crate) fn is_tagged(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
+    is_wrench_stack(host, Some(stack))
+        || crate::glue::packages::riding::in_item_tag(host, stack, "c:tools/wrench")
+}
+
+/// `WrenchEventHandler.useOwnWrenchLogicForCreateBlocks`: another mod's wrench, known by its tag
+/// alone, turns and takes Create's blocks before anything else hears the click.
+pub(super) fn tagged_click(host: &mut HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
+    let click = event.click;
+    let Some(stack) = click.stack else {
+        return Flow::Continue;
+    };
+    let answer = match host {
+        HostSide::Server(host) => {
+            if is_wrench_stack(&**host, Some(stack)) || !is_tagged(&**host, stack) {
+                return Flow::Continue;
+            }
+            let wrench = Use {
+                player: click.player,
+                pos: click.pos,
+                face: click.hit.face,
+                point: click.hit.point,
+                stack,
+            };
+            use_on(&mut **host, &wrench, false)
+        }
+        HostSide::Client(host) => {
+            if is_wrench_stack(&**host, Some(stack)) || !is_tagged(&**host, stack) {
+                return Flow::Continue;
+            }
+            predict(&mut **host, click.player, click.pos, false)
+        }
+    };
+    let Some(answer) = answer else {
+        return Flow::Continue;
+    };
+    *event.cancellation_result = answer;
+    Flow::Cancel
+}
+
 /// The client's answer, as the server's will be: `IWrenchable`'s `SUCCESS` on a Create block,
-/// for a player who may build.
-fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
-    let player = host.player(event.player)?;
+/// for a player who may build. `others`: blocks in `create:wrench_pickup` too.
+fn predict(
+    host: &mut dyn ClientHost,
+    player: u128,
+    pos: [i32; 3],
+    others: bool,
+) -> Option<InteractionResult> {
+    let player = host.player(player)?;
     if player.may_build(&*host) != Some(true) {
         return None;
     }
-    let state = host
-        .level(host.dimension())?
-        .block_state(&*host, event.pos)?;
+    let state = host.level(host.dimension())?.block_state(&*host, pos)?;
     let (block, _) = super::super::client_state(&*host, state)?;
     if !create_engine::wrench::wrenchable(block.name()) {
-        return (sneaking(&*host, player) && pickup(&*host, state))
+        return (others && sneaking(&*host, player) && pickup(&*host, state))
             .then_some(InteractionResult::Success);
     }
     let back = sneaking(&*host, player);
@@ -139,7 +205,8 @@ fn held_by_head(
     create_engine::wrench::held_by_head(block.name(), piston)
 }
 
-fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
+/// The use itself. `others`: a block in `create:wrench_pickup` is taken too.
+fn use_on(host: &mut dyn ServerHost, event: &Use<'_>, others: bool) -> Option<InteractionResult> {
     let player = crate::glue::player_of(&*host, event.player)?;
     // `if (player == null || !player.mayBuild()) return super.useOn(context)`.
     if player.may_build(&*host) != Some(true) {
@@ -157,7 +224,7 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     let Some(block) = block else {
         // `onItemUseOnOther`: any block in `create:wrench_pickup`, sneaking.
         let state = lv.block_state(pos)?;
-        if !back || !pickup(&*lv.host, state) {
+        if !others || !back || !pickup(&*lv.host, state) {
             return None;
         }
         remove(&mut lv, player, pos, event.stack);
@@ -165,7 +232,7 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     };
     let clicked = Dir::from_offset(event.face)?;
     for s in super::super::SUBSYSTEMS {
-        if s.wrench_used(&mut lv, player, pos, block, clicked, event.hit.point, back) {
+        if s.wrench_used(&mut lv, player, pos, block, clicked, event.point, back) {
             return Some(InteractionResult::Success);
         }
     }
@@ -222,6 +289,9 @@ fn wrenched(
         rotate_sound(lv, pos);
         if matches!(block, Block::RedstoneContact | Block::ElevatorContact) {
             crate::glue::contraptions::contact_wrenched(lv, pos);
+        }
+        if block == Block::RoseQuartzLamp {
+            crate::glue::redstone::lamp_wrenched(lv, pos);
         }
     }
     if let Some(facing) = facing {
@@ -377,12 +447,16 @@ fn turned(
     let facts = lv.host.block_states();
     // A `facing` that never points up is a horizontal one (HORIZONTAL_FACING).
     let horizontal = props.contains_key("facing") && state.with(&facts, "facing", "up").is_err();
-    let turned = if block == Block::MechanicalPump {
+    let turned = match block {
         // `PumpBlock.getRotatedBlockState`: a pump turns around, whichever face is clicked, and
         // so does another mod's pump acting as Create's (a class extending `PumpBlock`).
-        create_engine::wrench::reversed(&props)
-    } else {
-        create_engine::wrench::rotated(&props, horizontal, clicked)
+        Block::MechanicalPump => create_engine::wrench::reversed(&props),
+        Block::RoseQuartzLamp => create_engine::wrench::switched(&props),
+        Block::ItemVault => create_engine::wrench::turned_vault(&props, clicked),
+        Block::ContentObserver | Block::StockpileSwitch if clicked.axis() != Axis::Y => {
+            create_engine::wrench::directed(&props, clicked)
+        }
+        _ => create_engine::wrench::rotated(&props, horizontal, clicked),
     };
     if turned == props {
         return None;

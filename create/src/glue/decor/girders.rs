@@ -12,14 +12,17 @@
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, face_of, flag, prop, with, with_props};
-use crate::platform::{BlockKey, Registrar};
+use crate::glue::outline::Lines;
 use crate::platform::{
-    BlockPart, BlockShapeKind, BlockState, LevelHost, LevelTicksHost, SupportType, UpdateShapeEvent,
+    BlockKey, BlockPart, BlockShapeKind, BlockState, ClientHost, CrosshairTarget, Host, LevelHost,
+    LevelTicksHost, PrepareRenderBuffersEvent, Registrar, SupportType, UpdateShapeEvent,
 };
 use create_engine::Block;
 use create_engine::decor::{self, GirderFamily, GirderPiece, STOCK_GIRDERS, Side};
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::outline::{Corners, Outliner};
 use create_engine::parts::StateInfo;
+use std::cell::RefCell;
 use std::sync::RwLock;
 
 /// Another mod's girder family: its girder and girder encased shaft blocks, and the girder's
@@ -481,30 +484,93 @@ pub(super) fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], next: BlockState) 
     }
 }
 
+/// `GirderWrenchBehavior.getDirectionAndAction`: the girder at `pos`, which of its ends up or
+/// down a wrench on it at `point` changes, and whether the end of the girder beyond, one of its
+/// own family (`AllBlocks.METAL_GIRDER.has(other)`), changes too.
+fn wrenched(
+    host: &dyn Host,
+    state_at: &dyn Fn([i32; 3]) -> Option<BlockState>,
+    pos: [i32; 3],
+    point: [f64; 3],
+) -> Option<(decor::Girder, Dir, bool)> {
+    let girder = |p| {
+        let state = state_at(p)?;
+        let family = family_of(state.block())?;
+        let set = |k: &str| prop(host, state, k).as_deref() == Some("true");
+        let axis = match prop(host, state, "axis").as_deref() {
+            Some("x") => Axis::X,
+            Some("z") => Axis::Z,
+            _ => Axis::Y,
+        };
+        (family_block(family, false) == Some(state.block())).then(|| {
+            let girder = decor::Girder {
+                axis,
+                x: set("x"),
+                z: set("z"),
+                top: set("top"),
+                bottom: set("bottom"),
+            };
+            (family, girder)
+        })
+    };
+    let (family, g) = girder(pos)?;
+    let hit = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5);
+    let other = |d: Dir| {
+        let (f, o) = girder(add(pos, d))?;
+        decor::wrench_pairs(family, f).then_some((o.x, o.z))
+    };
+    let (side, pair) = decor::girder_wrench(&g, hit, other)?;
+    Some((g, side, pair))
+}
+
+thread_local! {
+    static OUTLINE: RefCell<Outliner<(), Corners>> = RefCell::default();
+}
+
+pub(super) fn client_forget() {
+    OUTLINE.take();
+}
+
+/// `GirderWrenchBehavior.tick`: with the wrench in the main hand, the end of the girder looked at
+/// that it would change is outlined, unless the player sneaks.
+pub(super) fn client_tick(host: &dyn ClientHost) {
+    let aimed = || {
+        let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
+            return None;
+        };
+        let player = host.local_player()?;
+        if !crate::glue::interaction::wrench_in_hand(host)
+            || crate::glue::items::sneaking(host, player)
+        {
+            return None;
+        }
+        let level = host.level(host.dimension())?;
+        let pos = [pos.x, pos.y, pos.z];
+        let state_at = |p| level.block_state(host, p);
+        let (_, side, pair) = wrenched(host, &state_at, pos, hit.point)?;
+        Some(decor::girder_wrench_box(pos, side, pair))
+    };
+    let shown = aimed();
+    OUTLINE.with_borrow_mut(|o| {
+        if let Some(bb) = shown {
+            o.show((), bb, 1);
+        }
+        o.tick();
+    });
+}
+
+pub(super) fn prepare_render_buffers(event: &mut PrepareRenderBuffersEvent<'_>) {
+    let mut lines = Lines::default();
+    OUTLINE.with_borrow(|o| lines.outliner(o, event, 1.0 / 32.0, 0x7F_7F7F));
+    lines.prepare(event);
+}
+
 /// `GirderWrenchBehavior.handleClick`: the wrench toggles the girder's top or bottom bracket on
 /// the side nearest the hit, and the girder beyond's opposite one when they pair
 /// (`setBlock(.., 2 | 16)`: no neighbour updates).
 pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], point: [f64; 3]) {
-    let Some(state) = lv.block_state(pos) else {
-        return;
-    };
-    let Some((_, info)) = block_of(lv.block(pos)) else {
-        return;
-    };
-    let host = &*lv.host;
-    let text = super::state_text(host, state);
-    let (_, own) = states::split(&text);
-    let props = |k: &str| own.iter().any(|(a, v)| *a == k && *v == "true");
-    let g = girder_of(&info, &props);
-    let family = family_of(state.block());
-    let hit = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5);
-    // `AllBlocks.METAL_GIRDER.has(other)`: only a girder of the clicked one's family pairs.
-    let paired = |p: [i32; 3]| {
-        let other = lv.block_state(p).and_then(|s| family_of(s.block()));
-        matches!((family, other), (Some(a), Some(b)) if decor::wrench_pairs(a, b))
-    };
-    let other = |d: Dir| side(lv, pos, d).girder.filter(|_| paired(add(pos, d)));
-    let Some((d, pair)) = decor::girder_wrench(&g, hit, other) else {
+    let state_at = |p| lv.block_state(p);
+    let Some((g, d, pair)) = wrenched(&*lv.host, &state_at, pos, point) else {
         return;
     };
     let mut g = g;
@@ -723,6 +789,7 @@ pub(crate) fn helper_target(
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::platform::prelude::PlayersHost as _;
 
     /// A beam along x, a cross, and a beam along z, of each family: the same properties.
     const STOCK: [&str; 3] = [
@@ -1215,6 +1282,47 @@ mod tests {
                         server.place(add(pos, Dir::North), board);
                         assert!(!side(&server.level(), pos, Dir::North).holds);
                     }
+                });
+            },
+        );
+    }
+
+    /// `GirderWrenchBehavior.tick`: only with the wrench in the main hand, and not sneaking.
+    #[test]
+    fn the_wrench_outlines_the_end_it_would_change() {
+        isolated_assembly(
+            "glue::decor::girders::tests::the_wrench_outlines_the_end_it_would_change",
+            || {
+                const POS: [i32; 3] = [0, 64, 0];
+                let (mut s, world) = TestServer::with_create(&[(STOCK[0], 0)], &["create:wrench"]);
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    crate::glue::deployer_clicks::place(&mut s, POS, STOCK[0]);
+                    let target = CrosshairTarget::Block {
+                        pos: crate::platform::BlockPos::new(0, 64, 0),
+                        state: s.state(STOCK[0]),
+                        hit: crate::platform::BlockHit::new([0.5, 64.9, 0.2], [0, 0, -1], false),
+                    };
+                    let player = s.player(PLAYER).unwrap();
+                    let wrench = s.stack("create:wrench", 1);
+                    let mut client = crate::glue::interaction::TestClient {
+                        server: s,
+                        player,
+                        head: None,
+                        main_hand: None,
+                        target: Some(target),
+                    };
+                    let shown = |c: &crate::glue::interaction::TestClient| {
+                        client_forget();
+                        client_tick(c);
+                        OUTLINE.with_borrow(|o| o.drawn(0.0).map(|(bb, _)| *bb).next())
+                    };
+                    assert_eq!(shown(&client), None);
+                    client.main_hand = Some(wrench);
+                    let end = decor::girder_wrench_box(POS, Dir::Up, false);
+                    assert_eq!(shown(&client), Some(end));
+                    client.server.sneaking = true;
+                    assert_eq!(shown(&client), None);
                 });
             },
         );

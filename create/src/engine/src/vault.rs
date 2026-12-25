@@ -83,6 +83,9 @@ impl Vaults {
     pub fn placed(&mut self, pos: [i32; 3], axis: Axis, large: bool) {
         if let Some(p) = self.parts.get_mut(&pos) {
             p.large = large;
+            if p.axis != axis {
+                self.turned(pos, axis);
+            }
             return;
         }
         let part = match self.saved.remove(&pos) {
@@ -101,6 +104,19 @@ impl Vaults {
             self.queue.push(pos);
         }
         self.parts.insert(pos, part);
+    }
+
+    /// `ItemVaultBlock.onWrenched` (`splitMulti`, `removeController`): the vault of the block at
+    /// `pos` splits, each looking for its vault again, that one along `axis`.
+    fn turned(&mut self, pos: [i32; 3], axis: Axis) {
+        self.split(pos, None);
+        let Some(p) = self.parts.get_mut(&pos) else {
+            return;
+        };
+        p.axis = axis;
+        if !p.dirty {
+            self.remove_controller(pos);
+        }
     }
 
     /// `ItemVaultBlockEntity.read`: a placed block takes the saved `Controller`, `Size`, `Length`
@@ -535,6 +551,26 @@ mod tests {
         assert!(!v.parts.contains_key(&q));
         v.placed(q, Axis::X, false);
         assert_eq!(v.parts[&q].controller, Some([1, 64, 0]));
+    }
+
+    #[test]
+    fn a_turned_block_leaves_its_vault() {
+        let mut vaults = Vaults::default();
+        for x in 0..3 {
+            vaults.types.insert([x, 64, 0], 0);
+            vaults.placed([x, 64, 0], Axis::X, false);
+        }
+        vaults.tick();
+        assert_eq!(vaults.inventory([1, 64, 0]).unwrap().len(), 3);
+        vaults.placed([1, 64, 0], Axis::Z, false);
+        vaults.tick();
+        for x in 0..3 {
+            assert_eq!(vaults.inventory([x, 64, 0]), Some(vec![[x, 64, 0]]));
+        }
+        // Turned back, the three are one again.
+        vaults.placed([1, 64, 0], Axis::X, false);
+        vaults.tick();
+        assert_eq!(vaults.inventory([1, 64, 0]).unwrap().len(), 3);
     }
 
     #[test]

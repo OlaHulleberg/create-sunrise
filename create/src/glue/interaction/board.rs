@@ -127,7 +127,7 @@ pub(super) fn values_from_server(data: &[u8]) {
 }
 
 /// The value box under the crosshair, when the player may use it: its block and its hover tip
-/// (its board's title and "Click and hold to edit"; a logistics filter slot's own lines).
+/// (its board's title and "Click and hold to edit"; a filter or frequency slot's own lines).
 pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)> {
     let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
         return None;
@@ -146,17 +146,11 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
     {
         return Some((pos, vec![box_.entry.spec.label.clone(), hint()]));
     }
-    // `FilteringRenderer.tick`'s tip, with or without its amount board.
-    use crate::glue::logistics::amount;
-    if amount::client_filter_slot_hit(host, pos, hit.face, hit.point) {
-        return Some((pos, amount::client_tip(host, pos)));
+    if let Some(slot) = super::filter_slots::looked_at(host) {
+        return Some((slot.pos, slot.tip));
     }
-    let local = [0, 1, 2].map(|i| hit.point[i] - f64::from(pos[i]));
-    if crate::glue::stock::shop::client_price_hit(host, pos, local) {
-        let title = host
-            .translate("create.table_cloth.price_per_order")
-            .unwrap_or_else(|| board::TABLE_CLOTH.title.into());
-        return Some((pos, vec![title, hint()]));
+    if let Some(slot) = crate::glue::redstone::client::looked_at(host) {
+        return Some((pos, slot.tip(host)));
     }
     if !hits_value_box(host, pos, hit.face, hit.point) {
         return None;

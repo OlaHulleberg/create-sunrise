@@ -9,11 +9,12 @@ use super::ticks::CUCKOO_CHANNEL;
 use crate::glue::kept::{Kept, MAX_PLACES};
 use crate::glue::{client_state, kinetics, models, nearby, states};
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult,
-    ItemDisplayContext, ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
+    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, CrosshairTarget,
+    InteractionResult, ItemDisplayContext, ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
 };
 use create_engine::Block;
 use create_engine::cuckoo::{self, Animation};
+use create_engine::filter_box::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 use create_engine::steam::Face;
@@ -80,7 +81,7 @@ pub(super) fn forget_columns(columns: &nearby::Columns) {
 }
 
 /// The redstone channels, on the client.
-pub(super) fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+pub(crate) fn hear(channel: &str, data: &[u8]) -> bool {
     if channel == create_engine::link::CHANNEL {
         CLIENT.with_borrow_mut(|c| {
             for (pos, facing, key) in create_engine::link::decode(data) {
@@ -592,6 +593,77 @@ fn draw_clock_doors(
 /// The analog lever at `pos`'s state as its client last heard it.
 pub(super) fn lever_state(pos: [i32; 3]) -> Option<u8> {
     CLIENT.with_borrow(|c| c.levers.get(&pos).map(|l| l.0))
+}
+
+/// The frequency slot under the crosshair: its link, its value box, whether it is the first, and
+/// whether it has a frequency.
+pub(crate) struct Looked {
+    pub(crate) pos: [i32; 3],
+    pub(crate) pose: Pose,
+    first: bool,
+    pub(crate) filled: bool,
+}
+
+/// `LinkRenderer.tick`: the slot looked at of Create's link or an addon's.
+pub(crate) fn looked_at(host: &dyn ClientHost) -> Option<Looked> {
+    let Some(CrosshairTarget::Block { pos, state, hit }) = host.crosshair_target() else {
+        return None;
+    };
+    let pos = [pos.x, pos.y, pos.z];
+    let local = [0, 1, 2].map(|i| hit.point[i] - f64::from(pos[i]));
+    let (first, pose) = match client_state(host, state) {
+        Some((Block::RedstoneLink, info)) => {
+            let facing = info.facing?;
+            let first = create_engine::link::hit_slot(facing, local)?;
+            let pose = Pose {
+                at: create_engine::link::slot_offset(facing, first).map(|v| v as f32),
+                turn: [
+                    create_engine::link::slot_y_rot(facing),
+                    create_engine::link::slot_x_rot(facing),
+                    0.0,
+                ],
+                scale: 0.4975,
+            };
+            (first, pose)
+        }
+        Some(_) => return None,
+        None => super::addon_links::client_slot(host, pos, local)?,
+    };
+    let filled = link_key(pos).is_some_and(|k| {
+        !if first {
+            k.0.is_empty()
+        } else {
+            k.1.is_empty()
+        }
+    });
+    Some(Looked {
+        pos,
+        pose,
+        first,
+        filled,
+    })
+}
+
+impl Looked {
+    /// Its hover tip: which frequency, and how to set it.
+    pub(crate) fn tip(&self, host: &dyn ClientHost) -> Vec<String> {
+        use crate::glue::interaction::{CLICK_TO_REPLACE, CLICK_TO_SET};
+        let say = |(key, en): (&str, &str)| {
+            host.translate(&format!("create.{key}"))
+                .unwrap_or_else(|| en.to_owned())
+        };
+        let label = if self.first {
+            ("logistics.firstFrequency", "Frequency #1")
+        } else {
+            ("logistics.secondFrequency", "Frequency #2")
+        };
+        let how = if self.filled {
+            CLICK_TO_REPLACE
+        } else {
+            CLICK_TO_SET
+        };
+        vec![say(label), say(how)]
+    }
 }
 
 /// The redstone link frequencies at `pos` as its client last heard them.

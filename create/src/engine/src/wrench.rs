@@ -156,6 +156,58 @@ pub fn reversed(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     out
 }
 
+/// `RoseQuartzLampBlock.getRotatedBlockState`: the lamp clicked on or off (`powering`).
+pub fn switched(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = props.clone();
+    if let Some(lit) = out.get_mut("powering") {
+        *lit = (lit != "true").to_string();
+    }
+    out
+}
+
+/// `ItemVaultBlock`: clicked on its top or bottom the vault's `axis` turns, no longer `large`
+/// (`onWrenched`); its sides don't turn it, its `HORIZONTAL_AXIS` being no `AXIS`.
+pub fn turned_vault(props: &BTreeMap<String, String>, face: Dir) -> BTreeMap<String, String> {
+    let mut out = props.clone();
+    if face.axis() == Axis::Y
+        && let Some(a) = props.get("axis").and_then(|v| axis_of(v))
+    {
+        out.insert("axis".into(), axis_name(turn_axis(a, Axis::Y)).into());
+        out.insert("large".into(), "false".into());
+    }
+    out
+}
+
+/// `DirectedDirectionalBlock.getRotatedBlockState` for a click on the side `face`: what the block
+/// looks at (`target` down, up or along `facing`) turns about that face's axis, the other way
+/// about on a west or north face.
+pub fn directed(props: &BTreeMap<String, String>, face: Dir) -> BTreeMap<String, String> {
+    let facing = props.get("facing").and_then(|v| dir_of(v));
+    let at = match props.get("target").map(String::as_str) {
+        Some("ceiling") => Some(Dir::Up),
+        Some("floor") => Some(Dir::Down),
+        _ => facing,
+    };
+    let mut out = props.clone();
+    let Some(at) = at.filter(|_| props.contains_key("target")) else {
+        return out;
+    };
+    let mut next = clockwise(at, face.axis());
+    if !face.positive() {
+        next = next.opposite();
+    }
+    let target = match next {
+        Dir::Up => "ceiling",
+        Dir::Down => "floor",
+        _ => {
+            out.insert("facing".into(), dir_name(next).into());
+            "wall"
+        }
+    };
+    out.insert("target".into(), target.into());
+    out
+}
+
 /// `AbstractBogeyBlock.getRotatedBlockState`: a bogey becomes the next of `BOGEYS` (`name`
 /// without its namespace) whichever face is clicked, keeping `propertiesToCopy`.
 pub fn next_bogey(name: &str) -> Option<&'static str> {
@@ -261,6 +313,38 @@ mod tests {
             reversed(&p),
             props(&[("facing", "west"), ("waterlogged", "false")])
         );
+    }
+
+    #[test]
+    fn a_lamp_a_vault_and_an_observer_turn_their_own_way() {
+        let lamp = props(&[("powered", "true"), ("powering", "false")]);
+        let lit = switched(&lamp);
+        assert_eq!(lit, props(&[("powered", "true"), ("powering", "true")]));
+        assert_eq!(switched(&lit), lamp);
+
+        // The vault's `facing` is its template's.
+        let vault = props(&[("axis", "x"), ("facing", "north"), ("large", "true")]);
+        assert_eq!(
+            turned_vault(&vault, Dir::Down),
+            props(&[("axis", "z"), ("facing", "north"), ("large", "false")])
+        );
+        assert_eq!(turned_vault(&vault, Dir::East), vault);
+
+        // A click on a side away from what it looks at goes round that side's axis; a click on the
+        // axis itself turns it round on a north or west side alone.
+        let at = |target: &str, facing: &str| props(&[("facing", facing), ("target", target)]);
+        for (from, face, to) in [
+            (at("wall", "north"), Dir::East, at("floor", "north")),
+            (at("floor", "north"), Dir::East, at("wall", "south")),
+            (at("wall", "south"), Dir::East, at("ceiling", "south")),
+            (at("ceiling", "south"), Dir::East, at("wall", "north")),
+            (at("wall", "north"), Dir::West, at("ceiling", "north")),
+            (at("floor", "east"), Dir::South, at("wall", "west")),
+            (at("wall", "north"), Dir::South, at("wall", "north")),
+            (at("wall", "north"), Dir::North, at("wall", "south")),
+        ] {
+            assert_eq!(directed(&from, face), to, "{from:?} {face:?}");
+        }
     }
 
     fn props(kv: &[(&str, &str)]) -> BTreeMap<String, String> {

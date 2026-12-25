@@ -42,7 +42,7 @@ mod ticks;
 pub use analog::{Comparators, analog_touched};
 pub(crate) use detectors::{observed_fluids, observed_items, slot_stack};
 pub(crate) use parts::with_properties;
-pub(crate) use ticks::show_diode;
+pub(crate) use ticks::{lamp_wrenched, show_diode};
 
 use super::nearby;
 use super::server::ServerLevel;
@@ -353,8 +353,7 @@ impl Subsystem for Redstone {
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-        client::server_message(host, channel, data)
-            || switch_screen::server_message(host, channel, data)
+        client::hear(channel, data) || switch_screen::server_message(host, channel, data)
     }
 
     fn client_message(

@@ -272,43 +272,6 @@ pub(crate) fn client_filter_slot_hit(
         .is_some_and(|s| create_engine::board::hits_box(s, local))
 }
 
-/// The filter slot's hover tip (`FilteringRenderer.tick`): "Filter", how to set it, and with
-/// its amount board how to open it.
-pub(crate) fn client_tip(host: &dyn ClientHost, pos: [i32; 3]) -> Vec<String> {
-    let t = |key: &str, en: &str| host.translate(key).unwrap_or_else(|| en.to_owned());
-    let addon = addon_filters::client_label(host, pos);
-    let shown = || {
-        host
-        .level(host.dimension())
-        .and_then(|l| host.block_entity(l, pos))
-        .and_then(|e| e.data(host))
-        .is_some_and(|d| {
-            matches!(d.get(&super::FILTER_SHOWN.into()), Some(Tag::String(s)) if !s.to_string_lossy().is_empty())
-        })
-    };
-    let (label, filled) =
-        addon.unwrap_or_else(|| (t("create.logistics.filter", "Filter"), shown()));
-    let mut lines = vec![label];
-    lines.push(if filled {
-        t(
-            "create.logistics.filter.click_to_replace",
-            "Click with item to replace",
-        )
-    } else {
-        t(
-            "create.logistics.filter.click_to_set",
-            "Click with item to set",
-        )
-    });
-    if client_shown(host, pos).is_some() {
-        lines.push(t(
-            "create.logistics.filter.hold_to_set_amount",
-            "Click and hold for amount",
-        ));
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -26,14 +26,14 @@ use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::pipelines::Pose;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
-    BlockPart, BlockShapeKind, BlockState, ClientHost, Command, CommandArgumentValue,
-    CommandSource, Compound, Flow, Hand, Host, HostSide, HudMode, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, InteractionResult, ItemPart, ItemStack, LivingRef,
-    MovementInput, OnItemUseFirstEvent, PlayerRef, PlayerTickPostEvent, PrepareRenderBuffersEvent,
-    Registrar, RegistrationContext, RenderGuiPostEvent, ServerHost, SoundPlay, SoundSource,
-    SpecialModelBakeContext, SpecialModelCollector, SpecialModelContext, SpecialModelFactory,
-    SpecialModelGeometry, SpecialModelRenderer, SpecialModelRenderers, SpecialModelStack,
-    SpecialModelSubmitOptions, SpecialModelTints, Tag, Text, UseItemEvent, UseItemOnEvent,
+    BlockPart, BlockState, ClientHost, Command, CommandArgumentValue, CommandSource, Compound,
+    Flow, Hand, Host, HostSide, HudMode, InteractionKey, InteractionKeyMappingTriggeredEvent,
+    InteractionResult, ItemPart, ItemStack, LivingRef, MovementInput, OnItemUseFirstEvent,
+    PlayerRef, PlayerTickPostEvent, PrepareRenderBuffersEvent, Registrar, RegistrationContext,
+    RenderGuiPostEvent, ServerHost, SoundPlay, SoundSource, SpecialModelBakeContext,
+    SpecialModelCollector, SpecialModelContext, SpecialModelFactory, SpecialModelGeometry,
+    SpecialModelRenderer, SpecialModelRenderers, SpecialModelStack, SpecialModelSubmitOptions,
+    SpecialModelTints, Tag, Text, UseItemEvent, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
@@ -629,17 +629,7 @@ impl Subsystem for Controller {
         event: &mut PrepareRenderBuffersEvent<'_>,
     ) {
         let mut lines = Lines::default();
-        OUTLINE.with_borrow(|o| {
-            for (bb, alpha) in o.drawn(event.view.partial_tick) {
-                lines.boxed(
-                    *bb,
-                    event.view.camera.position,
-                    1.0 / 16.0,
-                    0xB7_3C2D,
-                    alpha,
-                );
-            }
-        });
+        OUTLINE.with_borrow(|o| lines.outliner(o, event, 1.0 / 16.0, 0xB7_3C2D));
         lines.prepare(event);
     }
 
@@ -825,18 +815,6 @@ fn state_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<BlockState> {
     host.level(host.dimension())?.block_state(host, pos)
 }
 
-/// The outline of the link at `pos`: its shape's bounds, while it has one.
-fn outline_link(host: &dyn ClientHost, pos: [i32; 3]) {
-    let boxes = host.level(host.dimension()).and_then(|level| {
-        let state = level.block_state(host, pos)?;
-        crate::glue::block_shape(level, host, state, pos, BlockShapeKind::Outline)
-    });
-    let Some(bounds) = boxes.and_then(|b| ct::bounds(&b, pos)) else {
-        return;
-    };
-    OUTLINE.with_borrow_mut(|o| o.show((), bounds, 1));
-}
-
 /// `LinkedControllerClientHandler.renderOverlay`: while a link waits for a button, a tooltip
 /// over the hotbar's left names the keys.
 fn prompt(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
@@ -911,7 +889,9 @@ fn client_tick(host: &mut dyn ClientHost) {
         }
     });
     if let Some(link) = binding {
-        outline_link(host, link);
+        if let Some(bounds) = crate::glue::outline::block_bounds(host, link) {
+            OUTLINE.with_borrow_mut(|o| o.show((), bounds, 1));
+        }
         if !is_link(host, link) {
             packets.retain(|p| !matches!(p, ToServer::Bind { .. }));
         }

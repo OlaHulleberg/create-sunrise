@@ -503,7 +503,20 @@ impl Subsystem for Decor {
         }
     }
 
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
+        girders::client_tick(host);
+    }
+
+    fn prepare_render_buffers(
+        &self,
+        _host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+    ) {
+        girders::prepare_render_buffers(event);
+    }
+
     fn client_reset(&self) {
+        girders::client_forget();
         doors::forget();
         bell::forget();
         bells::client_forget();
@@ -685,6 +698,7 @@ impl Subsystem for Decor {
 
 pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item, is_registered_bracket};
 pub(crate) use girders::add_family as add_girder_family;
+pub(crate) use hatch::FILTER as HATCH_FILTER;
 
 /// `ItemHatchBlockEntity.filtering`: the filter of the hatch at `pos`, if one.
 pub(crate) fn hatch_filter(dim: usize, pos: [i32; 3]) -> Option<create_engine::filter::Filter> {
