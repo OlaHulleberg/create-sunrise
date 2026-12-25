@@ -98,6 +98,7 @@ mod signal;
 mod station_draw;
 pub(super) mod station_map;
 mod station_screen;
+mod status;
 mod structure;
 mod structure_renderer;
 pub(crate) use structure_renderer::for_each_cart;

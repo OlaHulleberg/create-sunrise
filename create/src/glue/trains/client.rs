@@ -10,7 +10,7 @@ use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
 use create_engine::trains::{
     BogeySize, Clock, Course, Drawn, LocalRange, Motion, On, Part, Pose, Rolling, Stance, Way,
-    block_coord, has_room,
+    block_coord, derail_angle, derail_smoke, has_room,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -45,6 +45,8 @@ struct ClientTrain {
     course: Option<Course>,
     /// `hasSchedule`.
     scheduled: bool,
+    /// `Train.derailed`.
+    off_track: bool,
     /// Which carriages an actor holds (`isStalled`).
     stalled: Vec<bool>,
 }
@@ -115,6 +117,19 @@ pub fn rolling() -> Vec<(u32, Vec<Option<Rolling>>)> {
     (trains().iter())
         .map(|(id, t)| (*id, (0..t.cars_at.len()).map(|c| t.rolling(c)).collect()))
         .collect()
+}
+
+/// Where a puff of smoke comes from in this tick, for each carriage of a train off the track that
+/// has one.
+pub fn smoke(random: &mut dyn FnMut() -> f32) -> Vec<[f64; 3]> {
+    let mut puffs = Vec::new();
+    for (id, t) in trains().iter().filter(|(_, t)| t.off_track) {
+        for (c, car) in t.cars_at.iter().enumerate() {
+            let at = car.as_ref().map(|(drawn, _)| drawn.at(1.0).at);
+            puffs.extend(at.and_then(|at| derail_smoke(*id, c, at, random())));
+        }
+    }
+    puffs
 }
 
 /// The way a frame's train runs: `heading` turned and tilted as the frame is.
@@ -194,6 +209,7 @@ impl ClientTrain {
         self.wheels.resize(self.bogeys.len(), [0.0; 2]);
         self.shapes = m.shapes;
         self.scheduled = m.scheduled;
+        self.off_track = m.off_track;
     }
 
     /// Its course on the way it has, with its `bogeys` as its last message has them, each with
@@ -322,6 +338,7 @@ pub fn trains_from_server(d: &[u8]) {
             way_new: false,
             course: None,
             scheduled: m.scheduled,
+            off_track: m.off_track,
             stalled: Vec::new(),
         });
         t.cars = cars;
@@ -406,13 +423,22 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
     let ahead = forward(&frame);
     let backwards = (0..3).map(|i| per_tick[i] * ahead[i]).sum::<f64>() < 0.0;
     let (first, two) = *t.shapes.get(car)?;
+    let carriage_yaw = drawn.at(partial).yaw;
+    let stands = |i: usize, at: Stance| match t.off_track {
+        true => Stance {
+            yaw: carriage_yaw + derail_angle(train, i),
+            pitch: 0.0,
+            ..at
+        },
+        false => at,
+    };
     let bogey = |i: usize| {
         let (size, drawn) = t.bogeys.get(i)?.as_ref().filter(|_| t.shown[i])?;
         let [was, is] = *t.wheels.get(i)?;
         Some(Bogey {
             size: *size,
             model: t.kinds.get(i).and_then(|k| k.model),
-            frame: self::frame(&drawn.at(partial), t.heading),
+            frame: self::frame(&stands(i, drawn.at(partial)), t.heading),
             wheel: was + (is - was) * partial,
         })
     };
@@ -633,6 +659,7 @@ pub(in crate::glue) mod tests {
     fn train(tick: u32) -> ClientTrain {
         ClientTrain {
             scheduled: false,
+            off_track: false,
             stalled: Vec::new(),
             cars: Vec::new(),
             heading: [1, 0],
@@ -680,6 +707,7 @@ pub(in crate::glue) mod tests {
             spacing: Vec::new(),
             kinds: Vec::new(),
             scheduled: false,
+            off_track: false,
         });
         trains().insert(id, t);
     }
@@ -857,6 +885,7 @@ pub(in crate::glue) mod tests {
             spacing: Vec::new(),
             kinds: Vec::new(),
             scheduled: false,
+            off_track: false,
         });
         t.wheels[1] = [-10.0, -30.0];
         // Ten ticks on, at a block a tick, and halfway to the last.
@@ -877,6 +906,65 @@ pub(in crate::glue) mod tests {
         assert_eq!(trailing.size, BogeySize::Large);
         assert_eq!(trailing.frame.pivot, [16.5, 64.0, 0.0]);
         assert_eq!(trailing.wheel, -20.0);
+    }
+
+    #[test]
+    fn a_train_off_the_track_stands_on_askew_bogeys_and_smokes() {
+        let id = 0x00C0_FFED;
+        let pose = |x: f64, pitch: f32| Pose {
+            at: [x, 64.0, 0.0],
+            steps: along([1.0, 0.0, 0.0]),
+            yaw: 90.0,
+            pitch,
+        };
+        let stand = |off_track: bool| {
+            let mut t = train(100);
+            let bogey = |x| {
+                Some(BogeyPose {
+                    size: BogeySize::Large,
+                    pose: pose(x, 20.0),
+                    shown: true,
+                })
+            };
+            t.take(Motion {
+                id,
+                tick: 100,
+                heading: [1, 0],
+                cars: vec![Some(CarPose {
+                    pose: pose(10.0, 0.0),
+                    range: LocalRange::WHOLE,
+                    stalled: false,
+                })],
+                bogeys: vec![bogey(10.0), bogey(7.0)],
+                shapes: vec![(0, true)],
+                blocks: None,
+                spacing: Vec::new(),
+                kinds: Vec::new(),
+                scheduled: false,
+                off_track,
+            });
+            t.step();
+            trains().insert(id, t);
+            let standing = carriage_now(id, 0, 1.0).expect("the carriage is known");
+            let puffs = smoke(&mut || 0.0);
+            trains().remove(&id);
+            let yaws = [0, 1].map(|i| {
+                let ahead = forward(&standing.bogeys[i].as_ref().unwrap().frame);
+                (ahead[2].atan2(ahead[0]).to_degrees(), ahead[1])
+            });
+            (yaws, puffs)
+        };
+        let (on, none) = stand(false);
+        let (off, puffs) = stand(true);
+        assert!(none.is_empty());
+        assert_eq!(puffs.len(), 1);
+        for i in 0..2 {
+            let turned = (off[i].0 - on[i].0).abs();
+            let askew = derail_angle(id, i).abs();
+            assert!((turned - askew).abs() < 1e-3, "{turned} {askew}");
+            assert!(askew > 1.0);
+            assert!(on[i].1.abs() > 0.1 && off[i].1.abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -903,6 +991,7 @@ pub(in crate::glue) mod tests {
                 spacing: Vec::new(),
                 kinds: Vec::new(),
                 scheduled: false,
+                off_track: false,
             }
             .encode()
         };
@@ -955,6 +1044,7 @@ pub(in crate::glue) mod tests {
                         spacing: Vec::new(),
                         kinds: Vec::new(),
                         scheduled: false,
+                        off_track: false,
                     }
                     .encode()
                 };
@@ -1091,6 +1181,7 @@ pub(in crate::glue) mod tests {
             spacing: Vec::new(),
             kinds: Vec::new(),
             scheduled: false,
+            off_track: false,
         };
         let mut t = ClientTrain {
             spacing: vec![4],

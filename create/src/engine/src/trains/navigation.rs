@@ -798,11 +798,15 @@ impl Railway {
             (t.runtime).start_current_with(&schedule, conductor, probes, cond_known)
         };
         t.schedule = Some(schedule);
-        let targets = match order {
-            Order::Navigate(filter) => self.matching(&filter),
-            Order::NavigateTo(stations) => self.open_stations(&stations),
+        let targets = match &order {
+            Order::Navigate(filter) => self.matching(filter),
+            Order::NavigateTo(stations) => self.open_stations(stations),
             Order::Throttle(p) => {
-                self.trains[i].train.set_throttle(p);
+                self.trains[i].train.set_throttle(*p);
+                return;
+            }
+            Order::NoConductor | Order::NoPackageTarget(_) => {
+                self.tell_unanswered(i, &order);
                 return;
             }
             Order::Nothing => return,
@@ -813,6 +817,7 @@ impl Railway {
         let stood = t.nav.as_ref().map(|n| (n.behind, waits(n)));
         if !self.navigate(i, &targets) {
             self.trains[i].runtime.no_path();
+            self.tell_unanswered(i, &order);
         } else if let Some(nav) = &mut self.trains[i].train.nav {
             nav.at_signal = stood == Some((nav.behind, true));
         }
@@ -847,12 +852,13 @@ impl Railway {
                 }
                 _ => Order::Nothing,
             };
-            let targets: Vec<usize> = match order {
-                Order::Navigate(filter) => self.matching(&filter),
-                Order::NavigateTo(stations) => self.open_stations(&stations),
-                Order::Nothing | Order::Throttle(_) => Vec::new(),
+            let targets: Vec<usize> = match &order {
+                Order::Navigate(filter) => self.matching(filter),
+                Order::NavigateTo(stations) => self.open_stations(stations),
+                _ => Vec::new(),
             };
             if !self.navigate(i, &targets) {
+                self.tell_unanswered(i, &order);
                 let t = &mut self.trains[i];
                 t.train.nav = None;
                 t.train.reserved.clear();

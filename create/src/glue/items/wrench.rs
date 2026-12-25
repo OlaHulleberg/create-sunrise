@@ -174,8 +174,12 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
         // the wheel it holds (`WaterWheelStructuralBlock.onSneakWrenched`), the frame going
         // through its own shape updates.
         let target = with_world(|w| w.sneak_wrenched(lv.dim, pos, id)).unwrap_or(pos);
-        if !refused(&mut lv, player, target) {
-            remove(&mut lv, player, target, event.stack);
+        if !refused(&mut lv, player, target)
+            && remove(&mut lv, player, target, event.stack)
+            && block == Block::Track
+            && !super::creative(&*lv.host, player)
+        {
+            crate::glue::trains::tracks::give_curves_of(&mut lv, player, target);
         }
         return Some(InteractionResult::Success);
     }
@@ -302,20 +306,20 @@ pub(crate) fn refused(
 /// `onSneakWrenched` and `onItemUseOnOther`: `Block.getDrops` with the wrench, back into the
 /// inventory outside creative once the block went, `destroyBlock(pos, false)`, then
 /// `WRENCH_REMOVE` (an item pickup and a netherite block's hit, each at .25 and .75 times) at a
-/// pitch of `nextFloat() * .5 + .5`.
+/// pitch of `nextFloat() * .5 + .5`. Whether the block went.
 fn remove(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     pos: [i32; 3],
     wrench: &crate::platform::ItemStack,
-) {
+) -> bool {
     let drops = if super::creative(&*lv.host, player) {
         Vec::new()
     } else {
         crate::glue::drops::of_block(lv, pos, wrench, player)
     };
     if !lv.destroy_block(pos, false) {
-        return;
+        return false;
     }
     for d in drops {
         give_back(lv.host, player, d);
@@ -324,6 +328,7 @@ fn remove(
     for name in ["create:wrench_remove", "create:wrench_remove_compounded_1"] {
         sound(lv, name, pos, 0.25, 0.75 * pitch);
     }
+    true
 }
 
 /// `Create.RANDOM.nextFloat()`, from the level's random.

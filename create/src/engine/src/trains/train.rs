@@ -10,6 +10,7 @@ use super::motion::Sent;
 use super::motion::yaw_pitch;
 use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
 use super::signals::Occupancy;
+use super::status::Status;
 use crate::bezier::Vec3;
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, NodeKey, Place, key_position, side_of};
@@ -59,6 +60,7 @@ pub struct Train {
     pub speed: f64,
     pub nav: Option<Nav>,
     pub announce: super::Announce,
+    pub status: Status,
     pub at_station: Option<Place>,
     pub manual: Option<Manual>,
     /// The share of its top speed it may take (`throttle`: set by a schedule, or by the HUD's
@@ -150,6 +152,7 @@ impl Train {
             speed: 0.0,
             nav: None,
             announce: Default::default(),
+            status: Default::default(),
             at_station: None,
             manual: None,
             throttle: 1.0,
@@ -250,6 +253,11 @@ impl Train {
             // Back on track it is derailed no more (`reattachToTracks`), but for a crashed one,
             // which has no graph to go back to.
             self.derailed = self.crashed;
+        }
+        if found && !self.bound {
+            self.status.successful_migration();
+        } else if !found && !self.crashed {
+            self.status.failed_migration();
         }
         self.bound = found;
         if found || self.placed.len() == self.bogeys.len() * 2 {
@@ -353,6 +361,9 @@ impl Train {
         self.speed = -self.speed.clamp(-0.5, 0.5);
         self.derailed = true;
         self.crashed = true;
+        let anchors = (self.presence.iter().flatten())
+            .filter_map(|d| d.position_anchor.map(|at| (d.dim, at)));
+        self.status.crash(anchors);
     }
 
     /// `Train.canDisassemble`: no carriage is across a portal, and each is level and square to
@@ -782,6 +793,15 @@ impl TrainOnTrack {
         }
     }
 
+    /// `ScheduleRuntime.setSchedule`: it runs `schedule` from its saved progress; a station's is
+    /// an `auto` one.
+    pub fn set_schedule(&mut self, schedule: Schedule, auto: bool) {
+        self.runtime = Runtime::for_schedule(&schedule, auto);
+        self.train.nav = None;
+        self.train.status.new_schedule();
+        self.schedule = Some(schedule);
+    }
+
     /// `hasForwardConductor` (`forward`) or `hasBackwardConductor`.
     pub fn has_conductor(&self, forward: bool) -> bool {
         let side = if forward { 0 } else { 1 };
@@ -1115,6 +1135,8 @@ mod tests {
         r.tick(&mut events);
         assert!(r.trains[i].train.derailed && r.trains[i].train.speed == 0.0);
         assert_eq!(events.last().map(|e| e.run), Some(Run::Derailed));
+        let told = crate::trains::Said::Bad("coupling_stress");
+        assert_eq!(r.trains[i].train.status.take(), [told]);
         let (mut r, i) = two_carriages();
         r.trains[i].train.spacing[0] += 5;
         r.trains[i].train.stalled = true;
