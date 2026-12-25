@@ -20,8 +20,8 @@ const NIXIE_INDEX: &str = "NixieIndex";
 pub(crate) const SHOWN: &str = "NixieShown";
 const LINK: &str = "DisplayLink";
 const LINK_TEXTS: &str = "DisplayLinkTexts";
-/// A link's station summary settings and its joined gauges (`LinkedGauges`, as Create keeps
-/// them: not turned), when it has any.
+/// A link's station summary settings, its scoreboard's objective, its throughput and its joined
+/// gauges (`LinkedGauges`, as Create keeps them: not turned), when it has any.
 const LINK_MORE: &str = "DisplayLinkMore";
 /// A controlling display board's lines, as its block entity saves them (`board_to_nums`).
 pub(crate) const BOARD: &str = "DisplayBoard";
@@ -89,12 +89,16 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             if let Some(f) = &c.filter {
                 more.insert("Filter".into(), Tag::String(f.as_str().into()));
             }
+            if let Some(o) = &c.objective {
+                more.insert("Objective".into(), Tag::String(o.as_str().into()));
+            }
             if let Some(n) = c.name_column {
                 more.insert("NameColumn".into(), Tag::Int(n));
             }
             if let Some(n) = c.platform_column {
                 more.insert("PlatformColumn".into(), Tag::Int(n));
             }
+            super::keep_throughput(&mut more, &c.throughput);
             if !l.panels.is_empty() {
                 let gauges = l.panels.iter();
                 let gauges = gauges.flat_map(|(q, slot)| [q[0], q[1], q[2], i32::from(*slot)]);
@@ -179,6 +183,10 @@ pub(super) fn carry_in(
         Some(Tag::Compound(c)) => c.clone(),
         _ => Compound::new(),
     };
+    let string = |k: &str| match more.get(&k.into()) {
+        Some(Tag::String(s)) => Some(s.to_string_lossy()),
+        _ => None,
+    };
     let int = |k: &str| match more.get(&k.into()) {
         Some(Tag::Int(n)) => Some(*n),
         _ => None,
@@ -202,13 +210,11 @@ pub(super) fn carry_in(
             format,
             collected,
             interval,
-            filter: match more.get(&"Filter".into()) {
-                Some(Tag::String(f)) => Some(f.to_string_lossy()),
-                _ => None,
-            },
+            filter: string("Filter"),
+            objective: string("Objective"),
             name_column: int("NameColumn"),
             platform_column: int("PlatformColumn"),
-            ..Config::default()
+            throughput: super::throughput_of(&more),
         },
         panels,
     );

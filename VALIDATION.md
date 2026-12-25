@@ -9,6 +9,58 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Display links keep their settings on contraptions and on the screen (branch `fix/addon-link-settings`), in game on Dev `814d486`
+
+A link on a moving structure now carries its scoreboard `Objective` and its `ItemThroughputDisplaySource` state
+(`DisplayLinkMore` / `Throughput`: `LastReceived`, `LastReceivedAmount`, `PrevRates`, `Index`, `Rate`,
+`Inactive`) as `carry_out` does, and puts them back in `carry_in`. `Throughput` is also kept by `save_entities`,
+`load_entity` and `printed_link` (`keep_throughput`/`throughput_of`, with non-finite rates dropped). The link
+screen keeps the saved `(Config, source)` beside the working one: switching the source resets the fields to the
+saved settings and resets an addon's `mode` when crossing an addon source (`initGathererSourceSubOptions`,
+`loadValues`). `configure_from_client` starts a new source's config from its own input values alone and writes
+only the settings that source has inputs for (`save_values`, `ModularGuiLine.saveValues`); the same source merges
+them. `open_screen` starts from `link.config` and resets an addon mode only when the source changed to or from an
+addon. `docs/addon-display.md` states the screen behaviour.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,972 tests and 9 doctests, 8 ignored; new `another_source_shows_the_links_saved_settings` and `a_source_saves_only_its_own_settings`; carry, print, save/load and source-write assertions added to the display tests) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,242 + 1) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (78) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch was rebased from `994d00b4` onto `045e260f` (main's #1476 added one `create/` test); the Rust checks
+above were run again on the final rebased commit. The in-game runs used `native-814d486-dd3425ef8b89`, built
+from this branch before that rebase, so they do not include #1476's fluid changes.
+
+In game on `814d486`, in single player and on a dedicated server from a `--server-output` export with a joined
+remote client (`ProbeClient`), with the throwaway `optionprobe` addon (build
+`native-814d486-dd3425ef8b89` from `/work/.tmp/opencode/link-settings-build`, export
+`/home/dev/apitest-server-link-settings`, run `/home/dev/apitest-run-link-settings`). Logs and screenshots
+are in `/work/.tmp/opencode/link-settings-probe/{sp-run,ds-run}`. Counts are as `/data get block` and
+`create_debug display_state` reported:
+
+| Case | Single player | Dedicated server |
+| --- | --- | --- |
+| `item_throughput` link attached to a tunnel over a powered belt, two gold ingots sent through | Link saved `Throughput: {Rate: 0.015873017f, LastReceived: 2858L, Index: 1, LastReceivedAmount: 1, PrevRates: [...]}`, `Label: "Rate"` | Link saved `Throughput: {Rate: 0.03125f, LastReceived: 1340L, Index: 1, LastReceivedAmount: 1, PrevRates: [...]}`; sign showed `Rate 0.62` |
+| Bearing contraption holding the belt, tunnel, link and target sign (`data get block` on the bearing's `Contraption`), turned 90° | Contraption data held `DisplayLinkMore: {Throughput: ...}`; link landed at `[8,101,5]` facing north with `TargetOffset: [0,0,-1]`, `Source: "item_throughput"`, `Label: "Rate"` and the same `Throughput`; sign at `[8,101,4]` kept `Rate 0.32` | Link landed at `[13,101,3]` facing north with `TargetOffset: [0,0,-1]`, `Source: "item_throughput"`, `Label: "Rate"` and the same `Throughput`; sign at `[13,101,2]` kept `Rate 0.62` |
+| Scoreboard link with `Objective=linkobj Format=1 Label=Deaths`, glued with its target sign and turned 90° by a bearing (the command block source stayed behind) | Link at `[11,100,0]` kept `Source: "scoreboard"`, `Objective: "linkobj"`, `Format: 1`, `Label: "Deaths"`; sign landed at `[11,100,-1]` showing `Alice 7` and `Bob 3` | `[21,100,8]` saved `Objective: "linkobj"`, `Format: 1`, `Source: "scoreboard"`; sign at `[22,100,8]` showed `Alice 7`, `Bob 3` |
+| Screen source switching on a battery link (`Mode=2`, `Label=Mix`): scroll source to LED, Bar and back; then edit label/mode and switch away and back | LED showed the saved label `Mix` without modes; Bar showed no label and `Text` (addon mode reset to 0); back on Battery showed `Label: Mix` and `Stored` (Mode 2). After typing `MixZed` and choosing `Percent`, switching away and back showed the saved `Mix` / `Stored` again; confirming left the link unchanged | The same (screenshots `ds-screen01-battery.png`–`ds-screen04-battery-back.png`); confirming after the scroll round left `Source: "optionprobe:battery"`, `Mode: 2`, `Label: "Mix"` |
+| Confirming another source on that screen (LED), then switching back and confirming | First confirm wrote `Source: "optionprobe:led"`, `Label: "Mix"`, `Mode: 0`; reopening, switching to Battery and confirming wrote `Source: "optionprobe:battery"`, `Mode: 0`, `Label: "Mix"` | Not separately run (same screen code and unit test) |
+| Scoreboard screen and format change | Screen showed `Scoreboard`, objective `linkobj`, `Full Number`; scrolling to `Shortened` and confirming wrote `Format: 0` while `Objective: "linkobj"` stayed | Screen showed `Scoreboard`, objective `linkobj`, `Full Number` |
+| Save/reopen or stop/restart | Link `[8,101,5]` kept `Source: "item_throughput"`, `Label: "Rate"` and its `Throughput` after quit and reopening `LinkProbeSP`; link `[15,100,0]` kept `Objective: "linkobj"` and `Format: 0`. The carried scoreboard link `[11,100,0]` cleared its source once ticks resumed because its command block source stayed behind, matching Create's source-gone rule | After `sunrise-server stop` and `start`, link `[13,101,3]` kept its `Throughput` and `Source: "item_throughput"` (sign refreshed to `Rate 0` because `Inactive: 1`, its saved state); link `[21,100,8]` kept `Objective: "linkobj"` and `Format: 1`; signs persisted (`Alice 7`, `Bob 3`) |
+
+Not played in game: schematic printing of a link's `Throughput` (covered by the save/print tests), a dedicated
+server bearing carry of the scoreboard `Objective` (played in single player; unit tests cover it in `carry_out`
+/ `carry_in`), a carried objective link whose source block travels with the link (the command block source
+stayed behind in the single-player bearing run), and Java Create itself. No probe errors or panics appeared in
+either mode.
+
 ## Filling and emptying results, and tank and basin clicks (branch `fix/addon-filling-results`), in game on Dev `814d486`
 
 `create:filling` and `create:emptying` recipes now keep their result's count and chance. `Output` in
