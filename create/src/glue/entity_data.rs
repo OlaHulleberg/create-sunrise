@@ -901,6 +901,13 @@ fn copied(systems: &[&dyn Subsystem], block: Block, fields: &Compound) -> Compou
     fields
 }
 
+/// Takes out of `data`, a `block`'s, what a copy of it doesn't have.
+pub(super) fn strip_copy(block: Block, data: &mut Compound) {
+    for s in SUBSYSTEMS {
+        s.copied(block, data);
+    }
+}
+
 /// Whether copies of a block are to have `now` written for them, which had `was`.
 fn worth_writing(systems: &[&dyn Subsystem], was: &Record, now: &Record) -> bool {
     let settled = |block: Block, mut fields: Compound| {

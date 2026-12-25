@@ -334,6 +334,18 @@ pub(crate) fn printed_pipe(saved: &Compound) -> Compound {
     Compound::from_iter(item.map(|item| ("Item".into(), item)))
 }
 
+/// What a print keeps of a tank's block with its contents: no more than one block holds, as it
+/// stands alone until its neighbours are there, whatever tank the file says it leads or belongs to.
+pub(crate) fn alone(saved: &mut Compound) {
+    saved.retain(|key, _| *key == "Window".into() || *key == "Contents".into());
+    if let Some(Tag::Compound(contents)) = saved.get_mut(&"Contents".into()) {
+        contents.retain(|key, _| *key != "Size".into() && *key != "Height".into());
+        if let Some(Tag::Int(amount)) = contents.get_mut(&"Amount".into()) {
+            *amount = (*amount).min(create_engine::tank::CAPACITY as i32);
+        }
+    }
+}
+
 /// What a print keeps of a tank's block (`FluidTankBlockEntity.writeSafe`): its windows, and the
 /// size of the tank it leads.
 pub(crate) fn printed_tank(saved: &Compound) -> Compound {
