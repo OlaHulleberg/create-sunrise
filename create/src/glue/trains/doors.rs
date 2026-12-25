@@ -103,7 +103,7 @@ pub fn is_sliding_door(name: &str) -> bool {
             | "create:copper_door"
             | "create:train_door"
             | "create:framed_glass_door"
-    )
+    ) || crate::glue::contraptions::addon::is_door(name)
 }
 
 fn dir_named(name: &str) -> Option<Dir> {
@@ -246,9 +246,11 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         } else {
             ("false", "true")
         };
-        let Some(next) = super::with_props(&*lv.host, st, &[("open", o_), ("visible", v)]) else {
+        let Some(next) = super::with_props(&*lv.host, st, &[("open", o_)]) else {
             continue;
         };
+        // Another mod's door may have no `visible`.
+        let next = super::with_props(&*lv.host, next, &[("visible", v)]).unwrap_or(next);
         super::set_carriage_states(lv, key, &[(o, next)]);
         // A door in the world in front of it, along the same axis, opens and closes with it.
         let f = world.offset();
@@ -306,6 +308,34 @@ mod tests {
                     forget(|_| true);
                     cargo::from_nbt(&lv, 5, saved.as_ref());
                     assert!(!asked(cargo::key(5, 1), at, true));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addons_sliding_door_without_visible_closes_away_from_a_station() {
+        use crate::glue::trains::riding::tests::one_car_train;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const SHUT: &str = "example:sliding[facing=west,open=false]";
+        const AJAR: &str = "example:sliding[facing=west,open=true]";
+        isolated_assembly(
+            "glue::trains::doors::tests::an_addons_sliding_door_without_visible_closes_away_from_a_station",
+            || {
+                let states = [(SHUT, 0), (AJAR, 1)];
+                let (mut s, mut world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key("example:sliding");
+                    crate::api::contraptions::register_sliding_door(r, "example:sliding").unwrap();
+                });
+                assert!(is_sliding_door("example:sliding") && !is_sliding_door("example:plain"));
+                let [shut, ajar] = [SHUT, AJAR].map(|n| super::super::car_id(s.state(n)));
+                one_car_train(&mut world);
+                with_test_world(world, || {
+                    with_world(|w| w.railway.trains[0].cars[0].push(([0, 1, 0], ajar)));
+                    tick(&mut s.level());
+                    let car = with_world(|w| w.railway.trains[0].cars[0].clone()).unwrap();
+                    assert_eq!(car.last(), Some(&([0, 1, 0], shut)));
                 });
             },
         );

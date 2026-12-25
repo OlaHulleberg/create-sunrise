@@ -1672,12 +1672,16 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         })
         .flatten();
     type Door = (usize, [i32; 3], Vec<(String, String)>, String);
+    let addons = super::addon::any_door();
     let doors: Vec<Door> = e
         .blocks
         .iter()
         .enumerate()
         .filter(|(_, (_, s))| {
             create_info(*s).is_some_and(|(b, _)| create_engine::dye::is_sliding_door(b))
+                || (addons
+                    && super::unnum(*s)
+                        .is_some_and(|s| super::addon::is_door(&s.block().name(&*lv.host))))
         })
         .filter_map(|(i, (o, s))| {
             let (name, props) = super::name_props(&*lv.host, *s)?;
@@ -3278,6 +3282,68 @@ mod tests {
                     let target = with_world(|w| w.dims[0].lifts.columns[&column].target);
                     assert_eq!(target, Some(Some(70)));
                     assert!(persist::marked(0, pulley));
+                });
+            },
+        );
+    }
+
+    /// `SlidingDoorMovementBehaviour` registered for an addon's door: open at a floor, on the
+    /// sides its contact's door control lets open, and closed on the way.
+    #[test]
+    fn an_addons_sliding_door_opens_at_a_floor_and_closes_as_the_elevator_leaves() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        const CONTACT: &str =
+            "create:elevator_contact[calling=false,facing=west,powered=false,powering=false]";
+        const SHUT: &str = "example:sliding[facing=west,open=false]";
+        const AJAR: &str = "example:sliding[facing=west,open=true]";
+        const PLAIN: &str = "example:plain[facing=west,open=false]";
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_addons_sliding_door_opens_at_a_floor_and_closes_as_the_elevator_leaves",
+            || {
+                let states = [(CONTACT, 0), (SHUT, 0), (AJAR, 1), (PLAIN, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key("example:sliding");
+                    r.block_key("example:plain");
+                    crate::api::contraptions::register_sliding_door(r, "example:sliding").unwrap();
+                });
+                let [shut, ajar, plain] =
+                    [SHUT, AJAR, PLAIN].map(|name| super::super::num(s.state(name)));
+                with_test_world(world, || {
+                    let (pulley, contact) = ([15, 80, 0], [16, 70, 0]);
+                    let state = s.state(CONTACT);
+                    assert!(s.level().set_state(contact, state, update_all()));
+                    let column = create_engine::elevator::column_of(contact, Dir::West);
+                    let blocks = vec![([0; 3], shut), ([1, 0, 0], plain)];
+                    let mut e = create_engine::elevator::Elevator::new(
+                        80,
+                        [15, 76, 0],
+                        3,
+                        20,
+                        column,
+                        0,
+                        blocks,
+                    );
+                    e.arrived = true;
+                    with_world(|w| {
+                        let l = &mut w.dims[0].lifts;
+                        l.columns.entry(column).or_default().target = Some(70);
+                        l.elevators.insert(pulley, e);
+                    });
+                    let mut doors = |arrived| {
+                        with_world(|w| {
+                            let e = w.dims[0].lifts.elevators.get_mut(&pulley).unwrap();
+                            e.arrived = arrived;
+                        });
+                        elevator_doors(&mut s.level(), pulley);
+                        let e = with_world(|w| w.dims[0].lifts.elevators[&pulley].clone());
+                        e.unwrap().blocks.iter().map(|b| b.1).collect::<Vec<_>>()
+                    };
+                    assert_eq!(doors(true), [shut, plain], "not before it first moved");
+                    assert_eq!(doors(false), [shut, plain]);
+                    assert_eq!(doors(true), [ajar, plain]);
+                    assert_eq!(doors(false), [shut, plain]);
                 });
             },
         );

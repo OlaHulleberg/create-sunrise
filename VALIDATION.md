@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: moving-block reads and writes and sliding doors (branch `feat/addon-moving-blocks`), in game on Dev `814d486`
+
+`create::api::contraptions` gains `MovementContext::block`/`set_block` and `MovingInteraction::block`/`set_block`
+(`contraption.getBlocks()` and `AbstractContraptionEntity.setBlock`/`MovingInteractionBehaviour.setContraptionBlockData`),
+and `register_sliding_door` (Java's `SlidingDoorMovementBehaviour`). A block is read or replaced by its local offset on
+the structure; players see the change, it is saved and lands, while its block entity data and the actor stay. Gantry and
+cart actor ticks lend their blocks to addon actors (`with_blocks_lent`); a clock hand's actor sees and changes only that
+hand's blocks. Addon `register_sliding_door` blocks open at an elevator floor or train station on the sides the contact's
+or station's door control allows and close as it leaves, with a `visible` property optional on a train. Contraption
+controls turning an actor off keep it closed. `docs/addon-contraptions.md` documents the callbacks, states and limits.
+
+Checks on this worktree off `origin/main` `7108530e` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 2,023 unit tests + 9 doctests (8 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2,258 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 79 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch adds `an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure` and
+`a_gantrys_blocks_are_lent_to_its_addons_actors_alone` in `glue::contraptions::addon::tests`,
+`an_addons_sliding_door_opens_at_a_floor_and_closes_as_the_elevator_leaves` in `lifts::tests`,
+`a_cart_keeps_the_block_an_addons_actor_changed` in `carts::tests`, and
+`an_addons_sliding_door_without_visible_closes_away_from_a_station` in `doors::tests`.
+
+In game on `814d486`, single player (creative, worlds `MovingProbeSP`, native
+`native-814d486-16face2fcb35`) and on a dedicated server exported with `native-build --server-output`
+(`/home/dev/apitest-server-moving-blocks`, offline, port 25583, run `/home/dev/apitest-run-moving-blocks`,
+data `/work/.tmp/opencode/moving-blocks-probe/ds-run`) with a separate client joined, using the throwaway
+`movingprobe` addon (`/work/.tmp/opencode/moving-blocks-probe`). It registers `movingprobe:gate`
+(movement behaviour reading/writing `open`) and `movingprobe:door` (`facing`/`open`; movement behaviour and
+`register_sliding_door`). Transcripts and logs are in
+`/work/.tmp/opencode/moving-blocks-probe/{sp-run,ds-run}`:
+
+| Case | Single player | Dedicated server |
+|---|---|---|
+| Gate rig: bearing `[20,109,4]` facing up (motor `[20,108,4]`), glued stone `[20,110,4]` and `movingprobe:gate[open=false]` `[20,110,3]` | `StartMoving` saw `open=false`; `Tick flip ok=true before="movingprobe:gate[open=false]" after="movingprobe:gate[open=true]"`; `data get block 20 109 4` showed `Contraption.States ["minecraft:stone","movingprobe:gate[open=true]"]` and held `{actor:{flipped:1b}}` | The same at game time 43 |
+| Save/quit/reopen (single player), stop/restart the server (dedicated) while the gate is open and the bearing turns | After reload the bearing turned with `Contraption.States` still `open=true` and held `{actor:{flipped:1b}}`; every `Visit` logged `state="movingprobe:gate[open=true]"` | The same: every `Visit` logged `open=true`, `data get` kept `open=true` and `flipped:1b` |
+| Stop motor: the structure lands with the gate still `open=true` | `StopMoving state="movingprobe:gate[open=true]" set_block=true`; `blocks` search found `movingprobe:gate[open=true]` at `[20,110,3]` and stone at `[20,110,4]` | `StopMoving ... set_block=true`; `execute if block 20 110 3 movingprobe:gate[open=true]` and `execute if block 20 110 4 minecraft:stone` both `Test passed` |
+| Elevator door rig: pulley `[36,100,4]` facing south (motor `[35,100,4]`), glued `create:redstone_contact[facing=west]` `[36,99,4]` and `movingprobe:door[facing=west,open=false]` `[36,98,4]`; floor contacts `create:elevator_contact[facing=east]` at `[35,90,4]` and `[35,85,4]`; player clicked the pulley with an empty hand | `data get block 36 100 4` showed `Lift Kind: 3` and `States [contact, "movingprobe:door[facing=west,open=false]"]`; after powering the y=90 contact (`redstone_block` at `[35,91,4]`), `door Tick state="...open=true"` at y≈89.75 and `States` showed `open=true` | A separate client joined (`DS_CLIENT_JOINED=1`), its `sunrise-ctl interact 36 100 4` clicked the pulley; `data get` showed the same Lift and `open=false`; the same call to y=90 gave `open=true` |
+| Call to floor y=85: the door closes while leaving and opens on arrival | `door Tick` logged `open=false` at y≈89.45, then `open=true` at y≈84.75; `data get` at y=85 showed `open=true` | The same `open=false` then `open=true` `door Tick` lines; `data get` showed `open=true` at floor 85 |
+| Save/quit/reopen (single player), stop/restart the server (dedicated) with the elevator parked open at y=85 | After reload `door Tick` logged `open=true` at `[36.5,84.5,4.5]` and `data get` showed `States` door `open=true` (Since 348) | After restart `door Tick` logged `open=true`, `data get` showed `States` door `open=true` (Since 422) |
+
+No probe errors or panics appeared. Not played in game: the `MovingInteraction` click path (covered by
+`an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure`), gantry/cart/clock-hand actor block
+paths, the optional `visible` property on a train door and train-station door control (covered by the
+Rust tests above), and `./run.sh fuzz check` against a running server was not run.
+
 ## Contraption actors stall, keep data, read block data, collect or drop items, use carried fluids and have an active area (branch `feat/addon-actor-context`), in game on Dev `814d486`
 
 `create::api::contraptions` gains `register_active_area(..)` (`MovementBehaviour.getActiveAreaOffset`), and

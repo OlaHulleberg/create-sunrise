@@ -1372,7 +1372,17 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             let o = g.shaft_facing.offset();
             let at =
                 [0, 1, 2].map(|a| f64::from(g.start[a]) + f64::from(o[a]) * f64::from(g.offset));
-            g.carried.stalled = actors::tick_actors(lv, key, &mut g.carried, at);
+            let (stalled, changed) =
+                actors::with_blocks_lent(dim, key, &mut g.blocks, &mut g.carried, |carried| {
+                    actors::tick_actors(lv, key, carried, at)
+                });
+            for (o, state) in changed {
+                let text = super::unnum(state).and_then(|s| lv.host.block_state_string(s));
+                if let Some(text) = text {
+                    super::draw::restate(lv, gantry_anchor(&g), o, &text);
+                }
+            }
+            g.carried.stalled = stalled;
             super::actor_draw::show_actors(lv, gantry_anchor(&g), &g.carried);
         }
         // Nor does it come apart at a column that isn't loaded: it waits for it.
