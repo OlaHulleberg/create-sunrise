@@ -561,6 +561,101 @@ fn a_line_counts_the_stress_and_the_motor_that_are_away() {
     }
 }
 
+/// An overloaded line whose load is away turns again as its owner cuts it off or slows it at home,
+/// with the figures it has when all is loaded.
+#[test]
+fn a_line_changed_at_home_counts_the_load_that_is_away_anew() {
+    let home = [8, 0, 8];
+    let weak = |a: &mut Away, at: Pos, rpm: f32| {
+        a.remove(at);
+        a.tick(5);
+        let capacity = 40.0;
+        a.put(
+            at,
+            Part {
+                capacity,
+                ..motor(rpm)
+            },
+        );
+        a.tick(100);
+    };
+    for restart in [false, true] {
+        for cut in [Cut::Clutch, Cut::Shaft, Cut::Belt, Cut::Conveyor] {
+            let mut a = Away::new(4, false);
+            let p = line(&mut a, cut, 6, false);
+            weak(&mut a, [2, -1, 8], 32.0);
+            (1..4).for_each(|c| a.unload(c));
+            a.tick(5);
+            if restart {
+                a.restart();
+                a.tick(5);
+            }
+            assert_eq!(a.k.speed([3, 0, 8]), Some(0.0), "{cut:?}");
+            change(&mut a, cut, p, None);
+            a.tick(5);
+            assert_eq!(a.k.speed([3, 0, 8]), Some(32.0), "{cut:?} {restart}");
+        }
+        for rpm in [8.0, 16.0, 64.0] {
+            let mut a = Away::new(4, false);
+            let controller = line(&mut a, Cut::Controller, 3, false);
+            weak(&mut a, [3, -2, 9], 32.0);
+            (1..4).for_each(|c| a.unload(c));
+            a.tick(5);
+            if restart {
+                a.restart();
+                a.tick(5);
+            }
+            assert_eq!(a.k.speed(home), Some(0.0));
+            let couple = Some(Couple::Controller(rpm));
+            let part = a.world[&controller];
+            a.put(controller, Part { couple, ..part });
+            a.tick(5);
+            let away = a.k.network(home);
+            let turns = a.k.speed(home) != Some(0.0);
+            assert_eq!(turns, rpm < 32.0, "{rpm} {restart}");
+            (1..4).for_each(|c| a.load(c));
+            a.tick(100);
+            assert_eq!(a.k.network(home), away, "{rpm} {restart}");
+        }
+    }
+}
+
+/// The motor goes while the middle is away: the far end, turned by it through there, stands too and
+/// isn't left overloaded.
+#[test]
+fn a_far_end_stands_as_the_motor_goes_while_the_middle_is_away() {
+    let still = Some((0.0, 0.0, 0.0, false));
+    for cut in [Cut::Motor, Cut::Dry] {
+        let mut a = Away::new(4, false);
+        let p = line(&mut a, cut, 6, false);
+        a.unload(1);
+        a.tick(5);
+        assert_eq!(a.k.speed([40, 0, 8]), Some(32.0), "{cut:?}");
+        change(&mut a, cut, p, None);
+        a.tick(5);
+        assert_eq!(a.k.network([40, 0, 8]), still, "{cut:?}");
+    }
+}
+
+/// The motor is replaced before the first tick of a world opened again: the line's own stress is
+/// counted once, not as saved and as it is.
+#[test]
+fn a_motor_replaced_as_the_world_opens_counts_the_stress_once() {
+    let home = [12, 0, 8];
+    let mut a = Away::new(3, false);
+    let p = line(&mut a, Cut::Motor, 6, false);
+    let part = a.world[&p];
+    let (_, whole, ..) = a.k.network(home).unwrap();
+    a.unload(1);
+    a.tick(5);
+    a.restart();
+    a.remove(p);
+    a.put(p, part);
+    a.tick(5);
+    let (_, stress, ..) = a.k.network(home).unwrap();
+    assert_eq!(stress, whole);
+}
+
 /// A cog that would pass the speed limit once the far end is back: the large cog that drives it
 /// breaks, as with all of it loaded, and the shafts behind it stay.
 #[test]

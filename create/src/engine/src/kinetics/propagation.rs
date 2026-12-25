@@ -130,6 +130,8 @@ impl Kinetics {
         // switchToBlockState detaches while the old network id is still present.
         // Membership belongs to setNetwork/add and generator stress updates.
         if changed {
+            let net = n.state.net;
+            self.networks.touch(net);
             self.mark_changed(id);
         }
         changed
@@ -400,6 +402,7 @@ impl Kinetics {
             self.open.entry(net).or_insert((at, false)).1 |= off;
             self.columns_came = true;
         }
+        self.settle_unloaded();
         if !std::mem::take(&mut self.columns_came) {
             return;
         }
@@ -425,6 +428,32 @@ impl Kinetics {
             false
         });
         self.open = open;
+    }
+
+    /// The unloaded share of the networks that changed since the last walk: none once nothing here
+    /// joins them to what isn't loaded, and for the speed they turn at now.
+    pub(super) fn settle_unloaded(&mut self) {
+        for net in self.networks.take_touched() {
+            if !self.networks.runs(net, &self.nodes) {
+                continue;
+            }
+            let border = self.networks.border(net, &self.nodes);
+            if border.is_some_and(|id| self.goes_on_unloaded(id)) {
+                if self.networks.follow_border(net, &self.nodes) {
+                    self.recount(net);
+                }
+                continue;
+            }
+            let mut members = self.networks.members(Some(net), &self.nodes);
+            let found = members.find(|&id| self.goes_on_unloaded(id));
+            drop(members);
+            if let Some(id) = found {
+                self.networks.set_border(net, id, &self.nodes);
+            } else {
+                self.networks.all_loaded(net);
+                self.recount(net);
+            }
+        }
     }
 
     /// Network `net` adds up its totals again and tells all its members, at one's next tick.

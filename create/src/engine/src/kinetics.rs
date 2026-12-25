@@ -857,6 +857,8 @@ impl Kinetics {
         self.now += 1;
         self.walking = true;
         self.came.append(&mut self.look_again);
+        // What left since the last tick turned as fast as the rest does now.
+        self.settle_unloaded();
         while let Some(due) = self.scheduler.take_reactivation(self.now) {
             self.reactivation_due.extend(due);
         }
@@ -1834,6 +1836,7 @@ impl Kinetics {
                 network.add(id, &mut self.nodes);
             }
             self.nodes[id as usize].state.unread = false;
+            self.networks.touch(Some(net));
             // One that took its source's speed ([`Kinetics::join_moments`]) may leave the totals as
             // they are, and then nobody tells it of them.
             if self.networks.take_entity_dirty(id, &self.nodes) {

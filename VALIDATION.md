@@ -42,11 +42,23 @@ Lines of 285 blocks, changed at home while the far end is unloaded, then away an
   other 3,584 its comparer tells 9 apart. In 2 a valve handle's shaft is reloaded as it turns: main goes on turning past the handle's end, now it stops. In 6 a
   part at rest asks to attach once more, in 1 a network no longer counts a part twice after a reload. Against Java these would now be reported as differences.
 
-Not played: a crash in the middle of a trip, a world closed while the far end was away (engine test only), more than one player, a belt cut while its far end is unloaded (engine test only), the Nether and End.
+**Review**, built in creative, then in survival with 20 health and no effects, in single player and on a server with a joined client, beside main `3742bd13`:
+
+| Case | Main | Now |
+| --- | --- | --- |
+| Factory of about 4,200 parts over 480 blocks (belts, chain drives and conveyors, clutches, gearshifts, controllers, loops, several motors, a water wheel at its limit, gantries, windmills): walk, elytra, teleport, forceloads, reopen, `kill -9` in flight, two players at both ends on the server. Main on the server only had teleport, reopen and two players on the whole factory | no part lost, no wrong speed, stress figures off on up to 368 parts | no part lost, no wrong speed, no figure off |
+| An overloaded line slowed down at home by its speed controller, 64 or 16 to 8, the load unloaded | turns within 10 s | as first written it stood until the player had been at the far end; fixed, turns within 10 s |
+| A world of `3742bd13` with three lines turning for free | - | they turn on until all columns between are loaded together, then stand; nothing breaks, here or back on main |
+
+- The mean server tick with that factory, flights in spectator, was 4.6 to 6.1 ms here and 4.0 to 6.4 on main, on a busy machine.
+- Random lines with the reviewer's seeds: 0 of 160,000 wrong after the fix. 3 of 100,000 end with a part standing that a fresh line turns: two of them on main as well, the third is Create's rule.
+- A motor taken out and put back between a world's opening and its first tick is counted twice in the capacity until the rest of the line is loaded (engine only).
+
+Not played: a belt cut while its far end is unloaded (engine test only), steam engines, addon parts, a deleted region, the Nether and End. The merge with main `9949b7dc` was not played.
 The fuzzer was not run against a server.
 
-Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1947 unit tests and 9 doctests (8 ignored); engine, 2219 + 1;
-fuzz, 173 + 1; create-data, 77.
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1976 unit tests and 9 doctests (8 ignored); engine, 2249 + 1;
+fuzz, 173 + 1; create-data, 78.
 
 ## Riders stay on a train that comes back from the Nether: #1465 (branch `fix/nether-return`), in game on Dev `814d486`
 

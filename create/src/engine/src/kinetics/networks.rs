@@ -42,6 +42,8 @@ pub(super) struct KineticNetwork {
     left: (f32, f32, u32),
     /// Its members may show other figures than its own: the next update tells them all.
     untold: bool,
+    /// A member that joins a column that isn't loaded, and the speed the unloaded share is for.
+    border: Option<(u32, Entity, f32)>,
 }
 impl KineticNetwork {
     /// A member that has not joined yet and won't as it was saved: its share isn't unloaded.
@@ -294,6 +296,8 @@ pub(super) struct TorquePropagator {
     networks: HashMap<i64, KineticNetwork>,
     /// KineticBlockEntity.networkDirty membership, keyed by retained entity identity.
     dirty: HashSet<(u32, Entity)>,
+    /// Networks whose members left, joined or changed their speed since the last walk ended.
+    touched: Vec<i64>,
 }
 impl TorquePropagator {
     pub(super) fn get_or_create_network_for(&mut self, id: Option<i64>) -> &mut KineticNetwork {
@@ -349,6 +353,59 @@ impl TorquePropagator {
         self.networks.contains_key(&id)
     }
 
+    pub(super) fn touch(&mut self, net: Option<i64>) {
+        if let Some(net) = net
+            && self.touched.last() != Some(&net)
+        {
+            self.touched.push(net);
+        }
+    }
+
+    pub(super) fn take_touched(&mut self) -> Vec<i64> {
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.sort_unstable();
+        touched.dedup();
+        touched.retain(|&net| self.has_unloaded(net));
+        touched
+    }
+
+    /// The border member of network `net`, if it still is one of its members.
+    pub(super) fn border(&self, net: i64, nodes: &[Node]) -> Option<u32> {
+        let (id, entity, _) = self.networks.get(&net)?.border?;
+        let n = &nodes[id as usize];
+        (n.live && n.entity == entity.0 && self.is_member(Some(net), id, nodes)).then_some(id)
+    }
+
+    pub(super) fn set_border(&mut self, net: i64, id: u32, nodes: &[Node]) {
+        let n = &nodes[id as usize];
+        if let Some(network) = self.networks.get_mut(&net)
+            && n.state.theoretical != 0.0
+        {
+            network.border = Some((id, Entity(n.entity), n.state.theoretical.abs()));
+        }
+    }
+
+    /// The unloaded members of `net` turn as fast as its border member does now. Whether that is
+    /// another speed.
+    pub(super) fn follow_border(&mut self, net: i64, nodes: &[Node]) -> bool {
+        let Some(n) = self.networks.get_mut(&net) else {
+            return false;
+        };
+        let Some((id, _, before)) = &mut n.border else {
+            return false;
+        };
+        let now = nodes[*id as usize].state.theoretical.abs();
+        if now == 0.0 || now == *before {
+            return false;
+        }
+        let ratio = now / std::mem::replace(before, now);
+        n.unloaded_stress *= ratio;
+        for stress in n.gone_stress.values_mut().flatten() {
+            *stress *= ratio;
+        }
+        true
+    }
+
     /// Whether network `id` has members here.
     pub(super) fn runs(&self, id: i64, nodes: &[Node]) -> bool {
         self.members(Some(id), nodes).next().is_some()
@@ -384,6 +441,8 @@ impl TorquePropagator {
             if !n.remove(id, nodes) {
                 return;
             }
+            self.touch(net);
+            let n = self.networks.get_mut(&key).expect("just read");
             if n.members.is_empty() {
                 self.networks.remove(&key);
             } else {
@@ -401,6 +460,7 @@ impl TorquePropagator {
     pub(super) fn unload(&mut self, net: Option<i64>, id: u32, nodes: &[Node]) {
         if let Some(n) = net.and_then(|net| self.networks.get_mut(&net)) {
             n.unload(id, nodes);
+            self.touch(net);
         }
     }
     pub(super) fn update_network(
