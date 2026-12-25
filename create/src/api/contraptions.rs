@@ -184,11 +184,11 @@ pub(crate) fn use_callback(item: &str) -> Option<ContraptionUseFn> {
 
 /// The actors of `contraption`, in the structure's order: each actor's offset and block state.
 /// They are its drills, saws, harvesters, ploughs, rollers, deployers, redstone contacts, portable
-/// storage and fluid interfaces, lit campfires, and addon blocks that act as one of these or have
-/// a [`register_movement_behaviour`].
+/// storage and fluid interfaces, lit campfires, bells, and addon blocks that act as one of these
+/// or have a [`register_movement_behaviour`].
 ///
 /// This is shorter than Java's `Contraption.getActors`, which also has, among others, seats,
-/// contraption and train controls, funnels, bells, sliding doors, dispensers, droppers, basins,
+/// contraption and train controls, funnels, sliding doors, dispensers, droppers, basins,
 /// blaze burners, fluid tanks, stabilized bearings and unlit campfires.
 ///
 /// Server thread only; `None` once the [`register_contraption_use`] callback returned, when the

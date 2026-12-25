@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Working blocks on moving structures (branch `fix/working-blocks`, #1062, #1063, #951, #873, #1144), in game on Dev `814d486`
+
+Main (`fdcf1111`) beside it, in single player and on a dedicated server with a joined client. One bar with a drill, saw, harvester, plough,
+deployer, roller, funnel, portable storage interface, steam whistle, desk bell, barrel and tank, run past its targets on nine structures: piston,
+gantry, bearing, clock hour hand, clock minute hand, pulley, elevator, minecart and train. Blocks and items counted by id before and after. The scenes
+were built, started and watched in creative; coupling the carts and picking the cart's mode were done by hand in survival with 20 health.
+
+| Case (the same in both modes unless said) | Main | Branch |
+| --- | --- | --- |
+| The world closed, or killed with `kill -9` two seconds after a save, while the drill is in the middle of obsidian: structures that finish with every block and item | 5 of 9 | 9 of 9 |
+| The two clock hands in those runs | nothing drilled, cut, placed or paved | all of it |
+| A gantry whose shaft stops in mid-dig (single player) | doesn't land; its tools and items stay on it | lands with all of it |
+| A drill on a bearing's axis, facing along it | the stone stands | broken, the drop in the barrel |
+| A cart held by its drill, taken apart at an assembler and put together again | stays there | drives on |
+| Two coupled carts held by a drill, reopened, then the obstacle taken away | 7 to 10 blocks in about 4 s | 13 to 22 blocks |
+| "Pause actors while rotating" over a bend: cobblestone a deployer puts down | 28, as in the ordinary mode | 19, none in the bend |
+
+- **Killed about 40 s after the last save**, both modes: piston, gantry, bearing, both clock hands, pulley and elevator finish with every block and item. The cart and the train had landed by
+  then and come back with cobblestone and andesite doubled and the drops gone, on main the same (#1449, #1425). Two coupled carts stand where the save had them.
+- **Stopped in the middle of the dig**, nine structures in single player: nothing lost or doubled.
+- **A world made by 0.2.9** (`57a39c75`, the released code) with the nine moving, closed and killed, both modes: all whole. Its clock hands had swept past their targets without
+  touching them and do all of it on their next turn (single player, with cobblestone enough that the deployer doesn't put the dug obsidian and log down again).
+- **An elevator called to a new floor and reloaded at once (#873)**, on the branch in single player: 8 of 8 went to the new floor, four of them after `kill -9`. The one seen before was not found.
+- **As in Create, seen here**: a deployer facing down stops its own pulley with the block it puts there.
+- **A tick with 50 structures** on the server, 40 bearings and 10 clocks with drill, harvester, plough and deployer, half of them with obsidian in the drill's way, processor time, two runs
+  each: 4.4 to 6.7 ms on main, where the clocks do nothing, and 4.8 to 6.5 ms on the branch. Other work ran on the machine.
+- **By a test only**: working blocks stop before the blocks stand again; a piston broken by its own drill stops its other working blocks (in game its blocks came through on main as
+  well); the actors of a parked elevator; a bell's toll on a stop; a carriage that leaves its level; another movement mode ending a piston's wait; a machine told of another source at the same speed.
+- Not played: any of this by ear, other mods' working blocks, the Nether and End.
+
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1964 unit tests and 9 doctests (8 ignored); engine, 2216 + 1;
+fuzz, 173 + 1; create-data, 77. Each new test fails on main, or with its
+fix switched off, but for the one that a contact goes out the tick after its structure stopped: main does that already.
+
 ## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
 
 Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.

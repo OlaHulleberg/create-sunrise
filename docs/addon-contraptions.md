@@ -14,8 +14,8 @@ A train conductor block is registered separately with
 [`create::api::trains::conductors`](addon-conductor-interactions.md); its valid states
 take Create's conductor clicks on carriages instead of a moving interaction.
 It rebuilds actors from the structure's blocks, not saved callback numbers. Bearings,
-linear structures, minecart contraptions and carriages share this actor path. Create ticks
-actors on clockwork bearings too; this port does not yet (#1062). An addon block that holds
+clockwork bearings (each hand a structure of its own), linear structures, minecart contraptions
+and carriages share this actor path. An addon block that holds
 and turns a bearing's structure registers as a hinge with
 [`create::api::contraptions::hinge`](addon-hinge.md); its moving blocks travel by this same path.
 

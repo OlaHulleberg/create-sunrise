@@ -65,6 +65,9 @@ thread_local! {
     /// bearing; only those whose structure has any.
     static PULLEY_CARRIED: RefCell<HashMap<(usize, [i32; 3]), Carried>> =
         RefCell::new(HashMap::new());
+    /// What a clock's minute hand carries; its hour hand's is in `PULLEY_CARRIED`.
+    static MINUTE_CARRIED: RefCell<HashMap<(usize, [i32; 3]), Carried>> =
+        RefCell::new(HashMap::new());
     /// The degrees a tick each running clock's hands were last shown turning at.
     static CLOCK_SHOWN: RefCell<HashMap<(usize, [i32; 3]), HandSpeeds>> =
         RefCell::new(HashMap::new());
@@ -79,6 +82,8 @@ thread_local! {
 /// The key in a running rope pulley's saved structure naming the other mod's pulley block whose
 /// rope and magnet it hangs (`register_rope_pulley`); none for Create's own.
 const ROPE_FAMILY: &str = "rope_family";
+/// The key in a running clock's saved structure for what its minute hand carries.
+const MINUTE: &str = "minute";
 
 /// The key in an elevator pulley's data under which its column's floors are, for its
 /// contraption controls (`ElevatorContraption.namesList`): each floor's height, short and long
@@ -89,6 +94,7 @@ pub(super) fn forget() {
     super::ropes::forget();
     ELEVATOR_MOVED.with_borrow_mut(std::collections::HashSet::clear);
     PULLEY_CARRIED.with_borrow_mut(HashMap::clear);
+    MINUTE_CARRIED.with_borrow_mut(HashMap::clear);
     CLOCK_SHOWN.with_borrow_mut(HashMap::clear);
     VISITED.with_borrow_mut(HashMap::clear);
     FLOORS_SENT.with_borrow_mut(HashMap::clear);
@@ -352,9 +358,9 @@ impl ServerLevel<'_> {
     }
 }
 
-/// Rope pulleys' actors, elevators and contacts. Nothing runs while
-/// none of them has anything to do. Clocks and pulleys move at their own turns ([`turn_hands`],
-/// [`move_pulley`]).
+/// The actors of rope pulleys, elevators and clocks, and contacts. Nothing runs while none of them
+/// has anything to do. They move at their own turns ([`turn_hands`], [`move_pulley`],
+/// [`move_elevator`]).
 pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     // `ElevatorContraption.tickStorage`: every 10 ticks each elevator's clients hear of its
@@ -370,6 +376,7 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
         let busy = !(l.pulleys.is_empty()
             && l.travelling.is_empty()
             && l.elevators.is_empty()
+            && l.clocks.is_empty()
             && l.contact_checks.is_empty()
             && l.contact_ticks.is_empty()
             && l.changes.is_empty()
@@ -384,11 +391,12 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
     if !busy {
         return;
     }
-    tick_elevators(lv);
+    tick_elevator_actors(lv);
     tick_contacts(lv);
     contact_names(lv);
     show_changes(lv);
     tick_pulley_actors(lv);
+    tick_clock_actors(lv);
 }
 
 /// `remove()` of a clockwork bearing, rope pulley or elevator pulley that went while its
@@ -413,18 +421,133 @@ pub(super) fn land_removed(
     if !matches!(held, Held::Pulley(p) if p.blocks.is_empty()) {
         super::contraption_sound(lv, sound_at, false);
     }
+    let mut minute = stop_minute(lv, pos);
+    let mut carried = stop_carried(lv, pos);
     let landed = lift_put_back(lv, pos, origin, &held.put_back(pos), written);
     // What rode with it (its storage too, kept apart from its actors) goes back.
-    let mut carried = PULLEY_CARRIED
-        .with_borrow_mut(|c| c.remove(&(dim, pos)))
-        .unwrap_or_default();
     actors::release(lv, pos, origin, &mut carried, |p| landed.contains(&p));
+    let place = |o| add(origin, o);
+    actors::release_extras(lv, &mut minute, place, |p| landed.contains(&p));
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     CLOCK_SHOWN.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     FLOORS_SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
+}
+
+/// What rode with the pulley, elevator or clock at `pos`, its actors stopped before its blocks go
+/// back.
+fn stop_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
+    let mut carried = PULLEY_CARRIED
+        .with_borrow_mut(|c| c.remove(&(lv.dim, pos)))
+        .unwrap_or_default();
+    actors::stop(lv, pos, &mut carried);
+    carried
+}
+
+fn stop_minute(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
+    let mut carried = MINUTE_CARRIED
+        .with_borrow_mut(|c| c.remove(&(lv.dim, pos)))
+        .unwrap_or_default();
+    actors::stop(lv, pos, &mut carried);
+    carried
+}
+
+/// Which of the structures at one anchor: a clock has two, a pulley only the first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hand {
+    First,
+    Minute,
+}
+
+impl Hand {
+    fn carried(self, f: impl FnOnce(&mut HashMap<(usize, [i32; 3]), Carried>)) {
+        match self {
+            Hand::First => PULLEY_CARRIED.with_borrow_mut(f),
+            Hand::Minute => MINUTE_CARRIED.with_borrow_mut(f),
+        }
+    }
+
+    fn take(self, dim: usize, pos: [i32; 3]) -> Option<Carried> {
+        let mut taken = None;
+        self.carried(|m| taken = m.remove(&(dim, pos)));
+        taken
+    }
+
+    fn put(self, dim: usize, pos: [i32; 3], carried: Carried) {
+        let empty =
+            carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
+        self.carried(|m| {
+            if empty {
+                m.remove(&(dim, pos));
+            } else {
+                m.insert((dim, pos), carried);
+            }
+        });
+    }
+}
+
+/// `tickActors` of the clocks' hands, each a contraption of its own that turns about the bearing's
+/// axis and that its own actors hold (`ControlledContraptionEntity`).
+fn tick_clock_actors(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let has = |m: &HashMap<(usize, [i32; 3]), Carried>, p: &[i32; 3]| {
+        m.get(&(dim, *p)).is_some_and(|c| !c.actors.is_empty())
+    };
+    let working: Vec<[i32; 3]> = with_world(|w| {
+        let clocks = w.dims[dim].lifts.clocks.keys();
+        clocks
+            .filter(|p| {
+                PULLEY_CARRIED.with_borrow(|m| has(m, p))
+                    || MINUTE_CARRIED.with_borrow(|m| has(m, p))
+            })
+            .copied()
+            .collect()
+    })
+    .unwrap_or_default();
+    for pos in working {
+        for hand in [Hand::First, Hand::Minute] {
+            let posed = with_world(|w| {
+                let c = w.dims[dim].lifts.clocks.get(&pos)?;
+                let (blocks, angle) = match hand {
+                    Hand::First => (&c.hour, c.clock.hour),
+                    Hand::Minute => (&c.minute.as_ref()?.1, c.clock.minute),
+                };
+                let blocks: HashSet<[i32; 3]> = blocks.iter().map(|b| b.0).collect();
+                Some((blocks, c.facing.axis(), f64::from(angle)))
+            })
+            .flatten();
+            let Some((blocks, axis, angle)) = posed else {
+                continue;
+            };
+            let Some(mut carried) = hand.take(dim, pos) else {
+                continue;
+            };
+            let was = carried.stalled;
+            carried.stalled = actors::on_hand(blocks, || {
+                actors::tick_turning_actors(lv, pos, &mut carried, pos, axis, angle)
+            });
+            let stalled = carried.stalled;
+            hand.put(dim, pos, carried);
+            if stalled != was {
+                with_world(|w| {
+                    let l = &mut w.dims[dim].lifts;
+                    if let Some(c) = l.clocks.get_mut(&pos) {
+                        c.clock.stalled[hand as usize] = stalled;
+                        l.changes.push(pos);
+                    }
+                });
+            }
+        }
+        super::kept::carried_again(lv, pos);
+        let carried = [
+            PULLEY_CARRIED.with_borrow(|m| m.get(&(dim, pos)).cloned()),
+            MINUTE_CARRIED.with_borrow(|m| m.get(&(dim, pos)).cloned()),
+        ];
+        let parts: Vec<&Carried> = carried.iter().flatten().collect();
+        super::actor_draw::show_parts(lv, pos, &parts);
+    }
 }
 
 /// The clocks, pulleys and elevators that changed, to their clients; those that move this tick are
@@ -439,6 +562,7 @@ fn show_changes(lv: &mut ServerLevel<'_>) {
         let (later, now) = changes.into_iter().partition(|p| {
             d.lifts.clocks.contains_key(p) && d.anchor_ticks(Block::ClockworkBearing, *p)
                 || d.lifts.pulleys.contains_key(p) && d.anchor_ticks(Block::RopePulley, *p)
+                || d.lifts.elevators.contains_key(p) && d.anchor_ticks(Block::ElevatorPulley, *p)
         });
         d.lifts.changes = later;
         now
@@ -537,6 +661,13 @@ pub(super) fn turn_hands(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if speeds.is_some() && shown != speeds {
         show_clock(lv, pos);
     }
+    let held = with_world(|w| {
+        let clock = w.dims[dim].lifts.clocks.get(&pos)?;
+        Some(clock.clock.stalled.contains(&true))
+    });
+    if speeds.is_some_and(|s| s != (0.0, 0.0)) || held.flatten() == Some(true) {
+        super::moved_on(lv, pos);
+    }
     show_change(lv, pos);
 }
 
@@ -615,26 +746,36 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     let Some(air) = super::preflight_cells(lv, all.iter().map(|(o, _)| add(pos, *o))) else {
         return;
     };
-    let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &all);
-    let (mut extras, original_glue) = actors::carry_extras(lv, pos, &all, |p| p == pos);
+    // Each hand is a contraption of its own; the clock keeps what both store in one place.
+    let mut nothing = Vec::new();
+    let minute_blocks = hands.minute.as_mut().map_or(&mut nothing, |m| &mut m.1);
+    let (mut hour, hour_glue) = actors::carry_actors(lv, pos, &hands.hour, |p| p == pos);
+    let (mut minute, minute_glue) = actors::carry_actors(lv, pos, minute_blocks, |p| p == pos);
     actors::board_seats(lv, pos, pos, &all);
+    let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &all);
     let refused = take_blocks(lv, pos, &all, air, &failed_storage);
-    super::drop_refused_for(lv, pos, pos, &refused, &taken_parts, &mut all, &mut extras);
-    super::drop_refused(pos, &refused, &mut hands.hour, None);
-    if let Some((_, m)) = &mut hands.minute {
-        super::drop_refused(pos, &refused, m, None);
-        if m.is_empty() {
-            hands.minute = None;
+    if !refused.is_empty() {
+        super::drop_refused(pos, &refused, &mut all, None);
+        let hands = [
+            (&mut hands.hour, &mut hour),
+            (&mut *minute_blocks, &mut minute),
+        ];
+        let settings = hands.map(|(blocks, c)| super::drop_refused(pos, &refused, blocks, Some(c)));
+        actors::return_refused_cargo(lv, pos, pos, &all, &taken_parts, &refused);
+        for s in settings {
+            actors::return_refused_settings(lv, s);
         }
     }
+    hands.minute = hands.minute.filter(|m| !m.1.is_empty());
     if hands.hour.is_empty() && hands.minute.is_none() {
         actors::release_storage(lv, pos, |o| add(pos, o), |_| false);
-        actors::return_original_glue(lv, &mut extras, original_glue);
+        // The last taken first: each knows its place among those left as it was taken.
+        actors::return_original_glue(lv, &mut minute, minute_glue);
+        actors::return_original_glue(lv, &mut hour, hour_glue);
         return;
     }
-    if !extras.controls.is_empty() || !extras.glue.is_empty() || !extras.rollers.is_empty() {
-        PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), extras));
-    }
+    Hand::First.put(dim, pos, hour);
+    Hand::Minute.put(dim, pos, minute);
     crate::glue::advancements::clock_assembled(
         lv,
         pos,
@@ -671,11 +812,12 @@ pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // `AbstractContraptionEntity.disassemble` sounds from the hour hand's anchor.
     super::contraption_sound(lv, add(pos, c.facing.offset()), false);
     let held = Held::Clock(c);
+    let mut carried = [stop_carried(lv, pos), stop_minute(lv, pos)];
     let written = lift_put_back(lv, pos, pos, &held.put_back(pos), &HashSet::new());
     actors::release_storage(lv, pos, |o| add(pos, o), |p| written.contains(&p));
     // The hands turned back to 0: their glue and controls go back where they were.
-    if let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
-        actors::release_extras(lv, &mut carried, |o| add(pos, o), |p| written.contains(&p));
+    for hand in &mut carried {
+        actors::release_extras(lv, hand, |o| add(pos, o), |p| written.contains(&p));
     }
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
@@ -713,6 +855,7 @@ fn tick_pulley_actors(lv: &mut ServerLevel<'_>) {
         super::actor_draw::show_actors(lv, pos, &carried);
         let stalled = carried.stalled;
         PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
+        super::kept::carried_again(lv, pos);
         with_world(|w| {
             let l = &mut w.dims[dim].lifts;
             if let Some(p) = l.pulleys.get_mut(&pos) {
@@ -737,7 +880,6 @@ pub(super) fn move_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let loaded = p.rpm != rpm;
     p.rpm = rpm;
     let before = p.offset;
-    let limited = p.limit.is_some_and(|l| l > 0.0);
     let own_parts = super::ropes::parts(&*lv.host, p.family.as_deref());
     let step = {
         let lv: &ServerLevel<'_> = lv;
@@ -763,9 +905,6 @@ pub(super) fn move_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             },
         )
     };
-    if limited {
-        super::limited_move(lv, pos);
-    }
     if before < 200.0 && p.offset >= 200.0 {
         crate::glue::advancements::award_placer(lv, pos, "pulley_maxed");
     }
@@ -777,9 +916,7 @@ pub(super) fn move_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         show_pulley(lv, pos);
     }
     match step {
-        // Its offset is saved now and then while it moves, as a piston's is.
-        Step::Move(_) if lv.game_time() % 10 == 0 => mark_unsaved(lv, pos),
-        Step::Move(_) => {}
+        Step::Move(_) => super::moved_on(lv, pos),
         Step::Stop(grid) => try_stop_pulley(lv, pos, grid),
         Step::Grab(grid) => {
             stop_pulley(lv, pos, grid);
@@ -955,11 +1092,9 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         super::contraption_sound(lv, origin, false);
     }
     let held = Held::Pulley(p);
+    let mut carried = stop_carried(lv, pos);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos), &HashSet::new());
     // What rode with it goes back with its blocks (`disassemble`).
-    let mut carried = PULLEY_CARRIED
-        .with_borrow_mut(|c| c.remove(&(dim, pos)))
-        .unwrap_or_default();
     actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
@@ -1116,36 +1251,52 @@ pub fn floors_of(nbt: &Compound) -> Vec<create_engine::elevator::Floor> {
 /// What the running rope pulley, elevator pulley or clockwork bearing at `pos` carries (its
 /// actors, controls and the kinds turned off), for a click on one of its blocks, and where each
 /// of its blocks is now; None for anything else.
-pub(super) fn take_lift(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Carried, actors::Place)> {
+/// Of a clock, the hand with the block at `local`.
+pub(super) fn take_lift(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    local: Option<[i32; 3]>,
+) -> Option<(Hand, Carried, actors::Place)> {
     let dim = lv.dim;
+    let clock = with_world(|w| {
+        let c = w.dims[dim].lifts.clocks.get(&pos)?;
+        let minute = local
+            .zip(c.minute.as_ref())
+            .is_some_and(|(local, (_, m))| m.iter().any(|(o, _)| *o == local));
+        Some(if minute {
+            (Hand::Minute, c.facing.axis(), c.clock.minute)
+        } else {
+            (Hand::First, c.facing.axis(), c.clock.hour)
+        })
+    })
+    .flatten();
+    if let Some((hand, axis, angle)) = clock {
+        let mut carried = Carried::default();
+        hand.carried(|m| carried = m.get(&(dim, pos)).cloned().unwrap_or_default());
+        let place = move |o: [i32; 3]| {
+            let v = create_engine::actors::turn_vec(o.map(f64::from), axis, f64::from(angle));
+            [0, 1, 2].map(|i| (f64::from(pos[i]) + 0.5 + v[i]).floor() as i32)
+        };
+        return Some((hand, carried, Box::new(place)));
+    }
     let origin = with_world(|w| {
         let l = &w.dims[dim].lifts;
         if let Some(p) = l.pulleys.get(&pos) {
             return Some(pulley_origin(p, p.offset).map(|v| v.floor() as i32));
         }
-        if let Some(e) = l.elevators.get(&pos) {
-            return Some([e.anchor[0], e.y.floor() as i32, e.anchor[2]]);
-        }
-        l.clocks.contains_key(&pos).then_some(pos)
+        let e = l.elevators.get(&pos)?;
+        Some([e.anchor[0], e.y.floor() as i32, e.anchor[2]])
     })
     .flatten()?;
     let carried = PULLEY_CARRIED
         .with_borrow(|c| c.get(&(dim, pos)).cloned())
         .unwrap_or_default();
-    Some((carried, Box::new(move |o| add(origin, o))))
+    Some((Hand::First, carried, Box::new(move |o| add(origin, o))))
 }
 
 /// What [`take_lift`] took, changed by its controls, goes back.
-pub(super) fn put_lift(lv: &mut ServerLevel<'_>, pos: [i32; 3], carried: Carried) {
-    let dim = lv.dim;
-    let empty = carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
-    PULLEY_CARRIED.with_borrow_mut(|c| {
-        if empty {
-            c.remove(&(dim, pos));
-        } else {
-            c.insert((dim, pos), carried);
-        }
-    });
+pub(super) fn put_lift(lv: &mut ServerLevel<'_>, pos: [i32; 3], hand: Hand, carried: Carried) {
+    hand.put(lv.dim, pos, carried);
     mark_unsaved(lv, pos);
 }
 
@@ -1243,115 +1394,146 @@ pub(super) fn elevator_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     show_change(lv, pos);
 }
 
-/// Elevators: travelling ones move toward their column's floor and light its contact when they
-/// arrive; settled ones wait for a call. Pulleys clicked to assemble answer at their turns
-/// ([`elevator_turn`]).
-fn tick_elevators(lv: &mut ServerLevel<'_>) {
+/// The actors of the elevators, parked ones too (`AbstractContraptionEntity.tick`); while one
+/// stalls, the elevator holds. A moving one's contact and doors look at where it is now.
+fn tick_elevator_actors(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let now = lv.game_time();
-    // `SmartBlockEntity.tick`'s lazy tick, before the rest of each tick: every 4 ticks
-    // (`LinearActuatorBlockEntity` rate 3) an elevator standing at its floor lights that floor's
-    // contact again (`lazyTick`).
-    let mut running: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].lifts.elevators.keys().copied().collect()).unwrap_or_default();
-    running.sort();
-    for pos in running {
-        let standing = with_world(|w| {
-            let l = &mut w.dims[dim].lifts;
-            let e = l.elevators.get_mut(&pos)?;
-            let target = l.columns.get(&e.column).and_then(|c| c.target);
-            let column = e.column;
-            e.lazy_tick(pos[1], target).map(|y| [column.x, y, column.z])
+    let mut elevators: Vec<([i32; 3], bool)> = with_world(|w| {
+        let l = &w.dims[dim].lifts;
+        PULLEY_CARRIED.with_borrow(|m| {
+            let works = |p: &[i32; 3]| m.get(&(dim, *p)).is_some_and(|c| !c.actors.is_empty());
+            let all = l.elevators.keys().map(|p| (*p, l.travelling.contains(p)));
+            all.filter(|(p, travels)| *travels || works(p)).collect()
         })
-        .flatten();
-        if let Some(c) = standing {
-            trigger_contact(lv, c, now);
+    })
+    .unwrap_or_default();
+    elevators.sort_unstable();
+    for (pos, travels) in elevators {
+        tick_elevator(lv, pos);
+        if travels {
+            elevator_passes(lv, pos);
         }
     }
-    let travelling: Vec<[i32; 3]> =
-        with_world(|w| w.dims[dim].lifts.travelling.iter().copied().collect()).unwrap_or_default();
-    for pos in travelling {
-        // Its actors first (`tickActors`); while one stalls, the elevator holds.
-        let mut resumed = false;
-        if let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
-            let at = with_world(|w| {
-                w.dims[dim].lifts.elevators.get(&pos).map(|e| {
-                    [
-                        f64::from(e.anchor[0]),
-                        f64::from(e.anchor[1]) + f64::from(e.initial) - f64::from(e.offset),
-                        f64::from(e.anchor[2]),
-                    ]
-                })
-            })
-            .flatten();
-            let was = carried.stalled;
-            let stalled = at.is_some_and(|at| actors::tick_actors(lv, pos, &mut carried, at));
-            carried.stalled = stalled;
-            super::actor_draw::show_actors(lv, pos, &carried);
-            PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-            if stalled {
-                if !was {
-                    show_elevator(lv, pos);
-                }
-                continue;
-            }
-            resumed = was;
+}
+
+fn tick_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) else {
+        return;
+    };
+    let at = with_world(|w| {
+        let e = w.dims[dim].lifts.elevators.get(&pos)?;
+        let at = [f64::from(e.anchor[0]), e.y, f64::from(e.anchor[2])];
+        Some((at, e.arrived))
+    })
+    .flatten();
+    let was = carried.stalled;
+    if let Some((at, arrived)) = at {
+        for a in &mut carried.actors {
+            a.lift = Some(arrived);
         }
-        let rpm = speed(dim, pos);
-        let done = with_world(|w| {
-            let l = &mut w.dims[dim].lifts;
-            let e = l.elevators.get_mut(&pos)?;
-            let target = l.columns.get(&e.column).and_then(|c| c.target);
-            let t = e.tick(pos[1], rpm, target);
-            let column = e.column;
-            let settled = e.settled(target);
-            // The block its contact reaches into (`getActiveAreaOffset`: .65 out of the
-            // contact), by the centre of the contact's block.
-            let visiting = (e.y + f64::from(e.contact_y) + 0.5).floor() as i32;
-            if settled {
-                l.travelling.remove(&pos);
-            }
-            Some((
-                t.reached.map(|y| [column.x, y, column.z]),
-                settled,
-                column,
-                visiting,
-            ))
-        })
-        .flatten();
-        let Some((reached, settled, column, visiting)) = done else {
-            with_world(|w| w.dims[dim].lifts.travelling.remove(&pos));
-            continue;
+        carried.stalled = actors::tick_actors(lv, pos, &mut carried, at);
+    }
+    super::actor_draw::show_actors(lv, pos, &carried);
+    let stalled = carried.stalled;
+    PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
+    super::kept::carried_again(lv, pos);
+    if stalled != was {
+        with_world(|w| w.dims[dim].lifts.changes.push(pos));
+    }
+}
+
+/// The travelling elevator at `pos` where its last tick took it: its contact and doors; one that
+/// settled there waits for a call.
+fn elevator_passes(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let at = with_world(|w| {
+        let l = &mut w.dims[dim].lifts;
+        let Some(e) = l.elevators.get(&pos) else {
+            l.travelling.remove(&pos);
+            return None;
         };
-        // `visitNewPosition`: an elevator contact facing back at it as it passes tells the
-        // column's floor (`broadcastFloorData`).
-        let moved = VISITED.with_borrow_mut(|v| v.insert((dim, pos), visiting) != Some(visiting));
-        if moved {
-            let at = [column.x, visiting, column.z];
-            if matches!(create_info(lv.block(at)), Some((Block::ElevatorContact, i)) if i.facing == Some(column.side))
-            {
-                broadcast_floor(lv, column, at);
-            }
+        if e.settled(l.columns.get(&e.column).and_then(|c| c.target)) {
+            l.travelling.remove(&pos);
         }
-        elevator_doors(lv, pos);
+        // The block its contact reaches into (`getActiveAreaOffset`: .65 out of the contact), by
+        // the centre of the contact's block.
+        let visiting = (e.y + f64::from(e.contact_y) + 0.5).floor() as i32;
+        Some((e.column, visiting))
+    })
+    .flatten();
+    let Some((column, visiting)) = at else {
+        return;
+    };
+    // `visitNewPosition`: an elevator contact facing back at it as it passes tells the column's
+    // floor (`broadcastFloorData`).
+    let moved = VISITED.with_borrow_mut(|v| v.insert((dim, pos), visiting) != Some(visiting));
+    if moved {
+        let at = [column.x, visiting, column.z];
+        if matches!(create_info(lv.block(at)), Some((Block::ElevatorContact, i)) if i.facing == Some(column.side))
+        {
+            broadcast_floor(lv, column, at);
+        }
+    }
+    elevator_doors(lv, pos);
+}
+
+/// The rest of `ElevatorPulleyBlockEntity.tick`, at the elevator's turn: a travelling one moves
+/// toward its column's floor and lights its contact as it arrives; a settled one waits for a call.
+pub(super) fn move_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let now = lv.game_time();
+    let rpm = speed(dim, pos);
+    let stalled =
+        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|carried| carried.stalled));
+    let done = with_world(|w| {
+        let l = &mut w.dims[dim].lifts;
+        let e = l.elevators.get_mut(&pos)?;
+        let column = e.column;
+        let target = l.columns.get(&column).and_then(|c| c.target);
+        // `SmartBlockEntity.tick`'s lazy tick, before the rest of each tick: every 4 ticks
+        // (`LinearActuatorBlockEntity` rate 3) an elevator standing at its floor lights that
+        // floor's contact again (`lazyTick`).
+        let standing = e.lazy_tick(pos[1], target);
+        let at = |y| [column.x, y, column.z];
+        if !l.travelling.contains(&pos) {
+            return Some((standing.map(at), None, None));
+        }
+        if stalled {
+            e.hold(pos[1], rpm, target);
+            return Some((standing.map(at), None, Some((false, e.offset))));
+        }
+        let reached = e.tick(pos[1], rpm, target).reached;
+        Some((
+            standing.map(at),
+            reached.map(at),
+            Some((e.settled(target), e.offset)),
+        ))
+    })
+    .flatten();
+    let Some((standing, reached, moved)) = done else {
+        return;
+    };
+    if let Some(c) = standing {
+        trigger_contact(lv, c, now);
+    }
+    if let Some((settled, offset)) = moved {
         // `triggerContact`: an elevator contact there that isn't lit lights on its next tick.
         if let Some(c) = reached {
             trigger_contact(lv, c, now);
             // `ElevatorPulleyBlockEntity.tick`: arriving at a floor sounds at the magnet.
-            if let Some(offset) =
-                with_world(|w| w.dims[dim].lifts.elevators.get(&pos).map(|e| e.offset)).flatten()
-            {
-                super::contraption_sound_v(lv, below(pos, offset as i32), false, 0.75, 0.8);
-            }
+            super::contraption_sound_v(lv, below(pos, offset as i32), false, 0.75, 0.8);
         }
-        if settled || resumed {
+        if settled {
             show_elevator(lv, pos);
         }
-        // `getMovementSpeed`'s `setChanged` while it moves: published now and then, as a pulley's.
-        if settled || now % 10 == 0 {
+        if settled {
             mark_unsaved(lv, pos);
+        } else {
+            super::moved_on(lv, pos);
         }
     }
+    show_change(lv, pos);
 }
 
 /// `ElevatorPulleyBlockEntity.triggerContact`: an elevator contact at `c` that isn't lit lights
@@ -1773,12 +1955,10 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     let held = Held::Elevator(e);
+    let mut carried = stop_carried(lv, pos);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos), &HashSet::new());
     // Whatever it carried goes back, even a structure with no actors, controls or glue: its
     // storage and what the engine kept for its blocks always ride (`release`).
-    let mut carried = PULLEY_CARRIED
-        .with_borrow_mut(|c| c.remove(&(dim, pos)))
-        .unwrap_or_default();
     actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
     draw::hide(lv, pos);
     draw::set_pulley_rest(lv, pos, -1);
@@ -2270,6 +2450,13 @@ pub(super) fn lift_to_nbt(
             blocks_tags(&mut c, "", &k.hour);
             if let Some((_, m)) = &k.minute {
                 blocks_tags(&mut c, "2", m);
+                let mut minute = Compound::new();
+                MINUTE_CARRIED.with_borrow(|m| {
+                    if let Some(k) = m.get(&key) {
+                        actors::extras_to_nbt(&mut minute, k);
+                    }
+                });
+                c.insert(MINUTE.into(), Tag::Compound(minute));
             }
         }
         Held::Pulley(p) => blocks_tags(&mut c, "", &p.blocks),
@@ -2280,12 +2467,14 @@ pub(super) fn lift_to_nbt(
 }
 
 /// What rides the pulley, elevator or clock at `pos` besides its storage.
-pub(super) fn with_carried(dim: usize, pos: [i32; 3], change: impl FnOnce(&mut Carried)) {
-    PULLEY_CARRIED.with_borrow_mut(|m| {
-        if let Some(c) = m.get_mut(&(dim, pos)) {
-            change(c);
-        }
-    });
+pub(super) fn with_carried(dim: usize, pos: [i32; 3], mut change: impl FnMut(&mut Carried)) {
+    for hand in [Hand::First, Hand::Minute] {
+        hand.carried(|m| {
+            if let Some(c) = m.get_mut(&(dim, pos)) {
+                change(c);
+            }
+        });
+    }
 }
 
 /// The numbers of a running clock, pulley or elevator (and the floor `target` its column is
@@ -2375,6 +2564,18 @@ pub(super) fn live_lift(dim: usize, pos: [i32; 3], c: &mut Compound) {
     if let Some((held, target)) = running {
         lift_numbers(c, &held, target);
     }
+    PULLEY_CARRIED.with_borrow(|m| {
+        if let Some(carried) = m.get(&(dim, pos)) {
+            super::actor_state::save(c, carried);
+        }
+    });
+    if let Some(Tag::Compound(c)) = c.get_mut(&MINUTE.into()) {
+        MINUTE_CARRIED.with_borrow(|m| {
+            if let Some(carried) = m.get(&(dim, pos)) {
+                super::actor_state::save(c, carried);
+            }
+        });
+    }
 }
 
 /// A saved structure's blocks (`blocks{suffix}`: offsets, three each; `states{suffix}`: a state
@@ -2438,6 +2639,7 @@ fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved>
                 hour: f(at(2)?),
                 minute: f(at(3)?),
                 hands: create_engine::clock::Hands::from_index(u8::try_from(at(1)?).ok()?),
+                ..Default::default()
             },
             facing: Dir::from_index(at(0)?)?,
             rpm: f(at(4)?),
@@ -2501,6 +2703,23 @@ fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved>
     Some((pos, held, call))
 }
 
+/// Up to 0.2.9 a clock kept what both its hands carry as one: what of it is the minute hand's,
+/// made of `blocks`, taken out of `both`.
+fn split_minute(both: &mut Carried, blocks: &[([i32; 3], u32)]) -> Carried {
+    let blocks: HashSet<[i32; 3]> = blocks.iter().map(|b| b.0).collect();
+    let own = |o: &[i32; 3]| blocks.contains(o);
+    Carried {
+        controls: both.controls.extract_if(.., |c| own(&c.0)).collect(),
+        rollers: both.rollers.extract_if(.., |r| own(&r.0)).collect(),
+        glue: both
+            .glue
+            .extract_if(.., |g| blocks.iter().any(|b| g.contains(*b)))
+            .collect(),
+        disabled: both.disabled.clone(),
+        ..Carried::default()
+    }
+}
+
 /// One structure `chunk_save` wrote, with what it carries published under its position. None, and
 /// nothing published, for a damaged one and one whose anchor moves another.
 pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
@@ -2520,7 +2739,17 @@ pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
         x.limit = super::saved_limit(c);
     }
     // Its actors found again from its blocks, with what it carried besides.
-    let extras = actors::extras_from_nbt(&*lv.host, c);
+    let mut extras = actors::extras_from_nbt(&*lv.host, c);
+    if let Held::Clock(k) = &held
+        && let Some((_, blocks)) = &k.minute
+    {
+        let minute = match c.get(&MINUTE.into()) {
+            Some(Tag::Compound(m)) => actors::extras_from_nbt(&*lv.host, m),
+            _ => split_minute(&mut extras, blocks),
+        };
+        let found = actors::bearing_actors(&*lv.host, blocks);
+        Hand::Minute.put(dim, pos, actors::with_extras(found, &minute));
+    }
     let carried = match &held {
         Held::Pulley(x) => {
             actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)
@@ -2528,16 +2757,9 @@ pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
         Held::Elevator(e) => {
             actors::with_extras(actors::bearing_actors(&*lv.host, &e.blocks), &extras)
         }
-        Held::Clock(_) => extras,
+        Held::Clock(k) => actors::with_extras(actors::bearing_actors(&*lv.host, &k.hour), &extras),
     };
-    let empty = carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
-    PULLEY_CARRIED.with_borrow_mut(|m| {
-        if empty {
-            m.remove(&(dim, pos));
-        } else {
-            m.insert((dim, pos), carried);
-        }
-    });
+    Hand::First.put(dim, pos, carried);
     Some((pos, held, call))
 }
 
@@ -3102,9 +3324,9 @@ mod tests {
             ..Carried::default()
         };
         let mut lv = s.level();
-        put_lift(&mut lv, pos, glue);
+        put_lift(&mut lv, pos, Hand::First, glue);
         assert!(PULLEY_CARRIED.with_borrow(|m| m.contains_key(&(0, pos))));
-        put_lift(&mut lv, pos, Carried::default());
+        put_lift(&mut lv, pos, Hand::First, Carried::default());
         assert!(!PULLEY_CARRIED.with_borrow(|m| m.contains_key(&(0, pos))));
     }
 
@@ -3363,7 +3585,8 @@ mod tests {
                         w.dims[0].lifts.columns.get_mut(&column).unwrap().target = Some(now - 3)
                     });
                     for _ in 0..600 {
-                        tick_elevators(&mut s.level());
+                        tick_elevator_actors(&mut s.level());
+                        move_elevator(&mut s.level(), pulley);
                         if s.sounds
                             .iter()
                             .any(|s| s == "create:contraption_disassemble")
@@ -3382,6 +3605,33 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// Up to 0.2.9 both hands' extras were saved as one: each hand has its own blocks' again.
+    #[test]
+    fn an_older_save_s_clock_gives_each_hand_what_its_blocks_carry() {
+        use create_engine::actors::{Controls, RollerSettings};
+        use create_engine::glue::Glue;
+        let hour = Glue::span([0, 1, 0], [1, 1, 0]);
+        let minute = Glue::span([0, 2, 0], [1, 2, 0]);
+        let mut both = Carried {
+            controls: vec![
+                ([1, 1, 0], Controls::default()),
+                ([1, 2, 0], Controls::default()),
+            ],
+            rollers: vec![([0, 2, 0], RollerSettings::default())],
+            glue: vec![hour, minute],
+            disabled: vec![None],
+            ..Carried::default()
+        };
+        let of = split_minute(&mut both, &[([0, 2, 0], 1), ([1, 2, 0], 1)]);
+        assert_eq!((both.glue, of.glue), (vec![hour], vec![minute]));
+        assert_eq!(
+            (both.controls[0].0, of.controls[0].0),
+            ([1, 1, 0], [1, 2, 0])
+        );
+        assert_eq!((both.rollers.len(), of.rollers.len()), (0, 1));
+        assert_eq!((both.disabled.len(), of.disabled.len()), (1, 1));
     }
 
     /// A clockwork bearing's hands sound once as they come back, at the hour hand's anchor.

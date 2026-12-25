@@ -300,6 +300,7 @@ pub(super) fn gantry(s: &TestServer, start: [i32; 3], offset: f32) {
         shaft_facing: Dir::East,
         offset,
         per_tick: None,
+        axis_motion: 0.0,
         blocks: vec![([0, 1, 0], num(s.state(STONE)))],
         carried: Default::default(),
         limit: None,

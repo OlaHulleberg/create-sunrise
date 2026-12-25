@@ -2940,6 +2940,30 @@ mod tests {
         assert!(k.take_speed_notifications().is_empty());
     }
 
+    /// `propagateNewSource` calls `onSpeedChanged` whatever speed the new source gives.
+    #[test]
+    fn a_part_hears_of_another_source_at_the_same_speed() {
+        let mut k = Kinetics::new();
+        k.set([0, 8, 0], motor(Dir::East, 32.0));
+        for x in [1, 3] {
+            k.set([x, 8, 0], Part::shaft(Axis::X));
+        }
+        k.set([4, 8, 0], motor(Dir::West, -32.0));
+        solve(&mut k);
+        let net = |k: &Kinetics, x| k.nodes[k.at[&[x, 8, 0]] as usize].state.net;
+        assert_ne!(net(&k, 1), net(&k, 3));
+        k.take_speed_notifications();
+        k.set([2, 8, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        assert_eq!(net(&k, 1), net(&k, 3), "one line took the other over");
+        let told = k.take_speed_notifications();
+        assert!(
+            told.iter()
+                .any(|(p, before, now)| *p != [2, 8, 0] && (*before, *now) == (32.0, 32.0)),
+            "{told:?}"
+        );
+    }
+
     #[test]
     fn validation_runs_in_the_entitys_own_turn_after_an_earlier_attach() {
         // Create validates inside each entity's tick: the shaft attached earlier in the same
@@ -3895,7 +3919,7 @@ mod tests {
         let id = k.at[&[2, 8, 0]];
         let net = k.nodes[id as usize].state.net;
         k.networks.remove(net, id, &mut k.nodes);
-        k.change_speed(id, 0.0);
+        k.change_speed_from(id, 32.0, 0.0);
         assert_eq!(k.networks.figures(net).2, 2);
     }
 

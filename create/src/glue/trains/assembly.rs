@@ -398,11 +398,12 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     };
     // A train taken apart here: its comparators read `trainPresent` again.
     crate::glue::redstone::analog_touched(dim, pos);
+    // Its actors stop before its blocks stand again (`disassemble`).
+    super::actors::disassembled(lv, t.id);
     land(lv, &t, &lands);
     super::railway_data::mark_unsaved();
     super::super::persist::mark_pos_unsaved(dim, pos);
     super::controls::disassembled(lv, t.id);
-    super::actors::disassembled(lv, t.id);
     // One put away with its carriage is only the train's (Create takes no train apart then).
     let waiting = super::riding::riders_of(t.id);
     super::riding::landed(lv, t.id, |car, o| Some(lands.get(car)?.place(o)));

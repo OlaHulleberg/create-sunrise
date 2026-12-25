@@ -15,7 +15,7 @@ use super::super::world::with_world;
 use crate::glue::contraptions::{actors, create_info};
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
-use create_engine::actors::{Carried, Filter};
+use create_engine::actors::{Carried, Context, Filter};
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::pos::{saturating_add, saturating_sub};
@@ -41,9 +41,21 @@ pub(super) fn keep_extras(key: [i32; 3], c: Carried) {
         || !c.controls.is_empty()
         || !c.rollers.is_empty()
         || !c.disabled.is_empty()
+        || !c.contexts.is_empty()
     {
         EXTRAS.with_borrow_mut(|m| m.insert(key, c));
     }
+}
+
+/// Keeps what carriage `key`'s actors were in the middle of for when they are found again.
+pub(super) fn keep_contexts(key: [i32; 3], contexts: Vec<([i32; 3], Context)>) {
+    EXTRAS.with_borrow_mut(|m| match m.get_mut(&key) {
+        Some(extras) => extras.contexts = contexts,
+        None if contexts.is_empty() => {}
+        None => {
+            m.entry(key).or_default().contexts = contexts;
+        }
+    });
 }
 
 /// `carried`, the actors of carriage `key` found again from its blocks, with what
@@ -253,9 +265,13 @@ pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
 pub(super) fn car_to_nbt(train: u32, car: usize, storing: bool) -> Option<Compound> {
     let key = key(train, car);
     let mut extras = Compound::new();
+    let now = super::actors::contexts_now(train, car);
     EXTRAS.with_borrow(|m| {
-        if let Some(e) = m.get(&key) {
-            actors::extras_to_nbt(&mut extras, e);
+        let kept = m.get(&key);
+        if kept.is_some() || now.as_ref().is_some_and(|c| !c.is_empty()) {
+            let mut e = kept.cloned().unwrap_or_default();
+            e.contexts = now.unwrap_or(e.contexts);
+            actors::extras_to_nbt(&mut extras, &e);
         }
     });
     let doors = super::doors::to_nbt(key);

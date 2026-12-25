@@ -76,9 +76,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    each transfer and processing callback is applied before visiting the next entity.
    Depots dispatch received items before held items, retaining the callback's lock. New belt chains attach kinetics before their inventory tick.
    The drills and saws break at their own turns in that same order, each with its kinetic base tick first.
-   Contraption anchors (bearings, pistons, pulleys) and cart assemblers assemble and move at their own turns there too
+   Contraption anchors (bearings, pistons, pulleys, elevators) and cart assemblers assemble and move at their own turns there too
    (`contraptions::anchor_turn`, `carts::assembler_turn`); their actors run before the walk, as Java's entities tick
-   before its block entities.
+   before its block entities. What the actors are in the middle of (a dig, a stall) is saved beside the structure's
+   blocks (`contraptions/actor_state.rs`).
    The game doesn't tick a level nobody is in and nothing is force-loaded in, the overworld too. What Create runs from
    the level's own tick and not from loaded blocks (the railway, mail at stations, contraption controls, ...) then runs
    from `Subsystem::idle_tick`: the overworld's before the first other level's tick, else at the end of the server tick.

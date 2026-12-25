@@ -64,6 +64,8 @@ pub struct Clock {
     pub hour: f32,
     pub minute: f32,
     pub hands: Hands,
+    /// Whether an actor on the hour hand, and on the minute hand, holds it (`isStalled`).
+    pub stalled: [bool; 2],
 }
 
 /// What a tick reads: the bearing's `getSpeed`, the level's day time, whether its dimension is
@@ -110,7 +112,8 @@ fn toward(angle: f32, target: f32, speed: f32) -> f32 {
 }
 
 impl Clock {
-    /// `getHourArmSpeed`, `getMinuteArmSpeed`: degrees a tick toward their targets.
+    /// `getHourArmSpeed`, `getMinuteArmSpeed`: degrees a tick toward their targets, 0 for a hand
+    /// held where it is.
     pub fn speeds(&self, sky: &Sky) -> (f32, f32) {
         let speed = angular_speed(sky.rpm);
         let hour = |cycle24| hour_target(sky.day_time, sky.natural, sky.positive, cycle24);
@@ -124,9 +127,10 @@ impl Clock {
             Hands::MinuteFirst => hour(false),
             _ => minute(),
         };
+        let [hour, minute] = self.stalled.map(|held| if held { 0.0 } else { speed });
         (
-            toward(self.hour, hour_target, speed / 2.0),
-            toward(self.minute, minute_target, speed),
+            toward(self.hour, hour_target, hour / 2.0),
+            toward(self.minute, minute_target, minute),
         )
     }
 
@@ -269,6 +273,13 @@ mod tests {
         let mut still = Clock::default();
         still.tick(&Sky { rpm: 0.0, ..s });
         assert_eq!(still, Clock::default());
+        // An actor holding one hand holds only that one.
+        let mut held = Clock {
+            stalled: [false, true],
+            ..Clock::default()
+        };
+        held.tick(&s);
+        assert!(held.hour < 0.0 && held.minute == 0.0, "{held:?}");
         // Minute first: the hour hand shows minutes (180°), the minute hand hours (210°).
         let mut mf = Clock {
             hands: Hands::MinuteFirst,

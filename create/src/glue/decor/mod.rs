@@ -49,7 +49,7 @@ mod placard;
 mod place;
 pub(crate) mod saved;
 mod scaffolding;
-mod souls;
+pub(super) mod souls;
 mod sounds;
 pub(in crate::glue) mod tick;
 
@@ -281,7 +281,7 @@ fn state_text(host: &dyn Host, state: BlockState) -> String {
 
 impl ServerLevel<'_> {
     /// Plays `sound` at the centre of `pos`, as a block's (`SoundSource.BLOCKS`).
-    fn block_sound(&mut self, sound: &str, pos: [i32; 3], volume: f32, pitch: f32) {
+    pub(super) fn block_sound(&mut self, sound: &str, pos: [i32; 3], volume: f32, pitch: f32) {
         self.level.play_sound(
             &mut *self.host,
             sound,

@@ -1322,6 +1322,7 @@ fn tick_solve(lv: &mut ServerLevel<'_>) {
         set_speeds(lv, pos, None, Some((0.0, false)));
     }
     apply_events(lv, events);
+    super::contraptions::actors::stop_turned(lv);
 }
 
 /// The breaks of a turn in the level's walk, destroyed before the next entity's turn.

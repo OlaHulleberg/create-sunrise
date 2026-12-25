@@ -1288,9 +1288,9 @@ after it names no structure (`actors` and `set_deployer_filters` return `None`).
 
 `actors(host, contraption) -> Option<Vec<ContraptionActor>>` lists the structure's actors in its
 order, each with `local` and `state`: drills, saws, harvesters, ploughs, rollers, deployers,
-redstone contacts, portable storage and fluid interfaces, lit campfires, and addon blocks that act
-as one of these or are registered with `register_movement_behaviour`. Java's
-`Contraption.getActors` lists more, such as seats, controls, funnels and bells. It returns `None` when the structure is gone, outside the callback, or inside Create's own writes.
+redstone contacts, portable storage and fluid interfaces, lit campfires, bells, and addon blocks
+that act as one of these or are registered with `register_movement_behaviour`. Java's
+`Contraption.getActors` lists more, such as seats, controls and funnels. It returns `None` when the structure is gone, outside the callback, or inside Create's own writes.
 `ContraptionActor` has `local: [i32; 3]` and `state: BlockState`.
 
 `set_deployer_filters(host, contraption, locals, filter) -> Option<usize>` batch-sets the filter slot

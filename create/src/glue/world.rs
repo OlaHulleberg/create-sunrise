@@ -196,6 +196,11 @@ pub fn level_index(dimension: &str) -> Option<usize> {
     Some(i)
 }
 
+/// How many level indices there are.
+pub fn level_count() -> usize {
+    LEVELS.with_borrow(Vec::len)
+}
+
 /// The id of level index `dim`.
 pub fn level_id(dim: usize) -> Option<String> {
     LEVELS.with_borrow(|l| l.get(dim).cloned())

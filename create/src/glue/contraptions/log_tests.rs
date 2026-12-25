@@ -24,12 +24,12 @@ const WINDMILL: &str = "create:windmill_bearing[facing=up]";
 const CLOCK: &str = "create:clockwork_bearing[facing=up]";
 const SIGN: &str = "minecraft:oak_sign";
 static SIGN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
-static OWN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+pub(super) static OWN_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 /// An addon's hinge ([`crate::api::contraptions::hinge`]).
 const HINGE: &str = "mymod:hinge";
 static HINGE_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 
-struct Kinds;
+pub(super) struct Kinds;
 
 #[crate::platform::__subscriptions]
 impl Hooks for Kinds {
@@ -102,7 +102,7 @@ fn set(s: &mut TestServer, pos: [i32; 3], name: &str) {
 }
 
 /// The game tells of the block entity at `pos`, if one is there, as it joins the level.
-fn came(s: &mut TestServer, pos: [i32; 3]) {
+pub(super) fn came(s: &mut TestServer, pos: [i32; 3]) {
     let lv = s.level();
     if let Some(entity) = lv.host.block_entity(lv.level, pos) {
         crate::glue::kinetics::entity_came(&mut *lv.host, entity);
@@ -116,14 +116,14 @@ fn tick(s: &mut TestServer) {
 
 /// A column on disk: its blocks, their block entities' data and the mod's own.
 #[derive(Clone)]
-struct Column {
+pub(super) struct Column {
     blocks: BTreeMap<[i32; 3], BlockState>,
     data: BTreeMap<[i32; 3], Compound>,
     own: Compound,
 }
 
 /// The game writes column `chunk` now.
-fn write(s: &mut TestServer, chunk: [i32; 2]) -> Column {
+pub(super) fn write(s: &mut TestServer, chunk: [i32; 2]) -> Column {
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let all = s.blocks.iter().filter(|(p, _)| inside(p));
     let blocks: BTreeMap<_, _> = all.map(|(p, state)| (*p, *state)).collect();
@@ -143,7 +143,7 @@ fn write(s: &mut TestServer, chunk: [i32; 2]) -> Column {
 }
 
 /// The game dies, and the world is opened again with each column as it was on disk.
-fn dies(s: &mut TestServer, columns: Columns, disk: &[&Column; 2]) {
+pub(super) fn dies(s: &mut TestServer, columns: Columns, disk: &[&Column; 2]) {
     with_world(|w| w.dims[0] = Default::default());
     actors::retain_storage(0, |_| false);
     kept::forget();

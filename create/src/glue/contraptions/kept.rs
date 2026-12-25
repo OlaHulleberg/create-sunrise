@@ -158,6 +158,30 @@ pub(crate) fn note_removed(level: &dyn LevelHost, dim: usize) {
     }
 }
 
+/// Whether the structure of the anchor at `pos` waits to go back, the anchor gone.
+pub(super) fn anchor_gone(dim: usize, pos: [i32; 3]) -> bool {
+    with_world(|w| w.dims[dim].removed_anchors.iter().any(|r| r.pos == pos)) == Some(true)
+}
+
+/// What the structure of the anchor at `pos` carries is back with it, taken while its actors
+/// worked: where one of them broke the anchor, what was written down as it went lacks it.
+pub(super) fn carried_again(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    if !anchor_gone(lv.dim, pos) {
+        return;
+    }
+    let removed = with_world(|w| {
+        let all = w.dims[lv.dim].removed_anchors.iter();
+        all.filter(|r| r.pos == pos && r.id != 0)
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    for r in removed.unwrap_or_default() {
+        if let Some(record) = to_nbt(lv, &r) {
+            RECORDS.with_borrow_mut(|m| m.insert(r.id, record));
+        }
+    }
+}
+
 fn to_nbt(names: &dyn Names, r: &RemovedAnchor) -> Option<Compound> {
     let one = |key: &str, saved| (key.into(), saved);
     let mut c = Compound::from([match &r.structure {
