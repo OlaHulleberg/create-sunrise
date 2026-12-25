@@ -1510,6 +1510,20 @@ pub fn fill_state(m: &Multi) -> f32 {
     m.tank.amount as f32 / m.capacity() as f32
 }
 
+/// `FluidTankBlockEntity.onFluidStackChanged`: the light of a tank's block `row` rows up, of a fluid
+/// that gives `light`. What is below its level shines, the rest faintly; none without windows
+/// (`FluidTankBlock.getLightEmission`).
+pub fn luminosity(m: &Multi, light: u8, row: u8) -> u8 {
+    let bright = (f32::from(light) / 1.2) as u8;
+    let level = (fill_state(m) * f32::from(m.height) + 1.0) as i32;
+    match bright {
+        _ if !m.window => 0,
+        0 => 0,
+        _ if i32::from(row) < level => bright,
+        _ => 1,
+    }
+}
+
 /// `FluidTankRenderer.renderSafe` for a controller: the fluid's box over the whole tank, from its
 /// floor (cap and puddle above the bottom) up to `level` (`fluidLevel.getValue(partialTicks)`),
 /// inside the hull; None when it is too little to show or the tank has no windows (a boiler).
@@ -1561,6 +1575,22 @@ pub fn tooltip(tank: Tank, capacity: u32) -> Vec<crate::gauge::Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tank_of_lava_shines_up_to_its_level() {
+        let mut m = Multi {
+            height: 3,
+            ..Multi::default()
+        };
+        let rows = |m: &Multi| [0, 1, 2].map(|row| luminosity(m, 15, row));
+        m.tank.amount = 1000;
+        assert_eq!(rows(&m), [12, 1, 1]);
+        m.tank.amount = m.capacity();
+        assert_eq!(rows(&m), [12, 12, 12]);
+        assert_eq!(luminosity(&m, 0, 0), 0);
+        m.window = false;
+        assert_eq!(rows(&m), [0, 0, 0]);
+    }
 
     #[test]
     fn mounted_tank_restores_only_what_fits_in_surviving_members() {

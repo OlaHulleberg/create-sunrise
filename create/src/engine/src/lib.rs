@@ -141,6 +141,7 @@ pub mod spout;
 pub mod states;
 pub mod station_map;
 pub mod steam;
+pub mod sticker;
 pub mod stock;
 pub mod structure_log;
 pub mod symmetry;

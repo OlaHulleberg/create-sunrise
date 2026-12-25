@@ -159,6 +159,19 @@ impl BlockPart for FluidEntity {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for FluidEntity {
+    /// `FluidTankBlockEntity.read`: a client that reads a new light checks its own again.
+    fn block_entity_data_received(
+        &self,
+        event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
+    ) {
+        if event.source == crate::platform::BlockEntityDataSource::UpdatePacket
+            && event.tag.get(&super::glow::LUMINOSITY.into()).is_some()
+            && let Some((level, pos)) = event.subject.with_view(|v| (v.level(), v.position()))
+        {
+            crate::glue::copycat::relight(level, pos);
+        }
+    }
+
     /// Each client tick: a valve's pointer sets off at a new speed and takes a step
     /// (`tickChaser`).
     fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {

@@ -49,6 +49,7 @@ pub(crate) mod engine;
 pub(crate) use engine::engine_sourced;
 mod connections;
 mod flows;
+mod glow;
 mod goggles;
 pub(crate) mod handler;
 pub(crate) mod heaters;
@@ -456,6 +457,7 @@ impl Subsystem for Fluids {
         &[
             TANK,
             TANK_FLUIDS,
+            glow::LUMINOSITY,
             SPOUT_START,
             HOSE,
             BOILER,
@@ -844,6 +846,9 @@ fn set_shown_tank(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: Option<&Multi>, fo
         data.insert(FORCE_LEVEL_KEY.into(), Tag::Int(n));
     }
     let _ = entity.merge_data(&mut *lv.host, data);
+    if let Some(m) = m {
+        glow::update(lv, pos, m, force.is_some());
+    }
 }
 
 /// The data a block entity shows its clients of tank `m` (none: no tank).
