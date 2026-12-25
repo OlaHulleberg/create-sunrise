@@ -992,9 +992,9 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             lv.run_command(&format!("kill @e[type=minecraft:{kind},tag={DISPLAYS}]"));
         }
     }
-    crate::glue::contraptions::moving_seats::let_off_strays(lv, &JOINED, |id| {
-        SEATS.with_borrow(|s| s.iter().any(|s| s.state == (State::Seated { stand: id })))
-    });
+    let held =
+        |id| SEATS.with_borrow(|s| s.iter().any(|s| s.state == (State::Seated { stand: id })));
+    crate::glue::contraptions::moving_seats::let_off_strays(lv, &JOINED, held, |_, _| false);
     seat_pending(lv);
     seat_crossing(lv);
     follow(lv);
@@ -1738,6 +1738,8 @@ pub(in crate::glue) mod tests {
                         let rider = s.mob(VILLAGER, 98, Compound::new());
                         assert!(sit_entity(&mut s, 0, rider, at));
                         let stand = rider.vehicle(&s).unwrap();
+                        let summoned = s.mobs.iter_mut().find(|m| m.entity == stand);
+                        summoned.unwrap().at = Some([0.0; 3]);
                         s.teleports.clear();
                         follow(&mut s.level());
                         assert_eq!(rider.vehicle(&s), Some(stand));

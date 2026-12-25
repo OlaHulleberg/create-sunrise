@@ -120,9 +120,9 @@ pub(crate) use railway_data::take_unsaved as take_railway_unsaved;
 
 pub use carts::{CONTRAPTION, Carts, assembler_mode, assembler_turn, set_assembler_mode};
 pub(crate) use carts::{
-    cart_blocks, cart_key_of, cart_lent, cart_rider, cart_states, cart_structure, cart_tanks,
-    is_cart_key, put_cart_carried, set_cart_states, set_cart_storage, set_cart_tanks,
-    take_cart_carried, with_cart_held, with_cart_storage,
+    cart_blocks, cart_by_uuid, cart_key_of, cart_lent, cart_rider, cart_states, cart_structure,
+    cart_tanks, cart_uuid, is_cart_key, put_cart_carried, set_cart_states, set_cart_storage,
+    set_cart_tanks, take_cart_carried, with_cart_held, with_cart_storage,
 };
 pub(crate) use carts::{held_move, hold_stalled, rider_logged_out};
 #[cfg(test)]

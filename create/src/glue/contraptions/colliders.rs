@@ -250,12 +250,19 @@ pub fn anchored_has(dim: usize, owner: Owner, local: [i32; 3]) -> bool {
     anchored_blocks(dim, owner).iter().any(|(o, _)| *o == local)
 }
 
-/// Whether the structure an anchor keeps as `owner` has a seat at offset `local`.
-pub fn anchored_seat(lv: &ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
-    anchored_blocks(lv.dim, owner)
-        .into_iter()
-        .filter(|(o, _)| *o == local)
-        .any(|(_, s)| super::unnum(s).is_some_and(|s| super::moving_seats::is_seat(&*lv.host, s)))
+/// Whether the structure `owner` (not a carriage's) has a seat at offset `local`.
+pub fn has_seat(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+    let state = match owner {
+        Owner::Cart(_) => carrier(lv.dim, owner)
+            .and_then(|rider| crate::glue::trains::cart_states(lv, rider))
+            .and_then(|blocks| blocks.into_iter().find(|(o, _)| *o == local))
+            .map(|(_, s)| s),
+        _ => anchored_blocks(lv.dim, owner)
+            .into_iter()
+            .find(|(o, _)| *o == local)
+            .and_then(|(_, s)| super::unnum(s)),
+    };
+    state.is_some_and(|s| super::moving_seats::is_seat(&*lv.host, s))
 }
 
 /// The structure the carrier `entity` (a stand-in, or a cart's rider) carries.
@@ -321,6 +328,7 @@ impl Subsystem for Colliders {
             Err(e) => crate::create_log!("[create] declaring carried_structure: {e:?}"),
         }
         contacts::register(r);
+        super::moving_seats::register(r);
         super::footing::register(r);
     }
 
@@ -548,7 +556,7 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
         if e == carrier
             || moved.contains(&e)
             || carriers.contains(&e.id())
-            || e.is_passenger(&*lv.host) == Some(true)
+            || !contacts::meets(&*lv.host, carrier, e)
         {
             continue;
         }

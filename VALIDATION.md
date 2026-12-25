@@ -9,6 +9,46 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Seats and bodies when a structure lands or is left (branch `fix/seats-and-bodies`, #1065, #1064, #1053, #1108), in game on Dev `814d486`
+
+Survival, 20 health, no effects, in single player and on a dedicated server with a joined client (two for #1108), main (`544823e1`) beside this branch on a busy
+machine. Player, pig and villager on Create's own seats.
+
+| Case | Main | Now |
+| --- | --- | --- |
+| A piston, gantry, bearing and pulley land between two cells: player and pig on the seat block that landed | 6 of 24, 9 of 24 on the server, up to 1.5 blocks off | 24 of 24, 24 of 24 on the server |
+| A train taken apart and put together three times: all three on the landed seats | 3 of 3 | 3 of 3 |
+| The same, taken apart, `save-all flush` and `kill -9` | server: 0 of 4, the player on the ground under the train | 4 of 4, 4 of 4 on the server |
+| Never on a train: a player on a seat block, `save-all flush`, `kill -9`, server | 0 of 3 | 3 of 3 |
+| A pig on a bearing's, piston's, gantry's, pulley's, elevator's and cart's seat; left and opened, killed after a save, 35 s out of reach | stands loose or beside it: 0 of 18, 0 of 18 on the server | sits on it, one of it: 18 of 18, 18 of 18 on the server |
+| A player on a cart's seat, left and opened, or killed | on the ground beside the cart: 0 of 2, 0 of 2 on the server | sits, 2 of 2, 2 of 2 on the server |
+| A boat ridden along on a train that then stops, its rider gets out | flat to hill: falls through the train, 3 of 3, and 1 of 1 on the server (one of each with only logging added) | stays, 9 of 9, 9 of 9 on the server, uphill and down (6 and 6 of them on an earlier build with the same fix) |
+| How far off another player who stands on a moving train is drawn, server | median 2.6 blocks, 19 of 20 within 4.9 | median 0.4 blocks, 19 of 20 within 1.4 (12 rides each) |
+
+- **The landing.** The seats in the world were taken for bodies on the structure and carried along with it (`colliders::lift_riders`). `canCollideWith` leaves them out.
+- **After a kill.** On a server `save-all` writes no `RootVehicle` for a player who is on, not for a vanilla boat either. The port keeps the seat itself (`rejoin`).
+  In single player the player sat beside the seat once on the old code and once on an earlier build of this one, and in neither of two rounds now; that the save fell within three ticks of the landing is concluded from the code, not logged.
+- **Mobs.** The seat is saved with the mob's stand-in (`Contraption.seatMapping`), and the mob waits on it until the structure stands. If it doesn't, the mob sits on the block it left (unit test only).
+- **The boat.** A ridden boat is filed in the section where the ride began. The structure kept it by its id for three ticks after the last contact, so a bump lost it. Its client held it up until the rider got out.
+  A minecart, a pig without AI and an armour stand stay on a parked train, on main too. A minecart left on it comes off on the way uphill to flat on both.
+  An empty boat still comes off on the way uphill now and then on a server, on main too: 4 of 85 drives on main (3 of them with only logging added), 5 of 57 on this branch, 1 of 30 with only the seat change.
+  In the drive that was logged, the boat had no downward speed for one tick, and in that tick the contact lifts it but doesn't take it along (`ContinuousOBBCollider.collideMany` does the same, by reading). No player or other body was logged near it; what stopped its fall is not found.
+- **Another player.** In Create a client does nothing for other players on a train (`ContraptionCollider.collideEntities`, `PlayerType.REMOTE`), so they are drawn where the game last told, behind the train (by reading; there was no running Create). Here the server tells where on the train they stand.
+  Straight, in curves, on a slope and stopping; from beside the track it was within 0.9 (an earlier build with the same drawing code). The two clients are read up to 0.35 s apart, which is in the numbers: with the train parked they agree to 0.01. Nobody was lost in the 12 rides of either build; in an earlier run of 2 rides on this branch one rider came off, not seen again.
+  Who jumps on a moving train is still left behind, as before and as in Create's code.
+
+**Review**, after a rebase onto `fdcf1111`, both modes unless said: whoever rides, sits or jumps in survival, 20 health. Found and cured: other players saw a jump on a
+moving structure drop to the floor in mid-air (server, 12 of 12 jumps, main 0, now 0, also at 100 ms delay); a mob on a cart that is loaded but too far away to tick was
+put off after 10 s (now kept on cart, bearing, piston, gantry and pulley). Landing between two cells 24 of 24 a mode; villager, armoured zombie, tamed cat, baby pig and a rider on
+a chicken, killed twice in a row, none lost or left on a stand-in; a boat driven off, sunk, broken and through a portal, 19 of 19; worlds of 0.2.8 (both modes) and
+0.2.9 (server) with a player and pigs on seats, back on the old version and here again. Two players in line on a train slide along it on every build and one fell off in 3 of 94
+rides on main, 1 of 76 before the cure and 3 of 78 with it (#1470). 140 bodies around three moving structures: 8.7 ms a tick, main 8.1.
+
+Not played: an addon's full-height seat, more than three players, a rider in a cart going through a portal, a landing with an elevator, a mob that comes back to a structure
+that is gone (unit test).
+
+Checks with the cures (Rust 1.99.1): SDK check, format, clippy, and all tests.
+
 ## Full postboxes keep the train's package (branch `fix/addon-full-postbox`), in game on Dev `814d486`
 
 `insert_stacked` (`create/src/glue/packages/station_ports.rs`) returned what was left of the package as `None` when all
