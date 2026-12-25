@@ -1379,7 +1379,7 @@ fn probe_schedules(
             .filter_map(|t| {
                 let s = t.schedule.as_ref()?;
                 let at = t.runtime.probes_wanted_with(s, condition_registered);
-                let packages = t.runtime.packages_wanted_with(s, condition_registered);
+                let packages = t.packages_wanted(condition_registered);
                 if at.is_empty() && !packages {
                     return None;
                 }

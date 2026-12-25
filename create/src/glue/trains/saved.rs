@@ -25,6 +25,12 @@ pub(super) const SCHEDULE: &str = "schedule2";
 pub(super) const CARS: &str = "cars";
 /// What its carriages carry (`cargo`).
 pub(super) const CARGO: &str = "cargo";
+/// A trip's numbers, its path and the sections held on it.
+const TRIP: &str = "trip";
+const PATH: &str = "path";
+const HELD: &str = "held";
+/// What the cargo threshold a train waits on last counted.
+const COUNTED: &str = "counted";
 /// Which carriages have conducting blocks, by the end they drive from.
 const BLOCK_CONDUCTORS: &str = "block_conductors";
 
@@ -167,9 +173,30 @@ pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) ->
         throttle: t.train.throttle,
     };
     c.insert("motion".into(), Tag::IntArray(motion.encode()));
-    // `AnnounceArrival`.
-    if t.train.announce != Announce::No {
-        c.insert("announce".into(), Tag::Byte(1));
+    // `Navigation.write`: nothing without a destination.
+    if let Some(nav) = &t.train.nav {
+        // `AnnounceArrival`.
+        if t.train.announce != Announce::No {
+            c.insert("announce".into(), Tag::Byte(1));
+        }
+        // `DistanceStartedAt`, `DistanceToDestination` and `TicksWaitingForSignal`.
+        let trip = vec![f(nav.started_at), f(nav.distance), nav.ticks_waiting];
+        c.insert(TRIP.into(), Tag::IntArray(trip));
+        // `Path`: the two nodes of each edge.
+        let mut path = Vec::with_capacity(nav.route.len() * 8);
+        for n in nav.route.iter().flatten() {
+            path.push(palette.index(n.dim)?);
+            path.extend(n.key);
+        }
+        c.insert(PATH.into(), Tag::IntArray(path));
+    }
+    // `ReservedSignalBlocks`: by the signals that lead into each section.
+    if !t.train.reserved.is_empty() {
+        let mut held = Vec::with_capacity(t.train.reserved.len() * 4);
+        for p in &t.train.reserved {
+            held.extend(palette.place(*p)?);
+        }
+        c.insert(HELD.into(), Tag::IntArray(held));
     }
     c.insert("dimensions".into(), palette.names());
     c.insert("dims".into(), Tag::IntArray(dims));
@@ -223,6 +250,10 @@ pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) ->
                         .collect(),
                 ),
             );
+        }
+        // `CurrentDisplay`.
+        if let Some(counted) = t.runtime.counted {
+            c.insert(COUNTED.into(), Tag::Int(counted));
         }
         if !t.runtime.title.is_empty() {
             c.insert("title".into(), Tag::String(t.runtime.title.as_str().into()));
@@ -548,9 +579,20 @@ pub(crate) fn part_tag(p: &Part) -> Tag {
     Tag::Compound(c)
 }
 
-/// Whether two opaque parts are the same saved compound (ignoring map key order) and slot kind.
-pub(crate) fn same_part(a: &Part, b: &Part) -> bool {
-    a.raw_kind == b.raw_kind && part_tag(a) == part_tag(b)
+/// What an opaque part is saved as, whatever the order of its compounds' keys.
+pub(crate) fn part_read(p: &Part) -> Vec<u8> {
+    fn sorted(t: Tag) -> Tag {
+        match t {
+            Tag::Compound(c) => {
+                let mut fields: Vec<_> = c.into_iter().collect();
+                fields.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+                Tag::Compound(fields.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+            }
+            Tag::List(l) => Tag::List(l.into_iter().map(sorted).collect()),
+            t => t,
+        }
+    }
+    tag_bytes(&sorted(part_tag(p)))
 }
 
 fn part_from_tag(t: &Tag) -> Part {
@@ -1034,11 +1076,11 @@ pub fn trains_from_nbt(
                 runtime.current = r[1].max(0) as usize;
                 // An older save has no `Completed`.
                 runtime.completed = r.get(4).is_some_and(|&c| c != 0);
-                // In transit it looks for its way again (Create keeps its path; the way found
-                // again is the same, and `ticksInTransit` starts again in both); waiting, it
-                // keeps how far its conditions are, as Create does.
+                // In transit it goes on along its path (`ticksInTransit` starts again, as in
+                // Create); waiting, it keeps how far its conditions are.
                 runtime.state = match r[2] {
                     2 => State::PostTransit,
+                    1 if m.nav.is_some() => State::InTransit,
                     _ => State::PreTransit,
                 };
                 runtime.paused = r[3] != 0;
@@ -1064,20 +1106,46 @@ pub fn trains_from_nbt(
                         // An older save, or one that doesn't fit the entry: from the start.
                         _ => vec![(0, 0); groups],
                     };
+                    runtime.counted = match c.get(&COUNTED.into()) {
+                        Some(Tag::Int(n)) => Some(*n),
+                        _ => None,
+                    };
                 }
             }
-            // A train in transit without a schedule keeps its destination.
-            let nav = m.nav.filter(|_| schedule.is_none()).map(|station| Nav {
+            // `[level, x, y, z]` each.
+            let places = |key: &str| -> Vec<Place> {
+                let places = ints(c, key).map_or(&[][..], |v| v).as_chunks::<4>().0;
+                let place = |v: &[i32; 4]| {
+                    Some(Place {
+                        dim: *palette.get(usize::try_from(v[0]).ok()?)?,
+                        pos: [v[1], v[2], v[3]],
+                    })
+                };
+                // One that isn't read, of a level that is gone: none are.
+                (places.iter().map(place).collect::<Option<_>>()).unwrap_or_default()
+            };
+            let node = |p: Place| NodeKey {
+                dim: p.dim,
+                key: p.pos,
+            };
+            // An older save has no path: a way is looked for.
+            let trip = ints(c, TRIP).filter(|t| t.len() >= 3);
+            let nav = m.nav.map(|station| Nav {
                 station: Place {
                     dim: station_dim(1),
                     pos: station,
                 },
-                distance: f64::MAX,
-                started_at: 0.0,
+                distance: trip.map_or(f64::MAX, |t| f(t[1])),
+                started_at: trip.map_or(0.0, |t| f(t[0])),
                 path: Vec::new(),
+                route: (places(PATH).as_chunks::<2>().0.iter())
+                    .map(|edge| edge.map(node))
+                    .collect(),
                 behind: m.behind,
                 signal: None,
-                ticks_waiting: 0,
+                cross: false,
+                at_signal: false,
+                ticks_waiting: trip.map_or(0, |t| t[2]),
             });
             let derailed = matches!(c.get(&"derailed".into()), Some(Tag::Byte(1)));
             let conductor_count = carriages.len();
@@ -1110,7 +1178,7 @@ pub fn trains_from_nbt(
                     }),
                     manual: None,
                     throttle: m.throttle,
-                    reserved: Vec::new(),
+                    reserved: places(HELD),
                     placed,
                     bound: false,
                     stalled: false,
@@ -1701,10 +1769,11 @@ mod tests {
     use create_engine::graph::NodeAt;
     use create_engine::network::{NodeKey, Place};
     use create_engine::schedule::Runtime;
+    use create_engine::schedule::State;
     use create_engine::schedule::{Condition, Entry, Instruction, Schedule, TimeUnit};
     use create_engine::track_curves::Saved;
     use create_engine::trains::{
-        Announce, Bogey, CarriageShape, Dimensional, Placed, Train, TrainOnTrack,
+        Announce, Bogey, CarriageShape, Dimensional, Nav, Placed, Train, TrainOnTrack,
     };
 
     /// A one-bogey train whose two placed points are in levels `at[0]` and `at[1]`.
@@ -1788,16 +1857,93 @@ mod tests {
                 let (mut s, world) = TestServer::with_carts(&[], |_| {});
                 with_test_world(world, || {
                     let lv = s.level();
-                    for (was, now) in [
-                        (Announce::No, Announce::No),
-                        (Announce::Yes, Announce::Loaded),
-                        (Announce::Loaded, Announce::Loaded),
+                    for (was, on_its_way, now) in [
+                        (Announce::No, true, Announce::No),
+                        (Announce::Yes, true, Announce::Loaded),
+                        (Announce::Loaded, true, Announce::Loaded),
+                        // `Navigation.write` saves nothing without a destination.
+                        (Announce::Yes, false, Announce::No),
                     ] {
                         let mut t = train([0, 0], None);
                         t.train.announce = was;
+                        t.train.nav = on_its_way.then(trip);
                         let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host));
                         assert_eq!(read[0].0.train.announce, now);
                     }
+                });
+            },
+        );
+    }
+
+    /// To a station in level 1, by a path across the portal there.
+    fn trip() -> Nav {
+        let node = |dim, x| NodeKey {
+            dim,
+            key: [x, 64, 0],
+        };
+        Nav {
+            station: Place {
+                dim: 1,
+                pos: [30, 64, 1],
+            },
+            distance: 150.5,
+            started_at: 320.25,
+            path: Vec::new(),
+            route: vec![[node(0, 8), node(0, 40)], [node(0, 40), node(1, 16)]],
+            behind: true,
+            signal: None,
+            cross: false,
+            at_signal: false,
+            ticks_waiting: 37,
+        }
+    }
+
+    #[test]
+    fn a_train_on_its_way_keeps_its_path_and_the_sections_it_holds() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_train_on_its_way_keeps_its_path_and_the_sections_it_holds",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let mut t = train([0, 0], None);
+                    t.schedule = Some(Schedule {
+                        entries: vec![Entry::station("A", Vec::new())],
+                        cyclic: true,
+                        saved_progress: 0,
+                    });
+                    t.runtime.state = State::InTransit;
+                    t.train.nav = Some(trip());
+                    t.train.reserved = [0, 1]
+                        .map(|dim| Place {
+                            dim,
+                            pos: [20, 64, 1],
+                        })
+                        .to_vec();
+                    let mut data = saved(&t, &*lv.host);
+                    let read = trains_from_nbt(&*lv.host, 0, &data).remove(0).0;
+                    assert_eq!(read.runtime.state, State::InTransit);
+                    assert_eq!(read.train.reserved, t.train.reserved);
+                    assert_eq!(read.train.nav, t.train.nav);
+                    // An older save says only where it goes.
+                    let Some(Tag::List(list)) = data.get_mut(&"trains".into()) else {
+                        panic!("no trains");
+                    };
+                    let Tag::Compound(c) = &mut list[0] else {
+                        panic!("not a train");
+                    };
+                    for key in [super::TRIP, super::PATH, super::HELD] {
+                        assert!(c.remove(&key.into()).is_some(), "{key}");
+                    }
+                    let read = trains_from_nbt(&*lv.host, 0, &data).remove(0).0;
+                    assert_eq!(read.runtime.state, State::InTransit);
+                    let nav = read.train.nav.unwrap();
+                    assert_eq!((nav.station, nav.behind), (trip().station, true));
+                    assert!(nav.route.is_empty() && read.train.reserved.is_empty());
+                    // None without a destination.
+                    t.train.nav = None;
+                    let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host));
+                    assert_eq!(read[0].0.runtime.state, State::PreTransit);
                 });
             },
         );

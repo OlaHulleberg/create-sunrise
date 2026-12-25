@@ -15,16 +15,26 @@ pub enum Announce {
     #[default]
     No,
     Yes,
-    /// Yes, of a train loaded on its way, whose path is still to be found again: Create saves the
-    /// path, so how far it has to go is known there.
+    /// Yes, of a train loaded on its way, before that is found again on the graph.
     Loaded,
 }
 
 impl Train {
     /// It sets off for a station `distance` away.
     pub(super) fn will_announce(&mut self, distance: f64) {
-        if distance > ANNOUNCED_TRIP || self.announce == Announce::Loaded {
+        if distance > ANNOUNCED_TRIP {
             self.announce = Announce::Yes;
+        }
+    }
+
+    /// Loaded and back on the graph: it still announces itself if its trip goes on (`Navigation.read`
+    /// reads `AnnounceArrival` for a station there is, only then).
+    pub(super) fn settle_announce(&mut self) {
+        if self.announce == Announce::Loaded {
+            self.announce = match self.nav {
+                Some(_) => Announce::Yes,
+                None => Announce::No,
+            };
         }
     }
 
@@ -214,10 +224,45 @@ mod tests {
         t.will_announce(50.0);
         t.nav = None;
         assert_eq!(t.arrival(), Some(true));
-        // Loaded, its way is not found yet.
-        t.announce = Announce::Loaded;
-        assert_eq!(t.arrival(), None);
-        t.will_announce(50.0);
-        assert_eq!(t.announce, Announce::Yes);
+    }
+
+    #[test]
+    fn a_loaded_train_announces_the_trip_it_was_on_and_no_other() {
+        let far = at([11, 64, 40]);
+        let near = at([-20, 64, 1]);
+        // Whether the trip it was loaded on goes on, its station there or not.
+        for goes_on in [true, false] {
+            let mut r = l_shape();
+            r.add_station(near);
+            r.add_station(far);
+            r.ensure(std::iter::once((0, &l_curves())));
+            let i = assemble(&mut r, &[[-38, 64, 0]], [1.0, 0.0, 0.0]);
+            let target = [r.station_index(near).unwrap()];
+            assert!(r.navigate(i, &target));
+            let mut saved = r.trains_to_save()[i].clone();
+            saved.train.announce = Announce::Loaded;
+            r.trains.clear();
+            if !goes_on {
+                r.remove(near);
+            }
+            r.load_trains(vec![saved], 1);
+            assert_eq!(r.trains[0].train.arrival(), None, "not found yet");
+            r.ensure(std::iter::once((0, &l_curves())));
+            let t = &r.trains[0].train;
+            assert_eq!(t.nav.is_some(), goes_on);
+            assert_eq!(t.arrival(), goes_on.then_some(false));
+            if !goes_on {
+                let target = [r.station_index(far).unwrap()];
+                assert!(r.navigate(0, &target));
+                let left = r.trains[0].train.nav.as_ref().unwrap().distance;
+                assert!(left < 100.0, "{left}");
+                r.trains[0].train.nav.as_mut().unwrap().distance = 10.0;
+                assert_eq!(
+                    r.trains[0].train.arrival(),
+                    None,
+                    "a short trip is not announced"
+                );
+            }
+        }
     }
 }
