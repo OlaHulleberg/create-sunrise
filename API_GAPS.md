@@ -25,6 +25,11 @@ API, and remove it once the API has it and the port uses it.
   box costs that every tick: ten saws take about 85 ms, where with a basin full of plain items they take 5. A borrowed slot,
   or stacks that share the slot's components, would do. Asked in [sunrise#1006](https://github.com/sunrise-org/sunrise/issues/1006).
 
+- **Whether a chunk ticks entities, in a level not in place**: `LevelRef::entity_ticking` answers only for the ticking level.
+  The trains tick once for all levels, with the overworld in place, and a train waits while the chunk ahead of its rider
+  ticks no entities (`CarriageEntityHandler.isActiveChunk`). In the Nether and the End the port waits only for the chunk to
+  be loaded. Asked in [sunrise#980](https://github.com/sunrise-org/sunrise/issues/980).
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and

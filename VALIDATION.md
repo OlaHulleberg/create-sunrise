@@ -58,6 +58,14 @@ railways of 100 and 400 trains in a real world. The fuzzer has no trains; it was
 Checks before the review's cures (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1949 + 9, engine
 2220 + 1, data 77, fuzz 173 + 1; run again on the final code. The game was played before that rebase. Nineteen faults were put in one at a time; each fails a test.
 
+## Ridden trains in the Nether (branch `fix/nether-rides`, after #1442), in game on Dev `814d486`
+
+Since #1442 a train with a player on a seat stood still in the Nether for good: the wait for the chunks ahead asked whether they tick entities,
+which only the level in place answers, and the trains tick in the overworld. 0.2.9 doesn't have that. By reading, the End was the same.
+
+Survival, 20 health, no effects, in single player and on a server with a joined client: on main the seated train stayed on its spot for the 150 s
+watched; with the cure it made 10 trips in ten minutes, through the portal and back, in each mode. Not played: the End.
+
 ## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
 
 Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.
