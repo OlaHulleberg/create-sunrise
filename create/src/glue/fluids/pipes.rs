@@ -556,6 +556,14 @@ impl crate::platform::BlockPart for TankShape {
         with_world(|w| w.tank_shape_updated(dim, tank, from, same_block));
         None
     }
+
+    fn light_emission(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::LightEmissionEvent,
+    ) -> Option<u8> {
+        super::glow::light_emission(host, event)
+    }
 }
 
 /// `Contraption.removeBlocksFromWorld`: a moving structure's cells leave the world with

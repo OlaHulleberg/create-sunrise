@@ -1245,6 +1245,9 @@ fn inside(lv: &mut ServerLevel<'_>, e: EntityRef, size: [f32; 2], stack: &ItemSt
                     Some(Block::AndesiteFunnel | Block::BrassFunnel) => {
                         in_funnel(lv, e, pos, stack)
                     }
+                    Some(Block::CrushingWheelController) => {
+                        crate::glue::processing::crusher_touched(lv.dim, pos, e.id());
+                    }
                     _ => {}
                 }
             }

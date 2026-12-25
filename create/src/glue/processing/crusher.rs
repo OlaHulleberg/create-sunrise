@@ -1,7 +1,7 @@
 //! Crushing wheels (`CrushingWheelBlock`) and the controller between two of them
 //! (`CrushingWheelControllerBlockEntity`): the item it draws in, crushes and lets out.
 
-use super::{recipes, stacks};
+use super::{crusher_client, recipes, stacks};
 use crate::glue::kinetics::dir_name;
 use crate::glue::logistics::{insert_into_from, items, random_angle, upright};
 use crate::glue::names::Named as _;
@@ -11,8 +11,9 @@ use crate::glue::states;
 use crate::glue::world::{known_level_index, level_index, try_with_world, with_world};
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockPart, BlockState,
-    CollisionShapeEvent, Compound, EntityInsideEvent, EntityJoinLevelEvent, EntityRef, Holder,
-    HostBlockStates as _, InsideEffect, LevelRandomHost, LoopContext, Registrar, ServerHost, Tag,
+    CollisionShapeEvent, Compound, EntityInsideEvent, EntityJoinLevelEvent, EntityRef, Flow,
+    Holder, HopperPickupItemEvent, HostBlockStates as _, InsideEffect, LevelRandomHost,
+    LoopContext, LoopSide, Registrar, ServerHost, Tag,
 };
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::{Block, belt, crusher, processing};
@@ -47,16 +48,18 @@ pub(crate) fn crusher_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if recipes::ready() {
         tick_crusher(lv, pos);
     }
+    note_below(lv, pos);
     tell_heard(lv, pos);
 }
 
 /// A controller's block entity key its clients hear its grinding from: `S`, its crushing
-/// speed, and `O`, whether it holds an entity or its input (`tickAudio`); and `I`, the input it
-/// crushes with no entity in it, which they throw crumbs of (`spawnParticles`).
+/// speed, and `O`, whether it holds an entity or its input (`tickAudio`); `I`, the input it
+/// crushes with no entity in it, which they throw crumbs of (`spawnParticles`); and `E`, the entity
+/// it holds, which the client that moves it holds too (`crusher_client`).
 pub const HEARD_KEY: &str = "Crush";
 
-/// A controller's told speed bits, whether it is heard and what it crushes.
-type Told = (u32, bool, Option<String>);
+/// A controller's told speed bits, whether it is heard, what it crushes and whom it holds.
+type Told = (u32, bool, Option<String>, Option<u32>);
 
 thread_local! {
     /// What each controller's clients were last told, by dimension and controller.
@@ -72,20 +75,20 @@ pub fn clear_heard() {
 /// background sound of `SoundScapes` needs both.
 fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((audible, speed, input)) = with_world(|w| {
+    let Some((audible, speed, input, entity)) = with_world(|w| {
         w.dims[dim].crushers.get(&pos).map(|(c, speed)| {
             let input = c
                 .entity
                 .is_none()
                 .then(|| c.slots.first().map(|s| items::base(&s.0).to_owned()));
-            (c.audible(), *speed, input.flatten())
+            (c.audible(), *speed, input.flatten(), c.entity)
         })
     })
     .flatten() else {
         HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
         return;
     };
-    let value = (speed.to_bits(), audible, input);
+    let value = (speed.to_bits(), audible, input, entity);
     if HEARD.with_borrow(|h| h.get(&(dim, pos)) == Some(&value)) {
         return;
     }
@@ -99,7 +102,10 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if let Some(i) = &value.2 {
         told.insert("I".into(), Tag::String(i.as_str().into()));
     }
-    // Not merged, which would leave an old `I` in it.
+    if let Some(id) = value.3 {
+        told.insert("E".into(), Tag::Int(id as i32));
+    }
+    // Not merged, which would leave an old `I` or `E` in it.
     super::basin::set_shown(lv, pos, &[(HEARD_KEY, Some(Tag::Compound(told)))]);
     HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
 }
@@ -108,6 +114,7 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 pub fn heard_gone(dim: usize, pos: [i32; 3]) {
     HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
     TOUCHING.with_borrow_mut(|t| t.remove(&(dim, pos)));
+    BELOW.with_borrow_mut(|b| b.remove(&(dim, pos)));
 }
 
 /// `BypassCrushingWheel` in an item's persistent data: the controller that let it out, which
@@ -117,11 +124,18 @@ static BYPASS: RwLock<Option<AttachmentKey<Option<[i32; 3]>>>> = RwLock::new(Non
 /// Entities by the level and place of the controller they moved into.
 type Touching = HashMap<(usize, [i32; 3]), Vec<u32>>;
 
+/// Items by the level and place of the controller over them.
+type Below = HashMap<(usize, [i32; 3]), Vec<String>>;
+
 thread_local! {
     /// [`BYPASS`] of the loaded items that have one, by entity id, for the collision rule.
     static BYPASSING: RefCell<HashMap<u32, [i32; 3]>> = RefCell::new(HashMap::new());
     /// The entities that moved into a free, running controller since its last turn, in order.
     static TOUCHING: RefCell<Touching> = RefCell::new(HashMap::new());
+    /// The held entities whose next move is slowed ([`moving`]), with how their controllers face.
+    static STUCK: RefCell<HashMap<u32, Dir>> = RefCell::new(HashMap::new());
+    /// The items in the hopper under each controller that has one, at its last turn.
+    static BELOW: RefCell<Below> = RefCell::new(HashMap::new());
 }
 
 static VALID_FACINGS: OnceLock<HashMap<BlockState, Dir>> = OnceLock::new();
@@ -153,13 +167,20 @@ pub(super) fn register(r: &mut dyn Registrar) {
 }
 
 pub(super) fn world_opened(host: &dyn crate::platform::Host) {
-    if VALID_FACINGS.get().is_some() {
-        return;
+    valid_facings(host);
+}
+
+/// The way a working controller's `state` faces.
+pub(super) fn valid_facing(host: &dyn crate::platform::Host, state: BlockState) -> Option<Dir> {
+    valid_facings(host)?.get(&state).copied()
+}
+
+fn valid_facings(host: &dyn crate::platform::Host) -> Option<&'static HashMap<BlockState, Dir>> {
+    if let Some(facings) = VALID_FACINGS.get() {
+        return Some(facings);
     }
     let key = states::key(Block::CrushingWheelController);
-    let Some(range) = host.block_states().states_of(key) else {
-        return;
-    };
+    let range = host.block_states().states_of(key)?;
     let facings = range
         .iter()
         .filter_map(|state| {
@@ -174,12 +195,14 @@ pub(super) fn world_opened(host: &dyn crate::platform::Host) {
                 .map(|dir| (state, dir))
         })
         .collect();
-    let _ = VALID_FACINGS.set(facings);
+    Some(VALID_FACINGS.get_or_init(|| facings))
 }
 
 pub(super) fn clear() {
     BYPASSING.with_borrow_mut(HashMap::clear);
     TOUCHING.with_borrow_mut(HashMap::clear);
+    STUCK.with_borrow_mut(HashMap::clear);
+    BELOW.with_borrow_mut(HashMap::clear);
 }
 
 fn bypassing(entity: u32) -> Option<[i32; 3]> {
@@ -217,8 +240,55 @@ pub(super) fn item_joined(host: &mut dyn ServerHost, event: &EntityJoinLevelEven
     }
 }
 
-pub(super) fn item_left(entity: u32) {
+pub(super) fn entity_left(entity: u32) {
     BYPASSING.with_borrow_mut(|m| m.remove(&entity));
+    STUCK.with_borrow_mut(|s| s.remove(&entity));
+}
+
+/// A hopper takes no loose item out of the controller over it: Create's has an item handler, which
+/// the hopper looks at instead. What lies in the hopper itself it does take.
+pub(crate) fn hopper_takes(event: &HopperPickupItemEvent<'_>) -> Flow {
+    let above = [event.pos.x, event.pos.y + 1, event.pos.z];
+    let left = level_index(event.dimension.key().id())
+        .is_some_and(|dim| left_to_controller(dim, above, event.item));
+    if left { Flow::Cancel } else { Flow::Continue }
+}
+
+/// Whether there is a controller at `pos` and no `item` in the hopper under it.
+fn left_to_controller(dim: usize, pos: [i32; 3], item: &str) -> bool {
+    with_world(|w| w.dims[dim].crushers.contains_key(&pos)) == Some(true)
+        && !BELOW.with_borrow(|b| {
+            b.get(&(dim, pos))
+                .is_some_and(|items| items.iter().any(|i| i == item))
+        })
+}
+
+/// Notes the items that lie in the hopper under the controller at `pos`.
+fn note_below(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let key = (lv.dim, pos);
+    let below = [pos[0], pos[1] - 1, pos[2]];
+    if lv.block_name(below).as_deref() != Some("minecraft:hopper") {
+        BELOW.with_borrow_mut(|b| b.remove(&key));
+        return;
+    }
+    let held = with_world(|w| w.dims[lv.dim].crushers.get(&pos)?.0.entity).flatten();
+    let host = &*lv.host;
+    let low = below.map(f64::from);
+    let mut items = Vec::new();
+    let _ = lv
+        .level
+        .visit_entities_in(host, low, low.map(|v| v + 1.0), &mut |entity| {
+            if Some(entity.id()) != held
+                && entity
+                    .position(host)
+                    .is_some_and(|p| p[1] < f64::from(pos[1]))
+                && let Some(stack) = host.item_entity(entity).and_then(|i| i.stack(host))
+            {
+                items.push(items::base(&items::key_of(host, &stack)).to_owned());
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    BELOW.with_borrow_mut(|b| b.insert(key, items));
 }
 
 struct Passage;
@@ -226,7 +296,7 @@ struct Passage;
 #[crate::platform::sunrise_part]
 impl BlockPart for Passage {
     /// `CrushingWheelControllerBlock.getCollisionShape`.
-    fn collision_shape(&self, _context: &dyn LoopContext, event: &mut CollisionShapeEvent<'_>) {
+    fn collision_shape(&self, context: &dyn LoopContext, event: &mut CollisionShapeEvent<'_>) {
         let Some(facing) = VALID_FACINGS.get().and_then(|f| f.get(&event.state)) else {
             return;
         };
@@ -236,6 +306,12 @@ impl BlockPart for Passage {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         if bypassing(entity) == Some(pos) && *facing != Dir::Up {
             *event.shape = Some(crate::platform::VoxelShape::empty());
+            return;
+        }
+        if context.side() == LoopSide::Client {
+            if crusher_client::holds(pos, entity) {
+                *event.shape = Some(crate::platform::VoxelShape::empty());
+            }
             return;
         }
         // One position exists in every level: only the controller of the level the query is in
@@ -270,9 +346,52 @@ impl BlockPart for Passage {
     }
 }
 
+/// Whether entities of `kind` run no `entity_inside` in this game, though they move through blocks:
+/// a controller looks for them itself (API_GAPS.md).
+fn is_unswept(kind: &str) -> bool {
+    let Some(name) = kind.strip_prefix("minecraft:") else {
+        return false;
+    };
+    ["minecart", "_boat", "_raft"]
+        .iter()
+        .any(|end| name.ends_with(end))
+        || matches!(
+            name,
+            "armor_stand" | "tnt" | "falling_block" | "experience_orb"
+        )
+}
+
+/// The entities in the controller at `pos` that the game tells no block of.
+fn unswept(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<u32> {
+    let host = &*lv.host;
+    let low = pos.map(f64::from);
+    let mut found = Vec::new();
+    let _ = lv
+        .level
+        .visit_entities_in(host, low, low.map(|v| v + 1.0), &mut |entity| {
+            if entity.kind(host).is_some_and(|k| is_unswept(&k.name(host))) {
+                found.push(entity.id());
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    found
+}
+
+/// The next move of an entity a controller holds, slowed as `entity_inside` slows the others'.
+pub(crate) fn moving(side: LoopSide, event: &mut crate::platform::EntityMoveEvent<'_>) {
+    if side == LoopSide::Client {
+        return crusher_client::moving(event);
+    }
+    if event.cause == crate::platform::MoveCause::SelfMovement
+        && let Some(facing) = STUCK.with_borrow_mut(|s| s.remove(&event.entity))
+    {
+        crusher::slow(event.delta, facing);
+    }
+}
+
 /// `checkEntityForProcessing`, for the controller's turn: the rest of the entity can't be read
 /// inside its move.
-fn touched(dim: usize, pos: [i32; 3], entity: u32) {
+pub(crate) fn touched(dim: usize, pos: [i32; 3], entity: u32) {
     let free = try_with_world(|w| {
         w.dims[dim]
             .crushers
@@ -416,7 +535,11 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         };
         match c.entity {
             Some(id) => tick_entity(lv, pos, facing, speed, &mut c, id),
-            None => c.entity = crushable(lv, pos, &touching.unwrap_or_default()),
+            None => {
+                let mut touching = touching.unwrap_or_default();
+                touching.extend(unswept(lv, pos));
+                c.entity = crushable(lv, pos, &touching);
+            }
         }
         let took = !c.slots.is_empty();
         put_back(dim, pos, c);
@@ -644,6 +767,8 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Crusher
 /// `CrushingWheelControllerBlockEntity.CRUSHER_DAMAGE` (`crushingDamage`, 4 by default).
 const CRUSHING_DAMAGE: f32 = 4.0;
 
+const PACKAGE: &str = "create:package";
+
 /// The damage the wheels deal: Create's own `create:crush`.
 const CRUSH: &str = "create:crush";
 
@@ -652,7 +777,6 @@ fn crushable(lv: &mut ServerLevel<'_>, pos: [i32; 3], touching: &[u32]) -> Optio
     if touching.is_empty() {
         return None;
     }
-    let peaceful = lv.level.difficulty(&*lv.host) == Some("peaceful");
     touching
         .iter()
         .filter_map(|&id| lv.host.entity(id))
@@ -660,23 +784,24 @@ fn crushable(lv: &mut ServerLevel<'_>, pos: [i32; 3], touching: &[u32]) -> Optio
         .into_iter()
         .find(|&entity| {
             if bypassing(entity.id()) == Some(pos)
-                || (lv.host.item_entity(entity).is_none()
-                    && lv
-                        .host
-                        .living(entity)
-                        .is_none_or(|living| living.alive(&*lv.host) != Some(true)))
+                || lv
+                    .host
+                    .living(entity)
+                    .is_some_and(|living| living.alive(&*lv.host) != Some(true))
             {
                 return false;
             }
             if entity.kind(&*lv.host).map(|k| k.name(&*lv.host)).as_deref()
                 == Some("minecraft:player")
             {
-                return !peaceful
+                return lv.level.difficulty(&*lv.host) != Some("peaceful")
                     && !entity
                         .uuid(&mut *lv.host)
                         .and_then(|u| lv.host.player(u))
-                        .and_then(|p| p.is_creative(&*lv.host))
-                        .unwrap_or(false);
+                        .is_some_and(|p| {
+                            p.is_creative(&*lv.host) == Some(true)
+                                || p.is_spectator(&*lv.host) == Some(true)
+                        });
             }
             true
         })
@@ -724,7 +849,17 @@ fn tick_entity(
         }
         return;
     }
-    stacks::set_velocity(&mut *lv.host, entity, motion);
+    let _ = entity.set_delta_movement(&mut *lv.host, motion);
+    let host = &*lv.host;
+    if entity
+        .kind(host)
+        .is_some_and(|k| is_unswept(&k.name(host)) || k.name(host) == PACKAGE)
+        && entity
+            .bounding_box(host)
+            .is_some_and(|b| crusher::overlaps(pos, 0.0, b))
+    {
+        STUCK.with_borrow_mut(|s| s.insert(id, facing));
+    }
     crush_entity(lv, pos, facing, entity);
 }
 
@@ -1015,6 +1150,109 @@ mod tests {
                 });
             },
         );
+    }
+
+    const GRAVEL: &str = "minecraft:gravel";
+    const FLINT: &str = "minecraft:flint";
+    const HOPPER: &str = "minecraft:hopper[enabled=true,facing=down]";
+
+    /// An entity of the fake level at height `y` over the controller's place.
+    fn loose(
+        s: &mut TestServer,
+        id: u32,
+        kind: &str,
+        y: f64,
+        stack: crate::platform::ItemStack,
+    ) -> EntityRef {
+        use crate::platform::prelude::EntitiesHost as _;
+        s.fake.level.entity(id, kind);
+        let entity = s.fake.entity(id).unwrap();
+        s.loose_items.push((entity, [10.5, y, 21.5], stack));
+        entity
+    }
+
+    /// Create's controller has an item handler, so a hopper under it takes no loose item from it.
+    #[test]
+    fn a_hopper_leaves_the_controller_its_items() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_hopper_leaves_the_controller_its_items",
+            || {
+                let (mut s, world) = TestServer::with_create(
+                    &[
+                        (WHEEL, 0),
+                        (CONTROLLER, 0),
+                        (CONTROLLER_VALID, 1),
+                        (HOPPER, 0),
+                    ],
+                    &[GRAVEL, FLINT],
+                );
+                with_test_world(world, || {
+                    let below = [C[0], C[1] - 1, C[2]];
+                    s.place(below, HOPPER);
+                    for (id, y, item) in [(7100, 64.8, GRAVEL), (7101, 63.95, FLINT)] {
+                        let stack = s.stack(item, 1);
+                        loose(&mut s, id, "minecraft:item", y, stack);
+                    }
+                    assert!(!left_to_controller(0, C, GRAVEL), "no controller");
+                    with_world(|w| w.dims[0].crushers.insert(C, Default::default()));
+                    note_below(&s.level(), C);
+                    assert!(left_to_controller(0, C, GRAVEL));
+                    assert!(!left_to_controller(0, C, FLINT), "let out");
+                    s.loose_items.clear();
+                    note_below(&s.level(), C);
+                    assert!(left_to_controller(0, C, FLINT));
+                });
+            },
+        );
+    }
+
+    /// `checkEntityForProcessing` takes any entity; the game tells no block of a minecart.
+    #[test]
+    fn a_running_controller_takes_a_minecart_in_it() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_running_controller_takes_a_minecart_in_it",
+            || {
+                let states = [(WHEEL, 0), (CONTROLLER, 0), (CONTROLLER_VALID, 1)];
+                let at = [10.5, 64.8, 21.5];
+                let (mut s, world) =
+                    TestServer::with_create_and_addon_carts(&[at], &states, &[], None);
+                with_test_world(world, || {
+                    s.place(C, CONTROLLER_VALID);
+                    let held = |s: &mut TestServer, speed| {
+                        with_world(|w| {
+                            w.dims[0]
+                                .crushers
+                                .insert(C, (crusher::Crusher::default(), speed))
+                        });
+                        tick_crusher(&mut s.level(), C);
+                        with_world(|w| w.dims[0].crushers[&C].0.entity).flatten()
+                    };
+                    assert_eq!(held(&mut s, 0.0), None);
+                    assert!(held(&mut s, 1.28).is_some());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_controller_looks_for_what_the_game_tells_no_block_of() {
+        for kind in [
+            "minecart",
+            "chest_minecart",
+            "oak_boat",
+            "bamboo_raft",
+            "armor_stand",
+        ] {
+            assert!(is_unswept(&format!("minecraft:{kind}")), "{kind}");
+        }
+        for kind in [
+            "minecraft:cow",
+            "minecraft:item",
+            "minecraft:player",
+            "create:contraption",
+        ] {
+            assert!(!is_unswept(kind), "{kind}");
+        }
     }
 
     fn empty_world() -> CreateWorld {

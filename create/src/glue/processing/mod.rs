@@ -37,6 +37,7 @@ mod containers;
 pub(super) use containers::deployer_overflow;
 pub(crate) mod crafter;
 pub(crate) mod crusher;
+pub(crate) mod crusher_client;
 #[cfg(test)]
 mod data_tests;
 mod deployer;
@@ -80,7 +81,10 @@ pub use press::transitional_of;
 // The press's depot callbacks and its own turn, and the mixer's, in logistics' transport walk.
 pub(crate) use basin::mixer_turn;
 pub(crate) use crafter::crafter_turn;
-pub(crate) use crusher::{HEARD_KEY as CRUSH_HEARD_KEY, crusher_turn, fix_pending as fix_crushers};
+pub(crate) use crusher::{
+    HEARD_KEY as CRUSH_HEARD_KEY, crusher_turn, fix_pending as fix_crushers, hopper_takes, moving,
+    touched as crusher_touched,
+};
 pub(crate) use deployer::{deployer_on_depot, deployer_turn};
 pub(crate) use fan::fan_turn;
 pub(crate) use fan::{
@@ -582,7 +586,7 @@ impl Subsystem for Processing {
         _host: &mut dyn ServerHost,
         event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
-        crusher::item_left(event.entity);
+        crusher::entity_left(event.entity);
     }
 
     /// `CrushingWheelBlockEntity.handleCrushedMobDrops`: a mob crushed to death drops still, at
@@ -615,6 +619,17 @@ impl Subsystem for Processing {
         if create_engine::crusher::crushed(event.source.damage_type) {
             event.level = create_engine::crusher::crushed_looting(event.level);
         }
+    }
+
+    fn interaction_key(
+        &self,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+    ) -> crate::platform::Flow {
+        if crusher_client::swallows(&*host, event.key) {
+            return crate::platform::Flow::Cancel;
+        }
+        crate::platform::Flow::Continue
     }
 
     fn world_closed(&self) {
@@ -935,6 +950,7 @@ impl Subsystem for Processing {
 
     fn client_reset(&self) {
         air::reset();
+        crusher_client::reset();
         fx::reset();
         client::reset();
         toolbelt::client_reset();
@@ -942,17 +958,22 @@ impl Subsystem for Processing {
     }
 
     fn player_tick(&self, host: HostSide, event: &mut crate::platform::PlayerTickPostEvent) {
-        if let HostSide::Server(host) = host {
-            toolbelt::player_tick(host, event.player);
+        match host {
+            HostSide::Server(host) => toolbelt::player_tick(host, event.player),
+            HostSide::Client(host) => crusher_client::player_ticked(host, event.player),
         }
     }
 
-    /// `ToolboxBlock.attack`: a left click picks a toolbox up.
+    /// `ToolboxBlock.attack`: a left click picks a toolbox up. The block between two crushing
+    /// wheels is air to one.
     fn left_click_block(
         &self,
         host: &mut dyn ServerHost,
         event: &mut crate::platform::LeftClickBlockEvent,
     ) -> crate::platform::Flow {
+        if crusher_client::is_controller(event.state) {
+            return crate::platform::Flow::Cancel;
+        }
         toolbelt::left_click(host, event.pos)
     }
 
