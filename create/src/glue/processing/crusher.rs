@@ -263,6 +263,20 @@ fn left_to_controller(dim: usize, pos: [i32; 3], item: &str) -> bool {
         })
 }
 
+/// [`note_below`] for the controllers that stand still, which get no turn.
+pub(super) fn note_below_still(lv: &ServerLevel<'_>) {
+    let still: Vec<_> = with_world(|w| {
+        let all = w.dims[lv.dim].crushers.iter();
+        all.filter(|(_, (_, speed))| *speed == 0.0)
+            .map(|(pos, _)| *pos)
+            .collect()
+    })
+    .unwrap_or_default();
+    for pos in still {
+        note_below(lv, pos);
+    }
+}
+
 /// Notes the items that lie in the hopper under the controller at `pos`.
 fn note_below(lv: &ServerLevel<'_>, pos: [i32; 3]) {
     let key = (lv.dim, pos);
@@ -1201,6 +1215,12 @@ mod tests {
                     s.loose_items.clear();
                     note_below(&s.level(), C);
                     assert!(left_to_controller(0, C, FLINT));
+                    // Wheels that stand still get no turn; the hopper takes what lies in it.
+                    let stack = s.stack(FLINT, 1);
+                    loose(&mut s, 7102, "minecraft:item", 63.95, stack);
+                    note_below_still(&s.level());
+                    assert!(!left_to_controller(0, C, FLINT), "standing still");
+                    assert!(left_to_controller(0, C, GRAVEL));
                 });
             },
         );

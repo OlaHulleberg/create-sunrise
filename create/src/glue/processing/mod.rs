@@ -820,6 +820,7 @@ impl Subsystem for Processing {
         crafter::drop_removed(lv);
         fan::begin_tick(lv);
         crusher::fix_pending(lv);
+        crusher::note_below_still(lv);
         basin::tick_burners(lv);
         spoutput::forget_gone(lv);
         basin::show_basins(lv);
