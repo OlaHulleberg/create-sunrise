@@ -1918,6 +1918,7 @@ impl Inventory {
         let positive = self.positive;
         let segment = item.position as i32;
         if item.locked {
+            let count = item.count;
             let result = world.process(segment, item, true, &self.live(rest));
             return match result {
                 None => {
@@ -1925,7 +1926,11 @@ impl Inventory {
                     out.changed = true;
                     Step::Free
                 }
-                Some(Process::Hold) => Step::Held,
+                Some(Process::Hold) => {
+                    // A spout's fill that made nothing used one of the stack up.
+                    out.changed |= item.count != count;
+                    Step::Held
+                }
                 Some(Process::Remove) => {
                     out.changed = true;
                     Step::Removed
@@ -3277,6 +3282,45 @@ mod tests {
         }
         assert_eq!(inv.items.len(), 1);
         assert_eq!(inv.items[0].item, "sheet");
+    }
+
+    /// A spout whose fill made nothing used one of the held stack up (`applyToAllItems`): the
+    /// belt is sent and saved with what is left, though nothing moved.
+    #[test]
+    fn a_held_stack_used_up_by_one_changes_the_belt() {
+        struct Miss(bool);
+        impl Surroundings for Miss {
+            fn ending(&mut self) -> Ending {
+                Ending::Blocked
+            }
+            fn insert(&mut self, _: &Item) -> Option<u8> {
+                None
+            }
+            fn process(
+                &mut self,
+                segment: i32,
+                item: &mut Item,
+                _: bool,
+                _: &Live<'_>,
+            ) -> Option<Process> {
+                if segment != 1 {
+                    return None;
+                }
+                item.count -= u8::from(std::mem::take(&mut self.0));
+                Some(Process::Hold)
+            }
+        }
+        let mut inv = Inventory::default();
+        inv.add(Item::new("bucket", 3, 0, false));
+        let mut spout = Miss(false);
+        for _ in 0..20 {
+            inv.tick(3, movement_speed(96.0), true, &mut spout);
+        }
+        assert!(inv.items[0].locked);
+        assert!(!inv.tick(3, movement_speed(96.0), true, &mut spout).changed);
+        spout.0 = true;
+        assert!(inv.tick(3, movement_speed(96.0), true, &mut spout).changed);
+        assert_eq!(inv.items[0].count, 2);
     }
 
     /// Each stack a conversion leaves held is put back just before the segment's centre, so each

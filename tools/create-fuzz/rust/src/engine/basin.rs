@@ -238,7 +238,7 @@ impl Run {
                         &mut given,
                         &s.item,
                         s.count,
-                        e.leftover.as_deref(),
+                        e.leftover.as_ref().map(|o| &*o.item),
                     );
                 }
                 return (hand, given);
@@ -255,9 +255,7 @@ impl Run {
             let Some((fluid, have)) = *slot else {
                 continue;
             };
-            let Some((need, out)) =
-                create_engine::spout::filling(&s.item, fluid, &crate::fluid_recipes::filling())
-            else {
+            let Some((need, out)) = create_engine::spout::filling(&s.item, fluid, &[]) else {
                 continue;
             };
             if need > have {
@@ -265,7 +263,7 @@ impl Run {
             }
             *slot = (have > need).then_some((fluid, have - need));
             self.w.set_basin_fluids(0, pos, tanks);
-            spend(self.creative, &mut hand, &mut given, Some(out));
+            spend(self.creative, &mut hand, &mut given, out.map(|o| o.item));
             return (hand, given);
         }
         (hand, given)

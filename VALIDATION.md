@@ -9,6 +9,70 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Filling and emptying results, and tank and basin clicks (branch `fix/addon-filling-results`), in game on Dev `814d486`
+
+`create:filling` and `create:emptying` recipes now keep their result's count and chance. `Output` in
+`create/src/engine/src/processing.rs` gains `one` and `rolled` (the shared `ProcessingOutput.rollOutput` rolling
+`count` rolls of `chance`); filling results become `Option<Output>` (none for a file with no item result or a result
+item this game lacks, as `ProcessingOutput.CODEC`). The spout rolls the result when a cycle commits: a result's whole
+count is made, a miss or absent result consumes one of the held stack and the fluid, leaving the rest where it is on a
+depot or belt (and the belt is marked changed); `fill_held` stacks the made count into the depot's outputs, splitting
+or dropping what does not fit. The item drain and the emptying clicks roll the leftover's count and chance. Hand
+clicking a tank or basin no longer asks `create:filling` recipes (`GenericItemFilling` alone: buckets, glass bottles,
+water/tea/potion), matching Java. The fuzzer's mirrors and engine tests are updated.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,969 tests and 9 doctests, 8 ignored; new `a_spout_makes_a_results_count_or_nothing` and `filling_recipes_are_the_spouts_alone`) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,242 + 1; new `a_fill_rolls_its_result_and_a_miss_moves_nothing`, `what_is_left_of_an_emptied_item_is_rolled`, `a_held_stack_used_up_by_one_changes_the_belt`) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (78) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch was rebased from `cc85037a` onto `79eff545`, then onto `3742bd13` (only `VALIDATION.md` conflicted
+each time); the Rust checks above were run again on the final rebased commit, which changes no code. The in-game
+runs below were made on the code before those rebases (`native-814d486-7b0c530ef4e4`).
+
+In game on `814d486`, in single player and on a dedicated server from a `--server-output` export with a joined remote
+client (`ProbeClient`), using a throwaway addon (`fillprobe`, in `/work/.tmp/opencode/filling-results-probe`; build
+`native-814d486-7b0c530ef4e4`, export `/home/dev/apitest-server-filling`, run `/home/dev/apitest-run-filling`). The
+addon declares eight items and eight recipe files: `create:filling` with result count 3; with result count 1 chance
+0.000001; with `results: []`; with a missing result item (`fillprobe:gone`); with count 1 chance 0.5; and
+`create:emptying` with leftover count 3; with leftover count 2 chance 0.000001; and with leftover count 2 chance 0.5.
+The scripts, logs and transcripts are `/work/.tmp/opencode/filling-results-probe/{run-scenario.sh,sp.log,ds.log,sp-latest.log,ds-latest.log}`.
+Both modes gave the same results unless noted; counts are as `/data get block` reported (items in `Items`, spout and
+drain tank amounts in `SpoutTank`/`DrainTank`):
+
+| Rig or click | Single player | Dedicated server |
+| --- | --- | --- |
+| Spout water 1000 over depot, one `fillprobe:seed` (fill count 3) | Spout 900; depot slot 0 `fillprobe:sprout` x3 | The same |
+| Spout water 1000 over depot, two `fillprobe:seed_miss` (`results: []`) | Spout 800; depot empty (both used up) | The same |
+| Spout water 100 over depot, two `fillprobe:seed_miss` | Spout 0; depot slot 0 kept one `fillprobe:seed_miss`, locked (first consumed, rest held) | The same |
+| Spout water 100 over depot, two `fillprobe:pod` (missing result item) | Spout 0; depot slot 0 kept one `fillprobe:pod`, locked; no loader refusal for the recipe | The same |
+| Spout water 100 over depot, one `fillprobe:seed_tiny` (chance 0.000001) | Spout 0; depot empty (roll missed, item used up) | The same |
+| Spout water 800 over depot, eight `fillprobe:seed_roll` (count 1 chance 0.5), two rigs | Rigs made 4 and 4 `fillprobe:sprout` (spouts 0; the last made ones put in slot 0, others slot 1) | Rigs made 2 and 3 `fillprobe:sprout` (spouts 0; in output slot 1) |
+| Item drain machine (dropped item on drain -> depot north), one `fillprobe:pod` (emptying leftover count 3) | Drain water 250; north depot `fillprobe:seed` x3 | The same |
+| Item drain machine, one `fillprobe:pod_miss` (leftover chance 0.000001) | Drain water 250; north depot empty, drain held stack gone | The same |
+| Six item drain machines, one `fillprobe:pod_roll` each (leftover count 2 chance 0.5) | Drains water 250 each; north depots held 1, 1, 1, 1, 0 and 1 `fillprobe:seed` | Drains water 250 each; north depots held 2, 0, 2, 0, 2 and 1 `fillprobe:seed` |
+| Creative player clicks a water tank (1000 mB) holding `fillprobe:seed` (has a filling recipe) | Block unchanged; tank 1000; seed still held | The same |
+| Creative player clicks the same tank holding `minecraft:glass_bottle` (control) | Tank 750; bottle still held | The same |
+| Survival player clicks a water basin (1000 mB) holding `fillprobe:seed` (has a filling recipe) | Block unchanged; basin water 1000; seed still held | The same |
+| Survival player clicks the same basin holding `minecraft:glass_bottle` (control) | Basin water 750; bottle replaced by a water `minecraft:potion` | The same |
+| Survival player clicks the basin (750 mB) holding `fillprobe:pod` | Basin water 1000 (+250); pod replaced by 3 `fillprobe:seed` | The same |
+| Survival player clicks an empty basin holding `fillprobe:pod_miss` | Basin water 250; held item gone (miss left nothing) | The same |
+| Survival player clicks an empty item drain holding `fillprobe:pod` | Drain water 250; pod replaced by 3 `fillprobe:seed` | The same |
+| Survival player clicks an empty item drain holding `fillprobe:pod_miss` | Drain water 250; held item gone | The same |
+
+The chance rolls are random, so the exact counts above differ between runs; both hits and misses were seen in each
+mode. No probe errors or panics appeared, and the logs contained no refused `fillprobe` recipe files. Not played in
+game: a spout on a belt (the belt path is covered by `a_spout_makes_a_results_count_or_nothing` and
+`a_held_stack_used_up_by_one_changes_the_belt`), reload or reopen with these recipes, non-water fluids in the click
+rigs, a basin with fluid output, or `./run.sh fuzz check` against a running server.
+
 ## Trains tell their owner what is wrong, derailed trains show it (branch `fix/train-messages`, #876, #980, #966, #929), in game on Dev `814d486`
 
 Played in survival at 20 health, in single player and on a dedicated server with two joined clients, main `3a0f53de` beside
