@@ -3,6 +3,7 @@
 
 use super::collision::Crash;
 use super::motion::Event;
+use super::navigation::Nav;
 use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
 use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
@@ -59,6 +60,9 @@ pub struct Railway {
     pub day_time: i64,
     pub powered: std::collections::HashSet<Place>,
     pub trains: Vec<TrainOnTrack>,
+    /// The order of the trains' ticks by their ids ([`Railway::turns`]).
+    pub(super) waiting_trains: Vec<u32>,
+    pub(super) moving_trains: Vec<u32>,
     pub net: Network,
     pub occupancy: Occupancy,
     /// Each boundary side's state (`cachedStates`), and each signal block's light as clients
@@ -216,7 +220,8 @@ impl Railway {
 
     /// Builds the graph again if track, stations, signals, observers, addon edge points' places
     /// or picks, or `curves` (each level's, by its index) changed (`revision`): trains are found
-    /// on it again, and those navigating look for their path again. An edge point's new cost
+    /// on it again, and those navigating go on along their path, or look for one where it no longer
+    /// leads to their station. An edge point's new cost
     /// alone builds nothing ([`Railway::set_point`]).
     pub fn ensure<'a>(
         &mut self,
@@ -284,7 +289,9 @@ impl Railway {
                 }
                 continue;
             }
-            if let Some(station) = self.trains[i].train.nav.as_ref().map(|n| n.station) {
+            let resumed = navigating && self.trains[i].train.resume(&self.net);
+            let lost = self.trains[i].train.nav.as_ref().filter(|_| !resumed);
+            if let Some(station) = lost.map(|n| n.station) {
                 let target: Vec<usize> = self.station_index(station).into_iter().collect();
                 let reserved = std::mem::take(&mut self.trains[i].train.reserved);
                 if self.navigate(i, &target) {
@@ -294,6 +301,7 @@ impl Railway {
                     self.trains[i].runtime.interrupted();
                 }
             }
+            self.trains[i].train.settle_announce();
         }
         // `updateSignalBlocks`: what each train stands over on the new graph.
         self.occupy_observers(|_| true);
@@ -361,6 +369,45 @@ impl Railway {
                 || (!self.dirty && !self.curves_changed(curves)))
     }
 
+    /// The trains in the order they tick: the longest waiting at a signal first, so that each gets
+    /// its turn (`GlobalRailwayManager.tickTrains`).
+    fn turns(&mut self) -> Vec<usize> {
+        let mut at: HashMap<u32, usize> = (self.trains.iter().enumerate())
+            .map(|(i, t)| (t.id, i))
+            .collect();
+        let mut turns = Vec::with_capacity(self.trains.len());
+        for list in [&mut self.waiting_trains, &mut self.moving_trains] {
+            list.retain(|id| at.remove(id).map(|i| turns.push(i)).is_some());
+        }
+        for (i, t) in self.trains.iter().enumerate() {
+            if at.contains_key(&t.id) {
+                self.moving_trains.push(t.id);
+                turns.push(i);
+            }
+        }
+        turns
+    }
+
+    /// After the tick: a train past the signal it waited at goes behind the moving ones, one that
+    /// began to wait behind the waiting. (Create's stand at the signal itself and pass it as soon as
+    /// it lets them; these keep their turn for the bit that is left.)
+    fn queue_turns(&mut self, turns: &[usize]) {
+        let (was_waiting, was_moving) = turns.split_at(self.waiting_trains.len());
+        let split = |of: &[usize], waited: bool| {
+            let trains = of.iter().map(|&i| &self.trains[i]);
+            let (waiting, moving): (Vec<_>, Vec<_>) = trains.partition(|t| {
+                let waits = |n: &Nav| n.signal.is_some() || waited && n.at_signal;
+                t.train.nav.as_ref().is_some_and(waits)
+            });
+            [waiting, moving].map(|l| l.into_iter().map(|t| t.id).collect::<Vec<_>>())
+        };
+        let [mut waiting, passed] = split(was_waiting, true);
+        let [began, mut moving] = split(was_moving, false);
+        waiting.extend(began);
+        moving.extend(passed);
+        (self.waiting_trains, self.moving_trains) = (waiting, moving);
+    }
+
     /// A tick of every train: schedules give orders, navigating trains drive, those whose
     /// controls are held drive by hand, the others coast to a stop; then the signals' states.
     /// Nothing is done without trains unless a signal changed.
@@ -402,7 +449,8 @@ impl Railway {
             }
         }
         self.occupancy.fill(&self.net, &self.trains);
-        for i in 0..self.trains.len() {
+        let turns = self.turns();
+        for &i in &turns {
             if !self.trains[i].train.bound {
                 continue;
             }
@@ -429,9 +477,10 @@ impl Railway {
                 &probes,
                 &cond_known,
             );
+            t.probes = probes;
             if let Order::Throttle(p) = order {
                 // `ChangeThrottleInstruction`: `train.throttle`.
-                t.train.throttle = f64::from(p.clamp(5, 100) as f32 / 100.0);
+                t.train.set_throttle(p);
             }
             if let Order::Navigate(filter) = &order {
                 let targets = self.matching(filter);
@@ -451,11 +500,7 @@ impl Railway {
             }
             if let Order::NavigateTo(stations) = &order {
                 let here = self.trains[i].train.at_station;
-                let targets: Vec<usize> = stations
-                    .iter()
-                    .filter(|p| !self.assembling.contains_key(*p))
-                    .filter_map(|p| self.station_index(*p))
-                    .collect();
+                let targets = self.open_stations(stations);
                 if here.is_some_and(|h| stations.contains(&h)) {
                     self.trains[i].runtime.already_there(&schedule);
                     self.trains[i].idle = 0;
@@ -481,9 +526,11 @@ impl Railway {
             }
             self.trains[i].schedule = Some(schedule);
         }
-        for i in 0..self.trains.len() {
+        for &i in &turns {
             let t = &mut self.trains[i];
             let was = t.train.running_speed();
+            let probes = std::mem::take(&mut t.probes);
+            let to_go = t.train.nav.as_ref().map(|n| (n.distance, n.ticks_waiting));
             let run = t.train.tick(&self.net, &mut self.occupancy, t.id);
             if run != Run::Still || was != 0.0 || t.train.presence.iter().any(|p| p.len() > 1) {
                 t.train.manage_entities(&self.net.graph);
@@ -506,7 +553,9 @@ impl Railway {
                     accelerating: was != t.train.running_speed(),
                 });
             }
+            self.reroute(i, to_go, &probes, &cond_known);
         }
+        self.queue_turns(&turns);
         self.collide();
         if !self.observers.is_empty() {
             // The listeners as each moving train ran, then `tickPoints(false)`; the blocks
