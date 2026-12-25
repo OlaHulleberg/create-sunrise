@@ -214,6 +214,7 @@ API, and remove it once the API has it and the port uses it.
   `814d486` `/damage` by an item display, minecart, arrow, armor stand or TNT leaves the placeholders too, also with
   `minecraft:mob_attack`; a player's or a mob's name is filled in. No hook sets a player's death message
   (`living_death_message` is for tamed pets). Create uses: [`CreateDamageSources.java:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/damageTypes/CreateDamageSources.java#L49).
+  sunrise-org/sunrise#8601.
 
 ## Contraptions
 
@@ -502,6 +503,7 @@ API, and remove it once the API has it and the port uses it.
   client. The server refuses a track joined onto a cell somebody stands in, but the preview before the click still says
   "Can Connect". Create uses: `BlockItem.getPlacementState` on both sides
   ([`TrackPlacement.java:624`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackPlacement.java#L624)).
+  sunrise-org/sunrise#8602.
 - **Room for a payload's main-thread work on a client**: a client whose queue is full is disconnected (`payload create:net refused:
   Backpressure`), and a receiver can neither ask for room, wait for it nor drop the payload. 32 trains of 40,000 blocks sent to a joining
   player in one tick did it. The port spreads large sends over ticks, at a guessed rate; another server's flood still ends the
