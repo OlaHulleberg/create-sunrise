@@ -276,7 +276,9 @@ fn is_package(lv: &ServerLevel<'_>, s: &ItemStack) -> bool {
 /// `insertItemStacked` into `slots` (one package a slot here: packages don't stack): what is
 /// left.
 fn insert_stacked(slots: &mut [Option<ItemStack>], stack: ItemStack) -> Option<ItemStack> {
-    let empty = slots.iter_mut().find(|s| s.is_none())?;
+    let Some(empty) = slots.iter_mut().find(|s| s.is_none()) else {
+        return Some(stack);
+    };
     *empty = Some(stack);
     None
 }
@@ -764,6 +766,52 @@ mod tests {
                 assert_eq!(after[0].1, dispenser(held));
                 assert_eq!(after[1].1, toolbox);
                 assert_eq!(after[2].1.slots[0], Some(outgoing));
+            },
+        );
+    }
+
+    /// `runMailTransfer`: a package the first postbox has no room for goes to the next that takes
+    /// its address, and stays on the train when none has room.
+    #[test]
+    fn mail_a_full_postbox_can_t_take_stays_on_the_train() {
+        isolated_assembly(
+            "glue::packages::station_ports::tests::mail_a_full_postbox_can_t_take_stays_on_the_train",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let mut home = s.package();
+                body::set_address(&mut home, Some("home"));
+                let key = crate::glue::trains::cargo_key(7, 0);
+                let full = StationPort {
+                    pos: POSTBOX,
+                    address: "home".into(),
+                    buffer: vec![Some(home.clone())],
+                    primed: false,
+                };
+                let free = StationPort {
+                    pos: [4, 64, 0],
+                    buffer: vec![None],
+                    ..full.clone()
+                };
+                let postboxes = |ports: &[&StationPort]| {
+                    let ports = ports.iter().map(|&p| p.clone()).collect();
+                    PORTS.with_borrow_mut(|m| m.insert((0, STATION), ports));
+                };
+                let barrel: Stored = vec![Some(home.clone())].into();
+                let carried = vec![([0, 1, 0], barrel)];
+
+                postboxes(&[&full]);
+                lend_storage(0, key, carried.clone());
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(carried_storage(0, key), Some(carried));
+                let primed = |i: usize| PORTS.with_borrow(|m| m[&(0, STATION)][i].primed);
+                assert!(!primed(0), "nothing came");
+
+                postboxes(&[&full, &free]);
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(carried_storage(0, key).unwrap()[0].1.slots, [None]);
+                let second = PORTS.with_borrow(|m| m[&(0, STATION)][1].buffer.clone());
+                assert_eq!(second, [Some(home)]);
+                assert!(!primed(0) && primed(1));
             },
         );
     }

@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Full postboxes keep the train's package (branch `fix/addon-full-postbox`), in game on Dev `814d486`
+
+`insert_stacked` (`create/src/glue/packages/station_ports.rs`) returned what was left of the package as `None` when all
+18 postbox slots were taken, so `mail_transfer` counted a full postbox as accepting the package, cleared the train's slot
+and stopped looking, and the package was gone. It now returns `Some(stack)` when the postbox has no room: the transfer
+tries the next matching postbox, and with none the package stays in the train's storage.
+`mail_a_full_postbox_can_t_take_stays_on_the_train` checks both cases.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,952 tests and 9 doctests, 8 ignored; new: `mail_a_full_postbox_can_t_take_stays_on_the_train`) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,227 + 1) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (77) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+In game on `814d486`, in single player (creative) and on a dedicated server (`sunrise-server` from a `--server-output`
+export) with a remote client (`ProbeClient`) joined, on this branch and on the previous testing-profile
+`feat/addon-display-options` build (`native-814d486-33fa6bd0653f`, whose `station_ports.rs` has main's `insert_stacked`
+unchanged). Both modes used the same commands and rigs: a straight track at y 100 along x, z 0 and z 20; stations at
+(10,100,1) and (10,100,21) named "Home"; small bogeys at (11,101,z) and (15,101,z); a stone deck at y 102, x 10 to 16;
+`create:controls[facing=east]` at (12,103,z); and a barrel at (14,103,z) holding one `create:cardboard_package_12x12`
+addressed `home` (put in with `/data merge block`). The carriage was glued with `/create_debug glue` and assembled with
+`/create_debug station ... assemble`. Postboxes were set with `/data merge block` `PackagePort` data (filter `home`,
+station set; full ones held 18 stone stacks) and read with `/create_debug packages`; packages were counted after
+`/create_debug station ... disassemble` with `/data get block` of the barrels and the free postbox's `PackagePort`.
+
+| Rig | Before (`native-814d486-33fa6bd0653f`) | Branch (`native-814d486-4e13fa9d7c4d` and server export) |
+| --- | --- | --- |
+| Single player, one full postbox | Full postbox stayed 18 stone; barrel after disassembly `Items: []` | Full postbox stayed 18 stone; barrel held the `create:cardboard_package_12x12` addressed `home` |
+| Single player, full postbox then a free one | Full postbox stayed 18 stone, free postbox stayed `items=[]`, barrel `Items: []` | Full postbox stayed 18 stone; free postbox `items=[create:cardboard_package_12x12 to "home"]`; barrel `Items: []` |
+| Dedicated server, one full postbox | Full postbox stayed 18 stone; barrel `Items: []` | Full postbox stayed 18 stone; barrel held the package addressed `home` |
+| Dedicated server, full postbox then a free one | Full postbox stayed 18 stone, free postbox `items=[]`, barrel `Items: []` | Full postbox stayed 18 stone; free postbox `items=[create:cardboard_package_12x12 to "home"]`; barrel `Items: []`; `PackagePort` data held `Address: "home"` |
+
+The checks were made from command output and block data, not screenshots (no drawing change). The probe configured
+postboxes by commands rather than the player UI; a reload from an older save was not tried.
+
 ## Trains share a line, reroute and keep what they hold (branch `fix/railway-small`), in game on Dev `814d486`
 
 The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). Two differences, on purpose: a
