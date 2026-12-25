@@ -45,6 +45,7 @@ use crate::platform::{
     SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
+use create_engine::actors::{Actor, Kind};
 use create_engine::cart::{self, Assembler, RailType};
 use create_engine::coupling::{self, Body, Couplings, Stall};
 use create_engine::glue::Glue;
@@ -3008,6 +3009,11 @@ fn take_up(
     actors::lend_storage(lv.dim, key, on.storage);
     actors::storage_from_nbt(lv, key, on.held.as_ref());
     actors::stop(lv, key, &mut on.carried);
+    // Its interfaces let go (`PortableStorageInterfaceMovement.reset`).
+    let interface = |a: &&mut Actor| matches!(a.kind, Kind::Interface { .. });
+    for a in on.carried.actors.iter_mut().filter(interface) {
+        a.cancel(&mut Vec::new());
+    }
     on.storage = actors::lent_back(lv.dim, key);
     on.held = actors::held_to_nbt(lv, key);
     let on = Arc::new(on);
@@ -5921,6 +5927,38 @@ mod tests {
                     assert_eq!(back.held, on.held);
                     assert_eq!(back.carried.disabled, on.carried.disabled);
                 });
+            },
+        );
+    }
+
+    /// A cart picked up beside the interface that holds it has let go of it where it is put down.
+    #[test]
+    fn a_cart_picked_up_at_an_interface_lets_go_of_it() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_picked_up_at_an_interface_lets_go_of_it",
+            || {
+                riding(
+                    super::super::test_server::PORTABLE_STORAGE_INTERFACE,
+                    |s, nc, rider| {
+                        let mut on = (*payload(s, rider).unwrap()).clone();
+                        let [a] = &mut on.carried.actors[..] else {
+                            panic!("{:?}", on.carried.actors)
+                        };
+                        (a.interface.working, a.stall) = (Some([0, 65, -2]), true);
+                        assert!(save_rider(s, rider, Arc::new(on)));
+                        let mut got = None;
+                        let taken = take_up(&mut s.level(), &nc, |_, stack| {
+                            got = Some(stack);
+                            true
+                        });
+                        assert!(taken.is_ok());
+                        let data = item_contraption(&got.unwrap()).unwrap();
+                        let back =
+                            contraption_of(s, &data, |n| super::super::car_of_text(s, n)).unwrap();
+                        let a = &back.carried.actors[0];
+                        assert_eq!((a.interface.working, a.stall), (None, false));
+                    },
+                );
             },
         );
     }

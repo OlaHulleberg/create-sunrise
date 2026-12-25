@@ -3954,11 +3954,6 @@ fn tick_each(
                     stall = s;
                 }
             }
-            // `tickActors` ends with its entity, whose anchor an actor just broke.
-            if super::kept::anchor_gone(lv.dim, key) {
-                stop(lv, key, carried);
-                return false;
-            }
         }
         stalled |= stall;
     }

@@ -540,7 +540,6 @@ fn tick_clock_actors(lv: &mut ServerLevel<'_>) {
                 });
             }
         }
-        super::kept::carried_again(lv, pos);
         let carried = [
             PULLEY_CARRIED.with_borrow(|m| m.get(&(dim, pos)).cloned()),
             MINUTE_CARRIED.with_borrow(|m| m.get(&(dim, pos)).cloned()),
@@ -855,7 +854,6 @@ fn tick_pulley_actors(lv: &mut ServerLevel<'_>) {
         super::actor_draw::show_actors(lv, pos, &carried);
         let stalled = carried.stalled;
         PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-        super::kept::carried_again(lv, pos);
         with_world(|w| {
             let l = &mut w.dims[dim].lifts;
             if let Some(p) = l.pulleys.get_mut(&pos) {
@@ -1437,7 +1435,6 @@ fn tick_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     super::actor_draw::show_actors(lv, pos, &carried);
     let stalled = carried.stalled;
     PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-    super::kept::carried_again(lv, pos);
     if stalled != was {
         with_world(|w| w.dims[dim].lifts.changes.push(pos));
     }

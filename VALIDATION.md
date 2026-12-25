@@ -35,13 +35,40 @@ were built, started and watched in creative; coupling the carts and picking the 
 - **As in Create, seen here**: a deployer facing down stops its own pulley with the block it puts there.
 - **A tick with 50 structures** on the server, 40 bearings and 10 clocks with drill, harvester, plough and deployer, half of them with obsidian in the drill's way, processor time, two runs
   each: 4.4 to 6.7 ms on main, where the clocks do nothing, and 4.8 to 6.5 ms on the branch. Other work ran on the machine.
-- **By a test only**: working blocks stop before the blocks stand again; a piston broken by its own drill stops its other working blocks (in game its blocks came through on main as
-  well); the actors of a parked elevator; a bell's toll on a stop; a carriage that leaves its level; another movement mode ending a piston's wait; a machine told of another source at the same speed.
-- Not played: any of this by ear, other mods' working blocks, the Nether and End.
+- **By a test only**: a pulley saved in the very tick its hand crank is let go of; working blocks stop before the blocks stand again; the actors of a parked elevator; a bell's toll on a stop; a carriage that leaves its level; another movement mode ending a piston's wait; a machine told of another source at the same speed.
+- **The scenes above were played before main `2f12ac45` was merged and before the review.**
 
-Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1964 unit tests and 9 doctests (8 ignored); engine, 2216 + 1;
-fuzz, 173 + 1; create-data, 77. Each new test fails on main, or with its
-fix switched off, but for the one that a contact goes out the tick after its structure stopped: main does that already.
+**Review**, before two of its finds were fixed. Built in creative, then in survival with 20 health and no effects, in single player and on a server with a joined client, beside main `3a0f53de`.
+Spectator during the kills. Cart, train and elevator were called by commands.
+- The nine finished and stopped, their anchors broken with a pickaxe or taken with the wrench in mid-dig, speed, direction and time of day changed 8 times, power toggled 4 times, barrels full, unloaded three
+  times: every block and item kept. On main the gantry stopped in mid-dig never lands, and a bearing lost an obsidian.
+- **8 kills at random moments**: seven of the nine whole; the cart and the train not, on main the cart not and the train not on the server. After six kills in a row a cart's whole structure was gone with one seed of seven
+  and doubled with another, on both builds (#1449).
+- Another mod's block on each clock hand and on a bearing starts once, works, goes on after a reload and stops once.
+- **Two finds, both new on this branch and fixed since:** a cart picked up while it stood at a storage interface went on emptying itself into the old hopper from anywhere; a player standing on an elevator at 64 RPM lost the
+  floor for about 0.2 s on each trip down.
+- Coupled contraption carts can stick in a Nether portal, 1 of 10 here and 3 of 10 on main.
+
+**After the fixes**, merged with main `2f12ac45`, built in creative, then in survival with 20 health and no effects; cart, train and elevator called by commands. Both modes unless said:
+
+| Case | Result |
+| --- | --- |
+| Elevator over 28 blocks, standing still, five times up and down at 64 RPM, in single player also at 200 | never off the floor, unhurt |
+| The same at 64 RPM with four jumps a trip | going down each landing costs 2 or 3 health, on main `9949b7dc` too (7.25 a trip on both, 20 trips each in single player with natural healing off); without healing the player in between they die within five trips, on both. At 200 RPM (single player) unhurt |
+| Standing on a rope pulley's platform and on a clock's hour hand at 16, 64 and 200 RPM (single player) | as on main `9949b7dc`: at 200 RPM the pulley going up leaves its rider behind |
+| A cart picked up with the wrench at an interface, put on a rail 40 blocks away | drives off, the old hopper gets nothing |
+| Nine structures finished, then power cut or cart and train taken apart | every block and item kept |
+| Nine structures run, then the anchors of piston, bearing, both hands, pulley and elevator broken with a pickaxe, the gantry's power cut, cart and train taken apart | every block and item kept |
+| The world closed and opened in the middle of digging obsidian | all nine finish, every block and item kept |
+| A train with a drill and a rider, five times through a Nether portal and back, a deepslate in its way in both levels | rider seated and unhurt on 10 of 10 crossings, all stones dug, drill and bogeys there at the end |
+| A piston and a pulley broken by their own drill (with extra logging in the build) | every block lands |
+
+- Not played: any of this by ear, a second client watching, the End.
+
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1995 unit tests and 9 doctests (8 ignored); engine, 2251 + 1;
+fuzz, 173 + 1; create-data, 78. Each new test fails on main, or with its
+fix switched off, but for two that hold on main already: a contact goes out the tick after its structure stopped, and a
+piston broken by its own drill lands with all it carried.
 
 ## Lines that change while a part of them is unloaded (branch `fix/free-turning`, #1458, #1450), in game on Dev `814d486`
 

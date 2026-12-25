@@ -969,7 +969,6 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
             });
         }
         BEARING_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-        super::kept::carried_again(lv, pos);
         if stalled || delta != 0.0 {
             super::moved_on(lv, pos);
         }
@@ -1927,7 +1926,6 @@ pub(super) fn put_piston_carried(lv: &ServerLevel<'_>, pos: [i32; 3], carried: C
             m.carried = carried;
         }
     });
-    super::kept::carried_again(lv, pos);
 }
 
 /// `PistonContraption.customBlockRemoval`'s `66 | 16` for the piston's `moving` state: no

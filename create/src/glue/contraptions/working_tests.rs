@@ -29,6 +29,7 @@ const CONTACT: &str = "create:redstone_contact[facing=west,powered=false,powerin
 const CONTACT_EAST: &str = "create:redstone_contact[facing=east,powered=false,powering=false]";
 const CONTACT_LIT: &str = "create:redstone_contact[facing=east,powered=true,powering=false]";
 const OBSIDIAN: &str = "minecraft:obsidian";
+const CRANK: &str = "create:hand_crank[facing=west]";
 const COLUMNS: [[i32; 2]; 2] = [[0, 0], [1, 0]];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +87,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
                 (CONTACT, 0),
                 (CONTACT_EAST, 1),
                 (CONTACT_LIT, 2),
+                (CRANK, 0),
             ];
             let addon = ModEntry::new("example", Box::new(Bench));
             let (mut s, world) = TestServer::with_create_and_addon(&states, &[], Some(addon));
@@ -103,6 +105,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
                     GANTRY_MIDDLE,
                     GANTRY_END,
                     GANTRY_CARRIAGE,
+                    CRANK,
                 ] {
                     s.entity_block(name, *OWN_KIND.get().unwrap());
                 }
@@ -427,6 +430,43 @@ fn a_piston_its_own_drill_breaks_lands_with_all_it_carried() {
             assert_eq!(stops, 1);
         },
     );
+}
+
+/// `LinearActuatorBlockEntity.onSpeedChanged` stops the working blocks at once: a pulley that
+/// keeps its structure, its hand crank let go of as its drill digs, has left off digging in what is
+/// saved in that very tick.
+#[test]
+fn a_pulley_let_go_of_is_saved_with_its_drill_stopped() {
+    run("a_pulley_let_go_of_is_saved_with_its_drill_stopped", |s| {
+        let stone = [5, 77, 8];
+        let crank = [4, 80, 8];
+        let obsidian = s.state(OBSIDIAN);
+        s.destroy_speeds.insert(obsidian, 50.0);
+        set(s, HUNG, DRILL_DOWN);
+        set(s, stone, OBSIDIAN);
+        set(s, crank, CRANK);
+        set(s, PULLEY, ROPE_PULLEY_X);
+        let kind = create_engine::Block::RopePulley;
+        super::set_scroll_option(&mut s.level(), PULLEY, kind, 2);
+        let speed = || with_world(|w| w.speed(0, PULLEY)).flatten();
+        let offset = || dim(|d| d.lifts.pulleys[&PULLEY].offset);
+        let turn = |s: &mut TestServer| {
+            with_world(|w| w.turn_crank(0, crank, true));
+            tick(s);
+        };
+        for _ in 0..60 {
+            turn(s);
+        }
+        assert!(s.cracks.contains_key(&stone));
+        until(s, 20, |_| speed() == Some(0.0));
+        killed(s);
+        s.cracks.clear();
+        let at = offset();
+        for _ in 0..20 {
+            turn(s);
+        }
+        assert!(offset() > at, "{} {at}", offset());
+    });
 }
 
 /// `ControlledContraptionEntity.shouldActorTrigger`: a drill on the bearing's axis facing along it
