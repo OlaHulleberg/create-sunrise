@@ -22,9 +22,9 @@ clicks the side of the block two ahead, as Create's does.
 | Where | Check | Result |
 | --- | --- | --- |
 | `create/` | `sunrise-mod check`, fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
-| `create/` | `test --locked` | Pass (1,984 tests and 9 doctests, 8 ignored) |
-| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2,243 + 1) |
-| `tools/create-data/` | `test --locked` | Pass (78) |
+| `create/` | `test --locked` | Pass (1992 tests and 9 doctests, 8 ignored) |
+| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2253 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (79) |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | each fix taken back | the new tests | each fails, but `a_sail_s_dye_shears_and_neighbour`, which covers what already worked |
 
@@ -49,6 +49,20 @@ The wrench off the switch's slot, and main's hatch and tunnel, were played in si
 the last rebase, which brought #1476, #1477 and #1479; the basin, drain and tank clicks were played again after it in both
 modes, with the same counts. Not played: a deployer riding on a tilted cart or a train on a slope (its pitch is tested in
 the engine), other mods' fluid tanks beside an observer, a second player watching, and Create itself.
+
+**Review**, `5336b050` beside main `9949b7dc`. Survival at 20 health on a server with a joined client: 14 filter slots with 18 cases each, thrown items, shop
+prices, spawn protection, two players at one slot; right by Create's code, and client and server counts agree. Standing and riding deployers in
+single player with the player in creative: 35 items six ways standing, all as on main; riding on a piston, bearing, gantry, cart and train.
+
+| Riding deployer facing down | Main | As first written | Now |
+| --- | --- | --- | --- |
+| Flint and steel over solid ground: piston, train | 7 of 7, 43 of 43 lit | 0, 0 | 7, 43 (`activateInner` moves this click to the block's top; the first version left that out) |
+| The same on a cart over a strip three wide, on top and beside | 26 and 0 | 0 and 16 | 17 and 10 |
+| Rail, torch, carpet, redstone, armour stand on solid ground | placed on top | none | none, as Create by reading |
+| Coal over a depot; coal or a water bucket over a basin | goes in; the bucket empties | nothing; becomes the basin's filter | the same, as Create by reading |
+
+Flint and steel was not played again on a bearing and a gantry. The merge with main's #1483 and #1484 was not played. One case differs from Create by reading: over air
+in which fire can't stay, Create lights the top of the block behind.
 
 ## Crushing wheels take players, carts and packages; Create's own collision shapes (branch `fix/crushing-and-shapes`, #1138, #1139, #953, #915, #960), in game on Dev `814d486`
 

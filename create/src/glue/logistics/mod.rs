@@ -529,7 +529,6 @@ impl Subsystem for Logistics {
         client::logistics_message(host, channel, data)
     }
 
-    /// The client's prediction of a click a belt takes (`client::predict_click`).
     /// `ArmInteractionPointHandler` and `EjectorTargetHandler.leftClickingBlocksDeselectsThem`.
     fn left_click_block(
         &self,

@@ -822,6 +822,22 @@ impl Look {
         }
     }
 
+    /// Where flint and steel clicks instead of `face` of the block at `reached` for a level look
+    /// (`activateInner`: "Reposition fire placement for convenience"): the top of a block fire
+    /// can't stand in, and for air the block behind it, so the fire comes up in the air itself.
+    pub fn fire(&self, reached: [i32; 3], facing: Dir, air: bool) -> ([i32; 3], Dir) {
+        let face = self.face(facing);
+        match (self.level, air) {
+            (None, _) => (reached, face),
+            (Some(_), false) => (reached, Dir::Up),
+            (Some(_), true) => {
+                let o = face.offset();
+                let behind = [0, 1, 2].map(|i| reached[i].saturating_sub(o[i]));
+                (behind, face)
+            }
+        }
+    }
+
     /// The point clicked by the deployer at `pos` facing `facing`: the middle of that face. A
     /// level ray's miss ends beside the deployer, two above or below the block; the game takes
     /// only a hit on the block, so it is the block's nearest point to that.
@@ -1649,8 +1665,13 @@ mod tests {
             assert_eq!((up.face(Dir::Up), up.pitch), (back, -90.0));
             assert_eq!(up.point(pos, Dir::Up)[1], 72.0);
         }
+        let level = Look::riding(Dir::Down, &one_turn(Axis::Y, 0.0), Carrier::Controlled);
+        let below = [4, 68, 4];
+        assert_eq!(level.fire(below, Dir::Down, false), (below, Dir::Up));
+        assert_eq!(level.fire(below, Dir::Down, true), ([4, 68, 5], Dir::North));
         let standing = Look::standing(Dir::Down);
         assert_eq!(standing.face(Dir::Down), Dir::Up);
+        assert_eq!(standing.fire(below, Dir::Down, true), (below, Dir::Up));
         assert_eq!(standing.point(pos, Dir::Down), [4.5, 69.0, 4.5]);
         let ahead = Look::riding(Dir::East, &one_turn(Axis::Z, 30.0), Carrier::Controlled);
         assert_eq!(ahead.face(Dir::East), Dir::West);

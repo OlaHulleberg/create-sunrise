@@ -1080,9 +1080,22 @@ pub fn activate(
             return Vec::new();
         }
     }
+    let flint = d
+        .held
+        .as_ref()
+        .is_some_and(|(i, _)| i == "minecraft:flint_and_steel");
+    let (clicked, hit) = if flint {
+        let air = lv.block_name(reached).as_deref() == Some("minecraft:air");
+        let (at, face) = d.look.fire(reached, facing, air);
+        let o = face.offset();
+        let point = std::array::from_fn(|i| f64::from(at[i]) + 0.5 + f64::from(o[i]) * 0.5);
+        (at, BlockHit::new(point, o, false))
+    } else {
+        (reached, hit)
+    };
     let action = PlayerAction::UseOn {
         hand: Hand::Main,
-        pos: reached,
+        pos: clicked,
         hit,
     };
     let (outcome, mut other) = act_with(lv, pos, facing, d, action);
