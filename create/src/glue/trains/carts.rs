@@ -395,7 +395,10 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
             initial: on.m.initial,
         };
         let stalled = actors::on_vehicle(&[nc.entity.id()], carrier, || {
-            actors::tick_posed_actors(lv, key, &mut on.carried, pivot, &turns)
+            let blocks = &mut on.m.blocks;
+            let tick = |carried: &mut _| actors::tick_posed_actors(lv, key, carried, pivot, &turns);
+            // What an addon's actor changed is the rider's, saved and sent with it.
+            actors::with_blocks_lent(dim, key, blocks, &mut on.carried, tick).0
         });
         on.carried.stalled = stalled;
         // Storage first: `held_to_nbt` saves what is lent under the key, and the storage is
@@ -6862,6 +6865,43 @@ mod tests {
                     let now = cart_tanks(&mut s, rider).unwrap();
                     assert_eq!(now[0].mounted().tank.amount, 4_000);
                     assert_eq!(now[1].mounted().tank.amount, 800);
+                });
+            },
+        );
+    }
+    #[test]
+    fn a_cart_keeps_the_block_an_addons_actor_changed() {
+        use crate::api::contraptions::{self as api, MovementEvent};
+        const LIT: [&str; 2] = ["example:lamp[lit=false]", "example:lamp[lit=true]"];
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_keeps_the_block_an_addons_actor_changed",
+            || {
+                let positions = [[0.5, 64.0, 0.5]];
+                let states = [(LIT[0], 0), (LIT[1], 1)];
+                let (mut s, world) = TestServer::with_extra_states(&positions, &states, |r| {
+                    register_attachments(r);
+                    r.block_key("example:lamp");
+                    api::register_movement_behaviour(r, "example:lamp", |host, c, event| {
+                        use crate::platform::HostBlockStates as _;
+                        if event == MovementEvent::Tick {
+                            let now = c.block(c.local).unwrap();
+                            let lit = now.with(&host.block_states(), "lit", "true").unwrap();
+                            assert!(c.set_block(host, c.local, lit));
+                        }
+                    })
+                    .unwrap();
+                });
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], LIT[0]);
+                let lit = s.state(LIT[1]);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    tick_cart_actors(&mut s.level(), &nc, &mut on);
+                    let states = on.m.blocks.iter().map(|b| super::super::car_state(b.1));
+                    assert!(states.into_iter().any(|now| now == Some(lit)));
                 });
             },
         );
