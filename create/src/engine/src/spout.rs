@@ -1,7 +1,7 @@
 //! Create's spout (`SpoutBlockEntity`, `FillingBySpout`, `GenericItemFilling`): a one-bucket
 //! tank that fills the container held on the depot or belt two below, one per 20-tick cycle.
 
-use crate::processing::takes;
+use crate::processing::{Output, takes};
 use crate::sound::{self, Played};
 use crate::tank::{BUCKET, Codes, Fluid, Ingredient};
 
@@ -34,13 +34,14 @@ impl Default for Spout {
     }
 }
 
-/// A `create:filling` recipe: the item, the fluid and how much of it, what it becomes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A `create:filling` recipe: the item, the fluid and how much of it, what it becomes (None for
+/// a recipe without a result: the item is used up, `FillingBySpout.fillItem`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Filling {
     pub item: String,
     pub fluid: Ingredient,
     pub amount: u32,
-    pub result: String,
+    pub result: Option<Output>,
 }
 
 /// `PotionFluidHandler.getRequiredAmountForFilledBottle`: a glass bottle takes a quarter bucket.
@@ -54,8 +55,11 @@ pub const WATER_BOTTLE: &str = "minecraft:potion|minecraft:water";
 /// `GenericItemFilling.getRequiredAmountForItem` and `fillItem`: a filling recipe for the item
 /// and fluid; a glass bottle filled with water, builder's tea or a potion
 /// (`canFillGlassBottleInternally`); else an empty bucket taking a bucket's worth of a fluid
-/// with a bucket. How much it takes and what it becomes.
-pub fn filling(item: &str, fluid: Fluid, recipes: &[Filling]) -> Option<(u32, String)> {
+/// with a bucket. How much it takes and what it becomes, its count and chance not rolled yet.
+///
+/// Only a spout has `recipes`: a player's click on a tank or a basin asks `GenericItemFilling`
+/// alone, which knows none.
+pub fn filling(item: &str, fluid: Fluid, recipes: &[Filling]) -> Option<(u32, Option<Output>)> {
     if let Some(r) = recipes
         .iter()
         .find(|r| takes(&r.item, item) && r.fluid.test(fluid))
@@ -64,17 +68,18 @@ pub fn filling(item: &str, fluid: Fluid, recipes: &[Filling]) -> Option<(u32, St
     }
     let item = item.split('~').next().unwrap_or(item);
     if item == "minecraft:glass_bottle" {
-        return match fluid {
-            Fluid::Water => Some((BOTTLE, WATER_BOTTLE.to_owned())),
-            Fluid::Tea => Some((BOTTLE, "create:builders_tea".to_owned())),
-            Fluid::Potion(p) => Some((BOTTLE, p.item())),
-            _ => None,
+        let filled = match fluid {
+            Fluid::Water => WATER_BOTTLE.to_owned(),
+            Fluid::Tea => "create:builders_tea".to_owned(),
+            Fluid::Potion(p) => p.item(),
+            _ => return None,
         };
+        return Some((BOTTLE, Some(Output::one(filled))));
     }
     if item != "minecraft:bucket" {
         return None;
     }
-    fluid.bucket().map(|b| (BUCKET, b.to_owned()))
+    fluid.bucket().map(|b| (BUCKET, Some(Output::one(b))))
 }
 
 /// SpoutBlockEntity.tick advances its timer on the spout's own registration turn.
@@ -145,14 +150,22 @@ pub fn fillable(item: &str, recipes: &[Filling]) -> bool {
 pub enum OnBelt {
     Pass,
     Hold,
-    /// One of the stack is filled: what it became.
-    Fill(String),
+    /// One of the stack is filled: what it became and how many. None when the recipe's roll
+    /// missed or it has no result: the one is used up, and the rest stays as it is held.
+    Fill(Option<(String, u8)>),
 }
 
 /// The spout's belt callbacks, `onItemReceived` (not `locked`) and `whenItemHeld`: it holds a
 /// stack it can fill, starts its cycle when it has enough fluid, and fills one at the cycle's
-/// 5th-last tick (the cycle runs down in `tick`).
-pub fn on_belt(s: &mut Spout, item: &str, recipes: &[Filling], locked: bool) -> OnBelt {
+/// 5th-last tick (the cycle runs down in `tick`). `next` is a random number in 0..1, asked for
+/// what the fill makes (`FillingRecipe.rollResults`).
+pub fn on_belt(
+    s: &mut Spout,
+    item: &str,
+    recipes: &[Filling],
+    locked: bool,
+    next: impl FnMut() -> f32,
+) -> OnBelt {
     if locked && s.processing != -1 && s.processing != 5 {
         return OnBelt::Hold;
     }
@@ -173,7 +186,7 @@ pub fn on_belt(s: &mut Spout, item: &str, recipes: &[Filling], locked: bool) -> 
         return OnBelt::Hold;
     }
     s.fluid = (have > need).then_some((fluid, have - need));
-    OnBelt::Fill(result)
+    OnBelt::Fill(result.and_then(|made| made.rolled(next)))
 }
 
 /// What the spout does with an item an addon's dynamic item-filling callback
@@ -229,18 +242,20 @@ pub fn on_depot(
     held: &mut crate::depot::Held,
     item: &str,
     recipes: &[Filling],
+    next: impl FnMut() -> f32,
 ) -> OnBelt {
-    let result = on_belt(s, item, recipes, held.locked);
+    let result = on_belt(s, item, recipes, held.locked, next);
     apply_to_depot(held, &result);
     result
 }
 
 /// Applies a belt/depot callback result to the depot's held stack (`DepotBehaviour.tick`): a
 /// fill clears its fan processing and puts it back at the centre (`applyToAllItems` /
-/// `setCenteredHeldItem`); `held.locked` follows the result. Shared by Create's filling and an
+/// `setCenteredHeldItem`), one that made nothing leaves the rest where it is (no
+/// `handleProcessingOnItem`); `held.locked` follows the result. Shared by Create's filling and an
 /// addon's dynamic item-filling callback.
 pub fn apply_to_depot(held: &mut crate::depot::Held, result: &OnBelt) {
-    if matches!(result, OnBelt::Fill(_)) {
+    if matches!(result, OnBelt::Fill(Some(_))) {
         held.fan.clear();
         *held = held.centred();
     }
@@ -307,7 +322,7 @@ mod tests {
         assert_eq!(spout.processing, FILLING_TIME);
         // While the cycle runs, on_belt holds a locked item just as Java does.
         assert_eq!(
-            on_belt(&mut spout, "minecraft:bucket", &[], true),
+            on_belt(&mut spout, "minecraft:bucket", &[], true, || 0.0),
             OnBelt::Hold
         );
         // Commit is 15 ticks after the start (processing == 5).
@@ -356,8 +371,8 @@ mod tests {
 
     fn step(s: &mut Spout, item: Option<&str>, recipes: &[Filling]) -> Option<String> {
         tick(s);
-        match on_belt(s, item?, recipes, true) {
-            OnBelt::Fill(out) => Some(out),
+        match on_belt(s, item?, recipes, true, || 0.0) {
+            OnBelt::Fill(out) => out.map(|(item, _)| item),
             _ => None,
         }
     }
@@ -368,13 +383,13 @@ mod tests {
         fill(&mut s, Fluid::Water, 1000);
         let mut held = crate::depot::Held::new(0, false);
         assert_eq!(
-            on_depot(&mut s, &mut held, "minecraft:bucket", &[]),
+            on_depot(&mut s, &mut held, "minecraft:bucket", &[], || 0.0),
             OnBelt::Hold
         );
         assert!(held.locked);
         assert_eq!(s.processing, -1);
         assert_eq!(
-            on_depot(&mut s, &mut held, "minecraft:bucket", &[]),
+            on_depot(&mut s, &mut held, "minecraft:bucket", &[], || 0.0),
             OnBelt::Hold
         );
         assert_eq!(s.processing, 20);
@@ -382,13 +397,13 @@ mod tests {
             step(&mut s, None, &[]);
         }
         assert_eq!(
-            on_depot(&mut s, &mut held, "minecraft:bucket", &[]),
-            OnBelt::Fill("minecraft:water_bucket".into())
+            on_depot(&mut s, &mut held, "minecraft:bucket", &[], || 0.0),
+            OnBelt::Fill(Some(("minecraft:water_bucket".into(), 1)))
         );
         assert!(held.locked);
         step(&mut s, None, &[]);
         assert_eq!(
-            on_depot(&mut s, &mut held, "minecraft:water_bucket", &[]),
+            on_depot(&mut s, &mut held, "minecraft:water_bucket", &[], || 0.0),
             OnBelt::Hold
         );
         assert!(held.locked);
@@ -402,12 +417,12 @@ mod tests {
             item: "minecraft:oak_planks".into(),
             fluid: Ingredient::Tag(creosote),
             amount: 25,
-            result: "lane_test:treated_planks".into(),
+            result: Some(Output::one("lane_test:treated_planks")),
         }];
         let oil = Fluid::of_registry_id("lane_test:creosote").unwrap();
         assert_eq!(
             filling("minecraft:oak_planks", oil, &recipes),
-            Some((25, "lane_test:treated_planks".into()))
+            Some((25, Some(Output::one("lane_test:treated_planks"))))
         );
         assert_eq!(
             filling("minecraft:oak_planks", Fluid::Water, &recipes),
@@ -424,7 +439,7 @@ mod tests {
             item: "minecraft:glass_bottle".into(),
             fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
-            result: "minecraft:honey_bottle".into(),
+            result: Some(Output::one("minecraft:honey_bottle")),
         }];
         let mut s = Spout::default();
         fill(&mut s, Fluid::Honey, 1000);
@@ -432,10 +447,14 @@ mod tests {
         held.position = 0.498_414_37;
         let mut filled = None;
         for _ in 0..30 {
-            if let OnBelt::Fill(out) =
-                on_depot(&mut s, &mut held, "minecraft:glass_bottle", &recipes)
-            {
-                filled = Some(out);
+            if let OnBelt::Fill(out) = on_depot(
+                &mut s,
+                &mut held,
+                "minecraft:glass_bottle",
+                &recipes,
+                || 0.0,
+            ) {
+                filled = out;
                 break;
             }
             assert_eq!(
@@ -444,7 +463,7 @@ mod tests {
             );
             tick(&mut s);
         }
-        assert_eq!(filled.as_deref(), Some("minecraft:honey_bottle"));
+        assert_eq!(filled, Some(("minecraft:honey_bottle".into(), 1)));
         assert_eq!((held.position, held.locked), (0.5, true));
         assert_eq!(
             held.from,
@@ -466,13 +485,14 @@ mod tests {
         };
         let haunted = held.fan;
         let filled = loop {
-            if let OnBelt::Fill(out) = on_depot(&mut s, &mut held, "minecraft:bucket", &[]) {
+            if let OnBelt::Fill(out) = on_depot(&mut s, &mut held, "minecraft:bucket", &[], || 0.0)
+            {
                 break out;
             }
             assert_eq!(held.fan, haunted);
             tick(&mut s);
         };
-        assert_eq!(filled, "minecraft:water_bucket");
+        assert_eq!(filled, Some(("minecraft:water_bucket".into(), 1)));
         assert_eq!(held.fan, Progress { by: None, time: 0 });
     }
 
@@ -515,7 +535,7 @@ mod tests {
             item: "minecraft:apple".into(),
             fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
-            result: "create:honeyed_apple".into(),
+            result: Some(Output::one("create:honeyed_apple")),
         }];
         let mut s = Spout::default();
         fill(&mut s, Fluid::Honey, 1000);
@@ -546,13 +566,19 @@ mod tests {
             item: "minecraft:glass_bottle".into(),
             fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
-            result: "minecraft:honey_bottle".into(),
+            result: Some(Output::one("minecraft:honey_bottle")),
         }];
         let mut held = crate::depot::Held::new(0, false);
         held.locked = true;
         let mut seen = Vec::new();
         for _ in 0..3 {
-            on_depot(&mut s, &mut held, "minecraft:glass_bottle", &recipes);
+            on_depot(
+                &mut s,
+                &mut held,
+                "minecraft:glass_bottle",
+                &recipes,
+                || 0.0,
+            );
             tick(&mut s);
             seen.push(s.processing);
         }
@@ -571,25 +597,32 @@ mod tests {
     #[test]
     fn a_belt_stack_is_held_and_filled_after_the_cycle() {
         let mut s = Spout::default();
-        assert_eq!(on_belt(&mut s, "minecraft:stone", &[], false), OnBelt::Pass);
         assert_eq!(
-            on_belt(&mut s, "minecraft:bucket", &[], false),
+            on_belt(&mut s, "minecraft:stone", &[], false, || 0.0),
+            OnBelt::Pass
+        );
+        assert_eq!(
+            on_belt(&mut s, "minecraft:bucket", &[], false, || 0.0),
             OnBelt::Hold,
             "held while the spout is empty"
         );
         fill(&mut s, Fluid::Water, 1000);
-        assert_eq!(on_belt(&mut s, "minecraft:bucket", &[], true), OnBelt::Hold);
+        assert_eq!(
+            on_belt(&mut s, "minecraft:bucket", &[], true, || 0.0),
+            OnBelt::Hold
+        );
         assert_eq!(s.processing, FILLING_TIME, "the cycle starts");
         let mut ticks = 0;
         let filled = loop {
             // The spout's tick runs the cycle down; the belt asks after it.
             step(&mut s, None, &[]);
             ticks += 1;
-            if let OnBelt::Fill(r) = on_belt(&mut s, "minecraft:bucket", &[], true) {
+            if let OnBelt::Fill(r) = on_belt(&mut s, "minecraft:bucket", &[], true, || 0.0) {
                 break r;
             }
         };
-        assert_eq!((ticks, filled.as_str()), (15, "minecraft:water_bucket"));
+        assert_eq!(ticks, 15);
+        assert_eq!(filled, Some(("minecraft:water_bucket".into(), 1)));
         assert_eq!(s.fluid, None);
     }
 
@@ -648,5 +681,50 @@ mod tests {
         let mut empty = Spout::default();
         assert_eq!(addon_step(&mut empty, 1, true), AddonStep::Hold);
         assert_eq!(empty.processing, -1);
+    }
+
+    /// `FillingBySpout.fillItem` rolls the recipe's result, its whole count: a miss, or a recipe
+    /// without one, uses the item and the fluid up and leaves the rest of the stack where it is
+    /// (`whenItemHeld` hands nothing on), its fan progress with it.
+    #[test]
+    fn a_fill_rolls_its_result_and_a_miss_moves_nothing() {
+        use crate::fan::{Kind, Progress};
+        let made = |chance| Output {
+            count: 3,
+            chance,
+            ..Output::one("a")
+        };
+        for (result, rolls, want) in [
+            (Some(made(1.0)), [0.9; 3], Some(("a".to_owned(), 3))),
+            (Some(made(0.5)), [0.4, 0.6, 0.5], Some(("a".to_owned(), 2))),
+            (Some(made(0.5)), [0.6; 3], None),
+            (None, [0.0; 3], None),
+        ] {
+            let recipes = [Filling {
+                item: "b".into(),
+                fluid: Ingredient::Fluid(Fluid::Water),
+                amount: 100,
+                result,
+            }];
+            let mut s = Spout {
+                fluid: Some((Fluid::Water, 1000)),
+                processing: 5,
+                custom_process: None,
+            };
+            let mut held = crate::depot::Held::new(0, false);
+            held.locked = true;
+            held.position = 0.498;
+            held.fan = Progress {
+                by: Some(Kind::Haunting),
+                time: 9,
+            };
+            let before = held;
+            let mut rolls = rolls.into_iter();
+            let filled = on_depot(&mut s, &mut held, "b", &recipes, || rolls.next().unwrap());
+            assert_eq!(filled, OnBelt::Fill(want.clone()));
+            assert_eq!(s.fluid, Some((Fluid::Water, 900)));
+            assert!(held.locked);
+            assert_eq!(held == before, want.is_none(), "{want:?}");
+        }
     }
 }

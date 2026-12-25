@@ -13,6 +13,24 @@ pub struct Output {
     pub chance: f32,
 }
 
+impl Output {
+    /// One of `item`, always made.
+    pub fn one(item: impl Into<String>) -> Output {
+        Output {
+            item: item.into(),
+            count: 1,
+            chance: 1.0,
+        }
+    }
+
+    /// `ProcessingOutput.rollOutput`: the item and how many of it are made ([`rolled_count`]),
+    /// None when every roll misses.
+    pub fn rolled(&self, next: impl FnMut() -> f32) -> Option<(String, u8)> {
+        let count = rolled_count(self.count.into(), self.chance, next) as u8;
+        (count > 0).then(|| (self.item.clone(), count))
+    }
+}
+
 /// One processing recipe: its ingredients (each a list of items any of which fits), results
 /// and `processing_time` (0 when the recipe has none, as Create reads it).
 #[derive(Clone, Debug, PartialEq)]
@@ -187,10 +205,7 @@ pub fn roll(recipe: &Recipe, rng: &mut Rng) -> Vec<(String, u8)> {
     recipe
         .results
         .iter()
-        .filter_map(|o| {
-            let count = rolled_count(o.count.into(), o.chance, || rng.next_float()) as u8;
-            (count > 0).then(|| (o.item.clone(), count))
-        })
+        .filter_map(|o| o.rolled(|| rng.next_float()))
         .collect()
 }
 

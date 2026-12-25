@@ -128,8 +128,7 @@ impl Run {
                         .and_then(|(_, m)| m.tank.fluid.map(|f| (f, m.tank.amount)))
                 };
                 if let Some((fluid, have)) = content
-                    && let Some((need, _)) =
-                        create_engine::spout::filling(item, fluid, &crate::fluid_recipes::filling())
+                    && let Some((need, _)) = create_engine::spout::filling(item, fluid, &[])
                     && need <= have
                 {
                     if block == Block::CreativeFluidTank {
@@ -140,7 +139,7 @@ impl Run {
                     return true;
                 }
                 return crate::fluid_recipes::contents(item).is_some()
-                    || create_engine::spout::fillable(item, &crate::fluid_recipes::filling());
+                    || create_engine::spout::fillable(item, &[]);
             }
         }
         if block == Block::ItemDrain {

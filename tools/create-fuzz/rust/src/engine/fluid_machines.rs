@@ -90,7 +90,7 @@ impl Run {
                                 &mut taken,
                                 &stack.item,
                                 stack.count,
-                                empty.leftover.as_deref(),
+                                empty.leftover.as_ref().map(|o| &*o.item),
                             );
                         }
                     }
@@ -126,7 +126,7 @@ impl Run {
             let before = s;
             let result = held
                 .as_ref()
-                .map(|stack| spout::on_depot(&mut s, &mut h, &stack.item, &recipes));
+                .map(|stack| spout::on_depot(&mut s, &mut h, &stack.item, &recipes, || 0.0));
             // glue/fluids/machines.rs: the lock, and a filled stack back at the centre
             // (`spout::on_depot`).
             if let Some(Some(held)) = self.w.dims[0].depots.get_mut(&depot) {
@@ -136,7 +136,8 @@ impl Run {
                 };
             }
             let filled = match result {
-                Some(spout::OnBelt::Fill(out)) => Some(out),
+                // The fuzzer's recipes each make one, always.
+                Some(spout::OnBelt::Fill(out)) => out.map(|(item, _)| item),
                 _ => None,
             };
             if let (Some(item), Some(mut stack)) = (filled, held) {
@@ -165,6 +166,7 @@ impl Run {
             let result = drain::tick(
                 self.w.dims[0].drains.get_mut(&p).unwrap(),
                 &crate::fluid_recipes::emptying(),
+                || 0.0,
             );
             if result == drain::Tick::Emptied {
                 self.w.dims[0].analog_checks.push(p);
@@ -219,7 +221,13 @@ impl Run {
         let above = add(p, [0, 2, 0]);
         let mut s = self.w.dims[0].spouts.get(&above).copied()?;
         let before = s;
-        let result = spout::on_belt(&mut s, &item.item, &crate::fluid_recipes::filling(), locked);
+        let result = spout::on_belt(
+            &mut s,
+            &item.item,
+            &crate::fluid_recipes::filling(),
+            locked,
+            || 0.0,
+        );
         self.put_spout(above, s, before);
         Some(match result {
             spout::OnBelt::Pass => belt::Process::Pass,
@@ -227,8 +235,9 @@ impl Run {
             spout::OnBelt::Fill(out) => {
                 item.fan.clear();
                 let mut filled = item.processing_copy();
-                filled.item = out.into();
-                filled.count = 1;
+                let (made, count) = out.expect("the fuzzer's recipes always make one");
+                filled.item = made.into();
+                filled.count = count;
                 filled.progress = None;
                 belt::Process::Convert {
                     held: item.left_after_one().into_iter().collect(),
@@ -321,7 +330,8 @@ mod tests {
                     &mut direct,
                     &mut held,
                     item,
-                    &crate::fluid_recipes::filling()
+                    &crate::fluid_recipes::filling(),
+                    || 0.0,
                 ),
                 spout::OnBelt::Fill(_)
             ) {
@@ -369,7 +379,7 @@ mod tests {
             &crate::fluid_recipes::emptying(),
         );
         for _ in 0..23 {
-            drain::tick(&mut direct, &crate::fluid_recipes::emptying());
+            drain::tick(&mut direct, &crate::fluid_recipes::emptying(), || 0.0);
             run.tick_drain(p);
             assert_eq!(run.w.dims[0].drains[&p], direct);
         }

@@ -83,7 +83,7 @@ fn step_filling(
         item: item.to_string(),
         fluid,
         amount,
-        result: a.transitional.clone(),
+        result: Some(create_engine::processing::Output::one(&*a.transitional)),
     }]
 }
 
@@ -128,11 +128,15 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         match &sequenced {
             Some((a, _, fluid, amount)) => {
                 let step = step_filling(item.as_deref()?, a, *fluid, *amount);
-                item.map(|item| spout::on_depot(&mut s, &mut held_state, &item, &step))
+                item.map(|item| {
+                    spout::on_depot(&mut s, &mut held_state, &item, &step, || lv.random_float())
+                })
             }
-            None => asked
-                .as_deref()
-                .map(|item| spout::on_depot(&mut s, &mut held_state, item, &r.filling)),
+            None => asked.as_deref().map(|item| {
+                spout::on_depot(&mut s, &mut held_state, item, &r.filling, || {
+                    lv.random_float()
+                })
+            }),
         }
     })
     .flatten();
@@ -145,19 +149,19 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             AddonFill::Hold => spout::OnBelt::Hold,
             AddonFill::Fill { key, output } => {
                 dynamic_output = Some(output);
-                spout::OnBelt::Fill(key)
+                spout::OnBelt::Fill(Some((key, 1)))
             }
         };
         spout::apply_to_depot(&mut held_state, &result);
         filled = Some(result);
     }
     let locked = held_state.locked;
-    let filled_key = match &filled {
+    let made = match &filled {
         Some(spout::OnBelt::Fill(out)) => Some(out.clone()),
         _ => None,
     };
-    let spouted = filled_key.clone().filter(|_| held_stack.is_some());
-    let done = match (filled_key, &sequenced, held_stack, entity) {
+    let spouted = made.clone().filter(|_| held_stack.is_some());
+    let done = match (made, &sequenced, held_stack, entity) {
         (Some(_), Some((a, progress, _, _)), Some(held), _) => {
             let state = with_world(|w| w.dims[dim].depots.get(&depot).copied().flatten()).flatten();
             let next = state.and_then(|mut state| {
@@ -175,24 +179,31 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             next.is_some()
         }
         (Some(out), None, Some(held), Some(entity)) => {
-            let out_stack = dynamic_output.or_else(|| stack_of(&*lv.host, &out, 1));
-            let filled = out_stack.and_then(|out| fill_held(lv.host, entity, &held, &out));
-            if let Some(Some(over)) = filled.clone() {
-                // `applyToAllItems`: what the outputs can't take is dropped on the depot.
+            // A result this game can't make is refused: only one that isn't there uses one up.
+            let out_stack = match (dynamic_output, &out) {
+                (None, Some((item, n))) => stack_of(&*lv.host, item, 1).map(|s| Some((s, *n))),
+                (dynamic, _) => Some(dynamic.map(|s| (s, 1))),
+            };
+            let emptied = out.is_none() && held.count() == 1;
+            let filled = out_stack.and_then(|out| fill_held(lv.host, entity, &held, out));
+            // `applyToAllItems`: what the outputs can't take is dropped on the depot.
+            for over in filled.iter().flatten() {
                 let c = depot.map(f64::from);
                 let _ = lv.level.spawn_item(
                     &mut *lv.host,
                     c[0] + 0.5,
                     c[1] + 1.0,
                     c[2] + 0.5,
-                    over,
+                    over.clone(),
                     10,
                 );
             }
             // `applyToAllItems`: the held output back at the centre (`spout::on_depot`).
             if filled.is_some() {
                 with_world(|w| {
-                    if let Some(h) = w.dims[dim].depots.get_mut(&depot) {
+                    if emptied {
+                        w.depot_put(dim, depot, None);
+                    } else if let Some(h) = w.dims[dim].depots.get_mut(&depot) {
                         *h = Some(held_state);
                     }
                     w.depot_changed(dim, depot);
@@ -204,7 +215,7 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     };
     if let Some(out) = spouted {
         if done {
-            crate::glue::advancements::spouted(lv, pos, &out);
+            crate::glue::advancements::spouted(lv, pos, made_item(&out));
             tell_splash(lv, pos, before.fluid.map(|f| f.0));
         } else {
             // The depot refused what the fill makes: the fluid stays in the spout.
@@ -230,6 +241,11 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         );
     }
     put_spout(dim, pos, s, before);
+}
+
+/// The item a fill made, for the spout's advancements: nothing when it made none.
+fn made_item(made: &Option<(String, u8)>) -> &str {
+    made.as_ref().map_or("", |(item, _)| item)
 }
 
 /// `SpoutBlockEntity`'s `sendSplash`: the clients of the spout at `pos` see it splash `fluid`
@@ -289,9 +305,9 @@ pub(super) fn spout_on_belt(
     let mut result = recipes::with(|r| match &sequenced {
         Some((a, fluid, amount)) => {
             let step = step_filling(&id, a, *fluid, *amount);
-            spout::on_belt(&mut s, &id, &step, locked)
+            spout::on_belt(&mut s, &id, &step, locked, || lv.random_float())
         }
-        None => spout::on_belt(&mut s, &asked, &r.filling, locked),
+        None => spout::on_belt(&mut s, &asked, &r.filling, locked, || lv.random_float()),
     })?;
     // The stack is built only when an addon can be asked about it.
     if result == OnBelt::Pass
@@ -302,7 +318,7 @@ pub(super) fn spout_on_belt(
     {
         result = match next {
             AddonFill::Hold => OnBelt::Hold,
-            AddonFill::Fill { key, .. } => OnBelt::Fill(key),
+            AddonFill::Fill { key, .. } => OnBelt::Fill(Some((key, 1))),
         };
     }
     // `SpoutBlockEntity.whenItemHeld`: `SPOUTING` as a fill starts.
@@ -320,21 +336,32 @@ pub(super) fn spout_on_belt(
         OnBelt::Pass => Process::Pass,
         OnBelt::Hold => Process::Hold,
         OnBelt::Fill(out) => {
-            crate::glue::advancements::spouted(lv, above, &out);
+            crate::glue::advancements::spouted(lv, above, made_item(&out));
             tell_splash(lv, above, before.fluid.map(|f| f.0));
+            if out.is_none() && sequenced.is_none() {
+                // `whenItemHeld` hands on nothing: one is used up, the rest held where it is.
+                if item.count <= 1 {
+                    return Some(Process::Remove);
+                }
+                item.count -= 1;
+                return Some(Process::Hold);
+            }
             item.fan.clear();
             let outputs = match &sequenced {
                 Some((a, _, _)) => {
                     let at = [above[0], above[1] - 2, above[2]];
                     processing::sequenced_on_belt(lv, at, item, a)
                 }
-                None => {
-                    let mut o = item.processing_copy();
-                    o.item = out.into();
-                    o.count = 1;
-                    o.progress = None;
-                    vec![o]
-                }
+                None => out
+                    .map(|(made, count)| {
+                        let mut o = item.processing_copy();
+                        o.item = made.into();
+                        o.count = count;
+                        o.progress = None;
+                        o
+                    })
+                    .into_iter()
+                    .collect(),
             };
             let held = item.left_after_one();
             Process::Convert {
@@ -424,57 +451,70 @@ fn addon_item_fill(
     }
 }
 
-/// `convertToAndLeaveHeld`: one of the `count` held `item`s becomes `out`; the rest stays held,
-/// the filled one goes to the outputs as the depot stacks them (`insertItemStacked`). The filled
-/// stack when the outputs are full, for the caller to drop. None, and nothing done, when the depot
-/// refused it.
-#[must_use]
+/// `convertToAndLeaveHeld`: one of the `held` stack becomes `filled` (a stack and how many of it;
+/// None: it is used up); the rest stays held, the filled ones go to the outputs as the depot
+/// stacks them (`insertItemStacked`). What the outputs had no room for, for the caller to drop.
+/// None, and nothing done, when the depot refused it.
 fn fill_held(
     host: &mut dyn ServerHost,
     entity: crate::platform::BlockEntityRef,
     held: &ItemStack,
-    filled: &ItemStack,
-) -> Option<Option<ItemStack>> {
-    let count = held.count();
-    let filled = filled.clone();
-    let rest = if count > 1 {
-        crate::glue::logistics::items::with_count(held, count - 1)
-    } else {
-        None
-    };
+    filled: Option<(ItemStack, u8)>,
+) -> Option<Vec<ItemStack>> {
+    use crate::glue::logistics::items;
+    let max = filled
+        .as_ref()
+        .map_or(64, |(stack, _)| items::max_stack(&*host, stack));
     let filling = host.transaction(|host, tx| {
-        let mut over = None;
-        match rest {
-            None => stacks::write_slot(host, tx, entity, 0, Some(filled.clone()))?,
-            Some(rest) => {
-                stacks::write_slot(host, tx, entity, 0, Some(rest))?;
-                let outputs = create_engine::depot::OUTPUTS;
-                let slots: Vec<(u32, Option<ItemStack>)> = outputs
-                    .filter_map(|i| {
-                        let i = i as u32;
-                        Some((i, entity.item_slot(&*host, i).ok()?))
-                    })
-                    .collect();
-                let stacked = slots.iter().find(|(_, s)| {
-                    s.as_ref().is_some_and(|s| {
-                        let max = host.max_stack_size(s.item()).unwrap_or(64);
-                        s.is_stackable_with(&filled) && s.count() < max
-                    })
-                });
-                if let Some((i, Some(s))) = stacked {
-                    let mut s = s.clone();
-                    s.grow(1).map_err(|_| ())?;
-                    stacks::write_slot(host, tx, entity, *i, Some(s))?;
-                } else if let Some((i, _)) = slots.iter().find(|(_, s)| s.is_none()) {
-                    stacks::write_slot(host, tx, entity, *i, Some(filled.clone()))?;
-                } else {
-                    over = Some(filled.clone());
-                }
-            }
+        let mut over = Vec::new();
+        if held.count() <= 1 {
+            let mut made = filled.map_or(Vec::new(), |(stack, n)| pieces(&stack, n.into(), max));
+            let first = (!made.is_empty()).then(|| made.remove(0));
+            stacks::write_slot(host, tx, entity, 0, first)?;
+            return Ok(made);
         }
+        stacks::write_slot(
+            host,
+            tx,
+            entity,
+            0,
+            items::with_count(held, held.count() - 1),
+        )?;
+        let Some((stack, n)) = filled else {
+            return Ok(over);
+        };
+        let outputs: Vec<u32> = create_engine::depot::OUTPUTS.map(|i| i as u32).collect();
+        // An item this game doesn't know takes its slot up.
+        let view: Vec<Option<(bool, u32)>> = outputs
+            .iter()
+            .map(|&i| match entity.item_slot(&*host, i) {
+                Ok(there) => there.map(|s| (s.is_stackable_with(&stack), s.count())),
+                Err(_) => Some((false, 0)),
+            })
+            .collect();
+        let mut left = u32::from(n);
+        for (i, put) in create_engine::vault::insert_stacked(&view, left, max) {
+            let already = view[i].map_or(0, |(_, count)| count);
+            let grown = items::with_count(&stack, already + put).ok_or(())?;
+            stacks::write_slot(host, tx, entity, outputs[i], Some(grown))?;
+            left -= put;
+        }
+        over.extend(pieces(&stack, left, max));
         Ok::<_, ()>(over)
     });
     filling.ok()
+}
+
+/// `count` of `stack` in stacks of at most `max`.
+fn pieces(stack: &ItemStack, count: u32, max: u32) -> Vec<ItemStack> {
+    let mut left = count;
+    let mut out = Vec::new();
+    while left > 0 {
+        let n = left.min(max.max(1));
+        left -= n;
+        out.extend(crate::glue::logistics::items::with_count(stack, n));
+    }
+    out
 }
 
 /// Item drains holding a stack (`ItemDrainBlockEntity.tick`): it moves across, is emptied in
@@ -486,7 +526,7 @@ pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let emptying = recipes::with(|r| r.emptying.clone()).unwrap_or_default();
     let Some(t) = with_world(|w| {
         let d = w.dims[dim].drains.get_mut(&pos)?;
-        let t = create_engine::drain::tick(d, &emptying);
+        let t = create_engine::drain::tick(d, &emptying, || lv.random_float());
         if t == Tick::Emptied {
             w.dims[dim].analog_checks.push(pos);
             w.mark_unsaved(dim, pos);
@@ -1890,6 +1930,7 @@ mod data_tests {
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
     use create_engine::kinetics::Dir;
+    use create_engine::processing::Output;
     use create_engine::tank::{Bottle, Fluid, Ingredient, Potion};
 
     const SPOUT: [i32; 3] = [0, 66, 0];
@@ -1926,7 +1967,7 @@ mod data_tests {
                         item: item.to_owned(),
                         fluid: Ingredient::Fluid(Fluid::Lava),
                         amount: 100,
-                        result: GRASS.to_owned(),
+                        result: Some(Output::one(GRASS)),
                     }));
                     s.place(SPOUT, "create:spout");
                     s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
@@ -2004,6 +2045,102 @@ mod data_tests {
             with_world(|w| w.tick_spout(0, SPOUT));
         }
         None
+    }
+
+    fn fills(item: &str, result: Option<Output>) {
+        recipes::add_test_filling([Filling {
+            item: item.to_owned(),
+            fluid: Ingredient::Fluid(Fluid::Tea),
+            amount: 100,
+            result,
+        }]);
+    }
+
+    /// `FillingRecipe.rollResults`: the whole count of a result is made, and one that isn't made
+    /// uses the item and the fluid up; on a belt as on a depot.
+    #[test]
+    fn a_spout_makes_a_results_count_or_nothing() {
+        fluids("a_spout_makes_a_results_count_or_nothing", |s| {
+            let many = Output {
+                count: 70,
+                ..Output::one(GRASS)
+            };
+            fills(DIRT, Some(many));
+            fills(HONEY, None);
+            for n in [1, 3] {
+                set_spout(Fluid::Tea);
+                let dirt = s.stack(DIRT, n);
+                let (made, rest) = over_a_depot(s, &dirt).unwrap();
+                // More than one stack: one alone holds the first and drops the rest.
+                let counts: Vec<u32> = made.iter().map(ItemStack::count).collect();
+                assert_eq!(counts, if n == 1 { vec![64] } else { vec![64, 6] });
+                assert_eq!(s.dropped.drain(..).count(), usize::from(n == 1));
+                assert_eq!(rest.map_or(0, |r| r.count()), n - 1);
+                set_spout(Fluid::Tea);
+                let mut item = belt::Item::new(DIRT, n as u8, 0, false);
+                let made = commit(s, &mut item);
+                let belt::Process::Convert { outputs, .. } = made else {
+                    panic!("{made:?}");
+                };
+                assert_eq!((outputs.len(), outputs[0].count), (1, 70));
+
+                // Nothing made: one is used up, what is left stays held.
+                set_spout(Fluid::Tea);
+                let honey = s.stack(HONEY, n);
+                let (made, rest) = over_a_depot(s, &honey).unwrap();
+                assert!(made.is_empty(), "{made:?}");
+                assert_eq!(rest.map_or(0, |r| r.count()), n - 1);
+                assert_eq!(left(), 900);
+                let held = with_world(|w| w.dims[0].depots[&DEPOT]).unwrap();
+                assert_eq!(held.is_some_and(|h| h.locked), n > 1);
+                set_spout(Fluid::Tea);
+                let mut item = belt::Item::new(HONEY, n as u8, 0, false);
+                item.position = 0.5;
+                let made = commit(s, &mut item);
+                if n == 1 {
+                    assert_eq!(made, belt::Process::Remove);
+                } else {
+                    assert_eq!((made, item.count), (belt::Process::Hold, 2));
+                }
+                assert_eq!((left(), item.position), (900, 0.5));
+            }
+        });
+    }
+
+    /// `GenericItemFilling` knows no `create:filling` recipe: a click on a tank or a basin fills
+    /// bottles and buckets alone, and emptying rolls what is left.
+    #[test]
+    fn filling_recipes_are_the_spouts_alone() {
+        use super::super::clicks;
+        fluids("filling_recipes_are_the_spouts_alone", |s| {
+            fills(BOTTLE, Some(Output::one(HONEY)));
+            assert!(clicks::can_be_filled(BOTTLE) && clicks::can_be_filled(BUCKET));
+            assert!(!clicks::can_be_filled(DIRT));
+            assert_eq!(clicks::filling(DIRT, Fluid::Lava), None);
+            assert_eq!(clicks::filling(BOTTLE, Fluid::Honey), None);
+            let tea = Some((250, "create:builders_tea".to_owned()));
+            assert_eq!(clicks::filling(BOTTLE, Fluid::Tea), tea);
+            let left = |s: &mut TestServer, leftover| {
+                let e = create_engine::drain::Emptying {
+                    fluid: Fluid::Tea,
+                    amount: 1,
+                    leftover,
+                };
+                clicks::left_of(&mut s.level(), &e).map(|s| s.count())
+            };
+            let two = Output {
+                count: 2,
+                ..Output::one(DIRT)
+            };
+            assert_eq!(left(s, Some(two)), Some(2));
+            assert_eq!(left(s, None), None);
+        });
+    }
+
+    /// The spout's fill of `item`, at the cycle's commit tick.
+    fn commit(s: &mut TestServer, item: &mut belt::Item) -> belt::Process {
+        with_world(|w| w.dims[0].spouts.get_mut(&SPOUT).unwrap().processing = 5);
+        spout_on_belt(&mut s.level(), SPOUT, item, true).unwrap()
     }
 
     /// `FillingBySpout.fillItem`: a recipe and a bottle or bucket look at the item alone and make
