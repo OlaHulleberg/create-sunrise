@@ -807,7 +807,10 @@ impl Railway {
             }
             Order::Nothing => return,
         };
-        let stood = (self.trains[i].train.nav.as_ref()).map(|n| (n.behind, n.at_signal));
+        // At a platform it waits for a signal further off (`preDepartureLookAhead`).
+        let t = &self.trains[i].train;
+        let waits = |n: &Nav| n.at_signal || n.signal.is_some() && t.speed == 0.0;
+        let stood = t.nav.as_ref().map(|n| (n.behind, waits(n)));
         if !self.navigate(i, &targets) {
             self.trains[i].runtime.no_path();
         } else if let Some(nav) = &mut self.trains[i].train.nav {

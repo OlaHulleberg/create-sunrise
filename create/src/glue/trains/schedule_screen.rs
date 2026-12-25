@@ -1874,6 +1874,11 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) -> Option<[usize; 3]> {
         (Target::Instruction(n), Field::Instruction(i)) if confirmed => {
             if let Some(e) = s.entries.get_mut(n) {
                 e.instruction = i;
+                // A station without conditions would be waited at for ever.
+                if e.instruction.supports_conditions() && e.conditions.is_empty() {
+                    let delay = Condition::of("delay").unwrap_or(Condition::Powered);
+                    e.conditions.push(vec![delay]);
+                }
             }
         }
         (Target::Condition { entry, col, row }, Field::Condition(c)) => {

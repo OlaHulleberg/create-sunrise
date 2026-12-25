@@ -11,8 +11,9 @@ running server was not. Earlier in-game results below are historical, from the b
 
 ## Trains share a line, reroute and keep what they hold (branch `fix/railway-small`), in game on Dev `814d486`
 
-The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). One difference, on purpose: a
-train that looks for another way at a cross signal keeps its place, where Create puts it at the back.
+The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). Two differences, on purpose: a
+train that looks for another way at a cross signal, or at a platform behind one, keeps its place, where Create puts it at
+the back; and a train keeps its turn until it is past the signal, as it stops half a block before it and Create's at it.
 
 Played in survival at 20 health, in single player and on a dedicated server with a joined client, main `bfcd6b00` beside
 it (main / this branch; the same in both modes unless two are given):
