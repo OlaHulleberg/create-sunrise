@@ -421,8 +421,10 @@ pub(super) fn land_removed(
     if !matches!(held, Held::Pulley(p) if p.blocks.is_empty()) {
         super::contraption_sound(lv, sound_at, false);
     }
-    let mut minute = stop_minute(lv, pos);
-    let mut carried = stop_carried(lv, pos);
+    let [mut carried, mut minute] = match held {
+        Held::Clock(c) => stop_hands(lv, pos, c),
+        _ => [stop_carried(lv, pos), Carried::default()],
+    };
     let landed = lift_put_back(lv, pos, origin, &held.put_back(pos), written);
     // What rode with it (its storage too, kept apart from its actors) goes back.
     actors::release(lv, pos, origin, &mut carried, |p| landed.contains(&p));
@@ -436,22 +438,29 @@ pub(super) fn land_removed(
     mark_unsaved(lv, pos);
 }
 
-/// What rode with the pulley, elevator or clock at `pos`, its actors stopped before its blocks go
-/// back.
+/// What rode with the pulley or elevator at `pos`, its actors stopped before its blocks go back.
 fn stop_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
-    let mut carried = PULLEY_CARRIED
-        .with_borrow_mut(|c| c.remove(&(lv.dim, pos)))
-        .unwrap_or_default();
+    let mut carried = Hand::First.take(lv.dim, pos).unwrap_or_default();
     actors::stop(lv, pos, &mut carried);
     carried
 }
 
-fn stop_minute(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Carried {
-    let mut carried = MINUTE_CARRIED
-        .with_borrow_mut(|c| c.remove(&(lv.dim, pos)))
-        .unwrap_or_default();
-    actors::stop(lv, pos, &mut carried);
-    carried
+/// [`stop_carried`] for the hour and the minute hand of `clock` at `pos`.
+fn stop_hands(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    clock: &create_engine::lifts::RunningClock,
+) -> [Carried; 2] {
+    [Hand::First, Hand::Minute].map(|hand| {
+        let mut carried = hand.take(lv.dim, pos).unwrap_or_default();
+        actors::on_hand(hand.blocks(clock), || actors::stop(lv, pos, &mut carried));
+        carried
+    })
+}
+
+/// The blocks of `hand` of the clock at `pos`; None for anything else.
+pub(super) fn hand_blocks(dim: usize, pos: [i32; 3], hand: Hand) -> Option<HashSet<[i32; 3]>> {
+    with_world(|w| Some(hand.blocks(w.dims[dim].lifts.clocks.get(&pos)?))).flatten()
 }
 
 /// Which of the structures at one anchor: a clock has two, a pulley only the first.
@@ -462,6 +471,14 @@ pub(super) enum Hand {
 }
 
 impl Hand {
+    fn blocks(self, clock: &create_engine::lifts::RunningClock) -> HashSet<[i32; 3]> {
+        let blocks = match self {
+            Hand::First => Some(&clock.hour),
+            Hand::Minute => clock.minute.as_ref().map(|m| &m.1),
+        };
+        blocks.into_iter().flatten().map(|b| b.0).collect()
+    }
+
     fn carried(self, f: impl FnOnce(&mut HashMap<(usize, [i32; 3]), Carried>)) {
         match self {
             Hand::First => PULLEY_CARRIED.with_borrow_mut(f),
@@ -510,12 +527,11 @@ fn tick_clock_actors(lv: &mut ServerLevel<'_>) {
         for hand in [Hand::First, Hand::Minute] {
             let posed = with_world(|w| {
                 let c = w.dims[dim].lifts.clocks.get(&pos)?;
-                let (blocks, angle) = match hand {
-                    Hand::First => (&c.hour, c.clock.hour),
-                    Hand::Minute => (&c.minute.as_ref()?.1, c.clock.minute),
+                let angle = match hand {
+                    Hand::First => c.clock.hour,
+                    Hand::Minute => c.clock.minute,
                 };
-                let blocks: HashSet<[i32; 3]> = blocks.iter().map(|b| b.0).collect();
-                Some((blocks, c.facing.axis(), f64::from(angle)))
+                Some((hand.blocks(c), c.facing.axis(), f64::from(angle)))
             })
             .flatten();
             let Some((blocks, axis, angle)) = posed else {
@@ -810,8 +826,8 @@ pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // `ClockworkBearingBlockEntity.disassemble`: each hand's contraption goes back, and
     // `AbstractContraptionEntity.disassemble` sounds from the hour hand's anchor.
     super::contraption_sound(lv, add(pos, c.facing.offset()), false);
+    let mut carried = stop_hands(lv, pos, &c);
     let held = Held::Clock(c);
-    let mut carried = [stop_carried(lv, pos), stop_minute(lv, pos)];
     let written = lift_put_back(lv, pos, pos, &held.put_back(pos), &HashSet::new());
     actors::release_storage(lv, pos, |o| add(pos, o), |p| written.contains(&p));
     // The hands turned back to 0: their glue and controls go back where they were.

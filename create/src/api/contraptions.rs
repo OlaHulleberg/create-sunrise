@@ -5,8 +5,10 @@ pub mod hinge;
 use crate::glue::addon_calls::Role;
 use crate::glue::contraptions::addon;
 use crate::platform::{
-    BlockState, Direction, Hand, ItemStack, LevelRef, PlayerRef, Registrar, ServerHost,
+    BlockState, Compound, Direction, FluidStack, Hand, Host, ItemStack, LevelRef, PlayerRef,
+    Registrar, ServerHost,
 };
+use std::cell::{Cell, RefCell};
 use std::sync::RwLock;
 
 /// A server-side `MovementBehaviour` call. A run starts on the first active tick and ends
@@ -26,6 +28,9 @@ pub enum MovementEvent {
 }
 
 /// The actor's original state and local offset, and its centre and movement in world space.
+///
+/// What it keeps ([`set_data`](Self::set_data), [`set_stalled`](Self::set_stalled)) and the
+/// structure it rides are reached through its methods, during the callback it was given to.
 #[non_exhaustive]
 pub struct MovementContext {
     pub level: LevelRef,
@@ -35,6 +40,75 @@ pub struct MovementContext {
     pub motion: [f64; 3],
     /// Motion turned back into the contraption's frame.
     pub relative_motion: [f64; 3],
+    /// The structure it rides (`MovementContext.contraption`).
+    pub contraption: ContraptionId,
+    pub(crate) dim: usize,
+    pub(crate) key: [i32; 3],
+    pub(crate) stall: Cell<bool>,
+    pub(crate) data: RefCell<Compound>,
+}
+
+/// Which moving structure an actor rides: two actors of one structure have the same, and no other
+/// structure moving at that time has it. It lasts until the structure lands, and is not for
+/// saving. A clock's hands are each a structure, and so are a train's carriages, each the same one
+/// on both sides of a portal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ContraptionId(
+    pub(crate) (Option<usize>, [i32; 3]),
+    pub(crate) Option<[i32; 3]>,
+);
+
+impl MovementContext {
+    /// Whether it holds the structure still (`MovementContext.stall`).
+    pub fn stalled(&self) -> bool {
+        self.stall.get()
+    }
+
+    /// Holds the structure still from now on, or lets it go (`MovementContext.stall`), as a drill
+    /// does while it breaks a block. A stalled structure stands while any of its actors stalls
+    /// it; a stalling actor still gets `Tick`, and no `VisitNewPosition`. It is saved with the
+    /// structure. Turning the actor off by contraption controls lets go (`cancelStall`), and so
+    /// does landing or a callback that panics; a `StopMoving` alone doesn't.
+    pub fn set_stalled(&self, stalled: bool) {
+        self.stall.set(stalled);
+    }
+
+    /// What [`set_data`](Self::set_data) kept (`MovementContext.data`); empty before that.
+    pub fn data(&self) -> Compound {
+        self.data.borrow().clone()
+    }
+
+    /// Keeps `data` for this actor while the structure moves (`MovementContext.data`), through a
+    /// save and a load too. It is gone when the structure lands. Not sent to clients.
+    pub fn set_data(&self, data: Compound) {
+        *self.data.borrow_mut() = data;
+    }
+
+    /// The block entity data its block was taken with (`MovementContext.blockEntityData`), with
+    /// its type under `id`; None for a block without a block entity.
+    pub fn block_data(&self, host: &dyn Host) -> Option<Compound> {
+        crate::glue::contraptions::actors::api_block_data(host, self)
+    }
+
+    /// `MovementBehaviour.collectOrDropItem`: puts `stack` into the structure's storage, and
+    /// drops what doesn't fit at `position`.
+    pub fn collect_or_drop(&self, host: &mut dyn ServerHost, stack: ItemStack) {
+        crate::glue::contraptions::actors::api_collect(host, self, stack);
+    }
+
+    /// The fluid in each tank the structure carries that isn't empty
+    /// (`contraption.getStorage().getFluids()`): Create's tanks and the
+    /// [registered ones](super::trains::fluids::register_mounted_fluid) without a kind of their
+    /// own.
+    pub fn fluids(&self, host: &dyn Host) -> Vec<FluidStack> {
+        crate::glue::contraptions::actors::api_fluids(host, self)
+    }
+
+    /// Takes up to `fluid.amount` of `fluid`, components and all, out of the tanks
+    /// [`fluids`](Self::fluids) reads (`getFluids().drain(fluid, EXECUTE)`). Returns how much.
+    pub fn drain_fluid(&self, host: &mut dyn ServerHost, fluid: &FluidStack) -> u32 {
+        crate::glue::contraptions::actors::api_drain(host, self, fluid)
+    }
 }
 
 /// `MovingInteractionBehaviour.handlePlayerInteraction` after reach and spectator checks.
@@ -221,6 +295,9 @@ pub fn set_deployer_filters(
 }
 
 pub type MovementFn = fn(&mut dyn ServerHost, &MovementContext, MovementEvent);
+/// Where the block with these state properties acts, from its centre, in blocks and in the
+/// structure's frame.
+pub type ActiveAreaFn = fn(&[(String, String)]) -> [f64; 3];
 pub type InteractionFn = fn(&mut dyn ServerHost, &MovingInteraction) -> bool;
 /// Whether the block with these state properties hangs from its neighbour in this direction.
 pub type AttachmentFn = fn(&[(String, String)], Direction) -> bool;
@@ -259,6 +336,21 @@ pub fn register_movement_behaviour(
 ) -> Result<(), RegisterError> {
     addon::register(block, |entry| entry.movement = Some(movement))?;
     Role::Movement.registered(block);
+    Ok(())
+}
+
+/// `MovementBehaviour.getActiveAreaOffset` for a block with a [`register_movement_behaviour`]:
+/// its [`MovementContext::position`], and with it the positions it visits, are that far from its
+/// centre, turning with the structure. Create's drill has 0.65 blocks along its facing. Read once
+/// as the structure assembles or loads. Without one the actor works at its centre; so does one
+/// whose callback panics or answers what is no number.
+pub fn register_active_area(
+    _: &mut dyn Registrar,
+    block: &str,
+    area: ActiveAreaFn,
+) -> Result<(), RegisterError> {
+    addon::register(block, |entry| entry.area = Some(area))?;
+    Role::ActiveArea.registered(block);
     Ok(())
 }
 

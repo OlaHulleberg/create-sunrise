@@ -274,6 +274,9 @@ pub struct Actor {
     /// item; empty for a block with no item, which only controls without a filter turn off);
     /// None for Create's own, whose item is its kind's ([`Actor::disabled_via`]).
     pub item: Option<String>,
+    /// Another mod's `getActiveAreaOffset`, in the contraption's frame; none for Create's own,
+    /// whose offset is its kind's ([`Kind::reach`]).
+    pub area: [f64; 3],
     /// On a bearing's structure, the bearing's facing and the degrees turned since the last tick
     /// (`ControlledContraptionEntity.angleDelta`).
     pub axle: Option<(Dir, f64)>,
@@ -397,6 +400,7 @@ impl Actor {
             interface: crate::psi::Moving::default(),
             timer: 0,
             item: None,
+            area: [0.0; 3],
             axle: None,
             stationary: 0,
             lift: None,
@@ -584,6 +588,7 @@ pub fn translated_position(a: &Actor, translation: [f64; 3]) -> [f64; 3] {
     let o = a.facing.offset();
     let mut p = [0, 1, 2]
         .map(|i| f64::from(a.local[i]) + 0.5 + f64::from(o[i]) * a.kind.reach() + translation[i]);
+    p = [0, 1, 2].map(|i| p[i] + a.area[i]);
     // The roller's drum works the block two below its own (`subtract(0, 2, 0)`).
     if a.kind == Kind::Roller {
         p[1] -= 2.0;
@@ -708,7 +713,8 @@ impl Actor {
             crate::kinetics::Axis::Y,
             crate::kinetics::Axis::Z,
         ];
-        let off_axis = (0..3).any(|i| along[i] != axis && self.local[i] != 0);
+        let off_axis =
+            (0..3).any(|i| along[i] != axis && (self.local[i] != 0 || self.area[i] != 0.0));
         if off_axis || (self.kind.reach() != 0.0 && self.facing.axis() != axis) {
             return false;
         }
@@ -739,14 +745,15 @@ impl Actor {
         }
     }
 
-    /// An addon actor's first active tick, and the cell it visits before ticking, if any.
+    /// An addon actor's first active tick, and the cell it visits before ticking, if any (none
+    /// while it stalls its contraption).
     pub fn tick_addon(&mut self, position: [f64; 3]) -> Option<(bool, Option<[i32; 3]>)> {
         if !self.active() {
             return None;
         }
         let start = self.position.is_none();
         let cell = position.map(|value| value.floor() as i32);
-        let visit = self.trigger(position, cell);
+        let visit = !self.stall && self.trigger(position, cell);
         self.position = Some(position);
         if visit {
             self.first_movement = false;
@@ -1702,6 +1709,57 @@ mod tests {
             &mut Vec::new(),
         );
         assert_eq!(actors[0].tick_addon([2.5; 3]), None);
+    }
+
+    #[test]
+    fn a_stalling_addon_actor_visits_nothing_and_keeps_its_stall_through_a_stop() {
+        let mut actor = Actor::new([0; 3], Kind::Addon { state: 42 }, Dir::Up, 0);
+        actor.tick_addon([0.5; 3]);
+        actor.stall = true;
+        assert_eq!(actor.tick_addon([1.5, 0.5, 0.5]), Some((false, None)));
+        assert_eq!(
+            actor.motion, [0.0; 3],
+            "Create reads no motion while it stalls"
+        );
+        actor.stall = false;
+        assert_eq!(
+            actor.tick_addon([2.5, 0.5, 0.5]),
+            Some((false, Some([2, 0, 0])))
+        );
+        actor.stall = true;
+        actor.stop(&mut Vec::new());
+        assert!(actor.stall, "`stopMoving` alone cancels no stall");
+        actor.cancel(&mut Vec::new());
+        assert!(!actor.stall);
+    }
+
+    #[test]
+    fn an_addon_actors_active_area_turns_with_its_contraption() {
+        use crate::kinetics::Axis;
+        let mut actor = Actor::new([1, 0, 0], Kind::Addon { state: 42 }, Dir::Up, 0);
+        actor.area = [2.0, 0.0, 0.0];
+        assert_eq!(translated_position(&actor, [10.0; 3]), [13.5, 10.5, 10.5]);
+        let turned = posed_position(&actor, [0.5; 3], &one_turn(Axis::Y, 90.0));
+        let expected = [0.5, 0.5, -2.5];
+        assert!(
+            (0..3).all(|i| (turned[i] - expected[i]).abs() < 1e-9),
+            "{turned:?}"
+        );
+    }
+
+    /// `ControlledContraptionEntity.shouldActorTrigger`: on the bearing's axis, only an actor
+    /// whose active area is on it too works as if it moved along it.
+    #[test]
+    fn an_addon_actor_on_the_axis_works_there_only_with_its_active_area_on_it() {
+        for (area, visits) in [([0.0, 1.0, 0.0], true), ([1.0, 0.0, 0.0], false)] {
+            let mut actor = Actor::new([0, 1, 0], Kind::Addon { state: 42 }, Dir::Up, 0);
+            actor.area = area;
+            actor.axle = Some((Dir::Up, 9.0));
+            actor.first_movement = false;
+            actor.tick_addon([0.5; 3]);
+            let visit = actor.tick_addon([0.5; 3]).unwrap().1;
+            assert_eq!(visit.is_some(), visits, "{area:?}");
+        }
     }
 
     /// Stone (hardness 1.5) and sand (0.5, falling) by position; drills break both.
