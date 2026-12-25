@@ -27,6 +27,9 @@ register_item_requirement("example:tweaked_lectern", lectern_controller_cost)?;
   `Some(ItemRequirement::Damage(item_id))` for one durability point on a tool.
 - Empty item ids and zero counts in `Items` are ignored; an empty `Items` list and an empty
   `Damage` id cost nothing, as `ItemRequirement::None`.
+- Every line of `Items` is looked for on its own: list an item once with its whole count. Of the
+  same item listed twice the cannon checks one line at a time, so two lines of one coal print with a
+  single coal in the chest, as in Create.
 - Return `None` to leave the cell to Create's own price: the block's item, or for a block in
   `minecraft:banners` a banner with its block entity's components.
 - `query.block` is the block id; `query.state` and `query.properties` are the resolved state

@@ -425,6 +425,7 @@ impl Subsystem for Fluids {
         _: crate::platform::BlockUpdateFlags,
     ) {
         flows::forget(dim, pos);
+        with_world(|w| w.dims[dim].plumbing.changed_under(pos));
         engine::changed(dim, pos, new);
         rims::changed(dim, pos);
     }

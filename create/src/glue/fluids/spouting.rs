@@ -131,6 +131,21 @@ pub(crate) fn is_registered_id(id: &str) -> bool {
         .any(|entry| entry.id == id)
 }
 
+/// The behaviour registered for the block at a spout's target or its block entity, and which.
+fn target_of(
+    lv: &ServerLevel<'_>,
+    target: [i32; 3],
+    block: Option<&str>,
+) -> Option<(bool, String, u64, Behaviour)> {
+    let found = |id: &str, entity| {
+        lookup(id, entity).map(|(generation, b)| (entity, id.to_owned(), generation, b))
+    };
+    block.and_then(|id| found(id, false)).or_else(|| {
+        let kind = lv.host.block_entity(lv.level, target)?.kind(&*lv.host)?;
+        found(kind.id(&*lv.host)?, true)
+    })
+}
+
 fn run_target(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -143,7 +158,18 @@ fn run_target(
         return None;
     }
     let state = lv.block_state(target)?;
-    let block_id = state.block().id(&*lv.host).map(str::to_owned);
+    let key = state.block();
+    let block = key.id(&*lv.host);
+    let basin = block == Some("create:basin");
+    let entries = if basin { basin_entries() } else { Vec::new() };
+    let registered = if basin {
+        None
+    } else {
+        target_of(lv, target, block)
+    };
+    if entries.is_empty() && registered.is_none() {
+        return None;
+    }
     let fill = Fill {
         level: lv.level,
         spout: pos,
@@ -153,8 +179,7 @@ fn run_target(
         fluid_key: fluid.key(),
         available,
     };
-    if block_id.as_deref() == Some("create:basin") {
-        let entries = basin_entries();
+    if basin {
         if let Some(expected) = pending {
             let (generation, id, behaviour) = entries
                 .into_iter()
@@ -176,13 +201,7 @@ fn run_target(
         }
         return None;
     }
-    let (entity, id, (generation, behaviour)) = block_id
-        .and_then(|id| lookup(&id, false).map(|found| (false, id, found)))
-        .or_else(|| {
-            let kind = lv.host.block_entity(lv.level, target)?.kind(&*lv.host)?;
-            let id = kind.id(&*lv.host)?.to_owned();
-            lookup(&id, true).map(|found| (true, id, found))
-        })?;
+    let (entity, id, generation, behaviour) = registered?;
     if pending.is_some_and(|id| id != generation) {
         return None;
     }

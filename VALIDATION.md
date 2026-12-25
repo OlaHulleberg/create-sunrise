@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
+
+Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.
+
+| Case | Main | Now, the same in both modes |
+| --- | --- | --- |
+| A structure's belt over one that carries an item: level both ways round, up and down, 24 layouts | the item is gone in 12 of 24 (server) | there once in 24 of 24, on the new belt or on the ground |
+| The same, shifted by 2 or 3 cells | not run | 32 of 32 (server; 9 of 9 in single player, stopped there) |
+| Half of the old belt not loaded, a belt or stone over the other half | gone in 2 of 7 in single player, 2 of 8 on the server | there in 8 of 8 |
+| 24 cannons out of powder load again, powder and Play in the first ticks | 1 or 2 go on | 24 go on |
+| "Replace block entities" off, another mod's block entities in the way | 2 of 2 printed over | 2 of 2 stay; with it on all go |
+| A block put under a hose's end that lies in it by two thirds | still in it until the world is opened again | ends above it at once |
+| A data pack tags a depot, vault, basin, deployer, crafter and tank `create:safe_nbt` (main in single player) | printed empty | printed with their 257 diamonds and 5,000 mB |
+| The same file without the pack, or with it switched off again | empty | empty |
+
+- **Structures drop a belt's items on purpose.** Create loses them when the belt's first segment is cleared first
+  (`BeltBlockEntity.clearContent`). `/fill` over that segment first still does, as in Create.
+- **`/place template` and curves (#1377).** A structure saved by a structure block keeps its curve, placed by either, and after a reopen;
+  a train ran over it. Turned or mirrored there is no curve and nothing drops. Where the turned ends happen to meet (2 of 11 ways) one is laid with
+  its old directions; my train didn't leave its station there, on main neither. Create doesn't turn the data either, and takes out
+  a curve whose other end isn't there (`TrackBlockEntity.validateConnections`). A structure file made by Create itself, which names its
+  block entities `create:track`, comes without curves: the port's are `create:kinetic`, and the game doesn't load the others' data.
+- **A tank of 2x2x3 with 60,000 mB**, tagged, is printed as one with 8,000: only its first block has the contents, and holds that much alone.
+- By a test only: a curve beside a track that asks for exact stacks, plain tracks sorted with the ordinary blocks in a saved file.
+
+**Review**, in both modes beside main `bfcd6b00`: 0 items lost or doubled under structures over level, sloped, encased and waterlogged belts, at either end of a
+belt, set six times in a row and by two structure blocks in one tick; standing on the belt in survival did no damage. Cannons did as last pressed after a load, and ten
+of them paid 216 for 216 blocks. Play, Pause and Stop clicked in the screen, in survival. Untagged hand-made files with an item, a list or a holder under 738 keys of 146
+blocks brought nothing in but what the cannon pays. Found and cured: with "replace block entities" off the cannon left five of Create's own blocks standing (rose
+quartz lamp, powered latches, redstone contact, controller rail), as the port keeps data on them; a tagged tank printed with more than it holds,
+even from a quill round one block of a big tank. Each printed block now has at most its own 8,000 mB.
+Also cured: plain tracks stayed with the option off, on main too; Create prints over them (`HAS_BE`).
+
+Played again after those cures, both modes: 17 of 17 cannon cases with the option off; a train on a printed-over track stands as when a player breaks it; five hoses
+with a block set under them by hand (30 of 30; their landed state was set by command); an addon's block, block entity and basin filled by spouts as on main; a
+quill's schematic of 37 cells with a curve printed whole.
+
+Not played: the idle spout's cost, a file made by Java Create itself, the Nether and End.
+
+Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1945 unit tests and 9 doctests (8 ignored); engine, 2209 + 1;
+fuzz, 173 + 1; create-data, 77.
+
 ## Lines, cannons and bearings after a crash (branch `fix/after-crash`, #1387, #1437, #1417, #1407, #1267, #1405), in game on Dev `814d486`
 
 Played in survival with 20 health and no effects, in single player and on a dedicated server with a joined client, killed
@@ -401,7 +443,7 @@ and gauges broken by hand in survival, the rest by commands in creative. Items c
 
 | Case | Main | Now, the same in both modes unless said |
 | --- | --- | --- |
-| A structure block's belt over a loaded one, both directions, with and without `strict`, also shifted by two | both belts break | the new belt stands with its item; the old one's item drops, rides on the new belt, or goes with its controller |
+| A structure block's belt over a loaded one, both directions, with and without `strict`, also shifted by two | both belts break | the new belt stands with its item; the old one's item drops, rides on the new belt, or goes with its controller (it drops too since `fix/schematics`) |
 | A belt cloned with `replace move` onto itself, 1 to 5 cells either way | breaks at 1, 2 and 4; at -1 its item is gone | whole, with its item |
 | A chain that waits for items loses a crafter: by hand first, middle, last, by `/setblock` | the other slots keep their items | all come out |
 | `/clone` of a crafter turned another way over one of a working chain, 4 wheat | 2 wheat, two crafters stuck | 4 wheat, the chain works again |
@@ -1015,7 +1057,7 @@ Create flattens the sloped ends of curves in every print; the port keeps them, u
 
 **Seen, not changed:**
 
-- A structure the game places came without its curve on main and here, turned or not (24 of 24 each, the same after a kill), from a file in the schematics' form. One saved by a structure block wasn't tried.
+- A structure the game places came without its curve on main and here, turned or not (24 of 24 each, the same after a kill), from a file in the schematics' form. One saved by a structure block keeps it (see `fix/schematics`).
 - About a level axis, a moving structure doesn't turn a sequenced gearshift's `vertical` or a bell hung between two walls.
 - Crafters' joined inputs and some other settings Create's `writeSafe` keeps aren't printed.
 - Arms, frogports and postboxes in a turned print keep their old targets (#1067). An arm's points need turning in both saved forms, and the frogport's and postbox's targets are saved as absolute places, which needs a new save format.
