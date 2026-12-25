@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riders stay on a train that comes back from the Nether: #1465 (branch `fix/nether-return`), in game on Dev `814d486`
+
+The rider was seated on their first tick in the overworld. If the exit's chunks were loaded but didn't tick yet, the
+same tick let them off again (`put_away`, a carriage out of the ticking chunks) and forgot their seat. Seen in DEBUG logs of
+main, since removed. Create seats them only once the carriage's entity is there, in ticking chunks (`Carriage.manageEntities`,
+`createEntity`). On a server the chunks weren't loaded at all yet: the seat's stand-in was refused and tried again until it
+stood. With nothing kept loaded, single player's overworld doesn't tick and keeps its chunks, so they were ready.
+
+Now a player sits down once the seat's chunks tick. After 40 ticks without that they are taken along to the train, or
+put on the ground beside the track after 200 more (`contraptions/rejoin.rs`); Create leaves them at the portal. Who logs out before
+they sit down keeps their seat.
+
+Played in survival at 20 health without effects, main `994d00b4` beside it. Return trips on which the rider kept their seat:
+
+| Case | main | here |
+| --- | --- | --- |
+| single player, far overworld chunk force-loaded, by command | 1 of 10 | 20 of 20 |
+| the same, by schedule (the rig can't go on after a loss) | 0 of 1 | 20 of 20 |
+| the same, three carriages, rider in the first / in the last | 5 / 7 of 20 (main `2305177c`) | 20 / 20 of 20 |
+| single player, nothing kept loaded | 20 of 20 (main `2305177c`) | 20 of 20 |
+| server with a joined client, far chunk force-loaded, by command | 10 of 10 (main `2305177c`) | 20 of 20 |
+| server, three carriages, rider in the last, by schedule | not played | 20 of 20 |
+| server, simulation distance 3, view distance 5 | not played | 6 of 6 |
+| villager on the seat, crossings counted one way, single player / server | 10 of 10 / not played | 20 of 20 / 10 of 10 |
+| quit right after the crossing, single player / server | 0 of 5 / 4 of 5 (main `2305177c`) | 5 of 5 / 5 of 5 |
+| `kill -9` right after the crossing | 5 of 5 / 5 of 5 (main `2305177c`) | 5 of 5 / 5 of 5 |
+| the same, just after a save | 0 of 5 / 5 of 5 (main `2305177c`) | 5 of 5 / 5 of 5 |
+
+After a `kill -9` without a save the world opens as last saved, in the Nether. The way into the Nether lost nobody on either
+side, and nobody was hurt. In a debug build that held seating
+back past the 40 ticks, the rider was handed on and sat on the seat at the end of all 32 crossings (single player and server, one carriage and
+the first of three, 8 each), off it for 1 to 7 samples and unhurt.
+
+Single player closed with "entity pass is lifted" (#1355) twice with this branch and twice with main. Those runs were played again.
+
+The game was played before the last rebase, which brought only #1476 (fluids).
+
+Not played: a chunk loader built by players. The port has none, and an ender pearl on a bubble column doesn't keep the
+overworld ticking here (it stands still while its thrower is in the Nether). Nor the End: trains only cross Nether portals. That a player is
+put beside the track when the train is gone is shown by a test only.
+
+Checks (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1974 + 9, engine 2242 + 1, data 78, fuzz 173 + 1. Four new tests in
+`trains/riding.rs` and `contraptions/rejoin.rs`; three fail on main, and the fourth (a
+mob isn't held back) fails if mobs wait too.
+
 ## Filling and emptying results, and tank and basin clicks (branch `fix/addon-filling-results`), in game on Dev `814d486`
 
 `create:filling` and `create:emptying` recipes now keep their result's count and chance. `Output` in
