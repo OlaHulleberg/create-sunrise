@@ -1398,7 +1398,7 @@ fn let_off(host: &mut dyn ClientHost) {
 /// velocity the server told of since.
 pub fn client_tick_begins(host: &mut dyn ClientHost) {
     for (id, at) in PUT.take() {
-        if let Some(e) = host.entity(id) {
+        if let Some(e) = host.entity(id).filter(|_| still_told(&mut *host, id)) {
             let _ = e.interpolate_to(&mut *host, at, None);
         }
     }
@@ -1434,6 +1434,19 @@ pub fn client_tick_begins(host: &mut dyn ClientHost) {
             let _ = e.set_delta_movement(&mut *host, kept);
         }
     }
+}
+
+/// Whether what a client puts on a structure is on it still: another player who jumped off goes where
+/// the game has them from now on.
+fn still_told(host: &mut dyn ClientHost, id: u32) -> bool {
+    let Some((on, _)) = OTHERS.with_borrow(|o| o.get(&id).copied()) else {
+        return true;
+    };
+    let Some((.., players)) = keys() else {
+        return true;
+    };
+    let on_it = |v: Option<&Boats>| v.is_some_and(|v| v.0.iter().any(|(p, _)| *p == id));
+    players.get_existing(host, Holder::Entity(on), on_it) == Ok(true)
 }
 
 /// A living body's next move from velocity `v`: `LivingEntity.travel` takes gravity and drag
@@ -2288,6 +2301,10 @@ mod tests {
                         _ => {}
                     }
                 }
+                assert!(still_told(&mut s, 104));
+                let jumped = Boats(Vec::new());
+                players.set(&mut s, Holder::Entity(ids[0]), jumped).unwrap();
+                assert!(!still_told(&mut s, 104));
             },
         );
     }

@@ -24,7 +24,7 @@ use crate::platform::{
 };
 use create_engine::contact::Seat;
 use create_engine::moving_use::{self as mu, SeatClick};
-use create_engine::rejoin::{Step, Waiting};
+use create_engine::rejoin::{Found, Step, Waiting};
 use create_engine::seat::{self, Body};
 use std::cell::RefCell;
 use std::sync::RwLock;
@@ -545,7 +545,9 @@ fn take_back(lv: &mut ServerLevel<'_>) {
             }
             Ok(_) => {}
             Err(found) => {
-                if k.waiting.step(found, false) != Step::Down {
+                // Loaded where nothing ticks, it may stand yet, however long that takes.
+                let ticks = found != (Found::Missing { ticking: false });
+                if !ticks || k.waiting.step(found, false) != Step::Down {
                     KEPT.with_borrow_mut(|v| v.push(k));
                     continue;
                 }
@@ -831,6 +833,10 @@ mod tests {
                     stand.teleport_to(&mut *s, at, None);
                     crate::glue::Subsystem::world_closed(&colliders::Colliders);
                     joined(0, stand);
+                    s.not_ticking.insert([AT[0] >> 4, AT[2] >> 4]);
+                    (0..400).for_each(|_| tick(&mut s.level()));
+                    assert_eq!(mob.vehicle(&*s), Some(stand), "nothing ticks there");
+                    s.not_ticking.clear();
                     tick(&mut s.level());
                     assert_eq!(mob.vehicle(&*s), Some(stand), "it may stand yet");
                     (0..200).for_each(|_| tick(&mut s.level()));

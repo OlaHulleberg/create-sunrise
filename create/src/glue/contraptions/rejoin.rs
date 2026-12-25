@@ -184,7 +184,7 @@ impl Place {
     }
 
     /// The structure, if it stands in level `lv` now, and the seat; else whether it could: its
-    /// anchor's chunk, or the one the rider at `left` is in, ticks.
+    /// anchor's chunk ticks, or its cart's, or the one the rider at `left` is in.
     pub(super) fn seat_now(
         &self,
         lv: &ServerLevel<'_>,
@@ -196,12 +196,14 @@ impl Place {
         {
             return Ok((owner, seat));
         }
-        if matches!(self.on, On::Cart(_)) && owner.is_some() {
-            return Err(Found::Away);
-        }
+        let cart = match owner {
+            Some(Owner::Cart(cart)) => lv.host.entity(cart),
+            _ => None,
+        };
+        let at = cart.and_then(|c| c.position(&*lv.host)).unwrap_or(left);
         let cell = match self.on {
             On::Anchor(at, _) => at,
-            _ => left.map(|v| v.floor() as i32),
+            _ => at.map(|v| v.floor() as i32),
         };
         let ticking = lv.level.entity_ticking(&*lv.host, cell) == Some(true);
         Err(Found::Missing { ticking })
@@ -534,9 +536,10 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                     }
                 }
             }
-            // Off its floor for a tick or two, as on a bump, they still go along.
+            // Off its floor for a tick or two, as on a bump, they still go along; not in a jump, of
+            // which their client tells at once.
             if let Some((place, ago, _)) = on.get(&uuid)
-                && let Some(carrier) = touched.filter(|_| watched)
+                && let Some(carrier) = touched.filter(|c| watched && says_on(uuid, *c))
                 && place.seat.is_none()
                 && *ago < 3
             {
@@ -1247,13 +1250,21 @@ mod tests {
                     r.tick();
                     assert_eq!(told(r), [(101, at)]);
                     // Off its floor for a moment, then for good.
-                    r.tells(&[]);
+                    let floor = r.at();
                     r.s.standing[0].1[1] += 9.0;
                     let player = r.s.player(1).unwrap().entity();
                     player.set_on_ground(&mut r.s, false).unwrap();
                     r.tick();
                     assert_eq!(told(r), [(101, at)]);
                     (0..4).for_each(|_| r.tick());
+                    assert_eq!(told(r), []);
+                    // A jump: the server had the train under their feet a tick ago still.
+                    r.s.standing[0].1 = floor;
+                    r.tick();
+                    assert_eq!(told(r), [(101, at)]);
+                    r.tells(&[]);
+                    r.s.standing[0].1[1] += 0.2;
+                    r.tick();
                     assert_eq!(told(r), []);
                 });
             },

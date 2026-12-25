@@ -419,7 +419,7 @@ pub(in crate::glue) struct TestServer {
     /// What was summoned: the kind, where, and the data it was given.
     pub(super) summons: Vec<(String, [f64; 3], Compound)>,
     /// Loaded chunks that do not tick entities (`isPositionEntityTicking`).
-    pub(super) not_ticking: HashSet<[i32; 2]>,
+    pub(in crate::glue) not_ticking: HashSet<[i32; 2]>,
     /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.
     pub(super) refuse_persistent: bool,
     /// What every crafting grid matches: the recipe's id and the item it makes, one.

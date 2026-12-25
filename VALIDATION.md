@@ -12,7 +12,7 @@ running server was not. Earlier in-game results below are historical, from the b
 ## Seats and bodies when a structure lands or is left (branch `fix/seats-and-bodies`, #1065, #1064, #1053, #1108), in game on Dev `814d486`
 
 Survival, 20 health, no effects, in single player and on a dedicated server with a joined client (two for #1108), main (`544823e1`) beside this branch on a busy
-machine. Player, pig and villager on Create's own seats. Scripts and outputs in `/root/orch/rig-b8`.
+machine. Player, pig and villager on Create's own seats.
 
 | Case | Main | Now |
 | --- | --- | --- |
@@ -37,9 +37,17 @@ machine. Player, pig and villager on Create's own seats. Scripts and outputs in 
   Straight, in curves, on a slope and stopping; from beside the track it was within 0.9 (an earlier build with the same drawing code). The two clients are read up to 0.35 s apart, which is in the numbers: with the train parked they agree to 0.01. Nobody was lost in the 12 rides of either build; in an earlier run of 2 rides on this branch one rider came off, not seen again.
   Who jumps on a moving train is still left behind, as before and as in Create's code.
 
-Not played: an addon's full-height seat, more than two players, pistons and lifts with another player on them, delay on the connection, a seat whose block is gone after the crash (unit test), a world of an older version with mobs on such seats.
+**Review**, after a rebase onto `fdcf1111`, both modes unless said: whoever rides, sits or jumps in survival, 20 health. Found and cured: other players saw a jump on a
+moving structure drop to the floor in mid-air (server, 12 of 12 jumps, main 0, now 0, also at 100 ms delay); a mob on a cart that is loaded but too far away to tick was
+put off after 10 s (now kept on cart, bearing, piston, gantry and pulley). Landing between two cells 24 of 24 a mode; villager, armoured zombie, tamed cat, baby pig and a rider on
+a chicken, killed twice in a row, none lost or left on a stand-in; a boat driven off, sunk, broken and through a portal, 19 of 19; worlds of 0.2.8 (both modes) and
+0.2.9 (server) with a player and pigs on seats, back on the old version and here again. Two players in line on a train slide along it on every build and one fell off in 3 of 94
+rides on main, 1 of 76 before the cure and 3 of 78 with it (#1470). 140 bodies around three moving structures: 8.7 ms a tick, main 8.1.
 
-Played on `544823e1`; rebased onto `fdcf1111` afterwards and not played again. Checks after the rebase (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1955 + 9, engine 2215 + 1, data 77, fuzz 173 + 1.
+Not played: an addon's full-height seat, more than three players, a rider in a cart going through a portal, a landing with an elevator, a mob that comes back to a structure
+that is gone (unit test).
+
+Checks with the cures (Rust 1.99.1): SDK check, format, clippy, and all tests.
 
 ## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
 
