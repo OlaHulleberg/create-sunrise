@@ -327,9 +327,12 @@ fn block(p: [f64; 3]) -> [i32; 3] {
     p.map(|v| v.floor() as i32)
 }
 
-/// `CarriageEntityHandler.isActiveChunk`: the level ticks entities at `pos`.
+/// `CarriageEntityHandler.isActiveChunk`: the level ticks entities at `pos`. Only the level in
+/// place answers that; the trains tick in the overworld, so for any other a loaded chunk will do.
 fn active(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    lv.level.entity_ticking(&*lv.host, pos) == Some(true)
+    lv.level
+        .entity_ticking(&*lv.host, pos)
+        .unwrap_or_else(|| lv.is_loaded(pos))
 }
 
 /// `DimensionalCarriageEntity.alignEntity`: the trains that wait for chunks
@@ -1776,6 +1779,8 @@ pub(in crate::glue) mod tests {
                     assert!(waiting_for_chunks(&mut s).contains(&id), "and still");
                     s.not_ticking.clear();
                     assert!(waiting_for_chunks(&mut s).is_empty(), "they tick");
+                    s.parked = true;
+                    assert!(step(&mut s).is_empty(), "loaded, in a level not in place");
                     forget();
                 });
             },

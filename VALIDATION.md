@@ -9,6 +9,14 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Ridden trains in the Nether (branch `fix/nether-rides`, after #1442), in game on Dev `814d486`
+
+Since #1442 a train with a player on a seat stood still in the Nether for good: the wait for the chunks ahead asked whether they tick entities,
+which only the level in place answers, and the trains tick in the overworld. 0.2.9 doesn't have that. By reading, the End was the same.
+
+Survival, 20 health, no effects, in single player and on a server with a joined client: on main the seated train stayed on its spot for the 150 s
+watched; with the cure it made 10 trips in ten minutes, through the portal and back, in each mode. Not played: the End.
+
 ## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
 
 Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.
