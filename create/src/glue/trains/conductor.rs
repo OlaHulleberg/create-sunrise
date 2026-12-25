@@ -413,7 +413,7 @@ pub fn interact(
     let (_, paused, completed, blocked) = has_schedule;
     if paused && !completed {
         if blocked {
-            deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
+            deny(host, player, cannot_run_message(seat.train));
             give_back_schedule(host, player, seat.train);
         } else {
             run_on(host, player, seat.train);
@@ -455,17 +455,27 @@ fn run_on(host: &mut dyn ServerHost, player: PlayerRef, train: u32) {
     say(host, player, "create.schedule.continued");
 }
 
+/// The train's schedule is a station's, which keeps it.
+fn auto_schedule(train: u32) -> bool {
+    with_world(|w| {
+        let mut trains = w.railway.trains.iter();
+        trains.any(|t| t.id == train && t.runtime.auto)
+    })
+    .unwrap_or(false)
+}
+
+/// What a player is told who is handed the schedule that can't run.
+fn cannot_run_message(train: u32) -> &'static str {
+    if auto_schedule(train) {
+        crate::glue::lang::SCHEDULE_CANNOT_RUN_AUTO
+    } else {
+        crate::glue::lang::SCHEDULE_CANNOT_RUN
+    }
+}
+
 /// What a player is told who takes the schedule the train has now.
 fn removed_message(train: u32) -> &'static str {
-    let auto = with_world(|w| {
-        w.railway
-            .trains
-            .iter()
-            .find(|t| t.id == train)
-            .is_some_and(|t| t.runtime.auto)
-    })
-    .unwrap_or(false);
-    if auto {
+    if auto_schedule(train) {
         "create.schedule.auto_removed_from_train"
     } else {
         "create.schedule.removed_from_train"
@@ -511,7 +521,7 @@ pub(super) fn click_block(
         }
         ConductorClick::Continue => run_on(host, player, at.train),
         ConductorClick::Unrunnable => {
-            deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
+            deny(host, player, cannot_run_message(at.train));
             give_back_schedule(host, player, at.train);
             update_conductor_state(host, at, block.as_deref(), false, state);
         }

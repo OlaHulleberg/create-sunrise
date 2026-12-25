@@ -99,6 +99,10 @@ fn en_us(key: &str) -> Option<&'static str> {
         "create.schedule.condition.idle.status" => "Cargo Idle for %1$s",
         "create.schedule.condition.player_count.status" => "Passengers: %1$s/%2$s",
         "create.schedule.condition.powered.status" => "Waiting for redstone",
+        "create.schedule.condition.threshold.status" => "Cargo: %1$s/%2$s %3$s",
+        "create.schedule.condition.threshold.items" => "Items",
+        "create.schedule.condition.threshold.stacks" => "Stacks",
+        "create.schedule.condition.threshold.buckets" => "Buckets",
         "create.schedule.condition.time_of_day.status" => "Departs at ",
         "create.schedule.condition.time_of_day.digital_format" => "%1$s:%3$s %4$s",
         "create.generic.daytime.minute" => "Minute",
@@ -803,7 +807,7 @@ pub fn train_status(
     day_time: i64,
     lang: &Lang,
 ) -> Option<String> {
-    use crate::schedule::{Condition, State, rotation_ticks};
+    use crate::schedule::{Condition, Op, State, rotation_ticks};
     let schedule = schedule?;
     if runtime.paused || runtime.state != State::PostTransit {
         return None;
@@ -846,11 +850,30 @@ pub fn train_status(
         Condition::Powered => status("powered", &[]),
         Condition::RedstoneLink { .. } => status("redstone_link", &[]),
         Condition::Unloaded => status("unloaded", &[]),
-        // `CargoThresholdCondition.getWaitingStatus`: empty without a display snapshot of the
-        // cargo, which the runtime does not keep for display links.
-        Condition::FluidThreshold { .. }
-        | Condition::ItemThreshold { .. }
-        | Condition::Addon(_) => String::new(),
+        // `ItemThresholdCondition.getWaitingStatus` and `FluidThresholdCondition`'s: empty until the
+        // cargo was counted.
+        Condition::ItemThreshold { op, threshold, .. }
+        | Condition::FluidThreshold { op, threshold, .. } => {
+            let Some(counted) = runtime.counted else {
+                return Some(String::new());
+            };
+            let wants = match op {
+                Op::Greater => threshold.wrapping_add(1),
+                Op::Less => threshold.wrapping_sub(1),
+                Op::Equal => threshold,
+            };
+            let unit = match *condition {
+                Condition::ItemThreshold { stacks: true, .. } => "stacks",
+                Condition::ItemThreshold { .. } => "items",
+                _ => "buckets",
+            };
+            let unit = lang.get(&format!("create.schedule.condition.threshold.{unit}"));
+            status(
+                "threshold",
+                &[&counted.to_string(), &wants.max(0).to_string(), &unit],
+            )
+        }
+        Condition::Addon(_) => String::new(),
         // TimeOfDayCondition.getWaitingStatus.
         Condition::TimeOfDay {
             hour,
@@ -3409,6 +3432,45 @@ mod tests {
         r.state = State::InTransit;
         assert_eq!(train_status(Some(&schedule), &r, 0, 0, &lang), None);
         assert_eq!(train_status(None, &r, 0, 0, &lang), None);
+    }
+
+    #[test]
+    fn a_train_waiting_on_its_cargo_tells_how_much_it_has() {
+        use crate::schedule::{Condition, Entry, Op, Runtime, Schedule, State};
+        let status = |condition: Condition, counted| {
+            let schedule = Schedule {
+                entries: vec![Entry::station("A", vec![vec![condition]])],
+                cyclic: true,
+                saved_progress: 0,
+            };
+            let r = Runtime {
+                state: State::PostTransit,
+                progress: vec![(0, 1)],
+                counted,
+                ..Runtime::default()
+            };
+            train_status(Some(&schedule), &r, 0, 0, &Lang::EN_US)
+        };
+        let items = |op, threshold, stacks| Condition::ItemThreshold {
+            op,
+            threshold,
+            stacks,
+            item: Vec::new(),
+        };
+        let fluid = Condition::FluidThreshold {
+            op: Op::Equal,
+            threshold: 8,
+            item: Vec::new(),
+        };
+        for (condition, counted, says) in [
+            (items(Op::Greater, 10, false), Some(4), "Cargo: 4/11 Items"),
+            (items(Op::Less, 10, true), Some(12), "Cargo: 12/9 Stacks"),
+            (items(Op::Less, 0, false), Some(3), "Cargo: 3/0 Items"),
+            (fluid, Some(5), "Cargo: 5/8 Buckets"),
+            (items(Op::Greater, 10, false), None, ""),
+        ] {
+            assert_eq!(status(condition, counted).as_deref(), Some(says));
+        }
     }
 
     #[test]

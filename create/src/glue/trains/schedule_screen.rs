@@ -381,28 +381,6 @@ pub(super) fn forget() {
     ANSWERED.with_borrow_mut(HashMap::clear);
 }
 
-/// Validates a client's proposed schedule edit against the schedule currently in that slot:
-/// every proposed unknown part must match one current part as a compound (never forged,
-/// mutated or duplicated), and any current part missing from the proposal must be listed in
-/// `removed` (a deliberate removal), never dropped silently.
-pub(crate) fn validate_edit(current: &Schedule, proposed: &Schedule, removed: &[Part]) -> bool {
-    use crate::glue::trains::saved::same_part;
-    let mut missing: Vec<&Part> = current.addon_parts().collect();
-    for p in proposed.addon_parts() {
-        let Some(i) = missing.iter().position(|q| same_part(q, p)) else {
-            return false;
-        };
-        missing.remove(i);
-    }
-    for p in removed {
-        let Some(i) = missing.iter().position(|q| same_part(q, p)) else {
-            return false;
-        };
-        missing.remove(i);
-    }
-    missing.is_empty()
-}
-
 /// `ScheduleEditPacket`: validates lossless unknown-part preservation (with explicit deliberate
 /// removals) before writing the schedule onto the held schedule item.
 pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
@@ -465,7 +443,9 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         schedule.set_items(u.place, &stacks);
     }
     let current = schedule_of(&stack).unwrap_or_default();
-    if !validate_edit(&current, &schedule, &removed) {
+    if !current.may_become(&schedule, &removed, super::saved::part_read) {
+        let line = Text::translate(crate::glue::lang::SCHEDULE_NOT_CHANGED, Vec::new());
+        let _ = player.tell(host, line);
         return;
     }
     schedule.saved_progress = if schedule.entries.is_empty() {
@@ -1530,7 +1510,7 @@ fn action(
             if row >= 0 && (row as usize) < g.len() {
                 let row = row as usize;
                 let c = &g[row];
-                let can_remove = g.len() > 1 || e.conditions.len() > 1;
+                let can_remove = e.can_remove_condition(j);
                 if let Some(p) = c.addon() {
                     let mut lines = unknown_reason(host, p);
                     if can_remove {
@@ -1784,9 +1764,9 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
                     (Field::Instruction(s.entries[i].instruction.clone()), false)
                 }
                 Target::Condition { entry, col, row } => {
-                    let groups = &s.entries[entry].conditions;
-                    let can_remove = groups[col].len() > 1 || groups.len() > 1;
-                    (Field::Condition(groups[col][row].clone()), can_remove)
+                    let e = &s.entries[entry];
+                    let can_remove = e.can_remove_condition(col);
+                    (Field::Condition(e.conditions[col][row].clone()), can_remove)
                 }
                 Target::AppendCondition { .. } | Target::NewGroup { .. } => (
                     Field::Condition(Condition::of("delay").unwrap_or(Condition::Powered)),
@@ -1894,6 +1874,11 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) -> Option<[usize; 3]> {
         (Target::Instruction(n), Field::Instruction(i)) if confirmed => {
             if let Some(e) = s.entries.get_mut(n) {
                 e.instruction = i;
+                // A station without conditions would be waited at for ever.
+                if e.instruction.supports_conditions() && e.conditions.is_empty() {
+                    let delay = Condition::of("delay").unwrap_or(Condition::Powered);
+                    e.conditions.push(vec![delay]);
+                }
             }
         }
         (Target::Condition { entry, col, row }, Field::Condition(c)) => {
@@ -2897,7 +2882,10 @@ mod tests {
 
     #[test]
     fn unknown_parts_round_trip_on_items_wire_and_validate_lossless_edits() {
-        use crate::glue::trains::saved::{compound_to_bytes, same_part};
+        use crate::glue::trains::saved::{compound_to_bytes, part_read};
+        let validate_edit = |current: &Schedule, edited: &Schedule, removed: &[Part]| {
+            current.may_become(edited, removed, part_read)
+        };
         let inst_data = compound_to_bytes(&Compound::from([(
             "route".into(),
             Tag::String("north".into()),
@@ -2993,6 +2981,12 @@ mod tests {
         });
         assert!(!validate_edit(&original, &forged, &[]));
 
+        // An unknown condition does not turn into an instruction, nor one into the other's place.
+        let mut swapped = original.clone();
+        swapped.entries[1].instruction = Instruction::Addon(addon_cond.clone());
+        swapped.entries[0].conditions[1] = vec![Condition::Addon(addon_inst.clone())];
+        assert!(!validate_edit(&original, &swapped, &[]));
+
         // Comparing unknown parts uses the compound, so map key order doesn't matter.
         let a = Part::new(
             "railways:loaded",
@@ -3008,7 +3002,7 @@ mod tests {
                 ("a".into(), Tag::Int(1)),
             ])),
         );
-        assert!(same_part(&a, &b));
+        assert_eq!(part_read(&a), part_read(&b));
         let sa = Schedule {
             entries: vec![Entry {
                 instruction: Instruction::Addon(a),
@@ -3110,7 +3104,15 @@ mod tests {
                         cyclic: true,
                         saved_progress: 0,
                     };
+                    assert!(s.told.is_empty());
                     client_message(&mut s, player, &encode(0, &lossy, &[], None));
+                    let told = std::mem::take(&mut s.told);
+                    assert_eq!(told.len(), 1);
+                    let says = format!("{:?}", told[0]);
+                    assert!(
+                        says.contains(crate::glue::lang::SCHEDULE_NOT_CHANGED),
+                        "{says}"
+                    );
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
                     assert_eq!(schedule_of(&held), Some(expected.clone()));
 

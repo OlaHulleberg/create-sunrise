@@ -19,6 +19,10 @@ use std::sync::OnceLock;
 /// The volume Create's loops start at (`LoopingSound`), too low to hear.
 const SILENT: f32 = 1.0e-4;
 
+/// How many ticks pass before a loop that ended as it began is started again: without a sound
+/// device none plays, and Create makes each once.
+const RETRY: u32 = 100;
+
 /// `BogeyStyle.contactParticle` and `smokeParticle`, as every style of Create's has them.
 struct Keys {
     crit: ParticleKey,
@@ -38,6 +42,10 @@ pub fn register(r: &mut dyn Registrar) {
 struct Train {
     aloud: Aloud,
     playing: [Option<SoundRef>; 3],
+    /// How many ticks each has played.
+    played: [u32; 3],
+    /// How many ticks until each that could not play is tried again.
+    wait: [u32; 3],
     told: Loops,
 }
 
@@ -68,14 +76,25 @@ impl Train {
         for (i, slot) in self.playing.iter_mut().enumerate() {
             let (volume, pitch) = (now.volumes[i], now.pitches[i]);
             // `playIfMissing`: one the game ended, as a resource reload does, starts again.
-            *slot = slot.filter(|s| s.state(host) != Some(SoundState::Stopped));
+            self.wait[i] = self.wait[i].saturating_sub(1);
+            if slot.is_some_and(|s| s.state(host) == Some(SoundState::Stopped)) {
+                *slot = None;
+                if self.played[i] == 0 {
+                    self.wait[i] = RETRY;
+                }
+            }
+            self.played[i] = self.played[i].saturating_add(1);
             let Some(sound) = *slot else {
-                if volume > SILENT {
+                if volume > SILENT && self.wait[i] == 0 {
                     let play = SoundPlay::at(LOOPS[i], SoundSource::Neutral, now.at)
                         .with_volume(volume)
                         .with_pitch(pitch)
                         .looping(0);
                     *slot = host.play_local_sound(&play, 0);
+                    self.played[i] = 0;
+                    if slot.is_none() {
+                        self.wait[i] = RETRY;
+                    }
                 }
                 continue;
             };
@@ -251,5 +270,21 @@ mod tests {
         assert_eq!(client.0.take(), ["stop"]);
         train.stop(&client);
         assert!(client.0.take().is_empty());
+    }
+
+    #[test]
+    fn a_loop_that_cannot_play_is_not_started_every_tick() {
+        let client = Client::default();
+        let mut train = Train::default();
+        let loops = Loops {
+            at: [0.0, 64.0, 0.0],
+            volumes: [0.0, 0.5, 0.0],
+            pitches: [1.0; 3],
+        };
+        for _ in 0..250 {
+            client.1.set(true);
+            train.play(&client, loops);
+        }
+        assert_eq!(client.0.take().len(), 3);
     }
 }

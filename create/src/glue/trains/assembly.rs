@@ -1052,9 +1052,14 @@ fn bogey_clicked(
             let Some(state) = lv.block_state(p) else {
                 continue;
             };
-            let axis = super::property(&*lv.host, state, "axis").unwrap_or_else(|| "z".into());
+            // `copyProperties` of the axis and the water.
+            let keep = |key, or: &str| {
+                super::property(&*lv.host, state, key).unwrap_or_else(|| or.to_owned())
+            };
+            let (axis, water) = (keep("axis", "z"), keep("waterlogged", "false"));
+            let kept = [("axis", axis.as_str()), ("waterlogged", water.as_str())];
             let Some(next) = super::default_state(&*lv.host, next)
-                .and_then(|s| super::with_props(&*lv.host, s, &[("axis", axis.as_str())]))
+                .and_then(|s| super::with_props(&*lv.host, s, &kept))
             else {
                 continue;
             };
@@ -1745,6 +1750,41 @@ pub(super) mod tests {
             s.with_entity(p, name, *OWN_KIND.get().unwrap(), Compound::new());
         }
         (s, world)
+    }
+
+    #[test]
+    fn a_bogey_that_changes_size_keeps_its_axis_and_its_water() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::assembly::tests::a_bogey_that_changes_size_keeps_its_axis_and_its_water",
+            || {
+                const WET: &str = "create:small_bogey[axis=x,waterlogged=true]";
+                let states = [
+                    (BOGEY, 0),
+                    (WET, 1),
+                    ("create:large_bogey[axis=x,waterlogged=false]", 0),
+                    ("create:large_bogey[axis=x,waterlogged=true]", 1),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |_| {});
+                with_test_world(world, || {
+                    s.fake.join(1, 1);
+                    let player = (&s as &dyn ServerHost).player(1).unwrap();
+                    for wet in [true, false] {
+                        s.place([15, 65, 0], if wet { WET } else { BOGEY });
+                        for size in ["large", "small"] {
+                            let hand = crate::platform::Hand::Main;
+                            let (at, along) = ([15, 64, 0], [1, 0, 0]);
+                            let lv = &mut s.level();
+                            assert!(bogey_clicked(lv, player, hand, None, at, along, 1, &[]));
+                            let now = lv.block_state([15, 65, 0]).unwrap();
+                            let read = |key| super::super::property(&*lv.host, now, key);
+                            assert_eq!(read("waterlogged"), Some(wet.to_string()), "{size}");
+                            assert_eq!(read("axis").as_deref(), Some("x"));
+                        }
+                    }
+                });
+            },
+        );
     }
 
     #[test]

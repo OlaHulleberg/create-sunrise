@@ -4,10 +4,10 @@
 use super::geometry::length;
 use super::railway::Railway;
 use super::signals::Occupancy;
-use super::train::{ACCELERATION, Train};
+use super::train::{ACCELERATION, SHORT_OF_SIGNAL, Train, TrainOnTrack};
 use crate::graph::{Graph, Point};
-use crate::network::{Mark, Network, Place, SignalType, side_of};
-use crate::schedule::{Order, Schedule};
+use crate::network::{Mark, Network, NodeKey, Place, SignalType, side_of};
+use crate::schedule::{Order, Probes, Schedule};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// `Train.Penalties`.
@@ -29,7 +29,8 @@ pub const REDSTONE_RED_SIGNAL: i32 = 400;
 
 /// Where a train is going (`Navigation`): the station, how far its leading point still has to
 /// go, the edges to take at junctions on the way (`currentPath`), whether it backs there
-/// (`destinationBehindTrain`), and the signal it waits before, if any.
+/// (`destinationBehindTrain`), and the signal it waits before, if any. `route` is the path by its
+/// edges' nodes, as it is saved and found again on a graph built anew ([`Train::remember`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nav {
     pub station: Place,
@@ -37,9 +38,22 @@ pub struct Nav {
     /// `distanceStartedAt`: the distance it set off with.
     pub started_at: f64,
     pub path: Vec<usize>,
+    pub route: Vec<[NodeKey; 2]>,
     pub behind: bool,
     pub signal: Option<f64>,
+    /// That signal is a cross signal.
+    pub cross: bool,
+    /// It stands where trains wait for a signal, red or green.
+    pub at_signal: bool,
     pub ticks_waiting: i32,
+}
+
+/// A path walked to its station: how far that is, the edges to take at the junctions there are, and
+/// the signals on the way.
+struct Walked {
+    distance: f64,
+    path: Vec<usize>,
+    signals: Vec<(usize, usize)>,
 }
 
 /// A path found (`DiscoveredPath`).
@@ -392,6 +406,8 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
 /// wait at (its distance), and the nearest curve.
 pub(super) struct Scouted {
     pub(super) signal: Option<f64>,
+    pub(super) cross: bool,
+    pub(super) at_signal: bool,
     pub(super) curve: Option<f64>,
 }
 
@@ -423,6 +439,8 @@ impl Train {
         // On a curve already: it counts from here (`edgeTraversedFrom` on the first edge).
         let mut curve = slows(g, lead.edge).then_some(0.0);
         let mut waiting: Option<f64> = None;
+        let mut at_cross = false;
+        let mut at_signal = false;
         let mut tracking: Option<f64> = None;
         let mut chain: Vec<(usize, usize)> = Vec::new();
         let mut forced_chain = false;
@@ -440,6 +458,7 @@ impl Train {
                         if tracking.is_none() && d > scan {
                             break 'walk;
                         }
+                        at_signal |= d <= SHORT_OF_SIGNAL;
                         let side = side_of(edge);
                         let entering = net.beyond(b, side);
                         let cross = net.signals[b].types[side] == SignalType::Cross;
@@ -454,6 +473,7 @@ impl Train {
                                 }
                                 if occupied {
                                     waiting = Some(d);
+                                    at_cross = cross;
                                     if !cross {
                                         break 'walk;
                                     }
@@ -470,6 +490,7 @@ impl Train {
                                 chain.push((b, side));
                                 if occupied {
                                     waiting = Some(start);
+                                    at_cross = true;
                                     if !cross {
                                         break 'walk;
                                     }
@@ -529,6 +550,8 @@ impl Train {
         }
         Scouted {
             signal: waiting,
+            cross: at_cross,
+            at_signal,
             curve,
         }
     }
@@ -550,46 +573,89 @@ impl Train {
         }
     }
 
-    /// Takes back those of `held` whose signal is still on the way to its station.
-    pub(super) fn hold_on_route(&mut self, net: &Network, held: Vec<Place>) {
-        let Some(nav) = self.nav.as_ref().filter(|_| !held.is_empty()) else {
-            return;
-        };
+    /// Its path from where it is now to its station; None where the path doesn't say which way to
+    /// take at a junction, a signal lets no train through or the station isn't on it.
+    fn walk(&self, net: &Network) -> Option<Walked> {
+        let nav = self.nav.as_ref()?;
         let g = &net.graph;
         let lead = self.leading(g, !nav.behind);
-        let (mut edge, mut base, mut cursor) = (lead.edge, -lead.position, 0);
-        let mut ahead = Vec::new();
-        loop {
+        let (mut edge, mut base, mut wanted) = (lead.edge, -lead.position, nav.path.iter());
+        let mut want = wanted.next();
+        let (mut path, mut signals) = (Vec::new(), Vec::new());
+        // A path takes no edge twice.
+        for _ in 0..g.edges.len() {
             for &(pos, mark) in &net.marks[edge] {
                 let d = base + pos;
-                if let Mark::Signal(b) = mark
-                    && d > 0.0
-                    && d <= nav.distance
-                {
-                    ahead.push((b, side_of(edge)));
+                match mark {
+                    Mark::Station(i)
+                        if d >= 0.0
+                            && net.stations[i].0 == nav.station
+                            && net.approachable(i, edge) =>
+                    {
+                        return Some(Walked {
+                            distance: d,
+                            path,
+                            signals,
+                        });
+                    }
+                    Mark::Signal(b) if d > 0.0 => {
+                        let side = side_of(edge);
+                        if net.signals[b].blocks[side].is_empty() {
+                            return None;
+                        }
+                        signals.push((b, side));
+                    }
+                    _ => {}
                 }
             }
             base += g.length(edge);
-            if base > nav.distance {
-                break;
+            let onward = g.onward(edge);
+            edge = if let Some(&e) = want.filter(|e| onward.contains(e)) {
+                want = wanted.next();
+                e
+            } else if let [only] = onward[..] {
+                only
+            } else {
+                return None;
+            };
+            if onward.len() > 1 {
+                path.push(edge);
             }
-            let mut onward = g.onward_iter(edge);
-            let Some(first) = onward.next() else {
-                break;
-            };
-            let chosen = nav.path.get(cursor).copied();
-            edge = match onward.next() {
-                None => first,
-                Some(second) => {
-                    let found = [first, second]
-                        .into_iter()
-                        .chain(onward)
-                        .find(|c| Some(*c) == chosen);
-                    cursor += usize::from(found.is_some());
-                    found.unwrap_or(first)
-                }
-            };
         }
+        None
+    }
+
+    /// Goes on along its path on a graph built anew (`Navigation.read`, whose path keeps its nodes);
+    /// false when that no longer leads to its station.
+    pub(super) fn resume(&mut self, net: &Network) -> bool {
+        let Some(nav) = self.nav.as_mut() else {
+            return false;
+        };
+        let edges = (nav.route.iter()).map(|[from, to]| net.edges_between(*from, *to).next());
+        let Some(path) = edges.collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        nav.path = path;
+        let Some(way) = self.walk(net) else {
+            return false;
+        };
+        self.reserved.retain(|p| {
+            net.signal_side(*p)
+                .is_some_and(|s| way.signals.contains(&s))
+        });
+        if let Some(nav) = self.nav.as_mut() {
+            nav.distance = way.distance;
+            nav.path = way.path;
+        }
+        true
+    }
+
+    /// Takes back those of `held` whose signal is still on the way to its station.
+    pub(super) fn hold_on_route(&mut self, net: &Network, held: Vec<Place>) {
+        if held.is_empty() {
+            return;
+        }
+        let ahead = self.walk(net).map_or_else(Vec::new, |w| w.signals);
         self.reserved = held;
         self.reserved
             .retain(|p| net.signal_side(*p).is_some_and(|s| ahead.contains(&s)));
@@ -654,10 +720,39 @@ impl Train {
             distance: found.distance.abs(),
             started_at,
             path: found.path,
+            route: Vec::new(),
             behind: found.behind,
             signal: None,
+            cross: false,
+            at_signal: false,
             ticks_waiting: 0,
         });
+    }
+}
+
+impl TrainOnTrack {
+    /// It may look for its way again after its next move ([`Railway::reroute`]).
+    fn may_reroute(&self) -> bool {
+        let near = |n: &Nav| {
+            let past = n.distance % 100.0 - 20.0;
+            n.distance > 100.0 && past > 0.0 && past <= self.train.speed.abs() + 1.0
+                || n.cross && n.ticks_waiting % 100 == 49
+        };
+        !self.runtime.paused
+            && self.train.reserved.is_empty()
+            && self.train.nav.as_ref().is_some_and(near)
+    }
+
+    /// Whether the stations of its package instruction must be found before this tick.
+    pub fn packages_wanted(&self, cond_known: impl Fn(&str) -> bool) -> bool {
+        self.schedule.as_ref().is_some_and(|s| {
+            let on_the_way = || {
+                self.may_reroute()
+                    && (s.entries.get(self.runtime.current))
+                        .is_some_and(|e| e.instruction.packages() && e.runnable_with(&cond_known))
+            };
+            self.runtime.packages_wanted_with(s, &cond_known) || on_the_way()
+        })
     }
 }
 
@@ -667,6 +762,68 @@ impl Railway {
     pub fn navigate(&mut self, i: usize, targets: &[usize]) -> bool {
         let paused = self.trains[i].runtime.paused;
         self.navigate_by(i, targets, false, paused)
+    }
+
+    /// `updateNavigationTarget`: after a move of train `i`, which had a distance to go and had waited
+    /// `before`, its schedule looks for the way again every 100 blocks (120, 220 and so on before its
+    /// station) and once it has waited 50 ticks at a cross signal: another station of its entry's may
+    /// be the better one now, or another way. Where it stands it keeps its turn ([`Railway::turns`]),
+    /// which Create's gives up. Not while it holds sections past a cross signal, nor
+    /// one driven by hand. With no way found it goes on.
+    pub(super) fn reroute(
+        &mut self,
+        i: usize,
+        before: Option<(f64, i32)>,
+        probes: &Probes,
+        cond_known: impl Fn(&str) -> bool,
+    ) {
+        let t = &mut self.trains[i];
+        let (Some((was, waited)), Some(nav)) = (before, &t.train.nav) else {
+            return;
+        };
+        let due = was > 100.0 && was % 100.0 > 20.0 && nav.distance % 100.0 <= 20.0
+            || nav.cross && nav.ticks_waiting != waited && nav.ticks_waiting % 100 == 50;
+        if !due || !t.train.reserved.is_empty() || t.runtime.paused {
+            return;
+        }
+        let Some(schedule) = t.schedule.take() else {
+            return;
+        };
+        let packages =
+            (schedule.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.packages());
+        let order = if packages && probes.packages.is_none() {
+            Order::Nothing
+        } else {
+            let conductor = t.has_conductor(true) || t.has_conductor(false);
+            (t.runtime).start_current_with(&schedule, conductor, probes, cond_known)
+        };
+        t.schedule = Some(schedule);
+        let targets = match order {
+            Order::Navigate(filter) => self.matching(&filter),
+            Order::NavigateTo(stations) => self.open_stations(&stations),
+            Order::Throttle(p) => {
+                self.trains[i].train.set_throttle(p);
+                return;
+            }
+            Order::Nothing => return,
+        };
+        // At a platform it waits for a signal further off (`preDepartureLookAhead`).
+        let t = &self.trains[i].train;
+        let waits = |n: &Nav| n.at_signal || n.signal.is_some() && t.speed == 0.0;
+        let stood = t.nav.as_ref().map(|n| (n.behind, waits(n)));
+        if !self.navigate(i, &targets) {
+            self.trains[i].runtime.no_path();
+        } else if let Some(nav) = &mut self.trains[i].train.nav {
+            nav.at_signal = stood == Some((nav.behind, true));
+        }
+    }
+
+    /// Those of `stations` on the graph that are not in assembly mode.
+    pub(super) fn open_stations(&self, stations: &[Place]) -> Vec<usize> {
+        (stations.iter())
+            .filter(|p| !self.assembling.contains_key(*p))
+            .filter_map(|p| self.station_index(*p))
+            .collect()
     }
 
     /// `enterAssemblyMode`: the station at `pos` is no destination now. Trains on their way to it
@@ -692,10 +849,7 @@ impl Railway {
             };
             let targets: Vec<usize> = match order {
                 Order::Navigate(filter) => self.matching(&filter),
-                Order::NavigateTo(stations) => (stations.iter())
-                    .filter(|p| !self.assembling.contains_key(*p))
-                    .filter_map(|p| self.station_index(*p))
-                    .collect(),
+                Order::NavigateTo(stations) => self.open_stations(&stations),
                 Order::Nothing | Order::Throttle(_) => Vec::new(),
             };
             if !self.navigate(i, &targets) {
@@ -727,13 +881,7 @@ impl Railway {
         let me = t.id;
         // Other trains weigh on the edges their ends stand on.
         let mut penalties: HashMap<usize, i32> = HashMap::new();
-        // `GlobalStation.getPresentTrain` of each station.
-        let present: HashMap<Place, u32> = self
-            .net
-            .stations
-            .iter()
-            .filter_map(|(p, _)| Some((*p, self.present_train(*p)?.id)))
-            .collect();
+        let present = self.present_trains();
         if !nearest {
             for t in &self.trains {
                 if t.id == me || !t.train.bound {

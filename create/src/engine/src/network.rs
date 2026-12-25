@@ -1036,6 +1036,15 @@ impl Network {
         }
     }
 
+    /// The edges from the node at `from` to the one at `to`.
+    pub fn edges_between(&self, from: NodeKey, to: NodeKey) -> impl Iterator<Item = usize> {
+        let ends = self.nodes.get(&from).zip(self.nodes.get(&to));
+        ends.into_iter().flat_map(move |(&a, &b)| {
+            let out = self.graph.out[a].iter().copied();
+            out.filter(move |&e| self.graph.edges[e].to == b)
+        })
+    }
+
     /// The boundary the signal block at `pos` stands on, and its side; None off the graph.
     pub fn signal_side(&self, pos: Place) -> Option<(usize, usize)> {
         self.signal_sides.get(&pos).copied()
