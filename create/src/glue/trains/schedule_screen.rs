@@ -16,21 +16,24 @@
 //! (`create_engine::ghost_menu::Edited`). A screen closed before that still sends its schedule at
 //! once, ahead of whatever the player does next, and the server puts in the stacks it answered.
 
-use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, tooltip, tr};
+use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, put_str, tooltip, tr};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::world::with_world;
+use crate::platform::client::widgets::EditKey;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult, ItemPart,
     ItemStack, MenuPart, PlayerRef, Registrar, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ScreenView, ServerHost, Tag, Text, UseItemEvent,
+    ScreenView, ServerHost, Tag, Text, TextEdit, UseItemEvent,
 };
 use create_engine::ghost_menu::{Confirm, Edited};
 use create_engine::schedule::{
-    Condition, Entry, Instruction, Op, Part, RawKind, Schedule, Stack, TimeUnit,
+    Condition, Entry, Instruction, KnownStation, Op, Part, RawKind, Schedule, Stack, TimeUnit,
+    suggested_stations, viable_stations,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -113,14 +116,35 @@ fn put_schedule(out: &mut Vec<u8>, schedule: Tag) {
     put_bytes(out, &schedule.to_network_bytes().unwrap_or_default());
 }
 
-/// What the screen opens with: the hotbar slot and the schedule, its big items cut
-/// (`names::sent`).
-fn encode_opening(slot: u8, s: &Schedule) -> Vec<u8> {
+/// What the screen opens with: the hotbar slot, the schedule, its big items cut (`names::sent`),
+/// and the stations its editor offers.
+fn encode_opening(slot: u8, s: &Schedule, stations: &[KnownStation]) -> Vec<u8> {
     let mut out = vec![slot];
     let mut tag = Tag::Compound(super::saved::schedule_to_nbt(s));
     names::send_items(&mut tag);
     put_schedule(&mut out, tag);
+    put_i32(&mut out, stations.len() as i32);
+    for k in stations {
+        put_str(&mut out, &k.name);
+        put_i32(&mut out, k.distance);
+        put_i32(&mut out, k.network as i32);
+    }
     out
+}
+
+fn decode_opening(data: &[u8]) -> Option<(u8, Schedule, Vec<KnownStation>)> {
+    let mut r = Reader(data);
+    let slot = r.u8()?;
+    let schedule = read_schedule(&mut r, &mut Sender::Server)?;
+    let mut stations = Vec::new();
+    for _ in 0..r.i32()? {
+        stations.push(KnownStation {
+            name: r.str()?,
+            distance: r.i32()?,
+            network: r.i32()? as u32,
+        });
+    }
+    Some((slot, schedule, stations))
 }
 
 /// Whose message is read: the server's, its cut items shown as they are, or a client's, whose cut
@@ -310,6 +334,9 @@ fn decode_ghosts(host: &dyn Host, data: &[u8]) -> Option<(Vec<Option<ItemStack>>
 // ---------------------------------------------------------------------------------------------
 // Server
 
+/// The nearest stations sent to the screen, at most.
+const STATIONS_SENT: usize = 2000;
+
 struct ScheduleItem;
 
 #[crate::platform::sunrise_part]
@@ -328,11 +355,21 @@ impl ItemPart for ScheduleItem {
         }
         let slot = player.selected_slot(&*host).unwrap_or(0) as u8;
         let schedule = schedule_of(event.stack).unwrap_or_default();
+        let from = player.entity().position(&*host).unwrap_or_default();
+        let mut stations = with_world(|w| {
+            if w.ensure_railway() {
+                super::railway_data::mark_unsaved();
+            }
+            w.railway.known_stations(from)
+        })
+        .unwrap_or_default();
+        stations.sort_by_key(|k| k.distance);
+        stations.truncate(STATIONS_SENT);
         crate::glue::items::filters::open_schedule(
             host,
             player,
             MENU,
-            encode_opening(slot, &schedule),
+            encode_opening(slot, &schedule, &stations),
         );
         Some(InteractionResult::SuccessServer)
     }
@@ -379,28 +416,6 @@ pub(super) fn player_logged_out(player: u128) {
 /// The world closed.
 pub(super) fn forget() {
     ANSWERED.with_borrow_mut(HashMap::clear);
-}
-
-/// Validates a client's proposed schedule edit against the schedule currently in that slot:
-/// every proposed unknown part must match one current part as a compound (never forged,
-/// mutated or duplicated), and any current part missing from the proposal must be listed in
-/// `removed` (a deliberate removal), never dropped silently.
-pub(crate) fn validate_edit(current: &Schedule, proposed: &Schedule, removed: &[Part]) -> bool {
-    use crate::glue::trains::saved::same_part;
-    let mut missing: Vec<&Part> = current.addon_parts().collect();
-    for p in proposed.addon_parts() {
-        let Some(i) = missing.iter().position(|q| same_part(q, p)) else {
-            return false;
-        };
-        missing.remove(i);
-    }
-    for p in removed {
-        let Some(i) = missing.iter().position(|q| same_part(q, p)) else {
-            return false;
-        };
-        missing.remove(i);
-    }
-    missing.is_empty()
 }
 
 /// `ScheduleEditPacket`: validates lossless unknown-part preservation (with explicit deliberate
@@ -465,7 +480,9 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         schedule.set_items(u.place, &stacks);
     }
     let current = schedule_of(&stack).unwrap_or_default();
-    if !validate_edit(&current, &schedule, &removed) {
+    if !current.may_become(&schedule, &removed, super::saved::part_read) {
+        let line = Text::translate(crate::glue::lang::SCHEDULE_NOT_CHANGED, Vec::new());
+        let _ = player.tell(host, line);
         return;
     }
     schedule.saved_progress = if schedule.entries.is_empty() {
@@ -481,6 +498,9 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
 
 // ---------------------------------------------------------------------------------------------
 // Client
+
+/// The longest text a part takes.
+const TEXT_MAX: usize = 256;
 
 /// What the editor edits (`IScheduleInput`).
 #[derive(Clone, Debug, PartialEq)]
@@ -517,11 +537,197 @@ struct Editing {
     allow_delete: bool,
     /// The text box has the focus.
     typing: bool,
+    text: TextEdit,
+    /// The stations a stop can go to (`getViableStations`), and what of them is offered.
+    viable: Vec<String>,
+    offer: Offer,
     ghosts: Edited<Stack>,
+}
+
+/// `CommandSuggestions.SuggestionsList`: the row picked, the first one shown, and whether Escape
+/// put it away, for the text it is offered for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Offer {
+    typed: String,
+    picked: usize,
+    first: usize,
+    hidden: bool,
+}
+
+/// The rows shown at once.
+const OFFERED: usize = 7;
+
+impl Offer {
+    /// `SuggestionsList.cycle`: the pick, round the ends, and into sight.
+    fn cycle(&mut self, count: usize, up: bool) {
+        self.picked = (self.picked + if up { count - 1 } else { 1 }) % count;
+        self.first = self
+            .first
+            .clamp((self.picked + 1).saturating_sub(OFFERED), self.picked);
+    }
+}
+
+/// What the text box holds: a text, or a number typed in.
+fn box_text(f: &Field) -> String {
+    let mut f = f.clone();
+    match text_mut(&mut f) {
+        Some(t) => t.clone(),
+        None => digits_mut(&mut f).map_or_else(String::new, |n| n.to_string()),
+    }
+}
+
+/// `EditBox.setFilter`: three `*` at most in a station's or an address's filter, and a whole number
+/// in a threshold.
+fn text_allowed(f: &Field, text: &str) -> bool {
+    match f {
+        Field::Instruction(Instruction::Destination(_) | Instruction::FetchPackages(_)) => {
+            text.matches('*').count() <= 3
+        }
+        Field::Condition(_) => text.is_empty() || text.parse::<i32>().is_ok(),
+        Field::Instruction(_) => true,
+    }
+}
+
+impl Editing {
+    /// The text box of the part's kind, filled in (`initEditorSubWidgets`).
+    fn fill_box(&mut self, schedule: &Schedule, stations: &[KnownStation]) {
+        self.typing = false;
+        self.text = TextEdit::new(TEXT_MAX);
+        self.text.set_value(&box_text(&self.field));
+        self.offer = Offer::default();
+        self.viable = match (&self.field, self.target) {
+            (Field::Instruction(Instruction::Destination(_)), Target::Instruction(i)) => {
+                viable_stations(schedule, Some(i), stations)
+            }
+            (Field::Instruction(Instruction::Destination(_)), _) => {
+                viable_stations(schedule, None, stations)
+            }
+            _ => Vec::new(),
+        };
+    }
+
+    /// `change` made to the text box, unless its filter refuses what it leaves.
+    fn edit(&mut self, change: impl FnOnce(&mut TextEdit)) {
+        let mut text = self.text.clone();
+        change(&mut text);
+        if text.value != self.text.value && !text_allowed(&self.field, &text.value) {
+            return;
+        }
+        let changed = text.value != self.text.value;
+        self.text = text;
+        if changed {
+            self.offer_again();
+        }
+        if let Some(t) = text_mut(&mut self.field) {
+            t.clone_from(&self.text.value);
+        } else if let Some(n) = digits_mut(&mut self.field) {
+            *n = self.text.value.parse().unwrap_or(0);
+        }
+    }
+
+    /// `updateCommandInfo`.
+    fn offer_again(&mut self) {
+        let typed = self.typed();
+        if typed != self.offer.typed {
+            self.offer = Offer {
+                typed,
+                ..Default::default()
+            };
+        }
+    }
+
+    /// The text before the cursor without what is selected (`updateCommandInfo`).
+    fn typed(&self) -> String {
+        let before: String = self.text.value.chars().take(self.text.cursor).collect();
+        let selected = self.text.selected_text();
+        if selected.trim().is_empty() {
+            before
+        } else {
+            before.replace(&selected, "")
+        }
+    }
+
+    /// The stations offered under the text box now.
+    fn offered(&self) -> Vec<&str> {
+        if !self.typing || self.offer.hidden {
+            return Vec::new();
+        }
+        suggested_stations(&self.viable, &self.offer.typed)
+    }
+
+    /// `useSuggestion`: station `row` becomes the text.
+    fn take_offered(&mut self, row: usize) {
+        if let Some(name) = self.offered().get(row).map(|s| (*s).to_owned()) {
+            self.edit(|t| t.set_value(&name));
+        }
+    }
+
+    /// `EditBox.keyPressed` and the suggestions' keys before it.
+    fn key(&mut self, host: &dyn ClientHost, key: &str, modifiers: u32) -> bool {
+        let count = self.offered().len();
+        if count > 0 {
+            match key {
+                "key.keyboard.up" => self.offer.cycle(count, true),
+                "key.keyboard.down" => self.offer.cycle(count, false),
+                "key.keyboard.tab" => self.take_offered(self.offer.picked),
+                "key.keyboard.escape" => self.offer.hidden = true,
+                _ => return self.edit_key(host, key, modifiers),
+            }
+            return true;
+        }
+        if key == "key.keyboard.tab" {
+            self.offer.hidden = false;
+        }
+        self.edit_key(host, key, modifiers)
+    }
+
+    fn edit_key(&mut self, host: &dyn ClientHost, key: &str, modifiers: u32) -> bool {
+        let [shift, ctrl] = [1, 2].map(|bit| modifiers & bit != 0);
+        let key = match key {
+            "key.keyboard.backspace" => EditKey::Backspace,
+            "key.keyboard.delete" => EditKey::Delete,
+            "key.keyboard.left" => EditKey::Left,
+            "key.keyboard.right" => EditKey::Right,
+            "key.keyboard.home" => EditKey::Home,
+            "key.keyboard.end" => EditKey::End,
+            "key.keyboard.a" if ctrl && !shift => EditKey::SelectAll,
+            "key.keyboard.c" | "key.keyboard.x" if ctrl && !shift => {
+                host.set_clipboard_text(&self.text.selected_text());
+                if key == "key.keyboard.x" {
+                    self.edit(|t| t.insert_text(""));
+                }
+                return true;
+            }
+            "key.keyboard.v" if ctrl && !shift => {
+                let text = host.clipboard_text().unwrap_or_default();
+                self.edit(|t| t.insert_text(&text));
+                return true;
+            }
+            _ => return false,
+        };
+        self.edit(|t| {
+            t.key(key, ctrl, shift);
+        });
+        true
+    }
+}
+
+/// The characters of `text` a box `room` wide shows, its cursor among them.
+fn shown_part(width: &dyn Fn(&str) -> f32, text: &TextEdit, room: f32) -> std::ops::Range<usize> {
+    let chars: Vec<char> = text.value.chars().collect();
+    let wide = |a: usize, b: usize| width(&chars[a..b].iter().collect::<String>());
+    let cursor = text.cursor.min(chars.len());
+    let start = (0..cursor).find(|&a| wide(a, cursor) <= room);
+    let start = start.unwrap_or(cursor);
+    let end = (cursor..=chars.len())
+        .rev()
+        .find(|&b| wide(start, b) <= room);
+    start..end.unwrap_or(cursor)
 }
 
 struct Open {
     schedule: Schedule,
+    stations: Vec<KnownStation>,
     slot: u8,
     removed: Vec<Part>,
     scroll: f32,
@@ -557,13 +763,11 @@ pub(crate) fn open_screen(
     if open.menu != MENU {
         return None;
     }
-    let (slot, schedule, removed, unanswered) = decode(open.extra, Sender::Server)?;
-    if !removed.is_empty() || unanswered.is_some() {
-        return None;
-    }
+    let (slot, schedule, stations) = decode_opening(open.extra)?;
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
             schedule,
+            stations,
             slot,
             removed: Vec::new(),
             scroll: 0.0,
@@ -1040,7 +1244,8 @@ fn screen_draw(
     });
 }
 
-/// The tooltips of the background pass, over the slots. The editor's replace the schedule's.
+/// The tooltips of the background pass, over the slots, and the stations offered over them. The
+/// editor's tooltips replace the schedule's.
 pub fn screen_render_post(_host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
     if !ours(event.screen.menu) {
         return;
@@ -1053,10 +1258,11 @@ pub fn screen_render_post(_host: &dyn ClientHost, event: &mut ScreenRenderPostEv
         };
         let editor_tips = std::mem::take(&mut o.editor_tips);
         let tips = std::mem::take(&mut o.tips);
-        if o.editing.is_some() {
+        if let Some(ed) = &o.editing {
             if !editor_tips.is_empty() {
                 let _ = draw.gui_tooltip(&editor_tips, mouse);
             }
+            draw_offered(draw, ed, corner(o.size));
         } else if !tips.is_empty() {
             tooltip(draw, &tips, mouse);
         }
@@ -1530,7 +1736,7 @@ fn action(
             if row >= 0 && (row as usize) < g.len() {
                 let row = row as usize;
                 let c = &g[row];
-                let can_remove = g.len() > 1 || e.conditions.len() > 1;
+                let can_remove = e.can_remove_condition(j);
                 if let Some(p) = c.addon() {
                     let mut lines = unknown_reason(host, p);
                     if can_remove {
@@ -1784,9 +1990,9 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
                     (Field::Instruction(s.entries[i].instruction.clone()), false)
                 }
                 Target::Condition { entry, col, row } => {
-                    let groups = &s.entries[entry].conditions;
-                    let can_remove = groups[col].len() > 1 || groups.len() > 1;
-                    (Field::Condition(groups[col][row].clone()), can_remove)
+                    let e = &s.entries[entry];
+                    let can_remove = e.can_remove_condition(col);
+                    (Field::Condition(e.conditions[col][row].clone()), can_remove)
                 }
                 Target::AppendCondition { .. } | Target::NewGroup { .. } => (
                     Field::Condition(Condition::of("delay").unwrap_or(Condition::Powered)),
@@ -1804,13 +2010,18 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
             let stacks = ghosts.map(|g| held_bytes(host, g.as_ref()));
             // At once: a click may come before the next frame.
             place_slots(host, Some(slots_of(&field)));
-            o.editing = Some(Editing {
+            let mut editing = Editing {
                 field,
                 target,
                 allow_delete,
                 typing: false,
+                text: TextEdit::default(),
+                viable: Vec::new(),
+                offer: Offer::default(),
                 ghosts: Edited::new(number, stacks.to_vec()),
-            });
+            };
+            editing.fill_box(&o.schedule, &o.stations);
+            o.editing = Some(editing);
         }
     }
     let n = o.schedule.entries.len();
@@ -1894,6 +2105,11 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) -> Option<[usize; 3]> {
         (Target::Instruction(n), Field::Instruction(i)) if confirmed => {
             if let Some(e) = s.entries.get_mut(n) {
                 e.instruction = i;
+                // A station without conditions would be waited at for ever.
+                if e.instruction.supports_conditions() && e.conditions.is_empty() {
+                    let delay = Condition::of("delay").unwrap_or(Condition::Powered);
+                    e.conditions.push(vec![delay]);
+                }
             }
         }
         (Target::Condition { entry, col, row }, Field::Condition(c)) => {
@@ -2360,22 +2576,9 @@ fn draw_editor(
         let label_at = [r[0] + 5.0, top + 92.0];
         match input {
             Input::Text => {
-                let mut t = match &ed.field {
-                    Field::Instruction(
-                        Instruction::Destination(t)
-                        | Instruction::Rename(t)
-                        | Instruction::FetchPackages(t),
-                    ) => t.clone(),
-                    _ => String::new(),
-                };
-                if ed.typing && (millis() / 300).is_multiple_of(2) {
-                    t.push('_');
-                }
-                while draw.text_width(&t) > w - 9.0 && !t.is_empty() {
-                    t.remove(0);
-                }
-                draw.text(&t, label_at, 0xFFFF_FFFF, true);
-                if inside(r, mouse) {
+                draw_box(draw, ed, label_at, w - 9.0);
+                // Over the icon (`getSecondLineTooltip`).
+                if inside([left + 54.0, top + 88.0, 18.0, 18.0], mouse) {
                     let base = match ed.field {
                         Field::Instruction(Instruction::Rename(_)) => {
                             "create.schedule.instruction.name_edit_box"
@@ -2421,13 +2624,7 @@ fn draw_editor(
                     tips.push(Text::translate(key, Vec::new()));
                 }
             }
-            Input::Digits => {
-                let mut t = value(&ed.field, k).to_string();
-                if ed.typing && (millis() / 300).is_multiple_of(2) {
-                    t.push('_');
-                }
-                draw.text(&t, label_at, 0xFFFF_FFFF, true);
-            }
+            Input::Digits => draw_box(draw, ed, label_at, w - 9.0),
             Input::Select(options) => {
                 let v = value(&ed.field, k).clamp(0, options.len() as i32 - 1) as usize;
                 // The operator shows its sign (`format`: " >").
@@ -2478,6 +2675,93 @@ fn draw_editor(
     draw_slots(host, draw, o);
 }
 
+/// The text box's text at `at`, `room` wide, with its cursor, its selection and the rest of the
+/// station offered (`EditBox.renderWidget`).
+fn draw_box(draw: &mut dyn DrawContext, ed: &Editing, at: [f32; 2], room: f32) {
+    let shown = shown_part(&|s| draw.text_width(s), &ed.text, room);
+    let part = |a: usize, b: usize| -> String {
+        let (a, b) = (a.max(shown.start), b.min(shown.end));
+        let text = ed.text.value.chars();
+        text.skip(a).take(b.saturating_sub(a)).collect()
+    };
+    let (from, to) = ed.text.selected();
+    let x = |draw: &dyn DrawContext, i: usize| at[0] + draw.text_width(&part(0, i));
+    let (left, right) = (x(draw, from), x(draw, to));
+    if ed.typing && right > left {
+        draw.fill([left, at[1] - 1.0, right - left, 10.0], 0xFF00_00FF);
+    }
+    draw.text(&part(0, usize::MAX), at, 0xFFFF_FFFF, true);
+    let cursor = x(draw, ed.text.cursor);
+    let at_end = ed.text.cursor >= ed.text.value.chars().count();
+    if at_end
+        && let Some(name) = ed.offered().get(ed.offer.picked)
+        && let Some(rest) = name.strip_prefix(ed.text.value.as_str())
+    {
+        draw.text(rest, [cursor, at[1]], 0xFF80_8080, true);
+    }
+    if ed.typing && (millis() / 300).is_multiple_of(2) {
+        if at_end {
+            draw.text("_", [cursor, at[1]], 0xFFFF_FFFF, true);
+        } else {
+            draw.fill([cursor, at[1] - 1.0, 1.0, 10.0], 0xFFD0_D0D0);
+        }
+    }
+}
+
+/// Where the stations offered are listed (`DestinationSuggestions.showSuggestions`): the list's
+/// corner and size.
+fn offered_rect(names: &[&str], width: &dyn Fn(&str) -> f32, [left, top]: [f32; 2]) -> [f32; 4] {
+    let w = names.iter().map(|s| width(s)).fold(0.0, f32::max);
+    let start = left + 82.0;
+    let x = (start + 112.0 - w).min(start).max(0.0);
+    let rows = names.len().min(OFFERED) as f32;
+    [x - 1.0, top + 105.0, w + 1.0, rows * 12.0]
+}
+
+/// `SuggestionsList.render`, dots where the list goes on.
+fn draw_offered(draw: &mut dyn DrawContext, ed: &Editing, (left, top): (f32, f32)) {
+    let names = ed.offered();
+    if names.is_empty() {
+        return;
+    }
+    let r = offered_rect(&names, &|s| draw.text_width(s), [left, top]);
+    draw.fill(r, 0xEE30_3030);
+    let shown = names.iter().enumerate().skip(ed.offer.first).take(OFFERED);
+    for (row, (i, name)) in shown.enumerate() {
+        let color = if i == ed.offer.picked {
+            0xFFFF_FF00
+        } else {
+            0xFFAA_AAAA
+        };
+        let at = [r[0] + 1.0, r[1] + 2.0 + 12.0 * row as f32];
+        draw.text(name, at, color, true);
+    }
+    let (above, below) = (ed.offer.first > 0, names.len() > ed.offer.first + OFFERED);
+    if !above && !below {
+        return;
+    }
+    for (y, more) in [(r[1] - 1.0, above), (r[1] + r[3], below)] {
+        draw.fill([r[0], y, r[2], 1.0], 0xEE30_3030);
+        for x in (0..r[2] as i32).step_by(2).filter(|_| more) {
+            draw.fill([r[0] + x as f32, y, 1.0, 1.0], 0xFFFF_FFFF);
+        }
+    }
+}
+
+/// The row of the stations offered under `mouse`.
+fn offered_row(host: &dyn ClientHost, o: &Open, mouse: [f32; 2]) -> Option<usize> {
+    let ed = o.editing.as_ref()?;
+    let names = ed.offered();
+    let (left, top) = corner(o.size);
+    let r = offered_rect(&names, &|s| text_width(host, s), [left, top]);
+    let row = ((mouse[1] - r[1]) / 12.0) as usize;
+    (!names.is_empty() && inside(r, mouse)).then_some(ed.offer.first + row)
+}
+
+fn text_width(host: &dyn ClientHost, s: &str) -> f32 {
+    host.text_width(&Text::literal(s)) as f32
+}
+
 /// A step of the editor's input under `mouse`; true when one took it.
 fn step_editor(host: &dyn ClientHost, o: &mut Open, mouse: [f32; 2], up: bool) -> bool {
     let (left, top) = corner(o.size);
@@ -2494,7 +2778,7 @@ fn step_editor(host: &dyn ClientHost, o: &mut Open, mouse: [f32; 2], up: bool) -
         };
         if next != i {
             ed.field = with_type(&ed.field, next);
-            ed.typing = false;
+            ed.fill_box(&o.schedule, &o.stations);
             place_slots(host, Some(slots_of(&ed.field)));
         }
         return true;
@@ -2537,6 +2821,17 @@ pub fn screen_mouse_scrolled(
         let Some(o) = o.as_mut() else {
             return false;
         };
+        if offered_row(host, o, mouse).is_some()
+            && let Some(ed) = o.editing.as_mut()
+        {
+            let last = ed.offered().len().saturating_sub(OFFERED);
+            ed.offer.first = if up {
+                ed.offer.first.saturating_sub(1)
+            } else {
+                (ed.offer.first + 1).min(last)
+            };
+            return false;
+        }
         if o.editing.is_some() {
             return step_editor(host, o, mouse, up);
         }
@@ -2610,6 +2905,14 @@ pub fn screen_mouse_pressed(
     if waiting() {
         return Flow::Cancel;
     }
+    let offered = OPEN.with_borrow_mut(|o| {
+        let row = offered_row(host, o.as_ref()?, mouse)?;
+        o.as_mut()?.editing.as_mut()?.take_offered(row);
+        Some(())
+    });
+    if offered.is_some() {
+        return Flow::Cancel;
+    }
     if on_slot && button <= 1 {
         menu_clicked();
         return Flow::Continue;
@@ -2641,7 +2944,23 @@ pub fn screen_mouse_pressed(
                 .into_iter()
                 .find(|(_, _, i)| matches!(i, Input::Text | Input::Digits))
                 .map(|(x, w, _)| at(input_rect(x, w), left, top));
-            ed.typing = text_at.is_some_and(|r| inside(r, mouse));
+            let clicked = text_at.filter(|r| inside(*r, mouse));
+            let typed_before = std::mem::replace(&mut ed.typing, clicked.is_some());
+            if let Some(r) = clicked {
+                let wide = |s: &str| text_width(host, s);
+                let shown = shown_part(&wide, &ed.text, r[2] - 9.0);
+                let chars: Vec<char> = ed.text.value.chars().collect();
+                let to = |i: &usize| {
+                    let text: String = chars[shown.start..*i].iter().collect();
+                    wide(&text) <= mouse[0] - r[0] - 5.0
+                };
+                let cursor = shown.clone().skip(1).chain([shown.end]).rfind(to);
+                let cursor = cursor.unwrap_or(shown.start);
+                ed.edit(|t| t.set_cursor(cursor, event.modifiers & 1 != 0));
+                if !typed_before {
+                    ed.offer_again();
+                }
+            }
             if !ed.typing && step_editor(host, o, mouse, false) {
                 click_sound(host);
             }
@@ -2716,20 +3035,14 @@ pub fn screen_key_pressed(host: &dyn ClientHost, event: &mut ScreenKeyPressedPre
     let Some(Some(typing)) = editing else {
         return Flow::Continue;
     };
+    let used = OPEN.with_borrow_mut(|o| {
+        let ed = o.as_mut().and_then(|o| o.editing.as_mut());
+        ed.is_some_and(|e| typing && e.key(host, event.key, event.modifiers))
+    });
+    if used {
+        return Flow::Cancel;
+    }
     match event.key {
-        "key.keyboard.backspace" if typing => {
-            OPEN.with_borrow_mut(|o| {
-                let Some(e) = o.as_mut().and_then(|o| o.editing.as_mut()) else {
-                    return;
-                };
-                if let Some(t) = text_mut(&mut e.field) {
-                    t.pop();
-                } else if let Some(n) = digits_mut(&mut e.field) {
-                    *n /= 10;
-                }
-            });
-            Flow::Cancel
-        }
         "key.keyboard.enter" | "key.keyboard.keypad.enter" if typing => {
             // `hitEnter`: the editor closes, confirmed.
             OPEN.with_borrow_mut(|o| {
@@ -2760,20 +3073,8 @@ pub fn screen_char_typed(_host: &dyn ClientHost, event: &mut ScreenCharTypedPreE
         if !e.typing || e.ghosts.waiting() {
             return;
         }
-        // A package retrieval's filter takes three `*` at most (`modifyEditBox`).
-        let fetch = matches!(e.field, Field::Instruction(Instruction::FetchPackages(_)));
-        if let Some(t) = text_mut(&mut e.field) {
-            if super::gui::allowed(c)
-                && t.chars().count() < 256
-                && !(fetch && c == '*' && t.matches('*').count() >= 3)
-            {
-                t.push(c);
-            }
-        } else if let Some(n) = digits_mut(&mut e.field)
-            && let Some(d) = c.to_digit(10)
-            && *n < 100_000_000
-        {
-            *n = *n * 10 + d as i32;
+        if super::gui::allowed(c) {
+            e.edit(|t| t.insert_text(c.encode_utf8(&mut [0; 4])));
         }
     });
     Flow::Cancel
@@ -2863,10 +3164,10 @@ mod tests {
         let nbt = crate::glue::trains::saved::schedule_to_nbt(&s);
         assert_eq!(crate::glue::trains::saved::schedule_from_nbt(&nbt), s);
 
-        let opening = encode_opening(3, &s);
+        let opening = encode_opening(3, &s, &[]);
         assert!(opening.len() < 1 << 16, "{}", opening.len());
-        let (slot, shown, removed, _) = decode(&opening, Sender::Server).unwrap();
-        let sent = encode(slot, &shown, &removed, None);
+        let (slot, shown, _) = decode_opening(&opening).unwrap();
+        let sent = encode(slot, &shown, &[], None);
         let client = || Sender::Client(names::WHOLE_BYTES);
         assert_eq!(decode(&sent, client()), Some((3, s, Vec::new(), None)));
         assert_eq!(decode(&sent, Sender::Client(1000)), None);
@@ -2897,7 +3198,10 @@ mod tests {
 
     #[test]
     fn unknown_parts_round_trip_on_items_wire_and_validate_lossless_edits() {
-        use crate::glue::trains::saved::{compound_to_bytes, same_part};
+        use crate::glue::trains::saved::{compound_to_bytes, part_read};
+        let validate_edit = |current: &Schedule, edited: &Schedule, removed: &[Part]| {
+            current.may_become(edited, removed, part_read)
+        };
         let inst_data = compound_to_bytes(&Compound::from([(
             "route".into(),
             Tag::String("north".into()),
@@ -2993,6 +3297,12 @@ mod tests {
         });
         assert!(!validate_edit(&original, &forged, &[]));
 
+        // An unknown condition does not turn into an instruction, nor one into the other's place.
+        let mut swapped = original.clone();
+        swapped.entries[1].instruction = Instruction::Addon(addon_cond.clone());
+        swapped.entries[0].conditions[1] = vec![Condition::Addon(addon_inst.clone())];
+        assert!(!validate_edit(&original, &swapped, &[]));
+
         // Comparing unknown parts uses the compound, so map key order doesn't matter.
         let a = Part::new(
             "railways:loaded",
@@ -3008,7 +3318,7 @@ mod tests {
                 ("a".into(), Tag::Int(1)),
             ])),
         );
-        assert!(same_part(&a, &b));
+        assert_eq!(part_read(&a), part_read(&b));
         let sa = Schedule {
             entries: vec![Entry {
                 instruction: Instruction::Addon(a),
@@ -3110,7 +3420,15 @@ mod tests {
                         cyclic: true,
                         saved_progress: 0,
                     };
+                    assert!(s.told.is_empty());
                     client_message(&mut s, player, &encode(0, &lossy, &[], None));
+                    let told = std::mem::take(&mut s.told);
+                    assert_eq!(told.len(), 1);
+                    let says = format!("{:?}", told[0]);
+                    assert!(
+                        says.contains(crate::glue::lang::SCHEDULE_NOT_CHANGED),
+                        "{says}"
+                    );
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
                     assert_eq!(schedule_of(&held), Some(expected.clone()));
 
@@ -3217,8 +3535,8 @@ mod tests {
                     cargo(stack_bytes(s, &big).unwrap())
                 );
                 // Opened again and confirmed: the slot has the whole one.
-                let opening = encode_opening(0, &held_schedule(s, player));
-                let (_, shown, ..) = decode(&opening, Sender::Server).unwrap();
+                let opening = encode_opening(0, &held_schedule(s, player), &[]);
+                let (_, shown, _) = decode_opening(&opening).unwrap();
                 put(s, player, s.stack("minecraft:diamond", 1));
                 client_message(s, player, &ghosts(filter_in(&shown)));
                 assert!(
@@ -3266,8 +3584,8 @@ mod tests {
             &names::testing::shulker(),
             |s, player| {
                 let before = held_schedule(s, player);
-                let opening = encode_opening(0, &before);
-                let (_, shown, ..) = decode(&opening, Sender::Server).unwrap();
+                let opening = encode_opening(0, &before, &[]);
+                let (_, shown, _) = decode_opening(&opening).unwrap();
                 names::testing::forget();
                 put(s, player, s.stack("minecraft:diamond", 1));
                 client_message(s, player, &ghosts(filter_in(&shown)));
@@ -3321,6 +3639,7 @@ mod tests {
     fn opened(schedule: Schedule) -> Open {
         Open {
             schedule,
+            stations: Vec::new(),
             slot: 0,
             removed: Vec::new(),
             scroll: 0.0,
@@ -3350,8 +3669,13 @@ mod tests {
             target,
             allow_delete: true,
             typing: false,
+            text: TextEdit::default(),
+            viable: Vec::new(),
+            offer: Offer::default(),
             ghosts: Edited::new(EDITS.get(), vec![stack, Stack::new()]),
         });
+        let (schedule, stations) = (&o.schedule, &o.stations);
+        o.editing.as_mut().unwrap().fill_box(schedule, stations);
     }
 
     const FIRST: Target = Target::Condition {
@@ -3597,9 +3921,19 @@ mod tests {
     /// A key and a letter pressed, the wheel turned and the button clicked on the open screen:
     /// whether the game's own handling is held back.
     fn key(s: &mut TestServer, key: &str) -> bool {
+        key_with(s, key, 0)
+    }
+    fn key_with(s: &mut TestServer, key: &str, mods: u32) -> bool {
         let mut cancelled = false;
         let view = view([0.0; 2]);
-        crate::platform::dispatch_screen_key_pressed_pre(s, &view, key, false, 0, &mut cancelled);
+        crate::platform::dispatch_screen_key_pressed_pre(
+            s,
+            &view,
+            key,
+            false,
+            mods,
+            &mut cancelled,
+        );
         cancelled
     }
     fn typed(s: &mut TestServer, c: char) {
@@ -3743,6 +4077,103 @@ mod tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn a_stop_is_typed_picked_from_the_stations_and_edited_anywhere() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::schedule_screen::tests::a_stop_is_typed_picked_from_the_stations_and_edited_anywhere",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let s = &mut s;
+                    let known = |name: &str, distance| KnownStation {
+                        name: name.into(),
+                        distance,
+                        network: 0,
+                    };
+                    let schedule = Schedule {
+                        entries: vec![Entry::station("Old", Vec::new())],
+                        ..Default::default()
+                    };
+                    let stations = [known("Mill", 40), known("Mine", 10), known("Yard", 5)];
+                    let sent = encode_opening(0, &schedule, &stations);
+                    let (_, schedule, stations) = decode_opening(&sent).unwrap();
+                    OPEN.with_borrow_mut(|o| {
+                        *o = Some(Open {
+                            stations,
+                            ..opened(schedule)
+                        })
+                    });
+                    with_open(|o| apply(&*s, o, Change::Edit(Target::Instruction(0))));
+                    let stop = || {
+                        OPEN.with_borrow(|o| {
+                            let ed = o.as_ref().unwrap().editing.as_ref().unwrap();
+                            let names: Vec<_> =
+                                ed.offered().into_iter().map(str::to_owned).collect();
+                            (box_text(&ed.field), names)
+                        })
+                    };
+                    let (ctrl, all) = (2, "key.keyboard.a");
+                    assert_eq!(stop(), ("Old".into(), vec![]));
+                    click(s, middle(input_rect(0.0, 121.0)));
+                    // Everything selected is typed over.
+                    assert!(key_with(s, all, ctrl));
+                    typed(s, 'm');
+                    assert_eq!(stop(), ("m".into(), vec!["Mine".into(), "Mill".into()]));
+                    key(s, "key.keyboard.down");
+                    assert!(key(s, "key.keyboard.tab"));
+                    assert_eq!(stop(), ("Mill".into(), vec![]));
+                    // In the middle of the text, and no fourth `*`.
+                    key(s, "key.keyboard.home");
+                    key(s, "key.keyboard.right");
+                    for c in "a****".chars() {
+                        typed(s, c);
+                    }
+                    assert_eq!(stop().0, "Ma***ill");
+                    key(s, "key.keyboard.delete");
+                    key(s, "key.keyboard.backspace");
+                    assert_eq!(stop().0, "Ma**ll");
+                    // Escape puts the list away, then is the screen's.
+                    key_with(s, all, ctrl);
+                    key(s, "key.keyboard.delete");
+                    assert_eq!(stop().1, ["Yard", "Mine", "Mill"]);
+                    assert!(key(s, "key.keyboard.escape"));
+                    assert_eq!(stop(), (String::new(), vec![]));
+                    assert!(!key(s, "key.keyboard.escape"));
+                    typed(s, 'Y');
+                    assert_eq!(stop().1, ["Yard"]);
+                    key(s, "key.keyboard.enter");
+                    with_open(|o| {
+                        let stop = Instruction::Destination("Y".into());
+                        assert_eq!(o.schedule.entries[0].instruction, stop);
+                    });
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_long_text_shows_the_part_with_the_cursor() {
+        let width = |s: &str| 6.0 * s.len() as f32;
+        let mut text = TextEdit::new(TEXT_MAX);
+        text.set_value("abcdefghij");
+        assert_eq!(shown_part(&width, &text, 30.0), 5..10);
+        text.set_cursor(0, false);
+        assert_eq!(shown_part(&width, &text, 30.0), 0..5);
+        assert_eq!(shown_part(&width, &text, 300.0), 0..10);
+    }
+
+    #[test]
+    fn the_offered_list_turns_round_and_keeps_the_pick_in_sight() {
+        let mut o = Offer::default();
+        o.cycle(9, true);
+        assert_eq!((o.picked, o.first), (8, 2));
+        o.cycle(9, false);
+        assert_eq!((o.picked, o.first), (0, 0));
+        (0..7).for_each(|_| o.cycle(9, false));
+        assert_eq!((o.picked, o.first), (7, 1));
     }
 
     #[test]

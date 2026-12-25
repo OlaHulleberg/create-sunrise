@@ -286,6 +286,7 @@ impl Train {
         };
         let mut moved = distance;
         let from_back = distance < 0.0;
+        let mut twice = false;
         let presence: &[Dimensional] = self.presence.get(c).map_or(&[][..], |v| v.as_slice());
         for first_bogey in [true, false] {
             if !first_bogey && !two {
@@ -351,11 +352,15 @@ impl Train {
                         {
                             return false;
                         }
+                        twice |= presence.len() > 1;
                         presence.len() > 1
                     },
                 );
                 blocked |= point.blocked;
             }
+        }
+        if twice {
+            self.status.double_portal();
         }
         self.update_anchors(g, c);
         (moved, blocked)

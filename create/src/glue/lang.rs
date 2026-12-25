@@ -20,6 +20,11 @@ pub(crate) const SCHEDULE_DUPLICATE_UNKNOWN: &str = "create.schedule.duplicate_u
 /// A paused schedule whose current entry cannot run.
 pub(crate) const SCHEDULE_CANNOT_RUN: &str = "create.schedule.cannot_run";
 
+/// The same, of a station's: taken off the train, it stays with the station.
+pub(crate) const SCHEDULE_CANNOT_RUN_AUTO: &str = "create.schedule.cannot_run_auto";
+/// A schedule edit refused for what it does to unknown data.
+pub(crate) const SCHEDULE_NOT_CHANGED: &str = "create.schedule.not_changed";
+
 /// A change refused because the server has no whole item for the cut one a client named
 /// (`names::whole`).
 pub(crate) const UNKNOWN_ITEM: &str = "create.gui.unknown_item";
@@ -66,6 +71,15 @@ pub(crate) fn install(host: &dyn ClientHost) {
                 "Schedule cannot run: unknown schedule data".to_owned(),
             ),
             (
+                SCHEDULE_CANNOT_RUN_AUTO.to_owned(),
+                "Schedule cannot run: unknown schedule data. Removed from the train, the station keeps it"
+                    .to_owned(),
+            ),
+            (
+                SCHEDULE_NOT_CHANGED.to_owned(),
+                "Schedule not changed: the edit would have changed unknown schedule data".to_owned(),
+            ),
+            (
                 PACKAGE_TOO_BIG.to_owned(),
                 "This package holds too much data to be carried. Break it, or unpack it with a Packager"
                     .to_owned(),
@@ -99,6 +113,8 @@ mod tests {
             super::SCHEDULE_REMOVE_UNKNOWN_CONDITION,
             super::SCHEDULE_DUPLICATE_UNKNOWN,
             super::SCHEDULE_CANNOT_RUN,
+            super::SCHEDULE_CANNOT_RUN_AUTO,
+            super::SCHEDULE_NOT_CHANGED,
             super::NOT_SAVED,
         ] {
             assert!(key.starts_with("create."), "{key}");

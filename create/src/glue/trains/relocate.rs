@@ -284,11 +284,7 @@ pub fn wrenched(
         return;
     }
     PICKS.with_borrow_mut(|p| p.insert(player.uuid(), Pick { dim, train, origin }));
-    let name = if name.is_empty() {
-        Text::translate("create.train.unnamed", Vec::new())
-    } else {
-        Text::literal(name)
-    };
+    let name = super::status::train_name(&name);
     say(host, player, "create.train.relocate", vec![name], None);
 }
 

@@ -298,6 +298,8 @@ pub(super) struct FakeMob {
     pub(super) nbt: Compound,
     pub(super) gone: bool,
     pub(super) persistent: bool,
+    /// Where a summoned one stands.
+    pub(super) at: Option<[f64; 3]>,
 }
 
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
@@ -417,7 +419,7 @@ pub(in crate::glue) struct TestServer {
     /// What was summoned: the kind, where, and the data it was given.
     pub(super) summons: Vec<(String, [f64; 3], Compound)>,
     /// Loaded chunks that do not tick entities (`isPositionEntityTicking`).
-    pub(super) not_ticking: HashSet<[i32; 2]>,
+    pub(in crate::glue) not_ticking: HashSet<[i32; 2]>,
     /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.
     pub(super) refuse_persistent: bool,
     /// What every crafting grid matches: the recipe's id and the item it makes, one.
@@ -524,6 +526,12 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) airborne: Vec<EntityRef>,
     /// Who was hurt, by which damage type and by how much, in order.
     pub(in crate::glue) hurts: Vec<(EntityRef, String, f32)>,
+    /// What hurt them last: the direct entity and the attacker.
+    pub(in crate::glue) hurt_by: [Option<EntityRef>; 2],
+    /// The names given to entities, in order.
+    pub(in crate::glue) named: Vec<(EntityRef, Option<crate::platform::Text>)>,
+    /// Where an entity stands in the way of a block.
+    pub(in crate::glue) in_the_way: HashSet<[i32; 3]>,
     /// The players a test made spectators.
     pub(in crate::glue) spectators: Vec<EntityRef>,
     /// The blocks a test put in a block tag; every other tag is the SDK fake's, with no block.
@@ -711,6 +719,9 @@ impl TestServer {
             grounded: false,
             airborne: Vec::new(),
             hurts: Vec::new(),
+            hurt_by: [None; 2],
+            named: Vec::new(),
+            in_the_way: HashSet::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
             item_tags: HashMap::new(),
@@ -961,6 +972,7 @@ impl TestServer {
             nbt,
             gone: false,
             persistent: true,
+            at: None,
         });
         entity
     }
@@ -3733,6 +3745,16 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
 
 /// Its client's particles are kept for the test; the rest of its effects do nothing.
 /// A fluid is called by its id.
+impl crate::platform::prelude::ClientTextClientHost for TestServer {
+    /// Every letter is six pixels wide.
+    fn text_width(&self, text: &crate::platform::Text) -> i32 {
+        match &text.content {
+            crate::platform::text::TextContent::Literal(s) => s.chars().count() as i32 * 6,
+            _ => 60,
+        }
+    }
+}
+
 impl crate::platform::prelude::DrawClientHost for TestServer {
     fn fluid_name(&self, fluid: &str) -> String {
         fluid.to_owned()
@@ -4102,6 +4124,18 @@ impl LevelCollisionBackend for TestServer {
         self.clip.ok_or_else(crate::platform::NoBackend::no_backend)
     }
 
+    fn level_is_unobstructed(
+        &self,
+        _: LevelRef,
+        pos: [i32; 3],
+        _: BlockState,
+    ) -> Result<bool, LevelReadError> {
+        match self.me {
+            Some(_) => Err(LevelReadError::Unavailable),
+            None => Ok(!self.in_the_way.contains(&pos)),
+        }
+    }
+
     /// The fake level answers no sight line: nothing is known to block it.
     fn level_line_of_sight(&self, _: LevelRef, _: [f64; 3], _: [f64; 3]) -> Option<bool> {
         None
@@ -4229,9 +4263,10 @@ impl EntityDamageBackendMut for TestServer {
         entity: EntityRef,
         damage_type: &str,
         amount: f32,
-        _: Option<EntityRef>,
-        _: Option<EntityRef>,
+        direct: Option<EntityRef>,
+        attacker: Option<EntityRef>,
     ) -> Option<bool> {
+        self.hurt_by = [direct, attacker];
         self.hurts.push((entity, damage_type.to_owned(), amount));
         Some(true)
     }
@@ -4322,6 +4357,7 @@ impl LevelSpawningBackendMut for TestServer {
             return Ok(None);
         }
         let entity = self.mob(kind, uuid, nbt);
+        self.mobs.last_mut().unwrap().at = Some(pos);
         if kind == MINECART {
             self.carts.push(FakeCart { entity, uuid, pos });
         }
@@ -4435,6 +4471,15 @@ impl EntityIdentityBackend for TestServer {
 }
 
 impl EntityIdentityBackendMut for TestServer {
+    fn entity_set_custom_name(
+        &mut self,
+        entity: EntityRef,
+        name: Option<crate::platform::Text>,
+    ) -> Result<bool, crate::platform::TextFormError> {
+        self.named.push((entity, name));
+        Ok(true)
+    }
+
     fn entity_uuid(&mut self, entity: EntityRef) -> Option<u128> {
         self.carts
             .iter()
@@ -4484,6 +4529,7 @@ impl EntityPositionBackend for TestServer {
             .map(|cart| cart.pos)
             .or_else(|| self.standing_at(entity))
             .or_else(|| self.loose(entity).map(|(at, _)| at))
+            .or_else(|| self.live_mob(entity)?.at)
     }
 
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
@@ -4837,7 +4883,9 @@ impl EntityPositionBackendMut for TestServer {
         _: Option<[f32; 2]>,
     ) -> bool {
         self.teleports.push(entity);
-        // A seat test's stand-in has no place of its own to move.
+        if let Some(mob) = self.mobs.iter_mut().find(|m| m.entity == entity) {
+            mob.at = mob.at.map(|_| pos);
+        }
         if let Some(cart) = self.carts.iter_mut().find(|cart| cart.entity == entity) {
             cart.pos = pos;
         }

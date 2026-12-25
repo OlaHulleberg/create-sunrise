@@ -26,12 +26,15 @@ impl Occupancy {
             return;
         }
         for t in trains {
+            // `Train.earlyTick`: one off the graph holds nothing ahead, nor one that can't move.
+            let runs = t.train.bound && !t.train.immobile();
+            let held = t.train.reserved.iter().filter(|_| runs);
             let sections = t
                 .train
                 .points
                 .iter()
                 .map(|p| net.section(p.edge, p.position))
-                .chain(t.train.reserved.iter().filter_map(|p| {
+                .chain(held.filter_map(|p| {
                     let (b, side) = net.signal_side(*p)?;
                     Some(net.beyond(b, side))
                 }));
@@ -934,5 +937,338 @@ mod tests {
         let station = r.station_index(near).unwrap();
         assert!(r.navigate(a, &[station]));
         assert!(r.trains[a].train.reserved.is_empty());
+    }
+
+    #[test]
+    fn a_hold_outlives_one_of_two_signals_on_its_side() {
+        let mut r = straight(400);
+        let (exit, joins) = (at([250, 64, 1]), at([249, 64, 1]));
+        r.add_signal(at([100, 64, 1]), SignalType::Cross, false);
+        r.add_signal(exit, SignalType::Entry, false);
+        r.add_station(at([380, 64, 1]));
+        r.ensure(curves());
+        r.set_target(
+            joins,
+            Some(crate::network::Target {
+                track: [250, 64, 0],
+                front: r.net.bound[&exit].front,
+                bezier: None,
+            }),
+        );
+        r.add_signal(joins, SignalType::Entry, false);
+        r.ensure(curves());
+        assert_eq!(r.net.signals.len(), 2);
+        let a = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        let station = r.station_index(at([380, 64, 1])).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let mut events = Vec::new();
+        while r.trains[a].train.points[0].at(&r.net.graph)[0] < 120.0 {
+            r.tick(&mut events);
+        }
+        for broken in [exit, joins] {
+            r.remove(broken);
+            r.ensure(curves());
+            let held = &r.trains[a].train.reserved;
+            let left = if broken == exit { vec![joins] } else { vec![] };
+            assert_eq!(*held, left, "{broken:?} broken");
+        }
+    }
+
+    #[test]
+    fn a_loaded_train_off_the_track_holds_no_section() {
+        for gone in [false, true] {
+            let mut r = straight(400);
+            r.add_signal(at([100, 64, 1]), SignalType::Cross, false);
+            r.add_signal(at([250, 64, 1]), SignalType::Entry, false);
+            r.add_station(at([380, 64, 1]));
+            r.ensure(curves());
+            let a = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+            let station = r.station_index(at([380, 64, 1])).unwrap();
+            assert!(r.navigate(a, &[station]));
+            let mut events = Vec::new();
+            while r.trains[a].train.reserved.is_empty() {
+                r.tick(&mut events);
+            }
+            let saved = r.trains_to_save().to_vec();
+            r.trains.clear();
+            for x in 0..90 {
+                if gone {
+                    r.remove(at([x, 64, 0]));
+                }
+            }
+            r.load_trains(saved, 1);
+            r.ensure(curves());
+            r.tick(&mut events);
+            assert_eq!(r.trains[0].train.bound, !gone);
+            let (b, side) = r.net.signal_side(at([100, 64, 1])).unwrap();
+            let section = r.net.beyond(b, side);
+            assert_eq!(r.occupancy.occupied_unless(section, 99), !gone);
+        }
+    }
+
+    fn named(r: &mut Railway, pos: [i32; 3], name: &str) -> Place {
+        r.add_station(at(pos));
+        r.stations.insert(at(pos), name.into());
+        at(pos)
+    }
+
+    fn bound_for(filter: &str) -> crate::schedule::Schedule {
+        crate::schedule::Schedule {
+            entries: vec![crate::schedule::Entry::station(filter, Vec::new())],
+            cyclic: false,
+            saved_progress: 0,
+        }
+    }
+
+    #[test]
+    fn the_train_that_waits_longest_goes_first() {
+        for kind in [SignalType::Cross, SignalType::Entry] {
+            let mut r = l_shape();
+            let mut t = HashMap::new();
+            line(&mut t, [3, 64, 0], [1, 0, 0], 80, TrackShape::Xo);
+            for (p, s) in t {
+                r.set_track(at(p), s);
+            }
+            let west = named(&mut r, [-38, 64, -1], "West");
+            r.add_signal(at([25, 64, -1]), kind, false);
+            r.add_signal(at([11, 64, 20]), kind, false);
+            let c = l_curves();
+            r.ensure(std::iter::once((0, &c)));
+            let blocker = assemble(&mut r, &[[-10, 64, 0]], [1.0, 0.0, 0.0]);
+            let east = assemble(&mut r, &[[60, 64, 0]], [-1.0, 0.0, 0.0]);
+            let south = assemble(&mut r, &[[10, 64, 40]], [0.0, 0.0, -1.0]);
+            let (east, south) = (r.trains[east].id, r.trains[south].id);
+            let mut events = Vec::new();
+            let mut go = |r: &mut Railway, id: u32, ticks: usize| {
+                let i = r.trains.iter().position(|t| t.id == id).unwrap();
+                let station = r.station_index(west).unwrap();
+                assert!(r.navigate(i, &[station]));
+                for _ in 0..ticks {
+                    r.tick(&mut events);
+                }
+            };
+            go(&mut r, south, 300);
+            go(&mut r, east, 300);
+            assert!(r.trains.iter().all(|t| t.train.speed == 0.0));
+            r.trains.remove(blocker);
+            for tick in 0..100 {
+                r.tick(&mut events);
+                let moves = |id| (r.trains.iter()).any(|t| t.id == id && t.train.speed != 0.0);
+                assert_eq!(
+                    (moves(south), moves(east)),
+                    (true, false),
+                    "{kind:?} {tick}"
+                );
+            }
+        }
+    }
+
+    /// A single line between two fans of three sidings, a cross signal out of each siding and a
+    /// signal into it, and four trains on schedules from side to side.
+    #[test]
+    fn every_train_gets_its_turn_on_a_single_line() {
+        let mut r = Railway::default();
+        let mut c = Curves::default();
+        let mut t = HashMap::new();
+        line(&mut t, [-150, 64, 0], [1, 0, 0], 301, TrackShape::Xo);
+        let (mut stations, mut signals) = (Vec::new(), Vec::new());
+        for (side, name) in [(-1, "W"), (1, "E")] {
+            stations.push(([140 * side, 64, 1], format!("{name}1")));
+            signals.push(([106 * side, 64, side], SignalType::Entry));
+            signals.push(([106 * side, 64, -side], SignalType::Cross));
+            for z in [-1, 1] {
+                line(
+                    &mut t,
+                    [108 * side, 64, 8 * z],
+                    [0, 0, z],
+                    43,
+                    TrackShape::Zo,
+                );
+                let (x, sf, zf) = (108 * side, f64::from(side), f64::from(z));
+                c.add(crate::track_curves::Saved {
+                    from: [100 * side, 64, 0],
+                    to: [x, 64, 8 * z],
+                    starts: [
+                        [100.5 * sf + 0.5, 64.0, 0.5],
+                        [f64::from(x) + 0.5, 64.0, 7.5 * zf + 0.5],
+                    ],
+                    axes: [[sf, 0.0, 0.0], [0.0, 0.0, -zf]],
+                    normals: [[0.0, 1.0, 0.0]; 2],
+                    girder: false,
+                    material: crate::track::STOCK_MATERIAL.to_owned(),
+                });
+                stations.push(([x - z, 64, 44 * z], format!("{name}{}", z + 3)));
+                signals.push(([x - z, 64, 14 * z], SignalType::Entry));
+                signals.push(([x + z, 64, 14 * z], SignalType::Cross));
+            }
+        }
+        for (p, s) in t {
+            r.set_track(at(p), s);
+        }
+        for (p, name) in &stations {
+            named(&mut r, *p, name);
+        }
+        for (p, kind) in signals {
+            r.add_signal(at(p), kind, false);
+        }
+        r.ensure(std::iter::once((0, &c)));
+        for (k, (bogey, front, to)) in [
+            ([139, 64, 0], [1.0, 0.0, 0.0], ["W*", "E*"]),
+            ([108, 64, 42], [0.0, 0.0, 1.0], ["W*", "E*"]),
+            ([108, 64, -42], [0.0, 0.0, -1.0], ["W*", "E*"]),
+            ([-139, 64, 0], [-1.0, 0.0, 0.0], ["E*", "W*"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let i = assemble(&mut r, &[bogey], front);
+            let stay = vec![vec![crate::schedule::Condition::Delay {
+                value: 2 + k as i32,
+                unit: crate::schedule::TimeUnit::Seconds,
+            }]];
+            let entry = |n: &str| crate::schedule::Entry::station(n, stay.clone());
+            r.trains[i].schedule = Some(crate::schedule::Schedule {
+                entries: to.map(entry).to_vec(),
+                cyclic: true,
+                saved_progress: 0,
+            });
+        }
+        let (mut trips, mut stood, mut longest) = ([0; 4], [0; 4], 0);
+        let mut events = Vec::new();
+        for _ in 0..36_000 {
+            r.tick(&mut events);
+            assert!(r.crashes.is_empty());
+            for (i, t) in r.trains.iter().enumerate() {
+                stood[i] = if t.train.speed == 0.0 {
+                    stood[i] + 1
+                } else {
+                    0
+                };
+                longest = longest.max(stood[i]);
+            }
+            for e in events.iter().filter(|e| e.run == Run::Arrived) {
+                trips[r.trains.iter().position(|t| t.id == e.id).unwrap()] += 1;
+            }
+        }
+        assert!(trips.iter().all(|t| *t >= 25), "{trips:?}");
+        assert!(longest < 60 * 20, "{longest} ticks");
+    }
+
+    #[test]
+    fn a_train_looks_for_its_way_again_every_hundred_blocks() {
+        for paused in [false, true] {
+            let mut r = straight(400);
+            let far = named(&mut r, [380, 64, 1], "Stop 1");
+            r.ensure(curves());
+            let a = assemble(&mut r, &[[10, 64, 0]], [1.0, 0.0, 0.0]);
+            r.trains[a].schedule = Some(bound_for("Stop *"));
+            let mut events = Vec::new();
+            r.tick(&mut events);
+            let started_at = r.trains[a].train.nav.as_ref().unwrap().started_at;
+            r.trains[a].runtime.paused = paused;
+            let near = named(&mut r, [250, 64, 1], "Stop 2");
+            r.ensure(curves());
+            let mut turned_at = None;
+            for _ in 0..3000 {
+                let left = r.trains[a]
+                    .train
+                    .nav
+                    .as_ref()
+                    .map(|n| (n.station, n.distance));
+                r.tick(&mut events);
+                let Some(nav) = &r.trains[a].train.nav else {
+                    break;
+                };
+                if turned_at.is_none() && nav.station == near {
+                    turned_at = left;
+                    assert_eq!(nav.started_at, started_at);
+                }
+            }
+            let stood = r.trains[a].train.at_station;
+            if paused {
+                assert_eq!((turned_at, stood), (None, Some(far)), "driven by hand");
+            } else {
+                let (was, left) = turned_at.unwrap();
+                assert!(was == far && left > 320.0 && left < 322.0, "{left}");
+                assert_eq!(stood, Some(near));
+            }
+        }
+    }
+
+    #[test]
+    fn a_train_at_a_platform_keeps_its_place_as_it_looks_for_another_way() {
+        let mut r = l_shape();
+        let mut t = HashMap::new();
+        line(&mut t, [3, 64, 0], [1, 0, 0], 80, TrackShape::Xo);
+        line(&mut t, [-60, 64, 60], [1, 0, 0], 140, TrackShape::Xo);
+        for (p, s) in t {
+            r.set_track(at(p), s);
+        }
+        r.add_signal(at([-20, 64, 1]), SignalType::Cross, false);
+        r.add_signal(at([30, 64, 1]), SignalType::Entry, false);
+        r.add_signal(at([-20, 64, 61]), SignalType::Entry, false);
+        named(&mut r, [70, 64, 1], "Far");
+        named(&mut r, [70, 64, 61], "Other");
+        let c = l_curves();
+        r.ensure(std::iter::once((0, &c)));
+        let a = assemble(&mut r, &[[-24, 64, 0]], [1.0, 0.0, 0.0]);
+        let front = r.trains[a].train.points[0].at(&r.net.graph)[0];
+        assert!((-24.0..-21.0).contains(&front), "at the platform: {front}");
+        r.trains[a].train.at_station = Some(named(&mut r, [-22, 64, 1], "Here"));
+        let b = assemble(&mut r, &[[-24, 64, 60]], [1.0, 0.0, 0.0]);
+        for z in [0, 60] {
+            assemble(&mut r, &[[50, 64, z]], [1.0, 0.0, 0.0]);
+        }
+        r.ensure(std::iter::once((0, &c)));
+        r.trains[a].schedule = Some(bound_for("Far"));
+        r.trains[b].schedule = Some(bound_for("Other"));
+        let ids = [a, b].map(|i| r.trains[i].id);
+        let mut events = Vec::new();
+        for tick in 0..400 {
+            r.tick(&mut events);
+            assert!(tick < 40 || r.waiting_trains == ids, "{tick}");
+        }
+        assert_eq!(r.trains[a].train.speed, 0.0);
+    }
+
+    #[test]
+    fn a_train_waiting_at_a_cross_signal_looks_for_another_way() {
+        for kind in [SignalType::Cross, SignalType::Entry] {
+            let mut r = l_shape();
+            let mut t = HashMap::new();
+            line(&mut t, [3, 64, 0], [1, 0, 0], 80, TrackShape::Xo);
+            for (p, s) in t {
+                r.set_track(at(p), s);
+            }
+            r.add_signal(at([-20, 64, 1]), kind, false);
+            r.add_signal(at([30, 64, 1]), SignalType::Entry, false);
+            r.add_signal(at([9, 64, 20]), SignalType::Entry, false);
+            named(&mut r, [70, 64, 1], "Stop 1");
+            let c = l_curves();
+            r.ensure(std::iter::once((0, &c)));
+            let a = assemble(&mut r, &[[-35, 64, 0]], [1.0, 0.0, 0.0]);
+            // In the way: past the exit, or for the plain signal right behind it.
+            let blocks = if kind == SignalType::Cross { 50 } else { 20 };
+            assemble(&mut r, &[[blocks, 64, 0]], [1.0, 0.0, 0.0]);
+            r.trains[a].schedule = Some(bound_for("Stop *"));
+            let mut events = Vec::new();
+            for _ in 0..300 {
+                r.tick(&mut events);
+            }
+            let front = r.trains[a].train.points[0].at(&r.net.graph)[0];
+            assert!(front > -21.5 && front < -19.0, "waits: {front}");
+            let other = named(&mut r, [11, 64, 45], "Stop 2");
+            r.ensure(std::iter::once((0, &c)));
+            for _ in 0..60 {
+                r.tick(&mut events);
+            }
+            let to = r.trains[a].train.nav.as_ref().unwrap().station;
+            assert_eq!(to == other, kind == SignalType::Cross, "{kind:?}");
+            for _ in 0..1500 {
+                r.tick(&mut events);
+            }
+            let stood = r.trains[a].train.at_station;
+            assert_eq!(stood == Some(other), kind == SignalType::Cross);
+        }
     }
 }

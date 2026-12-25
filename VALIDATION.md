@@ -48,6 +48,179 @@ The fuzzer was not run against a server.
 Checks on the branch: `sunrise-mod check`; `create/` fmt/clippy/test, 1947 unit tests and 9 doctests (8 ignored); engine, 2219 + 1;
 fuzz, 173 + 1; create-data, 77.
 
+## Trains tell their owner what is wrong, derailed trains show it (branch `fix/train-messages`, #876, #980, #966, #929), in game on Dev `814d486`
+
+Played in survival at 20 health, in single player and on a dedicated server with two joined clients, main `3a0f53de` beside
+it (main / this branch):
+
+| Case | main | here |
+| --- | --- | --- |
+| no station of that name, no way to it, driver gone, driver at the wrong end, a new driver, driven by hand, end of the track, track gone, back on the track, a collision, a package no postbox takes, a carriage at a second portal while still in the first | nothing said | the train's owner is told, once each |
+| a train that can't go on, on the server: the owner in the Overworld, in the Nether, offline and back; the other player | nothing | told each time; the other player never |
+| train assembled on main, opened here | - | loads, says nothing; taken apart and assembled again, it tells the player who did it |
+| derailed train | looks like any other | askew bogeys, smoke, and the wrench hint |
+| typing a stop in the schedule editor | no names offered | names of the stations on the track; Tab takes one, Ctrl+A picks all |
+| value settings frame right of 256 pixels | torn | whole |
+| sneaking with a wrench on a curve's end | tracks dropped | tracks in the inventory |
+| flat track towards a station or a plain chute | ramp | flat; stone, an encased or a smart chute still give a ramp |
+| track joined to a cell a player stands in | 12 tracks paid | nothing paid, nothing laid |
+| joining onto a track tilted between two slopes | goes on | "Cannot start connection from a Turn" |
+| run over by a train, or hit by a potato nobody fired | "%1$s was run over by %2$s" | the same, see [API_GAPS.md](API_GAPS.md) |
+
+Also played: a player who quits on a train's seat sits there after coming back (since #1442); items still fall through
+all kinds of chute into a chest. The second client drew the track after each of 44 joins on main (22 beside it, 22
+teleported to it); a run thrown away before those had one first join without track, not seen again.
+
+**Review**, survival, 20 health: worlds of 0.2.8 and 0.2.9 with trains under way up, down and up again, each time ended with `kill -9`: trains and schedules whole, the owner
+is lost on the way down. One message for a train without a station in 72,000 ticks, for 100 such trains one each (as far as the client's log of 256 lines shows). The wrench puts a derailed train back
+straight on both clients. The schedule box with 1,200 stations, unusual letters, copy and paste, gui scales 1 to 3. A full inventory gets one drop of 13 tracks. A tilted
+join made on main stays and trains drive over it. After a restart a train still off the track says so once more, as in Create.
+
+By tests only: a coupling pulled too far, as no ordinary play was found that does it. Not played: other mods' trains, sounds, light beside the new shapes of chute
+and station, structures that carry them, gui scale 4.
+
+Checks (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1958 + 9, engine 2239 + 1, data 78, fuzz 173 + 1.
+The new tests fail with their fixes taken out; the value settings frame, the station's shape and the place of the schedule
+editor's tooltip have none. The fuzzer was not run against a server.
+
+## Seats and bodies when a structure lands or is left (branch `fix/seats-and-bodies`, #1065, #1064, #1053, #1108), in game on Dev `814d486`
+
+Survival, 20 health, no effects, in single player and on a dedicated server with a joined client (two for #1108), main (`544823e1`) beside this branch on a busy
+machine. Player, pig and villager on Create's own seats.
+
+| Case | Main | Now |
+| --- | --- | --- |
+| A piston, gantry, bearing and pulley land between two cells: player and pig on the seat block that landed | 6 of 24, 9 of 24 on the server, up to 1.5 blocks off | 24 of 24, 24 of 24 on the server |
+| A train taken apart and put together three times: all three on the landed seats | 3 of 3 | 3 of 3 |
+| The same, taken apart, `save-all flush` and `kill -9` | server: 0 of 4, the player on the ground under the train | 4 of 4, 4 of 4 on the server |
+| Never on a train: a player on a seat block, `save-all flush`, `kill -9`, server | 0 of 3 | 3 of 3 |
+| A pig on a bearing's, piston's, gantry's, pulley's, elevator's and cart's seat; left and opened, killed after a save, 35 s out of reach | stands loose or beside it: 0 of 18, 0 of 18 on the server | sits on it, one of it: 18 of 18, 18 of 18 on the server |
+| A player on a cart's seat, left and opened, or killed | on the ground beside the cart: 0 of 2, 0 of 2 on the server | sits, 2 of 2, 2 of 2 on the server |
+| A boat ridden along on a train that then stops, its rider gets out | flat to hill: falls through the train, 3 of 3, and 1 of 1 on the server (one of each with only logging added) | stays, 9 of 9, 9 of 9 on the server, uphill and down (6 and 6 of them on an earlier build with the same fix) |
+| How far off another player who stands on a moving train is drawn, server | median 2.6 blocks, 19 of 20 within 4.9 | median 0.4 blocks, 19 of 20 within 1.4 (12 rides each) |
+
+- **The landing.** The seats in the world were taken for bodies on the structure and carried along with it (`colliders::lift_riders`). `canCollideWith` leaves them out.
+- **After a kill.** On a server `save-all` writes no `RootVehicle` for a player who is on, not for a vanilla boat either. The port keeps the seat itself (`rejoin`).
+  In single player the player sat beside the seat once on the old code and once on an earlier build of this one, and in neither of two rounds now; that the save fell within three ticks of the landing is concluded from the code, not logged.
+- **Mobs.** The seat is saved with the mob's stand-in (`Contraption.seatMapping`), and the mob waits on it until the structure stands. If it doesn't, the mob sits on the block it left (unit test only).
+- **The boat.** A ridden boat is filed in the section where the ride began. The structure kept it by its id for three ticks after the last contact, so a bump lost it. Its client held it up until the rider got out.
+  A minecart, a pig without AI and an armour stand stay on a parked train, on main too. A minecart left on it comes off on the way uphill to flat on both.
+  An empty boat still comes off on the way uphill now and then on a server, on main too: 4 of 85 drives on main (3 of them with only logging added), 5 of 57 on this branch, 1 of 30 with only the seat change.
+  In the drive that was logged, the boat had no downward speed for one tick, and in that tick the contact lifts it but doesn't take it along (`ContinuousOBBCollider.collideMany` does the same, by reading). No player or other body was logged near it; what stopped its fall is not found.
+- **Another player.** In Create a client does nothing for other players on a train (`ContraptionCollider.collideEntities`, `PlayerType.REMOTE`), so they are drawn where the game last told, behind the train (by reading; there was no running Create). Here the server tells where on the train they stand.
+  Straight, in curves, on a slope and stopping; from beside the track it was within 0.9 (an earlier build with the same drawing code). The two clients are read up to 0.35 s apart, which is in the numbers: with the train parked they agree to 0.01. Nobody was lost in the 12 rides of either build; in an earlier run of 2 rides on this branch one rider came off, not seen again.
+  Who jumps on a moving train is still left behind, as before and as in Create's code.
+
+**Review**, after a rebase onto `fdcf1111`, both modes unless said: whoever rides, sits or jumps in survival, 20 health. Found and cured: other players saw a jump on a
+moving structure drop to the floor in mid-air (server, 12 of 12 jumps, main 0, now 0, also at 100 ms delay); a mob on a cart that is loaded but too far away to tick was
+put off after 10 s (now kept on cart, bearing, piston, gantry and pulley). Landing between two cells 24 of 24 a mode; villager, armoured zombie, tamed cat, baby pig and a rider on
+a chicken, killed twice in a row, none lost or left on a stand-in; a boat driven off, sunk, broken and through a portal, 19 of 19; worlds of 0.2.8 (both modes) and
+0.2.9 (server) with a player and pigs on seats, back on the old version and here again. Two players in line on a train slide along it on every build and one fell off in 3 of 94
+rides on main, 1 of 76 before the cure and 3 of 78 with it (#1470). 140 bodies around three moving structures: 8.7 ms a tick, main 8.1.
+
+Not played: an addon's full-height seat, more than three players, a rider in a cart going through a portal, a landing with an elevator, a mob that comes back to a structure
+that is gone (unit test).
+
+Checks with the cures (Rust 1.99.1): SDK check, format, clippy, and all tests.
+
+## Full postboxes keep the train's package (branch `fix/addon-full-postbox`), in game on Dev `814d486`
+
+`insert_stacked` (`create/src/glue/packages/station_ports.rs`) returned what was left of the package as `None` when all
+18 postbox slots were taken, so `mail_transfer` counted a full postbox as accepting the package, cleared the train's slot
+and stopped looking, and the package was gone. It now returns `Some(stack)` when the postbox has no room: the transfer
+tries the next matching postbox, and with none the package stays in the train's storage.
+`mail_a_full_postbox_can_t_take_stays_on_the_train` checks both cases.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1,952 tests and 9 doctests, 8 ignored; new: `mail_a_full_postbox_can_t_take_stays_on_the_train`) |
+| `create/` | `sunrise-mod check` | Pass |
+| `create/src/engine/` | fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `test --locked` | Pass (2,227 + 1) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass (77) |
+| `tools/create-data/` | `run --locked -- registry --out ../../create --check` | Pass (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+In game on `814d486`, in single player (creative) and on a dedicated server (`sunrise-server` from a `--server-output`
+export) with a remote client (`ProbeClient`) joined, on this branch and on the previous testing-profile
+`feat/addon-display-options` build (`native-814d486-33fa6bd0653f`, whose `station_ports.rs` has main's `insert_stacked`
+unchanged). Both modes used the same commands and rigs: a straight track at y 100 along x, z 0 and z 20; stations at
+(10,100,1) and (10,100,21) named "Home"; small bogeys at (11,101,z) and (15,101,z); a stone deck at y 102, x 10 to 16;
+`create:controls[facing=east]` at (12,103,z); and a barrel at (14,103,z) holding one `create:cardboard_package_12x12`
+addressed `home` (put in with `/data merge block`). The carriage was glued with `/create_debug glue` and assembled with
+`/create_debug station ... assemble`. Postboxes were set with `/data merge block` `PackagePort` data (filter `home`,
+station set; full ones held 18 stone stacks) and read with `/create_debug packages`; packages were counted after
+`/create_debug station ... disassemble` with `/data get block` of the barrels and the free postbox's `PackagePort`.
+
+| Rig | Before (`native-814d486-33fa6bd0653f`) | Branch (`native-814d486-4e13fa9d7c4d` and server export) |
+| --- | --- | --- |
+| Single player, one full postbox | Full postbox stayed 18 stone; barrel after disassembly `Items: []` | Full postbox stayed 18 stone; barrel held the `create:cardboard_package_12x12` addressed `home` |
+| Single player, full postbox then a free one | Full postbox stayed 18 stone, free postbox stayed `items=[]`, barrel `Items: []` | Full postbox stayed 18 stone; free postbox `items=[create:cardboard_package_12x12 to "home"]`; barrel `Items: []` |
+| Dedicated server, one full postbox | Full postbox stayed 18 stone; barrel `Items: []` | Full postbox stayed 18 stone; barrel held the package addressed `home` |
+| Dedicated server, full postbox then a free one | Full postbox stayed 18 stone, free postbox `items=[]`, barrel `Items: []` | Full postbox stayed 18 stone; free postbox `items=[create:cardboard_package_12x12 to "home"]`; barrel `Items: []`; `PackagePort` data held `Address: "home"` |
+
+The checks were made from command output and block data, not screenshots (no drawing change). The probe configured
+postboxes by commands rather than the player UI; a reload from an older save was not tried.
+
+## Trains share a line, reroute and keep what they hold (branch `fix/railway-small`), in game on Dev `814d486`
+
+The longest-waiting train ticks first, as in Create (`GlobalRailwayManager.tickTrains`). Two differences, on purpose: a
+train that looks for another way at a cross signal, or at a platform behind one, keeps its place, where Create puts it at
+the back; and a train keeps its turn until it is past the signal, as it stops half a block before it and Create's at it.
+
+Played in survival at 20 health, in single player and on a dedicated server with a joined client, main `bfcd6b00` beside
+it (main / this branch; the same in both modes unless two are given):
+
+| Case | main | here |
+| --- | --- | --- |
+| four trains on schedules, a single line of 200 blocks between two fans of three sidings, cross signals out and entry signals in, 12,000 ticks: trips per train | 20, 20, 0, 0 | 10, 10, 10, 10 |
+| longest any of them stood | 600 s | 37 s |
+| the same world reopened four times, twice after a `kill -9` | some trains pick another station | each goes on to its own |
+| a player breaks one of the two exit signals a train holds, another train waiting | stands at the junction | arrives |
+| holding the controls, then moved 25 blocks: can walk | no | yes |
+| the same, train unloaded | no | yes |
+| moved 300 blocks | no in single player, yes on the server | yes |
+| moved to the Nether, killed, train taken apart | yes | yes |
+| display link on a station, train waiting for more than 10 items | empty | `Cargo: 4/11 Items` |
+| waterlogged bogey, size changed by clicks | dry | wet |
+| refused schedule edit, a station's blocked schedule clicked, right-click on the only unknown condition of a Rename or Throttle | nothing told, told without the station, stays | told, told, goes |
+
+No collision, and no train was lost. A mob as conductor with a blocked schedule, a blocked train driven by hand and an
+addon reading `schedule::entries` of a blocked schedule work on both. The world was made and saved by main, so an older
+save was opened each time.
+
+`every_train_gets_its_turn_on_a_single_line` runs that yard for 36,000 ticks. Cost of a railway tick in the engine, on a connected
+mesh of lanes (noisy machine, two runs of main and of this branch): 100 trains 1.21 and 1.12 ms against 1.08 and 1.08; 400
+trains 19.1 and 19.6 ms against 17.4 and 16.9.
+
+Checking a schedule edit with every unknown part in another place: 1,000 parts 339 ms on main and 2 ms here, 2,500 parts 2.1 s and 6 ms; with nothing moved both take under 5 ms.
+
+**Review**, survival, seven trains (four in a yard whose platforms end about 2 blocks before a signal, one through a portal and back, two with
+cargo), the same in both modes: on main yard trains made 2, 10, 0 and 0 trips in ten minutes (server 0, 10, 0, 0) and one stood all 600 s; on this
+branch one stood 231 s in 21 minutes, as a train at a platform still lost its place. Cured: 6, 5, 5 and 5 trips in ten minutes, 116 s at
+most. No collision, no train lost, all back on schedule after `kill -9` and a normal close. One world went main, branch, main and so on five times
+and kept all trains and schedules. Also cured: an entry changed to "Travel to Station" had no condition and would be waited at for ever
+(played); a loaded train off the track held the sections it had been given (by a test only).
+
+400 trains that start waiting at cross signals in one tick look for another way together: 55 to 67 ms in that tick (engine, main 1 to 5), 100 trains
+about 5 ms. Small rings and meshes of two-way track still lock up about as often as on main.
+
+Not played: the arrival tune and the train's loops by ear (tests only), a ring of cross signals, a world made by 0.2.8 or 0.2.9,
+railways of 100 and 400 trains in a real world. The fuzzer has no trains; it was not run against a server.
+
+Checks before the review's cures (Rust 1.99.1): SDK check, format, clippy, and all tests: `create/` 1949 + 9, engine
+2220 + 1, data 77, fuzz 173 + 1; run again on the final code. The game was played before that rebase. Nineteen faults were put in one at a time; each fails a test.
+
+## Ridden trains in the Nether (branch `fix/nether-rides`, after #1442), in game on Dev `814d486`
+
+Since #1442 a train with a player on a seat stood still in the Nether for good: the wait for the chunks ahead asked whether they tick entities,
+which only the level in place answers, and the trains tick in the overworld. 0.2.9 doesn't have that. By reading, the End was the same.
+
+Survival, 20 health, no effects, in single player and on a server with a joined client: on main the seated train stayed on its spot for the 150 s
+watched; with the cure it made 10 trips in ten minutes, through the portal and back, in each mode. Not played: the End.
+
 ## Structures over belts, remembered Play, other mods' block entities, `create:safe_nbt` (branch `fix/schematics`, #1440, #1428, #1377, #1216, #1279, #1207, #1376), in game on Dev `814d486`
 
 Main (`544823e1`) beside it, in single player and on a server with a joined client, by commands and debug commands. Items counted by id.

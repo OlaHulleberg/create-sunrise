@@ -1023,15 +1023,10 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
             own(&[("facing", facing), ("waterlogged", bools)]),
         ),
         // ChuteBlock: a barrel's template for its one slot; gold's properties; its facing
-        // (down, or a diagonal's), `shape` and waterlogging; a full block here, so items land on
-        // top of it.
+        // (down, or a diagonal's), `shape` and waterlogging; ChuteShapes (its collision below).
         "chute" => (
             "minecraft:barrel",
-            Some(by_property(
-                "facing",
-                &["down", "north", "south", "west", "east"],
-                &[[0., 0., 0., 16., 16., 16.]],
-            )),
+            Some(crate::shapes::chute_shapes().0),
             own(&[
                 ("facing", &["down", "north", "south", "west", "east"]),
                 ("shape", &["normal", "window", "encased", "intersection"]),
@@ -1075,8 +1070,12 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
             ])),
             own(&[("facing", &["north", "south", "west", "east"])]),
         ),
-        // StationBlock: a full block of gold's properties (its track target is the glue's).
-        "track_station" => ("minecraft:gold_block", None, None),
+        // StationBlock: AllShapes.STATION, gold's properties (its track target is the glue's).
+        "track_station" => (
+            "minecraft:gold_block",
+            Some(crate::shapes::fixed(&crate::shapes::STATION)),
+            None,
+        ),
         // SignalBlock: beside a track it splits it into sections; its type and redstone power.
         "track_signal" => (
             "minecraft:iron_block",
@@ -4187,6 +4186,9 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
             "collision_shapes".into(),
             fork_shapes(template, &default, &collision),
         );
+    }
+    if b.name == "chute" {
+        doc.insert("collision_shapes".into(), crate::shapes::chute_shapes().1);
     }
     if b.name == "factory_gauge" {
         // FactoryPanelBlockEntity.getShape publishes the active panels.

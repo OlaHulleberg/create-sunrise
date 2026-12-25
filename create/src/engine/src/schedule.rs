@@ -12,6 +12,7 @@
 //! network, whether the station is loaded) the glue measures before the tick ([`Probes`]).
 
 use crate::network::Place;
+use std::collections::BTreeSet;
 
 /// `TimedWaitCondition.TimeUnit`: ticks a unit.
 pub const TICKS: i32 = 1;
@@ -515,6 +516,14 @@ impl Entry {
         )
     }
 
+    /// Whether a condition of group `col` can be taken off: the last one of a station stays
+    /// (`ScheduleScreen.action`); an entry that waits for none needs none.
+    pub fn can_remove_condition(&self, col: usize) -> bool {
+        !self.instruction.supports_conditions()
+            || self.conditions.len() > 1
+            || self.conditions.get(col).is_some_and(|g| g.len() > 1)
+    }
+
     /// A station entry (`DestinationInstruction`).
     pub fn station(filter: &str, conditions: Vec<Vec<Condition>>) -> Entry {
         Entry {
@@ -528,6 +537,44 @@ impl Schedule {
     /// Every opaque addon part across all entries.
     pub fn addon_parts(&self) -> impl Iterator<Item = &Part> {
         self.entries.iter().flat_map(Entry::addon_parts)
+    }
+
+    /// Whether a client may have made `edited` of this schedule: every unknown part it holds is one
+    /// of these, still an instruction or still a condition, none twice, and all that are gone are in
+    /// `removed`, those the player took off. `read` is what a part says, whatever its bytes.
+    pub fn may_become<T: Eq + std::hash::Hash>(
+        &self,
+        edited: &Schedule,
+        removed: &[Part],
+        read: impl Fn(&Part) -> T,
+    ) -> bool {
+        let key = |p: &Part| (p.raw_kind, read(p));
+        // How many there are of each: instructions, conditions.
+        let mut left: std::collections::HashMap<_, [usize; 2]> = Default::default();
+        for (kind, p) in self.kinds_of_parts() {
+            left.entry(key(p)).or_default()[kind] += 1;
+        }
+        let mut take = |p: &Part, kinds: &[usize]| {
+            let Some(n) = left.get_mut(&key(p)) else {
+                return false;
+            };
+            let Some(&kind) = kinds.iter().find(|&&k| n[k] > 0) else {
+                return false;
+            };
+            n[kind] -= 1;
+            true
+        };
+        edited.kinds_of_parts().all(|(kind, p)| take(p, &[kind]))
+            && removed.iter().all(|p| take(p, &[0, 1]))
+            && left.values().all(|n| *n == [0, 0])
+    }
+
+    /// Every unknown part: 0 with an instruction, 1 with a condition.
+    fn kinds_of_parts(&self) -> impl Iterator<Item = (usize, &Part)> {
+        self.entries.iter().flat_map(|e| {
+            let conditions = e.conditions.iter().flatten().filter_map(Condition::addon);
+            (e.instruction.addon().into_iter().map(|p| (0, p))).chain(conditions.map(|p| (1, p)))
+        })
     }
 
     /// The condition at `place` (its entry, column and row) takes `stacks` in its ghost slots;
@@ -586,16 +633,21 @@ pub enum Order {
     NavigateTo(Vec<Place>),
     /// `ChangeThrottleInstruction`: the train's throttle is now this many percent.
     Throttle(i32),
+    /// A station or package instruction waits: no conductor drives the train either way.
+    NoConductor,
+    /// `DeliverPackagesInstruction`: no station takes the packages aboard, the first of which
+    /// goes to this address.
+    NoPackageTarget(String),
 }
 
 /// What the glue measured for one train before the tick, for its current entry: each probed
 /// condition's measure by (group, row) (items or full stacks, fluid in millibuckets, 1 for a
 /// powered link network or an unloaded station, else 0), and for a package instruction the
-/// stations it may go to and whether the train carries any package.
+/// stations it may go to and the address of the first package aboard, if any.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Probes {
     pub measures: Vec<((usize, usize), i32)>,
-    pub packages: Option<(Vec<Place>, bool)>,
+    pub packages: Option<(Vec<Place>, Option<String>)>,
 }
 
 impl Probes {
@@ -639,6 +691,8 @@ pub struct Runtime {
     pub cooldown: i32,
     /// Per condition group: how many of its conditions are met, and the current one's ticks.
     pub progress: Vec<(usize, i32)>,
+    /// `CurrentDisplay`: what the first group's cargo threshold last counted, for display links.
+    pub counted: Option<i32>,
     pub ticks_in_transit: i32,
     /// `currentTitle`: set by a title instruction.
     pub title: String,
@@ -984,7 +1038,7 @@ impl Runtime {
             )
         {
             self.no_path();
-            return Order::Nothing;
+            return Order::NoConductor;
         }
         match instruction {
             Instruction::Destination(filter) => Order::Navigate(filter.clone()),
@@ -992,11 +1046,16 @@ impl Runtime {
             // and look again, or with none aboard, on to the next entry.
             Instruction::DeliverPackages => match &probes.packages {
                 Some((stations, _)) if !stations.is_empty() => Order::NavigateTo(stations.clone()),
-                Some((_, true)) | None => {
+                Some((_, Some(address))) => {
+                    self.no_path();
+                    Order::NoPackageTarget(address.clone())
+                }
+                None => {
                     self.no_path();
                     Order::Nothing
                 }
-                Some((_, false)) => {
+                Some((_, None)) => {
+                    self.state = State::PreTransit;
                     self.current += 1;
                     Order::Nothing
                 }
@@ -1007,16 +1066,19 @@ impl Runtime {
                 Some((stations, _)) if !stations.is_empty() => Order::NavigateTo(stations.clone()),
                 _ => {
                     self.no_path();
+                    self.state = State::PreTransit;
                     self.current += 1;
                     Order::Nothing
                 }
             },
             Instruction::Rename(title) => {
                 self.title.clone_from(title);
+                self.state = State::PreTransit;
                 self.current += 1;
                 Order::Nothing
             }
             Instruction::Throttle(p) => {
+                self.state = State::PreTransit;
                 self.current += 1;
                 Order::Throttle(*p)
             }
@@ -1062,6 +1124,7 @@ impl Runtime {
         }
         self.state = State::PostTransit;
         self.progress.clear();
+        self.counted = None;
         self.display_update = true;
         // The transit time measured, averaged with the last one.
         if self.ticks_in_transit > 0
@@ -1108,6 +1171,7 @@ impl Runtime {
         }
         if self.progress.len() != entry.conditions.len() {
             self.progress = vec![(0, 0); entry.conditions.len()];
+            self.counted = None;
         }
         for (g, (group, (done, time))) in entry
             .conditions
@@ -1178,6 +1242,10 @@ impl Runtime {
                     };
                     let looked = *time % LAZY == 0;
                     let met = looked && op.test(measure, threshold.wrapping_mul(unit));
+                    if first && looked && self.counted != Some(measure / unit) {
+                        self.counted = Some(measure / unit);
+                        self.display_update = true;
+                    }
                     if !met {
                         *time = if looked { 1 } else { time.saturating_add(1) };
                     }
@@ -1199,7 +1267,10 @@ impl Runtime {
             if met {
                 *done += 1;
                 *time = 0;
-                self.display_update |= first;
+                if first {
+                    self.counted = None;
+                    self.display_update = true;
+                }
             }
         }
     }
@@ -1311,9 +1382,96 @@ pub fn station_matches(filter: &str, name: &str) -> bool {
     true
 }
 
+/// A station as the schedule's editor knows it: its name, how far it is from the player, and the
+/// track network it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownStation {
+    pub name: String,
+    pub distance: i32,
+    pub network: u32,
+}
+
+/// `ScheduleScreen.getViableStations`: the stations offered for the stop `edited` (none for a new
+/// one), nearest first. They are on the networks the schedule's other stops can all be found on,
+/// or on any where there is no such network.
+pub fn viable_stations(
+    schedule: &Schedule,
+    edited: Option<usize>,
+    known: &[KnownStation],
+) -> Vec<String> {
+    let mut networks: BTreeSet<u32> = known.iter().map(|k| k.network).collect();
+    for (i, e) in schedule.entries.iter().enumerate() {
+        let Instruction::Destination(filter) = &e.instruction else {
+            continue;
+        };
+        if edited == Some(i) || filter.trim().is_empty() {
+            continue;
+        }
+        networks.retain(|n| {
+            (known.iter()).any(|k| k.network == *n && station_matches(filter, &k.name))
+        });
+    }
+    let mut viable: Vec<&KnownStation> = (known.iter())
+        .filter(|k| networks.is_empty() || networks.contains(&k.network))
+        .collect();
+    viable.sort_by_key(|k| k.distance);
+    let mut seen = BTreeSet::new();
+    (viable.into_iter())
+        .filter(|k| seen.insert(&k.name))
+        .map(|k| k.name.clone())
+        .collect()
+}
+
+/// `DestinationSuggestions.updateCommandInfo`: the names that go on from `typed`, the text before
+/// the cursor.
+pub fn suggested_stations<'a>(viable: &'a [String], typed: &str) -> Vec<&'a str> {
+    let start = typed.to_lowercase();
+    (viable.iter().map(String::as_str))
+        .filter(|name| *name != typed && name.to_lowercase().starts_with(&start))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stations_are_offered_as_the_other_stops_allow() {
+        let known: Vec<KnownStation> = [
+            ("Mine", 90, 0),
+            ("Mill", 40, 0),
+            ("Mine", 10, 0),
+            ("Market", 5, 1),
+            ("mint", 7, 0),
+        ]
+        .into_iter()
+        .map(|(name, distance, network)| KnownStation {
+            name: name.to_owned(),
+            distance,
+            network,
+        })
+        .collect();
+        let stops = |filters: &[&str]| Schedule {
+            entries: (filters.iter())
+                .map(|f| Entry {
+                    instruction: Instruction::Destination((*f).to_owned()),
+                    conditions: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let all = ["Market", "mint", "Mine", "Mill"];
+        assert_eq!(viable_stations(&stops(&[]), None, &known), all);
+        assert_eq!(viable_stations(&stops(&["Market"]), Some(0), &known), all);
+        assert_eq!(viable_stations(&stops(&[" "]), None, &known), all);
+        assert_eq!(viable_stations(&stops(&["Nowhere"]), None, &known), all);
+        let viable = viable_stations(&stops(&["Mi*l"]), None, &known);
+        assert_eq!(viable, ["mint", "Mine", "Mill"]);
+        assert_eq!(suggested_stations(&viable, ""), ["mint", "Mine", "Mill"]);
+        assert_eq!(suggested_stations(&viable, "MIN"), ["mint", "Mine"]);
+        assert_eq!(suggested_stations(&viable, "Mine"), Vec::<&str>::new());
+        assert_eq!(suggested_stations(&viable, "ine"), Vec::<&str>::new());
+    }
 
     fn none() -> Probes {
         Probes::default()
@@ -1575,6 +1733,57 @@ mod tests {
     }
 
     #[test]
+    fn only_a_stations_last_condition_cannot_be_taken_off() {
+        let unknown = || Condition::Addon(Part::new("mymod:wait", Vec::new()));
+        let mut e = Entry::station("A", vec![vec![unknown()]]);
+        assert!(!e.can_remove_condition(0));
+        e.instruction = Instruction::Rename("Express".into());
+        assert!(e.can_remove_condition(0), "it waits for none");
+        e.instruction = Instruction::Destination("A".into());
+        e.conditions[0].push(Condition::Powered);
+        assert!(e.can_remove_condition(0));
+        e.conditions = vec![vec![unknown()], vec![Condition::Powered]];
+        assert!(e.can_remove_condition(1));
+    }
+
+    #[test]
+    fn a_cargo_threshold_keeps_what_it_last_counted_for_display_links() {
+        let threshold = Condition::ItemThreshold {
+            op: Op::Greater,
+            threshold: 10,
+            stacks: false,
+            item: Stack::new(),
+        };
+        let mut s = Schedule {
+            entries: vec![Entry::station(
+                "A",
+                vec![vec![threshold, Condition::Powered]],
+            )],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        s.entries.push(Entry::station("B", Vec::new()));
+        let mut r = Runtime::new();
+        r.tick(&s, false, idle(0), &none());
+        r.already_there(&s);
+        let look = |r: &mut Runtime, items| {
+            r.display_update = false;
+            let probes = Probes {
+                measures: vec![((0, 0), items)],
+                ..Probes::default()
+            };
+            for _ in 0..20 {
+                r.tick(&s, false, idle(0), &probes);
+            }
+            (r.counted, r.display_update)
+        };
+        assert_eq!(look(&mut r, 5), (Some(5), true));
+        assert_eq!(look(&mut r, 5), (Some(5), false), "nothing new to show");
+        assert_eq!(look(&mut r, 7), (Some(7), true));
+        assert_eq!(look(&mut r, 11), (None, true), "on to the next condition");
+    }
+
+    #[test]
     fn a_delay_overflows_as_javas_int_does_and_then_ends_at_once() {
         // `getValue() * getUnit().ticksPer` wraps in Java: (2^31 - 1) * 1200 is -1200.
         assert_eq!(Condition::ticks(i32::MAX, TimeUnit::Minutes), -1200);
@@ -1699,8 +1908,8 @@ mod tests {
             dim: 1,
             pos: [1, 2, 3],
         };
-        let found = |stations: Vec<Place>, any| Probes {
-            packages: Some((stations, any)),
+        let found = |stations: Vec<Place>, any: bool| Probes {
+            packages: Some((stations, any.then(|| "Home".to_owned()))),
             ..Probes::default()
         };
         let mut r = Runtime::new();
@@ -1708,7 +1917,7 @@ mod tests {
         // Packages aboard but no postbox for them: it waits and looks again.
         assert_eq!(
             r.tick(&s, false, idle(0), &found(vec![], true)),
-            Order::Nothing
+            Order::NoPackageTarget("Home".into())
         );
         assert_eq!((r.current, r.cooldown), (0, INTERVAL));
         r.cooldown = 0;
@@ -1743,7 +1952,7 @@ mod tests {
             // No `Probes` stations or packages: a missing conductor still wins first.
             assert_eq!(
                 r.tick(&s, false, Inputs::default(), &none()),
-                Order::Nothing
+                Order::NoConductor
             );
             assert_eq!((r.current, r.cooldown), (0, INTERVAL));
             r.cooldown = 0;

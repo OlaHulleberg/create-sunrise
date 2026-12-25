@@ -80,6 +80,9 @@ impl Railway {
         };
         t.train.nav = None;
         t.train.reserved.clear();
+        if t.schedule.is_some() && !t.runtime.paused {
+            t.train.status.manual_controls();
+        }
         t.runtime.paused = true;
         true
     }

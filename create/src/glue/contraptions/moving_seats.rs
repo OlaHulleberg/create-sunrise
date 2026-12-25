@@ -9,19 +9,25 @@
 //! on one of its seats rides along on it (`Contraption.moveSeat`); as it is put back, its riders sit
 //! on the seats placed (`addPassengersToWorld`), the others getting off.
 //!
-//! Riders are not saved with the structure (`seatMapping`): a stand-in that comes back with its
-//! chunk or a player's file is discarded, its rider let off. A player who logged out on a seat takes
-//! it again (`rejoin`). A mob's own vehicle attachment can't be read, so a mob on a turned seat sits
-//! as one whose attachment is at its feet.
+//! A mob is saved on its stand-in, which keeps the seat it stands for (`seatMapping`): back with its
+//! chunk, it takes the seat again once the structure stands. One that comes back with a player's file
+//! is discarded, and the player takes their seat again (`rejoin`). A mob's own vehicle attachment
+//! can't be read, so a mob on a turned seat sits as one whose attachment is at its feet.
 
 use super::super::server::ServerLevel;
 use super::colliders::{self, Owner};
+use super::rejoin::{self, Place};
 use crate::glue::names::Named as _;
-use crate::platform::{Compound, EntityRef, PlayerRef, ServerHost, Tag};
+use crate::platform::{
+    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, Compound, EntityRef,
+    Holder, PlayerRef, Registrar, ServerHost, Tag,
+};
 use create_engine::contact::Seat;
 use create_engine::moving_use::{self as mu, SeatClick};
+use create_engine::rejoin::{Found, Step, Waiting};
 use create_engine::seat::{self, Body};
 use std::cell::RefCell;
+use std::sync::RwLock;
 
 /// The tag on the stand-ins.
 pub const TAG: &str = "create.contraption_seat";
@@ -60,7 +66,48 @@ struct Board {
     at: i64,
 }
 
+/// A stand-in back with its chunk and a mob on it, which waits for its structure to stand.
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    dim: usize,
+    stand: EntityRef,
+    place: Place,
+    waiting: Waiting,
+}
+
+/// The seat a stand-in stands for, saved with it. Issued by `register`.
+static SITS: RwLock<Option<AttachmentKey<Option<Place>>>> = RwLock::new(None);
+
+fn sits() -> Option<AttachmentKey<Option<Place>>> {
+    SITS.read().ok()?.clone()
+}
+
+pub(super) fn register(r: &mut dyn Registrar) {
+    let codec = AttachmentCodec {
+        encode: |place: &Option<Place>, _| {
+            Ok(place.as_ref().and_then(|p| match rejoin::save(p) {
+                Tag::Compound(c) => Some(c),
+                _ => None,
+            }))
+        },
+        decode: |saved, _| match rejoin::load(&Tag::Compound(saved.clone())) {
+            Some(place) => Ok(Some(place)),
+            None => Err(AttachmentError::Decode),
+        },
+    };
+    let kept = AttachmentDescriptor::new("create:contraption_seat", || None::<Place>);
+    match r.register_attachment_type(kept.serialize(codec)) {
+        Ok(key) => {
+            if let Ok(mut slot) = SITS.write() {
+                *slot = Some(key);
+            }
+        }
+        Err(e) => crate::create_log!("[create] declaring contraption_seat: {e:?}"),
+    }
+}
+
 thread_local! {
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     static SEATED: RefCell<Vec<Seated>> = const { RefCell::new(Vec::new()) };
     static BOARDING: RefCell<Vec<Board>> = const { RefCell::new(Vec::new()) };
     static JOINED: RefCell<Vec<Joined>> = const { RefCell::new(Vec::new()) };
@@ -76,6 +123,7 @@ pub(crate) fn forget() {
     SEATED.with_borrow_mut(Vec::clear);
     BOARDING.with_borrow_mut(Vec::clear);
     JOINED.with_borrow_mut(Vec::clear);
+    KEPT.with_borrow_mut(Vec::clear);
 }
 
 /// A stand-in of ours joined level `dim`: one no seat holds (back with its chunk or its rider's
@@ -93,11 +141,13 @@ pub(crate) fn sitting_pose(host: &mut dyn ServerHost, rider: EntityRef, sitting:
 }
 
 /// The stand-ins of `lv` in `joined` that `held` says no seat holds: their riders get off where
-/// they are, and they go. One the level can't reach yet is looked for again next tick.
+/// they are, and they go, but for those `keep` keeps. One the level can't reach yet is looked for
+/// again next tick.
 pub(crate) fn let_off_strays(
     lv: &mut ServerLevel<'_>,
     joined: &'static std::thread::LocalKey<RefCell<Vec<Joined>>>,
     held: impl Fn(u32) -> bool,
+    keep: impl Fn(&mut ServerLevel<'_>, EntityRef) -> bool,
 ) {
     let (dim, now) = (lv.dim, lv.game_time());
     let mine: Vec<Joined> = joined.with_borrow_mut(|j| {
@@ -116,6 +166,9 @@ pub(crate) fn let_off_strays(
             }
             continue;
         };
+        if keep(lv, stand) {
+            continue;
+        }
         let host = &mut *lv.host;
         let riders = crate::glue::passengers(stand, &*host).unwrap_or_default();
         stand.eject_passengers(host);
@@ -231,12 +284,12 @@ pub(super) fn seat_of(rider: u128) -> Option<(Owner, [i32; 3])> {
 }
 
 /// Whether structure `owner` has a seat at `local` nobody sits on.
-pub(super) fn is_free(lv: &ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+pub(super) fn is_free(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
     let taken = SEATED.with_borrow(|s| {
         s.iter()
             .any(|s| s.dim == lv.dim && s.owner == owner && s.local == local)
     });
-    !taken && colliders::anchored_seat(lv, owner, local)
+    !taken && colliders::has_seat(lv, owner, local)
 }
 
 /// A player who comes back to the seat at `local` of structure `owner` sits down on it, if it is
@@ -271,6 +324,12 @@ fn sit(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3], rider: EntityRef
     if rider.start_riding(&mut *lv.host, stand, true).is_err() {
         stand.discard(&mut *lv.host);
         return false;
+    }
+    if let (Some(key), Some(at)) = (sits(), stand.position(&*lv.host))
+        && let Some(place) = Place::on_seat(dim, owner, local, at)
+        && let Err(e) = key.set(&mut *lv.host, Holder::Entity(stand.id()), Some(place))
+    {
+        crate::create_log!("[create] keeping a seat with its rider: {e:?}");
     }
     sitting_pose(&mut *lv.host, rider, true);
     let player = rider
@@ -425,14 +484,94 @@ pub(super) fn seats_of(dim: usize, owner: Owner) -> Vec<Seat> {
     })
 }
 
+/// The stand-in `stand` of level `lv` is back: whether a mob sits on it and it is kept until its
+/// structure stands.
+fn keep(lv: &mut ServerLevel<'_>, stand: EntityRef) -> bool {
+    let place = sits().and_then(|key| {
+        let kept = key.get_existing(&mut *lv.host, Holder::Entity(stand.id()), |p| p.copied());
+        kept.ok().flatten().flatten()
+    });
+    let (Some(place), Some(rider)) = (place, mob_on(lv, stand)) else {
+        return false;
+    };
+    let kept = Kept {
+        dim: lv.dim,
+        stand,
+        place,
+        waiting: Waiting::default(),
+    };
+    sitting_pose(&mut *lv.host, rider, true);
+    KEPT.with_borrow_mut(|k| k.push(kept));
+    true
+}
+
+/// The mob on `stand`, unless a player is.
+fn mob_on(lv: &mut ServerLevel<'_>, stand: EntityRef) -> Option<EntityRef> {
+    let rider = *crate::glue::passengers(stand, &*lv.host)?.first()?;
+    let uuid = rider.uuid(&mut *lv.host)?;
+    lv.host.player(uuid).is_none().then_some(rider)
+}
+
+/// The mobs back on their stand-ins sit on their seats again as their structures stand; where one is
+/// no more, on the seat block it left, or they get off.
+fn take_back(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let mine: Vec<Kept> = KEPT.with_borrow_mut(|k| k.extract_if(.., |k| k.dim == dim).collect());
+    for mut k in mine {
+        // Gone with its chunk again, or its rider got off.
+        let Some(stand) = lv.host.entity(k.stand.id()) else {
+            continue;
+        };
+        let (Some(rider), Some(at)) = (mob_on(lv, stand), stand.position(&*lv.host)) else {
+            stand.discard(&mut *lv.host);
+            continue;
+        };
+        match k.place.seat_now(lv, at) {
+            Ok((owner, local)) if is_free(lv, owner, local) => {
+                let body = body(lv, rider);
+                let stand = stand.id();
+                SEATED.with_borrow_mut(|s| {
+                    s.push(Seated {
+                        dim,
+                        owner,
+                        local,
+                        stand,
+                        rider,
+                        body,
+                        player: None,
+                    })
+                });
+                continue;
+            }
+            Ok(_) => {}
+            Err(found) => {
+                // Loaded where nothing ticks, it may stand yet, however long that takes.
+                let ticks = found != (Found::Missing { ticking: false });
+                if !ticks || k.waiting.step(found, false) != Step::Down {
+                    KEPT.with_borrow_mut(|v| v.push(k));
+                    continue;
+                }
+            }
+        }
+        // A mob's stand-in is halfway up the seat's block, a player's feet under it.
+        let block = rejoin::seat_block(lv, [at[0], at[1] - 0.5, at[2]]);
+        stand.eject_passengers(&mut *lv.host);
+        sitting_pose(&mut *lv.host, rider, false);
+        stand.discard(&mut *lv.host);
+        if let Some(block) = block {
+            super::seats::sit_down(lv, block, rider);
+        }
+    }
+}
+
 /// The level's tick, after its structures stood (`colliders`): those an assembly took a seat of
 /// take its rider, and each stand-in moves to its seat, going when it has no rider or its
 /// structure is gone.
 pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let_off_strays(lv, &JOINED, |id| {
-        SEATED.with_borrow(|s| s.iter().any(|s| s.stand == id))
-    });
+    let held = |id| SEATED.with_borrow(|s| s.iter().any(|s| s.stand == id));
+    let_off_strays(lv, &JOINED, held, keep);
+    take_back(lv);
     // A structure stands once its own tick placed it: a cart's from its next tick on.
     let now = lv.game_time();
     let boarding: Vec<Board> = BOARDING.with_borrow_mut(|b| {
@@ -596,6 +735,115 @@ mod tests {
                     assert!(seats::occupied(0, destination));
                     assert_eq!(s.spawned, vec![seats::ENTITY_TYPE]);
                     assert!(rider.vehicle(&s).is_some());
+                });
+            },
+        );
+    }
+
+    /// A mob on the seat of a structure of a bearing at `AT`, back with its chunk: its stand-in is
+    /// all that is known of it. `then` gets the server, the mob and the stand-in.
+    fn back_on_a_bearing(
+        then: impl FnOnce(&mut crate::glue::trains::test_server::TestServer, EntityRef, EntityRef),
+    ) {
+        use super::super::{colliders::Carrier, seats, unnum};
+        use crate::glue::trains::test_server::TestServer;
+        use crate::glue::world::with_test_world;
+        use create_engine::collider::Pose;
+        use create_engine::world::{BearingKind, Windmill};
+
+        const BENCH: &str = "example:bench";
+        let (mut s, world) =
+            TestServer::with_extra_states(&[[5.0, 63.0, 5.0]], &[(BENCH, 0)], |r| {
+                r.block_key(BENCH);
+                crate::api::contraptions::register_seat(r, BENCH).unwrap();
+                register(r);
+            });
+        let blocks = vec![(LOCAL, super::super::num(s.state(BENCH)))];
+        let cart = (&s as &dyn ServerHost).entity(1).unwrap();
+        s.place(AT.map(|v| v + 3), BENCH);
+        with_test_world(world, || {
+            let turning = Windmill {
+                blocks: blocks.clone(),
+                sails: 0,
+                clockwise: true,
+                kind: BearingKind::Mechanical,
+                turn: Default::default(),
+                stalled: false,
+                extras: Default::default(),
+                hinge: None,
+            };
+            crate::glue::world::with_world(|w| w.dims[0].windmills.insert(AT, turning));
+            let owner = Owner::Anchor(AT, 0);
+            let mut lv = s.level();
+            let pose = Pose::translated(AT.map(f64::from));
+            colliders::place(
+                &mut lv,
+                owner,
+                Carrier::Entity(cart),
+                pose,
+                1,
+                || blocks,
+                unnum,
+            );
+            let at = AT.map(|v| f64::from(v) + 0.5);
+            let mob = lv
+                .level
+                .summon(&mut *lv.host, "minecraft:villager", at, Compound::new())
+                .unwrap()
+                .unwrap();
+            assert!(sit(&mut lv, owner, LOCAL, mob));
+            let stand = mob.vehicle(&*lv.host).unwrap();
+            forget();
+            joined(0, stand);
+            assert!(!seats::occupied(0, AT.map(|v| v + 3)));
+            then(&mut s, mob, stand);
+        });
+    }
+
+    const AT: [i32; 3] = [5, 64, 5];
+    const LOCAL: [i32; 3] = [0, 1, 0];
+
+    #[test]
+    fn a_mob_back_with_its_chunk_sits_on_its_seat_still() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_mob_back_with_its_chunk_sits_on_its_seat_still",
+            || {
+                back_on_a_bearing(|s, mob, stand| {
+                    tick(&mut s.level());
+                    assert_eq!(mob.vehicle(&*s), Some(stand));
+                    let on = SEATED.with_borrow(|s| s.first().map(|s| (s.owner, s.local, s.stand)));
+                    assert_eq!(on, Some((Owner::Anchor(AT, 0), LOCAL, stand.id())));
+                    assert!(KEPT.with_borrow(Vec::is_empty));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_back_without_its_structure_sits_on_the_block_it_left() {
+        use super::super::seats;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_mob_back_without_its_structure_sits_on_the_block_it_left",
+            || {
+                back_on_a_bearing(|s, mob, stand| {
+                    let landed = AT.map(|v| v + 3);
+                    let off = stand.position(&*s).unwrap();
+                    let at = [0, 1, 2].map(|i| off[i] + f64::from(landed[i] - AT[i] - LOCAL[i]));
+                    stand.teleport_to(&mut *s, at, None);
+                    crate::glue::Subsystem::world_closed(&colliders::Colliders);
+                    joined(0, stand);
+                    s.not_ticking.insert([AT[0] >> 4, AT[2] >> 4]);
+                    (0..400).for_each(|_| tick(&mut s.level()));
+                    assert_eq!(mob.vehicle(&*s), Some(stand), "nothing ticks there");
+                    s.not_ticking.clear();
+                    tick(&mut s.level());
+                    assert_eq!(mob.vehicle(&*s), Some(stand), "it may stand yet");
+                    (0..200).for_each(|_| tick(&mut s.level()));
+                    assert_eq!(stand.is_alive(&*s), Some(false));
+                    assert!(mob.vehicle(&*s).is_some_and(|v| v != stand));
+                    assert!(seats::occupied(0, landed));
+                    assert!(SEATED.with_borrow(Vec::is_empty) && KEPT.with_borrow(Vec::is_empty));
                 });
             },
         );

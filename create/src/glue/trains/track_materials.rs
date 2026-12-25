@@ -1148,6 +1148,17 @@ mod tests {
                     tracks::placed_at(host, level, player, [1.0, 0.0, 0.0], [4, 64, 0], COPPER),
                     Some(s.state(&state_name(COPPER_BLOCK, "xo", false)))
                 );
+                // Nothing goes where an entity stands; a client can't tell.
+                s.in_the_way.insert([4, 64, 0]);
+                let ahead = [1.0, 0.0, 0.0];
+                let placed = |s: &TestServer| {
+                    tracks::placed_at(s, level, player, ahead, [4, 64, 0], STOCK_MATERIAL)
+                };
+                assert_eq!(placed(s), None);
+                s.me = Some(PLAYER);
+                assert_eq!(placed(s), Some(s.state(&stock("xo", false))));
+                s.me = None;
+                s.in_the_way.clear();
                 // Joining with an inactive material's state is refused without spending or
                 // laying stock track.
                 place(s, [0, 64, 0], &stock("xo", false));
@@ -1165,6 +1176,7 @@ mod tests {
                     material: "mymod:missing_item".to_owned(),
                     extended: false,
                     preview: false,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
@@ -1207,6 +1219,7 @@ mod tests {
                     material: COPPER.to_owned(),
                     extended: false,
                     preview: false,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
@@ -1251,6 +1264,7 @@ mod tests {
                     material: COPPER.to_owned(),
                     extended: false,
                     preview: false,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let from = End::select([20, 64, 0], TrackShape::Xo, look);
@@ -1335,6 +1349,7 @@ mod tests {
                     material: COPPER.to_owned(),
                     extended: false,
                     preview: true,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
@@ -1358,6 +1373,7 @@ mod tests {
                     material: COPPER.to_owned(),
                     extended: false,
                     preview: false,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let asked = {
@@ -1374,6 +1390,37 @@ mod tests {
                 }
                 assert_eq!(before_copper - count(s, COPPER_BLOCK), asked.tracks as u32);
                 assert_eq!(count(s, "create:track"), before_stock);
+            },
+        );
+    }
+
+    #[test]
+    fn a_track_taken_up_with_the_wrench_gives_its_curves_instead_of_dropping_them() {
+        material_world(
+            "glue::trains::track_materials::tests::a_track_taken_up_with_the_wrench_gives_its_curves_instead_of_dropping_them",
+            |s| {
+                let copper = curve(COPPER, false);
+                let other = Saved {
+                    from: [20, 64, 0],
+                    to: [28, 64, 8],
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                let tracks = |c: &Saved| (c.curve().segments as u32).div_ceil(2);
+                with_world(|w| {
+                    let c = &mut w.dims[0].track_curves;
+                    c.add(copper.clone());
+                    c.add(other.clone());
+                    c.remove_at(copper.to);
+                    c.remove_at(other.from);
+                });
+                let player = s.player(PLAYER).unwrap();
+                tracks::give_curves_of(&mut s.level(), player, copper.to);
+                assert_eq!(count(s, COPPER_BLOCK), tracks(&copper));
+                assert_eq!(count(s, "create:track"), 0);
+                // Only the one broken elsewhere drops.
+                s.dropped.clear();
+                tracks::drop_curves(&mut s.level());
+                assert_eq!(s.dropped.len() as u32, tracks(&other));
             },
         );
     }
@@ -1756,6 +1803,7 @@ mod tests {
                     material: COPPER.to_owned(),
                     extended: false,
                     preview: false,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
@@ -1795,6 +1843,7 @@ mod tests {
                     material: "mymod:missing_item".to_owned(),
                     extended: false,
                     preview: false,
+                    tilted: false,
                     joined: &|_, _| false,
                 };
                 let refused = {

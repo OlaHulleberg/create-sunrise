@@ -6,9 +6,7 @@
 //! conducts too (`CarriageContraption.blockConductors`), and takes and gives the schedule by a click
 //! of its own (`ConductorBlockInteractionBehavior`). Addon blocks registered through
 //! `create::api::trains::conductors` conduct the same way, by their validity predicate and with
-//! an optional schedule-update callback. Create's train status messages
-//! (`TrainStatus.missingConductor`) are not shown: the port keeps no train owner to send them
-//! to.
+//! an optional schedule-update callback.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -64,9 +62,7 @@ pub fn set_schedule(train: u32, schedule: Schedule, auto: bool) -> bool {
     with_world(|w| {
         let r = &mut w.railway;
         let t = r.trains.iter_mut().find(|t| t.id == train)?;
-        t.runtime = Runtime::for_schedule(&schedule, auto);
-        t.train.nav = None;
-        t.schedule = Some(schedule);
+        t.set_schedule(schedule, auto);
         Some(())
     })
     .flatten()
@@ -413,7 +409,7 @@ pub fn interact(
     let (_, paused, completed, blocked) = has_schedule;
     if paused && !completed {
         if blocked {
-            deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
+            deny(host, player, cannot_run_message(seat.train));
             give_back_schedule(host, player, seat.train);
         } else {
             run_on(host, player, seat.train);
@@ -455,17 +451,27 @@ fn run_on(host: &mut dyn ServerHost, player: PlayerRef, train: u32) {
     say(host, player, "create.schedule.continued");
 }
 
+/// The train's schedule is a station's, which keeps it.
+fn auto_schedule(train: u32) -> bool {
+    with_world(|w| {
+        let mut trains = w.railway.trains.iter();
+        trains.any(|t| t.id == train && t.runtime.auto)
+    })
+    .unwrap_or(false)
+}
+
+/// What a player is told who is handed the schedule that can't run.
+fn cannot_run_message(train: u32) -> &'static str {
+    if auto_schedule(train) {
+        crate::glue::lang::SCHEDULE_CANNOT_RUN_AUTO
+    } else {
+        crate::glue::lang::SCHEDULE_CANNOT_RUN
+    }
+}
+
 /// What a player is told who takes the schedule the train has now.
 fn removed_message(train: u32) -> &'static str {
-    let auto = with_world(|w| {
-        w.railway
-            .trains
-            .iter()
-            .find(|t| t.id == train)
-            .is_some_and(|t| t.runtime.auto)
-    })
-    .unwrap_or(false);
-    if auto {
+    if auto_schedule(train) {
         "create.schedule.auto_removed_from_train"
     } else {
         "create.schedule.removed_from_train"
@@ -511,7 +517,7 @@ pub(super) fn click_block(
         }
         ConductorClick::Continue => run_on(host, player, at.train),
         ConductorClick::Unrunnable => {
-            deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
+            deny(host, player, cannot_run_message(at.train));
             give_back_schedule(host, player, at.train);
             update_conductor_state(host, at, block.as_deref(), false, state);
         }
@@ -605,9 +611,7 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
         }
         let id = r.present_train(place)?.id;
         let t = r.trains.iter_mut().find(|t| t.id == id)?;
-        t.runtime = Runtime::for_schedule(&s, true);
-        t.train.nav = None;
-        t.schedule = Some(s);
+        t.set_schedule(s, true);
         Some(())
     })
     .flatten();

@@ -24,8 +24,8 @@ use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 use create_engine::track::TrackShape;
 use create_engine::trains::{
-    AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Structure, Train,
-    TrainOnTrack, layout_spaced,
+    AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Status, Structure,
+    Train, TrainOnTrack, layout_spaced,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -583,6 +583,11 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
 /// direction, and what each carries, become carriages of a train on the track graph, by
 /// Create's rules; a failure is kept for the screen (`exception`). True when a train was made.
 pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    assemble_by(lv, pos, None)
+}
+
+/// [`assemble`] by the player `owner`, whose train it is (`Train.owner`).
+pub fn assemble_by(lv: &mut ServerLevel<'_>, pos: [i32; 3], owner: Option<u128>) -> bool {
     let dim = lv.dim;
     railway_ready();
     let Some(direction) =
@@ -691,6 +696,7 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
             station: pos,
             track: target,
             direction,
+            owner,
         },
         &laid,
         &bogeys,
@@ -702,6 +708,7 @@ struct AssemblyTarget {
     station: [i32; 3],
     track: [i32; 3],
     direction: [i32; 3],
+    owner: Option<u128>,
 }
 
 /// Validates every carriage's removals before taking any cargo, then publishes only the blocks
@@ -717,6 +724,7 @@ fn commit_assembly(
         station: pos,
         track: target,
         direction,
+        owner,
     } = at;
     let dim = lv.dim;
     let Some(kinds) = bogeys
@@ -801,6 +809,7 @@ fn commit_assembly(
     }
     let place = Place { dim, pos };
     train.at_station = Some(place);
+    train.status = Status::of(owner);
     // `CarriageContraption.assemble` counts the burners beside controls once.
     let block_conductors = super::conductor::block_conductors(&*lv.host, &cars, heading);
     let key_salt = super::fresh_train_key_salt();
@@ -1051,9 +1060,14 @@ fn bogey_clicked(
             let Some(state) = lv.block_state(p) else {
                 continue;
             };
-            let axis = super::property(&*lv.host, state, "axis").unwrap_or_else(|| "z".into());
+            // `copyProperties` of the axis and the water.
+            let keep = |key, or: &str| {
+                super::property(&*lv.host, state, key).unwrap_or_else(|| or.to_owned())
+            };
+            let (axis, water) = (keep("axis", "z"), keep("waterlogged", "false"));
+            let kept = [("axis", axis.as_str()), ("waterlogged", water.as_str())];
             let Some(next) = super::default_state(&*lv.host, next)
-                .and_then(|s| super::with_props(&*lv.host, s, &[("axis", axis.as_str())]))
+                .and_then(|s| super::with_props(&*lv.host, s, &kept))
             else {
                 continue;
             };
@@ -1144,6 +1158,7 @@ pub(super) mod tests {
 
     pub(in crate::glue::trains) const STATION: [i32; 3] = TARGET.station;
     const TARGET: AssemblyTarget = AssemblyTarget {
+        owner: None,
         station: [14, 64, 1],
         track: [14, 64, 0],
         direction: [1, 0, 0],
@@ -1744,6 +1759,41 @@ pub(super) mod tests {
             s.with_entity(p, name, *OWN_KIND.get().unwrap(), Compound::new());
         }
         (s, world)
+    }
+
+    #[test]
+    fn a_bogey_that_changes_size_keeps_its_axis_and_its_water() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::assembly::tests::a_bogey_that_changes_size_keeps_its_axis_and_its_water",
+            || {
+                const WET: &str = "create:small_bogey[axis=x,waterlogged=true]";
+                let states = [
+                    (BOGEY, 0),
+                    (WET, 1),
+                    ("create:large_bogey[axis=x,waterlogged=false]", 0),
+                    ("create:large_bogey[axis=x,waterlogged=true]", 1),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |_| {});
+                with_test_world(world, || {
+                    s.fake.join(1, 1);
+                    let player = (&s as &dyn ServerHost).player(1).unwrap();
+                    for wet in [true, false] {
+                        s.place([15, 65, 0], if wet { WET } else { BOGEY });
+                        for size in ["large", "small"] {
+                            let hand = crate::platform::Hand::Main;
+                            let (at, along) = ([15, 64, 0], [1, 0, 0]);
+                            let lv = &mut s.level();
+                            assert!(bogey_clicked(lv, player, hand, None, at, along, 1, &[]));
+                            let now = lv.block_state([15, 65, 0]).unwrap();
+                            let read = |key| super::super::property(&*lv.host, now, key);
+                            assert_eq!(read("waterlogged"), Some(wet.to_string()), "{size}");
+                            assert_eq!(read("axis").as_deref(), Some("x"));
+                        }
+                    }
+                });
+            },
+        );
     }
 
     #[test]

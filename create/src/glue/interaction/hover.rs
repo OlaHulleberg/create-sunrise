@@ -151,7 +151,7 @@ pub(super) fn from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[
         Target::Train(id) => with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == id)?;
             Some(Facts::Train {
-                derailed: t.train.derailed,
+                derailed: t.train.off_track(),
             })
         })
         .flatten(),

@@ -25,6 +25,11 @@ API, and remove it once the API has it and the port uses it.
   box costs that every tick: ten saws take about 85 ms, where with a basin full of plain items they take 5. A borrowed slot,
   or stacks that share the slot's components, would do. Asked in [sunrise#1006](https://github.com/sunrise-org/sunrise/issues/1006).
 
+- **Whether a chunk ticks entities, in a level not in place**: `LevelRef::entity_ticking` answers only for the ticking level.
+  The trains tick once for all levels, with the overworld in place, and a train waits while the chunk ahead of its rider
+  ticks no entities (`CarriageEntityHandler.isActiveChunk`). In the Nether and the End the port waits only for the chunk to
+  be loaded. Asked in [sunrise#980](https://github.com/sunrise-org/sunrise/issues/980).
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and
@@ -102,8 +107,8 @@ API, and remove it once the API has it and the port uses it.
   where it goes from one section into another, so a structure uses that for the one tick a body does
   (`contacts::enter_section`). On a floor on a section's border a body stays filed in the section below, which its own
   fall put it in, until it is 0.1 above that one or leaves the structure. A vehicle with a player on it can't be
-  teleported without it slipping under them: it is kept by id from the tick before, and other searches miss it until it
-  goes into another section by itself or they get off. sunrise-org/sunrise#8344.
+  teleported without it slipping under them, and moves its rider's client sends don't file it either: structures keep it
+  by its id, and other searches miss it until its rider gets off. sunrise-org/sunrise#8344.
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
   dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside
@@ -203,6 +208,13 @@ API, and remove it once the API has it and the port uses it.
   once the portal's wait is over, so the player still gets the portal's overlay and wait (checked in game on Dev
   `814d486`). Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
   `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). sunrise-org/sunrise#974.
+- **The name of an attacker that is neither a player nor a mob in a death message**
+  (`DamageSource.getLocalizedDeathMessage`, which names any `Entity`): a player run over by a train reads "%1$s was run over
+  by %2$s". The port passes the carriage, named after its train, as direct entity and attacker, as Create does. On Dev
+  `814d486` `/damage` by an item display, minecart, arrow, armor stand or TNT leaves the placeholders too, also with
+  `minecraft:mob_attack`; a player's or a mob's name is filled in. No hook sets a player's death message
+  (`living_death_message` is for tamed pets). Create uses: [`CreateDamageSources.java:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/damageTypes/CreateDamageSources.java#L49).
+  sunrise-org/sunrise#8601.
 
 ## Contraptions
 
@@ -487,6 +499,11 @@ API, and remove it once the API has it and the port uses it.
   for the game's own blocks too (stone on stone: 15 shown, 16 held), and no hook tells the port of that refusal. The
   port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left.
   sunrise-org/sunrise#8356.
+- **Whether an entity stands in a block's way, on a client**: `LevelRef::is_unobstructed` answers `Unavailable` on every
+  client. The server refuses a track joined onto a cell somebody stands in, but the preview before the click still says
+  "Can Connect". Create uses: `BlockItem.getPlacementState` on both sides
+  ([`TrackPlacement.java:624`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackPlacement.java#L624)).
+  sunrise-org/sunrise#8602.
 - **Room for a payload's main-thread work on a client**: a client whose queue is full is disconnected (`payload create:net refused:
   Backpressure`), and a receiver can neither ask for room, wait for it nor drop the payload. 32 trains of 40,000 blocks sent to a joining
   player in one tick did it. The port spreads large sends over ticks, at a guessed rate; another server's flood still ends the

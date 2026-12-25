@@ -10,6 +10,7 @@ use super::motion::Sent;
 use super::motion::yaw_pitch;
 use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
 use super::signals::Occupancy;
+use super::status::Status;
 use crate::bezier::Vec3;
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, NodeKey, Place, key_position, side_of};
@@ -22,6 +23,8 @@ pub const TOP_SPEED: f64 = 28.0 / 20.0;
 pub const TURN_TOP_SPEED: f64 = 14.0 / 20.0;
 
 pub const ACCELERATION: f64 = 3.0 / 400.0;
+/// How far before a signal it waits at a train stops.
+pub(super) const SHORT_OF_SIGNAL: f64 = 0.5;
 
 /// A point as saved and found again when the graph is built anew: its edge by its nodes, how
 /// far along, and where it was in the world.
@@ -57,6 +60,7 @@ pub struct Train {
     pub speed: f64,
     pub nav: Option<Nav>,
     pub announce: super::Announce,
+    pub status: Status,
     pub at_station: Option<Place>,
     pub manual: Option<Manual>,
     /// The share of its top speed it may take (`throttle`: set by a schedule, or by the HUD's
@@ -148,6 +152,7 @@ impl Train {
             speed: 0.0,
             nav: None,
             announce: Default::default(),
+            status: Default::default(),
             at_station: None,
             manual: None,
             throttle: 1.0,
@@ -167,7 +172,8 @@ impl Train {
         Some(t)
     }
 
-    /// Keeps where the points are by their nodes (before the graph is built anew, and to save).
+    /// Keeps where the points are, its path and what it holds by their nodes and signals (before the
+    /// graph is built anew, and to save).
     pub fn remember(&mut self, net: &Network) {
         if !self.bound {
             return;
@@ -186,6 +192,31 @@ impl Train {
                 }
             })
             .collect();
+        if let Some(nav) = &mut self.nav {
+            let nodes = |&e: &usize| [g.edges[e].from, g.edges[e].to].map(|n| net.keys[n]);
+            nav.route = nav.path.iter().map(nodes).collect();
+        }
+        // A section it holds goes by every signal block that leads into it there: one of them
+        // broken doesn't let go of it (Create keeps the section's own id).
+        let sides = |p: &Place| {
+            net.signal_side(*p)
+                .map(|(b, side)| &net.signals[b].blocks[side])
+        };
+        let mut held: Vec<Place> = self
+            .reserved
+            .iter()
+            .filter_map(sides)
+            .flatten()
+            .copied()
+            .collect();
+        held.sort_unstable();
+        held.dedup();
+        self.reserved = held;
+    }
+
+    /// `ChangeThrottleInstruction`: `train.throttle`, in percent.
+    pub(super) fn set_throttle(&mut self, percent: i32) {
+        self.throttle = f64::from(percent.clamp(5, 100) as f32 / 100.0);
     }
 
     /// Finds the points on `net` again (`reattachToTracks`): on the edge between the same nodes,
@@ -195,13 +226,8 @@ impl Train {
         let g = &net.graph;
         let mut points = Vec::with_capacity(self.placed.len());
         for p in &self.placed {
-            let same = net.nodes.get(&p.from).and_then(|&a| {
-                let b = *net.nodes.get(&p.to)?;
-                g.out[a]
-                    .iter()
-                    .copied()
-                    .find(|&e| g.edges[e].to == b && p.position <= g.length(e) + 1.0e-6)
-            });
+            let same =
+                (net.edges_between(p.from, p.to)).find(|&e| p.position <= g.length(e) + 1.0e-6);
             let point = match same {
                 Some(edge) => Some(Point {
                     edge,
@@ -227,6 +253,11 @@ impl Train {
             // Back on track it is derailed no more (`reattachToTracks`), but for a crashed one,
             // which has no graph to go back to.
             self.derailed = self.crashed;
+        }
+        if found && !self.bound {
+            self.status.successful_migration();
+        } else if !found && !self.crashed {
+            self.status.failed_migration();
         }
         self.bound = found;
         if found || self.placed.len() == self.bogeys.len() * 2 {
@@ -330,6 +361,9 @@ impl Train {
         self.speed = -self.speed.clamp(-0.5, 0.5);
         self.derailed = true;
         self.crashed = true;
+        let anchors = (self.presence.iter().flatten())
+            .filter_map(|d| d.position_anchor.map(|at| (d.dim, at)));
+        self.status.crash(anchors);
     }
 
     /// `Train.canDisassemble`: no carriage is across a portal, and each is level and square to
@@ -597,9 +631,8 @@ impl Train {
         let braking = self.speed * self.speed / (2.0 * ACCELERATION);
         let look_ahead = if self.at_station.is_some() { 4.5 } else { 0.0 };
         let seen = self.scout(net, occ, me, &nav);
-        nav.signal = seen.signal;
-        // Stops half a block short of a signal it waits at.
-        let stop = seen.signal.map(|d| d - 0.5);
+        (nav.signal, nav.cross, nav.at_signal) = (seen.signal, seen.cross, seen.at_signal);
+        let stop = seen.signal.map(|d| d - SHORT_OF_SIGNAL);
         if let Some(s) = stop
             && s <= 0.0
         {
@@ -758,6 +791,15 @@ impl TrainOnTrack {
             conductors: Vec::new(),
             block_conductors: Vec::new(),
         }
+    }
+
+    /// `ScheduleRuntime.setSchedule`: it runs `schedule` from its saved progress; a station's is
+    /// an `auto` one.
+    pub fn set_schedule(&mut self, schedule: Schedule, auto: bool) {
+        self.runtime = Runtime::for_schedule(&schedule, auto);
+        self.train.nav = None;
+        self.train.status.new_schedule();
+        self.schedule = Some(schedule);
     }
 
     /// `hasForwardConductor` (`forward`) or `hasBackwardConductor`.
@@ -1093,6 +1135,8 @@ mod tests {
         r.tick(&mut events);
         assert!(r.trains[i].train.derailed && r.trains[i].train.speed == 0.0);
         assert_eq!(events.last().map(|e| e.run), Some(Run::Derailed));
+        let told = crate::trains::Said::Bad("coupling_stress");
+        assert_eq!(r.trains[i].train.status.take(), [told]);
         let (mut r, i) = two_carriages();
         r.trains[i].train.spacing[0] += 5;
         r.trains[i].train.stalled = true;

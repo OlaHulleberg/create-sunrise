@@ -327,9 +327,12 @@ fn block(p: [f64; 3]) -> [i32; 3] {
     p.map(|v| v.floor() as i32)
 }
 
-/// `CarriageEntityHandler.isActiveChunk`: the level ticks entities at `pos`.
+/// `CarriageEntityHandler.isActiveChunk`: the level ticks entities at `pos`. Only the level in
+/// place answers that; the trains tick in the overworld, so for any other a loaded chunk will do.
 fn active(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    lv.level.entity_ticking(&*lv.host, pos) == Some(true)
+    lv.level
+        .entity_ticking(&*lv.host, pos)
+        .unwrap_or_else(|| lv.is_loaded(pos))
 }
 
 /// `DimensionalCarriageEntity.alignEntity`: the trains that wait for chunks
@@ -989,9 +992,9 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             lv.run_command(&format!("kill @e[type=minecraft:{kind},tag={DISPLAYS}]"));
         }
     }
-    crate::glue::contraptions::moving_seats::let_off_strays(lv, &JOINED, |id| {
-        SEATS.with_borrow(|s| s.iter().any(|s| s.state == (State::Seated { stand: id })))
-    });
+    let held =
+        |id| SEATS.with_borrow(|s| s.iter().any(|s| s.state == (State::Seated { stand: id })));
+    crate::glue::contraptions::moving_seats::let_off_strays(lv, &JOINED, held, |_, _| false);
     seat_pending(lv);
     seat_crossing(lv);
     follow(lv);
@@ -1300,6 +1303,7 @@ pub(in crate::glue) mod tests {
                 speed: 0.0,
                 nav: None,
                 announce: Default::default(),
+                status: Default::default(),
                 at_station: None,
                 manual: None,
                 throttle: 1.0,
@@ -1735,6 +1739,8 @@ pub(in crate::glue) mod tests {
                         let rider = s.mob(VILLAGER, 98, Compound::new());
                         assert!(sit_entity(&mut s, 0, rider, at));
                         let stand = rider.vehicle(&s).unwrap();
+                        let summoned = s.mobs.iter_mut().find(|m| m.entity == stand);
+                        summoned.unwrap().at = Some([0.0; 3]);
                         s.teleports.clear();
                         follow(&mut s.level());
                         assert_eq!(rider.vehicle(&s), Some(stand));
@@ -1776,6 +1782,8 @@ pub(in crate::glue) mod tests {
                     assert!(waiting_for_chunks(&mut s).contains(&id), "and still");
                     s.not_ticking.clear();
                     assert!(waiting_for_chunks(&mut s).is_empty(), "they tick");
+                    s.parked = true;
+                    assert!(step(&mut s).is_empty(), "loaded, in a level not in place");
                     forget();
                 });
             },

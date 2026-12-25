@@ -217,6 +217,30 @@ impl Graph {
         }
         false
     }
+
+    /// Which piece of joined track (`TrackGraph`) each node is on.
+    pub fn networks(&self) -> Vec<u32> {
+        let mut of = vec![u32::MAX; self.nodes.len()];
+        let mut next = 0;
+        for start in 0..of.len() {
+            if of[start] != u32::MAX {
+                continue;
+            }
+            of[start] = next;
+            let mut queue = vec![start];
+            while let Some(node) = queue.pop() {
+                for &e in &self.out[node] {
+                    let to = self.edges[e].to;
+                    if of[to] == u32::MAX {
+                        of[to] = next;
+                        queue.push(to);
+                    }
+                }
+            }
+            next += 1;
+        }
+        of
+    }
 }
 
 impl Point {

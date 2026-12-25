@@ -263,7 +263,12 @@ fn client_tick(host: &mut dyn ClientHost) {
         DRIVING.set(false);
         return;
     }
-    if !host.playing() || host.is_key_down("key.keyboard.escape") {
+    let held = DRIVER.with_borrow(|d| d.controls);
+    if !host.playing()
+        // `entity.isRemoved()`: this client no longer has the carriage.
+        || held.is_some_and(|at| client::carriage_view(at).is_none())
+        || host.is_key_down("key.keyboard.escape")
+    {
         // With the world still open, release held train keys and stop on the server
         // before handing movement back to the game.
         let packets = DRIVER.with_borrow_mut(|d| d.tick(0, true));
@@ -512,10 +517,11 @@ fn use_controls(
             return;
         }
     }
-    let Some(heading) = with_world(|w| {
+    let Some((heading, name)) = with_world(|w| {
         let r = &mut w.railway;
-        let heading = r.trains.iter().find(|t| t.id == at.train)?.heading;
-        r.start_controlling(at.train).then_some(heading)
+        let t = r.trains.iter().find(|t| t.id == at.train)?;
+        let found = (t.heading, t.name.clone());
+        r.start_controlling(at.train).then_some(found)
     })
     .flatten() else {
         return;
@@ -533,7 +539,7 @@ fn use_controls(
     });
     send_client(host, player, ToClient::Start(at));
     if let Some(p) = host.player(player) {
-        let name = Text::translate("create.train.unnamed", Vec::new());
+        let name = super::status::train_name(&name);
         let line = Text::translate("create.contraption.controls.start_controlling", vec![name]);
         super::action_bar(host, p, line);
     }
@@ -679,12 +685,36 @@ pub fn after_trains(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// Controls whose holder can no longer use them are let go: the player left the game or the level,
+/// is out of reach, or the carriage is gone. Create asks this of every keep-alive
+/// (`CarriageContraptionEntity.control`), but its server hears none from more than 16 blocks past
+/// the player's reach, and its client lets go once the entity is removed (`ControlsHandler.tick`).
+/// Asked in the overworld's turn, for every level.
+fn let_go_gone(lv: &mut ServerLevel<'_>) {
+    if lv.dimension != "minecraft:overworld" || CONTROLLING.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let held = CONTROLLING.with_borrow(Clone::clone);
+    for c in held {
+        let near = server_player(&*lv.host, c.player).is_some_and(|(dim, pos, _, creative)| {
+            let (eye, reach) = eye_and_reach(pos, creative);
+            dim == c.dim
+                && frame(dim, c.at.train, c.at.car)
+                    .is_some_and(|f| f.within(c.at.local, eye, reach, tc::CONTROL_RANGE))
+        });
+        if !near {
+            stop_controlling(lv.host, c.at);
+        }
+    }
+}
+
 /// Before the trains move in a server level's tick, `ControlsServerHandler.tick`: each player's
 /// keys count down; a player gone lets go; else the train is driven by the keys still held
 /// (`control`), and the controls are let go when it says so (a spectator, out of reach (8 past
 /// theirs), sneak held, the train gone); keys all released end the word, and the train runs on
 /// by itself. Nothing without keys.
 pub fn before_trains(lv: &mut ServerLevel<'_>) {
+    let_go_gone(lv);
     let dim = lv.dim;
     let Some(mut inputs) = INPUTS.with_borrow_mut(|all| {
         let i = all.iter().position(|(d, _)| *d == dim)?;
@@ -1386,9 +1416,11 @@ mod tests {
         let mut fixture = FakeHost::new();
         fixture.join(1, 1);
         let player = fixture.player(1).unwrap();
-        for keep_player in [true, false] {
+        // The last one plays on, its client without the carriage.
+        for (keep_player, playing) in [(true, false), (false, false), (true, true)] {
             let mut host = Client {
                 player: keep_player.then_some(player),
+                playing,
                 ..Client::default()
             };
             net_from_server(&mut host, &ToClient::Start(TARGET).encode());
@@ -1461,6 +1493,62 @@ mod tests {
                     before_trains(&mut TestServer::level(&mut s));
                     let held = with_world(|w| w.railway.trains[0].train.manual).unwrap();
                     assert_eq!(held, None);
+                });
+            },
+        );
+    }
+
+    /// Issue #944: who can no longer use the controls is told so, without a key held.
+    #[test]
+    fn controls_are_let_go_by_a_holder_who_left() {
+        use super::super::riding::tests::one_car_train;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        isolated_assembly(
+            "glue::trains::controls::tests::controls_are_let_go_by_a_holder_who_left",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                s.join(7);
+                s.standing.push((7, [2.5, 65.0, 1.5]));
+                let train = one_car_train(&mut world);
+                let at = Target {
+                    train,
+                    car: 0,
+                    local: [0, 1, 1],
+                };
+                with_test_world(world, || {
+                    crate::glue::world::note_level(TestServer::level(&mut s).level, 0);
+                    let mut keeps = |change: &mut dyn FnMut(&mut TestServer)| {
+                        CONTROLLING.with_borrow_mut(|c| {
+                            *c = vec![Controlling {
+                                dim: 0,
+                                at,
+                                player: 7,
+                                inverted: false,
+                                driving: Driving::default(),
+                                hud: 0,
+                            }];
+                        });
+                        s.sent.clear();
+                        change(&mut s);
+                        before_trains(&mut TestServer::level(&mut s));
+                        let kept = CONTROLLING.with_borrow(|c| !c.is_empty());
+                        let told = (s.sent.iter()).any(|(p, _, d)| {
+                            *p == 7 && ToClient::decode(d) == Some(ToClient::Stop)
+                        });
+                        (kept, told)
+                    };
+                    assert_eq!(keeps(&mut |_| {}), (true, false));
+                    assert_eq!(keeps(&mut |s| s.standing[0].1[0] = 12.0), (true, false));
+                    for x in [20.0, 60.0, 500.0] {
+                        assert_eq!(keeps(&mut |s| s.standing[0].1[0] = x), (false, true));
+                    }
+                    let gone = &mut |s: &mut TestServer| {
+                        s.standing[0].1[0] = 2.5;
+                        with_world(|w| w.railway.trains.clear());
+                    };
+                    assert_eq!(keeps(gone), (false, true));
+                    assert_eq!(keeps(&mut |s| s.everyone_leaves()), (false, false));
                 });
             },
         );
