@@ -462,7 +462,7 @@ pub fn use_basin(
             if !creative {
                 let left = crate::glue::fluids::clicks::left_of(lv, e);
                 if stack.count() <= 1 {
-                    if !items::set_held(lv.host, player, hand, left) {
+                    if !items::replace_held(lv.host, player, hand, left) {
                         return true;
                     }
                 } else {

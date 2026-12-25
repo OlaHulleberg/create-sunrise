@@ -285,7 +285,7 @@ fn use_drain(
         if !items::creative(&*lv.host, player) {
             let left = left_of(lv, &e);
             if held.count() <= 1 {
-                if !items::set_held(lv.host, player, hand, left) {
+                if !items::replace_held(lv.host, player, hand, left) {
                     return true;
                 }
             } else {
