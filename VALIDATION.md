@@ -18103,3 +18103,24 @@ Survival, 20 health, single player (SP) and a server with one joined client. "Ma
 
 Not played: a nozzle whose fan's chunk is unloaded (#1361, unit test), more than 4,096 fluids (unit test), most blocks with a refused fluid, a
 hopper or wrench on a huge package, `-0.0` in a fluid.
+
+## Addon API: editor rows for schedule conditions (branch `feat/api-schedule-editor`, #1481), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_editor` puts an addon's wait condition on the schedule's screen
+(`IScheduleInput`). Played in survival with a throwaway addon (not committed): a condition with a number (5 to 60 by 5) and a
+choice, one with a text box, and one whose summary panics. Played on main `7108530e`; #1491 went in after that, and
+only the checks were run again on it.
+
+- **Single player.** The addon's conditions come after Create's own, with their names, icon, tooltips and summary. Confirmed
+  untouched, the first saves `Seconds:5, Mode:0`, as shown, and the addon's own `Kept:7L`. Scrolled, typed (`Port * é 12`),
+  put in a second column, the entry duplicated, closed and opened again: all as set. The panicking summary is dropped after
+  one call and the condition shows its name.
+- **A train** given the schedule made in the screen held at its stop for 5 seconds (100 ticks) and left. One set to 30 seconds was
+  at tick 200 when the game was closed, and went on at 220 after the reopen.
+- **Dedicated server, one joined client.** 15 seconds set in the screen: taken, and the train held for 300 ticks each round, also
+  with a server restart in the middle. A client whose editor goes past the server's 60 seconds sent 75: refused, the schedule
+  as it was and the player told. A server without the editor: the same, and the train still ran its schedule.
+- **Unit tests** cover the refused values (below, above, wrong type, too long a text, an unknown key, a key left out, a key beside
+  `Data`), and what the schedule already held, which stays as it was.
+
+Not played: `Input::integer` (unit tests), a schedule cut because of big items beside an addon's condition, two addons at once.
