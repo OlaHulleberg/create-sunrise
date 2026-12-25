@@ -565,6 +565,12 @@ fn to_keep(host: &dyn ServerHost, player: PlayerRef) -> Option<Place> {
     }
     let e = player.entity();
     let dim = dim_of(host, e)?;
+    if let Some(at) = riding::crosses_to(uuid)
+        && e.is_alive(host) == Some(true)
+    {
+        let owner = Owner::Carriage(at.train, usize::from(at.car));
+        return Place::on_seat(dim, owner, at.local, e.position(host)?);
+    }
     if let Some(seat) = seats::under(host, dim, e) {
         return Some(Place {
             on: On::Seat(seat),
@@ -1783,6 +1789,34 @@ mod tests {
                     riding::logged_out(&mut r.s, 1);
                     assert!(riding::is_free(at));
                     assert!(riding::riders_of(r.train).is_empty());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn who_leaves_before_they_sit_down_across_a_portal_comes_back_to_their_seat() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_leaves_before_they_sit_down_across_a_portal_comes_back_to_their_seat",
+            || {
+                riding(|r| {
+                    let at = Target {
+                        train: r.train,
+                        car: 0,
+                        local: [1, 0, 0],
+                    };
+                    riding::tests::crossing(1, at, true);
+                    r.s.standing[0].1 = [40.5, 64.0, 0.5];
+                    let kept = r.kept().expect("their seat");
+                    assert_eq!((kept.seat, kept.left), (Some(at.local), r.at()));
+                    riding::logged_out(&mut r.s, 1);
+                    r.s.player_data.insert(KEY.into(), save(&kept));
+                    let player = r.s.player(1).unwrap();
+                    logged_in(&mut r.s, player);
+                    r.tick();
+                    answered(1);
+                    r.tick();
+                    assert!(!riding::is_free(at));
                 });
             },
         );
