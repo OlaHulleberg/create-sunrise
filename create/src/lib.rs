@@ -655,6 +655,26 @@ impl Hooks for Create {
         until_cancel(|s| s.left_click_block(host, event))
     }
 
+    fn hopper_pickup_item(
+        &self,
+        _level: &dyn LevelHost,
+        event: &mut crate::platform::HopperPickupItemEvent<'_>,
+    ) -> Flow {
+        glue::processing::hopper_takes(event)
+    }
+
+    /// The controller between two crushing wheels is air in Create: nothing is drawn round it.
+    fn block_highlight(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::BlockHighlightEvent,
+    ) -> Flow {
+        if glue::processing::crusher_client::is_controller(event.state) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
     fn player_pick_item(
         &self,
         host: &mut dyn ServerHost,
@@ -825,6 +845,7 @@ impl Hooks for Create {
         if glue::trains::held_move(context.side(), event) == Flow::Cancel {
             return Flow::Cancel;
         }
+        glue::processing::moving(context.side(), event);
         glue::contraptions::contacts::moved(context.side(), event);
         Flow::Continue
     }

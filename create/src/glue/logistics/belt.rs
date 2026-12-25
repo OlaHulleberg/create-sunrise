@@ -407,11 +407,24 @@ pub fn use_belt(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> bool {
     })
     .flatten()
     .unwrap_or_default();
+    if taken.is_empty() {
+        return true;
+    }
     for i in taken {
         if let Some(s) = belt_stack(lv, &i) {
             items::give(&mut *lv.host, player, s);
         }
     }
+    let pitch = 1.0 + items::random_angle(lv, pos) as f32 / 360.0;
+    lv.level.play_sound(
+        &mut *lv.host,
+        "minecraft:entity.item.pickup",
+        pos.map(|v| f64::from(v) + 0.5),
+        crate::platform::SoundSource::Players,
+        0.2,
+        pitch,
+        None,
+    );
     true
 }
 
@@ -2199,7 +2212,7 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::trains::test_server::{BELT_MIDDLE_EAST, TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
 
     const DIAMOND: &str = "minecraft:diamond";
@@ -2447,6 +2460,29 @@ mod tests {
                     passengers: Default::default(),
                 },
             );
+        });
+    }
+
+    /// `BeltBlock.useItemOn`: taking items off by hand is heard, an empty belt is not.
+    #[test]
+    fn taking_items_off_a_belt_is_heard() {
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            let pos = [2, 64, 2];
+            s.place(pos, BELT_MIDDLE_EAST);
+            s.join(1);
+            lone_belt(pos);
+            assert!(use_belt(&mut s.level(), pos, 1));
+            assert!(s.sounds.is_empty());
+            let mut item = belt::Item::new(DIAMOND, 3, 0, false);
+            item.position = 0.5;
+            with_world(|w| {
+                let b = w.dims[0].belts.get_mut(&pos).unwrap();
+                b.items = belt::Inventory::fresh(vec![item]);
+            });
+            assert!(use_belt(&mut s.level(), pos, 1));
+            assert_eq!(s.sounds, ["minecraft:entity.item.pickup"]);
+            assert_eq!(s.sounds_volume[0].0, 0.2);
         });
     }
 

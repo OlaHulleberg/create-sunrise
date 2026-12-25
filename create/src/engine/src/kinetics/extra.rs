@@ -74,6 +74,10 @@ impl Connections {
         }
     }
 
+    pub(super) fn tracked(&self, id: u32, stamp: u64) -> bool {
+        self.tracked.contains(&(id, stamp))
+    }
+
     /// The node `id` of incarnation `stamp` went: it needs no check.
     pub(super) fn untrack(&mut self, id: u32, stamp: u64) {
         self.tracked.remove(&(id, stamp));
@@ -287,6 +291,16 @@ impl Kinetics {
                 }
             }
         }
+    }
+
+    pub(super) fn extra_goes_on(&self, pos: Pos, away: impl Fn(Pos) -> bool) -> bool {
+        let links = self.extra.links.get(&pos).into_iter().flatten();
+        let mut across = Dir::ALL.into_iter().filter(|face| {
+            let axes = self.extra.axes.get(&add(pos, face.offset()));
+            axes.is_some_and(|axes| axes[face.axis() as usize])
+        });
+        links.map(|link| add(pos, link.offset)).any(&away)
+            || across.any(|face| away(add(pos, face.offset().map(|v| 2 * v))))
     }
 
     pub(super) fn extra_edges(&self, pos: Pos, out: &mut Vec<(u32, f32)>) {

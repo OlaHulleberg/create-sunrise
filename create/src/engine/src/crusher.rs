@@ -244,6 +244,13 @@ pub fn stuck_multiplier(facing: Dir) -> [f64; 3] {
     multiplier
 }
 
+/// `Entity.move` of one stuck in the controller (`stuckSpeedMultiplier`).
+pub fn slow(delta: &mut [f64; 3], facing: Dir) {
+    for (v, m) in delta.iter_mut().zip(stuck_multiplier(facing)) {
+        *v *= m;
+    }
+}
+
 fn axis_index(facing: Dir) -> usize {
     match facing.axis() {
         Axis::X => 0,
@@ -333,6 +340,14 @@ mod tests {
         assert!(!taken);
         assert!(!hold(pos, Dir::Down, 0.32, [0.5, 64.25, 0.5], false).1);
         assert!(hold(pos, Dir::Down, 0.32, [0.5, 64.24, 0.5], false).1);
+    }
+
+    #[test]
+    fn a_held_entity_moves_a_twentieth_along_the_wheels_way() {
+        let mut delta = [0.4, -0.5, 0.4];
+        slow(&mut delta, Dir::Down);
+        assert!((delta[1] + 0.025).abs() < 1e-7, "{delta:?}");
+        assert!((delta[0] - 0.1).abs() < 1e-7, "{delta:?}");
     }
 
     #[test]

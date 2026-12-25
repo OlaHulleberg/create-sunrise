@@ -356,8 +356,8 @@ pub fn decide(b: &CreateBlock, shapes: &BTreeMap<&'static str, Value>) -> Decisi
     if let Some(reason) = later_phase(b) {
         return Decision::Pending(reason);
     }
-    // SeatBlock (waterlogged): AllShapes.SEAT, the cushion's half block (Create collides mobs
-    // with 6 px of it and players with 3; one shape here). Mobs landing on it sit
+    // SeatBlock (waterlogged): AllShapes.SEAT, the cushion's half block; its collision
+    // below. Mobs landing on it sit
     // (`entity_inside`).
     if dyed(n, "seat").is_some() {
         return Decision::Declared {
@@ -654,14 +654,11 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
         ),
         // BeltFunnelBlock: a funnel over a belt (placed by the glue in place of a horizontal
         // funnel above one), its facing, `powered`, `shape` and waterlogging, iron's properties
-        // as the funnels'; no item of its own (it drops its funnel). Content shapes select by one
-        // property: AllShapes.BELT_FUNNEL_RETRACTED for every shape, turned to its facing.
+        // as the funnels'; no item of its own (it drops its funnel). AllShapes' BELT_FUNNEL_ shapes;
+        // items' collision below.
         "andesite_belt_funnel" | "brass_belt_funnel" => (
             "minecraft:iron_block",
-            Some(by_horizontal(&[
-                [2., -2., 14., 14., 14., 18.],
-                [0., -5., 8., 16., 16., 14.],
-            ])),
+            Some(crate::shapes::belt_funnel().0),
             own(&[
                 ("facing", &["north", "south", "west", "east"]),
                 ("powered", bools),
@@ -969,10 +966,10 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
             ]),
         ),
         // FunnelBlock: facing (away from the inventory it is on), `extracting`, `powered`;
-        // AllShapes.FUNNEL_FLOOR turned to its facing: the half against the inventory.
+        // AllShapes' FUNNEL_ shapes; items' collision below.
         "andesite_funnel" | "brass_funnel" => (
             "minecraft:iron_block",
-            Some(by_facing(&[[1., 0., 1., 15., 8., 15.]])),
+            Some(crate::shapes::funnel()),
             own(&[
                 ("extracting", bools),
                 ("facing", facing),
@@ -1181,11 +1178,12 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
             Some(by_axis(&[[0., 0., 0., 16., 16., 16.]])),
             None,
         ),
-        // CrushingWheelControllerBlock: air to players (no shape, invisible, replaceable, no
-        // drops), placed and removed by the wheels.
+        // CrushingWheelControllerBlock: it has no `getShape`, so a full cube stops the crosshair,
+        // undrawn; it is air to a click, which the glue swallows. Placed and removed by the wheels,
+        // no drops.
         "crushing_wheel_controller" => (
             "minecraft:structure_void",
-            Some(json!({ "property": "valid", "values": { "false": [], "true": [] } })),
+            Some(json!({ "default": [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]] })),
             own(&[("facing", facing), ("valid", bools)]),
         ),
         // CartAssemblerBlock.MinecartAnchorBlock: a plain block with HORIZONTAL_AXIS, stone's
@@ -4044,6 +4042,10 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     ) {
         props.insert("render_shape".into(), json!("INVISIBLE"));
     }
+    // CrushingWheelControllerBlock.canBeReplaced.
+    if b.name == "crushing_wheel_controller" {
+        props.insert("replaceable".into(), json!(false));
+    }
     // AllBlocks.ROSE_QUARTZ_LAMP: `mapColor(TERRACOTTA_PINK)` (MapColor id 42), and
     // `lightLevel` 15 while `powering` (the state its cluster's activation sets).
     if b.name == "rose_quartz_lamp" {
@@ -4078,6 +4080,10 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     // with no model of their own in the chunk mesh, and glow as it (`hasDynamicLightEmission`).
     if matches!(b.name.as_str(), "copycat_panel" | "copycat_step") {
         props.insert("render_shape".into(), json!("ENTITYBLOCK_ANIMATED"));
+        props.insert("dynamic_light".into(), json!(true));
+    }
+    // `FluidTankBlock.getLightEmission`: what the tank holds, through its windows.
+    if matches!(b.name.as_str(), "fluid_tank" | "creative_fluid_tank") {
         props.insert("dynamic_light".into(), json!(true));
     }
     // `noOcclusion()`, whatever shape the block has: the faces beside it are drawn and light
@@ -4196,16 +4202,28 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
         // FactoryPanelBlock.getCollisionShape: empty for entities.
         doc.insert("collision_shapes".into(), json!({ "default": [] }));
     }
-    if b.name == "crushing_wheel_controller" {
-        // CrushingWheelControllerBlock.getCollisionShape: items stop on
-        // CRUSHING_WHEEL_CONTROLLER_COLLISION (13 px from the facing side) until the controller
-        // draws one in (the glue takes it from there); players and mobs fall through to be crushed.
-        let item = fork_shapes(
-            template,
-            &default,
-            &crate::shapes::by_facing(&[[0., 3., 0., 16., 16., 16.]]),
+    if let Some(collision) = own_collision(&b.name) {
+        doc.insert(
+            "collision_shapes".into(),
+            fork_shapes(template, &default, &collision),
         );
-        doc.insert("collision_context_shapes".into(), json!({ "item": item }));
+    }
+    if let Some((kind, collision)) = context_collision(&b.name) {
+        let shapes = fork_shapes(template, &default, &collision);
+        doc.insert("collision_context_shapes".into(), json!({ kind: shapes }));
+    }
+    if b.name == "crushing_wheel_controller" {
+        // CrushingWheelControllerBlock.getCollisionShape:
+        // CRUSHING_WHEEL_CONTROLLER_COLLISION (13 px from the facing side) to all but what the
+        // controller holds or let out, which the glue lets through.
+        doc.insert(
+            "collision_shapes".into(),
+            fork_shapes(
+                template,
+                &default,
+                &crate::shapes::by_facing(&[[0., 3., 0., 16., 16., 16.]]),
+            ),
+        );
     }
     if b.name == "cart_assembler" {
         // CartAssemblerBlock.getShape (AllShapes.CART_ASSEMBLER: the top and the clamps across
@@ -4246,6 +4264,53 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
         doc.insert("default_state".into(), Value::Object(default));
     }
     Some(Value::Object(doc))
+}
+
+/// The `getCollisionShape` of a block that has one beside its `getShape`.
+fn own_collision(name: &str) -> Option<Value> {
+    use crate::shapes::{by_facing, by_horizontal, fixed};
+    Some(match name {
+        // SeatBlock: AllShapes.SEAT_COLLISION to all but players.
+        n if dyed(n, "seat").is_some() => fixed(&[[0., 0., 0., 16., 6., 16.]]),
+        // SailBlock: AllShapes.SAIL_FRAME_COLLISION, open in the middle.
+        "sail_frame" => by_facing(&[
+            [0., 5., 0., 2., 9., 16.],
+            [14., 5., 0., 16., 9., 16.],
+            [2., 5., 0., 14., 9., 2.],
+            [2., 5., 14., 14., 9., 16.],
+        ]),
+        // DeployerBlock: AllShapes.CASING_12PX, without the pole.
+        "deployer" => by_facing(&[[0., 0., 0., 16., 12., 16.]]),
+        // SchematicTableBlock: AllShapes.TABLE_POLE_SHAPE.
+        "schematic_table" => fixed(&[[4., 0., 4., 12., 2., 12.], [5., 2., 5., 11., 14., 11.]]),
+        // ControlsBlock: AllShapes.CONTROLS_COLLISION.
+        "controls" => by_horizontal(&[[0., 0., 6., 16., 16., 16.]]),
+        // ContraptionControlsBlock: AllShapes.CONTRAPTION_CONTROLS_COLLISION.
+        "contraption_controls" => by_horizontal(&[
+            [0., 0., 6., 2., 16., 16.],
+            [14., 0., 6., 16., 16., 16.],
+            [0., 0., 14., 16., 16., 16.],
+            [0., 0., 7., 16., 12., 16.],
+        ]),
+        _ => return None,
+    })
+}
+
+/// The kind of entity a block's `getCollisionShape` answers with a shape of its own, and the shape.
+fn context_collision(name: &str) -> Option<(&'static str, Value)> {
+    Some(match name {
+        // SeatBlock: AllShapes.SEAT_COLLISION_PLAYERS.
+        n if dyed(n, "seat").is_some() => (
+            "player",
+            crate::shapes::fixed(&[[0., 0., 0., 16., 3., 16.]]),
+        ),
+        "andesite_funnel" | "brass_funnel" => {
+            let outline = crate::shapes::funnel();
+            ("item", crate::shapes::funnel_for_items(&outline))
+        }
+        "andesite_belt_funnel" | "brass_belt_funnel" => ("item", crate::shapes::belt_funnel().1),
+        _ => return None,
+    })
 }
 
 /// The block tags `compile` writes (`data/create/tags/block/<name>.json`): the blocks of the Java
@@ -4758,12 +4823,7 @@ mod tests {
             .collect();
         without.sort();
         // `FakeTrackBlock.getShape` and `MinecartAnchorBlock.getShape` are `Shapes.empty()`.
-        // `CrushingWheelControllerBlock` has no `getShape`, so its cube stops clicks in Create,
-        // undrawn (it is air); the port lets them through.
-        assert_eq!(
-            without,
-            ["crushing_wheel_controller", "fake_track", "minecart_anchor"]
-        );
+        assert_eq!(without, ["fake_track", "minecart_anchor"]);
     }
 
     #[test]
@@ -4847,6 +4907,64 @@ mod tests {
             assert_eq!(shapes.len(), 12, "{name}");
             assert_eq!(shapes["floor,north"], json!([floor]), "{name}");
             assert_eq!(shapes["wall,east"], json!([east_wall]), "{name}");
+        }
+    }
+
+    /// Each `getCollisionShape` that differs from its block's `getShape`.
+    #[test]
+    fn blocks_collide_as_create_s_do_beside_their_outline() {
+        let read = |name: &str| -> Value {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../create/data/create/sunrise/block/{name}.json"
+            ));
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+        };
+        // How high the boxes over the middle of the floor reach, none for a hole.
+        let top = |boxes: &Value| {
+            let boxes = boxes.as_array().unwrap().iter();
+            let at = |b: &Value, i: usize| b[i].as_f64().unwrap();
+            boxes
+                .filter(|b| at(b, 0) < 0.5 && at(b, 3) > 0.5 && at(b, 2) < 0.5 && at(b, 5) > 0.5)
+                .map(|b| at(b, 4) * 16.0)
+                .reduce(f64::max)
+        };
+        for color in ["white", "black"] {
+            let seat = read(&format!("{color}_seat"));
+            assert_eq!(top(&seat["shapes"]["values"]["false"]), Some(8.0));
+            assert_eq!(top(&seat["collision_shapes"]["default"]), Some(6.0));
+            let player = &seat["collision_context_shapes"]["player"];
+            assert_eq!(top(&player["default"]), Some(3.0));
+        }
+        for (name, key, outline, collision) in [
+            ("sail_frame", "up", Some(9.0), None),
+            ("deployer", "up", Some(16.0), Some(12.0)),
+            ("controls", "north", Some(16.0), Some(16.0)),
+            ("contraption_controls", "north", Some(12.0), Some(12.0)),
+            ("crushing_wheel_controller", "down", Some(16.0), Some(13.0)),
+        ] {
+            let doc = read(name);
+            let of = |shapes: &Value| {
+                let turned = &shapes["values"][key];
+                top(if turned.is_null() {
+                    &shapes["default"]
+                } else {
+                    turned
+                })
+            };
+            assert_eq!(of(&doc["shapes"]), outline, "{name}");
+            assert_eq!(of(&doc["collision_shapes"]), collision, "{name}");
+        }
+        let table = read("schematic_table");
+        assert_eq!(top(&table["collision_shapes"]["default"]), Some(14.0));
+        for name in ["andesite_funnel", "brass_funnel"] {
+            let item = &read(name)["collision_context_shapes"]["item"]["values"];
+            assert_eq!(item["north"], json!([[0.0, 0.0, 0.75, 1.0, 1.0, 1.0]]));
+        }
+        let controller = read("crushing_wheel_controller");
+        assert_eq!(controller["properties"]["replaceable"], json!(false));
+        assert!(controller.get("collision_context_shapes").is_none());
+        for name in ["fluid_tank", "creative_fluid_tank"] {
+            assert_eq!(read(name)["properties"]["dynamic_light"], json!(true));
         }
     }
 

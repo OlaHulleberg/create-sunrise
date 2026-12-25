@@ -8,6 +8,8 @@ mod gearshift;
 mod legacy_load;
 mod networks;
 use legacy_load::LoadOrigin;
+#[cfg(test)]
+mod away;
 mod propagation;
 mod scheduling;
 mod state;
@@ -573,6 +575,28 @@ pub struct Kinetics {
     /// Parts read whose speeds were not held against their neighbours' yet
     /// ([`Kinetics::join_moments`]).
     came: Vec<(u32, u64)>,
+    /// Parts to hold against what turns them once that attached again.
+    look_again: Vec<(u32, u64)>,
+    /// Where parts stand that turn by one of a column that isn't loaded, by that column.
+    awaiting: HashMap<(i32, i32), HashSet<[i32; 3]>>,
+    /// What the parts that left with their columns turn by, none for one that stands.
+    away: HashMap<[i32; 3], Option<[i32; 3]>>,
+    /// The walk of [`Kinetics::let_go_of_rings`] that saw each node last.
+    walks: (u32, Vec<u32>),
+    /// Parts in a ring whose motor's column isn't loaded.
+    rings: Vec<(u32, u64)>,
+    /// Parts read since the last walk ended, and the networks they were read in: those are looked
+    /// at then ([`Kinetics::settle_returning`]). Each has one of the parts, whether its totals
+    /// are due and whether a part shows others than it has.
+    returning: Vec<(u32, u64)>,
+    returned: HashMap<i64, ((u32, u64), bool, bool)>,
+    /// Networks with a share of parts that aren't loaded, or whose parts show other totals
+    /// than it has, each with a part of it that joins a column that isn't loaded.
+    open: HashMap<i64, ((u32, u64), bool)>,
+    /// Networks that are to tell their members their totals, until they have.
+    telling: Vec<i64>,
+    /// A column came since `open` was looked at.
+    columns_came: bool,
     changed: Vec<u32>,
     saved_dirty: HashSet<[i32; 3]>,
     /// What the parts read since the journal was last taken have in their block entities.
@@ -678,6 +702,10 @@ impl Kinetics {
         if n.load_origin == LoadOrigin::Legacy {
             return None;
         }
+        // Read and gone again before it ticked, it waits only if it did when it was read.
+        let state = &n.state;
+        let as_read = n.load_origin == LoadOrigin::Saved && state.lifecycle.is_new();
+        let at_rest = as_read && state.saved_at_rest && state.theoretical == 0.0;
         Some(SavedKineticState {
             speed: n.state.theoretical,
             sequence: n.state.seq,
@@ -690,7 +718,7 @@ impl Kinetics {
                 added_stress: n.state.last_stress,
                 added_capacity: n.state.last_capacity,
             }),
-            needs_speed_update: n.state.update_speed,
+            needs_speed_update: n.state.update_speed && (!at_rest || state.saved_waiting),
         })
     }
 
@@ -730,12 +758,16 @@ impl Kinetics {
         // read deliberately leaves the constructor's updateSpeed=true, as Create does.
         n.state.update_speed = true;
         n.state.saved_waiting = saved.needs_speed_update;
+        n.state.unread = saved.network.is_some();
+        n.state.saved_at_rest = saved.speed == 0.0 && saved.source.is_none();
         let stamp = n.stamp;
+        self.networks.back(n.state.net, pos);
         if self.legacy_loading {
             self.legacy_loads.push((id, stamp));
         }
         self.loading = true;
         self.came.push((id, stamp));
+        self.came_back((pos[0] >> 4, pos[2] >> 4));
         if let Some(source) = saved.source {
             self.note_restored_connection(id, pos, stamp, source, false);
         }
@@ -784,6 +816,9 @@ impl Kinetics {
     pub fn has_dirty(&self) -> bool {
         !self.legacy_loads.is_empty()
             || !self.dirty.is_empty()
+            || !self.look_again.is_empty()
+            || !self.came.is_empty()
+            || self.columns_came && !self.open.is_empty()
             || !self.reactivation_due.is_empty()
             || !self.validation_due.is_empty()
             || !self.pending_events.is_empty()
@@ -795,7 +830,11 @@ impl Kinetics {
 
     /// A column loaded: its positions now answer `Level.isLoaded` (`validateKinetics`).
     pub fn column_loaded(&mut self, cx: i32, cz: i32) {
-        self.loaded_columns.insert((cx, cz));
+        if self.loaded_columns.insert((cx, cz)) {
+            self.came.append(&mut self.rings);
+            self.columns_came = true;
+            self.came_back((cx, cz));
+        }
     }
 
     /// `Level.isLoaded` of a position in the column.
@@ -817,6 +856,9 @@ impl Kinetics {
     pub fn advance(&mut self) {
         self.now += 1;
         self.walking = true;
+        self.came.append(&mut self.look_again);
+        // What left since the last tick turned as fast as the rest does now.
+        self.settle_unloaded();
         while let Some(due) = self.scheduler.take_reactivation(self.now) {
             self.reactivation_due.extend(due);
         }
@@ -838,7 +880,7 @@ impl Kinetics {
     }
 
     /// KineticBlockEntity.validateKinetics, including its sourceless-generator rule.
-    fn validate_kinetics(&mut self, id: u32, events: &mut Vec<Event>) {
+    fn validate_kinetics(&mut self, id: u32) {
         let source = self.nodes[id as usize].state.source;
         if let Some(location) = source {
             if self.nodes[id as usize].state.net.is_none() {
@@ -860,9 +902,10 @@ impl Kinetics {
                     true
                 }
             };
+            // Create's `removeSource` leaves the part at rest, so its `detachKinetics` does nothing
+            // and the rest of the line stops part by part, each at its own validation.
             if missing {
-                self.remove_source(id);
-                self.handle_removed(id, events);
+                self.let_go(id);
             }
         } else if self.nodes[id as usize].part.generated == 0.0
             && self.nodes[id as usize].state.theoretical != 0.0
@@ -988,6 +1031,7 @@ impl Kinetics {
             }
         };
         self.at.insert(pos, id);
+        self.away.remove(&pos);
         self.probe_forwarders(pos);
         if let Some(late) = &mut self.late
             && !self.in_walk
@@ -1322,6 +1366,8 @@ impl Kinetics {
         if !self.nodes[id as usize].live {
             return;
         }
+        // The level's tick has begun: what came is read as a whole.
+        self.join_came(true);
         self.propagate_new_source(id, events);
     }
 
@@ -1367,6 +1413,9 @@ impl Kinetics {
         let Some(id) = self.at.remove(&pos) else {
             return;
         };
+        self.await_return(id);
+        let net = self.nodes[id as usize].state.net;
+        self.networks.unload(net, id, &self.nodes);
         self.extra.links.remove(&pos);
         self.extra.untrack(id, self.nodes[id as usize].stamp);
         self.order.remove(pos);
@@ -1393,6 +1442,7 @@ impl Kinetics {
         self.nodes[id as usize].live = false;
         let mut breaks = Vec::new();
         self.handle_removed(id, &mut breaks);
+        self.leave_network_of(id);
         self.extra.links.remove(&pos);
         self.extra.untrack(id, self.nodes[id as usize].stamp);
         self.nodes[id as usize].waiting = None;
@@ -1409,6 +1459,7 @@ impl Kinetics {
                 self.dirty.push(n);
             }
         }
+        self.gone_for_away(id);
         self.nodes[id as usize].live = false;
         if self.nodes[id as usize].part.pulley {
             self.nodes[id as usize].part.shafts = 0;
@@ -1640,11 +1691,14 @@ impl Kinetics {
     /// other; the networks of all of them solve again.
     pub fn set_far(&mut self, pos: [i32; 3], to: Vec<[i32; 3]>) {
         let mut events = Vec::new();
-        if let Some(&id) = self.at.get(&pos) {
+        let id = self.at.get(&pos).copied();
+        // One just read turned by these chains when it was saved.
+        let id = id.filter(|&id| !self.nodes[id as usize].state.unread);
+        if let Some(id) = id {
             self.handle_removed(id, &mut events);
         }
         self.pending_events.extend(events);
-        if let Some(&id) = self.at.get(&pos) {
+        if let Some(id) = id.filter(|&id| self.nodes[id as usize].live) {
             self.remove_source(id);
         }
         let old = self.far.remove(&pos).unwrap_or_default();
@@ -1730,10 +1784,7 @@ impl Kinetics {
     fn leave_network(&mut self, id: u32) {
         let old = self.nodes[id as usize].state.net;
         // KineticNetwork.remove only calls updateFromNetwork for an enrolled member.
-        let enrolled = self
-            .networks
-            .members(old, &self.nodes)
-            .any(|member| member == id);
+        let enrolled = self.networks.is_member(old, id, &self.nodes);
         self.networks.remove(old, id, &mut self.nodes);
         if enrolled {
             self.update_from_network(id, 0.0, 0.0, 0);
@@ -1778,7 +1829,14 @@ impl Kinetics {
                 self.sync_network(Some(sync));
             }
             let network = self.networks.get_or_create_network_for(Some(net));
-            network.add_silently(id, &mut self.nodes, state.last_capacity, state.last_stress);
+            if state.unread {
+                let (capacity, stress) = (state.last_capacity, state.last_stress);
+                network.add_silently(id, &mut self.nodes, capacity, stress);
+            } else {
+                network.add(id, &mut self.nodes);
+            }
+            self.nodes[id as usize].state.unread = false;
+            self.networks.touch(Some(net));
             // One that took its source's speed ([`Kinetics::join_moments`]) may leave the totals as
             // they are, and then nobody tells it of them.
             if self.networks.take_entity_dirty(id, &self.nodes) {
@@ -1787,6 +1845,22 @@ impl Kinetics {
                 self.networks.mark_entity_dirty(id, &self.nodes);
             }
         }
+    }
+
+    /// A part read that leaves its network, or turns at another speed, before it joined it: what it
+    /// had there as it was saved goes from the network's figures.
+    fn leave_unread(&mut self, id: u32) {
+        let n = &mut self.nodes[id as usize];
+        if !std::mem::take(&mut n.state.unread) || n.state.net.is_none() {
+            return;
+        }
+        let state = &n.state;
+        let (pos, net, speed) = (n.pos, state.net, state.theoretical.abs());
+        let capacity = state.last_capacity * n.part.generated.abs();
+        let stress = state.last_stress * speed;
+        self.networks
+            .get_or_create_network_for(net)
+            .leave_unread(pos, capacity, stress);
     }
 
     /// Deliver onSpeedChanged before a subclass continues its tick: the part, `prevSpeed` and
@@ -1916,12 +1990,7 @@ impl Kinetics {
             }
             self.nodes[id as usize].addon_unsaved = false;
         }
-        if !self.came.is_empty() {
-            self.join_moments(events);
-        }
-        if self.nodes[id as usize].state.lifecycle.is_new() {
-            self.leave_stopped_source(id, events);
-        }
+        self.join_came(true);
         if self.nodes[id as usize].state.update_speed {
             self.attach_kinetics(id, events);
         }
@@ -1941,6 +2010,9 @@ impl Kinetics {
         let n = &self.nodes[id as usize];
         if n.state.lifecycle.is_new()
             && (n.load_origin == LoadOrigin::Placement
+                // Saved while it was to start again on its next tick. A valve handle turns by itself.
+                || n.state.saved_at_rest
+                    && n.part.context == SequenceContextSource::Inherited
                 || n.part.initialization == GeneratorInitialization::EveryLoad)
             && (n.state.source.is_none() || n.part.generated > n.state.theoretical)
         {
@@ -1955,7 +2027,7 @@ impl Kinetics {
             || self.nodes[id as usize].state.validate_pending
         {
             self.nodes[id as usize].state.validate_pending = false;
-            self.validate_kinetics(id, events);
+            self.validate_kinetics(id);
         }
         if self.nodes[id as usize].state.lifecycle.is_new() {
             self.scheduler
@@ -2056,6 +2128,7 @@ impl Kinetics {
         }
         self.apply_waiting();
         self.check_restored_connections(events);
+        self.settle_returning();
         for (id, stamp) in std::mem::take(&mut self.deferred_addons) {
             let n = &self.nodes[id as usize];
             if !n.live || n.stamp != stamp {

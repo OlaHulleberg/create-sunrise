@@ -144,7 +144,17 @@ API, and remove it once the API has it and the port uses it.
 - **`entity_inside` for the local player's own block sweep**: the local belt carry finds the player's belt from its
   feet cell, an exact support clip or, on a slope, its box's footprint; a flat belt only under the box's edge, or one
   entered during the tick's move, doesn't carry the local player.
+  A crushing wheel controller takes the local player once the server says it holds them, one way of the connection later than
+  Create's client does by itself.
   Create uses: overrides vanilla `Block.entityInside` ([`BeltBlock.java:184`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/BeltBlock.java#L184)). sunrise-org/sunrise#5076
+- **`entity_inside` for minecarts, boats, armour stands, TNT, falling blocks and experience orbs**: only players, mobs, items
+  and projectiles run it (tried on Dev `814d486`: none of the first four was heard in a part's block they fell
+  through). Crushing wheel controllers look for these in their own block each tick; Create's hear any entity
+  ([`CrushingWheelControllerBlock.java:71`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/crusher/CrushingWheelControllerBlock.java#L71)). Mods' entities of other kinds
+  fall through. sunrise-org/sunrise#5076.
+- **A block's own landing and running particles** (`IBlockExtension.addLandingEffects`, `addRunningEffects`): no hook has them, so a
+  sticker facing up gives its own particles, not slime's ([`StickerBlock.java:130`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/chassis/StickerBlock.java#L130)), and the
+  controller between crushing wheels has whatever its template gives. sunrise-org/sunrise#1102, sunrise-org/sunrise#5543.
 - **Editing a body's motion at each downward block contact before restitution** (`restituteMovementAfterCollisions`):
   seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
   vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
