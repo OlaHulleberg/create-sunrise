@@ -17,13 +17,15 @@ use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, ClientHost, Flow, Hand, HostSide, InteractionResult,
-    ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, SoundSource, UseItemOnEvent,
+    ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, ServerHost, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::drain::Emptying;
 use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 use create_engine::tank::Fluid;
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// The blocks whose clicks are this module's.
 pub(super) const CLICKED: [Block; 8] = [
@@ -264,10 +266,7 @@ fn use_drain(
 ) -> bool {
     let dim = lv.dim;
     let id = held.map(|s| super::machines::item_name(&*lv.host, s));
-    if let Some(id) = &id
-        && emptying(id).is_none()
-        && is_block_item(&*lv.host, id)
-    {
+    if id.as_deref().is_some_and(|id| passes_drain(&*lv.host, id)) {
         return false;
     }
     if let (Some(held), Some(e)) = (held, id.as_deref().and_then(emptying)) {
@@ -356,7 +355,11 @@ fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) {
 
 /// Whether a click at `point` (in the world) on the smart pipe at `pos` lands on its filter's
 /// slot (`ValueSettingsInputHandler.onBlockActivated`: `testHit`).
-fn on_filter_slot(info: &create_engine::parts::StateInfo, pos: [i32; 3], point: [f64; 3]) -> bool {
+pub(crate) fn on_filter_slot(
+    info: &create_engine::parts::StateInfo,
+    pos: [i32; 3],
+    point: [f64; 3],
+) -> bool {
     let (Some(face), Some(facing)) = (info.face, info.facing) else {
         return false;
     };
@@ -365,8 +368,8 @@ fn on_filter_slot(info: &create_engine::parts::StateInfo, pos: [i32; 3], point: 
 }
 
 /// The smart pipe's filter slot (`FilteringBehaviour.onShortInteract`, `forFluids`): a click
-/// on the slot with any item but a wrench or an arm sets the filter to it (its fluid, if it
-/// holds one: none passes nothing), an empty hand clears it; the pipes look again
+/// on the slot with any item but a wrench or an arm, which change nothing, sets the filter to it
+/// (its fluid, if it holds one: none passes nothing), an empty hand clears it; the pipes look again
 /// (`onFilterChanged`). A click elsewhere on the pipe, or by a player who may not use value
 /// boxes (sneaking), passes.
 fn use_smart_pipe(
@@ -391,13 +394,11 @@ fn use_smart_pipe(
         let id = s.item().name(&*lv.host);
         id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(&id)
     }) {
-        return false;
-    }
-    let Some(filter) = filters::take_filter(lv.host, player, hand) else {
         return true;
-    };
-    let old = set_smart_pipe_filter(lv, pos, filter);
-    filters::return_filter(lv, player, pos, old);
+    }
+    filters::swap_filter(lv, player, hand, pos, |lv, filter| {
+        set_smart_pipe_filter(lv, pos, filter)
+    });
     true
 }
 
@@ -437,7 +438,7 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
     let state = host
         .level(host.dimension())
         .and_then(|l| l.block_state(&*host, click.pos))?;
-    let (block, state_info) = super::super::client_state(&*host, state)?;
+    let (block, _) = super::super::client_state(&*host, state)?;
     if !CLICKED.contains(&block) {
         return None;
     }
@@ -445,20 +446,13 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
         .stack
         .filter(|s| s.count() > 0)
         .map(|s| s.item().name(&*host));
-    let fluid_item = id.as_deref().is_some_and(holds_fluid);
+    let fluid_item = click.stack.is_some_and(|s| client_takes(&*host, s));
     let answers = match block {
         Block::CreativeFluidTank => fluid_item,
         Block::FluidTank => fluid_item && items::creative(&*host, player),
-        Block::ItemDrain => fluid_item || !id.as_deref().is_some_and(|i| is_block_item(&*host, i)),
+        Block::ItemDrain => !id.as_deref().is_some_and(|i| passes_drain(&*host, i)),
         Block::FluidPipe | Block::GlassFluidPipe => {
             encases(block, state) && id.as_deref() == Some("create:copper_casing")
-        }
-        Block::SmartFluidPipe => {
-            on_filter_slot(&state_info, click.pos, click.hit.point)
-                && !id.as_deref().is_some_and(|i| {
-                    i == "create:mechanical_arm" || crate::glue::items::is_wrench_id(i)
-                })
-                && super::super::interaction::values::may_use_value_box(&*host, player)
         }
         Block::SteamWhistle | Block::SteamWhistleExtension => {
             id.as_deref() == Some("create:steam_whistle")
@@ -468,21 +462,67 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
     answers.then_some(InteractionResult::Success)
 }
 
-/// Whether an item can hold a fluid as the client sees it (`canItemBeEmptied` or
-/// `canItemBeFilled` without the recipes): buckets, bottles and potions.
-fn holds_fluid(item: &str) -> bool {
-    item == "minecraft:bucket"
-        || item.ends_with("_bucket")
-        || matches!(
-            item,
-            "minecraft:glass_bottle"
-                | "minecraft:potion"
-                | "minecraft:splash_potion"
-                | "minecraft:lingering_potion"
-                | "minecraft:honey_bottle"
-                | "create:builders_tea"
-        )
-        || Fluid::of_bucket(item).is_some()
+/// The channel that tells clients which items a `create:emptying` recipe empties: their ids, a line
+/// each.
+pub(super) const EMPTIED: &str = "create:emptied_items";
+
+thread_local! {
+    /// The levels whose players know the recipes last read.
+    static TOLD: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    /// The client's copy of [`EMPTIED`].
+    static CLIENT_EMPTIED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// The recipes were read again, or the world closed.
+pub(super) fn forget_told() {
+    TOLD.with_borrow_mut(HashSet::clear);
+}
+
+/// Tells the level's players of the recipes read since its last tick.
+pub(super) fn tell_level(lv: &mut ServerLevel<'_>) {
+    if TOLD.with_borrow_mut(|t| t.insert(lv.dim)) {
+        let players = lv.players();
+        tell(lv.host, &players);
+    }
+}
+
+pub(super) fn tell(host: &mut dyn ServerHost, players: &[PlayerRef]) {
+    let items = recipes::with(|r| {
+        let mut items: Vec<&str> = r.emptying.iter().map(|(item, _)| item.as_str()).collect();
+        items.sort_unstable();
+        items.dedup();
+        items.join("\n")
+    });
+    let items = items.unwrap_or_default();
+    crate::glue::net::send_latest_to_players(host, players, EMPTIED, &[], items.as_bytes());
+}
+
+pub(super) fn from_server(data: &[u8]) {
+    let items = String::from_utf8_lossy(data)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    CLIENT_EMPTIED.set(items);
+}
+
+/// The client left the world.
+pub(super) fn client_reset() {
+    CLIENT_EMPTIED.take();
+}
+
+/// Whether this client knows `stack` to give or take a fluid (`GenericItemEmptying
+/// .canItemBeEmptied`, `GenericItemFilling.canItemBeFilled`).
+pub(crate) fn client_takes(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
+    let id = super::machines::item_name(host, stack);
+    create_engine::drain::contents(&id, &[]).is_some()
+        || CLIENT_EMPTIED.with_borrow(|e| e.contains(&stack.item().name(host)))
+        || can_be_filled(&recipe_forms::asked_of(host, stack))
+}
+
+/// Whether item `id` passes an item drain: a block's that is no fluid container itself, whatever
+/// the recipes say.
+fn passes_drain(host: &dyn crate::platform::Host, id: &str) -> bool {
+    is_block_item(host, id) && create_engine::drain::contents(id, &[]).is_none()
 }
 
 /// Whether item `id` places a block (`instanceof BlockItem`).
@@ -498,6 +538,56 @@ mod tests {
     use super::*;
     use crate::glue::states::tests::{ENCASED_PIPE, PIPE, every_state};
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// The client answers for an item only a `create:emptying` recipe empties once the server told
+    /// it, so the same click does not also throw or drink it.
+    #[test]
+    fn a_client_knows_what_the_recipes_empty() {
+        let (mut s, _) = TestServer::with_extra_states_and_items(
+            &[],
+            &[
+                "minecraft:egg",
+                "minecraft:water_bucket",
+                "minecraft:cod_bucket",
+            ],
+            |_| {},
+        );
+        s.join(1);
+        let takes = |s: &TestServer, id| client_takes(s, &s.stack(id, 1));
+        assert!(takes(&s, "minecraft:water_bucket"));
+        assert!(!takes(&s, "minecraft:cod_bucket"));
+        assert!(!takes(&s, "minecraft:egg"));
+        recipes::install_emptying(&[("minecraft:egg", Fluid::Water)]);
+        s.sent.clear();
+        let player = crate::glue::player_of(&s, 1).unwrap();
+        tell(&mut s, &[player]);
+        let told = std::mem::take(&mut s.sent);
+        let (_, channel, data) = told.first().expect("a message");
+        assert_eq!(channel, EMPTIED);
+        from_server(data);
+        assert!(takes(&s, "minecraft:egg"));
+        client_reset();
+        assert!(!takes(&s, "minecraft:egg"));
+        recipes::install_emptying(&[]);
+    }
+
+    /// `ItemDrainBlock.useItemOn` passes a block's item first, whatever empties it.
+    #[test]
+    fn a_drain_passes_a_block_with_a_recipe() {
+        let (mut s, _) = TestServer::with_extra_states_and_items(
+            &[("minecraft:stone", 0)],
+            &["minecraft:stone", "minecraft:egg", "minecraft:water_bucket"],
+            |_| {},
+        );
+        let stone = s.stack("minecraft:stone", 1).item();
+        s.block_items
+            .push((s.state("minecraft:stone").block(), stone));
+        recipes::install_emptying(&[("minecraft:stone", Fluid::Water)]);
+        assert!(passes_drain(&s, "minecraft:stone"));
+        assert!(!passes_drain(&s, "minecraft:egg"));
+        assert!(!passes_drain(&s, "minecraft:water_bucket"));
+        recipes::install_emptying(&[]);
+    }
 
     /// A glass pipe's properties.
     const GLASS: crate::glue::states::tests::Props = &[

@@ -4366,7 +4366,7 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
             let items: Vec<u32> = lv.items_in(lo, hi).iter().map(|i| i.entity.id()).collect();
             (lo, hi, lv.block_state(pos), items)
         });
-        d.yaw = create_engine::deployer::riding_yaw(a.facing, &a.turns, CARRIER.get());
+        d.look = create_engine::deployer::Look::riding(a.facing, &a.turns, CARRIER.get());
         other =
             crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
         let make = |id: &str, n| crate::glue::processing::stacks::stack(&*lv.host, id, n);
@@ -5221,7 +5221,7 @@ pub(in crate::glue) fn click_mounted(
 }
 
 /// Whether `point` is on the filter slot of the roller or the controls at `pos` facing `facing`.
-fn on_mounted_slot(roller: bool, facing: Dir, pos: [i32; 3], point: [f64; 3]) -> bool {
+pub(crate) fn on_mounted_slot(roller: bool, facing: Dir, pos: [i32; 3], point: [f64; 3]) -> bool {
     let slot = if roller {
         actors::roller_slot(facing, true)
     } else {
@@ -5296,11 +5296,10 @@ fn set_by_hand(
     }
     let Some(player) = c.player else { return };
     let old = mounted_filter(lv.dim, pos, roller);
-    let Some(filter) = filters::take_filter(&mut *lv.host, player, hand) else {
-        return;
-    };
-    set_mounted_filter(lv, pos, roller, filter);
-    filters::return_filter(lv, player, pos, old);
+    filters::swap_filter(lv, player, hand, pos, |lv, filter| {
+        set_mounted_filter(lv, pos, roller, filter);
+        old
+    });
 }
 
 /// `ContraptionControlsBlockEntity.sendStatus` and the `controller_click` sound (pitch 1.5 on,

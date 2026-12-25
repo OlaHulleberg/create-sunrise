@@ -28,7 +28,7 @@ use crate::platform::{
     PlayerAction, PlayerActionSetup, PlayerRef, ServerHost,
 };
 use create_engine::Block;
-use create_engine::deployer::{self, Deployer};
+use create_engine::deployer::{self, Deployer, Stack};
 use create_engine::kinetics::Dir;
 use create_engine::{belt, processing};
 
@@ -500,10 +500,20 @@ fn place_back(
     d: &mut Deployer,
     stacks_in: Vec<ItemStack>,
 ) {
+    place(lv, pos, stacks_in, |s, max| d.place_back(s, max));
+}
+
+/// `stacks_in` where `put` finds room in a deployer at `pos`; the rest drops there.
+fn place(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    stacks_in: Vec<ItemStack>,
+    mut put: impl FnMut(Stack, u8) -> Option<Stack>,
+) {
     for s in stacks_in {
         let max = lv.host.max_stack_size(s.item()).unwrap_or(64).min(64) as u8;
         let st = engine_stack(&*lv.host, &s);
-        if let Some(left) = d.place_back(st, max)
+        if let Some(left) = put(st, max)
             && let Some(left) = item_stack(&left, |id, n| stacks::stack(&*lv.host, id, n))
         {
             lv.spawn_stack(centre(pos), left, [0.0; 3]);
@@ -952,10 +962,14 @@ fn deployer_activate(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, d: &m
         return;
     }
     d.activated = true;
-    d.yaw = deployer::yaw(facing);
+    d.look = deployer::Look::standing(facing);
     let other = activate(lv, pos, facing, d, deployer::breaker_id(pos));
     crate::glue::advancements::award_placer(lv, pos, "deployer");
-    place_back(lv, pos, d, other);
+    if d.mode == deployer::Mode::Punch {
+        place_back(lv, pos, d, other);
+    } else {
+        place(lv, pos, other, |s, max| d.place_beside_hand(s, max));
+    }
 }
 
 /// The slots a deployer keeps `overflowItems` in, for funnels and hoppers to take; it waits while
@@ -1024,12 +1038,10 @@ pub fn activate(
     if d.mode == deployer::Mode::Punch {
         return punch(lv, pos, facing, d, breaker);
     }
-    // `safeOnUse` and the item's use, clicked at the middle of the face toward the deployer.
     let reached = deployer::clicked(pos, facing);
-    let o = facing.offset();
     let hit = BlockHit::new(
-        std::array::from_fn(|i| f64::from(reached[i]) + 0.5 - f64::from(o[i]) * 0.5),
-        deployer::clicked_face(facing).offset(),
+        d.look.point(pos, facing),
+        d.look.face(facing).offset(),
         false,
     );
     // An entity in the block it reaches is used first (`Player.interactOn`), one at random but
@@ -1068,9 +1080,22 @@ pub fn activate(
             return Vec::new();
         }
     }
+    let flint = d
+        .held
+        .as_ref()
+        .is_some_and(|(i, _)| i == "minecraft:flint_and_steel");
+    let (clicked, hit) = if flint {
+        let air = lv.block_name(reached).as_deref() == Some("minecraft:air");
+        let (at, face) = d.look.fire(reached, facing, air);
+        let o = face.offset();
+        let point = std::array::from_fn(|i| f64::from(at[i]) + 0.5 + f64::from(o[i]) * 0.5);
+        (at, BlockHit::new(point, o, false))
+    } else {
+        (reached, hit)
+    };
     let action = PlayerAction::UseOn {
         hand: Hand::Main,
-        pos: reached,
+        pos: clicked,
         hit,
     };
     let (outcome, mut other) = act_with(lv, pos, facing, d, action);
@@ -1393,7 +1418,12 @@ fn random_index(lv: &mut ServerLevel<'_>, n: usize) -> usize {
 /// facing down above it, looking the way the deployer faces. For `use_item` the item's own ray
 /// (a bucket's, a bottle's) starts where Create's does (`activateInner`'s ray origin, `3/2 + 1/64`
 /// ahead, eyes on its feet), so it reaches the block two ahead and not the deployer's own pole.
-fn fake_pose(pos: [i32; 3], facing: Dir, yaw: f32, use_item: bool) -> ([f64; 3], f32, f32) {
+fn fake_pose(
+    pos: [i32; 3],
+    facing: Dir,
+    look: &deployer::Look,
+    use_item: bool,
+) -> ([f64; 3], f32, f32) {
     let mut eye = pos.map(|v| f64::from(v) + 0.5);
     if use_item {
         let o = facing.offset();
@@ -1401,12 +1431,7 @@ fn fake_pose(pos: [i32; 3], facing: Dir, yaw: f32, use_item: bool) -> ([f64; 3],
     } else if facing == Dir::Down {
         eye[1] = f64::from(pos[1]) + 1.63;
     }
-    let pitch = match facing {
-        Dir::Down => 90.0,
-        Dir::Up => -90.0,
-        _ => 0.0,
-    };
-    (eye, yaw, pitch)
+    (eye, look.yaw, look.pitch)
 }
 
 /// Positions the fake player and equips its main hand for a direct punch action.
@@ -1414,10 +1439,10 @@ fn prepare_punch_player(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     facing: Dir,
-    yaw: f32,
+    look: &deployer::Look,
     stack: Option<ItemStack>,
 ) -> Option<PlayerRef> {
-    let pose = fake_pose(pos, facing, yaw, false);
+    let pose = fake_pose(pos, facing, look, false);
     stand_fake_player(lv, pose, stack)
 }
 
@@ -1455,7 +1480,7 @@ fn attack(
     target: crate::platform::EntityRef,
 ) {
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, &d.look, stack) else {
         return;
     };
     let host = &mut *lv.host;
@@ -1483,7 +1508,7 @@ fn act_with(
     };
     let stack = held_of(lv, d);
     let use_item = matches!(action, PlayerAction::UseItem { .. });
-    let (eye, yaw, pitch) = fake_pose(pos, facing, d.yaw, use_item);
+    let (eye, yaw, pitch) = fake_pose(pos, facing, &d.look, use_item);
     let setup = PlayerActionSetup::new(stack, eye, yaw, pitch, false);
     let result = {
         let _acting = Acting::of(d);
@@ -1528,7 +1553,7 @@ fn punch(
         return gained;
     }
     // `BlockHelper.extinguishFire`: fire on the face toward the deployer goes out.
-    let front = super::step(at, deployer::clicked_face(facing), 1);
+    let front = super::step(at, d.look.face(facing), 1);
     if lv.block_name(front).as_deref() == Some("minecraft:fire") {
         let _ = lv.level.level_event(&mut *lv.host, 1009, front, 0);
         let _ = lv.level.remove_block(&mut *lv.host, front, false);
@@ -1561,13 +1586,13 @@ fn left_click(
     let Some(stack) = held_of(lv, d) else {
         return (false, Vec::new());
     };
-    let pose = fake_pose(pos, facing, d.yaw, true);
+    let pose = fake_pose(pos, facing, &d.look, true);
     let Some(fake) = stand_fake_player(lv, pose, Some(stack.clone())) else {
         return (false, Vec::new());
     };
     let _acting = Acting::of(d);
     let cancelled = if clipboard {
-        let side = deployer::clicked_face(facing);
+        let side = d.look.face(facing);
         crate::glue::redstone::clipboard_values::paste(lv, fake, at, side, &stack)
     } else {
         crate::glue::items::left_click(lv, fake, at)
@@ -1591,7 +1616,7 @@ pub(crate) fn attack_block(
     if stack.is_none() && d.held.is_some() {
         return Vec::new();
     }
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, &d.look, stack) else {
         return Vec::new();
     };
     crate::glue::decor::clicks::empty_placard(lv, fake, at);
@@ -1620,7 +1645,7 @@ fn dig(
     };
     // `DeployerHandler.activateInner`: `getDestroyProgress(player, ..)` of the fake player
     // holding the whole stack, its components and wear included.
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, Some(stack)) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, &d.look, Some(stack)) else {
         return Vec::new();
     };
     let host = &mut *lv.host;
@@ -1675,7 +1700,7 @@ fn harvest(
     at: [i32; 3],
 ) -> Vec<ItemStack> {
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, &d.look, stack) else {
         return Vec::new();
     };
     fake.destroy_block(&mut *lv.host, at, true);

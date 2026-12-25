@@ -278,6 +278,12 @@ fn hold_box(host: &mut dyn ClientHost, pos: [i32; 3]) {
     }
 }
 
+/// Whether a press on a value box is held.
+#[cfg(test)]
+pub(super) fn holds() -> bool {
+    HOLD.with_borrow(Option::is_some)
+}
+
 /// A right click on a block, on the client: `ValueSettingsInputHandler.onBlockActivated`
 /// (`startInteractionWith`, and the server asked for the setting the board starts on).
 pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {

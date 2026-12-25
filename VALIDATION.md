@@ -9,6 +9,61 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Filter slots and deployer clicks (branch `fix/deployer-clicks-2`), in game on Dev `814d486`
+
+A click on a filter slot is the slot's on both sides, whatever the hands hold (`interaction/filter_slots.rs`,
+`ValueSettingsInputHandler.onBlockActivated`): a wrench or a mechanical arm does nothing there, and neither the item nor
+the other hand is used after it. A Filter item set over another no longer leaves the old one in the hand. The client
+answers a basin's and a tank's click with what recipes empty (the server tells it their items), so nothing is thrown as
+well. An owner's deployer sets its shop's price. A smart observer or threshold switch faces what it watches as it is
+placed. A copycat asks its material whether a deployer's tool gets it. A deployer riding a structure and facing up or down
+clicks the side of the block two ahead, as Create's does.
+
+| Where | Check | Result |
+| --- | --- | --- |
+| `create/` | `sunrise-mod check`, fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `test --locked` | Pass (1992 tests and 9 doctests, 8 ignored) |
+| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2253 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (79) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| each fix taken back | the new tests | each fails, but `a_sail_s_dye_shears_and_neighbour`, which covers what already worked |
+
+In game in survival at 20 health, in single player and on a dedicated server with a joined client, `994d00b4` beside this
+branch, items counted on the server and on the client after every click:
+
+| Played | Main | This branch |
+| --- | --- | --- |
+| Fourteen blocks with a filter slot; item, wrench, arm, Filter item, and egg, arm, coal in the off hand | observer: wrench, arm and the off hand's coal become the filter, the egg is thrown; switch: the wrench does, the arm opens the screen; crate and hatch: the arm does; saw and track observer: the arm is placed beside the block | the slot keeps, takes or clears as in Create, nothing used beside it, client and server count the same (controls and roller refuse a Filter item, as in Create) |
+| A wrench on the threshold switch off its slot | opens the screen | turns it |
+| Basin, full basin, drain, creative tank, tank, depot, belt, spout and ejector with egg, pearl, bread, honey, potion, glass bottle, both buckets, cobblestone, snowball, in either hand; a data pack empties eggs | basin takes an egg and throws one, a full one and a creative tank throw one | one egg taken, none thrown; the other rows as on main |
+| Deployer over a shop's cloth with a diamond: its owner's, another's, nobody's | no price | the owner's sets it and keeps the diamond; the others don't |
+| Deployer with an attribute filter at a chute, funnel, basin, observer and crate holding a list filter | swaps them for ever | sets its own, the old one waits in the deployer to be taken out |
+| Observer and switch placed beside chest, depot and vault, read as fast as the harness can | north, then the right way | the right way at once |
+| Deployer with an iron pickaxe at an obsidian copycat, a wooden one at an iron one | gets the copycat; a player doesn't | gets only the material, as a player |
+| Deployer facing down on a bearing's arm with cobblestone, stairs, torches; half the ground two below is stone | a block on top of all the stone too, stairs `half=bottom` | only the open half is filled, stairs `half=top` |
+| The same on a round stone floor with free space beside it | 32 blocks on top of the stone | 24 beside the stone, none on top |
+| The same with wheat seeds | farmland two below: 17 planted; three below: 32 | two below: none (it clicks a side, as Create's does); three below: 32 |
+| Deployer facing down, up and west with train controls, furnace, stairs, observers, piston, chest, track, saw | controls face west, as in Create | the same, but the smart observer placed downwards no longer shows north first |
+
+The wrench off the switch's slot, and main's hatch and tunnel, were played in single player only. The game was played before
+the last rebase, which brought #1476, #1477 and #1479; the basin, drain and tank clicks were played again after it in both
+modes, with the same counts. Not played: a deployer riding on a tilted cart or a train on a slope (its pitch is tested in
+the engine), other mods' fluid tanks beside an observer, a second player watching, and Create itself.
+
+**Review**, `5336b050` beside main `9949b7dc`. Survival at 20 health on a server with a joined client: 14 filter slots with 18 cases each, thrown items, shop
+prices, spawn protection, two players at one slot; right by Create's code, and client and server counts agree. Standing and riding deployers in
+single player with the player in creative: 35 items six ways standing, all as on main; riding on a piston, bearing, gantry, cart and train.
+
+| Riding deployer facing down | Main | As first written | Now |
+| --- | --- | --- | --- |
+| Flint and steel over solid ground: piston, train | 7 of 7, 43 of 43 lit | 0, 0 | 7, 43 (`activateInner` moves this click to the block's top; the first version left that out) |
+| The same on a cart over a strip three wide, on top and beside | 26 and 0 | 0 and 16 | 17 and 10 |
+| Rail, torch, carpet, redstone, armour stand on solid ground | placed on top | none | none, as Create by reading |
+| Coal over a depot; coal or a water bucket over a basin | goes in; the bucket empties | nothing; becomes the basin's filter | the same, as Create by reading |
+
+Flint and steel was not played again on a bearing and a gantry. The merge with main's #1483 and #1484 was not played. One case differs from Create by reading: over air
+in which fire can't stay, Create lights the top of the block behind.
+
 ## Crushing wheels take players, carts and packages; Create's own collision shapes (branch `fix/crushing-and-shapes`, #1138, #1139, #953, #915, #960), in game on Dev `814d486`
 
 Survival, 20 health, no effects, in single player and on a dedicated server with a joined client, main beside it, on a busy

@@ -91,21 +91,13 @@ pub fn drawn(block: Block, info: &StateInfo, flipped: bool) -> Vec<(Dir, [f64; 3
     out
 }
 
-/// Whether a hit at `point` on `face` of the block at `pos` lands on its filter slot.
-pub fn hit(
+/// The slot a click on `face` can reach. The saw's is not sided: any face reaches it.
+pub(crate) fn slot_on(
     block: Block,
     info: &StateInfo,
     flipped: bool,
-    pos: [i32; 3],
     face: Dir,
-    point: [f64; 3],
-) -> bool {
-    let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
-    slot_on(block, info, flipped, face).is_some_and(|s| create_engine::board::hits_box(s, local))
-}
-
-/// The slot a click on `face` can reach. The saw's is not sided: any face reaches it.
-fn slot_on(block: Block, info: &StateInfo, flipped: bool, face: Dir) -> Option<[f64; 3]> {
+) -> Option<[f64; 3]> {
     let side = if block == Block::MechanicalSaw {
         Dir::Up
     } else {
@@ -178,35 +170,34 @@ pub fn click(
     if !crate::glue::interaction::values::may_use_value_box(&*lv.host, p) {
         return false;
     }
-    // `canShortInteract`: a wrench or an arm is used on the block instead.
+    // `canShortInteract`: a wrench or an arm changes nothing.
     let held = click.stack.map(|s| super::stacks::id(&*lv.host, s));
     if held
         .as_deref()
         .is_some_and(|h| h == "create:mechanical_arm" || crate::glue::items::is_wrench_id(h))
     {
-        return false;
-    }
-    let Some(filter) = filters::take_filter(lv.host, p, click.hand) else {
         return true;
-    };
-    let dim = lv.dim;
-    let old = with_world(|w| {
-        let d = &mut w.dims[dim];
-        let old = match filter {
-            Some(f) => d.chute_filters.insert(pos, f),
-            None => d.chute_filters.remove(&pos),
-        };
-        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        // `withCallback`: a basin's mixer or press looks again.
-        if block == Block::Basin {
-            d.notify_basin_contents(pos);
-        }
+    }
+    filters::swap_filter(lv, p, click.hand, pos, |lv, filter| {
+        let dim = lv.dim;
+        let old = with_world(|w| {
+            let d = &mut w.dims[dim];
+            let old = match filter {
+                Some(f) => d.chute_filters.insert(pos, f),
+                None => d.chute_filters.remove(&pos),
+            };
+            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+            // `withCallback`: a basin's mixer or press looks again.
+            if block == Block::Basin {
+                d.notify_basin_contents(pos);
+            }
+            old
+        })
+        .flatten();
+        let now = filter_at(dim, pos);
+        crate::glue::logistics::show_filter(lv, pos, now.as_ref());
         old
-    })
-    .flatten();
-    let now = filter_at(dim, pos);
-    crate::glue::logistics::show_filter(lv, pos, now.as_ref());
-    filters::return_filter(lv, p, pos, old);
+    });
     true
 }
 

@@ -684,9 +684,32 @@ fn may_price(c: &Cloth, player: u128) -> bool {
     c.shop.as_ref().is_none_or(|s| s.owner == player)
 }
 
+/// Whether a click of `player` on the cloth at `pos`, at `local` in it (None: a fake player's,
+/// which needs no aim), is on the price tag of a shop of theirs
+/// (`ValueSettingsInputHandler.onBlockActivated`). A fake player's sets the price at once; a real
+/// one's client says when its press was a short one ([`value_settings`]).
+pub(crate) fn click_price(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    local: Option<[f64; 3]>,
+) -> bool {
+    let on = cloths(lv.dim, |m| {
+        m.get(&pos).is_some_and(|c| {
+            c.shop.is_some()
+                && may_price(c, player.uuid())
+                && local.is_none_or(|at| hits_price(c.facing, c.occluded, at))
+        })
+    });
+    if on && local.is_none() {
+        value_settings(lv, pos, player, None, true);
+    }
+    on
+}
+
 /// `TableClothBlock.useItemOn` after the placement helper: an empty hand or sneaking does
 /// nothing to a cloth without block entity; else it gets one, and the click is its
-/// (`TableClothBlockEntity.use`). A click on a shop's price tag is the tag's (its value box).
+/// (`TableClothBlockEntity.use`). [`click_price`] comes first.
 pub(crate) fn use_cloth(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -698,17 +721,6 @@ pub(crate) fn use_cloth(
     let sneaking = items::sneaking(&*lv.host, player);
     if (sneaking || held.is_none()) && !has_entity {
         return None;
-    }
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
-    let existing = cloths(lv.dim, |m| m.get(&pos).cloned());
-    if let Some(c) = &existing
-        && c.shop.is_some()
-        && hits_price(c.facing, c.occluded, local)
-        && may_price(c, player.uuid())
-        && !sneaking
-    {
-        // The value box's short click (`interaction::values`) sets the price.
-        return Some(InteractionResult::Success);
     }
     if !has_entity {
         set_has_entity(lv, pos, true);
@@ -2173,6 +2185,45 @@ mod deployer_tests {
                     assert!(!may_paste(0, [0, 64, 0], 0xB0B));
                     assert!(as_deployer(Some(OWNER), || may_paste(0, [0, 64, 0], FAKE)));
                 });
+            },
+        );
+    }
+
+    /// `TableClothFilteringBehaviour`: the owner's deployer sets the price from anywhere on the
+    /// cloth, another's is a customer, and a player must hit the tag. None of it costs an item.
+    #[test]
+    fn an_owner_s_deployer_sets_the_price() {
+        use crate::glue::deployer_clicks::{FAKE, PLAYER, POS, coal, middle, place, run};
+        const CLOTH: &str = "create:red_table_cloth[entity=true]";
+        run(
+            "glue::stock::shop::deployer_tests::an_owner_s_deployer_sets_the_price",
+            &[(CLOTH, 0)],
+            &[],
+            |s| {
+                place(s, POS, CLOTH);
+                test_shop(POS, [9, 64, 9]);
+                cloths(0, |m| {
+                    let cloth = m.get_mut(&POS).unwrap();
+                    cloth.shop.as_mut().unwrap().owner = PLAYER;
+                    cloth.price_count = 7;
+                });
+                let price = |s: &TestServer| price_of(0, POS).map(|p| p.item().name(s));
+                let held = s.stack("minecraft:coal", 2);
+                let top = middle(Dir::Up);
+                as_deployer(Some(0xB0B), || s.click(FAKE, Some(&held), top, &[]));
+                assert_eq!(price(s), None);
+                s.click(PLAYER, Some(&held), top, &[]);
+                assert_eq!(price(s), None);
+                let used = as_deployer(Some(PLAYER), || s.click(FAKE, Some(&held), top, &[]));
+                assert!(used.consumes_action());
+                assert_eq!(price(s).as_deref(), Some("minecraft:coal"));
+                assert_eq!(price_count(0, POS), Some(7));
+                assert_eq!(s.carried(FAKE), coal(2));
+                let wrench = s.stack("create:wrench", 1);
+                as_deployer(Some(PLAYER), || s.click(FAKE, Some(&wrench), top, &[]));
+                assert_eq!(price(s).as_deref(), Some("minecraft:coal"));
+                as_deployer(Some(PLAYER), || s.click(FAKE, None, top, &[]));
+                assert_eq!(price(s), None);
             },
         );
     }

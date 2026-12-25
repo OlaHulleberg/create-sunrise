@@ -399,8 +399,8 @@ fn may_use_value_box(
             .is_none_or(|s| s.item().name(host) != "create:clipboard")
 }
 
-/// `FilteringBehaviour.canShortInteract` refusing what is held: a fake player's click is the
-/// slot's all the same.
+/// `FilteringBehaviour.canShortInteract` refusing what is held: the click is the slot's all the
+/// same.
 fn keeps_filter(held: Option<&str>) -> bool {
     held.is_some_and(|id| id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(id))
 }
@@ -419,22 +419,18 @@ fn use_crate(
         return None;
     }
     let held = click.stack.map(|s| s.item().name(&*lv.host));
-    if at.is_none() && keeps_filter(held.as_deref()) {
+    if keeps_filter(held.as_deref()) {
         return Some(InteractionResult::Success);
     }
-    if held
-        .as_deref()
-        .is_some_and(crate::glue::items::is_wrench_id)
-    {
-        return None;
-    }
     let pos = click.pos;
-    let Some(filter) = crate::glue::items::filters::take_filter(lv.host, player, click.hand) else {
-        return Some(InteractionResult::Fail);
-    };
-    let old = super::set_crate_supply(lv.dim, pos, filter);
-    crate::glue::items::filters::return_filter(lv, player, pos, old);
-    Some(InteractionResult::Success)
+    let set = filters::swap_filter(lv, player, click.hand, pos, |lv, filter| {
+        super::set_crate_supply(lv.dim, pos, filter)
+    });
+    Some(if set {
+        InteractionResult::Success
+    } else {
+        InteractionResult::Fail
+    })
 }
 
 /// `ItemHatchBlock.useItemOn`: its filter slot takes the held item (`FilteringBehaviour`); else
@@ -456,39 +452,31 @@ fn use_hatch(
     {
         return None;
     }
-    let fake = crate::glue::is_fake(&*lv.host, player);
-    if fake && keeps_filter(held.as_deref()) {
-        return Some(InteractionResult::Success);
-    }
     let pos = click.pos;
     let dim = lv.dim;
-    if !back
-        && (fake || decor::hatch_filter_hit(facing, local(click)))
-        && !held
-            .as_deref()
-            .is_some_and(crate::glue::items::is_wrench_id)
+    let at = crate::glue::aim(&*lv.host, player, click);
+    if may_use_value_box(&*lv.host, player, click)
+        && at.is_none_or(|at| decor::hatch_filter_hit(facing, at))
     {
-        // The slot takes the main hand's click (`ValueSettingsInputHandler` takes the event);
-        // the client, not knowing it, also asks for the off hand, which leaves it as it is.
-        if click.hand != Hand::Main {
+        if keeps_filter(held.as_deref()) {
             return Some(InteractionResult::Success);
         }
-        // `FilteringBehaviour.onShortInteract`: a filter item leaves the hand (outside
-        // creative), the one the slot held comes back.
-        let Some(filter) = crate::glue::items::filters::take_filter(lv.host, player, click.hand)
-        else {
-            return Some(InteractionResult::Fail);
-        };
-        let old = with(dim, |d| {
-            d.shown.push(pos);
-            match filter {
-                Some(f) => d.hatch_filters.insert(pos, f),
-                None => d.hatch_filters.remove(&pos),
-            }
+        let set = filters::swap_filter(lv, player, click.hand, pos, |_, filter| {
+            let old = with(dim, |d| {
+                d.shown.push(pos);
+                match filter {
+                    Some(f) => d.hatch_filters.insert(pos, f),
+                    None => d.hatch_filters.remove(&pos),
+                }
+            });
+            persist::mark_pos_unsaved(dim, pos);
+            old
         });
-        persist::mark_pos_unsaved(dim, pos);
-        crate::glue::items::filters::return_filter(lv, player, pos, old);
-        return Some(InteractionResult::Success);
+        return Some(if set {
+            InteractionResult::Success
+        } else {
+            InteractionResult::Fail
+        });
     }
     let target = add(pos, facing);
     let filter = with(dim, |d| d.hatch_filters.get(&pos).cloned());
@@ -815,109 +803,118 @@ impl crate::platform::BlockPart for Sail {
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
         let click = event.click;
-        let stack = click.stack?;
-        let host = match host {
-            crate::platform::HostSide::Server(host) => host,
+        match host {
+            crate::platform::HostSide::Server(host) => use_sail(host, event.state, click),
             crate::platform::HostSide::Client(host) => {
+                let stack = click.stack?;
                 let player = host.player(click.player)?;
-                return create_engine::block_use::sail(
+                create_engine::block_use::sail(
                     player.may_build(&*host) == Some(true),
                     sneaking(&*host, player),
                     &stack.item().name(&*host),
                     super::create_block(&*host, event.state)? == Block::SailFrame,
                 )
-                .map(crate::glue::click_result);
+                .map(crate::glue::click_result)
             }
-        };
-        let item = stack.item();
-        let id = item.name(&*host);
-        let mut dimension = String::new();
-        let (player, mut lv) = clicked(host, click, &mut dimension)?;
-        let pos = click.pos;
-        let (block, info) = lv
-            .block_state(pos)
-            .and_then(states::id)
-            .and_then(block_of)?;
-        let facing = info.facing?;
-        let hit = local(click).map(|v| v - 0.5);
-        let helped = create_engine::block_use::sail_item(&id);
-        if helped && !sneaking(&*lv.host, player) && player.may_build(&*lv.host) == Some(true) {
-            let free = sail_target(&lv, pos, click.hit.point, facing);
-            let facing_name = super::super::kinetics::dir_name(facing);
-            let state = lv
-                .host
-                .item_block(item)
-                .and_then(|b| lv.host.block_state_default(b))
-                .and_then(|s| with_props(&*lv.host, s, &[("facing", facing_name)]));
-            if let (Some(at), Some(state)) = (free, state)
-                && lv.put(at, state)
-                && use_one(&mut *lv.host, player, click.hand)
-            {
-                lv.place_sound(at);
-            }
-            return Some(InteractionResult::Success);
         }
-        let color = match id.as_str() {
-            "minecraft:shears" => None,
-            _ if block == Block::SailFrame => return None,
-            other => Some(
-                other
-                    .strip_prefix("minecraft:")?
-                    .strip_suffix("_dye")?
-                    .to_owned(),
-            ),
-        };
-        let pitch = match color {
-            None => 1.0,
-            Some(_) => {
-                let r = lv
-                    .level
-                    .with_random(&mut *lv.host, |r| r.next_float())
-                    .unwrap_or(0.5);
-                1.1 - r * 0.2
-            }
-        };
-        let sound = match color {
-            None => "minecraft:entity.sheep.shear",
-            Some(_) => "minecraft:item.dye.use",
-        };
-        lv.block_sound(sound, pos, 1.0, pitch);
-        let name = match &color {
-            None => "create:sail_frame".to_owned(),
-            Some(c) => format!("create:{c}_sail"),
-        };
-        let facing_name = super::super::kinetics::dir_name(facing);
-        let Some(new_state) = lv
-            .host
-            .block_state_id(&format!("{name}[facing={facing_name}]"))
-        else {
-            return Some(InteractionResult::Success);
-        };
-        let state = lv.block_state(pos)?;
-        let targets = {
-            let lv = &lv;
-            create_engine::decor::sail_dye_targets(
-                pos,
-                facing.axis(),
-                hit,
-                state != new_state,
-                color.is_some(),
-                |p| {
-                    let s = lv.block_state(p)?;
-                    let (b, i) = states::id(s).and_then(block_of)?;
-                    is_sail(b).then_some(create_engine::decor::SailSide {
-                        frame: b == Block::SailFrame,
-                        same_facing: i.facing == Some(facing),
-                        same_state: s == state,
-                    })
-                },
-            )
-        };
-        for at in targets {
-            lv.put(at, new_state);
-        }
-        Some(InteractionResult::Success)
     }
+}
+
+/// [`Sail`]'s click on the server.
+pub(in crate::glue) fn use_sail(
+    host: &mut dyn ServerHost,
+    _: crate::platform::BlockState,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let stack = click.stack?;
+    let item = stack.item();
+    let id = item.name(&*host);
+    let mut dimension = String::new();
+    let (player, mut lv) = clicked(host, click, &mut dimension)?;
+    let pos = click.pos;
+    let (block, info) = lv
+        .block_state(pos)
+        .and_then(states::id)
+        .and_then(block_of)?;
+    let facing = info.facing?;
+    let hit = local(click).map(|v| v - 0.5);
+    let helped = create_engine::block_use::sail_item(&id);
+    if helped && !sneaking(&*lv.host, player) && player.may_build(&*lv.host) == Some(true) {
+        let free = sail_target(&lv, pos, click.hit.point, facing);
+        let facing_name = super::super::kinetics::dir_name(facing);
+        let state = lv
+            .host
+            .item_block(item)
+            .and_then(|b| lv.host.block_state_default(b))
+            .and_then(|s| with_props(&*lv.host, s, &[("facing", facing_name)]));
+        if let (Some(at), Some(state)) = (free, state)
+            && lv.put(at, state)
+            && use_one(&mut *lv.host, player, click.hand)
+        {
+            lv.place_sound(at);
+        }
+        return Some(InteractionResult::Success);
+    }
+    let color = match id.as_str() {
+        "minecraft:shears" => None,
+        _ if block == Block::SailFrame => return None,
+        other => Some(
+            other
+                .strip_prefix("minecraft:")?
+                .strip_suffix("_dye")?
+                .to_owned(),
+        ),
+    };
+    let pitch = match color {
+        None => 1.0,
+        Some(_) => {
+            let r = lv
+                .level
+                .with_random(&mut *lv.host, |r| r.next_float())
+                .unwrap_or(0.5);
+            1.1 - r * 0.2
+        }
+    };
+    let sound = match color {
+        None => "minecraft:entity.sheep.shear",
+        Some(_) => "minecraft:item.dye.use",
+    };
+    lv.block_sound(sound, pos, 1.0, pitch);
+    let name = match &color {
+        None => "create:sail_frame".to_owned(),
+        Some(c) => format!("create:{c}_sail"),
+    };
+    let facing_name = super::super::kinetics::dir_name(facing);
+    let Some(new_state) = lv
+        .host
+        .block_state_id(&format!("{name}[facing={facing_name}]"))
+    else {
+        return Some(InteractionResult::Success);
+    };
+    let state = lv.block_state(pos)?;
+    let targets = {
+        let lv = &lv;
+        create_engine::decor::sail_dye_targets(
+            pos,
+            facing.axis(),
+            hit,
+            state != new_state,
+            color.is_some(),
+            |p| {
+                let s = lv.block_state(p)?;
+                let (b, i) = states::id(s).and_then(block_of)?;
+                is_sail(b).then_some(create_engine::decor::SailSide {
+                    frame: b == Block::SailFrame,
+                    same_facing: i.facing == Some(facing),
+                    same_state: s == state,
+                })
+            },
+        )
+    };
+    for at in targets {
+        lv.put(at, new_state);
+    }
+    Some(InteractionResult::Success)
 }
 
 #[cfg(test)]
