@@ -2095,6 +2095,7 @@ impl CreateWorld {
                 // `SignalBlock.getStateForPlacement`: its power is read when it is placed.
                 if !self.railway.signals.contains_key(&place) {
                     d.redstone.push(pos);
+                    self.railway.signal_placed(place);
                 }
                 self.railway.add_signal(place, kind, info.powered);
             }

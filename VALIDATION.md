@@ -9,6 +9,21 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A signal's light waits before red and goes out with its track (branch `fix/signal-lights`), in game on Dev `814d486`
+
+`SignalBlockEntity.enterState` and `tick`. Played on main `bf2856e3`, in single player and on a dedicated server with a joined client; a
+repeating command block counted the ticks the light was green.
+
+- **Green, then powered at once**: green for 15 ticks, then red, three times out of three. A signal green for longer went red at once, and
+  a pulse that ended within the 15 ticks showed no red. A signal just placed waited too.
+- **Its track taken up**: the red lamp blinked (invalid); green again with the track back.
+- **A train between two stations** (single player), with a signal on each side: the light ahead went red as it entered, and its comparator
+  with it; the one behind it turned green.
+- **Saved and reopened**, and the **server restarted**: each signal came back as it was, and answered redstone after.
+
+The railway ticks while the game is frozen (`/tick freeze`), as in Create, and so does the wait; a frozen signal block in Java keeps its
+light.
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
