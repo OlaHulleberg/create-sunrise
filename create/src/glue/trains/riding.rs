@@ -782,6 +782,30 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
     true
 }
 
+/// `addSittingPassenger` of `/create passenger`: a player puts a mob off the seat `at`; anyone else
+/// keeps it.
+pub fn board(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: Target) -> bool {
+    let sitting = SEATS.with_borrow(|s| {
+        s.iter().find_map(|s| match s.state {
+            State::Seated { stand } if s.at == at => Some((stand, s.rider)),
+            _ => None,
+        })
+    });
+    if let Some((stand, sits)) = sitting {
+        let uuid = rider.uuid(host);
+        if host.player(sits).is_some() || uuid.and_then(|u| host.player(u)).is_none() {
+            return false;
+        }
+        let Some(e) = host.entity(stand) else {
+            return false;
+        };
+        e.eject_passengers(host);
+        e.discard(host);
+        SEATS.with_borrow_mut(|s| s.retain(|s| s.state != (State::Seated { stand })));
+    }
+    sit_entity(host, dim, rider, at)
+}
+
 /// The carriage seat entity `rider` sits on, if it rides one of ours.
 pub fn seat_of(host: &dyn ServerHost, rider: EntityRef) -> Option<Target> {
     seat_on(rider.vehicle(host)?.id()).map(|s| s.at)
@@ -925,6 +949,36 @@ pub fn landed(
         }
     }
     super::railway_data::mark_unsaved();
+}
+
+/// Train `train` goes (`CarriageContraptionEntity.tickContraption` discards one without a train), and
+/// still has its frames: who sits on it is let off beside their seat. A mob put away goes with it, as
+/// Create's saved passengers do; one a stand-in can't be found for is let off by [`follow`].
+pub fn train_removed(host: &mut dyn ServerHost, train: u32) {
+    let seated: Vec<(usize, u32)> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter(|s| s.at.train == train)
+            .filter_map(|s| match s.state {
+                State::Seated { stand } => Some((s.dim, stand)),
+                _ => None,
+            })
+            .collect()
+    });
+    for (dim, id) in seated {
+        let Some(level) = level_id(dim) else { continue };
+        let Some(lv) = ServerLevel::new(&mut *host, &level) else {
+            continue;
+        };
+        let Some(stand) = lv.host.entity(id) else {
+            continue;
+        };
+        stand.eject_passengers(lv.host);
+        stand.discard(lv.host);
+        SEATS.with_borrow_mut(|s| s.retain(|s| s.state != (State::Seated { stand: id })));
+    }
+    SEATS.with_borrow_mut(|s| {
+        s.retain(|s| s.at.train != train || !matches!(s.state, State::Crossing { .. }));
+    });
 }
 
 /// The trains moved while the game doesn't tick this level: a mob whose carriage crossed into
@@ -2049,6 +2103,45 @@ pub(in crate::glue) mod tests {
                     assert_eq!(s.spawned, [seats::ENTITY_TYPE]);
                     assert!(player.vehicle(&s).is_some());
                     assert_eq!(mob.vehicle(&s), None, "no block for its seat");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_player_sent_to_a_mob_s_seat_puts_it_off_and_a_mob_does_not() {
+        use crate::api::contraptions as api;
+        use crate::platform::prelude::PlayersHost as _;
+
+        isolated_assembly(
+            "glue::trains::riding::tests::a_player_sent_to_a_mob_s_seat_puts_it_off_and_a_mob_does_not",
+            || {
+                const BENCH: &str = "example:bench";
+                let (mut s, mut world) = TestServer::with_extra_states(&[], &[(BENCH, 0)], |r| {
+                    r.block_key(BENCH);
+                    api::register_seat(r, BENCH).unwrap();
+                });
+                let at = Target {
+                    train: one_car_train(&mut world),
+                    car: 0,
+                    local: [0, 1, 0],
+                };
+                s.fake.join(7, 107);
+                s.fake.join(8, 108);
+                s.standing.push((7, [2.5, 65.0, 0.5]));
+                s.standing.push((8, [2.5, 65.0, 0.5]));
+                with_test_world(world, || {
+                    let [a, b] = [7, 8].map(|p| s.player(p).unwrap().entity());
+                    let mob = s.mob(VILLAGER, 99, Compound::new());
+                    let other = s.mob(VILLAGER, 98, Compound::new());
+                    assert!(board(&mut s, 0, mob, at));
+                    assert!(!board(&mut s, 0, other, at), "the seat is taken");
+                    assert!(board(&mut s, 0, a, at));
+                    assert_eq!(mob.vehicle(&s), None);
+                    assert!(!board(&mut s, 0, b, at), "a player keeps theirs");
+                    let riders: Vec<u128> =
+                        SEATS.with_borrow(|v| v.iter().map(|s| s.rider).collect());
+                    assert_eq!(riders, [7]);
                 });
             },
         );

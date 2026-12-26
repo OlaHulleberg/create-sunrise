@@ -8,6 +8,7 @@ pub mod blocks;
 pub(crate) mod chain_drives;
 pub(crate) mod clients;
 pub(crate) mod closing;
+mod commands;
 pub mod contraptions;
 pub mod copycat;
 pub mod cracks;
@@ -258,6 +259,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &redstone::Comparators,
     &advancements::Owners,
     &debug_info::DebugInfo,
+    &commands::Commands,
 ];
 
 thread_local! {

@@ -62,6 +62,7 @@ Core glue modules:
 | `glue/processing/sequenced_api.rs` | `create::api::sequenced`: the step an item is at for an addon's machine, and what running it makes ([addon-sequenced-assembly.md](addon-sequenced-assembly.md)). |
 | `glue/processing/assembly_steps.rs` | The recipe types a sequenced assembly's steps may have: Create's four, and those registered with `create::api::sequenced::register_step_type` (`IAssemblyRecipe`). A client writes the steps before an item in its tooltip (`SequencedAssemblyRecipe.addToTooltip`) from the recipes `datapack_sync` has the server send it. |
 | `glue/processing/addon.rs` | Other mods' blocks registered with `create::api::processing::register_belt_processing`: asked about the item on the belt segment or depot two below them after Create's own machines, and their answers applied as Create's `TransportedResult`. |
+| `glue/commands/` | `/create` and `/c` (`AllCommands`): what is typed, who may, and what runs. The report of `trains` is the engine's `trains/report.rs`, the turning view of `util angle` its `camera_angle.rs`. |
 
 ## Subsystems
 

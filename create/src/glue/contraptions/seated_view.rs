@@ -86,32 +86,31 @@ pub(super) fn camera_distance(event: &mut CameraDistanceEvent<'_>) {
 
 pub(super) fn client_commands(commands: &mut Vec<ClientCommandRegistration>) {
     let zoom = |multiplier: f32| ZOOM.with_borrow_mut(|z| z.zoom_out(multiplier));
-    commands.push(
-        Command::new("create util camera reset").executes_client(move |_, _| {
-            zoom(1.0);
-            Some(1)
-        }),
-    );
-    commands.push(
-        Command::new("create util camera <multiplier:number>").executes_client(
-            move |host, call| {
-                let Some(&CommandArgumentValue::Number(multiplier)) = call.argument("multiplier")
-                else {
-                    return None;
-                };
-                if multiplier < 1.0 {
-                    let bounds = [1.0, multiplier].map(|v| Text::literal(format!("{v:?}")));
-                    let mut style = TextStyle::default();
-                    style.color = Some("red".to_owned());
-                    let low = Text::translate("argument.float.low", bounds.to_vec());
-                    let _ = host.chat_line(low.with_style(style));
-                    return Some(0);
-                }
-                zoom(multiplier as f32);
+    for root in ["create util", "create u", "c util", "c u"] {
+        commands.push(
+            Command::new(&format!("{root} camera reset")).executes_client(move |_, _| {
+                zoom(1.0);
                 Some(1)
-            },
-        ),
-    );
+            }),
+        );
+        let usage = format!("{root} camera <multiplier:number>");
+        commands.push(Command::new(&usage).executes_client(move |host, call| {
+            let Some(&CommandArgumentValue::Number(multiplier)) = call.argument("multiplier")
+            else {
+                return None;
+            };
+            if multiplier < 1.0 {
+                let bounds = [1.0, multiplier].map(|v| Text::literal(format!("{v:?}")));
+                let mut style = TextStyle::default();
+                style.color = Some("red".to_owned());
+                let low = Text::translate("argument.float.low", bounds.to_vec());
+                let _ = host.chat_line(low.with_style(style));
+                return Some(0);
+            }
+            zoom(multiplier as f32);
+            Some(1)
+        }));
+    }
 }
 
 /// The client left its level. The camera's distance goes on into the next, as Create's does.

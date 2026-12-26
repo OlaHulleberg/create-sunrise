@@ -1066,6 +1066,31 @@ pub fn send_train_clear(lv: &mut ServerLevel<'_>, id: u32) {
     net::send_to_players(lv.host, &players, TRAIN_CHANNEL, &id.to_le_bytes());
 }
 
+/// `/create train remove` (`Train.invalid`): train `id` goes with its carriages, their cargo and its
+/// schedule. Whoever rides it gets off, its signals and its station are free at the next tick, and
+/// the clients of each level it was in forget it.
+pub fn remove_train(host: &mut dyn ServerHost, id: u32) {
+    riding::train_removed(host, id);
+    let Some(train) = with_world(|w| w.railway.remove_train(id)).flatten() else {
+        return;
+    };
+    railway_data::mark_unsaved();
+    super::actors::removed(host, id);
+    let mut levels = SENT.with_borrow_mut(|sent| sent.remove(&id).unwrap_or_default());
+    levels.extend(train.train.in_levels());
+    levels.sort_unstable();
+    levels.dedup();
+    for dim in levels {
+        let Some(level) = level_id(dim) else { continue };
+        let Some(mut lv) = ServerLevel::new(&mut *host, &level) else {
+            continue;
+        };
+        super::controls::disassembled(&mut lv, id);
+        send_train_clear(&mut lv, id);
+        super::cargo::prune(&lv);
+    }
+}
+
 /// The graph as the world has it now (built again only if track changed, and then saved, as
 /// the trains' tick does).
 pub fn railway_ready() {

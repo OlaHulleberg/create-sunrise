@@ -16,12 +16,13 @@ use super::super::subsystem::Subsystem;
 use super::super::world::level_index;
 use super::super::world::with_world;
 use super::contacts::{self, Placing, Shape};
+use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
     BlockState, ClientHost, Collider, ColliderBox, ColliderPose, Compound, EntityJoinLevelEvent,
     EntityPart, EntityRef, EntitySpawn, Flow, GeneralEntityCategory, GeneralEntityTickEvent,
-    GeneralSavePolicy, Holder, HostSide, PlayerTickPostEvent, Registrar, RegistrationContext,
+    GeneralSavePolicy, Holder, Host, HostSide, PlayerTickPostEvent, Registrar, RegistrationContext,
     RemovalReason, ServerHost, SpawnBody, Tag,
 };
 use create_engine::collider::{self, Aabb, Frame, Pose};
@@ -253,6 +254,30 @@ const UPRIGHT: f32 = 0.6;
 /// offset `local`.
 pub fn anchored_has(dim: usize, owner: Owner, local: [i32; 3]) -> bool {
     anchored_blocks(dim, owner).iter().any(|(o, _)| *o == local)
+}
+
+/// Whether `entity` is a stand-in of ours for a structure.
+pub fn stands_in(host: &dyn Host, entity: EntityRef) -> bool {
+    entity
+        .kind(host)
+        .is_some_and(|k| is_structure(&k.name(host)))
+}
+
+/// The offsets of the seats of structure `owner` (not a carriage's), in the order of its blocks.
+pub fn seats(lv: &mut ServerLevel<'_>, owner: Owner) -> Vec<[i32; 3]> {
+    let blocks = match owner {
+        Owner::Cart(_) => carrier(lv.dim, owner)
+            .and_then(|rider| crate::glue::trains::cart_states(lv, rider))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(o, s)| (o, Some(s)))
+            .collect::<Vec<_>>(),
+        _ => anchored_blocks(lv.dim, owner)
+            .into_iter()
+            .map(|(o, s)| (o, super::unnum(s)))
+            .collect(),
+    };
+    super::moving_seats::seats_among(&*lv.host, blocks)
 }
 
 /// Whether the structure `owner` (not a carriage's) has a seat at offset `local`.

@@ -9,6 +9,37 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## `/create` commands, crumbs of an opened package (#897, #1492), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, single player and a server with a joined client. Commands from chat, the server's console, a command
+block and a function. Main (`a3d9c637`) has only `/create debuginfo` and `/create util camera`. The build played was made on
+it; made again on `05a4f32f`, couplings, an opened package and the structure on two carts were played once more.
+
+| Command | What was seen |
+|---|---|
+| `trains` | Networks, signals and the nearest trains; its Teleport and Remove buttons work, after the game's own question |
+| `train remove` | Waiting, driving with a schedule, driven by hand, at a signal, derailed, half and wholly through a portal: no carriage left in either level, the signal green, the next train goes, the station and its mark on a map stay. Riders get off beside their seat. The cargo goes with the train, as in Create. Killed (`kill -9`) after a save: still gone |
+| `train tp` | To the train, from the Nether too; refused in survival, as in Create |
+| `clone`, `glue` | Blocks, a barrel's items and the glue once, also where the areas overlap; the clone turns on a bearing as one; `skipBlocks` only the glue. Too large, unloaded or out of the world is refused. All there after `kill -9` |
+| `util replaceInCommandBlocks` | Only the text named; other command blocks are left alone |
+| `coupling` | By a player for one coupling item, by the console and a command block for none, kept after `kill -9`; removed one or all; too far, another level and other entities refused |
+| `passenger` | On an entity, a seat of a cart's, a bearing's and a train's structure; a player puts a mob off, never the other way round |
+| `highlight` | A position, and the bedrock that kept a bearing from turning, looked at |
+| `util angle`, `util camera`, `debuginfo` | 90 and -30 degrees to the end, in both modes; under `/c` and `u` |
+
+- **A package opened:** its crumbs fly for the player who opens it and for nobody else, as in Create; none on main. 5 diamonds came out as 5.
+- **One structure on two carts** goes back into the world once with `coupling remove` or `removeAll`: 5 casings and 2 seats.
+- **Rights** (server): a player who is no operator may use `debuginfo`, `highlight` and `util camera`, and only those are suggested; the rest is
+  refused as an unknown command is. As operator all of them run.
+- **Suggestions** were looked at in the chat for `/create`, `util`, `coupling`, `clone`, `train`, `highlight` and the angle's modes.
+
+A second agent played it too, on a server with two joined clients and in single player: rights at every operator level match Create's; trains removed with an open
+barrel, with two riders on the way, in a tunnel, over a gorge, unloaded with a villager, and by four commands at once; 32,768 blocks cloned in 0.66 s. A cart coupled
+to itself by `coupling add` lost its other coupling; that is refused now (single player).
+
+Each new test was seen failing with the code it is for taken out. Not played: another mod's seats or trains, more than two clients, an unloaded train in the
+Nether removed.
+
 ## An addon's items on moving structures (the review of #1518), in game on Dev `814d486`
 
 Survival, 20 health, no effects, creative only to build; a throwaway addon with linked chests (not committed). Items were counted.
