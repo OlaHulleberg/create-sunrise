@@ -144,6 +144,7 @@ pub(crate) use controls::{
 pub use railway::Trains;
 pub(crate) use railway::{send_coming, set_carriage_states};
 pub use riding::seats_of;
+pub(crate) use signal::{client_state as client_signal_state, state as signal_state};
 pub(crate) use structure::turned_state;
 pub(crate) use structure_renderer::{carriage_anchor, cart_between, cart_facing, turn_carts};
 pub(crate) use tracks::signal_state_of;
