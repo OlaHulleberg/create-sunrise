@@ -97,16 +97,13 @@ pub(super) fn value_tip(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
 /// The tip of a crafter's edge (`EdgeInteractionRenderer.tick`).
 fn edge_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)> {
     let edge = crate::glue::processing::edge_looked_at(host)?;
-    let (key, english) = if edge.joined {
-        ("click_to_separate", "Click to separate Inventories")
+    let click = if edge.joined {
+        "click_to_separate"
     } else {
-        ("click_to_merge", "Click to merge Inventories")
+        "click_to_merge"
     };
-    let line = |key, english| translated(host, &format!("create.logistics.crafter.{key}"), english);
-    Some((
-        edge.pos,
-        vec![line("connected", "Connected Crafters"), line(key, english)],
-    ))
+    let line = |key| translated(host, &format!("create.logistics.crafter.{key}"));
+    Some((edge.pos, vec![line("connected"), line(click)]))
 }
 
 std::thread_local! {
