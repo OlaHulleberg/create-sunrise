@@ -13,6 +13,7 @@ use crate::pos::checked_add;
 use crate::schematic::{
     Mirror, Nbt, Need, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
 };
+use crate::schematic_copies::Refused;
 use crate::track_curves::Saved;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -280,6 +281,20 @@ impl BeltPiece {
             BeltSlope::Upward => end,
             _ => (positive && end) || (!positive && start),
         }
+    }
+}
+
+/// Create's blank schematic, left in slot 1.
+pub const EMPTY_SCHEMATIC: &str = "create:empty_schematic";
+
+/// How many of `blank` slot 1 holds once the schematic in slot 0 is done, `there` being in it: one
+/// more when it is `finished`, and one when it has expired, as Create does, whose blanks are all
+/// one kind. Another mod's blanks are all kept, and beside another item none goes in: it drops.
+pub fn blanks(there: Option<(&str, u32)>, blank: &str, finished: bool) -> Option<u32> {
+    match there {
+        Some((item, _)) if item != blank => None,
+        Some((_, n)) if finished || blank != EMPTY_SCHEMATIC => Some(n.saturating_add(1)),
+        _ => Some(1),
     }
 }
 
@@ -974,6 +989,9 @@ pub struct Loaded {
     pub entries: Vec<Entry>,
     /// Each of the template's entities: what it costs, and what is spawned.
     pub entities: Vec<(Requirement, PlacedEntity)>,
+    /// `SchematicPrinter.isErrored`: why it doesn't print. Only the copies of another mod's
+    /// schematic item are refused here; Create's is an exception as the template is placed.
+    pub errored: Option<Refused>,
     /// What the level reads where nothing was placed (`Blocks.AIR`).
     pub air: Entry,
 }
@@ -1586,6 +1604,15 @@ impl Cannon {
             return;
         }
         let mut loaded = w.load(data);
+        // Create empties the blueprint here. Its copies refused, the schematic itself is whole: it
+        // stays, to be taken out and set to fewer.
+        if loaded.errored.is_some() {
+            self.state = State::Stopped;
+            self.status = Status::SchematicErrored;
+            self.loaded = None;
+            self.init_failed = true;
+            return;
+        }
         if loaded.printer.is_empty() {
             self.state = State::Stopped;
             self.status = Status::SchematicExpired;
@@ -1594,7 +1621,8 @@ impl Cannon {
             self.init_failed = true;
             return;
         }
-        let a = loaded.printer.anchor;
+        // The schematic's own anchor: copies may lie before it.
+        let a = data.anchor.unwrap_or(loaded.printer.anchor);
         let d = [0, 1, 2].map(|i| f64::from(a[i]) - f64::from(self.pos[i]));
         if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] >= MAX_ANCHOR_DISTANCE * MAX_ANCHOR_DISTANCE {
             self.state = State::Stopped;
@@ -2313,6 +2341,8 @@ pub fn decode(mut d: &[u8]) -> Vec<Aim> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schematic_copies::{Repeat, lay};
+    use crate::schematic_file::Limits;
 
     fn missing(c: &Cannon) -> Option<&str> {
         c.missing.as_ref().map(|h| h.item.as_str())
@@ -2843,6 +2873,8 @@ mod tests {
         charged: Vec<String>,
         asked: u32,
         structure: Structure,
+        /// How another mod's item repeats it.
+        repeat: Option<Repeat>,
         entries: Vec<Entry>,
         entities: Vec<(Requirement, PlacedEntity)>,
         placed_entities: Vec<PlacedEntity>,
@@ -2984,10 +3016,21 @@ mod tests {
         }
         fn load(&mut self, d: &SchematicData) -> Loaded {
             self.loads += 1;
-            let mut printer =
-                Printer::load(&self.structure, d.anchor.unwrap(), d.rotation, d.mirror);
+            let mut structure = self.structure.clone();
+            let mut anchor = d.anchor.unwrap();
+            let mut errored = None;
+            if let Some(repeat) = &self.repeat {
+                let turn = (d.mirror, d.rotation);
+                let (cells, limits) = (&mut Default::default(), &Limits::UPLOAD);
+                match lay(&mut structure, cells, repeat, anchor, turn, limits) {
+                    Ok(laid) => anchor = laid.anchor,
+                    Err(refused) => (structure, errored) = (Structure::default(), Some(refused)),
+                }
+            }
+            let mut printer = Printer::load(&structure, anchor, d.rotation, d.mirror);
             printer.curves = self.curves.clone();
             Loaded {
+                errored,
                 entities: self.entities.clone(),
                 printer,
                 entries: self.entries.clone(),
@@ -3093,6 +3136,7 @@ mod tests {
             charged: Vec::new(),
             asked: 0,
             structure: s,
+            repeat: None,
             entries: vec![entry(5, false)],
             entities: Vec::new(),
             placed_entities: Vec::new(),
@@ -4721,6 +4765,130 @@ mod tests {
         );
         for p in [[1, 1, 5], [6, 6, 5], [4, 5, 5], [4, 4, 4]] {
             assert!(!up.lays(p));
+        }
+    }
+
+    #[test]
+    fn a_blank_joins_its_own_kind_and_replaces_no_other() {
+        const OTHER: &str = "mymod:empty_plan";
+        for (there, blank, finished, left) in [
+            (None, EMPTY_SCHEMATIC, true, Some(1)),
+            (Some((EMPTY_SCHEMATIC, 2)), EMPTY_SCHEMATIC, true, Some(3)),
+            (Some((EMPTY_SCHEMATIC, 2)), EMPTY_SCHEMATIC, false, Some(1)),
+            (None, OTHER, false, Some(1)),
+            (Some((OTHER, 2)), OTHER, true, Some(3)),
+            (Some((OTHER, 2)), OTHER, false, Some(3)),
+            (Some((OTHER, 2)), EMPTY_SCHEMATIC, true, None),
+            (Some((EMPTY_SCHEMATIC, 2)), OTHER, false, None),
+        ] {
+            assert_eq!(blanks(there, blank, finished), left, "{there:?} {blank}");
+        }
+    }
+
+    fn copies(before: u32, after: u32) -> Option<Repeat> {
+        Some(Repeat {
+            before: [before, 0, 0],
+            after: [after, 0, 0],
+            gap: [1, 0, 0],
+        })
+    }
+
+    #[test]
+    fn copies_that_are_refused_stop_the_cannon_and_leave_the_schematic() {
+        let mut f = fake(2);
+        f.repeat = copies(0, 1 << 17);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        c.configure(2, Configure::Play);
+        run(&mut c, &mut f, 2, 100);
+        assert_eq!(
+            (c.state, c.status),
+            (State::Stopped, Status::SchematicErrored)
+        );
+        assert!(c.loaded.is_none() && f.fired.is_empty());
+        assert_eq!((f.blueprint.clone(), f.output), (deployed(), 0));
+        assert_eq!(c.next_wake(100), None);
+        let loads = f.loads;
+        // Taken out, set to fewer and put in again.
+        f.repeat = copies(0, 1);
+        c.slots_changed(101);
+        c.tick(101, &mut f);
+        assert_eq!((c.status, c.blocks_to_place), (Status::Ready, 4));
+        assert_eq!(f.loads, loads + 1);
+    }
+
+    /// The checklist, what is paid and what is printed are of one number of copies, through a save
+    /// in the middle of the print.
+    #[test]
+    fn a_print_of_copies_goes_on_after_a_save() {
+        for saved in 3..80 {
+            let mut f = fake(2);
+            // At 4, 7, 10 and 13, two blocks each.
+            f.repeat = copies(2, 1);
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.tick(1, &mut f);
+            assert_eq!(c.blocks_to_place, 8);
+            c.update_checklist(&mut f);
+            assert_eq!(c.checklist.required["item5"], 8);
+            // Items for part of it: it waits for the rest when it is saved, or prints.
+            f.items.insert("item5".into(), 5);
+            c.configure(2, Configure::Play);
+            run(&mut c, &mut f, 2, saved);
+            let mut c = reloaded(&c, 200);
+            let waits = c.missing.is_some();
+            run(&mut c, &mut f, 201, 260);
+            if waits {
+                assert_eq!(c.blocks_to_place, 8, "{saved}");
+                assert_eq!(c.checklist.required["item5"], 3, "{saved}");
+            }
+            f.items.insert("item5".into(), 8);
+            let paid = 8 - f.blocks.len() - c.flying.len();
+            c.configure(261, Configure::Play);
+            run(&mut c, &mut f, 261, 600);
+            assert_eq!(c.status, Status::Finished, "{saved}");
+            let mut there: Vec<_> = f.blocks.keys().map(|p| p[0]).collect();
+            there.sort_unstable();
+            assert_eq!(there, [4, 5, 7, 8, 10, 11, 13, 14], "{saved}");
+            assert_eq!(f.items["item5"] as usize, 8 - paid, "{saved}");
+        }
+    }
+
+    /// An addon that answers otherwise after a save prints what it says now, from the start.
+    #[test]
+    fn a_print_that_repeats_otherwise_after_a_save_starts_over() {
+        for (now, there) in [
+            (copies(0, 2), &[10, 11, 13, 14, 16, 17][..]),
+            (copies(1, 1), &[7, 8, 10, 11, 13, 14]),
+            (copies(0, 0), &[10, 11]),
+        ] {
+            let mut f = fake(2);
+            f.repeat = copies(0, 1);
+            f.items.insert("item5".into(), 1);
+            let mut c = played(&mut f, Options::default(), 100);
+            assert_eq!(c.status, Status::MissingBlock);
+            c = reloaded(&c, 200);
+            f.repeat = now;
+            f.items.insert("item5".into(), 64);
+            run(&mut c, &mut f, 201, 210);
+            assert_eq!((c.state, c.status), (State::Paused, Status::Ready));
+            c.configure(211, Configure::Play);
+            run(&mut c, &mut f, 211, 600);
+            assert_eq!(c.status, Status::Finished);
+            let mut at: Vec<_> = f.blocks.keys().map(|p| p[0]).collect();
+            at.sort_unstable();
+            assert_eq!(at, there);
+        }
+    }
+
+    /// Create measures from the anchor alone, whatever the print's size.
+    #[test]
+    fn copies_before_a_schematic_don_t_take_it_out_of_range() {
+        for (x, status) in [(200, Status::Ready), (300, Status::TargetOutsideRange)] {
+            let mut f = fake(2);
+            f.repeat = copies(100, 0);
+            let mut c = Cannon::new([x, 0, 0], Options::default());
+            c.tick(1, &mut f);
+            assert_eq!(c.status, status, "{x}");
         }
     }
 

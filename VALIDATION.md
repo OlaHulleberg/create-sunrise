@@ -18371,3 +18371,32 @@ that takes none and goes on.
 
 Not played: the missing driver's message, looking for the way again on the way (every 100 blocks and at cross signals), and arrival
 times on display boards (all unit tests), two addons at once.
+
+## Addon API: schematic items that repeat (branch `feat/api-repeating-schematics`, #1481), in game on Dev `814d486`
+
+`create::api::schematics::register_schematic_item` makes an addon's item a schematic that may print several copies, a deliberate
+step beyond Java. Played in survival with a throwaway addon (not committed) and a schematic of gold, planks, stairs, iron and a
+fluid tank: an item with a blank of its own, one without, and a callback that panics. Every print was compared, block by block, with
+positions worked out apart from the mod. Single player on main `1d6a6e37`, the dedicated server on `5c23f32e`.
+
+- **The table** wrote the addon's item for its blank and took one of a stack of three (single player and server).
+- **The outline** went round all copies as they stood after the print: turned, mirrored, both, and with the Rotate and Mirror
+  tools.
+- **The cannon, single player.** The checklist asked for 6 of each block, 30 blocks were placed and 6 of each were paid, and the
+  addon's blank was left. Mirrored, turned and mirrored, and overlapping (46 and 38 blocks): exact in place and price.
+- **Saved and reopened** in the middle of a print, and again while it waited for items: 30 blocks placed and paid, the callback
+  asked once a load.
+- **Refused:** too many copies, too far, on top of each other, and the callback that panics. The cannon stopped with "Incompatible
+  Blocks / Check Server Logs", nothing was placed or paid, the item stayed in the cannon and the log said why. Set to fewer
+  copies, it printed.
+- **A file that is gone** expired as in Create, and left the addon's blank. The item without a blank left Create's; beside
+  blanks of another kind it dropped.
+- **Creative print:** 30 blocks; refused, nothing was placed and the player was told why in red.
+- **Dedicated server, one joined client.** Turned (40 blocks) and mirrored with overlap (23): exact in place and price. Too many:
+  as in single player, then 15 blocks once set to fewer. The server restarted 5 blocks into a print of 120: 120 placed and
+  paid. Creative print, and its refusal told to the joined player. Create's own schematic with the addon's data on it printed
+  once.
+- **Unit tests** also cover each limit, every turn and mirror, a save at every tick of a print, an answer that changed after a
+  save, the cannon's range with copies on its far side, and glue cropped to each copy.
+
+Not played: two addons at once, entities in the schematic (unit tests).

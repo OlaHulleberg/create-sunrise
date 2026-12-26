@@ -47,6 +47,11 @@ impl Packed {
     pub fn unpack(&self) -> Nbt {
         unpack(&mut &*self.0)
     }
+
+    /// The bytes it takes.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 fn pack(tag: &Nbt, out: &mut Vec<u8>) {

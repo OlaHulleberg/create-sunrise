@@ -1,4 +1,4 @@
-# Schematic item requirements (`create::api::schematics`)
+# Schematics (`create::api::schematics`)
 
 From the release after `6.0.11-0.2.4`. Use `create::api::schematics` to declare what items an
 addon block costs when printed by Create's schematicannon (`ISpecialBlockItemRequirement`,
@@ -62,15 +62,70 @@ register_item_requirement("example:tweaked_lectern", lectern_controller_cost)?;
 - Re-registering the same block id replaces the previous callback. Blocks in `create:` or
   `minecraft:` and malformed ids are refused.
 
+## Schematic items that repeat
+
+**A deliberate step beyond Create.** On Java there is no registration for this: addons that repeat a
+schematic change Create's printer, cannon and table from inside. A native addon can't, so
+`register_schematic_item` does it for them. Create's own schematic is not changed by it.
+
+From the release after `6.0.11-0.2.10`, it makes an item of the addon's a schematic beside
+`create:schematic`, which may print its schematic several times over:
+
+```rust
+use create::api::schematics::{Repeat, register_schematic_item};
+use mod_api::{Host, ItemStack};
+
+/// The schematic and three more behind it along its own x axis, two blocks apart.
+fn row(_: &dyn Host, _: &ItemStack) -> Repeat {
+    Repeat::new([0, 0, 0], [3, 0, 0], [2, 0, 0])
+}
+
+register_schematic_item("example:row_schematic", Some("example:empty_row_schematic"), row)?;
+```
+
+- Register it on both sides. Ids in `create:` or `minecraft:` and malformed ids are refused, and a
+  second call for an item replaces the first.
+- The item holds what Create's schematic holds, under the same keys. Players place it with Create's
+  tools, print it in creative and put it in a schematicannon.
+- `empty` is its blank. Create's schematic table takes it and writes the addon's item, also over an
+  `example:row_schematic` put in again. A cannon leaves it when it is done, or when the file is gone.
+  With `None` the cannon leaves Create's empty schematic and the table writes only over the item.
+- Blanks may stack: the table uses one of them, and the cannon adds one to those in its output slot.
+  One that finds another kind there drops beside the cannon.
+- `repeat` answers from the stack alone: keep the addon's settings in the stack's own data. It is
+  asked on the server once each time a print loads the schematic, and on the client each tick a player
+  holds the item, so keep it quick and give both sides the same answer.
+- `before` and `after` count the copies on the negative and positive side of each axis. `gap` is the
+  free blocks between two copies. Below zero they overlap by as many blocks, and where they do the
+  later copy's block stands: copies are laid x first, then z, then y.
+- The axes are the schematic file's, so the copies turn and mirror with the placed schematic.
+- The checklist, the prices and the print are all of the copies the load was told of. A cannon
+  loaded from a save asks again: the same answer goes on where the print stood, another one starts
+  over, as for a file that changed.
+- The outline goes round all copies, also before the schematic is placed. The blocks are drawn once,
+  where the schematic itself is.
+
+A print that can't have all its copies is refused whole; one copy, or some of them, would be a build
+the player didn't ask for. The cannon stops at `schematicErrored` ("Incompatible Blocks / Check Server
+Logs"), keeps the schematic so the player can take it out and set it to fewer, and logs why. The
+creative print tells the player why in chat. It is refused when:
+
+- all copies together hold more than one uploaded file may: 131,072 blocks, 16,384 of them with data,
+  4,096 entities, or 4 MB of data;
+- they reach further than coordinates go;
+- they lie on top of each other: a `gap` that overlaps by the schematic's whole size or more;
+- the callback panicked and was [dropped](addon-api.md#a-callback-that-panics).
+
+The outline is then drawn round the schematic alone, except for too many copies, which the client
+can't count.
+
 ## Limits compared with Create
 
 Only Create's block-item requirement hook is exposed for schematic pricing. Block-entity
 requirement registries (`SpecialBlockEntityItemRequirement` and
 `SchematicRequirementRegistries.BLOCK_ENTITIES`), entity requirements and schematic state
-filters are not exposed. Pattern schematics and connected deployers still have no schematic
-printer API: [`create::api::contraptions`](addon-contraptions.md#item-use-actors-and-deployer-filters)
-adds the moving-item use hook, actor list and deployer filter write a port uses to bulk-apply
-an item to connected deployers on a moving structure. Repeating prints from a moving deployer,
-the schematicannon or the schematic table, the table's pattern slot, the clone tool and quill
-handler remain unexposed. The callback is a plain function pointer and runs on the server
-thread.
+filters are not exposed. A tool that lets players set the copies, a slot of its own in the table and
+a schematic and quill of its own are not exposed; the item use hook, actor list and deployer filter write of
+[`create::api::contraptions`](addon-contraptions.md#item-use-actors-and-deployer-filters) let a port
+bulk-apply an item to connected deployers on a moving structure. The callbacks are plain function
+pointers and run on the server thread; `repeat` also runs on the client's.

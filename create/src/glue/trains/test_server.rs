@@ -1958,6 +1958,10 @@ impl ResourcesHost for TestServer {
 
 /// The fake level's tags are the SDK fake's, with the blocks a test tagged.
 impl ConfigHost for TestServer {
+    /// The world's own folder: nothing else is on the fake's disk.
+    fn instance_dir(&self) -> std::path::PathBuf {
+        self.world.as_ref().unwrap().path().to_owned()
+    }
     fn dist(&self) -> crate::platform::Dist {
         crate::platform::Dist::Client
     }

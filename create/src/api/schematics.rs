@@ -6,7 +6,7 @@
 //! block costs when printed.
 
 use crate::glue::addon_calls::Role;
-use crate::platform::{BlockState, Compound, Host};
+use crate::platform::{BlockState, Compound, Host, ItemStack};
 use std::sync::RwLock;
 
 /// Why [`register_item_requirement`] refused a block id.
@@ -124,6 +124,106 @@ pub(crate) fn lookup(block: &str) -> Option<ItemRequirementFn> {
         .map(|(_, f)| *f)
 }
 
+/// Where a schematic item prints its schematic again, beside itself: how many copies lie on each
+/// side of the schematic along its own x, y and z (`before` towards the negative side), and how
+/// many free blocks lie between two copies; below zero, by how many blocks they overlap. The
+/// default prints it once.
+///
+/// The axes are the schematic file's: copies turn and mirror with a placed schematic. Create has no
+/// such thing on Java; this is a deliberate step beyond it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Repeat {
+    pub before: [u32; 3],
+    pub after: [u32; 3],
+    pub gap: [i32; 3],
+}
+
+impl Repeat {
+    pub fn new(before: [u32; 3], after: [u32; 3], gap: [i32; 3]) -> Self {
+        Self { before, after, gap }
+    }
+}
+
+/// Answers how the schematic item `stack` repeats, read from the stack's own data alone. Asked on
+/// the server once each time a print loads its schematic, and on the client each tick a player holds
+/// it, for the outline: both must get the same answer.
+pub type RepeatFn = fn(&dyn Host, &ItemStack) -> Repeat;
+
+#[derive(Clone)]
+struct Item {
+    item: String,
+    empty: Option<String>,
+    repeat: RepeatFn,
+}
+
+static ITEMS: RwLock<Vec<Item>> = RwLock::new(Vec::new());
+
+/// Registers `item` as a schematic item: Create's schematic table, schematicannon, placement tools
+/// and creative print take it as they take `create:schematic`, and it prints as `repeat` answers.
+///
+/// `empty` is its blank, as `create:empty_schematic` is for Create's schematic: a schematic table
+/// writes `item` for it (and for an `item` put in to be written again), and a schematicannon
+/// leaves it when `item` is printed or its file is gone. With `None` the table doesn't make `item`
+/// from a blank and the cannon leaves Create's empty schematic.
+///
+/// Register on both sides. A second call for `item` replaces the first. Ids in `create:` or
+/// `minecraft:`, or malformed ones, are refused.
+pub fn register_schematic_item(
+    item: &str,
+    empty: Option<&str>,
+    repeat: RepeatFn,
+) -> Result<(), SchematicError> {
+    for id in std::iter::once(item).chain(empty) {
+        if !super::is_id(id) {
+            return Err(SchematicError::InvalidId { id: id.to_owned() });
+        }
+        if id.starts_with("create:") || id.starts_with("minecraft:") {
+            return Err(SchematicError::ReservedNamespace {
+                block: id.to_owned(),
+            });
+        }
+    }
+    let mut list = ITEMS.write().unwrap_or_else(|e| e.into_inner());
+    list.retain(|i| i.item != item);
+    list.push(Item {
+        item: item.to_owned(),
+        empty: empty.map(str::to_owned),
+        repeat,
+    });
+    Role::SchematicItem.registered(item);
+    Ok(())
+}
+
+fn item_with<R>(find: impl Fn(&Item) -> bool, read: impl FnOnce(&Item) -> R) -> Option<R> {
+    let list = ITEMS.read().unwrap_or_else(|e| e.into_inner());
+    list.iter().find(|i| find(i)).map(read)
+}
+
+/// Whether `id` is a registered schematic item.
+pub(crate) fn is_schematic_item(id: &str) -> bool {
+    item_with(|i| i.item == id, |_| ()).is_some()
+}
+
+/// The blank of the registered schematic item `id`.
+pub(crate) fn empty_of(id: &str) -> Option<String> {
+    item_with(|i| i.item == id, |i| i.empty.clone()).flatten()
+}
+
+/// The schematic item a table writes for `id`, a registered one or its blank.
+pub(crate) fn written_for(id: &str) -> Option<String> {
+    item_with(
+        |i| i.item == id || i.empty.as_deref() == Some(id),
+        |i| i.item.clone(),
+    )
+}
+
+/// How the stack of the registered schematic item `id` repeats.
+pub(crate) fn repeat_of(host: &dyn Host, id: &str, stack: &ItemStack) -> Option<Repeat> {
+    let repeat = item_with(|i| i.item == id, |i| i.repeat)?;
+    Role::SchematicItem.call(id, "repeat", || repeat(host, stack))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +252,47 @@ mod tests {
         );
         assert!(is_registered("mymod:lectern_ctrl"));
         assert!(!is_registered("mymod:other"));
+    }
+
+    #[test]
+    fn a_schematic_item_is_known_with_its_blank() {
+        fn once(_: &dyn Host, _: &ItemStack) -> Repeat {
+            Repeat::default()
+        }
+        for (item, empty) in [("bad", None), ("mymod:a", Some("bad"))] {
+            assert_eq!(
+                register_schematic_item(item, empty, once),
+                Err(SchematicError::InvalidId { id: "bad".into() })
+            );
+        }
+        for (item, empty, reserved) in [
+            ("create:schematic", None, "create:schematic"),
+            ("mymod:a", Some("minecraft:paper"), "minecraft:paper"),
+        ] {
+            assert_eq!(
+                register_schematic_item(item, empty, once),
+                Err(SchematicError::ReservedNamespace {
+                    block: reserved.into()
+                })
+            );
+        }
+        assert!(!is_schematic_item("mymod:a"));
+        register_schematic_item("mymod:plan", None, once).unwrap();
+        assert_eq!(empty_of("mymod:plan"), None);
+        assert_eq!(
+            written_for("mymod:plan").as_deref(),
+            Some("mymod:plan"),
+            "written again"
+        );
+        // The last registration of an item counts.
+        register_schematic_item("mymod:plan", Some("mymod:empty_plan"), once).unwrap();
+        assert!(is_schematic_item("mymod:plan") && !is_schematic_item("mymod:empty_plan"));
+        assert_eq!(empty_of("mymod:plan").as_deref(), Some("mymod:empty_plan"));
+        assert_eq!(empty_of("mymod:empty_plan"), None);
+        assert_eq!(
+            written_for("mymod:empty_plan").as_deref(),
+            Some("mymod:plan")
+        );
+        assert_eq!(written_for("create:schematic"), None);
     }
 }

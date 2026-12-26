@@ -259,6 +259,12 @@ pub(super) fn draw_cannon(
         0xFFDD_EEFF,
         true,
     );
+    if status == Status::SchematicErrored {
+        let key = "create.schematicannon.status.schematicErroredCheckLogs";
+        let logs = host.translate(key).unwrap_or_else(|| key.into());
+        let at = [x + 103.0 - (mw / 2.0).floor(), y + 65.0];
+        draw.text(&logs, at, 0xFFDD_EEFF, true);
+    }
     if let Some(cannon) = crate::platform::Identifier::parse("create:schematicannon")
         .ok()
         .and_then(|i| host.item_key(&i))
