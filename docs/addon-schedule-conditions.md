@@ -81,7 +81,7 @@ The server asks the callback when a train comes to the entry, and does what it a
 | Answer | What the train does | Told to its owner, once |
 |---|---|---|
 | `Start::Next` | The instruction is done: on to the next entry with no wait, as after `ChangeTitleInstruction` | Nothing |
-| `Start::Retry` | It can't tell where to go yet: asked again after 40 ticks (`startCooldown`) | No path |
+| `Start::Retry` | It waits: asked again after 40 ticks (`startCooldown`) | Nothing |
 | `Start::Travel(filter)` | To the best station whose name matches, `*` standing for any text, as `DestinationInstruction` | No path, or no station of that name |
 | `Start::TravelTo(stations)` | To the best of these stations, as `StartContext::stations` lists them (`Navigation.findPathTo`) | No path |
 
@@ -89,14 +89,19 @@ The server asks the callback when a train comes to the entry, and does what it a
   in assembly mode or on another graph is skipped. With none left the departure fails.
 - A failed departure is asked again after 40 ticks, like `Retry`. The owner reads Create's own messages, as from
   `DestinationInstruction`, and is told when it works again.
-- All but `Next` need a conductor. Without one the owner is told so, and the callback is asked again after 40 ticks.
+- `Retry` says nothing, as `startCooldown` alone. An instruction that wants its owner told answers `TravelTo` with
+  an empty list (no path), or a `Travel` that no station matches (no station of that name).
+- `Travel` and `TravelTo` need a conductor. Without one the owner is told so, and the callback is asked again after
+  40 ticks. `Next` and `Retry` go nowhere and need none.
 - With `takes_conditions` (`supportsConditions`) the train waits on the entry's conditions once it is there.
   Without it they are not looked at, and it goes on at once.
 
-`on_the_way` is true when a train travelling for this entry may look for its way again, as Create's
+`on_the_way` is true when a travelling train may look for its way again, as Create's
 does every 100 blocks and at cross signals: answer as for a departure. The train may turn out not to
 be due yet, and the answer is then left unused. When it is due, `Retry` lets it travel on, and so does
-`Next`, but then the entry is done, as in Create, and its conditions are not waited for.
+`Next`, but then the entry is done, as in Create, and its conditions are not waited for; the entry after it
+may be asked on the same trip. After a `Retry` or a failed search the 40 ticks count from the arrival, as in
+Create: the conditions are looked at after them.
 
 ### Arrival times
 
@@ -144,7 +149,8 @@ register_editor(PartKind::Condition, "example:loaded_after", editor)?;
 An instruction's editor is registered the same way, with `PartKind::Instruction`. An editor counts for its own
 kind only: a condition and an instruction of the same id each need one.
 
-Register it on both sides: the client shows it, and the server takes a part that a client added or
+Register both on both sides. `register_instruction`'s `takes_conditions` tells the client whether to show the
+entry's conditions, and to give a new one its first. As for the editor: the client shows it, and the server takes a part that a client added or
 changed only when it has the editor too. The screen lists it after Create's own, in the order they
 were registered, under the name `<namespace>.schedule.condition.<path>` or
 `<namespace>.schedule.instruction.<path>`, as in Create.

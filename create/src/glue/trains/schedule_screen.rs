@@ -4825,6 +4825,7 @@ mod tests {
             assert!(Role::ScheduleSummary.dropped(of(Of::Condition)));
             let kept = Role::ScheduleSummary.call(of(f.kind()), "summary", || ());
             assert_eq!(kept, Some(()));
+            assert_eq!(summary(&*s, &f).1, "limited");
 
             // Closed as it opened it writes what it showed. One that takes conditions gets one.
             register_instruction("test:limit", true, |_, _| Start::Next).unwrap();

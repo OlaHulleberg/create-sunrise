@@ -249,7 +249,8 @@ mod tests {
         assert_eq!(run(&mut r, 100), [told]);
     }
 
-    /// Another mod's instruction tells what `DestinationInstruction` tells, once, whatever it answers.
+    /// Another mod's instruction that finds no way tells what `DestinationInstruction` tells, once;
+    /// one that waits says nothing.
     #[test]
     fn another_mod_s_instruction_that_leads_nowhere_is_told_of() {
         use crate::schedule::{Known, Part, Start};
@@ -276,10 +277,8 @@ mod tests {
         // is still on its way, and has told nothing.
         let gone = || vec![at([5, 80, 1]), at([1, 2, 3])];
         let no_path = Said::Bad("no_path");
-        assert_eq!(
-            run(both, &[Start::Retry], 200),
-            std::slice::from_ref(&no_path)
-        );
+        assert_eq!(run(both, &[Start::Retry], 200), []);
+        assert_eq!(run([false; 2], &[Start::Retry], 200), []);
         assert_eq!(
             run(both, &[Start::To(gone())], 30),
             std::slice::from_ref(&no_path)
@@ -291,11 +290,7 @@ mod tests {
         let named = Start::Named("Nowhere".into());
         let no_match = Said::About("no_match", "Nowhere".into());
         assert_eq!(run(both, &[named], 200), [no_match]);
-        for answer in [
-            Start::Retry,
-            Start::To(vec![there()]),
-            Start::Named("There".into()),
-        ] {
+        for answer in [Start::To(vec![there()]), Start::Named("There".into())] {
             assert_eq!(
                 run([false; 2], &[answer], 200),
                 [Said::Bad("missing_driver")]
@@ -305,7 +300,8 @@ mod tests {
         assert_eq!(run(both, &[Start::To(vec![there()])], 30), []);
         let mut some = gone();
         some.push(there());
-        let answers = [Start::Retry, Start::To(some)];
+        // Told as it works again, though it waited in between.
+        let answers = [Start::To(gone()), Start::Retry, Start::To(some)];
         assert_eq!(
             run(both, &answers, 60),
             [no_path, Said::Good("navigation_success")]

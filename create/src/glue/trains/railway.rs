@@ -1101,6 +1101,8 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     if lv.dimension != "minecraft:overworld" || with_world(|w| w.railway_idle()) != Some(false) {
         return;
     }
+    // Before the schedules are asked: a train that is on the track again, or off it, in this tick.
+    railway_ready();
     super::status::tell(lv.host);
     let tick = lv.game_time().max(0) as u64;
     MOVED.set(tick);
@@ -1366,12 +1368,12 @@ struct Wanted {
 fn ask_start(
     want: &Wanted,
     part: &create_engine::schedule::Part,
+    stations: &[crate::api::trains::Station],
     day_time: i64,
 ) -> Option<create_engine::schedule::Start> {
     use crate::api::trains::schedule::{Start, StartContext, instruction_fn};
     use create_engine::schedule::Start as Does;
     let callback = instruction_fn(&part.id)?;
-    let stations = crate::api::trains::stations().unwrap_or_default();
     let station = want
         .station
         .and_then(|s| crate::api::trains::station(s, &want.station_name));
@@ -1381,7 +1383,7 @@ fn ask_start(
         key: want.key,
         entry: want.entry,
         station: station.as_ref(),
-        stations: &stations,
+        stations,
         day_time,
         on_the_way: want.on_the_way,
     };
@@ -1459,6 +1461,8 @@ fn probe_schedules(
     })
     .unwrap_or_default();
     let mut out = Vec::new();
+    // Listed once, for all the instructions asked.
+    let stations = std::cell::OnceCell::new();
     for want in wanted {
         let Wanted {
             id,
@@ -1570,7 +1574,9 @@ fn probe_schedules(
             p.measures.push((at, v));
         }
         if let Some(create_engine::schedule::Instruction::Addon(part)) = &want.start {
-            p.start = ask_start(&want, part, day_time);
+            let stations =
+                stations.get_or_init(|| crate::api::trains::stations().unwrap_or_default());
+            p.start = ask_start(&want, part, stations, day_time);
         } else if let Some(instruction) = &want.start {
             // The stations whose postboxes (`GlobalPackagePort`) take the packages aboard, or
             // hold packages to fetch; the first package aboard decides what a delivery with none
@@ -2491,6 +2497,66 @@ mod tests {
         );
     }
 
+    /// A train back on its track goes on with its schedule in that tick: what its instruction does is
+    /// found out on the graph as it is then, for packages and for another mod's.
+    #[test]
+    fn a_train_back_on_its_track_goes_on_with_its_schedule_in_that_tick() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::api::trains::schedule::{Start, register_instruction};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::network::Place;
+        use create_engine::schedule::{Entry, Instruction, Part, Schedule};
+        use create_engine::track::TrackShape;
+        isolated_assembly(
+            "glue::trains::railway::tests::a_train_back_on_its_track_goes_on_with_its_schedule_in_that_tick",
+            || {
+                register_instruction("back_test:next", false, |_, _| Start::Next).unwrap();
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    straight(0.0);
+                    let under = Place {
+                        dim: 0,
+                        pos: [-20, 64, 0],
+                    };
+                    let next = Instruction::Addon(Part::new("back_test:next", Vec::new()));
+                    // No packages aboard: on to the next entry (`DeliverPackagesInstruction.start`).
+                    for instruction in [Instruction::DeliverPackages, next] {
+                        with_world(|w| {
+                            let t = &mut w.railway.trains[0];
+                            t.conductors = vec![[true, true]];
+                            t.block_conductors = vec![[true, true]];
+                            let entry = Entry {
+                                instruction: instruction.clone(),
+                                conditions: Vec::new(),
+                            };
+                            t.set_schedule(
+                                Schedule {
+                                    entries: vec![entry, Entry::station("A", Vec::new())],
+                                    ..Schedule::default()
+                                },
+                                false,
+                            );
+                            w.railway.remove(under);
+                        });
+                        let mut tick = || {
+                            super::tick_trains(&mut s.level());
+                            with_world(|w| {
+                                let t = &w.railway.trains[0];
+                                (t.train.bound, t.runtime.current)
+                            })
+                            .unwrap()
+                        };
+                        assert_eq!(tick(), (false, 0));
+                        assert_eq!(tick(), (false, 0));
+                        with_world(|w| w.railway.set_track(under, TrackShape::Xo));
+                        assert_eq!(tick(), (true, 1), "{instruction:?}");
+                    }
+                });
+            },
+        );
+    }
+
     /// `ScheduleInstruction.start` of a registered addon instruction: it is asked with the train,
     /// its key, the entry, the station it stands at, every station, the day time and its own
     /// `Data`; what it answers is what the tick does. One that isn't registered is asked nothing.
@@ -2630,6 +2696,19 @@ mod tests {
                     with(|r| r.current = 0);
                     assert_eq!(ask(0), None, "not registered");
                     assert!(SEEN.take().is_empty());
+                    // On its way it is asked again as it looks for the way anew, and told so.
+                    with(|r| r.state = State::InTransit);
+                    with_world(|w| {
+                        let r = &mut w.railway;
+                        let to = r.net.stations.iter().position(|s| s.0 == b).unwrap();
+                        r.trains[0].conductors = vec![[true, true]];
+                        assert!(r.navigate(0, &[to]));
+                        let nav = r.trains[0].train.nav.as_mut().unwrap();
+                        (nav.cross, nav.ticks_waiting) = (true, 49);
+                    });
+                    assert_eq!(ask(0), Some(Some(Does::Next)));
+                    assert!(SEEN.take().iter().all(|(seen, ..)| seen.6));
+                    with_world(|w| w.railway.trains[0].train.nav = None);
 
                     // It panics: it is dropped, so its train pauses as at an unknown one.
                     with(|_| ());
