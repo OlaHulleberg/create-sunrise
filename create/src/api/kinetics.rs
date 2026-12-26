@@ -1284,7 +1284,7 @@ mod tests {
             create_engine::kinetics::ShaftRotation::Split(FIGURE_LIMIT)
         );
         // A network of a thousand such parts at the speed limit still sums to a finite load.
-        let load = 1000.0 * FIGURE_LIMIT * create_engine::kinetics::MAX_SPEED;
+        let load = 1000.0 * FIGURE_LIMIT * 256.0;
         assert!(load.is_finite());
     }
 

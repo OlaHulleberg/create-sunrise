@@ -9,6 +9,7 @@ pub(crate) mod chain_drives;
 pub(crate) mod clients;
 pub(crate) mod closing;
 mod commands;
+pub mod config;
 pub mod contraptions;
 pub mod copycat;
 pub mod cracks;
@@ -225,6 +226,7 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 /// controls before the value boxes; a left click to decor before the items; a placement to the
 /// equipment before the items; the kinetic world hears of a block change before the others.
 pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
+    &config::Config,
     &equipment::Equipment,
     &items::potato::PotatoCannon,
     &kinetics::Kinetics,

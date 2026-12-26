@@ -8,6 +8,7 @@
 //! convert button then asks the server to convert the area into the held quill's schematic.
 
 use super::super::net;
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::text::TextStyle;
@@ -819,8 +820,9 @@ fn write(host: &mut dyn ClientHost, saving: Saving) {
         .client_session()
         .client_server()
         .is_some_and(|server| server.integrated_local);
-    if !local && !create_engine::schematic::size_allowed(size) {
-        for line in too_large_lines(size) {
+    let most = config::told().max_total_schematic_size;
+    if !local && !create_engine::schematic::size_allowed(size, most) {
+        for line in too_large_lines(size, most) {
             let _ = host.chat_line(line);
         }
         return;
@@ -837,7 +839,7 @@ fn write(host: &mut dyn ClientHost, saving: Saving) {
 /// `ServerSchematicLoader.validateSchematicSizeOnServer`: each one's translation key, its
 /// English text (the plain lines of the debug command and the table, which have no language),
 /// and what follows it.
-fn too_large_parts(size: u64) -> [(&'static str, &'static str, String); 2] {
+fn too_large_parts(size: u64, most: i32) -> [(&'static str, &'static str, String); 2] {
     [
         (
             "create.schematics.uploadTooLarge",
@@ -847,23 +849,20 @@ fn too_large_parts(size: u64) -> [(&'static str, &'static str, String); 2] {
         (
             "create.schematics.maxAllowedSize",
             "The maximum allowed schematic file size is:",
-            format!(
-                " {} KB",
-                create_engine::schematic::MAX_TOTAL_SCHEMATIC_SIZE_KB
-            ),
+            format!(" {most} KB"),
         ),
     ]
 }
 
 /// The two lines as chat text, translated.
-pub(super) fn too_large_lines(size: u64) -> [Text; 2] {
-    too_large_parts(size)
+pub(super) fn too_large_lines(size: u64, most: i32) -> [Text; 2] {
+    too_large_parts(size, most)
         .map(|(key, _, rest)| Text::translate(key, Vec::new()).append(Text::literal(rest)))
 }
 
 /// The two lines as plain English, for the debug command and the table's reply.
-pub(super) fn too_large_plain(size: u64) -> [String; 2] {
-    too_large_parts(size).map(|(_, english, rest)| format!("{english}{rest}"))
+pub(super) fn too_large_plain(size: u64, most: i32) -> [String; 2] {
+    too_large_parts(size, most).map(|(_, english, rest)| format!("{english}{rest}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -989,7 +988,7 @@ pub(super) fn run_saves(lv: &mut super::ServerLevel<'_>) {
 fn tell(lv: &mut super::ServerLevel<'_>, player: PlayerRef, saved: &super::QuillSave) {
     match saved {
         super::QuillSave::TooLarge(size) => {
-            for line in too_large_lines(*size) {
+            for line in too_large_lines(*size, config::rules().max_total_schematic_size) {
                 let _ = player.tell(&mut *lv.host, line);
             }
         }
@@ -1170,15 +1169,15 @@ mod tests {
     #[test]
     fn the_plain_too_large_lines_say_what_the_chat_lines_do() {
         assert_eq!(
-            too_large_plain(300_999),
+            too_large_plain(300_999, 256),
             [
                 "Your schematic exceeds limitations specified by the server. (300 KB).",
                 "The maximum allowed schematic file size is: 256 KB",
             ]
         );
-        for ((key, _, rest), line) in too_large_parts(300_999)
+        for ((key, _, rest), line) in too_large_parts(300_999, 256)
             .into_iter()
-            .zip(too_large_lines(300_999))
+            .zip(too_large_lines(300_999, 256))
         {
             let TextContent::Translatable { key: k, .. } = &line.content else {
                 panic!("not a translation");
@@ -1191,7 +1190,7 @@ mod tests {
 
     #[test]
     fn the_too_large_lines_name_the_size_and_the_limit() {
-        let [size, max] = too_large_lines(300_999);
+        let [size, max] = too_large_lines(300_999, 256);
         let TextContent::Translatable { key, .. } = &size.content else {
             panic!("not a translation");
         };

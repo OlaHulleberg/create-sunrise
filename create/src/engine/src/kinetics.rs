@@ -21,8 +21,39 @@ use crate::block_entity_order::{BlockEntityOrder, View};
 use crate::pos::{saturating_add as add, saturating_sub as sub};
 use std::collections::{HashMap, HashSet};
 
-/// Create's `maxRotationSpeed` (CKinetics, default 256).
-pub const MAX_SPEED: f32 = 256.0;
+/// What a server's settings say of every network (`CKinetics`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rules {
+    /// `maxRotationSpeed`
+    max_speed: f32,
+    /// `disableStress` (`StressImpact.isEnabled`)
+    no_stress: bool,
+    /// `kineticValidationFrequency`
+    validation: u64,
+}
+
+impl From<&crate::config::Server> for Rules {
+    fn from(s: &crate::config::Server) -> Rules {
+        Rules {
+            max_speed: s.max_rotation_speed as f32,
+            no_stress: s.disable_stress,
+            validation: s.kinetic_validation_frequency as u64,
+        }
+    }
+}
+
+impl Default for Rules {
+    fn default() -> Rules {
+        Rules::from(&crate::config::Server::default())
+    }
+}
+
+impl Rules {
+    /// `overStressed = capacity < stress && StressImpact.isEnabled()`.
+    fn overstressed(&self, capacity: f32, stress: f32) -> bool {
+        capacity < stress && !self.no_stress
+    }
+}
 
 /// `RotationPropagator.MAX_FLICKER_SCORE`: a part whose flicker score is past this breaks when
 /// speed next reaches it.
@@ -552,6 +583,7 @@ impl Node {
 /// The kinetic parts of one dimension.
 #[derive(Default)]
 pub struct Kinetics {
+    rules: Rules,
     nodes: Vec<Node>,
     free: Vec<u32>,
     /// The node of each position's kinetic block entity.
@@ -667,6 +699,22 @@ pub struct SolveStats {
 }
 
 impl Kinetics {
+    /// A server's settings: whether stress counts is seen at once, the rest as parts next turn.
+    pub fn configure(&mut self, settings: &crate::config::Server) {
+        let had_stress = !std::mem::replace(&mut self.rules, settings.into()).no_stress;
+        if had_stress != self.rules.no_stress {
+            return;
+        }
+        for id in 0..self.nodes.len() as u32 {
+            let n = &self.nodes[id as usize];
+            if n.live && n.state.net.is_some() {
+                let (capacity, stress, size) =
+                    (n.state.capacity, n.state.stress, n.state.network_size);
+                self.update_from_network(id, capacity, stress, size);
+            }
+        }
+    }
+
     fn resolve_source(&self, source: Option<[i32; 3]>) -> Option<u32> {
         self.at.get(&source?).copied()
     }
@@ -747,7 +795,7 @@ impl Kinetics {
             n.state.network_size = net.size;
             n.state.last_stress = nonneg(net.added_stress);
             n.state.last_capacity = nonneg(net.added_capacity);
-            n.state.overstressed = capacity < stress;
+            n.state.overstressed = self.rules.overstressed(capacity, stress);
         }
         let n = &mut self.nodes[id as usize];
         n.state.speed = if n.state.overstressed {
@@ -867,7 +915,8 @@ impl Kinetics {
                 if !self.nodes[id as usize].live || self.nodes[id as usize].stamp != stamp {
                     continue;
                 }
-                self.scheduler.validate_later(self.now, id, stamp);
+                self.scheduler
+                    .validate_later(self.now + self.rules.validation, id, stamp);
                 // `validateKinetics` runs inside the entity's own tick (`tick_base`), after
                 // the entities registered before it. A part not yet migrated from a legacy
                 // save does not tick.
@@ -1757,7 +1806,7 @@ impl Kinetics {
         n.state.network_size = size;
         n.state.capacity = capacity;
         n.state.stress = stress;
-        let over = stress > capacity;
+        let over = self.rules.overstressed(capacity, stress);
         if over != n.state.overstressed {
             let previous = n.state.speed;
             let shown = if over { 0.0 } else { n.state.theoretical };
@@ -2030,8 +2079,11 @@ impl Kinetics {
             self.validate_kinetics(id);
         }
         if self.nodes[id as usize].state.lifecycle.is_new() {
-            self.scheduler
-                .validate_later(tick, id, self.nodes[id as usize].stamp);
+            self.scheduler.validate_later(
+                tick + self.rules.validation,
+                id,
+                self.nodes[id as usize].stamp,
+            );
         }
         // The flicker tally's decay (`getFlickerScore() - 1`) comes with this turn's mark.
         self.nodes[id as usize].state.lifecycle = state::Lifecycle::Ticked(self.base_pass + 1);

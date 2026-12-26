@@ -4,8 +4,6 @@
 //! Only the rules: the glue (`glue/items/potato.rs`) applies them to the port's general entity.
 //! The types are Create's data (`data/create/create/potato_projectile/type/*.json`).
 
-/// `CEquipment.maxPotatoCannonShots`'s default: shots a backtank's air pays for.
-pub const MAX_SHOTS: i32 = 200;
 /// `PotatoProjectileEntity.build`: `sized(.25f, .25f)`.
 pub const SIZE: f32 = 0.25;
 /// `getDefaultProjectileRange`.

@@ -556,6 +556,26 @@ fn compile(create: &Path, repo: &Path) {
     for b in &all {
         writeln!(rs, "        {:?},", b.java.capacity.unwrap_or(0.0) as f32).unwrap();
     }
+    for (name, what, set) in [
+        (
+            "IMPACT_SET",
+            "an impact, 0 too",
+            { |b: &java::JavaFacts| b.impact.is_some() } as fn(&java::JavaFacts) -> bool,
+        ),
+        ("CAPACITY_SET", "a capacity", |b| b.capacity.is_some()),
+    ] {
+        let set: Vec<_> = all.iter().filter(|b| set(&b.java)).collect();
+        writeln!(
+            rs,
+            "    ];\n\n    /// The blocks `CStress` has {what}, sorted.\n    \
+             pub const {name}: [Block; {}] = [",
+            set.len()
+        )
+        .unwrap();
+        for b in set {
+            writeln!(rs, "        Block::{},", camel(&b.name)).unwrap();
+        }
+    }
     rs.push_str("    ];\n\n    /// Every block, by `Block as usize`.\n");
     writeln!(rs, "    pub const ALL: [Block; {}] = [", all.len()).unwrap();
     for b in &all {

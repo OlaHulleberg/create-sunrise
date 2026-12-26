@@ -7,7 +7,6 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use create_engine::display::{Arrival, Config};
 use create_engine::schedule::Whereabouts;
-use create_engine::trains::{TOP_SPEED, TURN_TOP_SPEED};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -44,6 +43,7 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
             if t.runtime.paused || !t.train.bound || t.train.derailed {
                 continue;
             }
+            let pace = t.train.pace;
             let at = Whereabouts {
                 station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
                 destination: t.train.nav.as_ref().and_then(|n| {
@@ -53,7 +53,7 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
                         n.started_at,
                     ))
                 }),
-                speed: (t.train.throttle * TOP_SPEED).min((TOP_SPEED + TURN_TOP_SPEED) / 2.0),
+                speed: (t.train.throttle * pace.top).min((pace.top + pace.turn) / 2.0),
             };
             let name = if t.name.is_empty() {
                 "Unnamed Train".to_owned()

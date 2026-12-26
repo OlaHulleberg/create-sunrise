@@ -1182,7 +1182,7 @@ mod tests {
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
                 {
                     let lv = s.level();
-                    assert!(tracks::join(&*lv.host, lv.level, from, &second).is_none());
+                    assert!(tracks::join(&*lv.host, lv.level, from, &second, 32).is_none());
                 }
                 assert_eq!(count(s, COPPER_BLOCK), 64);
                 assert_eq!(count(s, "create:track"), 0);
@@ -1225,7 +1225,7 @@ mod tests {
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
                 let asked = {
                     let lv = s.level();
-                    tracks::join(&*lv.host, lv.level, from, &second).unwrap()
+                    tracks::join(&*lv.host, lv.level, from, &second, 32).unwrap()
                 };
                 assert!(asked.info.valid, "{:?}", asked.info.message);
                 assert_eq!(
@@ -1355,7 +1355,7 @@ mod tests {
                 let from = End::select([0, 64, 0], TrackShape::Xo, look);
                 {
                     let lv = s.level();
-                    let asked = tracks::join(&*lv.host, lv.level, from, &second).unwrap();
+                    let asked = tracks::join(&*lv.host, lv.level, from, &second, 32).unwrap();
                     assert!(!asked.has_tracks);
                     assert!(!asked.info.valid);
                     assert_eq!(asked.info.message, Some(Failure::NotEnoughTracks));
@@ -1378,7 +1378,7 @@ mod tests {
                 };
                 let asked = {
                     let lv = s.level();
-                    tracks::join(&*lv.host, lv.level, from, &second).unwrap()
+                    tracks::join(&*lv.host, lv.level, from, &second, 32).unwrap()
                 };
                 assert!(asked.info.valid);
                 assert!(asked.has_tracks);
@@ -1848,7 +1848,7 @@ mod tests {
                 };
                 let refused = {
                     let lv = s.level();
-                    tracks::join(&*lv.host, lv.level, from, &second).is_none()
+                    tracks::join(&*lv.host, lv.level, from, &second, 32).is_none()
                 };
                 assert!(refused);
                 let before = count(s, COPPER_BLOCK);

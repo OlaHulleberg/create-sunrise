@@ -27,11 +27,6 @@ pub fn wind_up_sound(wind_up: f32, lid: f32, game_time: i64) -> Option<Played> {
     ))
 }
 
-/// `maxEjectorDistance`.
-pub const MAX_DISTANCE: i32 = 32;
-/// `ejectorScanInterval`: ticks between the trajectory checks of one launched stack.
-pub const SCAN_INTERVAL: u32 = 120;
-
 /// Catnip's `AngleHelper.horizontalAngle`: south 0°, west 90°, north 180°, east 270°, the x
 /// axis negated.
 pub fn horizontal_angle(d: Dir) -> f32 {
@@ -297,6 +292,8 @@ pub struct Present {
 
 /// What an ejector's tick reaches in the world.
 pub trait World {
+    /// `ejectorScanInterval`.
+    fn scan_interval(&self) -> u32;
     /// Its depot's contents.
     fn present(&mut self) -> Present;
     /// Whether the depot or belt at `target` would take none of the held stack
@@ -333,9 +330,9 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 impl Ejector {
     /// What a print gives an ejector of this one (`writeSafe`): its target and stack size, as far
     /// as a player can set them.
-    pub fn printed(&self) -> Ejector {
+    pub fn printed(&self, most: i32) -> Ejector {
         let mut launcher = Launcher::new(self.launcher.h.max(0), self.launcher.v);
-        launcher.clamp(MAX_DISTANCE);
+        launcher.clamp(most);
         Ejector {
             launcher,
             max_stack: self.max_stack.min(64),
@@ -356,9 +353,9 @@ impl Ejector {
     }
 
     /// `setTarget(h, v)`.
-    pub fn set_target(&mut self, h: i32, v: i32) {
+    pub fn set_target(&mut self, h: i32, v: i32, most: i32) {
         self.launcher = Launcher::new(h.max(1), v);
-        self.launcher.clamp(MAX_DISTANCE);
+        self.launcher.clamp(most);
     }
 
     /// The block items are thrown at without an obstacle: `v` up and `max(1, h)` ahead.
@@ -468,7 +465,7 @@ impl Ejector {
             return false;
         }
         for (item, count) in world.take_all() {
-            self.add_launched(item, count);
+            self.add_launched(item, count, world.scan_interval());
         }
         self.lid.chase(1.0, 0.8);
         self.state = State::Launching;
@@ -477,11 +474,11 @@ impl Ejector {
     }
 
     /// `addToLaunchedItems`: the first stack launched while no scan runs is tracked.
-    fn add_launched(&mut self, item: String, count: u8) {
+    fn add_launched(&mut self, item: String, count: u8, scan_interval: u32) {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         if self.tracked.is_none() && self.scan_cooldown == 0 {
-            self.scan_cooldown = SCAN_INTERVAL;
+            self.scan_cooldown = scan_interval;
             self.tracked = Some(id);
         }
         self.flying.push(Flying {
@@ -609,14 +606,14 @@ pub fn lid_hinge(facing: Dir) -> (u8, f32, [f32; 3]) {
 }
 
 /// `EjectorTargetHandler.getValidTargetDirection` and `flushSettings`: a target on a straight
-/// line from the ejector (not straight above or below it), within `MAX_DISTANCE`; the facing it
+/// line from the ejector (not straight above or below it), within `maxEjectorDistance`; the facing it
 /// turns to and the launcher's distances (`h`, `v`).
-pub fn target_for(pos: [i32; 3], target: [i32; 3]) -> Option<(Dir, i32, i32)> {
+pub fn target_for(pos: [i32; 3], target: [i32; 3], most: i32) -> Option<(Dir, i32, i32)> {
     if pos[0] == target[0] && pos[2] == target[2] {
         return None;
     }
     let (dx, dz) = (target[0] - pos[0], target[2] - pos[2]);
-    if dx.abs() > MAX_DISTANCE || dz.abs() > MAX_DISTANCE {
+    if dx.abs() > most || dz.abs() > most {
         return None;
     }
     let facing = if dx == 0 {
@@ -926,6 +923,10 @@ mod tests {
     }
 
     impl World for Spot {
+        fn scan_interval(&self) -> u32 {
+            120
+        }
+
         fn present(&mut self) -> Present {
             Present {
                 count: self.held.as_ref().map_or(0, |h| u32::from(h.1)),
@@ -995,23 +996,29 @@ mod tests {
         );
         // Clamped to 32 either way.
         let mut far = Launcher::new(40, -50);
-        far.clamp(MAX_DISTANCE);
+        far.clamp(32);
         assert_eq!((far.h, far.v), (32, -32));
     }
 
     #[test]
     fn targets_lie_on_a_line_from_the_ejector() {
-        assert_eq!(target_for([0, 0, 0], [0, 2, -5]), Some((Dir::North, 5, 2)));
-        assert_eq!(target_for([0, 0, 0], [3, -1, 0]), Some((Dir::East, 3, -1)));
-        assert_eq!(target_for([0, 0, 0], [0, 4, 0]), None);
-        assert_eq!(target_for([0, 0, 0], [2, 0, 2]), None);
-        assert_eq!(target_for([0, 0, 0], [40, 0, 0]), None);
+        assert_eq!(
+            target_for([0, 0, 0], [0, 2, -5], 32),
+            Some((Dir::North, 5, 2))
+        );
+        assert_eq!(
+            target_for([0, 0, 0], [3, -1, 0], 32),
+            Some((Dir::East, 3, -1))
+        );
+        assert_eq!(target_for([0, 0, 0], [0, 4, 0], 32), None);
+        assert_eq!(target_for([0, 0, 0], [2, 0, 2], 32), None);
+        assert_eq!(target_for([0, 0, 0], [40, 0, 0], 32), None);
     }
 
     #[test]
     fn a_charged_ejector_throws_and_winds_up_again() {
         let mut e = Ejector::default();
-        e.set_target(4, 0);
+        e.set_target(4, 0, 32);
         let pos = [0, 64, 0];
         let mut w = Spot {
             takes: true,
@@ -1095,7 +1102,7 @@ mod tests {
     #[test]
     fn an_ejector_claps_as_it_launches_and_clicks_winding_up() {
         let mut e = Ejector::default();
-        e.set_target(4, 0);
+        e.set_target(4, 0, 32);
         let mut w = Spot::default();
         // 64 / 256 / 4 a tick: every fourth game tick, sixteen ticks down.
         while e.state != State::Charged {
@@ -1129,7 +1136,7 @@ mod tests {
     #[test]
     fn a_wall_in_the_arc_stops_the_tracked_stack() {
         let mut e = Ejector::default();
-        e.set_target(6, 0);
+        e.set_target(6, 0, 32);
         e.state = State::Charged;
         e.lid.value = 0.0;
         let pos = [0, 0, 0];
@@ -1197,6 +1204,10 @@ mod tests {
     struct DepotArc;
 
     impl World for DepotArc {
+        fn scan_interval(&self) -> u32 {
+            120
+        }
+
         fn present(&mut self) -> Present {
             Present {
                 count: 0,
@@ -1325,7 +1336,7 @@ mod tests {
                 powered: true,
                 ..Default::default()
             }
-            .printed();
+            .printed(32);
             assert!(!printed.powered);
             (printed.launcher.h, printed.launcher.v, printed.max_stack)
         };

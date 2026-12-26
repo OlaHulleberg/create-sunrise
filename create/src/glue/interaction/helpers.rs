@@ -3,6 +3,7 @@
 //! for these and for the blocks with rules of their own.
 
 use super::HelperTarget;
+use crate::glue::config;
 use crate::glue::items::{sneaking, use_one};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -83,7 +84,8 @@ fn gripping(host: &dyn Host, player: PlayerRef) -> bool {
 
 /// How far `player`'s helpers follow a line (`PoleHelper.getOffset`).
 pub(crate) fn assist_range(lv: &ServerLevel<'_>, player: PlayerRef) -> usize {
-    create_engine::place::assist_range(gripping(&*lv.host, player))
+    let most = config::rules().placement_assist_range;
+    create_engine::place::assist_range(most, gripping(&*lv.host, player))
 }
 
 /// `getOffset` of `h` clicked at `point` on the block at `pos`: where its block goes and the

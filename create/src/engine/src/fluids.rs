@@ -11,9 +11,6 @@ pub mod transport;
 use crate::kinetics::{Axis, Dir};
 use crate::tank::Fluid;
 
-/// `mechanicalPumpRange`.
-pub const PUMP_RANGE: i32 = 16;
-
 /// FluidPropagator.validateNeighbourChange ignores LiquidBlock and the pipe
 /// subclasses which schedule their own propagation. FluidValveBlock and
 /// EncasedPipeBlock implement pipe interfaces without extending AxisPipeBlock.

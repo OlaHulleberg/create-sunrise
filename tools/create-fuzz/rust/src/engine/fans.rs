@@ -76,7 +76,7 @@ impl Run {
         speed: f32,
     ) -> (Current, Vec<(Pos, Option<Kind>)>) {
         let unknown = std::cell::Cell::new(None);
-        let max = fan::flow_limit(fan::max_distance(speed), |i| {
+        let max = fan::flow_limit(fan::max_distance(speed, super::rules()), |i| {
             let p = step(pos, facing, i);
             let name = self.name(self.at(p));
             let (block, _) = parse_state(&name);
@@ -189,7 +189,13 @@ impl Run {
             blasting: &empty,
         };
         let can = fan::can_process(kind, &stack.item, false, books);
-        if !fan::advance(&mut held.fan, kind, u32::from(stack.count), can) {
+        if !fan::advance(
+            &mut held.fan,
+            kind,
+            u32::from(stack.count),
+            can,
+            super::rules().fan_processing_time,
+        ) {
             self.w.dims[0].depots.insert(at, Some(held));
             return;
         }

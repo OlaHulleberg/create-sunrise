@@ -20,13 +20,14 @@ use super::super::states::key;
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::{clicker, in_click_level};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     BlockPart, ClientHost, EntityInsideEvent, EntityJoinLevelEvent, EntityMountEvent, EntityRef,
     EntitySpawn, FallOnEvent, Flow, GeneralEntityCategory, GeneralSavePolicy, InteractionResult,
-    LeashHolder, LevelRandomHost, Registrar, RegistrationContext, RemovalReason, ServerHost,
-    SpawnBody, UseItemOnEvent,
+    LeashHolder, LevelRandomHost, MobCategory, Registrar, RegistrationContext, RemovalReason,
+    ServerHost, SpawnBody, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::block_use;
@@ -165,8 +166,14 @@ pub(crate) fn leashed(lv: &ServerLevel<'_>, player: EntityRef) -> Option<EntityR
         e.id() != player.id()
             && host.mob(*e).is_some()
             && seat::can_sit(&kind_of(lv, *e))
+            && allowed(host, *e)
             && matches!(e.leash_holder(host), Some(LeashHolder::Entity(h)) if h.id() == player.id())
     })
+}
+
+/// `seatHostileMobs`: whether one of `e`'s kind may sit.
+fn allowed(host: &dyn ServerHost, e: EntityRef) -> bool {
+    config::rules().seat_hostile_mobs || e.classification(host) != Some(MobCategory::Monster)
 }
 
 /// `SeatBlock.isSeatOccupied`: a seat stand-in stands at the block.
@@ -409,7 +416,10 @@ pub(crate) fn seat_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef,
     let feet = e.position(&*lv.host).unwrap_or_default();
     let on_ground = landed || e.on_ground(&*lv.host).unwrap_or(false);
     let living = lv.host.mob(e).is_some() || kind == crate::glue::packages::entity::KIND;
-    if !seat::sits_down(pos, &kind, feet, on_ground, false, occupied) || !living {
+    if !seat::sits_down(pos, &kind, feet, on_ground, false, occupied)
+        || !living
+        || !allowed(&*lv.host, e)
+    {
         return;
     }
     sit_down(lv, pos, e);

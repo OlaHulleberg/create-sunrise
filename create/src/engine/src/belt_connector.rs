@@ -8,13 +8,13 @@ use crate::pos::closer_than;
 
 /// The item.
 pub const ITEM: &str = "create:belt_connector";
-/// `kinetics.maxBeltLength`.
-pub const MAX_LENGTH: i32 = 20;
 /// The stack's component (`AllDataComponents.BELT_FIRST_SHAFT`).
 pub const FIRST_SHAFT_KEY: &str = "create:belt_first_shaft";
 
 /// What `canConnect` and `createBelts` ask of the world.
 pub trait Ground {
+    /// `kinetics.maxBeltLength`.
+    fn longest(&self) -> i32;
     /// `Level.isLoaded`.
     fn loaded(&self, pos: [i32; 3]) -> bool;
     /// The axis of the shaft at `pos` (`ShaftBlock.isShaft`: a plain shaft), None for anything
@@ -44,7 +44,7 @@ pub fn can_connect(g: &impl Ground, first: [i32; 3], second: [i32; 3]) -> bool {
     if !g.loaded(first) || !g.loaded(second) {
         return false;
     }
-    if !closer_than(second, first, MAX_LENGTH) {
+    if !closer_than(second, first, g.longest()) {
         return false;
     }
     let diff = [0, 1, 2].map(|i| second[i] - first[i]);
@@ -103,7 +103,7 @@ pub fn aimed(
     } else {
         [0, 1, 2].map(|i| pos[i] + face[i])
     };
-    if !closer_than(selected, first, MAX_LENGTH) {
+    if !closer_than(selected, first, g.longest()) {
         return None;
     }
     Some((
@@ -263,7 +263,7 @@ pub fn click(
     }
     let valid = valid_axis(g, pos);
     // "Remove first if no longer existant or valid".
-    let forget = first.is_some_and(|f| !valid_axis(g, f) || !closer_than(f, pos, MAX_LENGTH * 2));
+    let forget = first.is_some_and(|f| !valid_axis(g, f) || !closer_than(f, pos, g.longest() * 2));
     if !valid || !player {
         return Click::Fail { forget };
     }
@@ -292,6 +292,10 @@ mod tests {
     }
 
     impl Ground for World {
+        fn longest(&self) -> i32 {
+            20
+        }
+
         fn loaded(&self, _: [i32; 3]) -> bool {
             true
         }

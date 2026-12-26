@@ -393,7 +393,7 @@ impl Run {
             .and_then(|i| self.basin_books.mixing.get(i));
         let time = recipe.map_or(0, |x| x.time);
         let at = below(pos, 2);
-        match m.tick(speed, time) {
+        match m.tick(speed, time, super::rules().medium_speed) {
             MixStep::None => {}
             MixStep::Done => m.operator.checker.schedule(),
             MixStep::Apply => {
@@ -456,7 +456,7 @@ impl Run {
         // `getBasin`, `isSpeedRequirementFulfilled` (medium speed), `isRunning` and
         // `canContinueProcessing`.
         if !self.basin_at(at)
-            || speed.abs() < create_engine::gauge::MEDIUM_SPEED
+            || speed.abs() < super::rules().medium_speed
             || m.running
             || !self.spout_can_continue(at)
         {

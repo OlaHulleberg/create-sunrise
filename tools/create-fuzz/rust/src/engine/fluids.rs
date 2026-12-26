@@ -108,7 +108,12 @@ impl Run {
                     }
                     if let Some((_, m)) = self.w.tank(0, p) {
                         let mut t = m.tank;
-                        if t.fill_amount(empty.fluid, empty.amount, m.capacity()) == empty.amount {
+                        if t.fill_amount(
+                            empty.fluid,
+                            empty.amount,
+                            m.capacity(create_engine::tank::block_capacity(super::rules())),
+                        ) == empty.amount
+                        {
                             self.w.set_tank(0, p, t);
                             return true;
                         }
@@ -184,7 +189,7 @@ impl Run {
             controller,
             width: m.width,
             height: m.height,
-            capacity: m.capacity(),
+            capacity: m.capacity(create_engine::tank::block_capacity(super::rules())),
             fluid: if creative {
                 self.w.dims[0].plumbing.creative_fluid(p).flatten()
             } else {
@@ -198,7 +203,7 @@ impl Run {
                     .flatten()
                     .is_some()
                 {
-                    m.capacity()
+                    m.capacity(create_engine::tank::block_capacity(super::rules()))
                 } else {
                     0
                 }
@@ -254,7 +259,13 @@ mod tests {
         r.tick();
         let (c, m) = r.w.tank(0, [0, 5, 0]).unwrap();
         assert_eq!(c, [0, 4, 0]);
-        assert_eq!((m.height, m.capacity()), (2, 16000));
+        assert_eq!(
+            (
+                m.height,
+                m.capacity(create_engine::tank::block_capacity(super::rules()))
+            ),
+            (2, 16000)
+        );
     }
 
     #[test]

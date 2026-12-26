@@ -4,11 +4,12 @@
 //! comes in the block entity's data (`data`), sent by the server as the cannon's ticks change it;
 //! its buttons are menu buttons (`ConfigureSchematicannonPacket`).
 
+use crate::glue::config;
 use crate::glue::items::gadget_gui::{scroll, selection_tooltip};
 use crate::platform::{
     ClientHost, DrawContext, ItemStack, MenuScreenLayout, Text, text::TextStyle,
 };
-use create_engine::schematicannon::{Cannon, Configure, SHOTS_PER_GUNPOWDER, State, Status};
+use create_engine::schematicannon::{Cannon, Configure, State, Status};
 use create_engine::scroll_input::ScrollInput;
 use std::cell::Cell;
 
@@ -224,7 +225,7 @@ pub(super) fn draw_cannon(
             None,
         );
     } else {
-        let fuel = (get(data, 5) as f32 / SHOTS_PER_GUNPOWDER as f32).clamp(0.0, 1.0);
+        let fuel = (get(data, 5) as f32 / shots_per_gunpowder() as f32).clamp(0.0, 1.0);
         let w = (47.0 * fuel).floor();
         draw.sprite(
             TEX,
@@ -357,6 +358,10 @@ fn tinted(text: Text, color: &str) -> (Text, u32) {
     (text.with_style(style), u32::MAX)
 }
 
+fn shots_per_gunpowder() -> i32 {
+    config::told().schematicannon_shots_per_gunpowder
+}
+
 /// `getFuelLevelTooltip`, with `backup` gunpowder in its slot.
 fn fuel_tooltip(data: &[i32], backup: u32) -> Vec<(Text, u32)> {
     let creative = get(data, 7) != 0;
@@ -364,7 +369,7 @@ fn fuel_tooltip(data: &[i32], backup: u32) -> Vec<(Text, u32)> {
     let percent = if creative {
         100
     } else {
-        fuel * 100 / SHOTS_PER_GUNPOWDER
+        (i64::from(fuel) * 100 / i64::from(shots_per_gunpowder())) as i32
     };
     let level = vec![Text::literal(percent.to_string())];
     let level = Text::translate("create.gui.schematicannon.gunpowderLevel", level);
@@ -382,7 +387,7 @@ fn fuel_tooltip(data: &[i32], backup: u32) -> Vec<(Text, u32)> {
     };
     lines.push(shots("shotsRemaining", fuel));
     if backup > 0 {
-        let all = fuel + backup as i32 * SHOTS_PER_GUNPOWDER;
+        let all = fuel.saturating_add((backup as i32).saturating_mul(shots_per_gunpowder()));
         lines.push(shots("shotsRemainingWithBackup", all));
     }
     lines

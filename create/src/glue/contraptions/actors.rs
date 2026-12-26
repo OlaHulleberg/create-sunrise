@@ -17,6 +17,7 @@ use super::super::states;
 use super::super::world::with_world;
 use super::draw::Anchor;
 use super::{add, center, create_info, dir_of, flag, found, prop};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
@@ -225,7 +226,7 @@ impl CarriedTank {
         match self {
             CarriedTank::Create(m) => create_engine::mounted_fluids::MountedTank {
                 tank: m.tank,
-                capacity: m.capacity(),
+                capacity: m.capacity(create_engine::tank::block_capacity(&config::rules())),
                 kind: create_engine::mounted_fluids::DEFAULT_KIND,
                 opaque: false,
             },
@@ -260,7 +261,7 @@ impl CarriedTank {
                 if !accepts {
                     return 0;
                 }
-                let cap = m.capacity();
+                let cap = m.capacity(create_engine::tank::block_capacity(&config::rules()));
                 m.tank.fill_amount(fluid, amount, cap)
             }
             CarriedTank::Addon { tank, .. } => tank.fill(fluid, amount, accepts),
@@ -2241,7 +2242,8 @@ fn stage_held(
             if let Some(m) = tank {
                 let cells: Vec<_> = tank::blocks(o, m.width, m.height).map(&place).collect();
                 let cells = d.tanks.whole_again(&cells, &free);
-                d.tanks.expect(tank::restore_mounted(m, at, cells), now);
+                d.tanks
+                    .expect(tank::restore_mounted(d.tanks.a_block, m, at, cells), now);
             }
         }
     });
@@ -2683,8 +2685,12 @@ fn prune_held_tanks<T>(
             .filter(|cell| cleared_blocks.contains(cell))
             .collect();
         let whole = cleared.is_empty();
-        let tank::MountedSplit { parts, remaining } =
-            tank::restore_mounted_with_remainder(m, *o, cleared);
+        let tank::MountedSplit { parts, remaining } = tank::restore_mounted_with_remainder(
+            tank::block_capacity(&config::rules()),
+            m,
+            *o,
+            cleared,
+        );
         let left_world = left.into_iter().map(|cell| add(origin, cell)).collect();
         standing.push(StandingTank {
             multi: m,
@@ -3500,6 +3506,10 @@ fn is_falling(name: &str) -> bool {
 }
 
 impl actors::Probe for Reader<'_, '_> {
+    fn fill_depth(&self) -> i32 {
+        config::rules().roller_fill_depth
+    }
+
     /// `RollerMovementBehaviour.visitNewPosition`: read conduction at the visited cell.
     fn conductor(&self, pos: [i32; 3]) -> bool {
         self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true)
@@ -3779,7 +3789,12 @@ fn collect_at(
     m: [f64; 3],
     stack: ItemStack,
 ) {
-    let Some(stack) = store(lv, key, stack) else {
+    let kept = if config::rules().move_items_to_storage {
+        store(lv, key, stack)
+    } else {
+        Some(stack)
+    };
+    let Some(stack) = kept else {
         return;
     };
     let Some(at) = at else {
@@ -4000,7 +4015,9 @@ fn reached(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(String, Props, actors::
 
 /// `isValidCrop || isValidOther` for the block at `p`.
 fn harvestable(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
-    reached(lv, p).is_some_and(|(_, _, r)| actors::valid_crop(&r) || actors::valid_other(&r))
+    let rules = config::rules();
+    reached(lv, p)
+        .is_some_and(|(_, _, r)| actors::valid_crop(&r, &rules) || actors::valid_other(&r))
 }
 
 /// `AbstractContraptionEntity.tickActors` for a translating contraption whose offset 0 is at
@@ -4755,12 +4772,12 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     let Some((name, props, reached)) = reached(lv, p) else {
         return;
     };
-    let Some((replant, shears, _chance)) =
-        actors::harvest(&reached, lv.in_tag(p, "create:non_harvestable"))
-    else {
+    let rules = config::rules();
+    let spared = lv.in_tag(p, "create:non_harvestable");
+    let Some((replant, shears, _chance)) = actors::harvest(&reached, spared, &rules) else {
         return;
     };
-    let cut = actors::cut(&reached);
+    let cut = actors::cut(&reached, rules.harvester_replants);
     let tool = shears.then(|| stack_of(lv, "minecraft:shears")).flatten();
     let drops = break_block(lv, p, tool.as_ref());
     let mut seed = actors::planted_by(&name).filter(|_| replant);
@@ -7184,7 +7201,7 @@ mod tests {
                         z: 0,
                         side: Dir::East,
                     };
-                    let mut e = Elevator::new(120, [50, start, 0], 59, 120, column, 0, blocks);
+                    let mut e = Elevator::new(120, [50, start, 0], 59, 120, column, 0, blocks, 384);
                     e.y = f64::from(now) + 0.5;
                     with_world(|w| {
                         w.dims[0].lifts.pulleys.insert(rope, p);
@@ -7724,7 +7741,7 @@ mod tests {
 
     #[test]
     fn prune_held_tanks_splits_partial_and_drops_missing_controller() {
-        use create_engine::tank::{self, Fluid, Multi, Tank};
+        use create_engine::tank::{Fluid, Multi, Tank};
 
         let origin = [10, 20, 30];
         let tall = Multi {
@@ -7733,7 +7750,7 @@ mod tests {
             window: true,
             tank: Tank {
                 fluid: Some(Fluid::Water),
-                amount: tank::CAPACITY * 2 + 1_000,
+                amount: 8_000 * 2 + 1_000,
             },
         };
         let cell = || Multi {
@@ -7742,7 +7759,7 @@ mod tests {
             window: true,
             tank: Tank {
                 fluid: Some(Fluid::Water),
-                amount: tank::CAPACITY,
+                amount: 8_000,
             },
         };
         let carried = || -> Vec<([i32; 3], BlockData<Stack>)> {
@@ -8015,7 +8032,7 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::actors::tests::a_refused_single_block_tank_stands_with_its_fluid",
             || {
-                let amount = create_engine::tank::CAPACITY;
+                let amount = 8_000;
                 let (carried, standing) = refused_tank(1, amount, &[[10, 64, 20]]);
                 assert_eq!(carried, 0);
                 assert_eq!(standing, [Some(([10, 64, 20], amount, 1, false))]);
@@ -8080,7 +8097,7 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::actors::tests::a_wholly_refused_multiblock_tank_stands_whole",
             || {
-                let amount = create_engine::tank::CAPACITY + 1_000;
+                let amount = 8_000 + 1_000;
                 let (carried, standing) = refused_tank(2, amount, &[[10, 64, 20], [10, 65, 20]]);
                 assert_eq!(carried, 0);
                 assert_eq!(
@@ -8098,7 +8115,8 @@ mod tests {
     fn a_refused_tank_spanning_an_unloaded_column_keeps_its_full_fluid() {
         use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
         use crate::glue::world::with_test_world;
-        use create_engine::tank::{CAPACITY, Fluid, Multi, Tank};
+        use create_engine::tank::{Fluid, Multi, Tank};
+        const CAPACITY: u32 = 8000;
 
         isolated_assembly(
             "glue::contraptions::actors::tests::a_refused_tank_spanning_an_unloaded_column_keeps_its_full_fluid",
@@ -8223,7 +8241,7 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::actors::tests::a_refused_controller_leaves_all_the_fluid_standing",
             || {
-                let amount = create_engine::tank::CAPACITY / 2;
+                let amount = 8_000 / 2;
                 let (carried, standing) = refused_tank(2, amount, &[[10, 64, 20]]);
                 assert_eq!(carried, 0);
                 assert_eq!(standing, [Some(([10, 64, 20], amount, 1, true)), None]);
@@ -8236,7 +8254,7 @@ mod tests {
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::actors::tests::a_refused_upper_block_stands_with_the_fluid_the_controller_does_not_keep",
             || {
-                let cell = create_engine::tank::CAPACITY;
+                let cell = 8_000;
                 let (carried, standing) = refused_tank(2, cell + 1_000, &[[10, 65, 20]]);
                 assert_eq!(carried, cell);
                 assert_eq!(standing, [None, Some(([10, 65, 20], 1_000, 1, true))]);

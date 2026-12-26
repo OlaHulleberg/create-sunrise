@@ -71,6 +71,7 @@ use super::subsystem::Subsystem;
 use super::world::level_index;
 use super::{finite_f32, finite_f64};
 use crate::glue::addon_calls::Role;
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -2566,6 +2567,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             before: None,
             placed: Vec::new(),
         };
+        c.rules = (&*config::rules()).into();
         c.tick(now, &mut w);
         w.settle();
         if let Some(owner) = w.turn {
@@ -3559,7 +3561,7 @@ pub(super) fn synced(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) 
 
 /// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed at once, each
 /// block the world doesn't have already (and isn't unbreakable there) placed as the cannon
-/// places it, air left out (`creativePrintIncludesAir`, false by default), then its entities.
+/// places it, air left out unless `creativePrintIncludesAir`, then its entities.
 pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) {
     let Some(&slot) = rest.first() else {
         return;
@@ -3606,6 +3608,8 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         before: None,
         placed: Vec::new(),
     };
+    let rules = config::rules();
+    let (longest, air_too) = (rules.max_belt_length, rules.creative_print_includes_air);
     while printer.advance_placed(|i| entries[i as usize].defer) {
         let target = printer.target();
         if printer.stage == cn::Stage::Entities {
@@ -3632,7 +3636,7 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
                 continue;
             }
         }
-        if entry.air {
+        if entry.air && !air_too {
             continue;
         }
         // What the port's cannon leaves to a block placed with another: a door's upper half, a
@@ -3643,7 +3647,7 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         if entry.own_stack && !printer.required.contains_key(&rel) {
             w.price(&mut printer, rel, entry);
         }
-        let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry);
+        let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry, longest);
         match belt_to {
             Some(to) => w.place_belt(target, state, to, &casings),
             None => w.place_data(

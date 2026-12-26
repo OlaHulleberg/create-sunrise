@@ -3701,8 +3701,8 @@ mod carried_draw_tests {
             z: 0,
             side: Dir::West,
         };
-        let range = create_engine::pulley::extension_range(60, -64);
-        let e = Elevator::new(60, [0, 15, 0], 44, range, column, -1, Vec::new());
+        let range = create_engine::pulley::extension_range(384, 60, -64);
+        let e = Elevator::new(60, [0, 15, 0], 44, range, column, -1, Vec::new(), 384);
         let mut shape = Shape::Elevator {
             blocks: Vec::new(),
             rpm: 64.0,

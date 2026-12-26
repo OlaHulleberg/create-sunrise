@@ -4,6 +4,7 @@
 //! `create_machines`, `Connections`), read once by the subsystems' `chunk_load`.
 
 use super::connections;
+use crate::glue::config;
 use crate::glue::entity_data::Entities;
 use crate::glue::items::filters;
 use crate::glue::logistics::names;
@@ -341,7 +342,8 @@ pub(crate) fn alone(saved: &mut Compound) {
     if let Some(Tag::Compound(contents)) = saved.get_mut(&"Contents".into()) {
         contents.retain(|key, _| *key != "Size".into() && *key != "Height".into());
         if let Some(Tag::Int(amount)) = contents.get_mut(&"Amount".into()) {
-            *amount = (*amount).min(create_engine::tank::CAPACITY as i32);
+            let a_block = create_engine::tank::block_capacity(&config::rules());
+            *amount = (*amount).min(i32::try_from(a_block).unwrap_or(i32::MAX));
         }
     }
 }

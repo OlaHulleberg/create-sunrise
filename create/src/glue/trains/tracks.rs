@@ -21,6 +21,7 @@ use super::super::states;
 use super::super::world::{level_index, with_world};
 use super::saved;
 use crate::glue::clients::PerClient;
+use crate::glue::config;
 use crate::glue::items;
 use crate::glue::names::Named as _;
 use crate::platform::world::snapshots::PlacementSource;
@@ -510,7 +511,13 @@ pub(super) struct Second<'a> {
 
 /// `TrackPlacement.tryConnect` from end `from` to `to`, on either side. None when either is no
 /// track.
-pub(super) fn join(host: &dyn Host, level: LevelRef, from: End, to: &Second<'_>) -> Option<Join> {
+pub(super) fn join(
+    host: &dyn Host,
+    level: LevelRef,
+    from: End,
+    to: &Second<'_>,
+    longest: i32,
+) -> Option<Join> {
     let shape2 = shape_of(host, to.state)?;
     // A material whose block is missing or inactive lays nothing (never stock in its place).
     super::track_materials::block_default(host, &to.material)?;
@@ -521,7 +528,7 @@ pub(super) fn join(host: &dyn Host, level: LevelRef, from: End, to: &Second<'_>)
         Request {
             original_present: shape_of(host, state1).is_some(),
             second_tilted: to.tilted,
-            max_length: track::MAX_PLACEMENT_LENGTH,
+            max_length: longest,
             maximise_turn: to.extended,
             preview: to.preview,
         },
@@ -622,7 +629,8 @@ pub(super) fn lay_track(
     from: End,
     to: &Second<'_>,
 ) -> Result<Option<Failure>, Option<Failure>> {
-    let Some(join) = join(&*lv.host, lv.level, from, to) else {
+    let longest = config::rules().max_track_placement_length;
+    let Some(join) = join(&*lv.host, lv.level, from, to, longest) else {
         return Err(None);
     };
     let Join {
@@ -1711,7 +1719,7 @@ fn could_be_picked(t: &Target) -> bool {
         let ways = ways.map(|(a, b)| (i64::from(a) - i64::from(b)).abs());
         ways.max().unwrap_or(0)
     };
-    within_reach(t, [0; 3])
+    within_reach(t, [0; 3], track::LONGEST_PLACEMENT)
         && t.bezier
             .as_ref()
             .is_none_or(|b| apart(b) <= FURTHEST && (0..=FURTHEST * 4).contains(&b.segment.into()))
@@ -1812,9 +1820,9 @@ fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32, p
 }
 
 /// `selectedPos.closerThan(placedPos, reach)`: 16, or on a curve `maxTrackPlacementLength + 16`.
-fn within_reach(target: &Target, placed: [i32; 3]) -> bool {
+fn within_reach(target: &Target, placed: [i32; 3], longest: i32) -> bool {
     let reach = if target.bezier.is_some() {
-        i64::from(track::MAX_PLACEMENT_LENGTH) + 16
+        i64::from(longest) + 16
     } else {
         16
     };
@@ -1919,7 +1927,7 @@ fn use_targeting(
     let Some(placed) = clicked_pos(lv, here, pos, event.face) else {
         return Some(InteractionResult::Fail);
     };
-    if !within_reach(&target, placed) {
+    if !within_reach(&target, placed, config::rules().max_track_placement_length) {
         say_target(lv, player, "too_far", Some("red"));
         return Some(InteractionResult::Fail);
     }
@@ -1980,7 +1988,7 @@ pub fn curve_pick_message(
     let Some((pos, key, front, segment, slot)) = decode_curve_pick(data) else {
         return;
     };
-    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let reach = f64::from(config::rules().max_track_placement_length + 16);
     let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, reach) else {
         return;
     };
@@ -2092,7 +2100,7 @@ pub fn curve_dig_message(
     if !r.rest().is_empty() {
         return;
     }
-    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let reach = f64::from(config::rules().max_track_placement_length + 16);
     let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, reach) else {
         return;
     };
@@ -2182,7 +2190,7 @@ pub fn curve_destroy_message(
     let Some((pos, key, sound, wrench)) = decode_curve_destroy(data) else {
         return;
     };
-    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let reach = f64::from(config::rules().max_track_placement_length + 16);
     let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, reach) else {
         return;
     };
@@ -2389,7 +2397,7 @@ pub fn target_check_message(
     let Some((kind, target)) = decode_target_check(data) else {
         return;
     };
-    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let reach = f64::from(config::rules().max_track_placement_length + 16);
     let Some(dimension) = crate::glue::net::configurable(&*host, player, target.track, reach)
     else {
         return;
@@ -3290,15 +3298,15 @@ mod tests {
             front: false,
             bezier: None,
         };
-        assert!(!within_reach(&straight([i32::MAX; 3]), [i32::MIN; 3]));
+        assert!(!within_reach(&straight([i32::MAX; 3]), [i32::MIN; 3], 32));
         for track in [[16, 0, 0], [10, 10, 8]] {
-            assert!(!within_reach(&straight(track), [0; 3]));
+            assert!(!within_reach(&straight(track), [0; 3], 32));
         }
         for track in [[15, 0, 0], [9, 9, 9]] {
-            assert!(within_reach(&straight(track), [0; 3]));
+            assert!(within_reach(&straight(track), [0; 3], 32));
         }
         // A curve point reaches `maxTrackPlacementLength + 16`.
-        let reach = create_engine::track::MAX_PLACEMENT_LENGTH + 16;
+        let reach = 32 + 16;
         let curve = |track| create_engine::network::Target {
             bezier: Some(create_engine::network::Bezier {
                 key: [0; 3],
@@ -3306,8 +3314,8 @@ mod tests {
             }),
             ..straight(track)
         };
-        assert!(within_reach(&curve([reach - 1, 0, 0]), [0; 3]));
-        assert!(!within_reach(&curve([reach, 0, 0]), [0; 3]));
+        assert!(within_reach(&curve([reach - 1, 0, 0]), [0; 3], 32));
+        assert!(!within_reach(&curve([reach, 0, 0]), [0; 3], 32));
     }
 
     #[test]
@@ -3429,7 +3437,7 @@ mod tests {
             tilted: false,
         };
         let from = End::select(from, from_shape, look);
-        let asked = super::join(&*lv.host, lv.level, from, &second).unwrap();
+        let asked = super::join(&*lv.host, lv.level, from, &second, 32).unwrap();
         assert_eq!(super::lay_track(&mut lv, from, &second), Ok(None));
         (asked.tracks, 64 - s.carried(PLAYER)[0].1)
     }

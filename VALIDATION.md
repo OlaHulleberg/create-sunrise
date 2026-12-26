@@ -9,6 +9,52 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Create's settings (#896), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, in single player and on a server with a joined client; main (`cea9da29`) beside this
+branch at Create's values, in single player. The file was changed with the world open, with no restart, then set back:
+everything went back to the first column.
+
+| Setting, changed to | Main, and this branch at Create's values | Changed |
+|---|---|---|
+| `maxRotationSpeed` 128 | A cogwheel at 256 rpm turns | It breaks |
+| Millstone's stress impact 100000, or a creative motor's capacity 1 | Turns at 16 rpm | Stands still; turns with `disableStress` |
+| Millstone's stress impact 20 | Goggles 64su, tooltip 4x RPM | 320su, 20x RPM, also on the joined client |
+| `disableStress` | Stress in goggles and tooltip | None |
+| `maxBeltLength` 7 | A belt of nine is laid, one connector used | Not laid, none used |
+| `maxChassisRange` 40 | A chassis put down has range 8 | 20 |
+| `maxBlocksMoved` 10 | A piston moves 25 blocks by 2 | It doesn't move |
+| `crushingDamage` 11 | A hit of 4 | 11 |
+| `fanProcessingTime` 20 | Washed after 7.7 s | 1.3 s |
+| `seatHostileMobs` off | A zombie sits down | It doesn't |
+| `trainTopSpeed` 10 | 15.9 blocks a second after 90 blocks (main 15.7) | 10.0 |
+| `defaultExtractionTimer` 40 | A funnel gives 10 to 12 items in 5 s | 2 or 3 |
+| `mechanicalPumpRange` 4 | A tank nine pipes on gets 6464 mB | None |
+| `schematicannonDelay` 40 | 7 blocks in 4 s | 2 |
+| `allowStonecuttingOnSaw` off | A saw cuts stone | Passes it on |
+| `allowRegularCraftingInCrafter` off | A crafter makes planks of a log | Gives the log back |
+| `enableShadowSteelRecipe` off | Shadow steel in the void | The compound stays as it is |
+| A player's own: overlay offset and background, `enableTooltips` off | As Create's | Moved and coloured; no stress in the tooltip |
+
+- Two worlds after each other in one game, the file set back in between: nothing left over. A world with its own
+  `serverconfig/create-server.toml` goes by that, the next one not.
+- A client with an impact of 99 in its own `create-server.toml` joined a server with 20: 320su. It left and opened a world of its
+  own: 1,584su. It joined again: 320su.
+- A value of the wrong kind, one out of its range, an unknown name and a line that can't be read: each named in the server's log, the rest
+  of the file counts. With `maxRotationSpeed` 128 in force, a file that is no TOML at all brought back Create's 256.
+- A world of 0.2.11 (built at `e74ba6be`, two commits before the tag, which change a schematic table's item frames and the version) with shafts, a millstone, a belt, tanks, a vault, chassis, a bearing, a funnel, two stations and a train: opened by this
+  branch and by main, saved, and compared on disk: the same blocks, the same block entity data, the same railway.
+- 4,000 shafts, the engine alone (release build, 20 runs each in turn on one core, the least): standing 5.0 us a tick beside main's 5.1, turning
+  10.7 beside 10.5, all of them stopped or started at once 3.81 ms beside 3.78; the medians are equal within 1% for the last two. On a server, one run had this branch dearer by about 1 ms
+  a tick, the next one cheaper by about 1, which is what two runs of one build differ by.
+
+- Every number at its largest, then every number at its smallest: machines, belt, tank, vault, chassis, windmill, hose pulley and a train stood
+  in the world, the game kept its 20 ticks a second, no panic; set back, all as before.
+- A schematic of 100 KB uploaded to the server with `maxSchematicPacketSize` 32767: there in 1.8 s, the same bytes; with 1024, 53.6 s.
+
+Not played: each setting by itself (the rest are covered by the tests or read where the constant was), and two joined clients. The log
+lines weren't seen in single player: the client in this setup writes no log file.
+
 ## Copied filters and schedules, the station's slot, legacy items, small screen features (#880, #1069, #895, #1190), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance (the rows marked "commands" had no survival player acting), main (`ea38005f`) beside this branch, single player and a server with a joined client;

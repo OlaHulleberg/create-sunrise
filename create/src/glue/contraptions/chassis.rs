@@ -106,7 +106,8 @@ pub fn set_range(
 ) -> i32 {
     let dim = lv.dim;
     let now = range_at(dim, pos);
-    let Some(range) = create_engine::board::chassis_value(pick, now, 16, ctrl) else {
+    let most = crate::glue::config::rules().max_chassis_range;
+    let Some(range) = create_engine::board::chassis_value(pick, now, most, ctrl) else {
         return now;
     };
     let set = if ctrl {

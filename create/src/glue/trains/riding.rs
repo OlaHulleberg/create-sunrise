@@ -1365,6 +1365,7 @@ pub(in crate::glue) mod tests {
             id,
             key: u128::from(id),
             train: Train {
+                pace: Default::default(),
                 points: Vec::new(),
                 bogeys: Vec::new(),
                 carriages: vec![CarriageShape {

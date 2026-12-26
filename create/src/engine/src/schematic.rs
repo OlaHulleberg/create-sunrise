@@ -1318,12 +1318,6 @@ pub fn valid_file(name: &str) -> bool {
         && !name.starts_with("..")
 }
 
-/// `ServerSchematicLoader.validateSchematicSizeOnServer`: `maxTotalSchematicSize` (256 KB) in
-/// thousands of bytes.
-pub const MAX_TOTAL_SCHEMATIC_SIZE_KB: u64 = 256;
-/// `CSchematics.maxSchematics`: uploads a player keeps before the oldest is replaced.
-pub const MAX_SCHEMATICS: usize = 10;
-
 /// Whether a same-name file counts toward the limit before an upload.
 #[derive(Clone, Copy)]
 pub enum SchematicUpload {
@@ -1364,15 +1358,18 @@ impl UploadRetention {
         }
     }
 
-    pub fn evict(self) -> Option<String> {
+    /// `most` is `maxSchematics`: what a player keeps before the oldest is replaced.
+    pub fn evict(self, most: i32) -> Option<String> {
         self.oldest
-            .filter(|_| self.count >= MAX_SCHEMATICS)
+            .filter(|_| self.count >= most as usize)
             .map(|(_, name)| name)
     }
 }
 
-pub fn size_allowed(bytes: u64) -> bool {
-    bytes <= MAX_TOTAL_SCHEMATIC_SIZE_KB * 1000
+/// `ServerSchematicLoader.validateSchematicSizeOnServer`: `most` is `maxTotalSchematicSize`, in
+/// thousands of bytes.
+pub fn size_allowed(bytes: u64, most: i32) -> bool {
+    bytes <= most as u64 * 1000
 }
 
 /// Who may have a schematic read or checked: one a tick on the whole server, the owners waiting
@@ -1595,21 +1592,21 @@ mod tests {
                 retention.record(upload, incoming, format!("{i}.nbt"), 100 - i as u64);
             }
             retention.record(upload, incoming, "notes.txt".into(), 0);
-            retention.evict()
+            retention.evict(10)
         };
-        let oldest = format!("{}.nbt", MAX_SCHEMATICS - 1);
-        assert_eq!(eviction(Table, "new.nbt", MAX_SCHEMATICS - 1), None);
-        assert_eq!(eviction(Table, "0.nbt", MAX_SCHEMATICS), None);
+        let oldest = format!("{}.nbt", 10 - 1);
+        assert_eq!(eviction(Table, "new.nbt", 10 - 1), None);
+        assert_eq!(eviction(Table, "0.nbt", 10), None);
         assert_eq!(
-            eviction(Table, "new.nbt", MAX_SCHEMATICS).as_deref(),
+            eviction(Table, "new.nbt", 10).as_deref(),
             Some(oldest.as_str())
         );
         assert_eq!(
-            eviction(Instant, "0.nbt", MAX_SCHEMATICS).as_deref(),
+            eviction(Instant, "0.nbt", 10).as_deref(),
             Some(oldest.as_str())
         );
         assert_eq!(
-            eviction(Instant, &oldest, MAX_SCHEMATICS).as_deref(),
+            eviction(Instant, &oldest, 10).as_deref(),
             Some(oldest.as_str())
         );
     }
@@ -2579,7 +2576,7 @@ mod tests {
         assert!(
             !valid_file("../house.nbt") && !valid_file("a/b.nbt") && !valid_file("house.schem")
         );
-        assert!(size_allowed(256_000) && !size_allowed(256_001));
+        assert!(size_allowed(256_000, 256) && !size_allowed(256_001, 256));
     }
 
     #[test]

@@ -3,26 +3,26 @@
 //! tick, and goes back into the world at a whole block where it stops, with rope and a magnet
 //! between it and the pulley.
 
+use crate::config::Server;
 use crate::contraption::{Found, Reach, Refused, Steadies, gather_from_loaded};
 use crate::kinetics::Dir;
 use crate::piston::{colliders, entered_cells};
 use std::collections::{BTreeMap, HashSet};
 
-/// `kinetics.maxRopeLength`.
-pub const MAX_ROPE_LENGTH: i32 = 384;
-
 /// `PulleyBlockEntity.assemble`'s scan: how many cells under the pulley, from the one right
-/// below it, are its own rope or magnet (`own(i)`, `i` blocks down), up to [`MAX_ROPE_LENGTH`].
+/// below it, are its own rope or magnet (`own(i)`, `i` blocks down), up to `most`
+/// (`maxRopeLength`).
 /// The first cell that isn't ends it, another pulley's rope or magnet too: that cell is the
 /// structure's anchor, taken or refused by the movement rules as any other block
 /// (`ChainPulleyBlockEntity.assemble` scans only its own pair, as Create's only Create's).
-pub fn rope_length(own: impl Fn(i32) -> bool) -> i32 {
-    (1..=MAX_ROPE_LENGTH).take_while(|&i| own(i)).count() as i32
+pub fn rope_length(most: i32, own: impl Fn(i32) -> bool) -> i32 {
+    (1..=most).take_while(|&i| own(i)).count() as i32
 }
 
-/// `PulleyBlockEntity.getExtensionRange`: the rope reaches no lower than the build limit.
-pub fn extension_range(y: i32, min_y: i32) -> i32 {
-    MAX_ROPE_LENGTH.min((y - 1) - min_y).max(0)
+/// `PulleyBlockEntity.getExtensionRange`: the rope, `most` long, reaches no lower than the build
+/// limit.
+pub fn extension_range(most: i32, y: i32, min_y: i32) -> i32 {
+    most.min((y - 1) - min_y).max(0)
 }
 
 /// `getMovementSpeed` on the server (`convertToLinear`: `speed / 512`, held below half a block):
@@ -43,12 +43,20 @@ pub fn gather(
     initial: i32,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    gather_loaded(anchor, initial, false, |_| Reach::Loaded, at)
+    gather_loaded(
+        &Server::default(),
+        anchor,
+        initial,
+        false,
+        |_| Reach::Loaded,
+        at,
+    )
 }
 
 /// [`gather`] with `chunk` saying whether a cell's chunk is loaded. Nothing is taken from a
 /// `brittle` block at the anchor (`searchMovedStructure`): the rope goes on without it.
 pub fn gather_loaded(
+    rules: &Server,
     anchor: [i32; 3],
     initial: i32,
     brittle: bool,
@@ -64,7 +72,7 @@ pub fn gather_loaded(
             && p[1] > anchor[1]
             && p[1] <= anchor[1] + initial + 1
     };
-    Ok(gather_from_loaded(anchor, anchor, Steadies::Nothing, rope, chunk, at)?.0)
+    Ok(gather_from_loaded(rules, anchor, anchor, Steadies::Nothing, rope, chunk, at)?.0)
 }
 
 /// A running pulley (`running`, `offset`) and the structure it moves (`movedContraption`).
@@ -543,9 +551,9 @@ mod tests {
 
     #[test]
     fn its_range_and_speed_are_create_s() {
-        assert_eq!(extension_range(100, -64), 163);
-        assert_eq!(extension_range(400, -64), 384);
-        assert_eq!(extension_range(-64, -64), 0);
+        assert_eq!(extension_range(384, 100, -64), 163);
+        assert_eq!(extension_range(384, 400, -64), 384);
+        assert_eq!(extension_range(384, -64, -64), 0);
         assert_eq!(movement(64.0), 0.125);
         assert_eq!(movement(-256.0), -0.49);
         assert_eq!(grid_offset(2.49, 10), 2);
@@ -575,7 +583,12 @@ mod tests {
         // A pulley at y 10, a stone hanging at y 9 (no rope yet), the floor at y 4: it falls
         // 0.125 a tick at 64 rpm and stops resting on the floor, its anchor at y 5.
         let pulley = [0, 10, 0];
-        let mut p = Pulley::new([0, 9, 0], 0, extension_range(10, -64), vec![([0, 0, 0], 1)]);
+        let mut p = Pulley::new(
+            [0, 9, 0],
+            0,
+            extension_range(384, 10, -64),
+            vec![([0, 0, 0], 1)],
+        );
         let stops = |c: [i32; 3], _: [i32; 3], _: Dir| c[1] <= 4;
         let mut ticks = 0;
         let stop = loop {
@@ -598,7 +611,7 @@ mod tests {
     fn it_stops_at_its_length_and_back_at_the_top() {
         // A pulley at y -60 reaches 3 blocks (the build limit at -64); nothing below.
         let pulley = [0, -60, 0];
-        let range = extension_range(-60, -64);
+        let range = extension_range(384, -60, -64);
         assert_eq!(range, 3);
         let mut p = Pulley::new([0, -61, 0], 0, range, vec![([0, 0, 0], 1)]);
         let stop = loop {
@@ -1181,21 +1194,21 @@ mod tests {
                 Some(&("rope" | "wet_rope" | "magnet"))
             )
         };
-        assert_eq!(rope_length(own), 3);
+        assert_eq!(rope_length(384, own), 3);
         // Another pulley's rope ends it where it hangs, even with own rope below it.
         let mixed = ["rope", "foreign_rope", "rope", "magnet"];
         let own = |i: i32| matches!(mixed.get(i as usize - 1), Some(&("rope" | "magnet")));
-        assert_eq!(rope_length(own), 1);
+        assert_eq!(rope_length(384, own), 1);
         // Nothing of its own: no rope; all of it: the longest rope Create allows.
-        assert_eq!(rope_length(|_| false), 0);
-        assert_eq!(rope_length(|_| true), MAX_ROPE_LENGTH);
+        assert_eq!(rope_length(384, |_| false), 0);
+        assert_eq!(rope_length(384, |_| true), 384);
     }
 
     #[test]
     fn a_foreign_segment_is_its_anchor_taken_or_refused_as_any_block() {
         // A pulley at y 10, one of its own ropes at y 9, another pulley's magnet at y 8: the
         // structure starts at y 8 under a rope one long.
-        let initial = rope_length(|i| i == 1);
+        let initial = rope_length(384, |i| i == 1);
         let anchor = [0, 10 - initial - 1, 0];
         assert_eq!((initial, anchor), (1, [0, 8, 0]));
         // The movement rules move it (with what holds on to it) ...

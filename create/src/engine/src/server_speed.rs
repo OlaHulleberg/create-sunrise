@@ -1,19 +1,16 @@
-//! `ServerSpeedProvider`: the server beats every [`SYNC_INTERVAL`] ticks, and a client measures
+//! `ServerSpeedProvider`: the server beats every `tickrateSyncTimer` ticks, and a client measures
 //! the server's speed as a share of its own from the client ticks between beats.
 
 use crate::chase::ExpChase;
 
-/// `tickrateSyncTimer` (Create's default).
-pub const SYNC_INTERVAL: u32 = 20;
-
 /// `ServerSpeedProvider.serverTick`: whether clients are sent a beat this tick.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SpeedBeat(u32);
+pub struct SpeedBeat(i32);
 
 impl SpeedBeat {
-    pub fn tick(&mut self) -> bool {
+    pub fn tick(&mut self, interval: i32) -> bool {
         self.0 += 1;
-        if self.0 > SYNC_INTERVAL {
+        if self.0 > interval {
             self.0 = 0;
             return true;
         }
@@ -50,13 +47,13 @@ impl ServerSpeed {
     }
 
     /// The server's beat (`Packet.handle`).
-    pub fn beat(&mut self) {
+    pub fn beat(&mut self, interval: i32) {
         if !self.initialized {
             self.initialized = true;
             self.timer = 0;
             return;
         }
-        let target = SYNC_INTERVAL as f32 / self.timer.max(1) as f32;
+        let target = interval as f32 / self.timer.max(1) as f32;
         self.modifier.chase(target.min(1.0), 0.25, self.now);
         self.timer = -1;
     }
@@ -75,11 +72,11 @@ mod tests {
     fn the_client_measures_the_servers_speed_between_beats() {
         let mut s = ServerSpeed::default();
         assert_eq!(s.get(), 0.0);
-        s.beat();
+        s.beat(20);
         let mut beat = SpeedBeat::default();
         for _ in 0..200 {
-            if beat.tick() {
-                s.beat();
+            if beat.tick(20) {
+                s.beat(20);
             }
             s.tick();
         }

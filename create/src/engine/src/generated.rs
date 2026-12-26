@@ -1377,6 +1377,66 @@ impl Block {
         0.0, 0.0, 0.0, 0.0, 512.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
 
+    /// The blocks `CStress` has an impact, 0 too, sorted.
+    pub const IMPACT_SET: [Block; 45] = [
+        Block::AdjustableChainGearshift,
+        Block::AndesiteEncasedCogwheel,
+        Block::AndesiteEncasedLargeCogwheel,
+        Block::Belt,
+        Block::BrassEncasedCogwheel,
+        Block::BrassEncasedLargeCogwheel,
+        Block::ChainConveyor,
+        Block::ClockworkBearing,
+        Block::Clutch,
+        Block::Cogwheel,
+        Block::CopperBacktank,
+        Block::CrushingWheel,
+        Block::CuckooClock,
+        Block::Deployer,
+        Block::DisplayBoard,
+        Block::ElevatorPulley,
+        Block::EncasedChainDrive,
+        Block::EncasedFan,
+        Block::Flywheel,
+        Block::GantryShaft,
+        Block::Gearbox,
+        Block::Gearshift,
+        Block::HosePulley,
+        Block::LargeCogwheel,
+        Block::MechanicalArm,
+        Block::MechanicalBearing,
+        Block::MechanicalCrafter,
+        Block::MechanicalDrill,
+        Block::MechanicalMixer,
+        Block::MechanicalPiston,
+        Block::MechanicalPress,
+        Block::MechanicalPump,
+        Block::MechanicalSaw,
+        Block::Millstone,
+        Block::MysteriousCuckooClock,
+        Block::NetheriteBacktank,
+        Block::RopePulley,
+        Block::RotationSpeedController,
+        Block::SequencedGearshift,
+        Block::Shaft,
+        Block::Speedometer,
+        Block::StickyMechanicalPiston,
+        Block::Stressometer,
+        Block::Turntable,
+        Block::WeightedEjector,
+    ];
+
+    /// The blocks `CStress` has a capacity, sorted.
+    pub const CAPACITY_SET: [Block; 7] = [
+        Block::CopperValveHandle,
+        Block::CreativeMotor,
+        Block::HandCrank,
+        Block::LargeWaterWheel,
+        Block::SteamEngine,
+        Block::WaterWheel,
+        Block::WindmillBearing,
+    ];
+
     /// Every block, by `Block as usize`.
     pub const ALL: [Block; 643] = [
         Block::AcaciaWindow,

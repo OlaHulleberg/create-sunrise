@@ -193,8 +193,11 @@ impl Kinetics {
                     self.networks.mark_entity_dirty(id, &self.nodes);
                 }
                 if first {
-                    self.scheduler
-                        .validate_later(self.now, id, self.nodes[id as usize].stamp);
+                    self.scheduler.validate_later(
+                        self.now + self.rules.validation,
+                        id,
+                        self.nodes[id as usize].stamp,
+                    );
                 }
                 self.mark_changed(id);
             }
@@ -221,7 +224,7 @@ impl Kinetics {
                 if speed == 0.0 {
                     continue;
                 }
-                if !speed.is_finite() || speed.abs() > MAX_SPEED {
+                if !speed.is_finite() || speed.abs() > self.rules.max_speed {
                     return false;
                 }
                 if reached.contains(&m) {

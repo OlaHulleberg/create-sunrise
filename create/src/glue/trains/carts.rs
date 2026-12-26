@@ -27,6 +27,7 @@ use super::super::world::{level_id, level_index, with_world};
 use super::super::world_data::WorldData;
 use super::coupling_draw;
 use super::structure::turned_state;
+use crate::glue::config;
 use crate::glue::contraptions::actors::{
     Mounted as CarriedStorage, Stored, restore_storage, take_storage_at,
 };
@@ -1818,7 +1819,8 @@ fn prepare_coupling(
         merged.carts.entry(link.main).or_default().leading = Some(link);
         merged.carts.entry(link.connected).or_default().connected = Some(link);
     }
-    merged.try_couple(a, b, distance, contraption, |uuid| {
+    let most = config::rules().max_cart_coupling_length;
+    merged.try_couple(a, b, distance, most, contraption, |uuid| {
         lv.level
             .entity_by_uuid(&*lv.host, EntityUuid(uuid))
             .is_some()
@@ -1880,7 +1882,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let anchor_id = super::car_id(anchor);
     let gathered = {
         let lv_ref = &*lv;
-        cart::gather(pos, anchor_id, |p| {
+        cart::gather(&config::rules(), pos, anchor_id, |p| {
             // The contraptions' search (storage blocks ride), the state in this module's
             // numbering.
             let mut f = found(lv_ref, p)?;
@@ -2756,13 +2758,13 @@ struct ContraptionItem;
 
 #[crate::platform::sunrise_part]
 impl ItemPart for ContraptionItem {
-    /// `canFitInsideContainerItems`: `minecartContraptionInContainers`, false by default.
+    /// `canFitInsideContainerItems`: `minecartContraptionInContainers`.
     fn can_fit_inside_container_items(
         &self,
         _: &dyn LoopContext,
         event: &mut CanFitInsideContainerItemsEvent<'_>,
     ) {
-        event.fits = false;
+        event.fits = config::in_force().minecart_contraption_in_containers;
     }
 
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
@@ -3013,8 +3015,9 @@ fn take_up(
         .filter(|on| on.cart == nc.uuid && on.link.is_none())
         .ok_or(None)?;
     if before.m.blocks.iter().any(|(_, state)| {
-        super::car_text(&*lv.host, *state)
-            .is_some_and(|s| create_engine::movement_checks::no_pickup(states::split(&s).0))
+        super::car_text(&*lv.host, *state).is_some_and(|s| {
+            create_engine::movement_checks::no_pickup(states::split(&s).0, &config::rules())
+        })
     }) {
         return Err(Some(mounted::ILLEGAL_PICKUP));
     }
@@ -3136,6 +3139,11 @@ fn interact_entity(
         false
     };
     if ordinary.is_none() && !contraption {
+        if !config::rules().survival_contraption_pickup
+            && player.is_creative(&*lv.host) != Some(true)
+        {
+            return None;
+        }
         return pick_up(&mut lv, player, &nc);
     }
     status(lv.host, Some(player), coupling::REMOVED);
@@ -4668,7 +4676,7 @@ mod tests {
                 // assembler's cart would reverse that link, not just create a rider link.
                 let mut before = Couplings::default();
                 before
-                    .try_couple(nc.uuid, tail, 3.0, false, |_| true)
+                    .try_couple(nc.uuid, tail, 3.0, 32, false, |_| true)
                     .unwrap();
                 CARTS.with_borrow_mut(|c| c.couplings = before.clone());
                 with_test_world(world, || {
@@ -5600,7 +5608,7 @@ mod tests {
     fn couple(a: &Cart, b: &Cart, distance: f64) {
         CARTS.with_borrow_mut(|c| {
             c.couplings
-                .try_couple(a.uuid, b.uuid, distance, false, |_| true)
+                .try_couple(a.uuid, b.uuid, distance, 32, false, |_| true)
                 .unwrap();
         });
         for nc in [a, b] {

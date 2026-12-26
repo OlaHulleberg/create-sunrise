@@ -31,6 +31,7 @@ pub mod clipboard;
 pub mod clock;
 pub mod collider;
 pub mod comparator;
+pub mod config;
 pub mod contact;
 pub mod contraption;
 pub mod controller;

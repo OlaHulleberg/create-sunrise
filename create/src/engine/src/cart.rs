@@ -5,6 +5,7 @@
 //!
 //! The glue (`carts.rs`) runs them for each cart on an assembler.
 
+use crate::config::Server;
 use crate::kinetics::{Axis, Dir};
 
 /// `CartAssembleRailType`: the rail the assembler stands in for.
@@ -253,6 +254,7 @@ pub type Blocks = Vec<([i32; 3], u32)>;
 /// contraption gathers it) and the assembler itself as a minecart anchor at offset 0. None when
 /// nothing is above it (`blocks.size() == 1`).
 pub fn gather(
+    rules: &Server,
     pos: [i32; 3],
     anchor_state: u32,
     at: impl Fn([i32; 3]) -> Option<crate::contraption::Found>,
@@ -260,6 +262,7 @@ pub fn gather(
     use crate::contraption::{Reach, Steadies, gather_from_loaded};
     let above = [pos[0], pos[1] + 1, pos[2]];
     let (mut blocks, _) = gather_from_loaded(
+        rules,
         above,
         pos,
         Steadies::Everything,
@@ -398,8 +401,13 @@ mod tests {
                 ..Default::default()
             })
         };
-        let got = gather([0, 0, 0], 99, at).unwrap().unwrap();
+        let got = gather(&Server::default(), [0, 0, 0], 99, at)
+            .unwrap()
+            .unwrap();
         assert_eq!(got, vec![([0, 1, 0], 5), ([0, 2, 0], 5), ([0, 0, 0], 99)]);
-        assert_eq!(gather([0, 0, 0], 99, |_| None), Ok(None));
+        assert_eq!(
+            gather(&Server::default(), [0, 0, 0], 99, |_| None),
+            Ok(None)
+        );
     }
 }

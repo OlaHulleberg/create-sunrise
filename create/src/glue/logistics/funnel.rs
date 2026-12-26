@@ -8,6 +8,7 @@ use super::super::world::with_world;
 use super::belt::{belt_segment, insert_into_from};
 use super::info_at;
 use super::items::{self, face, random_angle, upright};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{Direction, HostBlockStates, ItemResource, StateConstraint};
@@ -683,7 +684,7 @@ pub fn tick_funnel_shapes(lv: &mut ServerLevel<'_>) {
 /// tick while blocked, and 8 ticks later when the inventory gave nothing (Create looks every
 /// tick then). An inserting, pulling or powered funnel is dormant until its state changes.
 pub(super) fn tick_funnel(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    use create_engine::funnel::{EXTRACTION_COOLDOWN, Mode, belt_mode};
+    use create_engine::funnel::{Mode, belt_mode};
     let dim = lv.dim;
     let now = lv.game_time().max(0) as u64;
     let schedule = |at: u64| {
@@ -731,11 +732,11 @@ pub(super) fn tick_funnel(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         // Inserting, pulling from a belt (the belt does it), paused or invalid: dormant.
         _ => None,
     };
-    // `startCooldown` after a stack left: counted down over 8 ticks, the funnel acts on the
-    // 9th. Blocked, or the inventory empty (`awaitNewVersion`, a check each tick), it tries
+    // `startCooldown` after a stack left: counted down over `defaultExtractionTimer` ticks, the
+    // funnel acts on the next. Blocked, or the inventory empty (`awaitNewVersion`, a check each tick), it tries
     // again the next tick.
     schedule(match next {
-        Some(Some(true)) => now + u64::from(EXTRACTION_COOLDOWN) + 1,
+        Some(Some(true)) => now + config::rules().default_extraction_timer as u64 + 1,
         Some(_) => now + 1,
         // A belt funnel looks at the belt's way each tick (Create's mode is read each
         // tick): the belt reversed or started, it may push.

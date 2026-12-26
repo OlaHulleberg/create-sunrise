@@ -301,6 +301,9 @@ fn full_cube(p: Pos) -> [f64; 6] {
 }
 
 impl ejector::World for EjectorSide<'_> {
+    fn scan_interval(&self) -> u32 {
+        super::rules().ejector_scan_interval as u32
+    }
     /// Only for sounds, which are not compared.
     fn game_time(&self) -> i64 {
         0

@@ -9,6 +9,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::glue::config;
 use crate::platform::{ParticleProvider, Registrar};
 use create_engine::Block;
 use create_engine::gauge::SpeedLevel;
@@ -111,7 +112,7 @@ fn spawn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if speed == 0.0 {
         return;
     }
-    let level = SpeedLevel::of(speed);
+    let level = SpeedLevel::of(speed, &config::rules());
     let particle_speed = level.particle_speed() * speed.signum() as i32;
     let data = encode(level.color(), particle_speed, axis, r1, r2);
     let center = pos.map(|v| f64::from(v) + 0.5);

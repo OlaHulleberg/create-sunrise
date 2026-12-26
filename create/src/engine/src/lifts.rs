@@ -527,7 +527,7 @@ mod tests {
         }
         let key = crate::elevator::column_of([1, 0, 0], Dir::West);
         assert_eq!(l.columns[&key].contacts, vec![3, 14]);
-        let e = Elevator::new(20, [0, 15, 0], 4, 80, key, -1, vec![([0, 0, 0], 1)]);
+        let e = Elevator::new(20, [0, 15, 0], 4, 80, key, -1, vec![([0, 0, 0], 1)], 384);
         l.elevators.insert([0, 20, 0], e);
         assert_eq!(l.call(key, 3), [[0, 20, 0]]);
         assert_eq!(l.columns[&key].target, Some(3));
@@ -541,7 +541,7 @@ mod tests {
     fn a_loaded_elevators_floor_call_outlasts_another_chunks_unload() {
         let mut l = Lifts::default();
         let key = crate::elevator::column_of([-3, 0, 0], Dir::East);
-        let e = Elevator::new(20, [0, 15, 0], 4, 80, key, -1, vec![([0, 0, 0], 1)]);
+        let e = Elevator::new(20, [0, 15, 0], 4, 80, key, -1, vec![([0, 0, 0], 1)], 384);
         l.columns.entry(key).or_default().target = Some(3);
         l.load([([0, 20, 0], Held::Elevator(e))].into_iter());
         l.column_unloaded(-40, 2);

@@ -542,7 +542,7 @@ fn turns_go_the_short_way_retarget_from_where_they_stand_and_tell_clients_once()
             assert_eq!(rev(s, anchor), held);
             assert!((angle(s, anchor) - 173.0).abs() < 1e-3);
             // A Create speed through the block does not turn it.
-            assert_eq!(windmill(anchor).unwrap().angular_speed(64.0), 0.0);
+            assert_eq!(windmill(anchor).unwrap().angular_speed(64.0, 8), 0.0);
         },
     );
 }

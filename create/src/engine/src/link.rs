@@ -4,12 +4,10 @@
 //! 256 blocks take in. Networks are looked at only when a link joins, leaves, retunes or its input
 //! changes.
 
+use crate::config::Server;
 use crate::kinetics::Dir;
 use crate::pos::closer_than;
 use std::collections::HashMap;
-
-/// `linkRange`.
-pub const RANGE: i32 = 256;
 
 /// A network's key (`Couple<Frequency>`): the first and last slot's frequency, "" for none. A
 /// frequency is the item's id, followed by its colour when it is dyed (the glue's
@@ -26,13 +24,26 @@ pub struct Link {
 }
 
 /// Every loaded link of a level, and its networks.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Links {
+    /// `linkRange`
+    pub range: i32,
     pub links: HashMap<[i32; 3], Link>,
     nets: HashMap<Key, Vec<[i32; 3]>>,
     /// Transmitters with no block (`IRedstoneLinkable`s: a held linked controller's
     /// `ManualFrequencyEntry`), by id: where, their network and strength.
     virtuals: HashMap<u64, ([i32; 3], Key, i32)>,
+}
+
+impl Default for Links {
+    fn default() -> Links {
+        Links {
+            range: Server::default().link_range,
+            links: HashMap::new(),
+            nets: HashMap::new(),
+            virtuals: HashMap::new(),
+        }
+    }
 }
 
 impl Links {
@@ -222,7 +233,7 @@ impl Links {
         };
         let mut power = 0;
         for p in net {
-            if !closer_than(actor, *p, RANGE) {
+            if !closer_than(actor, *p, self.range) {
                 continue;
             }
             if power < 15
@@ -233,13 +244,13 @@ impl Links {
             }
         }
         for (p, k, strength) in self.virtuals.values() {
-            if power < 15 && k == key && closer_than(actor, *p, RANGE) {
+            if power < 15 && k == key && closer_than(actor, *p, self.range) {
                 power = power.max(*strength);
             }
         }
         let mut changed = Vec::new();
         for p in net {
-            if !closer_than(actor, *p, RANGE) {
+            if !closer_than(actor, *p, self.range) {
                 continue;
             }
             if let Some(l) = self.links.get_mut(p)

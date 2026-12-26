@@ -885,7 +885,7 @@ impl Run {
                     pos: p,
                     info,
                     hit: hit.map(|v| v - 0.5),
-                    range: create_engine::place::PLACEMENT_ASSIST_RANGE,
+                    range: super::rules().placement_assist_range as usize,
                     nearest: Dir::ALL,
                 };
                 h.offset(clicked, |_| None, |q| self.replaceable(q), |_, _| false)

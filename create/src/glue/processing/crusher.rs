@@ -2,6 +2,7 @@
 //! (`CrushingWheelControllerBlockEntity`): the item it draws in, crushes and lets out.
 
 use super::{crusher_client, recipes, stacks};
+use crate::glue::config;
 use crate::glue::kinetics::dir_name;
 use crate::glue::logistics::{insert_into_from, items, random_angle, upright};
 use crate::glue::names::Named as _;
@@ -797,9 +798,6 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Crusher
     }
 }
 
-/// `CrushingWheelControllerBlockEntity.CRUSHER_DAMAGE` (`crushingDamage`, 4 by default).
-const CRUSHING_DAMAGE: f32 = 4.0;
-
 const PACKAGE: &str = "create:package";
 
 /// The damage the wheels deal: Create's own `create:crush`.
@@ -898,14 +896,15 @@ fn tick_entity(
 fn crush_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, entity: EntityRef) {
     let out = crusher::entity_output(pos, facing);
     let cooldown = entity.damage_cooldown_time(&*lv.host).unwrap_or(0);
+    let damage = config::rules().crushing_damage as f32;
     let living = lv.host.living(entity);
     if living
         .and_then(|l| l.health(&*lv.host))
-        .is_some_and(|h| crusher::moves_out(h, CRUSHING_DAMAGE, cooldown))
+        .is_some_and(|h| crusher::moves_out(h, damage, cooldown))
     {
         entity.teleport_to(&mut *lv.host, out, None);
     }
-    let _ = entity.hurt(&mut *lv.host, CRUSH, CRUSHING_DAMAGE, None, None);
+    let _ = entity.hurt(&mut *lv.host, CRUSH, damage, None, None);
     if living.is_some_and(|l| l.alive(&*lv.host) != Some(true)) {
         entity.teleport_to(&mut *lv.host, out, None);
     }

@@ -10,6 +10,7 @@ use super::super::states;
 use super::super::world::with_world;
 use super::belt::{belt_color, belt_segment, eject_item, segment_at};
 use super::items;
+use crate::glue::config;
 use crate::glue::items::{Slot, debit};
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
@@ -225,19 +226,24 @@ impl ShownBelt<'_> {
 
     /// [`use_connector`]'s answer on the client.
     pub fn connector(&self, hit: [f64; 3]) -> Option<Answer> {
-        let used = belt_slicer::connector(&self.clicked()?, hit, || {
-            let next = past_end(self.pos, &self.segment);
-            let state = self.level.block_state(self.host, next);
-            if state.is_none_or(|s| self.host.block_states().replaceable(s) != Some(false)) {
-                return Past::Free;
-            }
-            match self.segment_at(next) {
-                Some(other) if !self.chain(next).is_empty() => {
-                    Past::Belt(other, self.chain(next).len() as i32)
+        let used = belt_slicer::connector(
+            &self.clicked()?,
+            config::told().max_belt_length,
+            hit,
+            || {
+                let next = past_end(self.pos, &self.segment);
+                let state = self.level.block_state(self.host, next);
+                if state.is_none_or(|s| self.host.block_states().replaceable(s) != Some(false)) {
+                    return Past::Free;
                 }
-                _ => Past::Other,
-            }
-        });
+                match self.segment_at(next) {
+                    Some(other) if !self.chain(next).is_empty() => {
+                        Past::Belt(other, self.chain(next).len() as i32)
+                    }
+                    _ => Past::Other,
+                }
+            },
+        );
         match used {
             Connector::Pass => None,
             Connector::Fail => Some(Answer::Fail),
@@ -427,7 +433,7 @@ pub fn use_connector(
     let next = past_end(pos, &seg);
     let color = belt_color(lv, pos);
     let other = segment_at(lv, next).zip(belt_length(lv, next));
-    let used = belt_slicer::connector(&belt, hit, || {
+    let used = belt_slicer::connector(&belt, config::rules().max_belt_length, hit, || {
         let state = lv.block_state(next);
         if state.is_none_or(|s| lv.host.block_states().replaceable(s) != Some(false)) {
             return Past::Free;

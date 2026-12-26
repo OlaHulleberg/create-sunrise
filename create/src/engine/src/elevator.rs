@@ -163,6 +163,7 @@ pub struct Tick {
 impl Elevator {
     /// `ElevatorPulleyBlockEntity.assemble`'s bookkeeping: anchored `initial` blocks under the
     /// pulley at `pulley_y`, its contact `contact_y` up in it.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pulley_y: i32,
         anchor: [i32; 3],
@@ -171,6 +172,7 @@ impl Elevator {
         column: ColumnKey,
         contact_y: i32,
         blocks: Vec<([i32; 3], u32)>,
+        longest_rope: i32,
     ) -> Elevator {
         let max_contact = pulley_y + contact_y - 1;
         Elevator {
@@ -183,7 +185,7 @@ impl Elevator {
             range,
             column,
             contact_y,
-            min_contact: max_contact - crate::pulley::MAX_ROPE_LENGTH,
+            min_contact: max_contact.saturating_sub(longest_rope),
             max_contact,
             blocks,
             lazy: crate::block_entity::SmartBlockEntity::new(LAZY_TICK_RATE),
@@ -580,10 +582,11 @@ mod tests {
             20,
             [0, 15, 0],
             4,
-            crate::pulley::extension_range(20, -64),
+            crate::pulley::extension_range(384, 20, -64),
             column,
             contact_y,
             vec![([0, 0, 0], 1), ([0, -1, 0], 2)],
+            384,
         )
     }
 

@@ -31,6 +31,7 @@ use super::super::net;
 use super::super::packages::body::with_count;
 use super::super::server::ServerLevel;
 use crate::glue::clients::PerClient;
+use crate::glue::config;
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -142,7 +143,7 @@ fn admits(
     if slot >= tb::STORED
         || !facts
             .id(stack.item())
-            .is_some_and(|id| tb::fits_inside_container_items(&id))
+            .is_some_and(|id| tb::fits_inside_container_items(&id, &config::in_force()))
     {
         return false;
     }
@@ -864,7 +865,11 @@ fn unequip(lv: &mut ServerLevel<'_>, player: PlayerRef, hotbar: usize, keep: boo
         return;
     };
     let (_, pos, slot) = list.remove(i);
-    let in_range = tb::in_range(position(&*lv.host, player), pos);
+    let in_range = tb::in_range(
+        position(&*lv.host, player),
+        pos,
+        config::rules().toolbox_range,
+    );
     if !keep
         && in_range
         && is_toolbox(lv, pos)
@@ -895,7 +900,12 @@ fn equip(
         sync(lv.host, player);
         return;
     };
-    if !tb::in_range(position(&*lv.host, player), pos) || !is_toolbox(&lv, pos) {
+    if !tb::in_range(
+        position(&*lv.host, player),
+        pos,
+        config::rules().toolbox_range,
+    ) || !is_toolbox(&lv, pos)
+    {
         return;
     }
     unequip(&mut lv, player, hotbar, false);
@@ -997,7 +1007,12 @@ fn dispose_all(host: &mut dyn ServerHost, player: PlayerRef, pos: [i32; 3]) {
     let Some(mut lv) = level_of(host, player, &mut dimension) else {
         return;
     };
-    if !tb::in_range(position(&*lv.host, player), pos) || !is_toolbox(&lv, pos) {
+    if !tb::in_range(
+        position(&*lv.host, player),
+        pos,
+        config::rules().toolbox_range,
+    ) || !is_toolbox(&lv, pos)
+    {
         return;
     }
     let mut changed = false;
@@ -1070,7 +1085,7 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
             drop.push(hotbar);
             continue;
         };
-        if !tb::in_range(at, pos) {
+        if !tb::in_range(at, pos, config::rules().toolbox_range) {
             continue;
         }
         let stack = hotbar_stack(&*lv.host, player, hotbar);
@@ -1230,19 +1245,15 @@ pub(crate) fn player_entered_level(host: &mut dyn ServerHost, player: PlayerRef)
 /// The toolboxes within reach of the player, nearest first, at most eight
 /// (`ToolboxHandler.getNearest`).
 fn nearest(lv: &ServerLevel<'_>, at: [f64; 3]) -> Vec<[i32; 3]> {
-    let r = tb::RANGE.ceil() as i32 + 1;
+    let range = config::rules().toolbox_range;
+    // Nothing farther off than a client's farthest chunk.
+    let r = range.min(32 * 16) + 1;
     let c = at.map(|v| v.floor() as i32);
-    let mut out = Vec::new();
-    for x in c[0] - r..=c[0] + r {
-        for y in c[1] - r..=c[1] + r {
-            for z in c[2] - r..=c[2] + r {
-                let p = [x, y, z];
-                if tb::in_range(at, p) && is_toolbox(lv, p) {
-                    out.push(p);
-                }
-            }
-        }
-    }
+    let (min, max) = (c.map(|v| v - r), c.map(|v| v + r + 1));
+    let all = lv.level.block_entities(&*lv.host, min, max);
+    let near = |p: &[i32; 3]| tb::in_range(at, *p, range) && is_toolbox(lv, *p);
+    let all = all.unwrap_or_default().into_iter().map(|b| b.pos);
+    let mut out: Vec<_> = all.filter(near).collect();
     out.sort_by(|a, b| tb::distance(at, *a).total_cmp(&tb::distance(at, *b)));
     out.truncate(8);
     out
@@ -1300,7 +1311,7 @@ fn open_menu(host: &mut dyn ServerHost, player: PlayerRef) {
     // State: 0 select box, 1 select item, 2 select item or unequip, 3 detach.
     let (state, chosen, prev) = match current {
         Some((_, pos, slot)) => {
-            if tb::in_range(at, pos) && is_toolbox(&lv, pos) {
+            if tb::in_range(at, pos, config::rules().toolbox_range) && is_toolbox(&lv, pos) {
                 (2u8, Some(pos), slot as u8)
             } else {
                 (3, None, 0)
@@ -2184,10 +2195,11 @@ pub(crate) fn render_gui_post(
     let size = draw.size();
     let x = (size[0] / 2.0).floor() - 90.0;
     let y = size[1] - 23.0;
+    let range = config::told().toolbox_range;
     for (slot, pos) in list {
         let sel = slot == selected;
         let offset = if sel { 1.0 } else { 0.0 };
-        let near = tb::in_range(at, pos);
+        let near = tb::in_range(at, pos, range);
         let src = match (near, sel) {
             (true, true) => SELECTED_ON,
             (true, false) => HOTBAR_ON,

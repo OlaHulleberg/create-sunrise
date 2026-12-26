@@ -9,6 +9,7 @@
 //!   (`morphAirFlow`), by the processing type of the segment they cross.
 
 use crate::glue::addon_calls::Role;
+use crate::glue::config;
 use crate::glue::nearby;
 use crate::platform::{
     ClientHost, CustomParticle, ParticleKey, ParticleOptions, ParticleProvider, ParticleSpawn,
@@ -24,9 +25,6 @@ pub(super) const CHANNEL: &str = "create:air";
 
 /// Create's air flow particle type.
 pub(super) const AIR_FLOW: &str = "create:air_flow";
-
-/// `fanParticleDensity`'s default.
-const DENSITY: f32 = 0.5;
 
 /// The particle types the current spawns.
 pub(super) struct Keys {
@@ -285,8 +283,9 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     let Some(options) = AIR_FLOW_TYPE.get().map(|t| t.options(())) else {
         return;
     };
+    let density = config::client().fan_particle_density;
     for f in &fans {
-        if f.current.max <= 0.0 || random() >= DENSITY {
+        if f.current.max <= 0.0 || random() >= density {
             continue;
         }
         // The particle's `offsetRandomly(ZERO, random, .25f)`.

@@ -21,6 +21,7 @@ use super::{
     Item, Slot, creative, custom, debit, held, is, refund, set_custom, set_held, sneaking,
 };
 use crate::glue::clients::PerClient;
+use crate::glue::config;
 use crate::glue::contraptions::own_item;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -423,12 +424,13 @@ fn apply(
 ) -> Option<()> {
     // `BlockItem.BY_BLOCK`: the block has an item of its own.
     own_item(&*lv.host, state)?;
+    let range = config::rules().max_symmetry_wand_range;
     for (i, w) in placed.wands.iter().enumerate() {
-        if busy.contains(&i) || w.kind == Kind::Empty || !w.reaches(pos) {
+        if busy.contains(&i) || w.kind == Kind::Empty || !w.reaches(pos, range) {
             continue;
         }
         let mut targets = vec![pos];
-        for copy in w.copies(pos) {
+        for copy in w.copies(pos, range) {
             let Some(image) = image(lv, player, placed.creative, state, &copy) else {
                 continue;
             };
@@ -528,12 +530,13 @@ pub(super) fn broken(host: &mut dyn ServerHost, event: &BreakBlockEvent<'_>) -> 
     let mut lv = ServerLevel::new(host, &dimension)?;
     let og = event.state.block();
     let at = event.pos.map(|v| f64::from(v) + 0.5);
+    let range = config::rules().max_symmetry_wand_range;
     for w in wands {
-        if !w.is_enabled() || w.kind == Kind::Empty || !w.reaches(event.pos) {
+        if !w.is_enabled() || w.kind == Kind::Empty || !w.reaches(event.pos, range) {
             continue;
         }
         let mut targets = vec![event.pos];
-        for copy in w.copies(event.pos) {
+        for copy in w.copies(event.pos, range) {
             let p = copy.pos;
             let Some(here) = lv.block_state(p) else {
                 continue;

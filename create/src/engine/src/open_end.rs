@@ -23,6 +23,10 @@ pub trait Space {
     /// The fluid in the block (`getFluidState`): none when empty; else the fluid (none for one
     /// the port does not know) and whether it is a source.
     fn fluid(&self) -> Option<(Option<Fluid>, bool)>;
+    /// `pipesPlaceFluidSourceBlocks`: what is let out makes a source block, else it is gone.
+    fn places_sources(&self) -> bool {
+        true
+    }
     /// `dimensionType().ultraWarm()`: water placed here boils away.
     fn evaporates(&self) -> bool;
     /// `FluidReactions.handlePipeSpillCollision` of `pipe` let into `world` (a source or not).
@@ -169,6 +173,9 @@ fn provide(s: &mut impl Space, fluid: Fluid, simulate: bool) -> bool {
         return false;
     }
     if simulate {
+        return true;
+    }
+    if !s.places_sources() {
         return true;
     }
     if s.evaporates() && fluid.water_tagged() {

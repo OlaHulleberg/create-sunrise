@@ -2,6 +2,7 @@
 //! tree, and no data but what the caller keeps. What a file may cost is checked as its bytes are
 //! walked, before anything is built from them.
 
+use crate::config::Server;
 use crate::schematic::{BlockInfo, Nbt, PaletteState, Structure, size_allowed};
 use std::collections::BTreeMap;
 
@@ -55,8 +56,8 @@ impl Limits {
     };
 
     /// No upload is over Create's upload limit, so the operator put a larger file there.
-    pub fn of_packed(bytes: u64) -> &'static Limits {
-        if size_allowed(bytes) {
+    pub fn of_packed(bytes: u64, rules: &Server) -> &'static Limits {
+        if size_allowed(bytes, rules.max_total_schematic_size) {
             &Self::UPLOAD
         } else {
             &Self::FILE
@@ -639,7 +640,13 @@ pub(crate) mod tests {
 
     #[test]
     fn only_files_no_player_could_upload_have_creates_one_limit() {
-        assert_eq!(Limits::of_packed(256_000).blocks, Limits::UPLOAD.blocks);
-        assert_eq!(Limits::of_packed(256_001).blocks, usize::MAX);
+        assert_eq!(
+            Limits::of_packed(256_000, &crate::config::Server::default()).blocks,
+            Limits::UPLOAD.blocks
+        );
+        assert_eq!(
+            Limits::of_packed(256_001, &crate::config::Server::default()).blocks,
+            usize::MAX
+        );
     }
 }

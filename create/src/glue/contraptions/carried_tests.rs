@@ -17,8 +17,10 @@ use create_engine::lifts::ContactNames;
 use create_engine::network::Place;
 use create_engine::observe::Observer;
 use create_engine::pos::saturating_add as add;
-use create_engine::tank::{CAPACITY, Fluid, Tank};
+use create_engine::tank::{Fluid, Tank};
 use std::collections::HashSet;
+
+const CAPACITY: u32 = 8000;
 
 const A: [i32; 3] = [4, 64, 4];
 const B: [i32; 3] = [9, 64, 4];

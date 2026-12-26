@@ -7,6 +7,7 @@
 //! API reaches a mod's own folders only, not the game folder's `schematics/` where Create keeps
 //! them.
 
+use crate::glue::config;
 use crate::glue::data_dir::{DataDir, Leaf};
 use crate::glue::names::Named as _;
 use crate::glue::packages::body::{CustomData, set_custom};
@@ -19,8 +20,6 @@ use create_engine::schematic_file::{self, Limits};
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;
-
-const UPLOAD_BYTES: u64 = sch::MAX_TOTAL_SCHEMATIC_SIZE_KB * 1000;
 
 fn folder(instance: &Path, create: bool) -> io::Result<DataDir> {
     DataDir::open(instance, create)?.subdir(Leaf::new("schematics")?, create)
@@ -177,7 +176,7 @@ pub(super) fn decode_structure_with(
     keep: impl Fn(&PaletteState) -> bool,
     other: impl FnMut([i32; 3], &PaletteState, &[u8]),
 ) -> Option<Structure> {
-    let limits = Limits::of_packed(bytes.len() as u64);
+    let limits = Limits::of_packed(bytes.len() as u64, &config::rules());
     let raw = match gzip::decode(bytes, limits.unpacked) {
         Ok(raw) => raw,
         Err(e) => {
@@ -315,13 +314,14 @@ impl From<io::Error> for UploadError {
     }
 }
 
-fn read_bounded(dir: &DataDir, file: Leaf<'_>) -> Result<Vec<u8>, UploadError> {
+fn read_bounded(dir: &DataDir, file: Leaf<'_>, most: i32) -> Result<Vec<u8>, UploadError> {
     let (handle, meta) = dir.read_file(file)?;
-    if !sch::size_allowed(meta.len()) {
+    if !sch::size_allowed(meta.len(), most) {
         return Err(UploadError::TooLarge(meta.len()));
     }
     // The file could grow after the fstat; its actual bytes are what count.
-    read_at_most(handle, UPLOAD_BYTES)?.ok_or(UploadError::TooLarge(UPLOAD_BYTES + 1))
+    let most = most as u64 * 1000;
+    read_at_most(handle, most)?.ok_or(UploadError::TooLarge(most + 1))
 }
 
 /// All of `from`, none when it is over `max` bytes: no more than that is read.
@@ -332,8 +332,12 @@ fn read_at_most(from: impl Read, max: u64) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// A file of `schematics/` to upload.
-pub(super) fn read_for_table(instance: &Path, file: &str) -> Result<Vec<u8>, UploadError> {
-    read_bounded(&folder(instance, false)?, file_leaf(file)?)
+pub(super) fn read_for_table(
+    instance: &Path,
+    file: &str,
+    most: i32,
+) -> Result<Vec<u8>, UploadError> {
+    read_bounded(&folder(instance, false)?, file_leaf(file)?, most)
 }
 
 /// Publish already-validated upload bytes. Table replacement doesn't count the old destination;
@@ -353,7 +357,7 @@ pub(super) fn store_upload(
 }
 
 fn store(dir: &DataDir, file: Leaf<'_>, upload: SchematicUpload, bytes: &[u8]) -> io::Result<()> {
-    if !sch::size_allowed(bytes.len() as u64) {
+    if !sch::size_allowed(bytes.len() as u64, config::rules().max_total_schematic_size) {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
             "schematic exceeds upload limit",
@@ -387,7 +391,7 @@ impl<'a> UploadPlan<'a> {
             );
         }
         let evict = retention
-            .evict()
+            .evict(config::rules().max_schematics)
             .filter(|name| Some(name) != replaces.as_ref());
         Ok(Self {
             dir,
@@ -450,7 +454,7 @@ pub(super) fn capture_to_upload(
             )
         })?;
     let compressed_size = bytes.len() as u64;
-    if !sch::size_allowed(compressed_size) {
+    if !sch::size_allowed(compressed_size, config::rules().max_total_schematic_size) {
         return Err(UploadError::TooLarge(compressed_size));
     }
     // A file the cannon would refuse must not become an item.
@@ -516,7 +520,7 @@ mod tests {
     fn incompressible_padding() -> Vec<u8> {
         // Deterministic xorshift bytes with margin above the compressed upload cap.
         let mut state = 0x8e9d_5aa5u32;
-        (0..UPLOAD_BYTES + 16 * 1024)
+        (0..256_000 + 16 * 1024)
             .map(|_| {
                 state ^= state << 13;
                 state ^= state >> 17;
@@ -534,7 +538,7 @@ mod tests {
         let target = Uploaded::existing("Alex", file).unwrap();
         let dir = target.folder(instance.path(), true).unwrap();
         dir.write_new(target.file, b"old").unwrap();
-        assert!(matches!(read_bounded(&dir, target.file), Ok(bytes) if bytes == b"old"));
+        assert!(matches!(read_bounded(&dir, target.file, 256), Ok(bytes) if bytes == b"old"));
         assert_eq!(dir.regular_files(sch::valid_file).unwrap().len(), 1);
     }
 
@@ -553,9 +557,9 @@ mod tests {
         let target = Uploaded::new("Alex", "build.nbt").unwrap();
         let dir = target.folder(instance.path(), true).unwrap();
         dir.write_new(target.file, b"original").unwrap();
-        assert_eq!(read_bounded(&dir, target.file).unwrap(), b"original");
+        assert_eq!(read_bounded(&dir, target.file, 256).unwrap(), b"original");
         store(&dir, target.file, SchematicUpload::Table, b"updated").unwrap();
-        assert_eq!(read_bounded(&dir, target.file).unwrap(), b"updated");
+        assert_eq!(read_bounded(&dir, target.file, 256).unwrap(), b"updated");
     }
 
     #[test]
@@ -563,21 +567,21 @@ mod tests {
         let instance = TempDir::new("create-schematic-cap");
         let target = Uploaded::new("Alex", "first.nbt").unwrap();
         let dir = target.folder(instance.path(), true).unwrap();
-        for i in 0..sch::MAX_SCHEMATICS {
+        for i in 0..config::rules().max_schematics as usize {
             dir.write_new(file_leaf(&format!("{i}.nbt")).unwrap(), b"keep")
                 .unwrap();
         }
-        let bytes = vec![0; UPLOAD_BYTES as usize + 1];
+        let bytes = vec![0; 256_000 + 1];
         assert!(store(&dir, target.file, SchematicUpload::Instant, &bytes).is_err());
         assert!(!dir.occupied(target.file).unwrap());
         assert_eq!(
             dir.regular_files(sch::valid_file).unwrap().len(),
-            sch::MAX_SCHEMATICS
+            config::rules().max_schematics as usize
         );
         let source = folder(instance.path(), false).unwrap();
         source.write_new(target.file, &bytes).unwrap();
         assert!(matches!(
-            read_bounded(&source, target.file),
+            read_bounded(&source, target.file, 256),
             Err(UploadError::TooLarge(_))
         ));
     }
@@ -612,7 +616,7 @@ mod tests {
         assert!(raw.len() < Limits::FILE.unpacked);
         let bytes = gzip::encode(&raw).expect("gzip encoding");
         let size = bytes.len() as u64;
-        assert!(size > UPLOAD_BYTES);
+        assert!(size > 256_000);
         root.write_new(target.file, &bytes).unwrap();
         saved.write_new(target.file, &bytes).unwrap();
 
@@ -628,7 +632,7 @@ mod tests {
             Some(loaded)
         );
         assert!(matches!(
-            read_for_table(instance.path(), target.file.name()),
+            read_for_table(instance.path(), target.file.name(), 256),
             Err(UploadError::TooLarge(n)) if n == size
         ));
     }
@@ -669,7 +673,7 @@ mod tests {
         let dir = owner_folder(&root, owner_leaf("Alex").unwrap(), true).unwrap();
         root.write_new(file_leaf("build.nbt").unwrap(), b"independent")
             .unwrap();
-        for i in 0..sch::MAX_SCHEMATICS {
+        for i in 0..config::rules().max_schematics as usize {
             dir.write_new(file_leaf(&format!("old_{i}.nbt")).unwrap(), b"existing")
                 .unwrap();
         }
@@ -706,12 +710,12 @@ mod tests {
             |_| true,
             || Some(fixture),
         );
-        assert!(matches!(too_big, Err(UploadError::TooLarge(n)) if n > UPLOAD_BYTES));
-        assert_eq!(read_bounded(&dir, oldest).unwrap(), b"existing");
+        assert!(matches!(too_big, Err(UploadError::TooLarge(n)) if n > 256_000));
+        assert_eq!(read_bounded(&dir, oldest, 256).unwrap(), b"existing");
         assert!(!dir.occupied(file_leaf("build.nbt").unwrap()).unwrap());
         assert_eq!(
             dir.regular_files(sch::valid_file).unwrap().len(),
-            sch::MAX_SCHEMATICS
+            config::rules().max_schematics as usize
         );
 
         let stone = sch::PaletteState::new("minecraft:stone".into(), BTreeMap::new()).unwrap();
@@ -739,18 +743,18 @@ mod tests {
         assert!(!dir.occupied(oldest).unwrap());
         assert_eq!(
             dir.regular_files(sch::valid_file).unwrap().len(),
-            sch::MAX_SCHEMATICS
+            config::rules().max_schematics as usize
         );
-        let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap()).unwrap();
-        assert!((saved.len() as u64) < UPLOAD_BYTES);
+        let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap(), 256).unwrap();
+        assert!((saved.len() as u64) < 256_000);
         let raw = gzip::decode(&saved, Limits::UPLOAD.unpacked).expect("gzip decoding");
-        assert!((raw.len() as u64) > UPLOAD_BYTES);
+        assert!((raw.len() as u64) > 256_000);
         assert_eq!(
             decode_structure(&receipt.file, &saved, |_| true),
             Some(cube)
         );
         assert_eq!(
-            read_bounded(&root, file_leaf("build.nbt").unwrap()).unwrap(),
+            read_bounded(&root, file_leaf("build.nbt").unwrap(), 256).unwrap(),
             b"independent"
         );
     }
@@ -784,7 +788,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap()).unwrap();
+        let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap(), 256).unwrap();
         assert_eq!(
             decode_structure(&receipt.file, &saved, |_| true),
             Some(structure)

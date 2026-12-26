@@ -25,10 +25,10 @@ impl TickScheduler {
             None
         }
     }
-    /// KineticBlockEntity's post-decrement countdown repeats every 61 server ticks.
+    /// KineticBlockEntity's post-decrement countdown: a tick more than `kineticValidationFrequency`.
     pub(super) fn validate_later(&mut self, now: u64, id: u32, stamp: u64) {
         self.validation
-            .entry(now + 61)
+            .entry(now + 1)
             .or_default()
             .push((id, stamp));
     }

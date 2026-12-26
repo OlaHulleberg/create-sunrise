@@ -3,6 +3,7 @@
 //! does no processing: the fan's own current stops at the nozzle's shape (`getFlowLimit`, a
 //! depth of 0 into its base), so nothing in front of the fan is washed or smoked through it.
 
+use crate::config::Server;
 use crate::fan;
 use crate::kinetics::Dir;
 
@@ -71,8 +72,8 @@ impl Nozzle {
     /// `tick`'s `calcRange` and `setRange`: the source behind it at `(speed, facing, custom
     /// reach)` (the fan's or another mod's air source's `getMaxDistance`, None for a fan's own),
     /// or None when there is no source. A range of 0 lets go of every entity.
-    pub fn update_range(&mut self, fan: Option<(f32, Dir, Option<f32>)>) {
-        let (range, pushing) = range(fan);
+    pub fn update_range(&mut self, fan: Option<(f32, Dir, Option<f32>)>, rules: &Server) {
+        let (range, pushing) = range(fan, rules);
         if let Some(p) = pushing {
             self.pushing = p;
         }
@@ -89,11 +90,12 @@ impl Nozzle {
 /// `0..=MAX_CUSTOM_DISTANCE`, or a fan's distance from its speed) while it turns, else 0; and
 /// whether it pushes (`getAirFlowDirection() == getAirflowOriginSide()`), left as it was
 /// (None) when it doesn't turn.
-pub fn range(fan: Option<(f32, Dir, Option<f32>)>) -> (f32, Option<bool>) {
+pub fn range(fan: Option<(f32, Dir, Option<f32>)>, rules: &Server) -> (f32, Option<bool>) {
     match fan {
-        Some((speed, facing, reach)) if speed != 0.0 => {
-            (fan::reach(reach, speed), Some(fan::pushing(speed, facing)))
-        }
+        Some((speed, facing, reach)) if speed != 0.0 => (
+            fan::reach(reach, speed, rules),
+            Some(fan::pushing(speed, facing)),
+        ),
         _ => (0.0, None),
     }
 }
@@ -192,41 +194,107 @@ mod tests {
     #[test]
     fn range_follows_the_fan_speed_as_create_computes_it() {
         // `getMaxDistance`: lerp(min(|speed| / 256, 1), 3, 20).
-        assert_eq!(range(None), (0.0, None));
-        assert_eq!(range(Some((0.0, Dir::Up, None))), (0.0, None));
-        let (r, push) = range(Some((256.0, Dir::Up, None)));
+        assert_eq!(range(None, &crate::config::Server::default()), (0.0, None));
+        assert_eq!(
+            range(
+                Some((0.0, Dir::Up, None)),
+                &crate::config::Server::default()
+            ),
+            (0.0, None)
+        );
+        let (r, push) = range(
+            Some((256.0, Dir::Up, None)),
+            &crate::config::Server::default(),
+        );
         assert_eq!(r, 20.0);
         assert_eq!(push, Some(fan::pushing(256.0, Dir::Up)));
-        let (r, _) = range(Some((128.0, Dir::Up, None)));
+        let (r, _) = range(
+            Some((128.0, Dir::Up, None)),
+            &crate::config::Server::default(),
+        );
         assert_eq!(r, 11.5);
-        let (r, _) = range(Some((-32.0, Dir::North, None)));
+        let (r, _) = range(
+            Some((-32.0, Dir::North, None)),
+            &crate::config::Server::default(),
+        );
         assert_eq!(r, 3.0 + 32.0 / 256.0 * 17.0);
-        assert_eq!(range(Some((1000.0, Dir::East, None))).0, 20.0);
+        assert_eq!(
+            range(
+                Some((1000.0, Dir::East, None)),
+                &crate::config::Server::default()
+            )
+            .0,
+            20.0
+        );
         // The way it blows is the fan's: reversing the speed reverses it.
         assert_ne!(
-            range(Some((64.0, Dir::East, None))).1,
-            range(Some((-64.0, Dir::East, None))).1
+            range(
+                Some((64.0, Dir::East, None)),
+                &crate::config::Server::default()
+            )
+            .1,
+            range(
+                Some((-64.0, Dir::East, None)),
+                &crate::config::Server::default()
+            )
+            .1
         );
     }
 
     #[test]
     fn range_uses_a_sources_own_reach() {
         // Another mod's source: its `getMaxDistance`, while it turns.
-        assert_eq!(range(Some((64.0, Dir::East, Some(12.0)))).0, 12.0);
-        assert_eq!(range(Some((64.0, Dir::East, Some(1000.0)))).0, 64.0);
-        assert_eq!(range(Some((64.0, Dir::East, Some(f32::NAN)))).0, 0.0);
+        assert_eq!(
+            range(
+                Some((64.0, Dir::East, Some(12.0))),
+                &crate::config::Server::default()
+            )
+            .0,
+            12.0
+        );
+        assert_eq!(
+            range(
+                Some((64.0, Dir::East, Some(1000.0))),
+                &crate::config::Server::default()
+            )
+            .0,
+            64.0
+        );
+        assert_eq!(
+            range(
+                Some((64.0, Dir::East, Some(f32::NAN))),
+                &crate::config::Server::default()
+            )
+            .0,
+            0.0
+        );
         // Off: nowhere, whatever the source's reach says.
-        assert_eq!(range(Some((0.0, Dir::East, Some(12.0)))), (0.0, None));
+        assert_eq!(
+            range(
+                Some((0.0, Dir::East, Some(12.0))),
+                &crate::config::Server::default()
+            ),
+            (0.0, None)
+        );
     }
 
     #[test]
     fn range_zero_lets_go_of_everything() {
         let mut n = Nozzle::new(Dir::Up);
-        n.update_range(Some((256.0, Dir::Up, None)));
+        n.update_range(
+            Some((256.0, Dir::Up, None)),
+            &crate::config::Server::default(),
+        );
         n.entities.push(Target::Item(1));
-        n.update_range(Some((256.0, Dir::Up, None)));
+        n.update_range(
+            Some((256.0, Dir::Up, None)),
+            &crate::config::Server::default(),
+        );
         assert_eq!(n.entities.len(), 1, "same range: kept");
-        n.update_range(Some((0.0, Dir::Up, None)));
+        n.update_range(
+            Some((0.0, Dir::Up, None)),
+            &crate::config::Server::default(),
+        );
         assert_eq!(n.range, 0.0);
         assert!(n.entities.is_empty());
     }

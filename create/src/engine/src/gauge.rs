@@ -4,13 +4,10 @@
 //! stress. The server works out the needle's target when a solve changes it; the client eases the
 //! needle toward it and turns the dial on the GPU.
 
-use crate::kinetics::{Axis, Dir, MAX_SPEED};
+use crate::config::Server;
+use crate::kinetics::{Axis, Dir};
 use crate::language::{Language, NumberFormat};
 use crate::processing::Rng;
-
-/// CKinetics `mediumSpeed` and `fastSpeed` (defaults).
-pub const MEDIUM_SPEED: f32 = 30.0;
-pub const FAST_SPEED: f32 = 100.0;
 
 /// `GaugeBlock.Type`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,11 +27,11 @@ pub enum SpeedLevel {
 
 impl SpeedLevel {
     /// `SpeedLevel.of`.
-    pub fn of(speed: f32) -> SpeedLevel {
+    pub fn of(speed: f32, rules: &Server) -> SpeedLevel {
         let speed = speed.abs();
-        if speed >= FAST_SPEED {
+        if speed >= rules.fast_speed {
             SpeedLevel::Fast
-        } else if speed >= MEDIUM_SPEED {
+        } else if speed >= rules.medium_speed {
             SpeedLevel::Medium
         } else if speed >= 1.0 {
             SpeedLevel::Slow
@@ -147,42 +144,42 @@ pub fn mix_colors(a: u32, b: u32, w: f32) -> u32 {
 
 /// `IRotate.getMinimumRequiredSpeedLevel`'s speed (`SpeedLevel.getSpeedValue`) for the blocks
 /// that ask more than any (`MechanicalMixerBlock`, `FlapDisplayBlock`: `MEDIUM`).
-pub fn minimum_speed(block: crate::Block) -> Option<f32> {
+pub fn minimum_speed(block: crate::Block, rules: &Server) -> Option<f32> {
     matches!(
         block,
         crate::Block::MechanicalMixer | crate::Block::DisplayBoard
     )
-    .then_some(MEDIUM_SPEED)
+    .then_some(rules.medium_speed)
 }
 
 /// `SpeedGaugeBlockEntity.getDialTarget`: 0 to .45 below medium speed, to .75 below fast, to
 /// 1.125 at the maximum.
-pub fn speed_dial(speed: f32) -> f32 {
+pub fn speed_dial(speed: f32, rules: &Server) -> f32 {
+    let (medium, fast) = (rules.medium_speed, rules.fast_speed);
     let speed = speed.abs();
     if speed == 0.0 {
         0.0
-    } else if speed < MEDIUM_SPEED {
-        lerp(speed / MEDIUM_SPEED, 0.0, 0.45)
-    } else if speed < FAST_SPEED {
-        lerp(
-            (speed - MEDIUM_SPEED) / (FAST_SPEED - MEDIUM_SPEED),
-            0.45,
-            0.75,
-        )
+    } else if speed < medium {
+        lerp(speed / medium, 0.0, 0.45)
+    } else if speed < fast {
+        lerp((speed - medium) / (fast - medium), 0.45, 0.75)
     } else {
-        lerp((speed - FAST_SPEED) / (MAX_SPEED - FAST_SPEED), 0.75, 1.125)
+        let most = rules.max_rotation_speed as f32;
+        lerp((speed - fast) / (most - fast), 0.75, 1.125)
     }
 }
 
 /// `SpeedGaugeBlockEntity.onSpeedChanged`: the speed level's colour, a quarter white.
-pub fn speed_color(speed: f32) -> u32 {
-    mix_colors(SpeedLevel::of(speed.abs()).color(), 0xFFFFFF, 0.25)
+pub fn speed_color(speed: f32, rules: &Server) -> u32 {
+    mix_colors(SpeedLevel::of(speed.abs(), rules).color(), 0xFFFFFF, 0.25)
 }
 
 /// `StressGaugeBlockEntity.updateFromNetwork`: 1.125 overstressed, else the stress over the
-/// capacity (0 without capacity). This port has no `disableStress`.
-pub fn stress_dial(overstressed: bool, capacity: f32, stress: f32) -> f32 {
-    if overstressed {
+/// capacity (0 without capacity, and where stress is off).
+pub fn stress_dial(overstressed: bool, capacity: f32, stress: f32, rules: &Server) -> f32 {
+    if rules.disable_stress {
+        0.0
+    } else if overstressed {
         1.125
     } else if capacity == 0.0 {
         0.0
@@ -242,13 +239,20 @@ impl Gauge {
     /// After a solve: `onSpeedChanged` and `updateFromNetwork` with the part's theoretical speed
     /// and its network's totals. A stressometer at rest (not overstressed) reads 0. True when
     /// clients must be told again.
-    pub fn update(&mut self, speed: f32, stress: f32, capacity: f32, overstressed: bool) -> bool {
+    pub fn update(
+        &mut self,
+        speed: f32,
+        stress: f32,
+        capacity: f32,
+        overstressed: bool,
+        rules: &Server,
+    ) -> bool {
         let shown_speed = if overstressed { 0.0 } else { speed };
         let now = match self.kind {
             Kind::Speed => {
-                self.color = speed_color(shown_speed);
+                self.color = speed_color(shown_speed, rules);
                 Shown {
-                    dial: speed_dial(shown_speed),
+                    dial: speed_dial(shown_speed, rules),
                     speed,
                     stress: 0.0,
                     capacity: 0.0,
@@ -259,7 +263,7 @@ impl Gauge {
                 let dial = if shown_speed == 0.0 && !overstressed {
                     0.0
                 } else {
-                    stress_dial(overstressed, capacity, stress)
+                    stress_dial(overstressed, capacity, stress, rules)
                 };
                 self.color = stress_color(dial, self.color);
                 Shown {
@@ -471,7 +475,11 @@ pub fn generator_stats(su: f32, lang: &dyn Language) -> Vec<Line> {
 }
 
 /// `SpeedGaugeBlockEntity.addToGoggleTooltip` and `StressGaugeBlockEntity.addToGoggleTooltip`.
-pub fn tooltip(kind: Kind, s: &Shown, lang: &dyn Language) -> Vec<Line> {
+/// None from a stressometer where stress is off.
+pub fn tooltip(kind: Kind, s: &Shown, rules: &Server, lang: &dyn Language) -> Vec<Line> {
+    if kind == Kind::Stress && rules.disable_stress {
+        return Vec::new();
+    }
     let mut lines = vec![goggles(
         0,
         vec![(lang.text("gui.gauge.info_header"), WHITE)],
@@ -480,7 +488,7 @@ pub fn tooltip(kind: Kind, s: &Shown, lang: &dyn Language) -> Vec<Line> {
         Kind::Speed => {
             lines.push(goggles(0, vec![(lang.text("gui.speedometer.title"), GRAY)]));
             // `SpeedLevel.getFormattedSpeedText(speed, isOverStressed())`.
-            let level = SpeedLevel::of(s.speed);
+            let level = SpeedLevel::of(s.speed, rules);
             // Overstressed: dark grey and struck through (`ChatFormatting.STRIKETHROUGH`, drawn
             // from its formatting code).
             let text = format!(
@@ -665,30 +673,75 @@ mod tests {
 
     #[test]
     fn the_speed_dial_follows_create_s_three_ramps() {
-        assert_eq!(speed_dial(0.0), 0.0);
-        assert!(close(speed_dial(15.0), 0.225));
-        assert!(close(speed_dial(-30.0), 0.45));
-        assert!(close(speed_dial(65.0), 0.6));
-        assert!(close(speed_dial(100.0), 0.75));
-        assert!(close(speed_dial(256.0), 1.125));
-        assert!(close(speed_dial(178.0), 0.9375));
+        assert_eq!(speed_dial(0.0, &crate::config::Server::default()), 0.0);
+        assert!(close(
+            speed_dial(15.0, &crate::config::Server::default()),
+            0.225
+        ));
+        assert!(close(
+            speed_dial(-30.0, &crate::config::Server::default()),
+            0.45
+        ));
+        assert!(close(
+            speed_dial(65.0, &crate::config::Server::default()),
+            0.6
+        ));
+        assert!(close(
+            speed_dial(100.0, &crate::config::Server::default()),
+            0.75
+        ));
+        assert!(close(
+            speed_dial(256.0, &crate::config::Server::default()),
+            1.125
+        ));
+        assert!(close(
+            speed_dial(178.0, &crate::config::Server::default()),
+            0.9375
+        ));
     }
 
     #[test]
     fn speed_colours_are_a_quarter_white() {
-        assert_eq!(speed_color(0.0), 0x3F3F3F);
-        assert_eq!(speed_color(16.0), 0x59FF59);
-        assert_eq!(speed_color(-32.0), 0x3FA2FF);
-        assert_eq!(speed_color(128.0), 0xFF7FFF);
-        assert_eq!(SpeedLevel::of(0.5), SpeedLevel::None);
-        assert_eq!(SpeedLevel::of(1.0), SpeedLevel::Slow);
+        assert_eq!(
+            speed_color(0.0, &crate::config::Server::default()),
+            0x3F3F3F
+        );
+        assert_eq!(
+            speed_color(16.0, &crate::config::Server::default()),
+            0x59FF59
+        );
+        assert_eq!(
+            speed_color(-32.0, &crate::config::Server::default()),
+            0x3FA2FF
+        );
+        assert_eq!(
+            speed_color(128.0, &crate::config::Server::default()),
+            0xFF7FFF
+        );
+        assert_eq!(
+            SpeedLevel::of(0.5, &crate::config::Server::default()),
+            SpeedLevel::None
+        );
+        assert_eq!(
+            SpeedLevel::of(1.0, &crate::config::Server::default()),
+            SpeedLevel::Slow
+        );
     }
 
     #[test]
     fn the_stress_dial_is_stress_over_capacity() {
-        assert_eq!(stress_dial(false, 0.0, 10.0), 0.0);
-        assert_eq!(stress_dial(false, 256.0, 64.0), 0.25);
-        assert_eq!(stress_dial(true, 256.0, 512.0), 1.125);
+        assert_eq!(
+            stress_dial(false, 0.0, 10.0, &crate::config::Server::default()),
+            0.0
+        );
+        assert_eq!(
+            stress_dial(false, 256.0, 64.0, &crate::config::Server::default()),
+            0.25
+        );
+        assert_eq!(
+            stress_dial(true, 256.0, 512.0, &crate::config::Server::default()),
+            1.125
+        );
         assert_eq!(stress_color(0.25, 7), 0x7FFF00);
         assert_eq!(stress_color(0.75, 7), 0xFF7F00);
         assert_eq!(stress_color(1.125, 7), 0xFF0000);
@@ -707,24 +760,42 @@ mod tests {
     #[test]
     fn gauges_tell_clients_only_of_changes() {
         let mut g = Gauge::new(Kind::Speed);
-        assert!(!g.update(0.0, 0.0, 0.0, false));
-        assert!(g.update(64.0, 128.0, 1024.0, false));
+        assert!(!g.update(0.0, 0.0, 0.0, false, &crate::config::Server::default()));
+        assert!(g.update(
+            64.0,
+            128.0,
+            1024.0,
+            false,
+            &crate::config::Server::default()
+        ));
         assert!(
-            !g.update(64.0, 256.0, 1024.0, false),
+            !g.update(
+                64.0,
+                256.0,
+                1024.0,
+                false,
+                &crate::config::Server::default()
+            ),
             "speed reads no stress"
         );
         // Overstressed, a speedometer shows no speed (`getSpeed` is 0).
-        assert!(g.update(64.0, 2048.0, 1024.0, true));
+        assert!(g.update(
+            64.0,
+            2048.0,
+            1024.0,
+            true,
+            &crate::config::Server::default()
+        ));
         assert_eq!(g.shown.dial, 0.0);
 
         let mut s = Gauge::new(Kind::Stress);
-        assert!(s.update(16.0, 64.0, 256.0, false));
+        assert!(s.update(16.0, 64.0, 256.0, false, &crate::config::Server::default()));
         assert_eq!(s.shown.dial, 0.25);
-        assert!(s.update(16.0, 512.0, 256.0, true));
+        assert!(s.update(16.0, 512.0, 256.0, true, &crate::config::Server::default()));
         assert_eq!(s.shown.dial, 1.125);
         assert_eq!(s.color, 0xFF0000);
         // Stopped: 0, the colour kept.
-        assert!(s.update(0.0, 0.0, 0.0, false));
+        assert!(s.update(0.0, 0.0, 0.0, false, &crate::config::Server::default()));
         assert_eq!((s.shown.dial, s.color), (0.0, 0xFF0000));
     }
 
@@ -812,7 +883,7 @@ mod tests {
             speed: -64.0,
             ..Shown::default()
         };
-        let t = tooltip(Kind::Speed, &s, &Keys);
+        let t = tooltip(Kind::Speed, &s, &crate::config::Server::default(), &Keys);
         assert_eq!(t[0][1].0, "<gui.gauge.info_header>");
         assert_eq!(
             t[2][1],
@@ -828,7 +899,7 @@ mod tests {
             capacity: 16384.0,
             overstressed: false,
         };
-        let t = tooltip(Kind::Stress, &s, &Keys);
+        let t = tooltip(Kind::Stress, &s, &crate::config::Server::default(), &Keys);
         assert_eq!(
             t[2][1].0,
             " \u{2588}\u{2592}\u{2592} <tooltip.stressImpact.low> (25%) "
@@ -836,7 +907,12 @@ mod tests {
         assert_eq!(t[4][0].0, "     ");
         assert_eq!(t[4][1].0, "12.288<generic.unit.stress>");
         assert_eq!(t[4][3], ("16.384<generic.unit.stress>".into(), 0x555555));
-        let still = tooltip(Kind::Stress, &Shown::default(), &Keys);
+        let still = tooltip(
+            Kind::Stress,
+            &Shown::default(),
+            &crate::config::Server::default(),
+            &Keys,
+        );
         assert_eq!(
             still[2][1].0,
             " \u{2592}\u{2592}\u{2592} <gui.stressometer.no_rotation>"

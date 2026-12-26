@@ -1,13 +1,12 @@
 //! A train's motion as clients get it (`TrainPacket`, `CarriageContraptionEntity`'s synced position and
 //! rotation): the poses, their message, when to send them.
 
-use super::assembly::MAX_BOGEY_COUNT;
+use super::assembly::MOST_BOGEYS;
 use super::carriage::{BogeySize, valid_geometry};
 use super::dimensional::{LocalRange, bogey_coord};
 use super::navigation::Control;
 use super::train::{CarBlocks, Run, Train, TrainOnTrack};
 use crate::bezier::Vec3;
-use crate::contraption::MAX_BLOCKS;
 use crate::network::Network;
 use crate::sane::MAX_OFFSET;
 
@@ -140,12 +139,12 @@ pub struct Motion {
 
 const HEADINGS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
-/// The blocks of the biggest train a station assembles, a carriage on each bogey: the most a message
-/// carries, 655 KB of the 1 MiB it may have.
-const MAX_TRAIN_BLOCKS: usize = MAX_BOGEY_COUNT * MAX_BLOCKS;
+/// The most blocks a message carries, 992 KB of the 1 MiB it may have. At Create's own settings a
+/// station's biggest train has 40,960.
+const MAX_TRAIN_BLOCKS: usize = 62_000;
 
-/// The most carriages, and bogeys, a message has: twice what a station assembles.
-const MAX_CARS: usize = 2 * MAX_BOGEY_COUNT;
+/// The most carriages, and bogeys, a message has: as many as any settings let a station assemble.
+const MAX_CARS: usize = MOST_BOGEYS;
 
 /// A bogey's kind when a message names none: Create's small bogey.
 const STOCK_KIND: BogeyKind = BogeyKind {
@@ -165,7 +164,7 @@ const MAX_COORDINATE: f64 = 3.1e7;
 const MAX_STEP: f32 = 1024.0;
 
 /// The most trains a client keeps, and blocks in all of them: the trains of the one level it is in.
-/// 1,048,576 blocks are 16 MiB, 25 of the biggest trains or 2048 of 512 blocks.
+/// 1,048,576 blocks are 16 MiB, 16 of the biggest trains or 2048 of 512 blocks.
 const MAX_KEPT_TRAINS: usize = 2048;
 const MAX_KEPT_BLOCKS: usize = 1 << 20;
 
@@ -799,11 +798,11 @@ mod tests {
     #[test]
     fn the_biggest_train_a_station_assembles_round_trips() {
         let car = |c: usize| {
-            (0..MAX_BLOCKS as i32)
+            (0..2048)
                 .map(|i| ([i, 300, -(c as i32)], 5 + i as u32))
                 .collect::<Vec<_>>()
         };
-        let train = standing((0..MAX_BOGEY_COUNT).map(car).collect(), vec![6; 19]);
+        let train = standing((0..20).map(car).collect(), vec![6; 19]);
         let bytes = train.encode();
         assert!(bytes.len() < 1 << 20, "{}", bytes.len());
         assert!(Motion::decode(&bytes) == Ok(train));
@@ -818,7 +817,10 @@ mod tests {
         assert_eq!(sent, [MAX_TRAIN_BLOCKS / 2 + 1, MAX_TRAIN_BLOCKS / 2 - 1]);
         let long = standing(vec![vec![]; MAX_CARS + 1], vec![6; MAX_CARS]);
         let back = Motion::decode(&long.encode()).unwrap();
-        assert_eq!((back.cars.len(), back.spacing.len()), (MAX_CARS, 39));
+        assert_eq!(
+            (back.cars.len(), back.spacing.len()),
+            (MAX_CARS, MAX_CARS - 1)
+        );
     }
 
     #[test]
@@ -901,8 +903,8 @@ mod tests {
             (d[9], d[10]) = (cars, bogeys);
             Motion::decode(&d).map(|m| (m.cars.len(), m.bogeys.len()))
         };
-        assert_eq!(decoded(40, 40), Ok((40, 40)));
-        for (cars, bogeys) in [(41, 1), (255, 1), (1, 41), (1, 255)] {
+        assert_eq!(decoded(200, 200), Ok((200, 200)));
+        for (cars, bogeys) in [(201, 1), (255, 1), (1, 201), (1, 255)] {
             assert_eq!(decoded(cars, bogeys), Err(None));
         }
     }
@@ -974,7 +976,7 @@ mod tests {
     fn a_client_keeps_a_bounded_number_of_trains_and_blocks() {
         assert!(has_room(MAX_KEPT_TRAINS - 1, 0, 0));
         assert!(!has_room(MAX_KEPT_TRAINS, 0, 0));
-        assert!(has_room(24, 24 * MAX_TRAIN_BLOCKS, MAX_TRAIN_BLOCKS));
+        assert!(has_room(15, 15 * MAX_TRAIN_BLOCKS, MAX_TRAIN_BLOCKS));
         assert!(!has_room(0, MAX_KEPT_BLOCKS, 1));
         assert!(!has_room(0, 1, usize::MAX));
     }

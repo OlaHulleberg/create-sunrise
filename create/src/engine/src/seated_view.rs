@@ -1,7 +1,7 @@
 //! What sitting on a moving structure does to its rider's view: it turns with the structure
 //! (`ContraptionPlayerPassengerRotation`), and on a train the third-person camera moves away
-//! (`CameraDistanceModifier`). Create has settings for both; here they are its defaults, turning
-//! (`CClient.rotateWhenSeated`) and [`MOUNTED_ZOOM`].
+//! (`CameraDistanceModifier`). Create has settings for both (`rotateWhenSeated`,
+//! `mountedZoomMultiplier`).
 
 use crate::arm::angle_lerp;
 use crate::collider::Pose;
@@ -9,9 +9,6 @@ use crate::kinetics::Axis;
 use crate::mounted::shortest_angle_diff;
 use crate::train_controls::Frame;
 use crate::train_hud::Lerped;
-
-/// `CClient.mountedZoomMultiplier`'s default.
-pub const MOUNTED_ZOOM: f32 = 3.0;
 
 /// How a structure is turned, as its rider's view follows it, in degrees.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -119,7 +116,7 @@ impl CameraZoom {
 
     /// A tick with the player on `vehicle`, and whether that is a carriage's seat, which may come
     /// to be known after they are on it.
-    pub fn tick(&mut self, vehicle: Option<(u32, bool)>) {
+    pub fn tick(&mut self, vehicle: Option<(u32, bool)>, mounted_zoom: f32) {
         let was = self.vehicle;
         let same = was.filter(|w| vehicle.is_some_and(|v| v.0 == w.0));
         if was.is_some() && same.is_none() {
@@ -128,7 +125,7 @@ impl CameraZoom {
         let boarded = same.is_some_and(|w| w.1);
         self.vehicle = vehicle.map(|(id, on_carriage)| (id, on_carriage || boarded));
         if !boarded && self.vehicle.is_some_and(|v| v.1) {
-            self.zoom_out(MOUNTED_ZOOM);
+            self.zoom_out(mounted_zoom);
         }
         self.multiplier.chase(self.target, self.speed);
     }
@@ -297,7 +294,7 @@ mod tests {
     }
 
     fn ticks(zoom: &mut CameraZoom, n: usize, vehicle: Option<(u32, bool)>) -> f32 {
-        (0..n).for_each(|_| zoom.tick(vehicle));
+        (0..n).for_each(|_| zoom.tick(vehicle, 3.0));
         zoom.multiplier(1.0)
     }
 

@@ -3,6 +3,7 @@
 //! the catalysts it passes (water washes, soul fire haunts, fire smokes, lava blasts), and the
 //! items lying in it on depots and belts processed after a while.
 
+use crate::config::Server;
 use crate::kinetics::{Dir, convert_to_direction};
 use crate::processing::{Book, Recipe, Rng, can_be_automated, roll};
 
@@ -128,25 +129,17 @@ pub fn kind_at(c: &Catalyst) -> Option<Kind> {
     None
 }
 
-/// `kinetics.fanPushDistance`, `fanPullDistance`, `fanRotationArgmax`, `fanProcessingTime`.
-pub const PUSH_DISTANCE: f32 = 20.0;
-pub const PULL_DISTANCE: f32 = 20.0;
-pub const ROTATION_ARGMAX: f32 = 256.0;
-pub const PROCESSING_TIME: i32 = 150;
-/// `fanBlockCheckRate`: ticks between looks at what blocks the current.
-pub const CHECK_RATE: u32 = 30;
-
 /// The farthest another mod's air source may reach (`IAirCurrentSource.getMaxDistance` of its
 /// own).
 pub const MAX_CUSTOM_DISTANCE: f32 = 64.0;
 
 /// `IAirCurrentSource.getMaxDistance`.
-pub fn max_distance(speed: f32) -> f32 {
-    let factor = (speed.abs() / ROTATION_ARGMAX).min(1.0);
+pub fn max_distance(speed: f32, rules: &Server) -> f32 {
+    let factor = (speed.abs() / rules.fan_rotation_argmax as f32).min(1.0);
     if speed > 0.0 {
-        3.0 + factor * (PUSH_DISTANCE - 3.0)
+        3.0 + factor * (rules.fan_push_distance as f32 - 3.0)
     } else {
-        3.0 + factor * (PULL_DISTANCE - 3.0)
+        3.0 + factor * (rules.fan_pull_distance as f32 - 3.0)
     }
 }
 
@@ -159,11 +152,11 @@ pub fn pushing(speed: f32, facing: Dir) -> bool {
 /// How far a current of `speed` reaches: `custom` (another mod's source's own
 /// `getMaxDistance`) clamped to `0..=MAX_CUSTOM_DISTANCE`, nowhere when it is not a finite
 /// number, or an encased fan's [`max_distance`] without one.
-pub fn reach(custom: Option<f32>, speed: f32) -> f32 {
+pub fn reach(custom: Option<f32>, speed: f32, rules: &Server) -> f32 {
     match custom {
         Some(distance) if distance.is_finite() => distance.clamp(0.0, MAX_CUSTOM_DISTANCE),
         Some(_) => 0.0,
-        None => max_distance(speed),
+        None => max_distance(speed, rules),
     }
 }
 
@@ -310,13 +303,18 @@ impl Progress {
     }
 }
 
+/// `time` (`fanProcessingTime`) for each 16 of the stack, and one more.
+fn processing_ticks(count: u32, time: i32) -> i32 {
+    let modifier = (count.max(1) as i32 - 1) / 16 + 1;
+    time.saturating_mul(modifier).saturating_add(1)
+}
+
 /// `FanProcessing.applyProcessing` for a transported stack, one tick: true when it is done now
 /// (the caller applies the recipe). `can` says whether `kind` processes the stack at all.
-pub fn advance(p: &mut Progress, kind: Kind, count: u32, can: bool) -> bool {
+pub fn advance(p: &mut Progress, kind: Kind, count: u32, can: bool, time: i32) -> bool {
     if p.by != Some(kind) {
         p.by = Some(kind);
-        let modifier = (count.max(1) as i32 - 1) / 16 + 1;
-        p.time = PROCESSING_TIME * modifier + 1;
+        p.time = processing_ticks(count, time);
         if !can {
             p.time = -1;
         }
@@ -402,10 +400,10 @@ pub fn entity_can(p: &Progress, kind: Kind, can: bool) -> bool {
 
 /// `decrementProcessingTime` for an item entity, one tick: true when done now. Unlike a stack on
 /// a belt it counts down from the first tick and is done at 0.
-pub fn advance_entity(p: &mut Progress, kind: Kind, count: u32) -> bool {
+pub fn advance_entity(p: &mut Progress, kind: Kind, count: u32, time: i32) -> bool {
     if p.by != Some(kind) {
         p.by = Some(kind);
-        p.time = PROCESSING_TIME * ((count.max(1) as i32 - 1) / 16 + 1) + 1;
+        p.time = processing_ticks(count, time);
     }
     p.time = p.time.wrapping_sub(1);
     p.time == 0
@@ -943,11 +941,11 @@ mod tests {
         // An entity's timer: 151 ticks for one stack, then never again by that type.
         let mut p = Progress::default();
         let ticks = (1..)
-            .find(|_| advance_entity(&mut p, Kind::Splashing, 1))
+            .find(|_| advance_entity(&mut p, Kind::Splashing, 1, 150))
             .unwrap();
         assert_eq!(ticks, 151);
         assert!(entity_can(&p, Kind::Splashing, false));
-        advance_entity(&mut p, Kind::Splashing, 1);
+        advance_entity(&mut p, Kind::Splashing, 1, 150);
         assert!(!entity_can(&p, Kind::Splashing, true));
     }
 
@@ -961,20 +959,23 @@ mod tests {
         let mut times = Vec::new();
         for _ in 0..4 {
             assert!(entity_can(&p, Kind::Blasting, true));
-            assert!(!advance_entity(&mut p, Kind::Blasting, 17));
+            assert!(!advance_entity(&mut p, Kind::Blasting, 17, 150));
             times.push(p.time);
         }
         assert_eq!(times, [-4, -5, -6, -7]);
         p.time = i32::MIN;
-        advance_entity(&mut p, Kind::Blasting, 17);
+        advance_entity(&mut p, Kind::Blasting, 17, 150);
         assert_eq!(p.time, i32::MAX);
     }
 
     #[test]
     fn reach_grows_with_speed() {
-        assert_eq!(max_distance(0.0001), 3.0 + 0.0001 / 256.0 * 17.0);
-        assert_eq!(max_distance(128.0), 11.5);
-        assert_eq!(max_distance(-512.0), 20.0);
+        assert_eq!(
+            max_distance(0.0001, &Server::default()),
+            3.0 + 0.0001 / 256.0 * 17.0
+        );
+        assert_eq!(max_distance(128.0, &Server::default()), 11.5);
+        assert_eq!(max_distance(-512.0, &Server::default()), 20.0);
         assert!(pushing(16.0, Dir::North) != pushing(-16.0, Dir::North));
     }
 
@@ -1025,20 +1026,20 @@ mod tests {
     #[test]
     fn a_stack_is_done_after_its_time() {
         let mut p = Progress::default();
-        assert!(!advance(&mut p, Kind::Splashing, 1, true));
+        assert!(!advance(&mut p, Kind::Splashing, 1, true, 150));
         assert_eq!(p.time, 151);
         let mut ticks = 0;
-        while !advance(&mut p, Kind::Splashing, 1, true) {
+        while !advance(&mut p, Kind::Splashing, 1, true, 150) {
             ticks += 1;
         }
         assert_eq!(ticks, 151);
         // 17 items take twice as long; an item no recipe takes never finishes.
         let mut q = Progress::default();
-        advance(&mut q, Kind::Smoking, 17, true);
+        advance(&mut q, Kind::Smoking, 17, true, 150);
         assert_eq!(q.time, 301);
         let mut r = Progress::default();
-        advance(&mut r, Kind::Smoking, 1, false);
-        assert!((0..1000).all(|_| !advance(&mut r, Kind::Smoking, 1, false)));
+        advance(&mut r, Kind::Smoking, 1, false, 150);
+        assert!((0..1000).all(|_| !advance(&mut r, Kind::Smoking, 1, false, 150)));
         assert_eq!(propeller_rpm(4.0), 80.0);
         assert_eq!(propeller_rpm(-512.0), -1280.0);
     }
@@ -1058,12 +1059,18 @@ mod tests {
                 assert_eq!(signed_speed(nothing, facing, true), 0.0);
             }
         }
-        assert_eq!(reach(Some(12.0), 64.0), 12.0);
-        assert_eq!(reach(Some(-5.0), 64.0), 0.0);
-        assert_eq!(reach(Some(999.0), 64.0), MAX_CUSTOM_DISTANCE);
-        assert_eq!(reach(Some(f32::NAN), 64.0), 0.0);
-        assert_eq!(reach(Some(f32::INFINITY), 64.0), 0.0);
-        assert_eq!(reach(None, 64.0), max_distance(64.0));
-        assert_eq!(reach(None, -256.0), PULL_DISTANCE);
+        assert_eq!(reach(Some(12.0), 64.0, &Server::default()), 12.0);
+        assert_eq!(reach(Some(-5.0), 64.0, &Server::default()), 0.0);
+        assert_eq!(
+            reach(Some(999.0), 64.0, &Server::default()),
+            MAX_CUSTOM_DISTANCE
+        );
+        assert_eq!(reach(Some(f32::NAN), 64.0, &Server::default()), 0.0);
+        assert_eq!(reach(Some(f32::INFINITY), 64.0, &Server::default()), 0.0);
+        assert_eq!(
+            reach(None, 64.0, &Server::default()),
+            max_distance(64.0, &Server::default())
+        );
+        assert_eq!(reach(None, -256.0, &Server::default()), 20.0);
     }
 }

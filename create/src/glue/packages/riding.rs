@@ -9,6 +9,7 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::frog_target::{self, Point};
 use super::{CHAINS, block_of};
+use crate::glue::config;
 use crate::platform::{
     ArmPose, ArmPoseTransformEvent, ClientHost, CustomArmPose, Dist, Flow, GetArmPoseEvent, Hand,
     Host, HumanoidPart, HumanoidRenderState, HumanoidSetupAnimEvent, Identifier, InteractionKey,
@@ -38,8 +39,10 @@ pub(super) const BEAT: &str = "create:server_speed";
 /// The item tag Create checks (`AllItemTags.CHAIN_RIDEABLE`, `#c:tools/wrench`).
 pub(super) const RIDEABLE: &str = "create:chain_rideable";
 
-/// `maxRange` of the riding packet: twice `maxChainConveyorLength` (Create's default 32).
-const MAX_RANGE: f64 = 64.0;
+/// `maxRange` of the riding packet: twice `maxChainConveyorLength`.
+fn max_range() -> f64 {
+    f64::from(config::rules().max_chain_conveyor_length) * 2.0
+}
 
 /// The hanging arm's pose, so the item it holds is drawn in its hand.
 static HANGING_ARM: OnceLock<CustomArmPose> = OnceLock::new();
@@ -301,7 +304,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
 /// The server's messages on [`CHANNEL`], [`REFUSED`] and [`BEAT`].
 pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
     if channel == BEAT {
-        CLIENT.with_borrow_mut(|c| c.speed.beat());
+        CLIENT.with_borrow_mut(|c| c.speed.beat(config::told().tickrate_sync_timer));
         return true;
     }
     if channel == SERVER_KIND {
@@ -464,7 +467,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let stop = rest.first().is_some_and(|b| *b != 0);
     let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
     let pos = [v(0), v(1), v(2)];
-    let Some(dimension) = net::configurable(&*host, player, pos, MAX_RANGE) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, max_range()) else {
         return;
     };
     let entity = player.entity();
@@ -513,7 +516,8 @@ fn sync(host: &mut dyn ServerHost) {
 /// `ServerChainConveyorHandler.tick` and `ServerSpeedProvider.serverTick`, after each server
 /// tick.
 pub(crate) fn server_tick(host: &mut dyn ServerHost) {
-    let (changed, beat) = SERVER.with_borrow_mut(|s| (s.hanging.tick(), s.beat.tick()));
+    let interval = config::rules().tickrate_sync_timer;
+    let (changed, beat) = SERVER.with_borrow_mut(|s| (s.hanging.tick(), s.beat.tick(interval)));
     if changed {
         sync(host);
     }

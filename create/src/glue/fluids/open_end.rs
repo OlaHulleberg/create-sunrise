@@ -6,6 +6,7 @@
 
 use super::super::server::ServerLevel;
 use super::{all, property, state_with};
+use crate::glue::config;
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -425,6 +426,10 @@ impl create_engine::open_end::Space for Front<'_, '_> {
             .level
             .dimension_type(&*self.lv.host)
             .is_some_and(|t| t.water_evaporates)
+    }
+
+    fn places_sources(&self) -> bool {
+        config::rules().pipes_place_fluid_source_blocks
     }
 
     fn spill(&mut self, pipe: Fluid, world: Option<Fluid>, source: bool) {

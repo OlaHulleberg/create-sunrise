@@ -44,6 +44,13 @@ use create_engine::parts::{Settings, StateInfo, parts};
 use create_engine::world::{CreateWorld, StateTable};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// Create's own settings, which the Java side runs with.
+fn rules() -> &'static create_engine::config::Server {
+    static RULES: std::sync::LazyLock<create_engine::config::Server> =
+        std::sync::LazyLock::new(Default::default);
+    &RULES
+}
+
 /// Create's state ids start here; below are the few vanilla ones the scenarios use.
 const FIRST: u32 = 256;
 const AIR: u32 = 0;

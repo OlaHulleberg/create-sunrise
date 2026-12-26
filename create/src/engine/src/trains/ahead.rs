@@ -10,7 +10,7 @@ use super::drawn::Stance;
 use super::geometry::{add, distance, length, mid, scale, sub, unit};
 use super::motion::{MOTION_UPDATE_TICKS, Pose, yaw_pitch};
 use super::navigation::{Control, follow};
-use super::train::{ACCELERATION, SHORT_OF_SIGNAL, TrainOnTrack};
+use super::train::{Pace, SHORT_OF_SIGNAL, TrainOnTrack};
 use crate::bezier::Vec3;
 use crate::graph::{Graph, Point};
 use crate::network::Network;
@@ -411,6 +411,8 @@ pub struct Course {
     way: Arc<Way>,
     heading: [i32; 2],
     speed: f64,
+    /// The server's `trainAcceleration` ([`super::Pace`]).
+    pace: Pace,
     /// Each bogey's place and what it runs faster than the train.
     bogeys: Vec<Option<(f64, f64)>>,
     /// Each bogey's wheel spacing ([`WHEEL_SPACING`] past its end).
@@ -423,16 +425,17 @@ impl Course {
     /// Of a train with its `bogeys` as its last message has them, each Create's own. None while it
     /// stands, or isn't on its way. It follows the way only from where the message's own steps end.
     pub fn new(way: &Arc<Way>, heading: [i32; 2], bogeys: &[Option<Pose>]) -> Option<Course> {
-        Course::spaced(way, heading, bogeys, &[])
+        Course::spaced(way, heading, bogeys, &[], Pace::default())
     }
 
     /// [`Course::new`] for bogeys whose wheels are `spacings[b]` apart ([`WHEEL_SPACING`] past its
-    /// end).
+    /// end), on a server whose trains have `pace`.
     pub fn spaced(
         way: &Arc<Way>,
         heading: [i32; 2],
         bogeys: &[Option<Pose>],
         spacings: &[f64],
+        pace: Pace,
     ) -> Option<Course> {
         if way.is_none() {
             return None;
@@ -460,6 +463,7 @@ impl Course {
             way: way.clone(),
             heading,
             speed,
+            pace,
             bogeys,
             spacings: spacings.to_vec(),
         })
@@ -476,7 +480,7 @@ impl Course {
             End::Portal => on,
             End::Unknown => on.min(self.left),
             End::Stop => {
-                let braking = (self.speed * self.speed / (2.0 * ACCELERATION)).min(self.left);
+                let braking = self.pace.braking(self.speed).min(self.left);
                 let before = self.left - braking;
                 if on <= before {
                     return on;
@@ -529,7 +533,7 @@ mod tests {
     use crate::trains::test_support::{
         assemble, at, l_curves, l_shape, line, portal_railway, straight,
     };
-    use crate::trains::train::TOP_SPEED;
+    use crate::trains::train::Pace;
     use crate::trains::{Motion, Railway};
     use std::collections::HashMap;
 
@@ -668,7 +672,8 @@ mod tests {
             // And then told only of the stop, in time to brake for it.
             assert_eq!(after.len(), 1, "{told:?}");
             assert_eq!(after[0].2.end, End::Stop);
-            let braking = TOP_SPEED * TOP_SPEED / (2.0 * ACCELERATION);
+            let braking =
+                Pace::default().top * Pace::default().top / (2.0 * Pace::default().acceleration);
             assert!(*after[0].2.along.last().unwrap() > braking, "{told:?}");
         }
     }
@@ -753,7 +758,7 @@ mod tests {
         };
         p.steps.iter_mut().for_each(|s| s.by[0] = 1.0);
         let stock = Course::new(&way, [1, 0], &[Some(p)]).unwrap();
-        let wide = Course::spaced(&way, [1, 0], &[Some(p)], &[5.0]).unwrap();
+        let wide = Course::spaced(&way, [1, 0], &[Some(p)], &[5.0], Pace::default()).unwrap();
         assert!(
             (stock.left - wide.left - 1.5).abs() < 1.0e-9,
             "{} {}",

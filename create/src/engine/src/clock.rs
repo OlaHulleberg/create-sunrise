@@ -5,6 +5,7 @@
 //! zeroes.
 
 use crate::bearing::Assembly;
+use crate::config::Server;
 use crate::contraption::{Found, Gathered, Reach, Refused, Steadies, gather_from_loaded};
 use crate::kinetics::Dir;
 
@@ -162,11 +163,12 @@ pub fn gather(
     facing: Dir,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Option<Arms>, Refused> {
-    gather_loaded(bearing, facing, |_| Reach::Loaded, at)
+    gather_loaded(&Server::default(), bearing, facing, |_| Reach::Loaded, at)
 }
 
 /// [`gather`] with `chunk` saying whether a cell's chunk is loaded.
 pub fn gather_loaded(
+    rules: &Server,
     bearing: [i32; 3],
     facing: Dir,
     chunk: impl Fn([i32; 3]) -> Reach,
@@ -177,7 +179,7 @@ pub fn gather_loaded(
     let hand = |n: i32, skip: &dyn Fn([i32; 3]) -> bool| -> Result<Gathered, Refused> {
         let anchor = along(n);
         let steadies = Steadies::Clock { facing, anchor };
-        gather_from_loaded(anchor, bearing, steadies, skip, &chunk, &at)
+        gather_from_loaded(rules, anchor, bearing, steadies, skip, &chunk, &at)
     };
     let (hour, _) = hand(1, &|p| p == bearing)?;
     if hour.is_empty() {

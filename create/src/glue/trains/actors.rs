@@ -8,6 +8,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::glue::config;
 use crate::glue::contraptions::{actors, colliders, contacts, footing, rejoin};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -384,7 +385,7 @@ fn run_over(
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
     let mut now_touching = Vec::new();
     let mut now_grounded = HashMap::new();
-    if speed > 0.35 {
+    if speed > 0.35 && config::rules().trains_cause_damage {
         let (blocks, cars, name) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
             Some((t.cars.get(car).cloned()?, t.cars.len(), t.name.clone()))

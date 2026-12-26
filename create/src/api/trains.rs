@@ -1893,6 +1893,7 @@ mod tests {
         TrainOnTrack::new(
             id,
             create_engine::trains::Train {
+                pace: Default::default(),
                 points: Vec::new(),
                 bogeys: vec![Bogey::SMALL],
                 carriages: vec![CarriageShape {

@@ -7,6 +7,7 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::with_world;
 use super::item_use_overrides;
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockPart, ClientHost, HostSide, InteractionResult, PlayerRef, Registrar, UseItemOnEvent,
@@ -78,7 +79,8 @@ pub(super) fn use_crank(
     }
     // `if (!stack.is(AllItems.EXTENDO_GRIP.get())) player.causeFoodExhaustion(...)`.
     if held != Some("create:extendo_grip") && !items::creative(&*lv.host, player) {
-        player.add_exhaustion(lv.host, create_engine::parts::CRANK_RPM * 0.01);
+        let hunger = config::rules().crank_hunger_multiplier;
+        player.add_exhaustion(lv.host, create_engine::parts::CRANK_RPM * hunger);
     }
     // `HandCrankBlock.useItemOn`: turned on an empty stomach.
     if player.food(&*lv.host).is_some_and(|f| f.level == 0) {

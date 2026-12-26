@@ -364,8 +364,7 @@ isolated!(
                 dp.mode = Mode::Punch;
             }
             let (_, m) = d.tanks.get_mut(tank).unwrap();
-            m.tank
-                .fill_amount(Fluid::Water, 500, create_engine::tank::CAPACITY);
+            m.tank.fill_amount(Fluid::Water, 500, 8000);
             d.basin_fluids.insert(basin, lava);
         });
         let east = |p: [i32; 3]| [p[0] + 1, p[1], p[2]];

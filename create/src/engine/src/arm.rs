@@ -31,12 +31,9 @@ pub fn shown_name(key: &str) -> &str {
     }
 }
 
-/// `mechanicalArmRange`: points must lie closer than this to the arm.
-pub const RANGE: i32 = 5;
-
-/// Whether `a` is closer than [`RANGE`] to `b` (`BlockPos.closerThan`).
-pub fn in_range(a: [i32; 3], b: [i32; 3]) -> bool {
-    crate::pos::closer_than(a, b, RANGE)
+/// Whether `a` is closer than `range` (`mechanicalArmRange`) to `b` (`BlockPos.closerThan`).
+pub fn in_range(a: [i32; 3], b: [i32; 3], range: i32) -> bool {
+    crate::pos::closer_than(a, b, range)
 }
 /// `SmartBlockEntity`'s lazy tick rate: a lazy tick every 11 ticks (the counter runs 10 to 0).
 pub const LAZY_RATE: u8 = 10;
@@ -523,10 +520,10 @@ impl Arm {
 
     /// What a print gives an arm at `pos` of this one (`writeSafe`): its selection and its points,
     /// each once and in the range a player could pick it from.
-    pub fn printed(&self, pos: [i32; 3]) -> Arm {
+    pub fn printed(&self, pos: [i32; 3], range: i32) -> Arm {
         let mut seen = std::collections::HashSet::new();
         let mut kept = |points: &[Point]| -> Vec<Point> {
-            let near = points.iter().filter(|p| in_range(p.pos, pos));
+            let near = points.iter().filter(|p| in_range(p.pos, pos, range));
             near.filter(|p| seen.insert(p.pos)).copied().collect()
         };
         Arm {
@@ -845,8 +842,14 @@ impl Arm {
 
     /// The points an arm at `pos` may use (`ArmInteractionPointHandler.flushSettings`): closer
     /// than the range, inputs not deposit-only.
-    pub fn set_points(&mut self, pos: [i32; 3], inputs: Vec<Point>, outputs: Vec<Point>) {
-        let near = |p: &Point| in_range(p.pos, pos);
+    pub fn set_points(
+        &mut self,
+        pos: [i32; 3],
+        range: i32,
+        inputs: Vec<Point>,
+        outputs: Vec<Point>,
+    ) {
+        let near = |p: &Point| in_range(p.pos, pos, range);
         self.inputs = inputs
             .into_iter()
             .filter(|p| near(p) && !p.kind.deposit_only())
@@ -976,12 +979,18 @@ impl Arms {
     }
 
     /// New points for the arm at `pos` (the debug command, standing in for the arm item).
-    pub fn set_points(&mut self, pos: [i32; 3], inputs: Vec<Point>, outputs: Vec<Point>) {
+    pub fn set_points(
+        &mut self,
+        pos: [i32; 3],
+        range: i32,
+        inputs: Vec<Point>,
+        outputs: Vec<Point>,
+    ) {
         let Some(mut arm) = self.arms.remove(&pos) else {
             return;
         };
         self.unwatch(pos, &arm);
-        arm.set_points(pos, inputs, outputs);
+        arm.set_points(pos, range, inputs, outputs);
         self.arms.insert(pos, arm);
         self.watch_points(pos);
         self.wake(pos);
@@ -1583,7 +1592,7 @@ mod tests {
         assert_eq!(selected, [(point, false)]);
         assert!(!point.kind.reported());
         let mut machine = Arm::new(false);
-        machine.set_points([0; 3], vec![depot([-1, 0, 0])], vec![point]);
+        machine.set_points([0; 3], 5, vec![depot([-1, 0, 0])], vec![point]);
         assert!(
             machine.polls(),
             "a full addon output may free up before pickup"
@@ -1630,7 +1639,7 @@ mod tests {
     fn an_arm_carries_a_stack_from_input_to_output() {
         let pos = [0, 0, 0];
         let mut arm = Arm::new(false);
-        arm.set_points(pos, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
+        arm.set_points(pos, 5, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
         let mut w = Depots::default();
         w.stacks
             .insert([2, 0, 0], ("minecraft:iron_ingot".into(), 16));
@@ -1694,7 +1703,7 @@ mod tests {
         };
         let at_burner = |held: Stack| {
             let mut arm = Arm::new(false);
-            arm.set_points(pos, Vec::new(), vec![burner]);
+            arm.set_points(pos, 5, Vec::new(), vec![burner]);
             arm.phase = Phase::MoveToOutput;
             arm.index = 0;
             arm.progress = 1.0;
@@ -1729,7 +1738,7 @@ mod tests {
         let pos = [0, 0, 0];
         let mut arm = Arm::new(false);
         let inputs = vec![depot([1, 0, 0]), depot([0, 0, 1]), depot([-1, 0, 0])];
-        arm.set_points(pos, inputs, vec![depot([0, 0, -2])]);
+        arm.set_points(pos, 5, inputs, vec![depot([0, 0, -2])]);
         let mut w = Depots::default();
         for p in [[1, 0, 0], [0, 0, 1], [-1, 0, 0]] {
             w.stacks.insert(p, ("minecraft:dirt".into(), 1));
@@ -1750,6 +1759,7 @@ mod tests {
         arm.selection = Selection::PreferFirst;
         arm.set_points(
             pos,
+            5,
             vec![depot([1, 0, 0]), depot([2, 0, 0])],
             vec![depot([0, 0, -2])],
         );
@@ -1764,7 +1774,7 @@ mod tests {
     fn full_outputs_and_redstone_hold_it() {
         let pos = [0, 0, 0];
         let mut arm = Arm::new(false);
-        arm.set_points(pos, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
+        arm.set_points(pos, 5, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
         arm.progress = 1.0;
         let mut w = Depots::default();
         w.stacks.insert([2, 0, 0], ("minecraft:dirt".into(), 4));
@@ -1795,6 +1805,7 @@ mod tests {
         };
         arm.set_points(
             [0, 0, 0],
+            5,
             vec![depot([4, 3, 0]), depot([3, 3, 2]), funnel],
             vec![funnel, depot([5, 0, 0])],
         );
@@ -1810,12 +1821,14 @@ mod tests {
         let mut arm = Arm::new(false);
         arm.set_points(
             [lo, 0, lo],
+            5,
             vec![depot([hi, 0, hi])],
             vec![depot([hi, 0, hi])],
         );
         assert!(arm.inputs.is_empty() && arm.outputs.is_empty());
         arm.set_points(
             [hi, 0, hi],
+            5,
             vec![depot([lo, 0, lo])],
             vec![depot([lo, 0, lo])],
         );
@@ -1823,7 +1836,7 @@ mod tests {
         // Near the boundary a point still counts (9 + 9 = 18 < 25); one 5 away on an axis does not.
         let near = depot([hi - 3, 0, hi - 3]);
         let far = depot([hi - 5, 0, hi]);
-        arm.set_points([hi, 0, hi], vec![near, far], vec![near, far]);
+        arm.set_points([hi, 0, hi], 5, vec![near, far], vec![near, far]);
         assert_eq!(arm.inputs, [near]);
         assert_eq!(arm.outputs, [near]);
     }
@@ -1919,7 +1932,7 @@ mod tests {
         let mut arms = Arms::default();
         let pos = [0, 0, 0];
         arms.placed(pos, false);
-        arms.set_points(pos, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
+        arms.set_points(pos, 5, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
         let mut d = Depots::default();
         for _ in 0..20 {
             arms.tick(|_| 64.0, &mut d);
@@ -1944,7 +1957,7 @@ mod tests {
             kind: Kind::Millstone,
             facing: None,
         };
-        a2.set_points(pos, vec![mill], vec![depot([0, 0, -2])]);
+        a2.set_points(pos, 5, vec![mill], vec![depot([0, 0, -2])]);
         let mut empty = Depots::default();
         for _ in 0..20 {
             a2.tick(|_| 64.0, &mut empty);
@@ -2078,7 +2091,7 @@ mod tests {
         let pos = [3, 0, 2];
         let mut arms = Arms::default();
         arms.placed(pos, false);
-        arms.set_points(pos, vec![input], vec![output]);
+        arms.set_points(pos, 5, vec![input], vec![output]);
         arms.arms.get_mut(&pos).unwrap().progress = 1.0;
         let (mut taken, mut ran) = (Vec::new(), 0);
         for t in 0..1200 {
@@ -2209,7 +2222,7 @@ mod tests {
         let mut arms = Arms::default();
         arms.placed(pos, false);
         let (a, b) = (depot([2, 0, 0]), depot([2, 0, 2]));
-        arms.set_points(pos, vec![a, b], vec![depot([-2, 0, 0])]);
+        arms.set_points(pos, 5, vec![a, b], vec![depot([-2, 0, 0])]);
         arms.arms.get_mut(&pos).unwrap().last_input = 0;
         let mut d = Depots::default();
         d.stacks.insert(a.pos, ("iron".into(), 2));
@@ -2225,7 +2238,7 @@ mod tests {
         let (a, b) = ([0, 0, 0], [0, 0, 8]);
         for pos in [a, b] {
             arms.placed(pos, false);
-            arms.set_points(pos, vec![depot([2, 0, 4])], vec![depot([-2, 0, 4])]);
+            arms.set_points(pos, 5, vec![depot([2, 0, 4])], vec![depot([-2, 0, 4])]);
         }
         let mut d = Depots::default();
         for _ in 0..20 {
@@ -2307,7 +2320,7 @@ mod tests {
 
         let pos = [0, 0, 0];
         let mut arm = Arm::new(false);
-        arm.set_points(pos, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
+        arm.set_points(pos, 5, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
         arm.progress = 1.0;
         let mut world = FlakyInput {
             simulated: Some(("minecraft:dirt".into(), 2)),
@@ -2342,7 +2355,7 @@ mod tests {
         arm.outputs = vec![at([12, 64, 0]), at([10, 64, 3])];
         arm.selection = Selection::PreferFirst;
         arm.held = Some(("minecraft:diamond".into(), 64));
-        let printed = arm.printed([10, 64, 0]);
+        let printed = arm.printed([10, 64, 0], 5);
         assert_eq!(printed.inputs, [at([12, 64, 0])]);
         assert_eq!(printed.outputs, [at([10, 64, 3])]);
         assert_eq!(printed.selection, Selection::PreferFirst);

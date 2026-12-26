@@ -6,6 +6,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use super::belt::{belt_segment, handle_insertion};
 use super::info_at;
+use crate::glue::config;
 use crate::platform::HostBlockStates;
 use create_engine::Block;
 use create_engine::belt::Slope;
@@ -936,7 +937,7 @@ pub(super) fn tick_brass(lv: &mut ServerLevel<'_>, t: [i32; 3]) {
                 }
             }
         }
-        b.gathered(targets);
+        b.gathered(targets, config::rules().brass_tunnel_timer);
         save(&b);
         return;
     }

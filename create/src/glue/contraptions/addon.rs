@@ -899,6 +899,7 @@ mod tests {
                         column,
                         0,
                         blocks.clone(),
+                        384,
                     );
                     let held = create_engine::lifts::Held::Elevator(elevator);
                     lifts::land_removed(&mut lv, key, held, &written);

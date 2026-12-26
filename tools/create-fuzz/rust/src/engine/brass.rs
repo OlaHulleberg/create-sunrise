@@ -286,7 +286,7 @@ impl Run {
                     }
                 }
             }
-            b.gathered(targets);
+            b.gathered(targets, super::rules().brass_tunnel_timer);
             self.brass_save(t, &b);
             return;
         }

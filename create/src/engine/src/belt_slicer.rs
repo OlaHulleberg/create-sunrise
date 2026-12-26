@@ -2,7 +2,6 @@
 //! clicking client and by the server, which then changes the belt.
 
 use crate::belt::{Part, Segment};
-use crate::belt_connector::MAX_LENGTH;
 use crate::kinetics::{Axis, Dir};
 
 /// The clicked segment and where it is in its belt.
@@ -93,8 +92,13 @@ pub enum Past {
 }
 
 /// `BeltSlicer.useConnector` on `belt`, clicked at `hit` (from the block's centre).
-pub fn connector(belt: &Clicked, hit: [f64; 3], past: impl FnOnce() -> Past) -> Connector {
-    if belt.length == MAX_LENGTH {
+pub fn connector(
+    belt: &Clicked,
+    longest: i32,
+    hit: [f64; 3],
+    past: impl FnOnce() -> Past,
+) -> Connector {
+    if belt.length >= longest {
         return Connector::Fail;
     }
     if !belt.segment.hovering_end(hit) {
@@ -103,7 +107,7 @@ pub fn connector(belt: &Clicked, hit: [f64; 3], past: impl FnOnce() -> Past) -> 
     match past() {
         Past::Free => Connector::Extend,
         Past::Belt(other, length)
-            if belt.segment.compatible(&other) && length + belt.length <= MAX_LENGTH =>
+            if belt.segment.compatible(&other) && length + belt.length <= longest =>
         {
             Connector::Merge
         }
@@ -165,13 +169,13 @@ mod tests {
     fn a_connector_grows_or_joins_a_belt_at_its_end() {
         let end = at(Part::End, 4, 5);
         let other = at(Part::Start, 0, 0).segment;
-        assert_eq!(connector(&end, AHEAD, || Past::Free), Connector::Extend);
-        assert_eq!(connector(&end, BEHIND, || Past::Free), Connector::Pass);
-        assert_eq!(connector(&end, AHEAD, || Past::Other), Connector::Fail);
-        let join = |length| connector(&end, AHEAD, || Past::Belt(other, length));
+        assert_eq!(connector(&end, 20, AHEAD, || Past::Free), Connector::Extend);
+        assert_eq!(connector(&end, 20, BEHIND, || Past::Free), Connector::Pass);
+        assert_eq!(connector(&end, 20, AHEAD, || Past::Other), Connector::Fail);
+        let join = |length| connector(&end, 20, AHEAD, || Past::Belt(other, length));
         assert_eq!(join(15), Connector::Merge);
         assert_eq!(join(16), Connector::Fail);
-        let full = at(Part::Middle, 4, MAX_LENGTH);
-        assert_eq!(connector(&full, BEHIND, || Past::Free), Connector::Fail);
+        let full = at(Part::Middle, 4, 20);
+        assert_eq!(connector(&full, 20, BEHIND, || Past::Free), Connector::Fail);
     }
 }
