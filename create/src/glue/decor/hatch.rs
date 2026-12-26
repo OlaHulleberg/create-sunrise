@@ -97,6 +97,6 @@ impl HatchEntity {
             draw.translate([0.0, 0.0, -0.15]);
         }
         draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
-        draw.keep();
+        event.keep();
     }
 }

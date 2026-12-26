@@ -989,7 +989,7 @@ impl BlockEntityPart for FilterPart {
                 crate::glue::logistics::client::draw_posed_item(event.draw, host, &stack, &pose);
             }
         }
-        event.draw.keep();
+        event.keep();
     }
 }
 

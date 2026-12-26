@@ -2854,6 +2854,10 @@ pub(super) fn draw_curves(
     track: [Option<BlockState>; 3],
     girders: [Option<BlockState>; 3],
 ) {
+    // `TrackVisual.relight`: each piece by the light where it lies. Under a spin that stands still
+    // a kept piece's light is read anew each frame.
+    draw.level_light();
+    draw.spin([0.0, 1.0, 0.0], [0.0; 3], 0.0, 0.0);
     for s in curves {
         let curve = s.curve();
         let mut pieces = if s.girder {
@@ -2880,6 +2884,7 @@ pub(super) fn draw_curves(
             });
         }
     }
+    draw.still();
 }
 
 /// `SignalRenderer`'s light, as the signal last showed it. Whether it has one.

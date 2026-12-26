@@ -35,7 +35,9 @@ pub(crate) fn millstone_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .iter()
         .flatten()
         .any(|(i, n)| *n >= stacks::limit(host, i));
-    tell_milling(lv, pos, input.as_deref().filter(|_| !outputs_full));
+    let milled = slots[0].as_ref().filter(|_| !outputs_full);
+    let milled = milled.map(|s| super::basin::shown_name(host, s));
+    tell_milling(lv, pos, milled.as_deref());
     let seed = lv.seed_at(pos);
     let done = recipes::with(|r| {
         let done = processing::tick_millstone(

@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Looks: moving structures, pipes, belts, packages, heads (#921, #925, #1155, #1163), in game on Dev `814d486`
+
+Screenshots of main and this branch from the same places, day and night. S: survival, 20 health, no damage resistance,
+creative only to build. C: looked at in creative or spectator. SP: single player; SRV: a server with a joined client.
+
+| On a moving structure | main | This branch | Seen |
+| --- | --- | --- | --- |
+| Casings, glass, panes, windows, tanks, vaults, roofs, crafters | each block shows its border | joined as they stand | S on a train and C on a bearing |
+| Mechanical crafters | no cog, arrow, belt, lid or items | all of them | C, SP and SRV |
+| Belt in andesite casing | brass | andesite | C, SP |
+| Placard; item hatch with a filter | drawn small, beside their place | as they stand | S, SP and SRV; hatch C, SP |
+| Blaze burner | no large smoke; faces its front on a clock's hands | smokes while it stands; looks at the player | S, SP and SRV |
+
+| Standing | main | This branch | Seen |
+| --- | --- | --- | --- |
+| Water and lava in glass pipes; coils of rope, hose and elevator pulleys | still | run | C, SP |
+| Basin and item drain filled by bucket | the level jumps | it rises | C, SP |
+| Curved track by a lamp, at night | one brightness | brighter by the lamp | S, SP |
+| Packages on chains; thrown by an ejector; on a saw | rigid; tiny; tiny | sway; full size; full size | S, SP and SRV (saw: C, ejector: S) |
+| Frogport letting a package go | no strings | strings; both packages arrive with their 5 ingots | S, SP and SRV |
+| Cart coupling on a slope | ends level | ends tilt with the carts; one of 4 couplings used | S, SP and SRV |
+| Sticker's head; button of contraption controls; belt of a crafter handing on | snaps; never moves; still | slides; presses in and comes back; runs | C; S; S, SP |
+| Items on belts; upright items on a drain; items in chutes and filter slots in the dark | no shadow; one direction; glow | shadow; face the camera; dark | C, SP |
+| Lit bulb of a factory gauge | flat | glows | S, SP and SRV |
+| Drill; packager and deployer up and down | extra half shaft; a quarter turn off | as in Create | C, SP |
+| Iron ingot with another model under a press | iron crumbs | crumbs of that model; 8 ingots make 8 sheets | S, SP and SRV |
+| Player heads the client hasn't loaded yet, on a server | default face on a table cloth | their own | C, SP and SRV |
+
+CPU time a frame in ms, best of six readings, with other programs running, so rough: a turning cage of about 900 joined
+blocks 1.21 before and 0.86 now (standing 0.56 and 0.60); 8 belts with items 1.73 and 1.70; curves 0.71 and 0.70; 72
+table cloths, half of them with heads, 0.72 and 1.09 in the first minute, while the skins may still come, then 0.72 and 0.74.
+
+`fmt`, `clippy -D warnings` and all tests pass: 2,175 + 9 doctests in `create/`, 2,381 + 1 in the engine, 80 in
+`tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`. The new tests were each seen to
+fail with their fix taken out. Only seen in pictures, without a test of their own: placard, hatch, curve light, ejector, saw,
+packager, deployer pole, controls button, gauge bulb, dark chutes.
+
+After the rebase on #1528 and #1531 to #1534 played again: doors (shut by #1532, their panels slide), clock, train, press,
+gauge, carts, frogport, ejector and placards in survival on both sides, the curve in survival in single player; crafters, belts
+and hatch in single player. The rest was played before it, the frame times too.
+
+Not played: joined brass tunnels on a structure and a spout's level (tests only), the crumbs of a millstone, crushing wheels
+and a saw, the sound of a door shutting, a curve on a server, train levers let go. Left out and in `API_GAPS.md`: the rocking of a
+coupling on a cart that was hit, casings joining encased blocks.
+
 ## Addon API: drawing blocks on moving structures (branch `feat/api-moving-draw-2`), in game on Dev `814d486`
 
 `create::api::contraptions::render::register_movement_renderer` draws an addon's block while it moves

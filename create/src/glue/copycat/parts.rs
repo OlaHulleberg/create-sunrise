@@ -813,7 +813,7 @@ fn draw_bars(
 /// A baked quad's corners and per-corner UVs (0 to 1) as `quad` takes them: corners starting
 /// where the next keeps u and the one after keeps v, and the UV rectangle in texels of 16, as
 /// `FaceSprite::quad_on` gives them.
-fn uv_rectangle(
+pub(in crate::glue) fn uv_rectangle(
     positions: &[[f32; 3]; 4],
     uvs: &[[f32; 2]; 4],
 ) -> Option<([[f32; 3]; 4], [f32; 4])> {

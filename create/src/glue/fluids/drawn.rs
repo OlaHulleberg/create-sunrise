@@ -4,16 +4,15 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use super::TANK;
-use super::client::fluid_box;
+use super::client::{fluid_box, only_tank, segments, segments_move};
 use crate::glue::logistics::names;
 use crate::platform::{ClientHost, Compound, ItemDisplayContext, Tag};
 use create_engine::drain::running_out;
 use create_engine::kinetics::Dir;
 use create_engine::spout::{FILLING_TIME, stream_radius};
-use create_engine::tank::{Codes, Fluid};
+use create_engine::tank::Fluid;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The key of a drain's stack in its block entity data: a list of its item, count, position,
 /// position a tick ago and way (`Dir` index), and while it is emptied the fluid's key and the
@@ -26,10 +25,13 @@ type Shown = (usize, [i32; 3]);
 thread_local! {
     /// What each drain's block entity last showed, by level and position.
     static SHOWN: RefCell<HashMap<Shown, Vec<Tag>>> = RefCell::new(HashMap::new());
+    /// The items seen on drains that lie flat: drawn once, they needn't be again.
+    static FLAT: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 pub(super) fn reset() {
     SHOWN.with_borrow_mut(HashMap::clear);
+    FLAT.with_borrow_mut(HashSet::clear);
 }
 
 pub(super) fn forget(dim: usize, pos: [i32; 3]) {
@@ -138,30 +140,33 @@ fn stream(nbt: &Compound) -> Option<(Fluid, i64)> {
     Some((Fluid::of_key(&fluid.to_string_lossy())?, *start))
 }
 
-/// Whether a drain's stack or stream moves this frame.
-pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
-    stream(entity.nbt()).is_some() || shown(entity).is_some_and(|(_, _, p, q, _)| p != q)
+/// Whether a drain's stack, fluid or stream moves this frame. A stack standing upright faces the
+/// camera.
+pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
+    stream(entity.nbt()).is_some()
+        || shown(entity)
+            .is_some_and(|(id, _, p, q, _)| p != q || !FLAT.with_borrow(|f| f.contains(&id)))
+        || segments_move(pos, only_tank(entity.nbt()).as_slice())
 }
 
 /// `ItemDrainRenderer.renderFluid`: the fluid in the drain's basin, from its block entity data.
-pub(super) fn draw_fluid(draw: &mut dyn crate::platform::BlockEntityDrawContext, nbt: &Compound) {
-    if let Some(Tag::IntArray(v)) = nbt.get(&TANK.into())
-        && let &[fluid, amount, capacity] = v.as_slice()
-        && let Some(fluid) = Codes::fluid(&super::fluid_keys(nbt, TANK), fluid)
-        && amount > 0
-        && capacity > 0
-    {
-        let level = (amount as f32 / capacity as f32).min(1.0);
+fn draw_fluid(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    pos: [i32; 3],
+    nbt: &Compound,
+) {
+    let now = draw.animation_time();
+    for (fluid, level) in segments(pos, 1, only_tank(nbt).as_slice(), now) {
         let (min, max) = (2.0 / 16.0, 14.0 / 16.0);
         let y = 5.0 / 16.0;
         let top = y + 7.0 / 16.0 * level;
-        fluid_box(draw, fluid, amount as u32, [min, y, min], [max, top, max]);
+        fluid_box(draw, fluid, 1, [min, y, min], [max, top, max]);
     }
 }
 
 /// `ItemDrainRenderer`: its fluid, the stream into it and the stack crossing it.
 pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    draw_fluid(&mut *event.draw, event.entity.nbt());
+    draw_fluid(&mut *event.draw, event.pos, event.entity.nbt());
     if let Some((fluid, start)) = stream(event.entity.nbt()) {
         let draw = &mut *event.draw;
         let gone = (draw.game_time() - start) as f32 + draw.partial();
@@ -182,6 +187,12 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     };
     let block = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
     let upright = crate::glue::logistics::upright(host, &item);
+    if !upright {
+        FLAT.with_borrow_mut(|f| f.insert(item));
+    }
+    let eye = host
+        .camera()
+        .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(event.pos[k])) as f32));
     let draw = &mut *event.draw;
     let t = draw.partial();
     let offset = prev + (position - prev) * t;
@@ -202,6 +213,18 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     }
     if from.axis() != create_engine::kinetics::Axis::Z {
         draw.rotate_about([0.0, 0.0, 1.0], -angle, [0.0; 3]);
+    }
+    if upright {
+        if let Some(eye) = eye {
+            let from_eye = [
+                0.5 + o[0] * along - eye[0],
+                0.5 - eye[1],
+                0.5 + o[2] * along - eye[2],
+            ];
+            let turn = create_engine::drain::facing_turn(from_eye, from.axis(), angle);
+            draw.rotate_about([0.0, 1.0, 0.0], turn, [0.0; 3]);
+        }
+        draw.translate([0.0, 0.0, -1.0 / 16.0]);
     }
     let copies = ((count as f32).log2() as u32) / 2;
     for _ in 0..=copies {

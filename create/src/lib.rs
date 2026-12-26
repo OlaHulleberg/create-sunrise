@@ -1364,6 +1364,7 @@ impl Hooks for Create {
         _event: &mut crate::platform::ClientSetupEvent,
     ) {
         glue::pipelines::bind_steam_jets(cx.render_assets());
+        glue::logistics::shadow::bind(cx.render_assets());
     }
 
     /// Refresh handles and models after a new resource generation is published.
@@ -1373,10 +1374,12 @@ impl Hooks for Create {
         _event: &mut crate::platform::ClientResourcesReloadedEvent,
     ) {
         glue::models::forget();
+        glue::contraptions::joined::forget();
         glue::stock::shop::resources_reloaded();
         glue::processing::client::resources_reloaded();
         glue::schematics::forget_models();
         glue::pipelines::bind_steam_jets(cx.render_assets());
+        glue::logistics::shadow::bind(cx.render_assets());
     }
 }
 

@@ -156,6 +156,21 @@ pub fn rotation_offset(block: Block, axis: Axis, pos: [i32; 3]) -> f32 {
         }
 }
 
+/// How far a pulley's coil has run over its scrolling texture (as tall as two of its own) with
+/// `offset` blocks of rope out (`AbstractPulleyVisual.animate`; an elevator's twice as fast,
+/// `ElevatorPulleyVisual.animateCoil`).
+pub fn coil_scroll(offset: f32, elevator: bool) -> f32 {
+    let speed = if elevator { 2.0 } else { 1.0 };
+    (-offset * speed).rem_euclid(1.0) / 2.0
+}
+
+/// How far along its texture the belt between two crafters is while the one behind puts out
+/// (`MechanicalCrafterRenderer.renderFast`): one of four frames, by the crafter's speed.
+pub fn crafter_belt_frame(rpm: f32, ticks: f64) -> f32 {
+    let frame = f64::from(crate::crafter::count_down_speed(rpm)) / 128.0 * ticks;
+    (frame as i64).rem_euclid(4) as f32 / 4.0
+}
+
 /// The parts block `block` draws at `pos`, turning at `speeds` (the entity's, and a sequenced
 /// gearshift's output face's).
 pub fn draws(block: Block, s: &StateInfo, pos: [i32; 3], speeds: [f32; 2]) -> Vec<Draw> {
@@ -377,7 +392,7 @@ pub fn draws_from_source(
             })
             .unwrap_or_default(),
         // AbstractPulleyRenderer, ElevatorPulleyRenderer: a shaft through the pulley and the
-        // coil, still (Create scrolls its texture as the rope runs).
+        // coil, whose texture runs with the rope (`coil_scroll`).
         Block::RopePulley => s
             .axis
             .map(|a| {
@@ -498,21 +513,10 @@ pub fn draws_from_source(
                 vec![own(a, Model::Shaft(a))]
             })
             .unwrap_or_default(),
-        // DrillRenderer: the shaft half behind, the head turning with it in front.
+        // DrillRenderer: only the head, offset like a shaft in its place.
         Block::MechanicalDrill => s
             .facing
-            .map(|f| {
-                vec![
-                    half(0, f.opposite(), speeds[0]),
-                    Draw {
-                        slot: 1,
-                        model: Model::DrillHead(f),
-                        axis: f.axis(),
-                        rpm: speeds[0],
-                        phase: 0.0,
-                    },
-                ]
-            })
+            .map(|f| vec![own(f.axis(), Model::DrillHead(f))])
             .unwrap_or_default(),
         // GaugeRenderer (a ShaftRenderer): Create's shaft on its axis, then each shown face's
         // head (slots 1, 2) and dial at rest (slots 3, 4).
@@ -551,8 +555,8 @@ pub fn draws_from_source(
             })
             .unwrap_or_default(),
         // HosePulleyRenderer (AbstractPulleyRenderer): the shaft through it on its axis
-        // (`getShaftAxis`: the facing turned clockwise) and the coil, still (Create scrolls its
-        // texture instead).
+        // (`getShaftAxis`: the facing turned clockwise) and the coil, whose texture runs with
+        // the hose (`coil_scroll`).
         Block::HosePulley => s
             .facing
             .map(|f| {
@@ -736,6 +740,41 @@ pub const SLOTS: u8 = 8;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pulleys_texture_runs_with_its_rope() {
+        assert_eq!(coil_scroll(0.0, false), 0.0);
+        assert_eq!(coil_scroll(2.25, false), 0.375);
+        assert_eq!(coil_scroll(2.25, true), 0.25);
+    }
+
+    #[test]
+    fn a_crafters_belt_steps_through_four_frames() {
+        assert_eq!(crafter_belt_frame(0.0, 100.0), 0.0);
+        let at = |t| crafter_belt_frame(-64.0, t);
+        assert_eq!(
+            [0.0, 1.9, 2.0, 6.0, 8.0].map(at),
+            [0.0, 0.0, 0.25, 0.75, 0.0]
+        );
+    }
+
+    /// Create's drill shows only its head, turned with the shafts beside it.
+    #[test]
+    fn a_drill_is_its_head_alone_in_step_with_its_neighbours() {
+        let s = StateInfo {
+            facing: Some(Dir::North),
+            ..StateInfo::default()
+        };
+        for x in [0, 1] {
+            let d = draws(Block::MechanicalDrill, &s, [x, 0, 0], [32.0, 0.0]);
+            assert_eq!(d.len(), 1);
+            assert_eq!(d[0].model, Model::DrillHead(Dir::North));
+            assert_eq!(
+                d[0].phase,
+                rotation_offset(Block::Shaft, Axis::Z, [x, 0, 0])
+            );
+        }
+    }
 
     #[test]
     fn messages_round_trip_and_split_at_the_size_limit() {

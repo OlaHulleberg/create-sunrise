@@ -11,7 +11,6 @@ use create_engine::crafter::Stack;
 const ID: &str = "id";
 const COUNT: &str = "count";
 const COMPONENTS: &str = "components";
-const PROFILE: &str = "minecraft:profile";
 
 /// `stack` as a grid cell keeps it; None when its count doesn't fit a cell or its item NBT
 /// can't be written (then a stack with components can't be kept whole, and stays out).
@@ -176,21 +175,6 @@ pub fn shown_grid(host: &dyn Host, tag: Option<&Tag>) -> Vec<((i32, i32), ItemSt
         .collect()
 }
 
-/// Whether a crafter's shown tag (`N`, and `G`'s cells) holds a stack with a player profile
-/// (`minecraft:profile`), whose skin the game may fetch after it is first drawn.
-pub fn shows_profile(shown: &Compound) -> bool {
-    let has = |item: Option<&Tag>| {
-        matches!(item, Some(Tag::Compound(i)) if matches!(
-            i.get(&COMPONENTS.into()),
-            Some(Tag::Compound(c)) if c.contains_key(&PROFILE.into())
-        ))
-    };
-    has(shown.get(&"N".into()))
-        || matches!(shown.get(&"G".into()), Some(Tag::List(cells)) if cells.iter().any(
-            |t| matches!(t, Tag::Compound(e) if has(e.get(&"item".into())))
-        ))
-}
-
 /// `copy_from`: what `source` itself holds laid over `result` (`result.applyComponents(source
 /// .getComponents())` in Jetpack's `CopyComponentsMechanicalCraftingRecipe`): each component
 /// value of the source's own replaces the result's of the same key, whole (a compound is not
@@ -321,39 +305,6 @@ mod tests {
             shown_stack(&h, Some(&bad), Some(&id)),
             Some(stack(&h, "minecraft:diamond_sword", 1))
         );
-    }
-
-    #[test]
-    fn a_shown_head_with_a_profile_is_told_apart() {
-        let item = |components: Compound| {
-            Tag::Compound(Compound::from([
-                ("id".into(), Tag::String("minecraft:player_head".into())),
-                ("components".into(), Tag::Compound(components)),
-            ]))
-        };
-        let profile = Compound::from([(
-            "minecraft:profile".into(),
-            Tag::Compound(Compound::from([(
-                "name".into(),
-                Tag::String("Notch".into()),
-            )])),
-        )]);
-        let named = Compound::from([("minecraft:custom_name".into(), Tag::String("Head".into()))]);
-        assert!(shows_profile(&Compound::from([(
-            "N".into(),
-            item(profile.clone())
-        )])));
-        assert!(!shows_profile(&Compound::from([("N".into(), item(named))])));
-        let cell = Tag::Compound(Compound::from([
-            ("x".into(), Tag::Int(0)),
-            ("y".into(), Tag::Int(0)),
-            ("item".into(), item(profile)),
-        ]));
-        assert!(shows_profile(&Compound::from([(
-            "G".into(),
-            Tag::List(vec![cell])
-        )])));
-        assert!(!shows_profile(&Compound::new()));
     }
 
     /// A stack whose item NBT can be held but not written as bytes: a name past the 65,535

@@ -228,6 +228,10 @@ pub const HOSE: &str = "Hose";
 pub struct Fluids;
 
 impl Subsystem for Fluids {
+    fn draws_itself(&self, _block: Block, part: &create_engine::client::Draw) -> bool {
+        matches!(part.model, create_engine::client::Model::HoseCoil(_))
+    }
+
     fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {
         handler::relearn();
         clicks::forget_told();

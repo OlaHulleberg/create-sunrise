@@ -6203,7 +6203,12 @@ fn predict_mounted(
         crate::glue::items::sneaking(&*host, player),
         click.stack.is_none(),
     )
-    .map(crate::glue::click_result)
+    .map(|r| {
+        if !roller && (!on_slot || crate::glue::items::sneaking(&*host, player)) {
+            super::actor_draw::press_placed(click.pos);
+        }
+        crate::glue::click_result(r)
+    })
 }
 
 /// `MountedPart`'s click on the server.

@@ -106,6 +106,14 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     });
 }
 
+/// A riding crafter's joined inputs, as a client is told them.
+pub(in crate::glue) fn crafter_input_shown(carried: &Compound) -> Option<crafter_input::Input> {
+    match carried.get(&INPUT.into()) {
+        Some(Tag::IntArray(v)) => crafter_input_from(v.as_slice(), Transform::NONE),
+        _ => None,
+    }
+}
+
 /// A crafter's joined inputs as [`carry_out`] wrote them, turned with the structure: whether it
 /// controls its group, then each crafter's offset as three ints. A record with ints left over,
 /// or an offset the turn overflows, is no record.

@@ -25,6 +25,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::actors::{self, Carried, Kind};
 use create_engine::burner::RidingHead;
+use create_engine::chase::LinearChase;
 use create_engine::elevator::ControlsAnim;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
@@ -307,17 +308,22 @@ pub fn actor_parts(draw: &mut dyn Parts, block: Block, info: &StateInfo, d: &Doi
             d.lit,
             d.reach,
         ),
-        Block::ContraptionControls => draw_controls(draw, facing, d.off),
+        Block::ContraptionControls => draw_controls(draw, facing, d.off, 0.0),
         Block::Controls => draw_train_controls(draw, facing, d.levers),
         _ => {}
     }
 }
 
-/// `ContraptionControlsRenderer`: the button at rest and the indicator, its half turn while the
+/// `ContraptionControlsRenderer`: the button, pressed in by `button`, and the indicator, its half turn while the
 /// controls are off.
-fn draw_controls(draw: &mut dyn Parts, facing: Dir, off: bool) {
+fn draw_controls(draw: &mut dyn Parts, facing: Dir, off: bool, button: f32) {
     let back = dir_name(facing.opposite());
+    // `buttonMovementAxis`, by `-1/24` of the press.
+    let axis = create_engine::filter_box::button_axis(facing);
+    draw.push();
+    draw.translate(axis.map(|v| v * -button / 24.0));
     draw.part("part_contraption_controls_button", back);
+    draw.pop();
     let indicator = if off {
         "part_contraption_controls_indicator_4"
     } else {
@@ -578,14 +584,54 @@ fn interface_timer(nbt: &Compound, game_time: i64) -> Option<(i32, i32, f32)> {
 
 /// Whether the placed block draws something that moves each frame: an interface while its timer
 /// runs.
-pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) -> bool {
-    matches!(
-        block,
-        Block::PortableStorageInterface | Block::PortableFluidInterface
-    ) && matches!(
-        super::super::kinetics::synced(entity.nbt(), PSI),
-        Some(Tag::Compound(c)) if matches!(c.get(&"Timer".into()), Some(Tag::Int(t)) if *t > 0)
-    )
+pub fn animated(
+    block: Block,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityDataView<'_>,
+) -> bool {
+    match block {
+        Block::PortableStorageInterface | Block::PortableFluidInterface => matches!(
+            super::super::kinetics::synced(entity.nbt(), PSI),
+            Some(Tag::Compound(c)) if matches!(c.get(&"Timer".into()), Some(Tag::Int(t)) if *t > 0)
+        ),
+        Block::ContraptionControls => PRESSED.with_borrow(|p| p.contains_key(&pos)),
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// Stickers' pistons (`StickerBlockEntity.piston`) by the position their draw is given.
+    static PISTONS: RefCell<HashMap<[i32; 3], LinearChase>> = RefCell::new(HashMap::new());
+    /// Contraption controls this client pressed (`ContraptionControlsBlockEntity.pressButton`), and
+    /// since when they have been drawn so.
+    static PRESSED: RefCell<HashMap<[i32; 3], Option<f64>>> = RefCell::new(HashMap::new());
+}
+
+/// The player pressed the contraption controls at `pos`.
+pub(super) fn press_placed(pos: [i32; 3]) {
+    PRESSED.with_borrow_mut(|p| p.insert(pos, None));
+}
+
+/// How far the button of the controls at `pos` is in at animation time `now` (its chase at 0.125
+/// back to rest).
+pub(crate) fn placed_button(pos: [i32; 3], now: f64) -> f32 {
+    PRESSED.with_borrow_mut(|p| {
+        let Some(since) = p.get_mut(&pos) else {
+            return 0.0;
+        };
+        let ticks = now - *since.get_or_insert(now);
+        let button = 0.875f64.powf(ticks.max(0.0)) as f32;
+        if button < 1.0 / 512.0 {
+            p.remove(&pos);
+            return 0.0;
+        }
+        button
+    })
+}
+
+pub(super) fn reset_placed() {
+    PISTONS.with_borrow_mut(HashMap::clear);
+    PRESSED.with_borrow_mut(HashMap::clear);
 }
 
 /// The part drawing placed actors' parts, on Create's kept block entity type.
@@ -636,12 +682,18 @@ impl PlacedActors {
                 let reach = p * p * distance / 2.0;
                 draw_interface(&mut Drawing(draw), fluid, facing, lit, reach);
             }
-            // StickerRenderer: the head out a quarter block while extended (its piston's
-            // `LerpedFloat` at its end: the head is drawn where its state has it).
+            // StickerRenderer: the head a quarter block out, by its piston's value squared.
             Block::Sticker => {
                 let text = host.block_state_string(event.state).unwrap_or_default();
                 let extended = states::split(&text).1.contains(&("extended", "true"));
-                let out = if extended { 0.25 } else { 0.0 };
+                let target = if extended { 1.0 } else { 0.0 };
+                let now = draw.animation_time();
+                let piston = PISTONS.with_borrow_mut(|p| {
+                    p.entry(event.pos)
+                        .or_insert_with(|| LinearChase::starting_at(target, 0.4))
+                        .at(target, now)
+                });
+                let out = piston * piston * 4.0 / 16.0;
                 let vertical = match facing {
                     Dir::Up => -90.0,
                     Dir::Down => 90.0,
@@ -654,14 +706,15 @@ impl PlacedActors {
                 Drawing(draw).part("part_sticker_head", "up");
                 draw.pop();
             }
-            // ContraptionControlsRenderer: the button at rest and the indicator, its half turn
-            // while the controls are off.
+            // ContraptionControlsRenderer: the button and the indicator, its half turn while the
+            // controls are off.
             Block::ContraptionControls => {
                 let off = matches!(
                     super::super::kinetics::synced(event.entity.nbt(), CONTROLS_OFF),
                     Some(Tag::Byte(1))
                 );
-                draw_controls(&mut Drawing(draw), facing, off);
+                let button = placed_button(event.pos, draw.animation_time());
+                draw_controls(&mut Drawing(draw), facing, off, button);
             }
             Block::GantryCarriage => {
                 let rpm = super::super::kinetics::speeds_of(event.entity.nbt())[0];
@@ -989,8 +1042,25 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
+    /// The centre of block `local` in the world.
+    pub fn centre(&self, local: [i32; 3]) -> [f64; 3] {
+        let at = local.map(|v| f64::from(v) + 0.5);
+        let from_anchor = |at: [f64; 3]| std::array::from_fn(|i| f64::from(self.anchor[i]) + at[i]);
+        match self.motion {
+            Motion::Glide { shift, .. } => {
+                from_anchor(std::array::from_fn(|i| at[i] + f64::from(shift[i])))
+            }
+            Motion::Turn { axis, angle, .. } => {
+                let turned = actors::turn_vec(at.map(|v| v - 0.5), axis, f64::from(angle));
+                from_anchor(turned.map(|v| v + 0.5))
+            }
+            Motion::Carriage { frame, .. } => frame.to_world(at),
+            Motion::Cart { pose, .. } => pose.to_world(at),
+        }
+    }
+
     /// `reverseRotation` of the way from block `local` to `to`, in the world.
-    fn way_to(&self, local: [i32; 3], to: [f64; 3]) -> [f64; 3] {
+    pub fn way_to(&self, local: [i32; 3], to: [f64; 3]) -> [f64; 3] {
         let at = local.map(|v| f64::from(v) + 0.5);
         let from =
             |at: [f64; 3]| std::array::from_fn(|i| to[i] - f64::from(self.anchor[i]) - at[i]);
@@ -1170,48 +1240,51 @@ fn roll(frame: &Frame<'_>, local: [i32; 3], rate: f32) -> f32 {
     })
 }
 
-/// `BlazeBurnerMovementBehaviour`'s `headAngle` for the burner at `local`, and whether it wears
-/// the train hat (`shouldRenderHat`): it has train controls before it (`controlled`) on a train
-/// with a schedule. It looks along the way it goes then, else at the player.
-pub fn burner_head(
-    host: &dyn crate::platform::ClientHost,
-    frame: &Frame<'_>,
-    local: [i32; 3],
-    controlled: impl Fn([i32; 2]) -> bool,
-) -> (f32, bool) {
-    let carriage = match frame.motion {
-        Motion::Carriage {
-            frame: f,
-            per_tick,
-            scheduled: true,
-            ..
-        } if controlled(f.heading) => {
-            let from = f.to_local(f.pivot);
-            let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + per_tick[i]));
-            let motion = std::array::from_fn(|i| to[i] - from[i]);
-            Some(create_engine::burner::conductor_angle(motion, f.heading))
-        }
-        _ => None,
+/// The way a blaze burner's head looks as the train's conductor (`shouldRenderHat`): it has train
+/// controls before it (`controlled`) on a train with a schedule. The angle along the way the train
+/// goes, if it does.
+pub fn conductor(frame: &Frame<'_>, controlled: impl Fn([i32; 2]) -> bool) -> Option<Option<f32>> {
+    let Motion::Carriage {
+        frame: f,
+        per_tick,
+        scheduled: true,
+        ..
+    } = frame.motion
+    else {
+        return None;
     };
-    let ahead = carriage.flatten();
-    let target = ahead.unwrap_or_else(|| {
-        crate::glue::processing::burner_draw::watched(host).map_or(0.0, |p| {
-            create_engine::burner::player_angle(frame.way_to(local, p))
-        })
-    });
-    let tick = frame.now.floor() as i64;
+    if !controlled(f.heading) {
+        return None;
+    }
+    let from = f.to_local(f.pivot);
+    let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + per_tick[i]));
+    let motion = std::array::from_fn(|i| to[i] - from[i]);
+    Some(create_engine::burner::conductor_angle(motion, f.heading))
+}
+
+/// `BlazeBurnerMovementBehaviour.getHeadAngle` of the burner `of` at tick and partial tick `now`,
+/// and whether it wears the train hat: a [`conductor`] looks along the way it goes, else it looks
+/// at the player, who is `watched` from it.
+pub fn burner_head(
+    of: RollKey,
+    (tick, partial): (i64, f32),
+    conductor: Option<Option<f32>>,
+    watched: Option<[f64; 3]>,
+) -> (f32, bool) {
+    let ahead = conductor.flatten();
+    let target = ahead.unwrap_or_else(|| watched.map_or(0.0, create_engine::burner::player_angle));
     let angle = HEADS.with_borrow_mut(|h| {
         let (head, at) = h
-            .entry((frame.key, local))
+            .entry(of)
             .or_insert_with(|| (RidingHead::new(target), tick));
         // One out of view for long has turned all the way.
         for _ in 0..(tick - *at).min(80) {
             head.tick(target, ahead.is_some());
         }
         *at = tick;
-        head.last + (head.angle - head.last) * frame.partial
+        head.last + (head.angle - head.last) * partial
     });
-    (angle, carriage.is_some())
+    (angle, conductor.is_some())
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -1518,16 +1591,14 @@ fn draw_moving_train_controls(
     };
     let levers = LEVERS.with_borrow_mut(|l| {
         let e = l.entry((frame.key, local)).or_insert(([0.0; 3], frame.now));
-        // `Chaser.EXP` at 0.2 each tick; a hand let go drops the speed and steering at once
-        // (`chase(0, 0, ..)`).
+        // `Chaser.EXP` at 0.2 each tick; a hand let go leaves the speed and steering where they
+        // are (`chase(0, 0, ..)`) and only folds the levers away.
         let k = 1.0 - 0.8f64.powf((frame.now - e.1).max(0.0));
         e.1 = frame.now;
         for (i, (lever, aim)) in e.0.iter_mut().zip(target).enumerate() {
-            *lever = if held.is_none() && i > 0 {
-                0.0
-            } else {
-                *lever + (aim - *lever) * k as f32
-            };
+            if held.is_some() || i == 0 {
+                *lever += (aim - *lever) * k as f32;
+            }
         }
         e.0
     });

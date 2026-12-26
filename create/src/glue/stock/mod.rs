@@ -706,6 +706,15 @@ fn link_power(lv: &ServerLevel<'_>, pos: [i32; 3]) -> i32 {
 pub struct Stock;
 
 impl Subsystem for Stock {
+    /// The factory gauges' lit bulbs.
+    fn submit_custom_geometry(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+    ) {
+        gauge_client::submit_custom_geometry(host, event);
+    }
+
     /// A table cloth's corners, tag and goods (`TableClothRenderer`) and a factory gauge's panels.
     fn draw_carried(
         &self,
@@ -715,7 +724,7 @@ impl Subsystem for Stock {
     ) -> bool {
         if shop::is_cloth(block) {
             crate::glue::decor::cloth::ClothDraw.submit(host, event);
-            shop::ClothEntity.submit(host, event);
+            return shop::ClothEntity.submit(host, event);
         } else if block == Block::FactoryGauge {
             gauge_client::GaugeDraw.submit(host, event);
         }

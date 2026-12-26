@@ -30,6 +30,7 @@ pub mod equipment;
 pub mod fluids;
 pub mod gauges;
 pub mod goggles;
+mod heads;
 pub mod interaction;
 pub mod items;
 pub(crate) mod journal;
@@ -54,6 +55,7 @@ pub mod pipelines;
 pub mod processing;
 pub mod redstone;
 pub mod schematics;
+mod scrolled;
 pub mod sequencer;
 pub mod server;
 pub mod sources;
@@ -467,9 +469,22 @@ pub struct Riding<'a> {
     pub at: [i32; 3],
     /// The block at a place.
     pub block: &'a dyn Fn([i32; 3]) -> Option<crate::platform::BlockState>,
+    /// Its centre in the world as it is drawn.
+    pub centre: Option<[f64; 3]>,
+    /// The way from its centre to the camera, in its structure's turn.
+    pub camera: Option<[f64; 3]>,
 }
 
 impl<'a> Submit<'a> {
+    /// Keeps what is drawn until its data changes, but not while a head in it may get its skin.
+    pub fn keep(&mut self) {
+        if self.riding.is_some()
+            || !heads::waits(self.pos, self.entity.nbt(), std::time::Instant::now())
+        {
+            self.draw.keep();
+        }
+    }
+
     /// Its position in its own level: the world, or the structure it rides.
     pub fn at(&self) -> [i32; 3] {
         self.riding.map_or(self.pos, |r| r.at)
@@ -745,7 +760,9 @@ pub fn client_reset(host: &mut dyn ClientHost) {
     schematics::leave(host);
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);
     models::forget();
+    contraptions::joined::forget();
     nearby::client_reset();
+    heads::client_reset();
     for s in SUBSYSTEMS {
         s.client_reset();
     }

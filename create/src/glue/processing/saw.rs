@@ -781,7 +781,10 @@ fn show_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             ("S".into(), Tag::Long(lv.game_time())),
         ]);
         if let Some(cut) = &s.cut {
-            shown.insert(CUT.into(), Tag::String(items::base(cut).into()));
+            shown.insert(
+                CUT.into(),
+                Tag::String(super::basin::shown(cut).as_ref().into()),
+            );
             shown.insert(CUT_AT.into(), Tag::IntArray(pos.to_vec()));
         }
         Tag::Compound(shown)

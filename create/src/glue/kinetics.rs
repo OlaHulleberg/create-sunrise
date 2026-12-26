@@ -2014,7 +2014,7 @@ impl KineticEntity {
                 .iter()
                 .any(|s| s.animated(block, event.pos, event.entity))
         {
-            event.draw.keep();
+            event.keep();
         }
     }
 }

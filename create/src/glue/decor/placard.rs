@@ -97,7 +97,7 @@ impl PlacardEntity {
         draw.translate([0.0, 0.0, 4.5 / 16.0]);
         draw.scale([scale; 3]);
         draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
-        draw.keep();
+        event.keep();
     }
 }
 

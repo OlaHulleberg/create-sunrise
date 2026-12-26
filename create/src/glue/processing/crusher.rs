@@ -78,10 +78,11 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some((audible, speed, input, entity)) = with_world(|w| {
         w.dims[dim].crushers.get(&pos).map(|(c, speed)| {
-            let input = c
-                .entity
-                .is_none()
-                .then(|| c.slots.first().map(|s| items::base(&s.0).to_owned()));
+            let input = c.entity.is_none().then(|| {
+                c.slots
+                    .first()
+                    .map(|s| super::basin::shown(&s.0).into_owned())
+            });
             (c.audible(), *speed, input.flatten(), c.entity)
         })
     })
@@ -1096,6 +1097,11 @@ mod tests {
                     assert_eq!(
                         told(gravel(), None),
                         Some(Tag::String("minecraft:gravel".into()))
+                    );
+                    let whole = vec![("minecraft:gravel#0a00".to_owned(), 3)];
+                    assert_eq!(
+                        told(whole, None),
+                        Some(Tag::String("minecraft:gravel#0a00".into()))
                     );
                     assert_eq!(told(gravel(), Some(7)), None);
                     assert!(told(gravel(), None).is_some());
