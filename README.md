@@ -52,6 +52,7 @@ Every subsystem of Create is ported to the mod API. Highlights:
 - **Equipment.** Wrench, goggles, backtank and diving gear, potato cannon, extendo grip, toolboxes, worldshaper.
 - **Schematics.** Schematic tools, the schematic table and schematicannon.
 - **Advancements.** Create's advancement tree, awarded where Create awards them.
+- **Commands.** `/create`, or `/c`: find, reach or remove trains, clone and glue areas, couple carts, and more.
 
 Some things need API that the game doesn't have yet, so they are left out for now. Examples: a thrown
 package as Create's own entity, potato cannon shots seen from far away, and culling between different glass kinds.

@@ -42,6 +42,19 @@ fn every_command_there_is_to_type_does_something() {
     });
 }
 
+/// `requires(cs -> cs.hasPermission(..))` of `AllCommands` and its commands.
+#[test]
+fn only_highlight_is_for_everyone() {
+    let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+    let mut commands = Vec::new();
+    Commands.register_commands(&mut s, &mut commands);
+    assert_eq!(commands.len(), 2 * (USAGES.len() + 2 * UTILITIES.len()));
+    for c in commands {
+        let everyone = c.usage.split(' ').nth(1) == Some("highlight");
+        assert_eq!(c.level, if everyone { 0 } else { 2 }, "{}", c.usage);
+    }
+}
+
 #[test]
 fn a_removed_train_lets_its_riders_off_and_is_gone_for_good() {
     use crate::api::contraptions as api;
@@ -83,7 +96,9 @@ fn a_removed_train_lets_its_riders_off_and_is_gone_for_good() {
                     "create train remove",
                     vec![("train", CommandArgumentValue::String(uuid))],
                 );
+                crate::glue::trains::take_railway_unsaved();
                 assert_eq!(run(&mut s, &remove), Some(Ok(1)));
+                assert!(crate::glue::trains::take_railway_unsaved(), "it is saved");
                 assert_eq!(player.vehicle(&s), None);
                 assert!(riding::riders_of(id).is_empty());
                 assert_eq!((key(id), key(other)), (None, Some(0xB2)));

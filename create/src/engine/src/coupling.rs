@@ -133,6 +133,10 @@ impl Couplings {
         contraption: bool,
         loaded: impl Fn(u128) -> bool,
     ) -> Result<(), Refused> {
+        // `/create coupling add` can name one cart twice; Create couples it to itself.
+        if a == b {
+            return Err(Refused::NoLoops);
+        }
         let mut distance = distance as i32;
         if distance < 2 {
             if contraption {
@@ -1041,6 +1045,21 @@ mod tests {
             Err(Refused::TwoCouplingsMax)
         );
         assert_eq!(c.pairs(), vec![(1, 2, 2.0), (2, 3, 3.0)]);
+    }
+
+    #[test]
+    fn a_cart_is_not_coupled_to_itself() {
+        let mut c = Couplings::default();
+        let loaded = |_| true;
+        c.try_couple(1, 2, 3.0, false, loaded).unwrap();
+        let before = c.clone();
+        for cart in [1, 2, 3] {
+            assert_eq!(
+                c.try_couple(cart, cart, 0.0, false, loaded),
+                Err(Refused::NoLoops)
+            );
+        }
+        assert!(c == before);
     }
 
     #[test]

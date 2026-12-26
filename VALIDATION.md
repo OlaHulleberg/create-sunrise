@@ -33,8 +33,12 @@ it; made again on `05a4f32f`, couplings, an opened package and the structure on 
   refused as an unknown command is. As operator all of them run.
 - **Suggestions** were looked at in the chat for `/create`, `util`, `coupling`, `clone`, `train`, `highlight` and the angle's modes.
 
-Each new test was seen failing with the code it is for taken out. Not played: another mod's seats or trains, a machine that loses power, more than two
-clients, a train with several carriages removed by two players at once.
+A second agent played it too, on a server with two joined clients and in single player: rights at every operator level match Create's; trains removed with an open
+barrel, with two riders on the way, in a tunnel, over a gorge, unloaded with a villager, and by four commands at once; 32,768 blocks cloned in 0.66 s. A cart coupled
+to itself by `coupling add` lost its other coupling; that is refused now (single player).
+
+Each new test was seen failing with the code it is for taken out. Not played: another mod's seats or trains, more than two clients, an unloaded train in the
+Nether removed.
 
 ## An addon's items on moving structures (the review of #1518), in game on Dev `814d486`
 

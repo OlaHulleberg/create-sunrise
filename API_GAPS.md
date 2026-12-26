@@ -540,7 +540,7 @@ API, and remove it once the API has it and the port uses it.
   that takes one word, so they work and are suggested, but a wrong word there is refused as an argument and the syntax shown names the
   argument. Capitals in literal words would do. Create uses:
   [`CouplingCommand.java:158`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/command/CouplingCommand.java#L158).
-  Not asked for yet.
+  sunrise-org/sunrise#4585
 
 ## Client
 
