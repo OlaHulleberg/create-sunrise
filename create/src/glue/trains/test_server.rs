@@ -414,6 +414,8 @@ pub(in crate::glue) struct TestServer {
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
+    /// The portal cooldowns that were set.
+    pub(super) portal_waits: Vec<(EntityRef, i32)>,
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
     pub(super) mobs: Vec<FakeMob>,
     /// What was summoned: the kind, where, and the data it was given.
@@ -445,7 +447,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     /// The motion each entity was given, in order.
-    pub(super) motions: Vec<(EntityRef, [f64; 3])>,
+    pub(in crate::glue) motions: Vec<(EntityRef, [f64; 3])>,
     /// The entities whose fall was reset.
     pub landed: Vec<EntityRef>,
     pub(in crate::glue) teleports: Vec<EntityRef>,
@@ -677,6 +679,7 @@ impl TestServer {
             screen_slots: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
+            portal_waits: Vec::new(),
             mobs: Vec::new(),
             summons: Vec::new(),
             not_ticking: HashSet::new(),
@@ -1708,6 +1711,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_air_fluids,
         block_entities,
         block_states,
+        entity_damage,
         entity_identity,
         entity_lifetime,
         entity_physics,
@@ -4344,6 +4348,12 @@ impl LevelEntitiesBackend for TestServer {
     }
 }
 
+impl EntityDamageBackend for TestServer {
+    fn entity_damage_cooldown_time(&self, _: EntityRef) -> Option<i32> {
+        None
+    }
+}
+
 impl EntityDamageBackendMut for TestServer {
     fn entity_hurt(
         &mut self,
@@ -4514,6 +4524,10 @@ impl EntityPhysicsBackend for TestServer {
     fn entity_bounding_box(&self, entity: EntityRef) -> Option<[[f64; 3]; 2]> {
         if let Some(([x, y, z], _)) = self.loose(entity) {
             return Some([[x - 0.125, y, z - 0.125], [x + 0.125, y + 0.25, z + 0.125]]);
+        }
+        if let Some(cart) = self.carts.iter().find(|c| c.entity == entity) {
+            let [x, y, z] = cart.pos;
+            return Some([[x - 0.49, y, z - 0.49], [x + 0.49, y + 0.7, z + 0.49]]);
         }
         let [x, y, z] = self.standing_at(entity)?;
         Some([[x - 0.3, y, z - 0.3], [x + 0.3, y + 1.8, z + 0.3]])
@@ -5218,6 +5232,11 @@ impl EntityLifetimeBackend for TestServer {
 }
 
 impl EntityLifetimeBackendMut for TestServer {
+    fn entity_set_portal_cooldown(&mut self, entity: EntityRef, ticks: i32) -> bool {
+        self.portal_waits.push((entity, ticks));
+        true
+    }
+
     fn entity_discard(&mut self, entity: EntityRef) -> bool {
         if let Some(m) = self.mobs.iter_mut().find(|m| m.entity == entity && !m.gone) {
             m.gone = true;

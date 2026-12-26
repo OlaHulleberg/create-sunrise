@@ -199,7 +199,9 @@ pub fn necessary(name: &str, props: &impl Properties, facts: &Facts) -> bool {
     if brittle(name, props, || facts.tags.brittle) {
         return true;
     }
-    if facts.tags.movable_empty_collider {
+    // `CartAssemblerBlock.getCollisionShape`: a full block to all but minecarts and players, where
+    // the state it is made from is as open as a rail.
+    if facts.tags.movable_empty_collider || name == "create:cart_assembler" {
         return true;
     }
     if facts.collision_empty {
@@ -617,6 +619,11 @@ mod tests {
             }
         ));
         assert!(necessary("minecraft:cobweb", &props(&[]), &cobweb));
+        let open = Facts {
+            collision_empty: true,
+            ..Facts::default()
+        };
+        assert!(necessary("create:cart_assembler", &props(&[]), &open));
         // Brittle blocks go, tagged or by their class.
         let tagged = Facts {
             tags: Tags {

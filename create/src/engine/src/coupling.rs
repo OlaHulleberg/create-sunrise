@@ -272,6 +272,17 @@ impl Couplings {
     }
 }
 
+/// For how many ticks two carts that were coupled as they went through a portal are not taken back
+/// by it: they can come out on one spot and push each other into it.
+pub const THROUGH_PORTAL: u32 = 60;
+
+/// For how many ticks after their coupling ended two carts may still come out of a portal, whose
+/// other side has to load first.
+pub const ON_ITS_WAY: i64 = 600;
+
+/// A minecart's own portal cooldown (`VehicleEntity.getDimensionChangingDelay`).
+pub const PORTAL_COOLDOWN: i32 = 10;
+
 /// `handleKilledMinecart`'s item position: halfway between the removed cart at `removed` and
 /// the cart it was coupled to at `other`.
 pub fn killed_item_pos(removed: [f64; 3], other: [f64; 3]) -> [f64; 3] {

@@ -790,6 +790,11 @@ struct State {
     /// The carts that leave with the player logging out on them, until the next tick: they come
     /// back with the player.
     leaving: HashSet<u128>,
+    /// The two carts of each coupling that ended as one of them left its level, and when, until
+    /// they come into a level again.
+    parted: HashMap<u128, i64>,
+    /// The ones that did, by level, and the ticks the portal behind them stays shut to them.
+    arrived: Vec<(usize, EntityRef, u32)>,
     /// The saved data was read.
     loaded: bool,
     dirty: bool,
@@ -1034,20 +1039,7 @@ impl Subsystem for Carts {
             && let Some(dim) = level_index(event.dimension)
             && let Some(uuid) = event.subject.uuid(host)
         {
-            CARTS.with_borrow_mut(|c| {
-                if c.couplings.carts.contains_key(&uuid) {
-                    c.known.insert(
-                        uuid,
-                        Known {
-                            dim,
-                            entity: event.subject,
-                            rider: None,
-                            pos: event.pos,
-                            prev: event.pos,
-                        },
-                    );
-                }
-            });
+            cart_joined(dim, uuid, event.subject, event.pos);
         }
         Flow::Continue
     }
@@ -3313,6 +3305,7 @@ fn place_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart
 /// length.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     CARTS.with_borrow_mut(|c| c.leaving.clear());
+    keep_through(lv);
     let overworld = lv.dimension == "minecraft:overworld";
     let opening = overworld && !CARTS.with_borrow(|c| c.loaded);
     if opening {
@@ -3359,6 +3352,31 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         show_cart(lv, rider, nc, on);
     }
     super::structure_renderer::prune_carts(lv.dim, lv.game_time());
+}
+
+/// Two carts that went through a portal one behind the other come out on one spot in the same
+/// tick when the level behind it had to load first, and push each other apart: the portal they
+/// came from does not take the rear one back. Their cooldown starts again each tick until they
+/// have come to rest, as the game does for a cart that stands in the portal.
+fn keep_through(lv: &mut ServerLevel<'_>) {
+    let now = lv.game_time();
+    let arrived = CARTS.with_borrow_mut(|c| {
+        c.parted
+            .retain(|_, since| (0..coupling::ON_ITS_WAY).contains(&(now - *since)));
+        std::mem::take(&mut c.arrived)
+    });
+    let dim = lv.dim;
+    let kept: Vec<_> = arrived
+        .into_iter()
+        .filter_map(|(at, cart, left)| {
+            if at != dim {
+                return Some((at, cart, left));
+            }
+            (left > 0 && cart.set_portal_cooldown(&mut *lv.host, coupling::PORTAL_COOLDOWN))
+                .then(|| (at, cart, left - 1))
+        })
+        .collect();
+    CARTS.with_borrow_mut(|c| c.arrived.extend(kept));
 }
 
 /// Carts of saved contraptions and couplings not followed yet, found by UUID.
@@ -3641,6 +3659,27 @@ fn can_add_motion(nc: &Cart, stalled: bool) -> bool {
     coupling::can_add_motion(nc.kind == "minecraft:furnace_minecart", nc.push, stalled)
 }
 
+/// A cart came into a level.
+fn cart_joined(dim: usize, uuid: u128, entity: EntityRef, pos: [f64; 3]) {
+    CARTS.with_borrow_mut(|c| {
+        if c.parted.remove(&uuid).is_some() {
+            c.arrived.push((dim, entity, coupling::THROUGH_PORTAL));
+        }
+        if c.couplings.carts.contains_key(&uuid) {
+            c.known.insert(
+                uuid,
+                Known {
+                    dim,
+                    entity,
+                    rider: None,
+                    pos,
+                    prev: pos,
+                },
+            );
+        }
+    });
+}
+
 /// `onEntityDeath` (with `onCartRemoved`'s `queuedUnloads` guard): a cart that left its level
 /// for good lets go of its neighbours. A cart whose chunk is gone, one leaving as the server
 /// stops or with a player who logs out on it was not removed and keeps its couplings for when
@@ -3704,6 +3743,11 @@ fn killed_cart(lv: &mut ServerLevel<'_>, dead: u128, pos: [f64; 3]) {
         if let Some(at) = cart.and_then(|c| c.position(&*lv.host)) {
             put_back(lv, rider, at, (*on).clone());
         }
+    }
+    if !freed.is_empty() {
+        let now = lv.game_time();
+        let both = freed.iter().copied().chain([dead]).map(|u| (u, now));
+        CARTS.with_borrow_mut(|c| c.parted.extend(both));
     }
     for other in drops {
         let at = CARTS
@@ -4517,6 +4561,49 @@ mod tests {
                     });
                     assert!(s.teleports.is_empty());
                     assert!(s.carts.iter().map(|cart| cart.pos).eq(positions));
+                });
+            },
+        );
+    }
+
+    /// `MountedContraption` over two assemblers: the second one, as open as a rail to the game,
+    /// moves with the structure as an anchor, and its cart is coupled to the first.
+    #[test]
+    fn a_structure_over_two_assemblers_joins_their_carts() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_structure_over_two_assemblers_joins_their_carts",
+            || {
+                let positions = [[0.25, 64.0, 0.5], [2.75, 64.0, 0.5]];
+                let (mut s, mut world) = TestServer::with_carts(&positions, register_attachments);
+                let nc = cart(&s, 0);
+                let other = s.carts[1].uuid;
+                let open = s.state(ASSEMBLER);
+                s.hollow.insert(open);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([2, 64, 0], ASSEMBLER);
+                for x in 0..=2 {
+                    s.place([x, 65, 0], STONE);
+                }
+                world.dims[0].glue.push(Glue::span([0, 65, 0], [2, 65, 0]));
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("the structure rides");
+                    let saved = keys()
+                        .unwrap()
+                        .payload
+                        .get_existing(&mut s, Holder::Entity(rider.id()), |p| p.cloned())
+                        .unwrap()
+                        .expect("the rider must own a saved payload");
+                    let saved = saved_body(&s, &saved);
+                    let on = decode_payload(&s, &saved, |name| super::super::car_of_text(&s, name))
+                        .unwrap();
+                    let link = on.link.expect("the carts are coupled");
+                    assert!(link.contraption);
+                    assert_eq!((link.main, link.connected), (nc.uuid, other));
+                    let anchors = on.m.blocks.iter().filter(|(_, b)| is_anchor(*b));
+                    let mut at: Vec<_> = anchors.map(|(o, _)| *o).collect();
+                    at.sort_unstable();
+                    assert_eq!(at, [[0, 0, 0], [2, 0, 0]]);
                 });
             },
         );
@@ -5420,6 +5507,36 @@ mod tests {
                 [([3.0, 64.0, 0.5], "create:minecart_coupling".to_owned())]
             );
             assert!(CARTS.with_borrow(|c| c.couplings.is_empty()));
+        });
+    }
+
+    #[test]
+    fn coupled_carts_that_went_through_a_portal_are_not_taken_back_at_once() {
+        let positions = [[1.5, 64.0, 0.5], [4.5, 64.0, 0.5], [9.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let carts: Vec<Cart> = (0..3).map(|i| cart(&s, i)).collect();
+        with_test_world(world, || {
+            couple(&carts[0], &carts[1], 3.0);
+            cart_left(&mut s.level(), carts[0].entity.id());
+            cart_left(&mut s.level(), carts[1].entity.id());
+            for nc in &carts {
+                cart_joined(0, nc.uuid, nc.entity, nc.pos);
+            }
+            for _ in 0..coupling::THROUGH_PORTAL + 5 {
+                level_tick(&mut s.level());
+            }
+            // The third had no coupling.
+            for nc in &carts[..2] {
+                let told: Vec<i32> = s
+                    .portal_waits
+                    .iter()
+                    .filter(|(cart, _)| *cart == nc.entity)
+                    .map(|(_, ticks)| *ticks)
+                    .collect();
+                assert_eq!(told, [10; 60]);
+            }
+            assert_eq!(s.portal_waits.len(), 120);
+            assert!(CARTS.with_borrow(|c| c.parted.is_empty() && c.arrived.is_empty()));
         });
     }
 
