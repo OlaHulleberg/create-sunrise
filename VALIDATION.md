@@ -34,6 +34,14 @@ everything went back to the first column.
 | `allowStonecuttingOnSaw` off | A saw cuts stone | Passes it on |
 | `allowRegularCraftingInCrafter` off | A crafter makes planks of a log | Gives the log back |
 | `enableShadowSteelRecipe` off | Shadow steel in the void | The compound stays as it is |
+| `mechanicalArmRange` 9 | An arm keeps the depot 2 off, not the one 7 off | Both; before the review's fix it kept one |
+| `movableObsidian`, `movableReinforcedDeepslate` `MOVABLE` | Glued ones stay behind | They move; before the review's fix they stayed |
+| `maxChassisRange` 40, a chassis at 8 moved by a structure | 8 | 8; before the review's fix 20 |
+| `fanPushDistance` 6, `maxPistonPoles` 5, `maxRopeLength` 4 | An item is carried 20 blocks, 14 poles push, a pulley goes down 13 | 6, nothing moves, 4 |
+| `fluidTankCapacity` 2, `fluidTankMaxHeight` 4 | 8,000 mB a tank block, ten tanks are one | 2,000; three. A full one keeps what is over |
+| `windmillSailsPerRPM` 2, `minimumWindmillSails` 20 | A windmill of nine sails turns at 3 rpm | 12, at once; stands |
+| `linkRange` 10, `harvesterReplants` off, `movableSpawners` `UNMOVABLE` | Links 30 apart work, wheat is replanted, a spawner moves | None of the three |
+| `maxTrackPlacementLength` 16, two joined clients in survival | A track of 24 is laid | "Too far away" for both, nothing used |
 | A player's own: overlay offset and background, `enableTooltips` off | As Create's | Moved and coloured; no stress in the tooltip |
 
 - Two worlds after each other in one game, the file set back in between: nothing left over. A world with its own
@@ -52,7 +60,12 @@ everything went back to the first column.
   in the world, the game kept its 20 ticks a second, no panic; set back, all as before.
 - A schematic of 100 KB uploaded to the server with `maxSchematicPacketSize` 32767: there in 1.8 s, the same bytes; with 1024, 53.6 s.
 
-Not played: each setting by itself (the rest are covered by the tests or read where the constant was), and two joined clients. The log
+- Rules changed while a piston moves (`maxBlocksMoved`, `maxPistonPoles`, `maxChassisRange` to 1, on a server): it comes down whole, with its chest's items.
+- 72,000 blocks on one piston with `maxBlocksMoved` raised: moved, drawn, put down; one tick of about 2 s.
+- A world of the tag 0.2.11, opened here with changed rules and then in 0.2.11 again: the same.
+
+Not played: each setting by itself (the rest are covered by the tests or read where the constant was); a change at the moment a schematicannon,
+a train or a fan works; belts and trains in a scene for speed. The log
 lines weren't seen in single player: the client in this setup writes no log file.
 
 ## Copied filters and schedules, the station's slot, legacy items, small screen features (#880, #1069, #895, #1190), in game on Dev `814d486`

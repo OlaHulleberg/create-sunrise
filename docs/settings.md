@@ -12,7 +12,9 @@ be taken along. Each value has its default, its range and Create's comment in th
 - A change counts within seconds of the file being saved, with the world open.
 - On a server the server's rules count. Players' goggles, tooltips and ranges go by them, also after a change; the
   `create-server.toml` on a player's own machine counts only in worlds they open themselves.
-- A number outside its range counts as the nearest one allowed. A value of the wrong kind counts as Create's default.
+- A number outside its range counts as the nearest one allowed. A value of the wrong kind, or too
+  large for a number, counts as Create's default. So does one that is missing: an empty or half-written file brings
+  Create's values until it is whole again.
   Both, and names the port doesn't know, are named in the log (on a server, `logs/latest.log`). The file isn't rewritten.
 - There is no screen for the settings yet.
 
@@ -28,7 +30,7 @@ These settings of Create are not in the port's files, and are passed over in a f
 | `ignoreDeployerAttacks` | The port doesn't choose which mobs turn on a deployer |
 | `stabiliseStableContraptions` | The port keeps a bearing upright only on what turns, and on carts |
 | `syncPlayerPickupHitboxWithContraptionHitbox` | A mixin of Create's into how players pick items up |
-| `disableWorldGen` | Ores are data of the game's own kinds, which reads no setting |
+| `disableWorldGen` | Not done yet: the ores come without Create's `config_filter` step, which a placement modifier of the port could be |
 | `filterItemRenderDistance` | A slot's item is drawn as far as its block's other parts |
 | `honey`, `chocolate` | The port's honey and chocolate have no fog |
 | `mainMenuConfigButtonRow` and `OffsetX`, `ingameMenuConfigButtonRow` and `OffsetX` | No button in the menus yet |

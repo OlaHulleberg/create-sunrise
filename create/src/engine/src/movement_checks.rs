@@ -191,7 +191,9 @@ pub fn allowed(name: &str, props: &impl Properties, facts: &Facts, rules: &Serve
     if matches!(name, "create:track" | "create:track_station") {
         return false;
     }
-    facts.push_reaction != Some(PushReaction::Block)
+    // Pistons don't push obsidian and reinforced deepslate. In Create's Minecraft that is a rule of
+    // the piston's, not of the block's `PushReaction`, so there the setting alone decides.
+    setting(name, rules).is_some() || facts.push_reaction != Some(PushReaction::Block)
 }
 
 /// `BlockMovementChecksImpl.isMovementNecessaryFallback`.
@@ -500,6 +502,30 @@ mod tests {
         ] {
             assert!(!allowed_with(name, Facts::default()), "{name}");
         }
+    }
+
+    /// The game says of these that a piston can't push them.
+    #[test]
+    fn a_setting_moves_what_a_piston_cannot() {
+        let facts = Facts {
+            push_reaction: Some(PushReaction::Block),
+            ..Facts::default()
+        };
+        let movable = Server {
+            movable_obsidian: Movement::Movable,
+            movable_reinforced_deepslate: Movement::NoPickup,
+            ..Server::default()
+        };
+        for name in [
+            "minecraft:obsidian",
+            "minecraft:crying_obsidian",
+            "minecraft:respawn_anchor",
+            "minecraft:reinforced_deepslate",
+        ] {
+            assert!(!allowed_with(name, facts), "{name}");
+            assert!(allowed(name, &props(&[]), &facts, &movable), "{name}");
+        }
+        assert!(!allowed("minecraft:stone", &props(&[]), &facts, &movable));
     }
 
     #[test]

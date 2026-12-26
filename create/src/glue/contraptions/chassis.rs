@@ -413,4 +413,33 @@ mod tests {
             },
         );
     }
+
+    /// `Contraption.addBlocksToWorld` loads the saved `ScrollValue` over the new block entity's.
+    #[test]
+    fn a_chassis_at_the_default_keeps_its_range_on_a_contraption() {
+        with_row(
+            "a_chassis_at_the_default_keeps_its_range_on_a_contraption",
+            |s| {
+                let mut carried = Compound::new();
+                Contraptions.carry_out(&mut s.level(), ROW[0], Block::LinearChassis, &mut carried);
+                for most in [40, 8] {
+                    crate::glue::config::set_rules(create_engine::config::Server {
+                        max_chassis_range: most,
+                        ..Default::default()
+                    });
+                    // What `block_changed` gives the one put down.
+                    with_world(|w| w.set_chassis_range(0, &[ROW[1]], most / 2));
+                    let lv = &mut s.level();
+                    Contraptions.carry_in(
+                        lv,
+                        ROW[1],
+                        Block::LinearChassis,
+                        &carried,
+                        Transform::NONE,
+                    );
+                    assert_eq!(range_at(0, ROW[1]), CHASSIS_RANGE, "{most}");
+                }
+            },
+        );
+    }
 }

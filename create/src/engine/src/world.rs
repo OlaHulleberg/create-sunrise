@@ -9086,6 +9086,23 @@ mod tests {
         );
     }
 
+    /// What keeps a rule of its own follows a change, in each level.
+    #[test]
+    fn links_and_pumps_go_by_the_changed_ranges() {
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+        ));
+        w.configure(Arc::new(Server {
+            link_range: 10,
+            mechanical_pump_range: 4,
+            ..Server::default()
+        }));
+        for d in &w.dims {
+            assert_eq!((d.links.range, d.fluid_transport.range), (10, 4));
+        }
+    }
+
     #[test]
     fn state_tables_use_their_own_ranges() {
         use crate::kinetics::Axis;

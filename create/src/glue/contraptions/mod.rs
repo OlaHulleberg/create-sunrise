@@ -391,6 +391,10 @@ impl Subsystem for Contraptions {
                 crate::platform::Tag::Int(i32::from(o)),
             );
         }
+        // One with no range kept is at Create's default. Said outright: put down again it would start
+        // at half of a changed `maxChassisRange`.
+        let default = create_engine::contraption::CHASSIS_RANGE;
+        let range = range.or(create_engine::contraption::is_chassis(b).then_some(default));
         if let Some(r) = range {
             out.insert(CARRIED_RANGE.into(), crate::platform::Tag::Int(r));
         }

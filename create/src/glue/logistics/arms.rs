@@ -2675,7 +2675,7 @@ pub fn arm_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem::Pla
     send_selection(host, player);
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     let before = chosen.len();
-    let range = config::told().mechanical_arm_range;
+    let range = config::rules().mechanical_arm_range;
     chosen.retain(|(p, _)| arm::in_range(p.pos, pos, range));
     let removed = before - chosen.len();
     let inputs = chosen.iter().filter(|(_, take)| *take).count();
@@ -3818,6 +3818,48 @@ mod hardening_tests {
                             (a.inputs, a.outputs),
                             (vec![point(input)], vec![pot(output)])
                         );
+                    }
+                });
+            },
+        );
+    }
+
+    /// `ArmInteractionPoint.getRange` is the server's `mechanicalArmRange`.
+    #[test]
+    fn an_arm_takes_chosen_points_within_the_changed_range() {
+        use crate::glue::kinetics::register_kinetics;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::an_arm_takes_chosen_points_within_the_changed_range",
+            || {
+                let name = "create:mechanical_arm[ceiling=false]";
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(name, 0)], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    s.join(7);
+                    let player = crate::glue::player_of(&s, 7).unwrap();
+                    let stack = s.stack("minecraft:coal", 1);
+                    s.act(7, Some(&stack));
+                    let with = ChosenWith::held(&s, player).unwrap();
+                    let pos = [4, 64, 4];
+                    s.place(pos, name);
+                    let placed = crate::glue::subsystem::Placed {
+                        placer: Some(player.entity()),
+                        pos: crate::platform::BlockPos::new(pos[0], pos[1], pos[2]),
+                        state: s.level().block_state(pos).unwrap(),
+                        cancelled: false,
+                    };
+                    for (range, taken) in [(5, 1), (9, 2), (2, 0)] {
+                        crate::glue::config::set_rules(create_engine::config::Server {
+                            mechanical_arm_range: range,
+                            ..Default::default()
+                        });
+                        let chosen = [[6, 64, 4], [11, 64, 4]].map(|p| (point(p), false));
+                        SELECTION.with(|s| s.set(player, (with, chosen.to_vec())));
+                        arm_placed(&mut s, &placed);
+                        let arm = with_world(|w| w.dims[0].arms.saved.remove(&pos)).flatten();
+                        assert_eq!(arm.unwrap().outputs.len(), taken, "{range}");
                     }
                 });
             },
