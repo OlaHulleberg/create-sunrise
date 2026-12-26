@@ -110,6 +110,10 @@ A review played it again, in survival but for the frame times, and found three t
 
 It also placed about 65 kinds of block, wrenched 178 kinds and turned a 3x3x9 vault with 33,210 items; nothing was lost.
 
+After merging `024a3bce` it was played once more in survival, single player and a server with a joined client (much set up by command): a comparator on
+a lamp row follows each click of either wrench, glue in the off hand down to the last block, both wrenches on links, two
+vaults (5,654 and 8,844 items) turned ten times with a belt, a hopper and an arm at work, ten minutes of building. All right.
+
 The branch was rebased onto `7108530e` after most of this; the glue, wrench and vault rows and the outlines were
 played again after it, some in one mode only. Not played: choosing a frogport's target with a tagged wrench, belts at a vault as it turns,
 taking blocks in adventure on a server, glue on a structure while it moves, other languages than German, and Create itself.
