@@ -4,6 +4,7 @@
 //! buckets in and out for creative players (Create 6 leaves survival to spouts and drains), drawn
 //! as a box of the fluid at its level over the whole tank.
 
+use crate::language::Language;
 use crate::potion::Contents;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -335,6 +336,14 @@ impl Potion {
     pub fn name(self) -> String {
         let bottle = self.bottle.item().trim_start_matches("minecraft:");
         crate::potion::english_name(bottle, self.contents.name_suffix())
+    }
+    /// The key of its name (`Potion.getName`).
+    pub fn name_key(self) -> String {
+        let bottle = self.bottle.item().trim_start_matches("minecraft:");
+        format!(
+            "item.minecraft.{bottle}.effect.{}",
+            self.contents.name_suffix()
+        )
     }
 }
 
@@ -1546,15 +1555,18 @@ pub fn fluid_box(m: &Multi, level: f32) -> Option<([f32; 3], [f32; 3])> {
     Some(([hull, y0, hull], [width - hull, y0 + clamped, width - hull]))
 }
 
-/// `IHaveGoggleInformation.containedFluidTooltip` for one tank (en_us): its fluid and amount of
+/// `IHaveGoggleInformation.containedFluidTooltip` for one tank: its fluid and amount of
 /// its capacity, or only its capacity while empty.
-pub fn tooltip(tank: Tank, capacity: u32) -> Vec<crate::gauge::Line> {
-    use crate::gauge::{goggles, number};
-    let mb = |v: u32| format!("{}mB", number(f64::from(v)));
-    let mut lines = vec![goggles(0, vec![("Fluid Container Info:".into(), 0xFFFFFF)])];
+pub fn tooltip(tank: Tank, capacity: u32, lang: &dyn Language) -> Vec<crate::gauge::Line> {
+    use crate::gauge::goggles;
+    let mb = |v: u32| lang.number(f64::from(v)) + &lang.text("generic.unit.millibuckets");
+    let mut lines = vec![goggles(
+        0,
+        vec![(lang.text("gui.goggles.fluid_container"), 0xFFFFFF)],
+    )];
     match tank.fluid.filter(|_| tank.amount > 0) {
         Some(f) => {
-            lines.push(goggles(1, vec![(f.name(), 0xAAAAAA)]));
+            lines.push(goggles(1, vec![(lang.fluid(f), 0xAAAAAA)]));
             lines.push(goggles(
                 1,
                 vec![
@@ -1566,7 +1578,10 @@ pub fn tooltip(tank: Tank, capacity: u32) -> Vec<crate::gauge::Line> {
         }
         None => lines.push(goggles(
             1,
-            vec![("Capacity: ".into(), 0xAAAAAA), (mb(capacity), 0xFFAA00)],
+            vec![
+                (lang.text("gui.goggles.fluid_container.capacity"), 0xAAAAAA),
+                (mb(capacity), 0xFFAA00),
+            ],
         )),
     }
     lines
@@ -1575,6 +1590,25 @@ pub fn tooltip(tank: Tank, capacity: u32) -> Vec<crate::gauge::Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tank_s_goggle_text_is_the_language_s() {
+        use crate::language::tests::Keys;
+        let text = |amount| -> Vec<String> {
+            let fluid = Some(Fluid::Lava);
+            let lines = tooltip(Tank { fluid, amount }, 8000, &Keys);
+            let line = |l: crate::gauge::Line| l.into_iter().map(|p| p.0).collect::<String>();
+            lines.into_iter().map(|l| line(l).trim().into()).collect()
+        };
+        let (head, mb) = (
+            "<gui.goggles.fluid_container>",
+            "<generic.unit.millibuckets>",
+        );
+        let amount = format!("1.500{mb} / 8.000{mb}");
+        assert_eq!(text(1500), [head, "minecraft:lava", &amount]);
+        let capacity = format!("<gui.goggles.fluid_container.capacity>8.000{mb}");
+        assert_eq!(text(0), [head, &capacity]);
+    }
 
     #[test]
     fn a_tank_of_lava_shines_up_to_its_level() {

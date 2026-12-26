@@ -2,6 +2,7 @@
 //! written schematic while sneaking (`SchematicItem.use`): its anchor typed, its rotation and
 //! mirror chosen; closing it with valid coordinates deploys it there (`super::tools::edited`).
 
+use crate::glue::items::gadget_gui::{scroll, selection_tooltip};
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionAttempt, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
@@ -9,6 +10,7 @@ use crate::platform::{
     ScreenView, SoundPlay,
 };
 use create_engine::schematic::{Mirror, Rotation};
+use create_engine::scroll_input::ScrollInput;
 use std::cell::{Cell, RefCell};
 
 const MOD: &str = "create";
@@ -216,6 +218,26 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     {
         draw.item(k, [x + WIDTH + 6.0, y + HEIGHT - 40.0], 48.0);
     }
+    for (area, title, options, state) in [
+        (
+            rot,
+            ("create.schematic.rotation", "Rotation"),
+            &ROTATIONS[..],
+            r % 4,
+        ),
+        (
+            mir,
+            ("create.schematic.mirror", "Mirror"),
+            &MIRRORS[..],
+            m % 3,
+        ),
+    ] {
+        if inside(area, cursor) {
+            let names: Vec<String> = options.iter().map(|(k, f)| tr(host, k, f)).collect();
+            let tip = selection_tooltip(host, tr(host, title.0, title.1), &names, state);
+            let _ = draw.gui_tooltip(&tip, cursor);
+        }
+    }
 }
 
 /// `removed`: with valid coordinates, the schematic deployed there, turned and mirrored as
@@ -245,9 +267,8 @@ pub(super) fn screen_mouse_pressed(
         return Flow::Continue;
     }
     let (x, y) = corner(SIZE.get());
-    let (fields, rot, mir, ok) = areas(x, y);
+    let (fields, _, _, ok) = areas(x, y);
     let at = event.screen.mouse;
-    let step = if event.button == 1 { -1 } else { 1 };
     if inside(ok, at) {
         host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
         confirm();
@@ -258,12 +279,6 @@ pub(super) fn screen_mouse_pressed(
             return;
         };
         e.focus = fields.iter().position(|f| inside(*f, at));
-        if inside(rot, at) {
-            e.rotation = (e.rotation as i32 + step).rem_euclid(4) as usize;
-        }
-        if inside(mir, at) {
-            e.mirror = (e.mirror as i32 + step).rem_euclid(3) as usize;
-        }
     });
     Flow::Cancel
 }
@@ -279,14 +294,16 @@ pub(super) fn screen_mouse_scrolled(
     let (x, y) = corner(SIZE.get());
     let (_, rot, mir, _) = areas(x, y);
     let at = event.screen.mouse;
-    let step = if event.scroll[1] > 0.0 { -1 } else { 1 };
+    let (wheel, shift) = (event.scroll[1], event.modifiers & 1 != 0);
     OPEN.with_borrow_mut(|o| {
         if let Some(e) = o.as_mut() {
-            if inside(rot, at) {
-                e.rotation = (e.rotation as i32 + step).rem_euclid(4) as usize;
-            }
-            if inside(mir, at) {
-                e.mirror = (e.mirror as i32 + step).rem_euclid(3) as usize;
+            for (area, state, n) in [(rot, &mut e.rotation, 4), (mir, &mut e.mirror, 3)] {
+                if inside(area, at)
+                    && let Some(next) =
+                        scroll(host, ScrollInput::options(n), *state as i32, wheel, shift)
+                {
+                    *state = next as usize;
+                }
             }
         }
     });

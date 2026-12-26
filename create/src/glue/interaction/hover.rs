@@ -7,11 +7,14 @@ use super::super::logistics::items as stacks;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::super::{net, trains};
+use crate::glue::lang::{Shown, translated_with};
 use crate::platform::{
     ClientHost, Compound, CrosshairTarget, Host, ItemStack, PlayerRef, ServerHost,
 };
 use create_engine::Block;
 use create_engine::hover::{Entry, Facts, Hover, Piece, Stack, Target, asks, has_hovering, hover};
+use create_engine::language::Language as _;
+use create_engine::tank::Fluid;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -71,7 +74,7 @@ fn facts(lv: &ServerLevel<'_>, pos: [i32; 3], player: PlayerRef) -> Option<Facts
                     .chain(tanks.input)
                     .flatten()
                     .filter(|(_, n)| *n > 0)
-                    .map(|(f, n)| (f.name(), n))
+                    .map(|(f, n)| (f.key(), n))
                     .collect(),
             }
         }
@@ -275,12 +278,17 @@ fn text(host: &dyn ClientHost, piece: &Piece) -> String {
         Piece::Item(id) => stacks::stack_of(host, id, 1)
             .map(|s| crate::glue::item_name(host, &s))
             .unwrap_or_default(),
+        Piece::Fluid(key) => Fluid::of_key(key)
+            .map(|f| Shown(host).fluid(f))
+            .unwrap_or_default(),
+        Piece::Number(n) => Shown(host).number(f64::from(*n)),
         Piece::Key(key, args) => {
-            let mut out = host.translate(key).unwrap_or_else(|| key.clone());
-            for (i, a) in args.iter().enumerate() {
-                out = out.replace(&format!("%{}$s", i + 1), &text(host, a));
-            }
-            out
+            let args: Vec<String> = args.iter().map(|a| text(host, a)).collect();
+            translated_with(
+                host,
+                key,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
         }
     }
 }
@@ -474,8 +482,8 @@ mod tests {
                         "    create.tooltip.deployer.header",
                         "    create.tooltip.deployer.using",
                         "",
-                        "    Kinetic Stress Impact:",
-                        "     0su at current speed",
+                        "    create.tooltip.stressImpact",
+                        "     0create.generic.unit.stress create.gui.goggles.at_current_speed",
                     ]
                 );
                 let wheel = [POS[0], POS[1] + 5, POS[2]];
@@ -483,7 +491,7 @@ mod tests {
                 place(&mut s, wheel, WHEEL);
                 place(&mut s, frame, FRAME);
                 let (of_wheel, s) = overlay(s, wheel, WHEEL);
-                assert_eq!(of_wheel[0], "    Generator Stats:");
+                assert_eq!(of_wheel[0], "    create.gui.goggles.generator_stats");
                 assert_eq!(overlay(s, frame, FRAME).0, of_wheel);
             });
         });

@@ -439,7 +439,7 @@ impl Subsystem for Schematics {
         event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         if TABLE_OPEN.get() && event.scroll[1] != 0.0 && host.mod_screen().is_none() {
-            screens::scroll_table(host, event.scroll[1] > 0.0);
+            screens::scroll_table(host, event.scroll[1], event.modifiers & 1 != 0);
             return Flow::Cancel;
         }
         deploy::screen_mouse_scrolled(host, event)

@@ -7,6 +7,7 @@
 use crate::Block;
 use crate::fan::Heat;
 use crate::kinetics::{Axis, Dir, convert_to_direction};
+use crate::language::Language;
 
 /// `BoilerData.SAMPLE_RATE`: the water supply is sampled every 5 ticks.
 pub const SAMPLE_RATE: i32 = 5;
@@ -207,11 +208,11 @@ impl Boiler {
 }
 
 impl Boiler {
-    /// `BoilerData.addToGoggleTooltip` (en_us) for a boiler of `size` blocks: its status, its
+    /// `BoilerData.addToGoggleTooltip` for a boiler of `size` blocks: its status, its
     /// size, water and heat bars, and what its engines give (or the water it lacks). None while
     /// it is no boiler.
-    pub fn tooltip(&self, size: i32) -> Option<Vec<crate::gauge::Line>> {
-        use crate::gauge::{goggles, number};
+    pub fn tooltip(&self, size: i32, lang: &dyn Language) -> Option<Vec<crate::gauge::Line>> {
+        use crate::gauge::goggles;
         if !self.is_active() {
             return None;
         }
@@ -226,24 +227,31 @@ impl Boiler {
         let max = heat.max(for_water.max(for_size));
         let level = self.active_heat.min(for_water.min(for_size));
         let status = if self.is_passive(size) {
-            "Passive".to_string()
+            lang.text("boiler.passive")
         } else if level == 0 {
-            "Idle".to_string()
+            lang.text("boiler.idle")
         } else if level == MAX_LEVEL {
-            "Max".to_string()
+            lang.text("boiler.max_lvl")
         } else {
-            format!("Lvl {level}")
+            lang.with("boiler.lvl", &[&level.to_string()])
         };
+        // The status is green inside its white line.
+        let line = lang.with("boiler.status", &["\0"]);
+        let (before, after) = line.split_once('\0').unwrap_or((&line, ""));
         let mut lines = vec![goggles(
             0,
-            vec![("Boiler Status:  ".into(), 0xFFFFFF), (status, 0x55FF55)],
+            vec![
+                (before.to_owned(), 0xFFFFFF),
+                (status, 0x55FF55),
+                (after.to_owned(), 0xFFFFFF),
+            ],
         )];
         // `componentHelper` / `barComponent`.
-        let bars = |label: &str, dots: &str, v: i32| {
+        let bars = |label: &str, v: i32| {
             let n = |k: i32| "|".repeat(k.max(0) as usize);
             vec![
-                (label.to_string(), 0xAAAAAA),
-                (dots.to_string(), 0x555555),
+                (lang.text(&format!("boiler.{label}")), 0xAAAAAA),
+                (lang.text(&format!("boiler.{label}_dots")), 0x555555),
                 (n((min - 1).max(0)), 0x00AA00),
                 (n(if min > 0 { 1 } else { 0 }), 0x55FF55),
                 (n((v - min).max(0)), 0x00AA00),
@@ -254,25 +262,24 @@ impl Boiler {
                 ),
             ]
         };
-        lines.push(goggles(1, bars("Size", "....... ", for_size)));
-        lines.push(goggles(1, bars("Water", "... ", for_water)));
-        lines.push(goggles(1, bars("Heat", "...... ", heat)));
+        lines.push(goggles(1, bars("size", for_size)));
+        lines.push(goggles(1, bars("water", for_water)));
+        lines.push(goggles(1, bars("heat", heat)));
         if self.attached_engines == 0 {
             return Some(lines);
         }
         lines.push(vec![]);
         if for_size > 0 && for_water == 0 && heat > 0 {
-            lines.push(goggles(0, vec![("Water input rate".into(), 0xAAAAAA)]));
+            let rate = lang.text("boiler.water_input_rate");
+            let mb = |v| lang.number(v) + &lang.text("generic.unit.millibuckets");
+            lines.push(goggles(0, vec![(rate, 0xAAAAAA)]));
             lines.push(goggles(
                 1,
                 vec![
-                    (
-                        format!("{}mB", number(f64::from(self.water_supply))),
-                        0x5555FF,
-                    ),
+                    (mb(f64::from(self.water_supply)), 0x5555FF),
                     (" / ".into(), 0xAAAAAA),
                     (
-                        format!("{}mB per Tick", number(f64::from(WATER_SUPPLY_PER_LEVEL))),
+                        lang.with("boiler.per_tick", &[&mb(f64::from(WATER_SUPPLY_PER_LEVEL))]),
                         0x555555,
                     ),
                 ],
@@ -284,17 +291,23 @@ impl Boiler {
             * f64::from(level.max(self.attached_engines))
             * f64::from(crate::Block::SteamEngine.capacity());
         let via = if self.attached_engines == 1 {
-            "via 1 engine".to_string()
+            lang.text("boiler.via_one_engine")
         } else {
-            format!("via {} engines", self.attached_engines)
+            lang.with("boiler.via_engines", &[&self.attached_engines.to_string()])
         };
         lines.push(goggles(
             0,
-            vec![("Kinetic Stress Capacity:".into(), 0xAAAAAA)],
+            vec![(lang.text("tooltip.capacityProvided"), 0xAAAAAA)],
         ));
         lines.push(goggles(
             1,
-            vec![(format!("{}su ", number(su)), 0x55FFFF), (via, 0x555555)],
+            vec![
+                (
+                    lang.number(su) + &lang.text("generic.unit.stress") + " ",
+                    0x55FFFF,
+                ),
+                (via, 0x555555),
+            ],
         ));
         Some(lines)
     }
@@ -671,6 +684,35 @@ mod tests {
         b.ticks_until_next_sample = 0;
         b.tick(8000, true);
         assert_eq!(b.water_supply, 200.0, "a creative tank");
+    }
+
+    #[test]
+    fn a_boiler_s_goggle_text_is_the_language_s() {
+        use crate::language::tests::Keys;
+        let text = |b: &Boiler| -> Vec<String> {
+            let lines = b.tooltip(8, &Keys).unwrap();
+            let line = |l: crate::gauge::Line| l.into_iter().map(|p| p.0).collect::<String>();
+            lines.into_iter().map(|l| line(l).trim().into()).collect()
+        };
+        let mut b = Boiler {
+            active_heat: 2,
+            attached_engines: 2,
+            water_supply: 1.5,
+            ..Boiler::default()
+        };
+        let dry = text(&b);
+        assert_eq!(dry[0], "<boiler.status:<boiler.idle>>");
+        assert!(dry[1].starts_with("<boiler.size><boiler.size_dots>|"));
+        assert_eq!(dry[5], "<boiler.water_input_rate>");
+        let mb = "<generic.unit.millibuckets>";
+        assert_eq!(dry[6], format!("1,5{mb} / <boiler.per_tick:10{mb}>"));
+        b.water_supply = 100.0;
+        let wet = text(&b);
+        assert_eq!(wet[0], "<boiler.status:<boiler.lvl:2>>");
+        assert_eq!(wet[5], "<tooltip.capacityProvided>");
+        assert_eq!(wet[6], "32.768<generic.unit.stress> <boiler.via_engines:2>");
+        b.attached_engines = 1;
+        assert!(text(&b)[6].ends_with("<boiler.via_one_engine>"));
     }
 
     #[test]
