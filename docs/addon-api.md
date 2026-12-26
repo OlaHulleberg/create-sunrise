@@ -792,7 +792,7 @@ and it must not change the world. If it panics it is [dropped](#a-callback-that-
 unregistered condition. A registered condition reads `available: true` and keeps its entry's `dwell`,
 `waited` and predictions; an unregistered one still pauses its train with its data and progress kept.
 
-From the release after `6.0.11-0.2.10`, `schedule::register_instruction` runs an addon's instruction the same way, which
+From the release after `6.0.11-0.2.11`, `schedule::register_instruction` runs an addon's instruction the same way, which
 sends the train to a station or on to the next entry, and `schedule::register_editor` lets players add and change either on
 the schedule's screen; the server checks what the screen sends. Status text for addon conditions, metadata entries, paths
 of an addon's own and timed effects are left for later slices. See
@@ -1156,7 +1156,7 @@ See [Addon schematic item requirements](addon-schematics.md) for the checklist a
 pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
 requirement registries and schematic state filters are not.
 
-From the release after `6.0.11-0.2.10`, `register_schematic_item(item, empty, repeat)` makes an
+From the release after `6.0.11-0.2.11`, `register_schematic_item(item, empty, repeat)` makes an
 addon's item a schematic that Create's table, cannon and placement tools take, and that may print its
 schematic [several times over](addon-schematics.md#schematic-items-that-repeat). Java has no such
 registration: it is a deliberate step beyond Create.

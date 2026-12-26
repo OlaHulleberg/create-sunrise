@@ -982,19 +982,26 @@ impl World<'_, '_> {
             .unwrap_or_else(|| EMPTY_SCHEMATIC.to_owned())
     }
 
-    /// The schematic out of slot 0, its blank into slot 1 ([`cn::blanks`]) or dropped.
+    /// The schematic out of slot 0, its blank into slot 1 ([`cn::blanks`]) or dropped. Create's
+    /// don't stack; of another mod's stack one goes.
     fn leave_blank(&mut self, finished: bool) {
         let empty = self.emptied();
         let host = &*self.lv.host;
+        let rest = self
+            .item(0)
+            .filter(|s| !item_is(host, s, SCHEMATIC))
+            .and_then(|s| s.shrink(1));
         let there = self.item(1);
         let there = there.map(|s| (packages::body::item_id(host, &s), s.count()));
         let there = there.as_ref().map(|(id, n)| (id.as_str(), *n));
-        let blanks = cn::blanks(there, &empty, finished);
+        let one = packages::body::new_stack(host, &empty, 1);
+        let most = (one.as_ref()).map_or(1, |s| packages::body::stack_limit(host, s));
+        let blanks = cn::blanks(there, &empty, finished, most);
         let out = packages::body::new_stack(host, &empty, blanks.unwrap_or(1));
         // Refused, the schematic stays where it is.
         if blanks.is_some() {
-            let _ = write_own(self.lv, self.pos, &[(0, None), (1, out)]);
-        } else if write_own(self.lv, self.pos, &[(0, None)])
+            let _ = write_own(self.lv, self.pos, &[(0, rest), (1, out)]);
+        } else if write_own(self.lv, self.pos, &[(0, rest)])
             && let Some(out) = out
         {
             let at = self.pos.map(|v| f64::from(v) + 0.5);
@@ -2048,11 +2055,14 @@ fn printer_with(
         }
     }
     // Each copy for itself: a tank or crafter of one says nothing of another's.
-    let mut rest = &mut structure.blocks[..];
-    for n in &laid.blocks {
-        let (own, more) = rest.split_at_mut((*n).min(rest.len()));
-        settle_groups(own, entries, turn);
-        rest = more;
+    let kinds = group_kinds(entries);
+    if kinds.iter().any(Option::is_some) {
+        let mut rest = &mut structure.blocks[..];
+        for n in &laid.blocks {
+            let (own, more) = rest.split_at_mut((*n).min(rest.len()));
+            settle_groups(own, &kinds, turn);
+            rest = more;
+        }
     }
     let mut printer = Printer::load(structure, anchor, turn.1, turn.0);
     printer.held = held_items(lv, &printer, entries);
@@ -2076,10 +2086,11 @@ fn printer_of(
     printer_with(lv, structure, entries, &laid, turn, cells)
 }
 
-/// [`saved_data::settle_groups`] of the `blocks` a print has of one schematic.
-fn settle_groups(blocks: &mut [sch::BlockInfo], entries: &[Entry], turn: (Mirror, Rotation)) {
-    let kind = |state: usize| {
-        let state = entries.get(state).filter(|e| e.safe_nbt)?.state;
+/// The palette's blocks that say something of one another. Read once a load: a file may name
+/// thousands of states, and a print hold thousands of copies.
+fn group_kinds(entries: &[Entry]) -> Vec<Option<Block>> {
+    let kind = |e: &Entry| {
+        let state = Some(e).filter(|e| e.safe_nbt)?.state;
         own_block(interned(state)?).filter(|b| {
             matches!(
                 b,
@@ -2087,7 +2098,11 @@ fn settle_groups(blocks: &mut [sch::BlockInfo], entries: &[Entry], turn: (Mirror
             )
         })
     };
-    let kinds: Vec<_> = (0..entries.len()).map(kind).collect();
+    entries.iter().map(kind).collect()
+}
+
+/// [`saved_data::settle_groups`] of the `blocks` a print has of one schematic.
+fn settle_groups(blocks: &mut [sch::BlockInfo], kinds: &[Option<Block>], turn: (Mirror, Rotation)) {
     let blocks = blocks.iter_mut().filter_map(|b| {
         let block = kinds.get(b.state).copied().flatten()?;
         let at = sch::transform(b.pos, turn.0, turn.1, [0; 3]);
@@ -5221,6 +5236,32 @@ mod hardening_tests {
                     let (at, _, errored, left) = printed(&mut s, own);
                     assert_eq!((at, errored), (vec![[10, 70, 11]], None));
                     assert_eq!(left, EMPTY_SCHEMATIC);
+                    // One of a stack is printed: the others stay, and blanks join their own kind.
+                    s.whole_transactions = true;
+                    for (blanks, dropped) in [(0, 0), (5, 0), (64, 1)] {
+                        s.put_slot(cannon, 0, packages::body::new_stack(&s, ITEM, 3));
+                        s.put_slot(cannon, 1, packages::body::new_stack(&s, EMPTY, blanks));
+                        let drops = s.dropped.len();
+                        let mut lv = s.level();
+                        let mut w = World {
+                            access: Access::Ordinary,
+                            lv: &mut lv,
+                            pos: cannon,
+                            found: None,
+                            stock: Stock::default(),
+                            turn: None,
+                            before: None,
+                            placed: Vec::new(),
+                        };
+                        w.finish_blueprint();
+                        let held = [0, 1].map(|i| {
+                            w.item(i)
+                                .map(|s| (packages::body::item_id(&*w.lv.host, &s), s.count()))
+                        });
+                        let blank = Some((EMPTY.to_owned(), blanks + 1 - dropped));
+                        assert_eq!(held, [Some((ITEM.to_owned(), 2)), blank]);
+                        assert_eq!(s.dropped.len() - drops, dropped as usize);
+                    }
                     // A file that is gone is expired, however it repeats.
                     let mut gone = with(&stack, 1 << 17);
                     data.file = Some("gone.nbt".into());
