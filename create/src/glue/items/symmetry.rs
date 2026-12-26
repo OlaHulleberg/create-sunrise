@@ -24,6 +24,7 @@ use crate::glue::clients::PerClient;
 use crate::glue::contraptions::own_item;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::processing::toolbelt::UUID_KEY;
 use crate::glue::subsystem::Placed;
 use crate::glue::world::level_index;
 use crate::platform::{
@@ -272,13 +273,20 @@ fn pay(
     debit(host, player, plan)
 }
 
-/// Whether something in `stack` would be lost with it.
+/// Whether something in `stack` would be lost with it. A box that was placed and broken again
+/// keeps an empty list, a toolbox its id: nothing is in those.
 fn holds_something(stack: &ItemStack) -> bool {
+    let id = UUID_KEY.into();
     stack.components().is_some_and(|c| {
         let kept = c.as_nbt();
-        symmetry::CONTENTS
+        let mut found = symmetry::CONTENTS
             .iter()
-            .any(|k| kept.contains_key(&(*k).into()))
+            .filter_map(|k| kept.get(&(*k).into()));
+        found.any(|tag| match tag {
+            Tag::List(held) => !held.is_empty(),
+            Tag::Compound(held) => held.keys().any(|k| *k != id),
+            _ => true,
+        })
     })
 }
 
@@ -1161,6 +1169,18 @@ mod tests {
                 let plain = s.stack_of(STONE, 1);
                 let (stands, left) = place(s, 1, STONE, &[full, plain]);
                 assert_eq!((stands.iter().flatten().count(), left), (1, vec![1, 0]));
+                // Placed and broken again, with nothing in it.
+                let mut toolbox = s.stack_of(STONE, 1);
+                let id = Tag::IntArray(vec![1, 2, 3, 4]);
+                set_custom(&mut toolbox, &[(UUID_KEY, Some(id))]);
+                let mut emptied = s.stack_of(STONE, 1);
+                let none = Compound::from([("minecraft:container".into(), Tag::List(Vec::new()))]);
+                emptied.apply_components(&none).unwrap();
+                for stack in [toolbox, emptied] {
+                    let (stands, left) = place(s, 1, STONE, std::slice::from_ref(&stack));
+                    let paid = (stands.iter().flatten().count(), left);
+                    assert_eq!(paid, (1, vec![0]), "{stack:?}");
+                }
             },
         );
     }

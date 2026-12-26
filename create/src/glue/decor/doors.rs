@@ -144,7 +144,9 @@ fn placed_closed(
         return None;
     }
     let facts = level.block_states();
-    if facts.replaceable(level.block_state(above)?) != Some(true) {
+    if above[1] >= level.min_y() + level.height()
+        || !upper_half_fits(level, level.block_state(above)?)
+    {
         return None;
     }
     let beside = |side: Dir| {
@@ -169,6 +171,18 @@ fn placed_closed(
     let facing = super::super::kinetics::dir_name(facing);
     let state = level.state_with_property(state, "facing", facing)?;
     level.state_with_property(state, "hinge", if right { "right" } else { "left" })
+}
+
+/// Whether a door's upper half may take the place of `above`: anything replaceable, and of snow a
+/// single layer (`SnowLayerBlock.canBeReplaced`).
+fn upper_half_fits(level: &dyn LevelHost, above: BlockState) -> bool {
+    if level.block_states().replaceable(above) != Some(true) {
+        return false;
+    }
+    level.state_string(above).is_some_and(|text| {
+        let (name, props) = states::split(&text);
+        name != "minecraft:snow" || props.contains(&("layers", "1"))
+    })
 }
 
 /// Whether the half of a sliding door `state` stands at `pos`.
@@ -383,7 +397,10 @@ mod tests {
         isolated_assembly(
             "glue::decor::doors::tests::every_sliding_door_placed_beside_a_signal_stands_closed",
             || {
-                let mut extra = Vec::new();
+                let mut extra = vec![
+                    ("minecraft:snow[layers=1]", 0),
+                    ("minecraft:snow[layers=2]", 1),
+                ];
                 for (door, _) in DOORS {
                     let props: &[(&str, &[&str])] = &[
                         ("facing", &["north", "south", "west", "east"]),
@@ -394,7 +411,10 @@ mod tests {
                     ];
                     extra.extend(states::tests::every_state(door, props, &[]));
                 }
-                let (mut s, world) = TestServer::with_extra_states(&[], &extra, register);
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    register(r);
+                    r.block_key("minecraft:snow");
+                });
                 with_test_world(world, || {
                     for (door, _) in DOORS {
                         let name = |facing: &str, hinge: &str| {
@@ -415,7 +435,18 @@ mod tests {
                         }
                         s.place([4, 65, 4], STONE);
                         assert_eq!(place(&s, Dir::North), None, "{door}: no room");
+                        for (above, fits) in [
+                            ("minecraft:snow[layers=2]", false),
+                            ("minecraft:snow[layers=1]", true),
+                        ] {
+                            s.place([4, 65, 4], above);
+                            assert_eq!(place(&s, Dir::North).is_some(), fits, "{door}: {above}");
+                        }
                         s.place([4, 65, 4], AIR);
+                        let top = [4, 319, 4];
+                        s.signals = [top].into();
+                        let state = placed_closed(&s.level_view(), default, Dir::North, top, HIT);
+                        assert_eq!(state, None, "{door}: over the top of the level");
                         s.signals.clear();
                     }
                 });

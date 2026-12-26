@@ -2837,10 +2837,11 @@ impl BlockStatesBackend for TestServer {
         self.block_state_is_redstone_conductor(state)
     }
 
-    /// Only air and water can be built over in the fake level.
+    /// Only air, water and snow can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         let text = self.block_state_string(state)?;
-        Some(text == AIR || text.starts_with("minecraft:water"))
+        let name = states::split(&text).0;
+        Some(crate::glue::is_air(name) || matches!(name, "minecraft:water" | "minecraft:snow"))
     }
 
     /// A state a test gave a destroy speed breaks at it; every other as stone does.
@@ -3007,6 +3008,14 @@ impl BlockEntitiesHost for TestServer {
 pub(in crate::glue) struct LevelView<'a>(pub(in crate::glue) &'a TestServer);
 
 impl LevelHost for LevelView<'_> {
+    fn min_y(&self) -> i32 {
+        MIN_Y
+    }
+
+    fn height(&self) -> i32 {
+        HEIGHT
+    }
+
     fn tags(&self) -> &dyn Tags {
         self.0
     }

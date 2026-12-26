@@ -62,8 +62,16 @@ A second player who chose the same block kept their target through all of it, bu
 Each new test was seen failing with its fix taken out. That a joining client is sent its toolbox slots again had a test already
 (`a_client_that_started_over_is_sent_its_equipped_slots_again`); it fails with the fix of that time taken out.
 
+A review played it again in survival, single player and a server with one and two clients: walls and floors with every wand, eight
+spread wands (973 blocks, all paid), pulses of 1 to 10 ticks, 35 doors of an old world, targets through menus, 300 blocks and
+`/reload`. A train chosen to relocate is dropped by the Nether (main still moves it). It found two faults, now gone (played in single
+player): an emptied shulker box, toolbox or bee nest no longer paid for an image, and beside a signal a sliding door at the top of
+the world was placed as half a door, or into two layers of snow.
+
+As one of a double door's two signals goes, a lamp behind an observer on that half blinks twice, on main once (sunrise-org/sunrise#8631).
+
 Not played: a protection's refusal of an image and a cart assembler placed by another mod (tests cover both), an addon's sliding door, a
-folding door on an elevator beside a signal, a train to relocate, chosen before a change of dimension.
+folding door on an elevator beside a signal, real lag.
 
 ## Release 6.0.11-0.2.11, played before the tag, on Dev `814d486`
 
