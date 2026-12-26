@@ -415,6 +415,11 @@ API, and remove it once the API has it and the port uses it.
   `#create:contraption_controlled`, the contraption controls' filter
   ([`ContraptionControlsBlockEntity.java:56`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/contraptionControls/ContraptionControlsBlockEntity.java#L56)),
   which `create::api::contraptions::controlled` now covers without the tag (PR #831). sunrise-org/sunrise#8321.
+- **Whether a block is solid whatever its shape** (`Properties.forceSolidOn`, `forceSolidOff`): a block declaration
+  can't say it, so a thin block isn't solid and item frames and running water treat it differently than in Create. The
+  schematic table keeps its wide shape for all but players, or the frames on it would fall off
+  ([`AllBlocks.java:361`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllBlocks.java#L361)).
+  Shafts, tracks, gantry shafts, nixie tubes, placards and others are declared so too. sunrise-org/sunrise#5285.
 - **A block entity in some of a block's states only**: a block entity type's `blocks` are whole blocks
   (`BlockEntityTypeBuilder` has `blocks`, `transform` and `ticker_when`), so an empty blaze burner (`blaze=none`) has
   the `create:kinetic` block entity. The engine keeps no burner for one placed so and reads none of its data, as Create
