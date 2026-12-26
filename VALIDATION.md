@@ -18310,3 +18310,30 @@ only the checks were run again on it.
   `Data`), and what the schedule already held, which stays as it was.
 
 Not played: `Input::integer` (unit tests), a schedule cut because of big items beside an addon's condition, two addons at once.
+
+## Addon API: schedule instructions (branch `feat/api-schedule-instructions`, #1481), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_instruction` runs an addon's instruction (`ScheduleInstruction.start`), and
+`register_editor` puts it on the schedule's screen. Played in survival with a throwaway addon (not committed): an instruction
+that takes conditions and gives each answer by a choice in its row, with the same id as one of the addon's conditions, and one
+that takes none and goes on.
+
+- **The screen, single player.** Both come after Create's own, with their names, icon, tooltips and summary. Confirmed untouched,
+  the first saves `Mode:0, Rank:1, Name:""` and the addon's own `Kept:3L`. A choice, a number and a text were changed and
+  kept, the entry duplicated, and the type changed back to Create's. The condition of the same id was added beside it with
+  its own row. The entry's conditions were hidden at first; fixed, with a test.
+- **A train**, single player and server: `Travel("Bet*")` took it to Beta, where it waited for the entry's 3 seconds; the one that
+  goes on was asked once and the next entry began in the same second; `TravelTo` with a station that is gone and Alpha took it
+  to Alpha. Round after round each was asked once a visit.
+- **No way:** `Retry`, `TravelTo` a station on another graph, and `TravelTo` with only one that is gone: asked again every
+  40 ticks, and the owner told once "No suitable path to the next Scheduled destination could be found". `Travel` to a name
+  no station has: "No station on graph matches 'Nowhere'". The same on the server.
+- **A callback that panics** (single player): the train pauses, and its driver says that the schedule can't run.
+- **Closed on the way** (single player and server): the trip went on after the reopen, and the schedule after it.
+- **Dedicated server, one joined client.** An instruction made in the screen is taken. A client whose row goes past the server's
+  9 sent 60: refused, the schedule as it was and the player told. A server without the editors refuses a changed
+  instruction too, and the train still ran its schedule.
+- A creeper blew up the track under the train: it stood there, said that tracks are missing, and the addon wasn't asked.
+
+Not played: the missing driver's message, looking for the way again on the way (every 100 blocks and at cross signals), and arrival
+times on display boards (all unit tests), two addons at once.

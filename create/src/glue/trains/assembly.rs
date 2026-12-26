@@ -514,10 +514,7 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
     with_world(|w| {
         let r = &mut w.railway;
         r.assembling.insert(Place { dim, pos }, direction);
-        r.closes(
-            Place { dim, pos },
-            crate::api::trains::schedule::condition_registered,
-        );
+        r.closes(Place { dim, pos }, crate::api::trains::schedule::KNOWN);
     });
     clear_failure(dim, pos);
     super::super::persist::mark_pos_unsaved(dim, pos);

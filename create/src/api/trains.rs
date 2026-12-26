@@ -215,8 +215,8 @@ fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let stop = e.instruction.supports_conditions()
-                && e.runnable_with(schedule::condition_registered);
+            let stop = e.instruction.supports_conditions_with(schedule::KNOWN)
+                && e.runnable_with(schedule::KNOWN);
             Entry {
                 instruction: instruction(&e.instruction),
                 transit: stop
@@ -224,7 +224,7 @@ fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
                     .flatten()
                     .and_then(known),
                 dwell: stop
-                    .then(|| s::stay_duration_with(sc, i, schedule::condition_registered))
+                    .then(|| s::stay_duration_with(sc, i, schedule::KNOWN))
                     .and_then(known),
             }
         })
@@ -233,7 +233,7 @@ fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
     let waited = entries
         .get(rt.current)
         .and_then(|e| e.dwell)
-        .zip(s::stayed_with(sc, rt, schedule::condition_registered))
+        .zip(s::stayed_with(sc, rt, schedule::KNOWN))
         .map(|(dwell, waited)| waited.clamp(0, dwell));
     Schedule {
         entries,
@@ -925,11 +925,11 @@ pub mod track {
 /// `ScheduleInstruction`, `ScheduleWaitCondition`).
 pub mod schedule {
     use super::*;
-    use crate::glue::addon_calls::Role;
+    use crate::glue::addon_calls::{Id, Role};
     use std::sync::RwLock;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// Why [`register_condition`] or [`register_editor`] refused.
+    /// Why [`register_condition`], [`register_instruction`] or [`register_editor`] refused.
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum RegisterError {
@@ -1035,12 +1035,132 @@ pub mod schedule {
         Ok(())
     }
 
+    /// The registered parts, as the engine asks for them.
+    pub(crate) const KNOWN: s::Known<'static> = s::Known {
+        condition: &condition_registered,
+        instruction: &instruction_conditions,
+    };
+
+    /// What a registered [`InstructionFn`] is told of the train that comes to it (the
+    /// `ScheduleRuntime` and `Level` given to `ScheduleInstruction.start`). A copy, as
+    /// [`ConditionContext`] is.
+    #[non_exhaustive]
+    pub struct StartContext<'a> {
+        /// The train's live id, as [`Train::id`] (reassigned on reload).
+        pub train_id: u32,
+        /// The train's durable key, as [`Train::key`]: key saved addon state by it.
+        pub key: TrainKey,
+        /// Index of the instruction's schedule entry (`ScheduleRuntime.currentEntry`).
+        pub entry: usize,
+        /// The station the train stands at (`Train.getCurrentStation`), if any.
+        pub station: Option<&'a Station>,
+        /// Every station (`TrackGraph.getPoints(EdgePointType.STATION)` of each graph), as
+        /// [`stations`] lists them.
+        pub stations: &'a [Station],
+        /// The overworld's day time (`Level.getDayTime`, the level the railway ticks with).
+        pub day_time: i64,
+        /// The train is on its way for this very entry and may look for its way again
+        /// (`Train.updateNavigationTarget`), as it does every 100 blocks and at cross signals.
+        /// It may turn out not to be due yet: the answer is then left unused.
+        pub on_the_way: bool,
+    }
+
+    /// What a registered instruction does (`ScheduleInstruction.start`).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum Start {
+        /// It is done: on to the next entry (`currentEntry++`), as Create's title and throttle
+        /// instructions go.
+        Next,
+        /// It can't tell where to go yet: asked again after 40 ticks (`ScheduleRuntime.startCooldown`).
+        /// The train's owner is told once that there is no path, as by a `DestinationInstruction`.
+        Retry,
+        /// To the station cheapest to reach whose name matches this filter (`*` any text), as
+        /// `DestinationInstruction` goes.
+        Travel(String),
+        /// To the one of these stations cheapest to reach (`Navigation.findPathTo`). Those that are
+        /// gone, in assembly mode or on another graph are skipped.
+        TravelTo(Vec<Station>),
+    }
+
+    /// Asked what a registered instruction does, with the instruction's saved `Data` compound.
+    pub type InstructionFn = fn(&StartContext<'_>, &Compound) -> Start;
+
+    struct Registered {
+        id: String,
+        conditions: bool,
+        start: InstructionFn,
+    }
+
+    static INSTRUCTIONS: RwLock<Vec<Registered>> = RwLock::new(Vec::new());
+
+    /// Registers a schedule instruction under `id` (`Schedule.INSTRUCTION_TYPES`), so entries with
+    /// that `Id` run instead of pausing their train.
+    ///
+    /// `takes_conditions` is `ScheduleInstruction.supportsConditions`: the train waits on the
+    /// entry's conditions once it is at the station the instruction sent it to. `start` is asked
+    /// on the server only, when the train comes to the entry and again after each
+    /// [`Start::Retry`] or failed departure; also on the way ([`StartContext::on_the_way`]). All but
+    /// [`Start::Next`] need a conductor, as Create's own do: without one the owner is told, and it is
+    /// asked again.
+    ///
+    /// As a [`ConditionFn`] it is asked while the railway is held: reads of this module answer
+    /// `None`, and it may not change the world. If it panics it is dropped ([`crate::api`]) and
+    /// trains that come to such an entry pause.
+    ///
+    /// Re-registering `id` replaces the previous callback. Ids in `create:` or `minecraft:` and
+    /// malformed ids are refused.
+    pub fn register_instruction(
+        id: &str,
+        takes_conditions: bool,
+        start: InstructionFn,
+    ) -> Result<(), RegisterError> {
+        addon_id(id)?;
+        let mut list = INSTRUCTIONS.write().unwrap_or_else(|e| e.into_inner());
+        list.retain(|r| r.id != id);
+        list.push(Registered {
+            id: id.to_owned(),
+            conditions: takes_conditions,
+            start,
+        });
+        Role::Instruction.registered(id);
+        Ok(())
+    }
+
+    fn instruction<T>(id: &str, read: impl Fn(&Registered) -> T) -> Option<T> {
+        let list = INSTRUCTIONS.read().unwrap_or_else(|e| e.into_inner());
+        list.iter()
+            .find(|r| r.id == id && !Role::Instruction.dropped(id))
+            .map(read)
+    }
+
+    /// Whether the instruction registered as `id` takes conditions; `None` if there is none.
+    pub(crate) fn instruction_conditions(id: &str) -> Option<bool> {
+        instruction(id, |r| r.conditions)
+    }
+
+    pub(crate) fn instruction_fn(id: &str) -> Option<InstructionFn> {
+        instruction(id, |r| r.start)
+    }
+
     /// Which of a schedule's parts an [`Editor`] is for.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum PartKind {
+        /// `Schedule.INSTRUCTION_TYPES`.
+        Instruction,
         /// `Schedule.CONDITION_TYPES`.
         Condition,
+    }
+
+    impl PartKind {
+        /// As in the name's translation.
+        pub(crate) fn name(self) -> &'static str {
+            match self {
+                Self::Instruction => "instruction",
+                Self::Condition => "condition",
+            }
+        }
     }
 
     /// The width of the editor's line of inputs, in pixels.
@@ -1196,7 +1316,8 @@ pub mod schedule {
     pub type SummaryFn = fn(&Compound) -> crate::platform::Text;
 
     /// How the schedule's editor shows a part (`IScheduleInput`). The part's name is the
-    /// translation `<namespace>.schedule.condition.<path>`, as in Create.
+    /// translation `<namespace>.schedule.instruction.<path>` or
+    /// `<namespace>.schedule.condition.<path>`, as in Create.
     #[derive(Clone, Default)]
     pub struct Editor {
         pub(crate) inputs: Vec<Input>,
@@ -1248,7 +1369,8 @@ pub mod schedule {
     ///
     /// Call it on both sides, from `Hooks::register`: the client shows the editor, and the server
     /// takes a new or changed part only when it has one too, and what the inputs wrote is in their
-    /// range. It says nothing of what the part does: [`register_condition`] does.
+    /// range. It says nothing of what the part does: [`register_instruction`] and
+    /// [`register_condition`] do.
     ///
     /// Registering `id` again replaces its editor.
     pub fn register_editor(kind: PartKind, id: &str, editor: Editor) -> Result<(), RegisterError> {
@@ -1266,7 +1388,7 @@ pub mod schedule {
             Some(known) => known.2 = editor,
             None => list.push((kind, id.to_owned(), editor)),
         }
-        Role::ScheduleSummary.registered(id);
+        Role::ScheduleSummary.registered(Id::on(id, kind.name()));
         Ok(())
     }
 
@@ -1341,6 +1463,7 @@ pub mod schedule {
                 .map(|e| {
                     let (id, data, available) =
                         crate::glue::trains::saved::instruction_view(&e.instruction);
+                    let available = available || instruction_conditions(&id).is_some();
                     let instruction = PartView {
                         id,
                         data,
@@ -2320,7 +2443,24 @@ mod tests {
         let number = Input::number("N", 0, 50, 3, 3).with_suffix("%");
         assert_eq!(try_with(&[number]), Ok(()));
         assert_eq!(editor(PartKind::Condition, id).unwrap().inputs, [number]);
+        assert!(editor(PartKind::Instruction, id).is_none());
         let listed = edited_ids(PartKind::Condition);
         assert_eq!(listed.iter().filter(|i| *i == id).count(), 1);
+    }
+
+    #[test]
+    fn the_last_instruction_registered_for_an_id_counts() {
+        use super::schedule::{
+            Start, instruction_conditions, instruction_fn, register_instruction,
+        };
+        let id = "instruction_test:go";
+        assert_eq!(instruction_conditions(id), None);
+        assert!(register_instruction("create:throttle", true, |_, _| Start::Next).is_err());
+        assert!(register_instruction("no namespace", true, |_, _| Start::Next).is_err());
+        for takes in [true, false] {
+            register_instruction(id, takes, |_, _| Start::Retry).unwrap();
+            assert_eq!(instruction_conditions(id), Some(takes));
+        }
+        assert!(instruction_fn(id).is_some());
     }
 }

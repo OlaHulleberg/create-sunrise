@@ -52,7 +52,7 @@ fn blocked_entry(t: &TrainOnTrack) -> bool {
     t.schedule.as_ref().is_some_and(|s| {
         s.entries
             .get(t.runtime.current)
-            .is_some_and(|e| !e.runnable_with(crate::api::trains::schedule::condition_registered))
+            .is_some_and(|e| !e.runnable_with(crate::api::trains::schedule::KNOWN))
     })
 }
 

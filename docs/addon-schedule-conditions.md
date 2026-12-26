@@ -1,11 +1,12 @@
-# Schedule wait conditions (`create::api::trains::schedule`)
+# Schedule instructions and wait conditions (`create::api::trains::schedule`)
 
 From the release after `6.0.11-0.2.4`. Use `create::api::trains::schedule::register_condition` to
 make an addon's train schedule wait condition run (`Schedule.CONDITION_TYPES`,
 `ScheduleWaitCondition.tickCompletion`). A train that waits at a station on a registered condition
 asks the callback each tick, as Create asks its own conditions, and leaves when its column is met.
-From the release after `6.0.11-0.2.10`, `register_editor` lets players put the condition in a
-schedule and change it on the schedule's screen (`IScheduleInput`).
+From the release after `6.0.11-0.2.10`, `register_instruction` does the same for an instruction
+(`Schedule.INSTRUCTION_TYPES`, `ScheduleInstruction.start`), and `register_editor` lets players put
+either in a schedule and change it on the schedule's screen.
 
 | Item | What it is | Create anchor |
 |---|---|---|
@@ -13,10 +14,14 @@ schedule and change it on the schedule's screen (`IScheduleInput`).
 | `ConditionFn` | `fn(&ConditionContext<'_>, &Compound) -> Wait` | `ScheduleWaitCondition.tickCompletion` |
 | `Wait` | `Pending` or `Complete` | `tickCompletion`'s `boolean` |
 | `ConditionContext` | `train_id`, `key`, `entry`, `station`, `day_time`, `elapsed_ticks`, `station_entity_ticking` | The `Level` and `Train` given to `tickCompletion` |
+| `register_instruction(id, takes_conditions, callback)` | Registers `callback` for saved instructions whose `Id` is `id` | `Schedule.INSTRUCTION_TYPES`, `ScheduleInstruction.supportsConditions` |
+| `InstructionFn` | `fn(&StartContext<'_>, &Compound) -> Start` | `ScheduleInstruction.start` |
+| `Start` | `Next`, `Retry`, `Travel(filter)` or `TravelTo(stations)` | What `start` does to the `ScheduleRuntime`, and the `DiscoveredPath` it returns |
+| `StartContext` | `train_id`, `key`, `entry`, `station`, `stations`, `day_time`, `on_the_way` | The `ScheduleRuntime` and `Level` given to `start` |
 | `register_editor(kind, id, editor)` | Lets the schedule's screen add and change the part | `IScheduleInput` |
 | `Editor`, `Input` | The part's inputs, first `Data`, icon and summary | `initConfigurationWidgets`, `getSummary` |
 | `RegisterError` | `InvalidId`, `ReservedNamespace` or, for an editor, `InvalidInputs` | |
-| `entries(train_id)` | `PartView.available` is `true` for a registered condition | `Schedule.entries` |
+| `entries(train_id)` | `PartView.available` is `true` for a registered instruction or condition | `Schedule.entries` |
 
 ## Registration
 
@@ -51,6 +56,65 @@ schedule's screen. Without one the screen keeps such a condition but can't add i
 holding it are made outside the screen (a schedule item given with its data by a command, for
 example).
 
+## Instructions
+
+```rust
+use create::api::trains::schedule::{Start, StartContext, register_instruction};
+use mod_api::{Compound, Tag};
+
+/// To the station named in `Text` by day, and on to the next entry by night.
+fn by_day(ctx: &StartContext<'_>, data: &Compound) -> Start {
+    match data.get(&"Text".into()) {
+        Some(Tag::String(name)) if ctx.day_time.rem_euclid(24000) < 12000 => {
+            Start::Travel(name.to_string())
+        }
+        _ => Start::Next,
+    }
+}
+
+// Inside Hooks::register:
+register_instruction("example:by_day", true, by_day)?;
+```
+
+The server asks the callback when a train comes to the entry, and does what it answers in that tick:
+
+| Answer | What the train does | Told to its owner, once |
+|---|---|---|
+| `Start::Next` | The instruction is done: on to the next entry with no wait, as after `ChangeTitleInstruction` | Nothing |
+| `Start::Retry` | It can't tell where to go yet: asked again after 40 ticks (`startCooldown`) | No path |
+| `Start::Travel(filter)` | To the best station whose name matches, `*` standing for any text, as `DestinationInstruction` | No path, or no station of that name |
+| `Start::TravelTo(stations)` | To the best of these stations, as `StartContext::stations` lists them (`Navigation.findPathTo`) | No path |
+
+- The best station is the one Create's route search finds cheapest. With `TravelTo`, a station that is gone,
+  in assembly mode or on another graph is skipped. With none left the departure fails.
+- A failed departure is asked again after 40 ticks, like `Retry`. The owner reads Create's own messages, as from
+  `DestinationInstruction`, and is told when it works again.
+- All but `Next` need a conductor. Without one the owner is told so, and the callback is asked again after 40 ticks.
+- With `takes_conditions` (`supportsConditions`) the train waits on the entry's conditions once it is there.
+  Without it they are not looked at, and it goes on at once.
+
+`on_the_way` is true when a train travelling for this entry may look for its way again, as Create's
+does every 100 blocks and at cross signals: answer as for a departure. The train may turn out not to
+be due yet, and the answer is then left unused. When it is due, `Retry` lets it travel on, and so does
+`Next`, but then the entry is done, as in Create, and its conditions are not waited for.
+
+### Arrival times
+
+Create predicts the arrivals of its `DestinationInstruction` only. Which answer an addon's instruction will
+give isn't known before the train comes to it, so:
+
+- **On its way** for an addon's entry, or waiting at the station it was sent to (`Travel` and `TravelTo`),
+  the train is shown on display boards at that station, as with any other entry.
+- **Ahead in the schedule**, an addon's entry is never predicted, whatever it answers, and the entries after
+  it are predicted as if it took no time.
+
+### Effects in the world
+
+The callback can't change the world, as the railway is held. An instruction that should, such as one that
+powers a redstone link, notes what to do in the addon's own state and answers `Start::Next`; the addon does it in
+its own server tick. While `on_the_way` is false each answer is carried out, so it is noted once each time a
+train comes to the entry.
+
 ## The schedule's screen
 
 ```rust
@@ -77,9 +141,13 @@ let editor = Editor::new()
 register_editor(PartKind::Condition, "example:loaded_after", editor)?;
 ```
 
-Register it on both sides: the client shows it, and the server takes a condition that a client added
-or changed only when it has the editor too. The screen lists it after Create's own, in the order they
-were registered, under the name `<namespace>.schedule.condition.<path>`, as in Create.
+An instruction's editor is registered the same way, with `PartKind::Instruction`. An editor counts for its own
+kind only: a condition and an instruction of the same id each need one.
+
+Register it on both sides: the client shows it, and the server takes a part that a client added or
+changed only when it has the editor too. The screen lists it after Create's own, in the order they
+were registered, under the name `<namespace>.schedule.condition.<path>` or
+`<namespace>.schedule.instruction.<path>`, as in Create.
 
 - `Input::number(key, x, width, min, max)` scrolls through whole numbers, both ends included, and
   keeps an int. `with_step` and `with_suffix` set how far it goes at once and the text after it.
@@ -95,9 +163,9 @@ were registered, under the name `<namespace>.schedule.condition.<path>`, as in C
   If it panics it is [dropped](addon-api.md#a-callback-that-panics), and the name is shown.
 - Keys in `Data` that no input writes are kept as they were.
 
-The server checks what the screen sends. It takes a condition with an editor when it is as the schedule
+The server checks what the screen sends. It takes a part with an editor when it is as the schedule
 held it, or when each input's value is one that input can write and all other keys are those of the
-editor's defaults or of a condition of that id already in the schedule. Otherwise nothing is
+editor's defaults or of a part of that kind and id already in the schedule. Otherwise nothing is
 changed and the player is told so. Commands and other mods can still put anything in a schedule, so
 the callback should not trust `Data`.
 
@@ -137,7 +205,7 @@ the callback should not trust `Data`.
 
 ## Unregistered conditions
 
-A saved condition whose id is not registered stays in the schedule as it was saved, `Data` and all
+A saved instruction or condition whose id is not registered stays in the schedule as it was saved, `Data` and all
 (on schedule items, station auto-schedules, the railway save and in the schedule screen). Its
 `PartView.available` is `false`. A train pauses before it starts or waits at an entry holding one,
 keeps every column's progress and never resumes by itself. The driver's click hands such a
@@ -148,7 +216,7 @@ out as for an entry of Create's own conditions (from its columns made only of de
 
 ## Contracts
 
-- The callback is a plain function pointer that must be pure: it reads only its context and
+- A callback is a plain function pointer that must be pure: it reads only its context and
   `Data`. It is asked while the railway is held, so `create::api::trains` reads made from it answer
   `None`. It must not change the world.
 - If the callback panics it is [dropped](addon-api.md#a-callback-that-panics): trains whose
@@ -161,11 +229,14 @@ out as for an entry of Create's own conditions (from its columns made only of de
 
 ## Limits compared with Create
 
-Create's `ScheduleWaitCondition` also writes its status line on the train and on display boards
-(`getWaitingStatus`), and keeps a mutable per-column context tag. Here addon conditions have no
-status text and no context tag: the timer `elapsed_ticks` is all a condition keeps between ticks,
-besides what the addon keys by `key`. An editor has no item slots (`slotsTargeted`), one text box and
-one line of inputs, and its summary is one line.
-Addon instructions (`ScheduleInstruction`), navigation and waypoints, metadata entries and timed
-effects (a redstone pulse, for example) are not exposed; an entry with an addon instruction still
-pauses its train.
+- `ScheduleWaitCondition.tickCompletion` keeps a mutable context tag per column. Here the timer
+  `elapsed_ticks` is all a condition keeps between ticks, besides what the addon keys by `key`.
+- A condition has no status line of its own (`getWaitingStatus`): the train shows Create's general
+  one.
+- An editor has no item slots (`slotsTargeted`), one text box and one line of inputs, and its
+  summary is one line.
+- `ScheduleInstruction.start` has the whole `ScheduleRuntime` in hand. Here an instruction doesn't
+  set the schedule's title or the train's throttle, nor hand over a path of its own: Create finds the
+  way to the station.
+- Metadata entries and timed effects (a redstone pulse, for example) are not exposed; see
+  [Effects in the world](#effects-in-the-world).
