@@ -31,7 +31,7 @@
 mod body;
 mod parts;
 mod sound;
-pub(crate) use parts::helper_target;
+pub(crate) use parts::{helper_target, placed};
 
 use super::persist;
 use super::server::ServerLevel;

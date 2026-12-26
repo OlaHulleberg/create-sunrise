@@ -876,8 +876,21 @@ impl Run {
         }
         // `place_beside`: the deployer item's placement helper.
         if item == "create:deployer" && !sneaking {
-            let centred = hit.map(|v| v - 0.5);
-            if let Some(at) = deployer::helper_offset(p, facing, centred, |q| self.replaceable(q)) {
+            use create_engine::placement_helpers::{Clicked, helper};
+            let info = self.w.table.get(self.at(p)).map(|(_, i)| i);
+            let deployer = create_engine::Block::Deployer;
+            let place = info.zip(helper(deployer, deployer));
+            let place = place.and_then(|(info, h)| {
+                let clicked = Clicked {
+                    pos: p,
+                    info,
+                    hit: hit.map(|v| v - 0.5),
+                    range: create_engine::place::PLACEMENT_ASSIST_RANGE,
+                    nearest: Dir::ALL,
+                };
+                h.offset(clicked, |_| None, |q| self.replaceable(q), |_, _| false)
+            });
+            if let Some((at, _)) = place {
                 self.set(at, self.at(p));
                 if let Some(d) = self.w.dims[0].deployers.get_mut(&at) {
                     d.owner = Some(super::interaction::PLACER);

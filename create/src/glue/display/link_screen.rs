@@ -5,7 +5,7 @@
 //! right after the key or click (`Subsystem::input_handled`: the screen hooks are given a
 //! read-only client).
 
-use crate::glue::items::gadget_gui::selection_tooltip;
+use crate::glue::items::gadget_gui::{scroll_sound, scroll_tooltip, selection_tooltip};
 use crate::glue::net;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
@@ -13,6 +13,7 @@ use crate::platform::{
     ScreenView, SoundPlay,
 };
 use create_engine::display::{Config, Source};
+use create_engine::scroll_input::ScrollInput;
 use std::cell::RefCell;
 
 /// Server to client: open the screen; client to server: the settings chosen.
@@ -516,25 +517,23 @@ fn has_text_box(s: &Settings) -> bool {
     })
 }
 
-/// A scroll input: its rect, value, range end (exclusive), shift step, suffix and title key.
-type ScrollInput = ([f32; 4], i32, i32, i32, &'static str, &'static str);
+/// A scroll input: its rect, value, suffix and title key.
+type SummaryInput = ([f32; 4], i32, ScrollInput, &'static str, &'static str);
 
 /// The station summary's scroll inputs.
-fn summary_inputs(c: &Config) -> [ScrollInput; 2] {
+fn summary_inputs(c: &Config) -> [SummaryInput; 2] {
     [
         (
             NAME_COLUMN,
             c.name_column.unwrap_or(50),
-            73,
-            12,
+            ScrollInput::new(0, 73).with_shift_step(12),
             "%",
             "create.display_source.station_summary.train_name_column",
         ),
         (
             PLATFORM_COLUMN,
             c.platform_column.unwrap_or(3),
-            16,
-            4,
+            ScrollInput::new(0, 16).with_shift_step(4),
             "",
             "create.display_source.station_summary.platform_column",
         ),
@@ -655,8 +654,10 @@ fn draw(
             }
             draw.text(&name, [x + 65.0, y + 30.0], 0xFFFF_FFFF, true);
             if s.sources.len() > 1 && inside(at(SOURCE_INPUT, x, y), mouse) {
-                let tip = tr(host, "create.display_link.information_type");
-                draw.text(&tip, [mouse[0] + 8.0, mouse[1] - 12.0], 0xFFFF_FFFF, true);
+                let title = tr(host, "create.display_link.information_type");
+                let name = |o| source_name(o, |key| host.translate(key));
+                let names: Vec<String> = s.sources.iter().map(name).collect();
+                tip = selection_tooltip(host, title, &names, s.source);
             }
             // The station summary: its filter's text box, and its columns' scroll inputs; the
             // scoreboard: its objective's text box.
@@ -687,7 +688,7 @@ fn draw(
                         styled(tr(host, "create.gui.schedule.lmb_edit"), "dark_gray", true),
                     ];
                 }
-                for (rect, value, _, _, suffix, title) in summary_inputs(&s.config)
+                for (rect, value, _, suffix, title) in summary_inputs(&s.config)
                     .into_iter()
                     .filter(|_| source == Source::StationSummary)
                 {
@@ -704,20 +705,7 @@ fn draw(
                         true,
                     );
                     if inside(r, mouse) {
-                        // `ScrollInput.updateTooltip`.
-                        tip = vec![
-                            styled(tr(host, title), "#5391E1", false),
-                            styled(
-                                tr(host, "create.gui.scrollInput.scrollToModify"),
-                                "dark_gray",
-                                true,
-                            ),
-                            styled(
-                                tr(host, "create.gui.scrollInput.shiftScrollsFaster"),
-                                "dark_gray",
-                                true,
-                            ),
-                        ];
+                        tip = scroll_tooltip(host, tr(host, title));
                     }
                 }
             }
@@ -798,6 +786,17 @@ fn draw(
             draw.text(&line, [x + 65.0, y + 109.0], 0xFFFF_FFFF, true);
         }
     }
+    if s.target >= 2 && s.rows > 1 && inside(at(LINE_INPUT, x, y), mouse) {
+        let title = if s
+            .chosen()
+            .is_none_or(|c| c.source.single_line() || c.addon.is_some() && c.labels)
+        {
+            "create.display_link.display_on"
+        } else {
+            "create.display_link.display_on_multiline"
+        };
+        tip = scroll_tooltip(host, tr(host, title));
+    }
     // The blocks read and written (`ElementWidget`s of their items, a barrier for none).
     for (p, row) in [(s.source_pos, 26.0), (s.target_pos, 105.0)] {
         let item = block_item(host, p).or_else(|| item_key(host, "minecraft:barrier"));
@@ -857,41 +856,27 @@ fn host_millis() -> u128 {
 }
 
 /// A step of the input under `mouse` (`ScrollInput`): the source, the source's choice or the
-/// line. True when one took it.
-fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool) -> bool {
+/// line. The pitch of its sound when one moved.
+fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool) -> Option<f32> {
     let (x, y) = corner(size);
     if s.chosen_source() == Some(Source::StationSummary) {
-        // `ScrollInput.mouseScrolled`: up adds, shift by its shift step (then to a multiple).
-        for (i, (rect, value, max, shift_step, _, _)) in
-            summary_inputs(&s.config).into_iter().enumerate()
-        {
+        for (i, (rect, value, input, _, _)) in summary_inputs(&s.config).into_iter().enumerate() {
             if !inside(at(rect, x, y), mouse) {
                 continue;
             }
-            let delta = if shift { shift_step } else { 1 };
-            let mut v = value + if up { delta } else { -delta };
-            if shift {
-                v -= v % shift_step;
-            }
-            let v = v.clamp(0, max - 1);
-            if v == value {
-                return false;
-            }
+            let v = input.scrolled(value, up, shift)?;
             if i == 0 {
                 s.config.name_column = Some(v);
             } else {
                 s.config.platform_column = Some(v);
             }
-            return true;
+            return Some(input.pitch(v));
         }
     }
     if s.sources.len() > 1 && inside(at(SOURCE_INPUT, x, y), mouse) {
-        let n = s.sources.len();
-        s.source = if up {
-            (s.source + n - 1) % n
-        } else {
-            (s.source + 1) % n
-        };
+        let input = ScrollInput::options(s.sources.len());
+        let next = input.scrolled(s.source as i32, up, shift)?;
+        s.source = next as usize;
         // `initGathererSourceSubOptions`: each source's inputs show the settings the link has
         // saved (`loadValues`; `populateData` fills the station summary's), so what was set on
         // the screen before is gone and coming back to the link's source shows its own again.
@@ -906,24 +891,24 @@ fn step(s: &mut Settings, mouse: [f32; 2], size: [f32; 2], up: bool, shift: bool
             let station = (!s.station.is_empty()).then_some(s.station.as_str());
             super::summary::populate(&mut s.config, station);
         }
-        return true;
+        return Some(input.pitch(next));
     }
     if let Some(choice) = choice_of(s)
         && inside(at(choice.rect, x, y), mouse)
     {
-        let (key, max) = (choice.key, choice.options.len() as i32 - 1);
+        let (key, n) = (choice.key, choice.options.len());
+        let input = ScrollInput::options(n);
         let v = choice_value(&mut s.config, key);
         // An addon's modes may be fewer than when the link was set.
-        let now = (*v).clamp(0, max);
-        *v = (if up { now - 1 } else { now + 1 }).clamp(0, max);
-        return true;
+        *v = input.scrolled((*v).clamp(0, n as i32 - 1), up, shift)?;
+        return Some(input.pitch(*v));
     }
     if s.target >= 2 && s.rows > 1 && inside(at(LINE_INPUT, x, y), mouse) {
-        // `inverted()`: up is the line before.
-        s.line = (if up { s.line - 1 } else { s.line + 1 }).clamp(0, s.rows - 1);
-        return true;
+        let input = ScrollInput::new(0, s.rows).inverted();
+        s.line = input.scrolled(s.line, up, shift)?;
+        return Some(input.pitch(s.line));
     }
-    false
+    None
 }
 
 pub(super) fn screen_mouse_scrolled(
@@ -939,10 +924,10 @@ pub(super) fn screen_mouse_scrolled(
     let shift = event.modifiers & 1 != 0;
     let stepped = OPEN.with_borrow_mut(|o| {
         o.as_mut()
-            .is_some_and(|o| step(&mut o.settings, mouse, o.size, up, shift))
+            .and_then(|o| step(&mut o.settings, mouse, o.size, up, shift))
     });
-    if stepped {
-        click_sound(host);
+    if let Some(pitch) = stepped {
+        scroll_sound(host, pitch);
     }
     Flow::Cancel
 }
@@ -972,12 +957,6 @@ pub(super) fn screen_mouse_pressed(
             return;
         };
         o.editing = has_text_box(&o.settings) && inside(at(LABEL_INPUT, x, y), mouse);
-        if event.button == 0 && !o.editing {
-            // A click steps on like the wheel down.
-            if step(&mut o.settings, mouse, size, false, false) {
-                click_sound(host);
-            }
-        }
     });
     Flow::Cancel
 }
@@ -1123,7 +1102,7 @@ mod tests {
                 ..battery
             },
         ];
-        let turn = |s: &mut Settings, up| step(s, [100.0, 30.0], SIZE, up, false);
+        let turn = |s: &mut Settings, up| step(s, [100.0, 30.0], SIZE, up, false).is_some();
         let open = |source, config| {
             let s = Settings {
                 sources: sources.clone(),
@@ -1316,25 +1295,32 @@ mod tests {
         let size = SIZE;
         let on = [100.0, 75.0];
         assert!(has_text_box(&s));
-        for (up, mode) in [(false, 1), (false, 2), (false, 2), (true, 1)] {
-            assert!(step(&mut s, on, size, up, false));
+        for (up, shift, mode, moved) in [
+            (false, false, 1, true),
+            (false, false, 2, true),
+            (false, false, 2, false),
+            (true, false, 1, true),
+            (true, true, 0, true),
+            (false, true, 2, true),
+        ] {
+            assert_eq!(step(&mut s, on, size, up, shift).is_some(), moved);
             assert_eq!(s.config.mode, mode);
         }
         // Past the input's width, and on the label's row.
         for off in [[121.0, 75.0], [100.0, 55.0]] {
-            assert!(!step(&mut s, off, size, false, false));
+            assert_eq!(step(&mut s, off, size, false, false), None);
         }
         // Set when the source had more modes: the first step leaves the last one.
         s.config.mode = 9;
-        assert!(step(&mut s, on, size, true, false));
+        assert!(step(&mut s, on, size, true, false).is_some());
         assert_eq!(s.config.mode, 1);
         s.config.label = "\u{e000}FF0000red\u{e001}".into();
         let read = Settings::decode(&s.encode()).unwrap();
         assert_eq!(read.config.label, "FF0000red");
-        assert!(step(&mut s, [100.0, 30.0], size, false, false));
+        assert!(step(&mut s, [100.0, 30.0], size, false, false).is_some());
         assert_eq!((s.source, s.config.mode), (1, 0));
         assert!(!has_text_box(&s));
-        assert!(!step(&mut s, on, size, false, false));
+        assert_eq!(step(&mut s, on, size, false, false), None);
     }
 
     #[test]

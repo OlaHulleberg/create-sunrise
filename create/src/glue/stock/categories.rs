@@ -15,6 +15,7 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{may_interact_message, with};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
@@ -23,7 +24,6 @@ use crate::platform::{
     ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 /// Server to client: the editor (`0` opens it, `1` its contents again); client to server: `S`
 /// start editing a card, `P` put an inventory slot's filter in, `T` take the filter out, `E`
@@ -69,12 +69,12 @@ fn has_name(stack: &ItemStack) -> bool {
 type Editing = (usize, [i32; 3], i32);
 
 thread_local! {
-    static EDITING: RefCell<HashMap<u128, Editing>> = RefCell::new(HashMap::new());
+    static EDITING: PerClient<Editing> = PerClient::default();
 }
 
 /// `StockTickerBlock.useItemOn` with a keeper: the editor opens (`CategoryMenuProvider`).
 pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
-    EDITING.with_borrow_mut(|e| e.remove(&player.uuid()));
+    EDITING.with(|e| e.remove(player.uuid()));
     send(lv, player, pos, true);
 }
 
@@ -83,9 +83,9 @@ fn send(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], opening: boo
     let Some(cats) = with(dim, |n| n.tickers.get(&pos).map(|t| t.categories.clone())) else {
         return;
     };
-    let editing = EDITING.with_borrow(|e| {
-        e.get(&player.uuid())
-            .filter(|(d, p, _)| *d == dim && *p == pos)
+    let editing = EDITING.with(|e| {
+        e.get(player)
+            .filter(|(d, p, _)| (*d, *p) == (dim, pos))
             .map(|e| e.2)
     });
     let host: &dyn Host = &*lv.host;
@@ -145,9 +145,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         return;
     }
     let uuid = player.uuid();
-    let editing = EDITING.with_borrow(|e| {
-        e.get(&uuid)
-            .filter(|(d, p, _)| *d == dim && *p == pos)
+    let editing = EDITING.with(|e| {
+        e.get(player)
+            .filter(|(d, p, _)| (*d, *p) == (dim, pos))
             .map(|e| e.2)
     });
     let changed = |n: &mut super::Net| n.unsaved.push((pos[0] >> 4, pos[2] >> 4));
@@ -158,7 +158,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 n.tickers.get(&pos).map_or(0, |t| t.categories.len())
             });
             if i >= -1 && i < len as i32 {
-                EDITING.with_borrow_mut(|e| e.insert(uuid, (dim, pos, i)));
+                EDITING.with(|e| e.set(player, (dim, pos, i)));
             }
         }
         b'P' => {
@@ -191,7 +191,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 let old = if i < 0 {
                     t.categories.push(Some(one));
                     let at = t.categories.len() as i32 - 1;
-                    EDITING.with_borrow_mut(|e| e.insert(uuid, (dim, pos, at)));
+                    EDITING.with(|e| e.set(player, (dim, pos, at)));
                     None
                 } else {
                     t.categories
@@ -226,7 +226,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         }
         b'E' => {
             let name = r.str().unwrap_or_default();
-            EDITING.with_borrow_mut(|e| e.remove(&uuid));
+            EDITING.with(|e| e.remove(uuid));
             let Some(i) = editing.filter(|i| *i >= 0) else {
                 send(&mut lv, player, pos, false);
                 return;

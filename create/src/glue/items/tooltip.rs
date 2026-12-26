@@ -5,10 +5,13 @@
 //! (`KineticStats`) at the end, numbers with goggles on.
 
 use super::super::goggles;
+use crate::glue::lang::Shown;
 use crate::glue::names::Named as _;
 use crate::glue::packages::body;
+use crate::glue::states;
 use crate::platform::text::{TextContent, TextStyle};
 use crate::platform::{ClientHost, ItemTooltipEvent, Text};
+use create_engine::language::Language as _;
 
 /// `FontHelper.Palette.STANDARD_CREATE`: the primary and highlight colours.
 const PRIMARY: &str = "#C9974C";
@@ -208,15 +211,14 @@ fn bar(filled: usize) -> String {
     )
 }
 
-/// `KineticStats.getKineticStats` for a block item whose block is Create's.
+/// `KineticStats.getKineticStats` for a block item whose block is Create's or acts as one of its.
 fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(Text, u32)> {
     let Some(block) = host.item_block(item) else {
         return Vec::new();
     };
-    let id = block.name(host);
-    let Some(mut block) = id
-        .strip_prefix("create:")
+    let Some(mut block) = (block.name(host).strip_prefix("create:"))
         .and_then(create_engine::Block::from_name)
+        .or_else(|| states::aliased_key(block))
     else {
         return Vec::new();
     };
@@ -229,6 +231,7 @@ fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(
         .is_some_and(|p| goggles::is_wearing_goggles(host, p));
     let tr = |k: &str| host.translate(&format!("create.{k}")).unwrap_or_default();
     let rpm = tr("generic.unit.rpm");
+    let number = |v: f32| Shown(host).number(f64::from(v));
     let mut out = Vec::new();
     // (level, absolute colour) of `IRotate.StressImpact`: LOW yellow, MEDIUM gold, HIGH red.
     const COLOURS: [&str; 3] = ["yellow", "gold", "red"];
@@ -294,25 +297,6 @@ fn generated_rpm(block: create_engine::Block) -> Option<(f32, bool)> {
     })
 }
 
-/// `CreateLang.number`: up to two decimals, thousands grouped.
-fn number(v: f32) -> String {
-    let text = format!("{v:.2}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
-    let mut grouped = String::new();
-    for (i, c) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    if frac.is_empty() {
-        grouped
-    } else {
-        format!("{grouped}.{frac}")
-    }
-}
-
 /// `PackageItem.appendHoverText`: the address in gold, then the first three stacks as
 /// "name xN" in gray and "and N more..." in italics for the rest. `stacks` are the contents'
 /// non-empty, non-spawn-egg stacks' hover names and counts, in slot order.
@@ -364,10 +348,9 @@ pub(super) fn item_tooltip(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'
             let _ = event.lines.push(text, color);
         }
     }
-    let Some(key) = description_key(host, item) else {
-        return;
-    };
-    if let Some(lines) = description(host, &format!("{key}.tooltip")) {
+    if let Some(key) = description_key(host, item)
+        && let Some(lines) = description(host, &format!("{key}.tooltip"))
+    {
         let at = 1.min(event.lines.len());
         for (i, (text, color)) in lines.into_iter().enumerate() {
             let _ = event.lines.insert(at + i, text, color);
@@ -394,6 +377,64 @@ mod tests {
                 .append(Text::literal(count.to_string())),
             u32::MAX,
         )
+    }
+
+    /// `KineticStats`: Create reads an addon's block's impact and capacity, which here are those
+    /// of the block it acts as.
+    #[test]
+    fn an_addon_s_block_shows_the_stress_of_the_one_it_acts_as() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::Identifier;
+        use crate::platform::prelude::*;
+        const CREATE_S: [&str; 4] = [
+            "create:mechanical_press[facing=north]",
+            "create:mechanical_press[facing=south]",
+            "create:mechanical_press[facing=west]",
+            "create:mechanical_press[facing=east]",
+        ];
+        const PRESSES: [&str; 4] = [
+            "addon:press[facing=north]",
+            "addon:press[facing=south]",
+            "addon:press[facing=west]",
+            "addon:press[facing=east]",
+        ];
+        const PLAIN: &str = "addon:plain";
+        let test =
+            "glue::items::tooltip::tests::an_addon_s_block_shows_the_stress_of_the_one_it_acts_as";
+        isolated_assembly(test, || {
+            let mut states: Vec<_> = PRESSES.into_iter().zip(0..).collect();
+            states.extend(CREATE_S.into_iter().zip(0..));
+            states.push((PLAIN, 0));
+            let items = ["addon:press", PLAIN];
+            let (mut s, _) = TestServer::with_extra_states_and_items(&states, &items, |r| {
+                crate::glue::kinetics::register_kinetics(r);
+                let kind = r
+                    .block_entity_type("addon:press")
+                    .blocks(&["addon:press"])
+                    .build();
+                let press = "create:mechanical_press";
+                crate::api::blocks::acts_as(r, "addon:press", &kind, press).unwrap();
+                r.block_key("addon:plain");
+            });
+            s.join(1);
+            let player = crate::glue::player_of(&s, 1).unwrap();
+            let items = [PRESSES[0], PLAIN].map(|state| {
+                let block = s.state(state).block();
+                let id = state.split('[').next().unwrap();
+                let item = s.item_key(&Identifier::parse(id).unwrap()).unwrap();
+                s.block_items.push((block, item));
+                item
+            });
+            let client = crate::glue::interaction::TestClient {
+                server: s,
+                player,
+                head: None,
+                main_hand: None,
+                target: None,
+            };
+            let [press, plain] = items.map(|item| kinetic_stats(&client, item).len());
+            assert_eq!((press, plain), (2, 0));
+        });
     }
 
     #[test]

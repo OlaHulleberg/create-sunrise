@@ -32,6 +32,7 @@ use super::items::{self, face, random_angle, stack_limit, upright};
 use super::names;
 use crate::api::arms as addon;
 use crate::glue::addon_calls::Role;
+use crate::glue::clients::{ChosenWith, PerClient};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{Compound, ItemStack, PlayerRef, ServerHost, Tag};
@@ -174,11 +175,9 @@ impl Subsystem for Arms {
             .collect()
     }
 
-    /// Everything kept for the closed world: the stood-on and chosen-point notes.
+    /// Everything kept for the closed world: what stood on ejectors, and those to turn.
     fn world_closed(&self) {
         STEPPED.with_borrow_mut(Vec::clear);
-        SELECTION.with_borrow_mut(HashMap::clear);
-        EJECTOR_TARGET.with_borrow_mut(HashMap::clear);
         EJECTOR_FACING.with_borrow_mut(Vec::clear);
     }
 
@@ -242,6 +241,7 @@ impl Subsystem for Arms {
         tick_arms(lv);
         entities_on_ejectors(lv);
         flush_ejectors(lv);
+        tick_choices(lv);
     }
 
     fn right_click_block(
@@ -2393,20 +2393,13 @@ fn arms_from_nbt(dim: usize, data: &Compound) {
     });
 }
 
-/// A player left: the points and ejector target they chose are forgotten.
-pub(crate) fn player_logged_out(uuid: u128) {
-    SELECTION.with_borrow_mut(|s| s.remove(&uuid));
-    EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&uuid));
-}
-
 pub(in crate::glue) const ARM_STATE: &str = "ArmState";
 pub(in crate::glue) const EJECTOR_STATE: &str = "EjectorState";
 
 thread_local! {
     /// The points each player chose with the arm item in hand (`ArmInteractionPointHandler`'s
     /// `currentSelection`, kept on the server here): each with whether it is an input (TAKE).
-    static SELECTION: std::cell::RefCell<HashMap<u128, Vec<(Point, bool)>>> =
-        std::cell::RefCell::default();
+    static SELECTION: PerClient<(ChosenWith, Vec<(Point, bool)>)> = PerClient::default();
 }
 
 /// Whether `stack` is a mechanical arm.
@@ -2537,7 +2530,15 @@ fn select_on_server(host: &mut dyn ServerHost, click: &crate::platform::BlockCli
     };
     // `cycleMode`: a new point starts as an output and turns at once; a deposit-only point
     // stays an output.
-    let take = SELECTION.with_borrow_mut(|s| point.select(s.entry(click.player).or_default()));
+    let Some(with) = ChosenWith::held(&*lv.host, player) else {
+        return false;
+    };
+    let before = SELECTION.with(|s| s.get(player));
+    let mut points = before
+        .filter(|(w, _)| *w == with)
+        .map_or_else(Vec::new, |(_, points)| points);
+    let take = point.select(&mut points);
+    SELECTION.with(|s| s.set(player, (with, points)));
     send_selection(lv.host, player);
     let (key, color) = if take {
         ("create.mechanical_arm.extract_from", "#7FCDE0")
@@ -2558,14 +2559,45 @@ fn select_on_server(host: &mut dyn ServerHost, click: &crate::platform::BlockCli
 pub const POINTS: &str = "create:arm_points";
 
 fn send_selection(host: &mut dyn ServerHost, player: PlayerRef) {
-    let list: Vec<([i32; 3], bool)> = SELECTION.with_borrow(|s| {
-        s.get(&player.uuid())
-            .map(|l| l.iter().map(|(p, take)| (p.pos, *take)).collect())
-            .unwrap_or_default()
-    });
+    let chosen = SELECTION.with(|s| s.get(player));
+    let list: Vec<([i32; 3], bool)> = chosen
+        .iter()
+        .flat_map(|(_, points)| points.iter().map(|(p, take)| (p.pos, *take)))
+        .collect();
     let mut data = Vec::new();
     arm::encode_points(&mut data, &list);
     net::send_to_player(host, player, POINTS, &data);
+}
+
+/// `ArmInteractionPointHandler.tick` and `EjectorTargetHandler.tick`: what a player chose goes
+/// once they put the item away, and a point no arm can use any more (`isValid`) goes from the
+/// others; their client is told.
+fn tick_choices(lv: &mut ServerLevel<'_>) {
+    for player in lv.players() {
+        if let Some((with, mut points)) = SELECTION.with(|s| s.get(player)) {
+            let before = points.len();
+            if with.still_held(&*lv.host, player) {
+                points.retain_mut(|(p, _)| {
+                    let now = arm_point(lv, p.pos).filter(|now| now.kind == p.kind);
+                    now.map(|now| *p = now).is_some()
+                });
+            } else {
+                points.clear();
+            }
+            let fewer = points.len() != before;
+            SELECTION.with(|s| match points.is_empty() {
+                true => drop(s.remove(player.uuid())),
+                false => s.set(player, (with, points)),
+            });
+            if fewer {
+                send_selection(lv.host, player);
+            }
+        }
+        let target = EJECTOR_TARGET.with(|t| t.get(player));
+        if target.is_some_and(|(with, _)| !with.still_held(&*lv.host, player)) {
+            forget_ejector_target(lv.host, player);
+        }
+    }
 }
 
 /// `text` in colour `color`.
@@ -2598,8 +2630,7 @@ pub fn arm_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem::Pla
     else {
         return;
     };
-    let uuid = player.uuid();
-    let Some(mut chosen) = SELECTION.with_borrow_mut(|s| s.remove(&uuid)) else {
+    let Some((_, mut chosen)) = SELECTION.with(|s| s.remove(player.uuid())) else {
         return;
     };
     send_selection(host, player);
@@ -2662,12 +2693,18 @@ const MAX_EJECTOR_DISTANCE: i32 = 32;
 thread_local! {
     /// The block each player chose as the target of the next ejector they place
     /// (`EjectorTargetHandler.currentSelection`, kept on the server here).
-    static EJECTOR_TARGET: std::cell::RefCell<HashMap<u128, [i32; 3]>> =
-        std::cell::RefCell::default();
+    static EJECTOR_TARGET: PerClient<(ChosenWith, [i32; 3])> = PerClient::default();
     /// Ejectors just placed that turn to face their target once their block is there
     /// (`EjectorPlacementPacket.handle`), by level.
     static EJECTOR_FACING: std::cell::RefCell<Vec<(usize, [i32; 3], Dir)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `player`'s ejector target is dropped, their client told. What it was.
+fn forget_ejector_target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<[i32; 3]> {
+    let was = EJECTOR_TARGET.with(|t| t.remove(player.uuid()));
+    net::send_to_player(host, player, EJECTOR_TARGET_CHANNEL, &[]);
+    was.map(|(_, target)| target)
 }
 
 /// `EjectorTargetHandler.rightClickingBlocksSelectsThem`: sneaking with an ejector in the main
@@ -2691,20 +2728,21 @@ pub fn select_ejector_target(
         crate::platform::HostSide::Client(host) => is_ejector(&*host),
         crate::platform::HostSide::Server(host) => {
             let selected = is_ejector(&*host);
-            if selected {
-                EJECTOR_TARGET.with_borrow_mut(|t| t.insert(click.player, click.pos));
-                if let Some(p) = host.player(click.player) {
-                    let data: Vec<u8> = click.pos.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    net::send_to_player(host, p, EJECTOR_TARGET_CHANNEL, &data);
-                    let line = coloured(
-                        crate::platform::Text::translate(
-                            "create.weighted_ejector.target_set",
-                            Vec::new(),
-                        ),
-                        "gold",
-                    );
-                    let _ = p.action_bar(host, line);
-                }
+            if selected
+                && let Some(p) = host.player(click.player)
+                && let Some(with) = ChosenWith::held(&*host, p)
+            {
+                EJECTOR_TARGET.with(|t| t.set(p, (with, click.pos)));
+                let data: Vec<u8> = click.pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+                net::send_to_player(host, p, EJECTOR_TARGET_CHANNEL, &data);
+                let line = coloured(
+                    crate::platform::Text::translate(
+                        "create.weighted_ejector.target_set",
+                        Vec::new(),
+                    ),
+                    "gold",
+                );
+                let _ = p.action_bar(host, line);
             }
             selected
         }
@@ -2724,15 +2762,15 @@ pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> crate::platform::
         return crate::platform::Flow::Continue;
     };
     let held = crate::glue::items::held(&*host, player, crate::platform::Hand::Main);
-    let uuid = player.uuid();
     if is_arm_item(&*host, held.as_ref()) {
-        let removed = SELECTION.with_borrow_mut(|s| {
-            let list = s.get_mut(&uuid)?;
-            let i = list.iter().position(|(p, _)| p.pos == pos)?;
-            list.remove(i);
-            Some(())
+        let removed = SELECTION.with(|s| {
+            s.with(player.uuid(), |(_, points)| {
+                let before = points.len();
+                points.retain(|(p, _)| p.pos != pos);
+                points.len() != before
+            })
         });
-        if removed.is_some() {
+        if removed == Some(true) {
             send_selection(host, player);
             return crate::platform::Flow::Cancel;
         }
@@ -2743,10 +2781,11 @@ pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> crate::platform::
         .is_some_and(|s| items::id_of(&*host, s) == "create:weighted_ejector");
     if ejector
         && crate::glue::items::sneaking(&*host, player)
-        && EJECTOR_TARGET.with_borrow(|t| t.get(&uuid) == Some(&pos))
+        && EJECTOR_TARGET
+            .with(|t| t.get(player))
+            .is_some_and(|(_, target)| target == pos)
     {
-        EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&uuid));
-        net::send_to_player(host, player, EJECTOR_TARGET_CHANNEL, &[]);
+        forget_ejector_target(host, player);
         return crate::platform::Flow::Cancel;
     }
     crate::platform::Flow::Continue
@@ -2793,8 +2832,7 @@ pub fn ejector_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem:
         return;
     };
     let pos = [event.pos.x, event.pos.y, event.pos.z];
-    let target = EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&player.uuid()));
-    net::send_to_player(host, player, EJECTOR_TARGET_CHANNEL, &[]);
+    let target = forget_ejector_target(host, player);
     let direction = target.and_then(|t| ejector_direction(pos, t));
     let v = target.and_then(|t| t[1].checked_sub(pos[1]));
     let (Some(target), Some(direction), Some(v)) = (target, direction, v) else {
@@ -3801,33 +3839,10 @@ mod hardening_tests {
     #[test]
     fn a_closed_world_forgets_what_arms_and_ejectors_noted() {
         ejector_stepped_on([1, 2, 3], 7);
-        SELECTION.with_borrow_mut(|s| {
-            s.insert(1, vec![(point([1, 2, 3]), true)]);
-        });
-        EJECTOR_TARGET.with_borrow_mut(|t| {
-            t.insert(1, [4, 5, 6]);
-        });
         EJECTOR_FACING.with_borrow_mut(|f| f.push((0, [1, 2, 3], Dir::North)));
         Arms.world_closed();
         assert!(STEPPED.with_borrow(|s| s.is_empty()));
-        assert!(SELECTION.with_borrow(|s| s.is_empty()));
-        assert!(EJECTOR_TARGET.with_borrow(|t| t.is_empty()));
         assert!(EJECTOR_FACING.with_borrow(|f| f.is_empty()));
-    }
-
-    #[test]
-    fn a_player_who_left_forgets_their_points_and_target_only() {
-        for uuid in [1, 2] {
-            SELECTION.with_borrow_mut(|s| {
-                s.insert(uuid, vec![(point([1, 2, 3]), false)]);
-            });
-            EJECTOR_TARGET.with_borrow_mut(|t| {
-                t.insert(uuid, [4, 5, 6]);
-            });
-        }
-        player_logged_out(1);
-        assert!(SELECTION.with_borrow(|s| !s.contains_key(&1) && s.contains_key(&2)));
-        assert!(EJECTOR_TARGET.with_borrow(|t| !t.contains_key(&1) && t.contains_key(&2)));
     }
 
     #[test]

@@ -24,7 +24,7 @@ use std::cell::{Cell, RefCell};
 
 pub(super) const CHANNEL: &str = "create:placement";
 
-/// The items whose placement helpers have a target (`matchesItem`).
+/// The items whose placement helpers, the table's aside, have a target (`matchesItem`).
 fn helped(id: &str) -> bool {
     matches!(
         id,
@@ -74,7 +74,9 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
         .into_iter()
         .filter_map(|h| living.hand_item(&*host, h))
         .filter(|s| {
-            helped(&s.item().name(&*host))
+            let id = s.item().name(&*host);
+            helped(&id)
+                || super::helpers::has_helper(&id)
                 || super::super::transmission::simple_shaft_item(&*host, s.item()).is_some()
         })
         .collect();
@@ -98,8 +100,9 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
     stacks.iter().find_map(|s| {
         let item = s.item();
         let id = item.name(&*lv.host);
-        let (at, props) = super::super::transmission::helper_target(&lv, pos, point, item)
-            .or_else(|| super::super::copycat::helper_target(&lv, pos, point, &id))
+        let (at, props) = super::super::transmission::helper_target(&lv, player, pos, point, item)
+            .or_else(|| super::helpers::target(&lv, player, pos, point, item))
+            .or_else(|| super::super::copycat::helper_target(&lv, player, pos, point, &id))
             .or_else(|| super::super::display::helper_target(&lv, pos, point, &id))
             .or_else(|| super::super::decor::helper_target(&lv, player, pos, point, item))?;
         Some(Sent {

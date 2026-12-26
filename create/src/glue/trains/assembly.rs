@@ -77,8 +77,8 @@ pub(in crate::glue) fn click_station(
         // `PackagePortTargetSelectionHandler.onUse`: a postbox chooses the station (its client
         // drew the choice), nothing opens.
         if !fake && id.starts_with("create:") && id.ends_with("_postbox") {
-            let dim = crate::glue::world::level_index(&dimension)?;
-            crate::glue::packages::choose_station(player, dim, click.pos);
+            let mut lv = ServerLevel::new(host, &dimension)?;
+            crate::glue::packages::choose_station(&mut lv, player, click.pos);
             return Some(InteractionResult::SuccessServer);
         }
     }

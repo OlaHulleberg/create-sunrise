@@ -137,8 +137,10 @@ API, and remove it once the API has it and the port uses it.
   `CommonHooks.onLeftClickBlock` and `BlockState.attack` with its fake player
   ([`DeployerHandler.java:250-256`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L250-L256)).
   sunrise-org/sunrise#8355
-- **Whether a player may touch a block** (`ServerLevel.mayInteract`: spawn protection, the world border): only a whole
-  scoped action answers it, by refusing (`ActionRefused::Protected`). So a deployer's uses are refused under spawn
+- **Whether a player may touch a block** (`ServerLevel.mayInteract`: spawn protection; the world border can be read): only a
+  whole scoped action answers it, by refusing (`ActionRefused::Protected`). So a placement helper used on a block just
+  outside spawn protection puts a row of blocks inside it, one a click (seen on a dedicated server); Create uses:
+  `world.mayInteract(player, newPos)` in Catnip's `PlacementOffset.placeInWorld`. And a deployer's uses are refused under spawn
   protection, but its punches aren't: it digs there, takes a placard's item and pastes a clipboard (seen on a dedicated
   server). Create uses: `level.mayInteract(player, clickedPos)` before a punch does anything to a block
   ([`DeployerHandler.java:243`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L243)).
@@ -393,6 +395,11 @@ API, and remove it once the API has it and the port uses it.
   shapes Create's chain drives itself after each write of its own (`chain_drives::write`). Other blocks' shapes come late
   but right. Create uses: vanilla `Level.setBlock`, which runs `updateNeighbourShapes` before it returns, into
   `ChainDriveBlock.updateShape` ([`ChainDriveBlock.java:84`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainDrive/ChainDriveBlock.java#L84)). sunrise#8350.
+- **Answering a neighbour's change in place of the template**: `neighbor_changed` tells of it, but a block with a vanilla
+  template still does what the template does. One half of a double sliding door whose own signal goes is shut by the iron door's
+  template, with its sound, though the other half still has a signal; the port opens it again in the level's next turn. Create
+  never shuts it. A `BlockPart` hook that takes the change (as `use_without_item` takes a click) would do. Create uses:
+  `SlidingDoorBlock.neighborChanged`, `isDoorPowered`. sunrise-org/sunrise#8631.
 - **Breaking other blocks as one is removed**: the hooks of a removal (`BlockPart::affect_neighbors_after_removal`,
   `pre_remove_side_effects`, `block_changed`) read the level and can't write it, so the rest of a broken rope goes
   when the level's turn begins. A function that takes a pulley or a rope away and puts pulley and rope back in the

@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Placement helpers, a crafter's edge, joining chain conveyors, large groups of chassis (#858, #888, #857, #902, #936), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client. For each
+helper the ghost was looked at on the screen, one click made, and the blocks and items counted on the server and on the client.
+
+| One click with the item on the block | main | This branch |
+|---|---|---|
+| Extension pole, also at the end of a row of four; gantry shaft | In front of the face clicked, turned by the player | Next in line, turned as the row |
+| Drill, saw, roller | In front of the face clicked | Beside, turned as the one clicked |
+| Deployer | Beside, no ghost | The same, with its ghost |
+| Large cogwheel on a rotation speed controller | In front of it | On top, across its axis |
+| Shaft on a steam engine, on a wall and on the floor | Against the engine | Powered shaft two blocks out, across it |
+| Shaft at the end of 13, copycat step at the end of 13, extendo grip in the off hand | Shaft: in front of the face clicked; step not run | Next in line; without the grip a step goes to the other end |
+| Cogwheels on a crafter and a millstone, shaft, sail, girder, table cloth, display board, copycat panel and step, ladder | Right | Right |
+
+One item was taken by each click, none in creative. Also on this branch: sneaking, or a pole with both ends blocked, places as any block; a
+roller or drill with no room keeps the click and the item; with one end blocked the pole goes to the other; into water a drill holds it; from the off
+hand; in adventure mode no ghost and no block. Glue in the off hand leaves a helper's block alone and still glues a stone put down by hand.
+
+| Mechanical crafters, wrench in hand | main | This branch |
+|---|---|---|
+| Crosshair near an edge between two | Nothing | A frame on it, "Click to merge" or "Click to separate Inventories" |
+| Joined ones | Borders between them stay | One casing: back, front, top, underside and both ends, for each of the four facings |
+| One broken; world left and opened; carried by a piston and landed | Not run | The rest stay joined |
+
+While a piston carries them the borders show again, as they do on andesite casing there on main.
+
+| Chain conveyors, chains in hand | main | This branch |
+|---|---|---|
+| First one chosen | A message | A white outline too |
+| Second one looked at | Nothing | Both outlined and two lines, green or red, with "Can Connect" or the reason, and the 4 chains it costs |
+| 3 chains; too far; too close; vertical; too steep; already joined; four chains on it | The reason after the click | The reason at once, nothing taken |
+| Chains in the off hand | Nothing | Joined, 4 taken |
+| Sneaking, a click on another block, first one broken, another dimension | Not compared | "Selection Cleared", nothing placed |
+| A chain looked at with a package or frogport | Nothing; a thin box with the frogport | The chain outlined and a white point on it |
+| The same with a wrench | Nothing | The chain outlined |
+
+| 1728 chassis, wrench in hand, frames a second | Without Ctrl | With Ctrl |
+|---|---|---|
+| main, single player | 459 to 820 | 48 to 58 |
+| This branch, single player | 693 | 414 |
+| This branch, joined client | 686 | 299 |
+
+The machine was shared, so the numbers without Ctrl show how much it varied. The chassis' numbers and outline look the same on both from
+three sides. The sounds were not heard.
+
+A second agent played it too, clicks in survival, scenes and some wrench clicks in creative:
+
+- **World border** (single player): poles and drills are not put down outside; the first version of this branch did it.
+- **A programmed table cloth and a copycat panel put down by a helper** (single player; the first version on a server too): the cloth is a shop, the
+  panel takes the block in the off hand. On main the cloth is plain and its order is gone.
+- **Two clients on a server:** two joining the same conveyors at once, one pays; the second one sees crafters joined and parts them.
+- **Spawn protection** (server): a pole or shaft clicked just outside it grows into it, one block a click. The mod API can't say where it is.
+
+Not played: other mods' blocks with the helpers, joined crafters printed by a schematic, a helper's block refused by another mod (tests only).
+
 ## Crushing wheels, one structure on two carts, coupled carts in a portal (#1500, #954, #1487), in game on Dev `814d486`
 
 Building in creative, playing in survival with 20 health and no effects; single player and a dedicated server with a joined client.
@@ -38,6 +94,109 @@ move as on main; one structure on two carts with seats, a chest and a drill; fiv
 three seconds stays in it until it is pushed out.
 
 Not played: a real unload of one half of a pair (4 blocks apart they always go together), a package in the wheels, other mods' wheels.
+
+## Goggle texts, stress of addon blocks, the station beside its screen, Shift in screens (#887, #1028, #918, #1119, #1497), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client;
+the display board with two clients. The addon is a small one with a press and a steam engine that act as Create's.
+
+| Goggles, the game in German | main | This branch |
+|---|---|---|
+| Tank, item drain, speedometer, stressometer, motor, press, lever, boiler, steam engine, whistle | English, `1,000mB` | German, `1.000mB` |
+| Basin | Title and items German, "Water", `1,000mB` | All German |
+| Deployer, mechanical arm | Own lines German, stress lines English | All German |
+| Chute, brass tunnel, stock ticker with payments, frogport over a full barrel | German | German |
+| Four diamonds more in the basin while looking | x5, then x9 | x5, then x9 |
+
+| | main | This branch |
+|---|---|---|
+| Tooltip of the addon's press and engine | Only the name | The stress lines of Create's, with and without goggles |
+| Station screen at GUI scales 1, 2 and 3 | Nothing beside it | The station with its flag: down, in assembly mode up |
+
+| Wheel with Shift held | main | This branch |
+|---|---|---|
+| Schedule: delay 7, hour 8, players 3 | 8, 9, 4 | 15, 12, 5 |
+| Schedule: tooltips | The title only | Title, options, "Scroll to ..." and "Shift to Scroll Faster" |
+| Sequenced gearshift's instruction, schematic table, attribute filter | One on | Five on, or the last |
+| Factory gauge's promises, from 30s | 1m, no Shift hint | 5m, with the hint |
+| A placed schematic's mirror and rotation, the display link's source | One on (the link: past the end to the first), no list | The last, with the options |
+| Symmetry wand, worldshaper | As in Create | The same |
+
+A cleared line of a display board is blank on main already (#1444), and here: cleared by hand, by a display link whose depot was
+emptied, by breaking a board of the top row, after a reload and after a server restart, on both clients.
+
+Each new test was seen failing with its fix taken out. The picture of the station has no test; it was only looked at.
+
+Played by a second agent as well, with goggle texts also in French, Hebrew, Arabic, Hindi and Swedish, the station at GUI scale 4 and in windows of
+1920 x 1080 and 700 x 500, and the elevator contact's input. A hose pulley in an endless source shows "Bottomless Supply" (single player). An addon's
+schedule list without a title shows "Choose an Option:" and its choices (server).
+
+Not played: an addon's number input without a title, two trains at a station, other mods' resource packs, a real touchpad. On main the inputs below
+the schedule's were first played in single player only.
+
+## The symmetry wand's costs, sliding doors beside a signal, targets chosen before placing (#940, #945, #917), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`83cf5b75`) beside this branch, items counted on the server and on the client.
+Single player and a server with a joined client; the targets with two clients.
+
+| Symmetry wand, one block placed | main | This branch |
+|---|---|---|
+| Farmland or dirt path, dirt in the inventory | Costs a second farmland or path | Costs a dirt |
+| The same without dirt | Costs a second farmland or path | No image, nothing taken |
+| Two crossing wands, stone | 3 blocks, 3 paid | 4 blocks, 4 paid (creative: 3, as in Create) |
+| The same with 3 stones | 3 blocks | 3 blocks, 3 paid |
+| Oak stairs, a chicken where the image as placed would stand | Image in it | No image, one paid |
+| Oak stairs, a chicken only where the turned image stands | No image | Image, two paid |
+| The only other shulker box holds diamonds, or the toolbox has data | Taken, what is in it lost | No image, the box stays |
+| One stone; glass where the image goes | One paid, no image | The same |
+
+Unchanged on both, each block paid once for itself and once for its image: slab, chest, barrel, copycats, pipe, gearbox, shaft, leaves,
+torch, snow, candle, sea pickle, turtle egg, petals, sapling, scaffolding, glow lichen, track, a block into water, from the off
+hand and over grass. Doors, beds and sunflowers get no image and cost one, as in Create (half of one can't stand). A cart assembler put on
+a rail gets none either: `CartAssemblerBlockItem.tryPlaceAssembler` tells nobody. Breaking a block of planks
+with one wand drops two, with two crossing ones three, in creative none, as in Create. White dust now flies from the mirror to each image (`SymmetryEffectPacket`).
+
+| Sliding door | main | This branch |
+|---|---|---|
+| Each of the five placed beside a lit lever, beside a block of redstone (at either half), on one, on a block a lever powers | Stands open with its block drawn, then vanishes | Stands shut, then slides open |
+| Iron and oak doors in the same places | Open | Open |
+| Signal later on and off; opened and shut by hand | Right | Right |
+| Double door, both halves powered, then one signal off | Both shut | Both stay open until the last one goes |
+| Second half placed beside a signal | Not run | Both open |
+| `/setblock` beside a signal | Shut | Opens |
+| Carried beside a signal by a piston | Opens | Opens |
+
+The hinge beside a signal was compared with an iron door's in 96 scenes (four directions, both sides of the block, blocks, slabs and
+doors on either side): no difference.
+
+| Chosen, then ... | main: next block placed / what the client shows | This branch, both |
+|---|---|---|
+| Arm point or ejector target, dimension left and back | Old target / nothing (ejector: old) | None |
+| The same, item put away, moved to another slot, swapped, or the player died | Old target / old target | None |
+| The same, rejoined | None / none | None |
+| Arm point, its depot broken and put back | Old point / old point | None |
+| Frogport's chain or postbox's station, dimension left and back | Old target / nothing | None |
+| The same on a server, rejoined | Old target / nothing | None |
+| The same, conveyor or station broken and put back | Old target / old target | None |
+| The same, item put away or swapped, or the player died | Kept | Kept, as in Create |
+| First of two chain conveyors, dimension left and back | Joined to the second, 2 chains (single player) | Asks for a second one |
+| The same, the first broken and put back | Not measured | Asks for a second one |
+
+A second player who chose the same block kept their target through all of it, but for the one that was broken.
+
+Each new test was seen failing with its fix taken out. That a joining client is sent its toolbox slots again had a test already
+(`a_client_that_started_over_is_sent_its_equipped_slots_again`); it fails with the fix of that time taken out.
+
+A review played it again in survival, single player and a server with one and two clients: walls and floors with every wand, eight
+spread wands (973 blocks, all paid), pulses of 1 to 10 ticks, 35 doors of an old world, targets through menus, 300 blocks and
+`/reload`. A train chosen to relocate is dropped by the Nether (main still moves it). It found two faults, now gone (played in single
+player): an emptied shulker box, toolbox or bee nest no longer paid for an image, and beside a signal a sliding door at the top of
+the world was placed as half a door, or into two layers of snow.
+
+As one of a double door's two signals goes, a lamp behind an observer on that half blinks twice, on main once (sunrise-org/sunrise#8631).
+
+Not played: a protection's refusal of an image and a cart assembler placed by another mod (tests cover both), an addon's sliding door, a
+folding door on an elevator beside a signal, real lag.
 
 ## Repeated schematics (the review of #1509), in game on Dev `814d486`
 

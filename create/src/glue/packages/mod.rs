@@ -12,7 +12,7 @@
 //! conveyor's chains scroll a pixel at a time, through pre-shifted chain models; Create's plainer
 //! chain past `MIP_DISTANCE` is not drawn, as a kept block entity is not drawn again when only the
 //! camera moves) and are joined with
-//! chains (`ChainConveyorConnectionHandler`, the first conveyor kept on the server). A frogport is
+//! chains (`chain_preview`). A frogport is
 //! aimed at a chain point with its item (`frog_target`) and draws its body, head, tongue and
 //! catch (`frog_draw`). A player with a wrench rides the chains (`riding`); a package is taken off
 //! a chain by hand (`hand`).
@@ -28,12 +28,13 @@ mod box_draw;
 mod carried;
 #[cfg(test)]
 mod carried_tests;
+mod chain_preview;
 #[cfg(test)]
 mod chain_tests;
 mod clicks;
 pub mod entity;
 mod frog_draw;
-mod frog_target;
+pub(crate) mod frog_target;
 mod hand;
 mod inv;
 pub(crate) mod port_screen;
@@ -49,7 +50,6 @@ use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
 use super::{nearby, net, persist, stock};
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     AnalogOutputEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost,
@@ -100,9 +100,17 @@ struct Shown {
     drawn: Vec<(Drawn, Option<ItemStack>)>,
 }
 
+/// A postbox a player placed, and the station it joins.
+struct PostboxPlaced {
+    dim: usize,
+    pos: [i32; 3],
+    player: PlayerRef,
+    station: [i32; 3],
+}
+
 thread_local! {
     /// Postboxes players placed, joined to their chosen station at the next tick.
-    static POSTBOX_PLACED: RefCell<Vec<(usize, [i32; 3], PlayerRef)>> = const { RefCell::new(Vec::new()) };
+    static POSTBOX_PLACED: RefCell<Vec<PostboxPlaced>> = const { RefCell::new(Vec::new()) };
     /// Each level's package logistics, by level index, made when first needed.
     static PACKAGES: RefCell<Option<Vec<Pk>>> = const { RefCell::new(None) };
     /// Blocks of ours placed or removed, handled at the level's tick.
@@ -266,8 +274,8 @@ static HAPPY: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::Onc
 
 /// A postbox used on the station at `station` by `player` (`onUse`): chosen for the next
 /// postbox placed.
-pub(crate) fn choose_station(player: PlayerRef, dim: usize, station: [i32; 3]) {
-    station_ports::choose(player, dim, station);
+pub(crate) fn choose_station(lv: &mut ServerLevel<'_>, player: PlayerRef, station: [i32; 3]) {
+    frog_target::choose(lv, player, frog_target::Chosen::Station(station));
 }
 
 /// The stations a train's package instruction may go to (`station_ports::package_stations`).
@@ -397,7 +405,7 @@ impl Subsystem for Packages {
     }
 
     /// `ChainConveyorConnectionHandler.onItemUsedOnBlock`: a chain conveyor clicked with chains
-    /// (taken on both sides; the server keeps the first conveyor chosen).
+    /// (taken on both sides; the client chooses and asks for the join, `chain_preview`).
     fn right_click_block(
         &self,
         host: crate::platform::HostSide,
@@ -434,28 +442,26 @@ impl Subsystem for Packages {
                 let conveyor = level
                     .block_state(&*host, click.pos)
                     .is_some_and(|state| is_chain_conveyor(&*host, state));
-                let may = host
+                let player = host
                     .player(click.player)
-                    .is_some_and(|p| p.may_build(&*host) == Some(true));
-                if !conveyor || !may {
+                    .filter(|p| p.may_build(&*host) == Some(true));
+                let (true, Some(player)) = (conveyor, player) else {
                     return Flow::Continue;
-                }
+                };
+                chain_preview::clicked(host, player, click.pos);
             }
             crate::platform::HostSide::Server(host) => {
                 let Some(player) = host.player(click.player) else {
                     return Flow::Continue;
                 };
                 let dimension = click.dimension.key().id().to_string();
-                let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+                let Some(lv) = ServerLevel::new(host, &dimension) else {
                     return Flow::Continue;
                 };
                 if block_of(lv.block(click.pos)) != Some(Block::ChainConveyor)
                     || player.may_build(&*lv.host) != Some(true)
                 {
                     return Flow::Continue;
-                }
-                if click.hand == Hand::Main {
-                    chain_clicked(&mut lv, player, click.pos);
                 }
             }
         }
@@ -622,22 +628,12 @@ impl Subsystem for Packages {
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         level_tick(lv);
+        frog_target::forget_gone(lv);
         let dim = lv.dim;
-        let placed: Vec<([i32; 3], PlayerRef)> = POSTBOX_PLACED.with_borrow_mut(|p| {
-            let (mine, rest): (Vec<_>, Vec<_>) =
-                std::mem::take(p).into_iter().partition(|x| x.0 == dim);
-            *p = rest;
-            mine.into_iter().map(|x| (x.1, x.2)).collect()
-        });
-        for (pos, player) in placed {
-            // The client's choice ends (as a frogport's).
-            net::send_to_player(lv.host, player, frog_target::CHANNEL, &[]);
-            if !station_ports::placed(lv, player, pos) {
-                let _ = player.action_bar(
-                    lv.host,
-                    Text::translate("create.gui.package_port.not_targeting_anything", Vec::new()),
-                );
-            }
+        let placed: Vec<PostboxPlaced> =
+            POSTBOX_PLACED.with_borrow_mut(|p| p.extract_if(.., |p| p.dim == dim).collect());
+        for p in placed {
+            station_ports::placed(lv, p.player, p.pos, p.station);
         }
         station_ports::level_tick(lv);
     }
@@ -787,6 +783,10 @@ impl Subsystem for Packages {
             chain_unhooked(host, player, data);
             return true;
         }
+        if channel == chain_preview::CONNECT {
+            chain_connected(host, player, data);
+            return true;
+        }
         if channel == create_engine::client::CHANNEL && data == b"sync" {
             riding::greet(host, player);
         }
@@ -863,6 +863,7 @@ impl Subsystem for Packages {
         port_screen::tick(host);
         frog_target::client_tick(host);
         riding::client_tick(host);
+        chain_preview::client_tick(host);
         frog_draw::client_tick(host);
         clicks::client_tick(host);
         box_draw::client_tick(host);
@@ -876,7 +877,9 @@ impl Subsystem for Packages {
         host: &mut dyn ClientHost,
         event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
-        if clicks::interaction_key(host, event) == Flow::Cancel {
+        if clicks::interaction_key(host, event) == Flow::Cancel
+            || chain_preview::interaction_key(host, event) == Flow::Cancel
+        {
             return Flow::Cancel;
         }
         match riding::interaction_key(host, event) {
@@ -928,6 +931,15 @@ impl Subsystem for Packages {
         event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         frog_draw::submit_custom_geometry(host, event);
+        chain_preview::submit_custom_geometry(host, event);
+    }
+
+    fn render_gui_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
+    ) {
+        chain_preview::render_gui_post(host, event.draw);
     }
 
     fn prepare_render_buffers(
@@ -954,12 +966,22 @@ impl Subsystem for Packages {
                 .into_iter()
                 .find(|p| p.entity() == placer)
             && let Some(dimension) = player.dimension(&*host).map(|d| d.to_string())
-            && let Some(mut lv) = ServerLevel::new(host, &dimension)
+            && let Some(dim) = level_index(&dimension)
         {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
+            let Some(frog_target::Chosen::Station(station)) = frog_target::take(host, player)
+            else {
+                frog_target::nothing_chosen(host, player);
+                return Flow::Continue;
+            };
             // The port is known at the level's next tick (`block_moved`): joined then.
-            POSTBOX_PLACED.with_borrow_mut(|p| p.push((lv.dim, pos, player)));
-            let _ = &mut lv;
+            let placed = PostboxPlaced {
+                dim,
+                pos,
+                player,
+                station,
+            };
+            POSTBOX_PLACED.with_borrow_mut(|p| p.push(placed));
             return Flow::Continue;
         }
         let frog = block == Some(Block::PackageFrogport);
@@ -981,6 +1003,7 @@ impl Subsystem for Packages {
 
     fn client_reset(&self) {
         frog_target::reset_client();
+        chain_preview::client_reset();
         riding::reset_client();
         clicks::client_reset();
         port_screen::reset();
@@ -2469,37 +2492,6 @@ fn set_frogport(dim: usize, pos: [i32; 3], words: &[&str], here: [f64; 3]) -> St
     })
 }
 
-/// `ChainConveyorConnectionHandler`: the first conveyor clicked with chains, by player.
-type FirstChain = HashMap<u128, (usize, [i32; 3])>;
-
-thread_local! {
-    static FIRST_CHAIN: RefCell<FirstChain> = RefCell::new(HashMap::new());
-}
-
-fn chain_status(lv: &mut ServerLevel<'_>, player: PlayerRef, key: &str, red: bool) {
-    let mut style = crate::platform::text::TextStyle::default();
-    if red {
-        style.color = Some("red".to_owned());
-    }
-    let line = if key.is_empty() {
-        Text::literal("")
-    } else {
-        Text::translate(key, Vec::new()).with_style(style)
-    };
-    let _ = player.action_bar(lv.host, line);
-}
-
-/// The chains in a player's inventory (`getChainsFromInventory` counting).
-fn chains_held(lv: &ServerLevel<'_>, player: PlayerRef) -> u32 {
-    player
-        .inventory_slots(&*lv.host)
-        .unwrap_or_default()
-        .iter()
-        .filter(|(_, s)| s.item().name(&*lv.host) == "minecraft:iron_chain")
-        .map(|(_, s)| s.count())
-        .sum()
-}
-
 /// `getChainsFromInventory(.., false)`: `cost` chains out of the inventory in Create's order
 /// (`items::payable`), all or nothing. The stacks taken from, as they were (`items::refund` gives
 /// them back), or None.
@@ -2525,111 +2517,60 @@ fn take_chains(
     super::items::debit(&mut *lv.host, player, plan)
 }
 
-/// A chain conveyor clicked with chains on the server: the first one is chosen, the second is
-/// joined to it (`validateAndConnect`, `ChainConveyorConnectionPacket`), its chains taken
-/// outside creative. Sneaking clears the choice.
-fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
+/// `ChainConveyorConnectionPacket` with `connect`: `player` joins two conveyors, their chains
+/// taken outside creative, if a click there could (`validateAndConnect`).
+fn chain_connected(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
+    let Some((dimension, first, k)) = chain_message(&*host, player, data) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    if k == [0; 3] {
+        let hand = super::items::held(&*lv.host, player, Hand::Main)
+            .filter(|s| s.item().name(&*lv.host) == "minecraft:iron_chain")
+            .map_or(Hand::Off, |_| Hand::Main);
+        if let Some(living) = lv.host.living(player.entity()) {
+            let _ = living.swing(&mut *lv.host, hand, true);
+        }
+        return;
+    }
+    let pos = [first[0] + k[0], first[1] + k[1], first[2] + k[2]];
     let dim = lv.dim;
-    let uuid = player.uuid();
-    let count = with(dim, |pk| {
-        pk.chains
-            .conveyors
-            .get(&pos)
-            .map_or(0, |c| c.connections.len())
+    let stands = |lv: &ServerLevel<'_>, p| block_of(lv.block(p)) == Some(Block::ChainConveyor);
+    let connections = stands(&lv, pos).then(|| {
+        with(dim, |pk| {
+            let conveyor = pk.chains.conveyors.get(&pos);
+            conveyor.map_or_else(Vec::new, |c| c.connections.clone())
+        })
     });
-    if count >= MAX_CHAIN_CONNECTIONS {
-        chain_status(
-            lv,
-            player,
-            "create.chain_conveyor.cannot_add_more_connections",
-            true,
-        );
-        return;
-    }
-    let first = FIRST_CHAIN.with_borrow(|f| f.get(&uuid).copied());
-    let Some((first_dim, first)) = first.filter(|f| f.0 == dim) else {
-        FIRST_CHAIN.with_borrow_mut(|f| f.insert(uuid, (dim, pos)));
-        chain_status(lv, player, "create.chain_conveyor.select_second", false);
-        return;
-    };
-    let _ = first_dim;
-    FIRST_CHAIN.with_borrow_mut(|f| f.remove(&uuid));
-    if super::items::sneaking(&*lv.host, player) {
-        chain_status(lv, player, "create.chain_conveyor.selection_cleared", false);
-        return;
-    }
-    if pos == first {
-        chain_status(lv, player, "create.chain_conveyor.selection_cleared", false);
-        return;
-    }
-    let fail = |lv: &mut ServerLevel<'_>, key: &str| {
-        chain_status(lv, player, key, true);
-        let at = pos.map(|v| f64::from(v) + 0.5);
-        let _ = lv.level.play_sound(
-            &mut *lv.host,
-            "create:deny",
-            at,
-            SoundSource::Blocks,
-            1.0,
-            1.0,
-            None,
-        );
-    };
-    let diff = [0, 1, 2].map(|i| pos[i].wrapping_sub(first[i]));
-    if let Some(key) = chain::refused(diff) {
-        return fail(lv, key);
-    }
-    let (target, joined) = with(dim, |pk| {
-        let back = [first[0] - pos[0], first[1] - pos[1], first[2] - pos[2]];
-        let t = pk.chains.conveyors.get(&pos);
-        (
-            t.map_or(0, |c| c.connections.len()),
-            t.is_some_and(|c| c.connections.contains(&back)),
-        )
+    let full = with(dim, |pk| {
+        let conveyor = pk.chains.conveyors.get(&first);
+        conveyor.is_some_and(|c| c.connections.len() >= chain::MAX_CONNECTIONS)
     });
-    if target >= MAX_CHAIN_CONNECTIONS {
-        return fail(lv, "create.chain_conveyor.cannot_add_more_connections");
-    }
-    if joined {
-        return fail(lv, "create.chain_conveyor.already_connected");
-    }
-    if block_of(lv.block(first)) != Some(Block::ChainConveyor) {
-        return fail(lv, "create.chain_conveyor.blocks_invalid");
-    }
-    let creative = super::items::creative(&*lv.host, player);
-    let cost =
-        chain::chain_cost([pos[0] - first[0], pos[1] - first[1], pos[2] - first[2]]).max(0) as u32;
-    if !creative && chains_held(lv, player) < cost {
-        return fail(lv, "create.chain_conveyor.not_enough_chains");
-    }
-    let paid = if creative {
-        Vec::new()
-    } else {
-        let Some(paid) = take_chains(lv, player, cost) else {
-            return fail(lv, "create.chain_conveyor.not_enough_chains");
-        };
-        paid
-    };
-    let line = chain_command(lv, first, pos, true);
-    if !line.starts_with("chain ") {
-        super::items::refund(&mut *lv.host, player, paid);
-        return fail(lv, "create.chain_conveyor.blocks_invalid");
-    }
-    chain_status(lv, player, "", false);
-    let at = pos.map(|v| f64::from(v) + 0.5);
-    let _ = lv.level.play_sound(
-        &mut *lv.host,
-        "minecraft:block.chain.place",
-        at,
-        SoundSource::Blocks,
-        1.0,
-        0.8,
-        None,
+    let held = chain_preview::chains_of(&*lv.host, player);
+    let join = create_engine::chain_preview::joining(
+        k,
+        connections.as_deref(),
+        stands(&lv, first) && !full,
+        held,
     );
+    if join.refused.is_some() {
+        return;
+    }
+    let paid = match join.cost {
+        None => Vec::new(),
+        Some(cost) => match take_chains(&mut lv, player, cost) {
+            Some(paid) => paid,
+            None => return,
+        },
+    };
+    if !chain_command(&mut lv, first, pos, true).starts_with("chain ") {
+        super::items::refund(&mut *lv.host, player, paid);
+    }
 }
 
 const MAX_CHAIN_LENGTH: f64 = chain::MAX_LENGTH;
-const MAX_CHAIN_CONNECTIONS: usize = chain::MAX_CONNECTIONS;
 
 /// `ChainConveyorConnectionHandler`'s connection (the chain item's, after its checks; the
 /// command's, with none) or its removal.
@@ -2673,28 +2614,32 @@ fn chain_command(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], on: bool) -
     }
 }
 
+/// The dimension, the conveyor and the offset from it of a client's
+/// `ChainConveyorConnectionPacket`, while the player may ask for it.
+fn chain_message(
+    host: &dyn ServerHost,
+    player: PlayerRef,
+    data: &[u8],
+) -> Option<(String, [i32; 3], [i32; 3])> {
+    let ints = data.first_chunk::<24>()?;
+    let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let (pos, k) = ([v(0), v(1), v(2)], [v(3), v(4), v(5)]);
+    let dimension = net::configurable(host, player, pos, MAX_CHAIN_LENGTH + 16.0)?;
+    let length: f64 = k.iter().map(|&d| f64::from(d).powi(2)).sum();
+    (length < (MAX_CHAIN_LENGTH + 1.0).powi(2)).then_some((dimension, pos, k))
+}
+
 /// `ChainConveyorConnectionPacket` with `connect` false: a chain taken off with a wrench, its
 /// chains handed back outside creative.
 fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
-    let Some(ints) = data.first_chunk::<24>() else {
+    let Some((dimension, pos, k)) = chain_message(&*host, player, data) else {
         return;
     };
-    let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
-    let (pos, k) = ([v(0), v(1), v(2)], [v(3), v(4), v(5)]);
-    let target = [pos[0] + k[0], pos[1] + k[1], pos[2] + k[2]];
-    let Some(dimension) = net::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) else {
-        return;
-    };
-    let length: f64 = k.iter().map(|&d| f64::from(d).powi(2)).sum();
-    if length >= (MAX_CHAIN_LENGTH + 1.0).powi(2) {
-        return;
-    }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    if block_of(lv.block(pos)) != Some(Block::ChainConveyor)
-        || block_of(lv.block(target)) != Some(Block::ChainConveyor)
-    {
+    let target = [pos[0] + k[0], pos[1] + k[1], pos[2] + k[2]];
+    if [pos, target].map(|p| block_of(lv.block(p))) != [Some(Block::ChainConveyor); 2] {
         return;
     }
     let reversed = with(lv.dim, |pk| {

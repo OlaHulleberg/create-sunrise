@@ -7,6 +7,7 @@
 //! and what a comparator reads; the rest lives here, ticking only while an instruction runs.
 
 use crate::kinetics::convert_to_angular;
+use crate::scroll_input::ScrollInput;
 
 /// `SequencerInstructions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,11 +395,11 @@ pub fn scroll(
     } else {
         1
     };
-    let mut next = state + if forward { step } else { -step };
-    if shift {
-        next -= next % shift_step;
-    }
-    next.clamp(range.0, range.1 - 1)
+    ScrollInput::new(range.0, range.1)
+        .with_shift_step(shift_step)
+        .with_steps(step, step)
+        .scrolled(state, forward, shift)
+        .unwrap_or(state)
 }
 
 /// Instructions as the screen's message carries them: kind, speed and value of each.

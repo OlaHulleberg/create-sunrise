@@ -595,6 +595,11 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
+    /// A wand of symmetry is about to put down a mirror image of a block its player placed.
+    fn image_place(&self, _host: &mut dyn ServerHost, _event: &mut Placed) -> Flow {
+        Flow::Continue
+    }
+
     /// `Hooks::right_click_block`, on either side.
     fn right_click_block(&self, _host: HostSide, _event: &mut RightClickBlockEvent<'_>) -> Flow {
         Flow::Continue

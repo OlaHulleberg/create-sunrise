@@ -63,6 +63,8 @@ pub mod transmission;
 pub mod world;
 
 #[cfg(test)]
+mod choices_tests;
+#[cfg(test)]
 mod shown_tests;
 #[cfg(test)]
 #[path = "../test_support/temp_dir.rs"]

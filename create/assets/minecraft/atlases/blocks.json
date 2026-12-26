@@ -182,6 +182,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:block/crafter_side_connected"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/creative_casing_connected"
     },
     {

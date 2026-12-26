@@ -30,11 +30,13 @@
 //! listed; another mod's copper-sound block is not joined. Pillars (`ConnectedPillarBlock`) join
 //! only a column level with theirs, by the group the glue publishes for each column.
 //!
-//! Left out: the crafters' sides (joined by their block entities), the straight brass tunnels'
-//! tops, casings joining the encased blocks of their casing (`CasingConnectivity`: a casing joins
-//! only its own block, an encased block its own state). The weathered iron window's four sheets,
-//! of which Create picks one at random (`WeatheredIronWindowCTBehaviour`), are a rule each of the
-//! same `weight`.
+//! Joined crafters (`CrafterCTBehaviour`) show one casing by the group the glue publishes, which
+//! tells one turned away apart.
+//!
+//! Left out: the straight brass tunnels' tops, casings joining the encased blocks of their casing
+//! (`CasingConnectivity`: a casing joins only its own block, an encased block its own state). The
+//! weathered iron window's four sheets, of which Create picks one at random
+//! (`WeatheredIronWindowCTBehaviour`), are a rule each of the same `weight`.
 
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -590,6 +592,31 @@ fn plans() -> Vec<Plan> {
                 ],
             );
         }
+    }
+    // `CrafterCTBehaviour`: the casing in front and behind, and the slit round the sides, which
+    // Create turns so that it runs along the texture's width.
+    for (axis, facings) in [('x', ["east", "west"]), ('z', ["north", "south"])] {
+        let states = facings.map(|f| format!("mechanical_crafter:facing={f}"));
+        plan(
+            &format!("mechanical_crafter_{axis}"),
+            &[&states[0], &states[1]],
+            Join::Group { state: false },
+            vec![
+                rule(
+                    "brass_casing",
+                    "brass_casing_connected",
+                    Omni,
+                    faces_of(axis, true),
+                ),
+                rule(
+                    "crafter_side",
+                    "crafter_side_connected",
+                    HorizontalByTexture,
+                    faces_of(axis, false),
+                )
+                .by_texture(),
+            ],
+        );
     }
     // The gearbox: the faces on its axis.
     for axis in ['x', 'y', 'z'] {

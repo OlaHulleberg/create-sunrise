@@ -685,31 +685,21 @@ pub(super) fn helper(
         .block_state(click.pos)
         .and_then(|s| family_of(s.block()))?;
     let plain = family_block(family, false)?;
-    {
-        let water = lv
-            .block_state(at)
-            .and_then(|s| lv.state_name(s))
-            .is_some_and(|n| n == "minecraft:water");
-        let axis = d.axis();
-        let state = state_of(
-            &*lv.host,
-            plain,
-            &[
-                ("axis", axis_name(axis)),
-                ("x", flag(axis == Axis::X)),
-                ("z", flag(axis == Axis::Z)),
-                ("waterlogged", flag(water)),
-            ],
-        )?;
-        if !lv.set_state(at, state, super::super::server::update_all())
-            || !super::use_one(&mut *lv.host, player, click.hand)
-        {
-            return None;
-        }
+    let axis = d.axis();
+    let state = state_of(
+        &*lv.host,
+        plain,
+        &[
+            ("axis", axis_name(axis)),
+            ("x", flag(axis == Axis::X)),
+            ("z", flag(axis == Axis::Z)),
+        ],
+    )?;
+    let placed = crate::glue::interaction::helpers::place_in_world(lv, player, click, at, state);
+    if placed == crate::platform::InteractionResult::Success {
         reshape(lv, at);
-        lv.place_sound(at);
-        Some(crate::platform::InteractionResult::Success)
     }
+    Some(placed)
 }
 
 /// `GirderPlacementHelper.getOffset`: where a girder item clicked at `point` on the girder at
@@ -721,10 +711,7 @@ fn target(
     point: [f64; 3],
 ) -> Option<([i32; 3], Dir)> {
     let hit = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5);
-    let mut range = create_engine::place::PLACEMENT_ASSIST_RANGE;
-    if super::ladders::gripping(lv, player) {
-        range += 4;
-    }
+    let range = crate::glue::interaction::helpers::assist_range(lv, player);
     let dirs = create_engine::place::ordered_by_distance(hit, |d| can_extend_toward(lv, pos, d));
     for d in dirs {
         let mut poles = 0;

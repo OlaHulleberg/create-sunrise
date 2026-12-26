@@ -14,6 +14,7 @@ use super::super::persist::mark_unsaved;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::{center, found, glue_client, name_props, num, prop};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
@@ -26,7 +27,6 @@ use create_engine::contraption::glueable_faces;
 use create_engine::glue::{self, Glue, OffHand, Sides};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub const ITEM: &str = "create:super_glue";
@@ -65,22 +65,21 @@ pub(super) enum Selection {
 }
 
 thread_local! {
-    /// Each player's first corner (`firstPos`) and its level, by player.
-    static FIRST: RefCell<HashMap<u128, (usize, [i32; 3])>> = RefCell::new(HashMap::new());
+    /// Each player's first corner (`firstPos`).
+    static FIRST: PerClient<[i32; 3]> = PerClient::default();
     static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
 }
 
 static SLIME: OnceLock<ParticleKey> = OnceLock::new();
 
 pub(super) fn forget() {
-    FIRST.with_borrow_mut(HashMap::clear);
     WAITING.with_borrow_mut(Vec::clear);
 }
 
 /// Each player of the level holding the glue or the schematic and quill is told of their first
 /// corner and the areas their client tracks, every half second (and at once when they change,
 /// `send_glue`).
-pub(super) fn tick(lv: &mut ServerLevel<'_>) {
+pub(in crate::glue) fn tick(lv: &mut ServerLevel<'_>) {
     settle(lv);
     forget_put_away(lv);
     if lv.game_time() % 10 != 0 {
@@ -93,36 +92,19 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `SuperGlueSelectionHandler.tick` with something else in the main hand: `discard`. One whose
-/// player went elsewhere goes too.
+/// `SuperGlueSelectionHandler.tick` with something else in the main hand: `discard`.
 fn forget_put_away(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let picking: Vec<u128> = FIRST.with_borrow(|f| {
-        let here = f.iter().filter(|(_, (d, _))| *d == dim);
-        here.map(|(id, _)| *id).collect()
-    });
-    if picking.is_empty() {
-        return;
-    }
-    let here = lv.players();
-    for id in picking {
-        let player = here.iter().find(|p| p.uuid() == id).copied();
-        if player.is_some_and(|p| is_glue(&*lv.host, p)) {
-            continue;
-        }
-        FIRST.with_borrow_mut(|f| f.remove(&id));
-        if let Some(player) = player {
+    for player in lv.players() {
+        if first_corner(player).is_some() && !is_glue(&*lv.host, player) {
+            FIRST.with(|f| f.remove(player.uuid()));
             status(lv.host, player, "abort", None);
         }
     }
 }
 
-/// `player`'s first corner in level `dim`.
-fn first_corner(player: PlayerRef, dim: usize) -> Option<[i32; 3]> {
-    FIRST.with_borrow(|f| {
-        let (d, pos) = f.get(&player.uuid())?;
-        (*d == dim).then_some(*pos)
-    })
+/// `player`'s first corner.
+fn first_corner(player: PlayerRef) -> Option<[i32; 3]> {
+    FIRST.with(|f| f.get(player))
 }
 
 /// `sendStatus` of `create.super_glue.<key>`.
@@ -132,7 +114,7 @@ fn status(host: &mut dyn ServerHost, player: PlayerRef, key: &str, colour: Optio
 
 /// Tells `player` their first corner and the glue areas they track.
 fn send_glue(lv: &mut ServerLevel<'_>, player: PlayerRef) {
-    let first = first_corner(player, lv.dim);
+    let first = first_corner(player);
     let selection = first.map_or(Selection::None, |_| Selection::First);
     send_selection(lv, player, selection, first);
 }
@@ -238,9 +220,9 @@ fn off_hand(
     {
         return OffHand::Nothing;
     }
-    // A placement helper's block (`getPlacedAgainst() == IPlacementHelper.ID`): the port's put
-    // theirs down themselves, and only then the level holds the block already.
-    if level.block_state(host, pos) == Some(state) {
+    // `getPlacedAgainst() == IPlacementHelper.ID`; and blocks the port puts down itself, which the
+    // level holds already.
+    if crate::glue::interaction::helpers::placing() || level.block_state(host, pos) == Some(state) {
         return OffHand::Nothing;
     }
     let entity = player.entity();
@@ -479,19 +461,18 @@ fn click_at(
     }
     let dimension = player.dimension(&*host)?.to_string();
     let mut lv = ServerLevel::new(host, &dimension)?;
-    let dim = lv.dim;
-    let first = first_corner(player, dim);
+    let first = first_corner(player);
     if sneaking(&*lv.host, player) {
         // `discard`: sneaking forgets the first corner.
         first?;
-        FIRST.with_borrow_mut(|f| f.remove(&id));
+        FIRST.with(|f| f.remove(id));
         status(lv.host, player, "abort", None);
         send_glue(&mut lv, player);
         return Some(InteractionResult::Success);
     }
     // One block alone is no group (`searchGlueGroup`): it is picked again.
     let Some(from) = first.filter(|f| *f != pos) else {
-        FIRST.with_borrow_mut(|f| f.insert(id, (dim, pos)));
+        FIRST.with(|f| f.set(player, pos));
         status(lv.host, player, "first_pos", None);
         slime_sound(&mut lv, pos, 0.85);
         if let Some(face) = face {
@@ -521,7 +502,7 @@ fn click_at(
     add(&mut lv, g);
     wear(&mut lv, player, EquipmentSlot::MainHand);
     slime_edges(&mut lv, &g);
-    FIRST.with_borrow_mut(|f| f.remove(&id));
+    FIRST.with(|f| f.remove(id));
     crate::glue::advancements::award(lv.host, player, "super_glue");
     status(lv.host, player, "success", None);
     slime_sound(&mut lv, pos, 0.95);

@@ -4,6 +4,7 @@
 //! `BOILER`).
 
 use super::{BOILER, TANK, tank_in};
+use crate::glue::lang::Shown;
 use crate::platform::{ClientHost, Compound, Tag};
 use create_engine::Block;
 use create_engine::tank::{MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
@@ -91,11 +92,15 @@ pub(super) fn tooltip(
             let Some((c, m)) = tank_controller(host, pos) else {
                 return;
             };
-            if let Some(b) = boiler_at(host, c).and_then(|b| b.tooltip(m.blocks())) {
+            if let Some(b) = boiler_at(host, c).and_then(|b| b.tooltip(m.blocks(), &Shown(host))) {
                 lines.extend(b);
                 return;
             }
-            lines.extend(create_engine::tank::tooltip(m.tank, m.capacity()));
+            lines.extend(create_engine::tank::tooltip(
+                m.tank,
+                m.capacity(),
+                &Shown(host),
+            ));
         }
         // `CreativeFluidTankBlockEntity.addToGoggleTooltip` shows nothing.
         // `SteamEngineBlockEntity.addToGoggleTooltip`: its shaft's generator stats
@@ -115,13 +120,7 @@ pub(super) fn tooltip(
                     _ => None,
                 }
             });
-            lines.push(create_engine::gauge::goggles(
-                0,
-                vec![(
-                    format!("Pitch: {}", create_engine::whistle::note(pitch)),
-                    0xFF_FFFF,
-                )],
-            ));
+            lines.push(create_engine::whistle::tooltip(pitch, &Shown(host)));
         }
         Block::Spout | Block::ItemDrain => {
             let Some(data) = data_at(host, pos) else {
@@ -137,7 +136,11 @@ pub(super) fn tooltip(
                 fluid: create_engine::tank::Codes::fluid(&super::fluid_keys(&data, TANK), fluid),
                 amount: super::saved::tank_amount(amount),
             };
-            lines.extend(create_engine::tank::tooltip(tank, capacity.max(0) as u32));
+            lines.extend(create_engine::tank::tooltip(
+                tank,
+                capacity.max(0) as u32,
+                &Shown(host),
+            ));
         }
         _ => {}
     }
@@ -174,17 +177,7 @@ fn engine_lines(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Vec<Vec<(String,
     } else {
         capacity * generated.abs()
     };
-    Some(vec![
-        vec![("    Generator Stats:".into(), 0xFF_FFFF)],
-        vec![("    Kinetic Stress Capacity:".into(), 0xAA_AAAA)],
-        vec![
-            (
-                format!("     {}su", create_engine::gauge::number(f64::from(total))),
-                0x55_FFFF,
-            ),
-            (" at current speed".to_owned(), 0x55_5555),
-        ],
-    ])
+    Some(create_engine::gauge::generator_stats(total, &Shown(host)))
 }
 
 #[cfg(test)]

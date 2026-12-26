@@ -1258,7 +1258,7 @@ pub(super) fn discard_list(
 /// `TableClothBlock.setPlacedBy` with `AutoRequestData.readFromItem`: a programmed cloth
 /// placed by a player becomes their shop, facing them; whether its ticker is near enough and in
 /// this dimension is said.
-pub(super) fn placed(
+pub(crate) fn placed(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
@@ -1877,6 +1877,37 @@ pub(crate) fn overlay_slot(
     );
     if let Some(s) = stack {
         draw.gui_draw_item_with(s, [x + 3.0, y + 3.0], count);
+    }
+}
+
+/// `count` of `stack` in the stacks an overlay shows, each with whether the player `has` them.
+pub(crate) fn required(stack: &ItemStack, count: i32, has: bool) -> Vec<(ItemStack, bool)> {
+    let count = u32::try_from(count).unwrap_or(0);
+    (0..count.div_ceil(64))
+        .filter_map(|i| {
+            let n = (count - i * 64).min(64);
+            Some((crate::glue::packages::body::with_count(stack, n)?, has))
+        })
+        .collect()
+}
+
+/// `BlueprintOverlayRenderer.renderOverlay` of what something takes and makes nothing.
+pub(crate) fn requirements(
+    draw: &mut dyn crate::platform::DrawContext,
+    items: &[(ItemStack, bool)],
+) {
+    let size = draw.size();
+    let mut x = ((size[0] - 21.0 * items.len() as f32) / 2.0).floor();
+    for (stack, has) in items {
+        let count = (!has).then(|| format!("\u{a7}6{}", stack.count()));
+        overlay_slot(
+            draw,
+            [x, size[1] - 100.0],
+            *has,
+            Some(stack),
+            count.as_deref(),
+        );
+        x += 21.0;
     }
 }
 

@@ -5,7 +5,9 @@
 use super::super::items::{self, Item};
 use super::board::{self, block_at};
 use super::hover;
+use crate::glue::lang::{Shown, translated};
 use crate::platform::{ClientHost, CrosshairTarget, DrawContext};
+use create_engine::gauge;
 use create_engine::kinetics::Dir;
 
 enum OverlayLine {
@@ -60,7 +62,9 @@ pub(super) fn value_tip(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
                 Some(CrosshairTarget::Block { pos, .. }) => Some(([pos.x, pos.y, pos.z], lines)),
                 _ => None,
             },
-            None => board::hovered_box(host).map(|(pos, tip)| tinted(pos, tip)),
+            None => board::hovered_box(host)
+                .or_else(|| edge_tip(host))
+                .map(|(pos, tip)| tinted(pos, tip)),
         }
     };
     let Some((pos, lines)) = hovered else {
@@ -90,28 +94,21 @@ pub(super) fn value_tip(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
     }
 }
 
+/// The tip of a crafter's edge (`EdgeInteractionRenderer.tick`).
+fn edge_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)> {
+    let edge = crate::glue::processing::edge_looked_at(host)?;
+    let click = if edge.joined {
+        "click_to_separate"
+    } else {
+        "click_to_merge"
+    };
+    let line = |key| translated(host, &format!("create.logistics.crafter.{key}"));
+    Some((edge.pos, vec![line("connected"), line(click)]))
+}
+
 std::thread_local! {
     /// The value box looked at, and since when (game time).
     static TIP: std::cell::Cell<Option<([i32; 3], i64)>> = const { std::cell::Cell::new(None) };
-}
-
-/// `LangNumberFormat`: grouped thousands, at most two decimals (en_us).
-fn number(v: f32) -> String {
-    let text = format!("{v:.2}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
-    let mut grouped = String::new();
-    for (i, c) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    if frac.is_empty() {
-        grouped
-    } else {
-        format!("{grouped}.{frac}")
-    }
 }
 
 /// The box behind a tooltip's text at `[x, y, w, h]` (`TooltipRenderUtil`), in `background` and
@@ -347,12 +344,6 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             .into_iter()
             .map(OverlayLine::Runs)
     };
-    let at_speed = |su: f32| {
-        vec![
-            (format!("     {}su", number(su)), 0x55FFFF),
-            (" at current speed".to_owned(), 0x555555),
-        ]
-    };
     if let Some((block, impact, capacity)) = kinetic
         && goggles
     {
@@ -365,13 +356,11 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             lines.push(OverlayLine::Runs(if deployer {
                 Vec::new()
             } else {
-                vec![("    Kinetic Stats:".into(), 0xFFFFFF)]
+                let title = translated(host, "create.gui.goggles.kinetic_stats");
+                vec![(format!("    {title}"), 0xFFFFFF)]
             }));
-            lines.push(OverlayLine::Runs(vec![(
-                "    Kinetic Stress Impact:".into(),
-                0xAAAAAA,
-            )]));
-            lines.push(OverlayLine::Runs(at_speed(impact * speed.abs())));
+            let stats = gauge::stress_impact(impact * speed.abs(), &Shown(host));
+            lines.extend(stats.into_iter().map(OverlayLine::Runs));
         }
         if capacity != 0.0 {
             // `GeneratingKineticBlockEntity.addToGoggleTooltip`: the capacity at the speed it
@@ -387,15 +376,8 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             } else {
                 capacity * generated.abs()
             };
-            lines.push(OverlayLine::Runs(vec![(
-                "    Generator Stats:".into(),
-                0xFFFFFF,
-            )]));
-            lines.push(OverlayLine::Runs(vec![(
-                "    Kinetic Stress Capacity:".into(),
-                0xAAAAAA,
-            )]));
-            lines.push(OverlayLine::Runs(at_speed(total)));
+            let stats = gauge::generator_stats(total, &Shown(host));
+            lines.extend(stats.into_iter().map(OverlayLine::Runs));
         }
         if let Some(block) = block {
             let mut sub_lines = Vec::new();
@@ -425,17 +407,12 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
-            let title = translated(host, "create.gui.stressometer.overstressed", "Overstressed");
+            let title = translated(host, "create.gui.stressometer.overstressed");
             lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
             lines.extend(
                 cut_hint(
                     text_width,
-                    &translated(
-                        host,
-                        "create.gui.contraptions.network_overstressed",
-                        "It appears that this contraption is _overstressed_. Add more sources or \
-                         _slow_ _down_ the components with a high _stress_ _impact_.",
-                    ),
+                    &translated(host, "create.gui.contraptions.network_overstressed"),
                 )
                 .into_iter()
                 .map(OverlayLine::Runs),
@@ -451,11 +428,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
                 if !lines.is_empty() {
                     lines.push(OverlayLine::Runs(Vec::new()));
                 }
-                let title = translated(
-                    host,
-                    "create.tooltip.speedRequirement",
-                    "Speed Requirement:",
-                );
+                let title = translated(host, "create.tooltip.speedRequirement");
                 lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
                 let name = host
                     .translate(&format!("block.create.{}", block.name()))
@@ -463,12 +436,8 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
                 lines.extend(
                     cut_hint(
                         text_width,
-                        &translated(
-                            host,
-                            "create.gui.contraptions.not_fast_enough",
-                            "It appears that this %1$s is _not_ rotating with _enough_ _speed_.",
-                        )
-                        .replace("%1$s", &name),
+                        &translated(host, "create.gui.contraptions.not_fast_enough")
+                            .replace("%1$s", &name),
                     )
                     .into_iter()
                     .map(OverlayLine::Runs),
@@ -493,20 +462,12 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
-            let title = translated(host, "create.hint.empty_bearing.title", "Update Bearing");
+            let title = translated(host, "create.hint.empty_bearing.title");
             lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
             lines.extend(
-                cut_hint(
-                    text_width,
-                    &translated(
-                        host,
-                        "create.hint.empty_bearing",
-                        "_Right-click_ the bearing with an _empty_ _hand_ to _attach_ the \
-                         structure you just built in front of it.",
-                    ),
-                )
-                .into_iter()
-                .map(OverlayLine::Runs),
+                cut_hint(text_width, &translated(host, "create.hint.empty_bearing"))
+                    .into_iter()
+                    .map(OverlayLine::Runs),
             );
         }
     }
@@ -532,11 +493,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
-            let title = translated(
-                host,
-                "create.gui.assembly.exception",
-                "This Contraption was unable to assemble:",
-            );
+            let title = translated(host, "create.gui.assembly.exception");
             lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
             for l in text.split('\n') {
                 lines.extend(cut_hint(text_width, l).into_iter().map(OverlayLine::Runs));
@@ -548,7 +505,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
-            let label = translated(host, "create.gui.goggles.pole_length", "Pole Length:");
+            let label = translated(host, "create.gui.goggles.pole_length");
             lines.push(OverlayLine::Runs(vec![(
                 format!("    {label} {poles}"),
                 0xFFFFFF,
@@ -563,11 +520,6 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         _ => None,
     };
     Some((pos, lines, icon))
-}
-
-/// `key`'s text in the client's language, or `english`.
-fn translated(host: &dyn ClientHost, key: &str, english: &str) -> String {
-    host.translate(key).unwrap_or_else(|| english.to_owned())
 }
 
 /// The data of the block entity at `pos` on this client.
@@ -819,6 +771,11 @@ fn frames(host: &dyn ClientHost) -> Vec<(BoxFrame, [f32; 2])> {
     {
         out.push((f, VALUE_BOX_HOVER_6PX));
     }
+    if let Some(e) = crate::glue::processing::edge_looked_at(host)
+        && let Some(f) = BoxFrame::of(host, e.pos, e.face, e.slot, 0.5)
+    {
+        out.push((f, VALUE_BOX_HOVER_6PX));
+    }
     let icon = |filled| {
         if filled {
             VALUE_BOX_HOVER_6PX
@@ -1044,7 +1001,7 @@ pub(super) mod tests {
     );
     crate::platform::__mod_api_impl_client_host_areas!(
         TestClient,
-        except(client_input, client_view, config, menus)
+        except(client_input, client_view, config, menus, services)
     );
     crate::platform::__mod_api_impl_backend_areas!(
         TestClient,
@@ -1085,6 +1042,17 @@ pub(super) mod tests {
     impl ConfigHost for TestClient {
         fn dimension(&self) -> &'static str {
             "minecraft:overworld"
+        }
+    }
+    impl ServicesClientHost for TestClient {
+        fn client_session(&self) -> &dyn crate::platform::ClientSession {
+            &English
+        }
+    }
+    struct English;
+    impl crate::platform::ClientSession for English {
+        fn client_language(&self) -> Option<std::sync::Arc<str>> {
+            Some("en_us".into())
         }
     }
     impl ConfigClientHost for TestClient {
@@ -1396,14 +1364,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn numbers_group_thousands_and_keep_two_decimals() {
-        assert_eq!(number(4096.0), "4,096");
-        assert_eq!(number(12.5), "12.5");
-        assert_eq!(number(0.126), "0.13");
-        assert_eq!(number(1234567.0), "1,234,567");
-    }
-
-    #[test]
     fn addon_goggle_tooltip_renders_on_plain_addon_block_and_respects_predicates() {
         isolated_assembly(
             "glue::interaction::hud::tests::addon_goggle_tooltip_renders_on_plain_addon_block_and_respects_predicates",
@@ -1557,12 +1517,15 @@ pub(super) mod tests {
                 let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
                 assert!(icon.is_none());
                 let rendered = text_strings(&lines);
-                assert_eq!(rendered[0], "    Generator Stats:");
-                assert_eq!(rendered[1], "    Kinetic Stress Capacity:");
-                assert_eq!(rendered[2], "     256su at current speed");
+                assert_eq!(rendered[0], "    create.gui.goggles.generator_stats");
+                assert_eq!(rendered[1], "    create.tooltip.capacityProvided");
+                assert_eq!(
+                    rendered[2],
+                    "     256create.generic.unit.stress create.gui.goggles.at_current_speed"
+                );
                 assert_eq!(rendered[3], "    Extra Motor Line");
                 assert_eq!(rendered[4], "");
-                assert_eq!(rendered[5], "    Overstressed");
+                assert_eq!(rendered[5], "    create.gui.stressometer.overstressed");
             },
         );
     }
@@ -1821,7 +1784,7 @@ pub(super) mod tests {
                     .expect("hovering line");
                 let assembly = rendered
                     .iter()
-                    .position(|line| line == "    This Contraption was unable to assemble:")
+                    .position(|line| line == "    create.gui.assembly.exception")
                     .expect("assembly exception");
                 assert!(
                     hovering < assembly,

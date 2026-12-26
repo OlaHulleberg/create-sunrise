@@ -23,18 +23,20 @@ use super::{
 use crate::glue::clients::PerClient;
 use crate::glue::contraptions::own_item;
 use crate::glue::names::Named as _;
-use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::processing::toolbelt::UUID_KEY;
 use crate::glue::subsystem::Placed;
 use crate::glue::world::level_index;
 use crate::platform::{
-    BlockState, BreakBlockEvent, ClientHost, Compound, Hand, Host, HostBlockStates, HostSide,
-    Identifier, InteractionResult, ItemKey, ItemPart, ItemStack, LightCoords, LightLayer,
+    BlockFace, BlockState, BreakBlockEvent, ClientHost, Compound, Hand, Host, HostBlockStates,
+    HostSide, Identifier, InteractionResult, ItemKey, ItemPart, ItemStack, LightCoords, LightLayer,
     ModelInstance, ModelRef, Overlay, ParticleKey, ParticleOptions, PlayerRef, ServerHost,
     SubmitCustomGeometryEvent, Tag, UseItemEvent, UseOnEvent,
 };
+use create_engine::cart::RailType;
+use create_engine::processing::Rng;
 use create_engine::symmetry::{self, ENABLE_KEY, Kind, MIRROR_KEY, Wand};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
 /// The wand's item (its cooldown group).
@@ -225,31 +227,37 @@ fn turned(host: &dyn Host, state: BlockState, turns: &[symmetry::Turn]) -> Block
     next
 }
 
+/// `BlockHelper.getRequiredItem`: the item a block of `state` is paid with; none for a block
+/// without one.
+fn required(host: &dyn Host, state: BlockState) -> Option<ItemKey> {
+    let own = own_item(host, state)?;
+    match symmetry::required_item(&own.name(host)) {
+        Some(id) => host.item_key(&Identifier::parse(id).ok()?),
+        None => Some(own),
+    }
+}
+
 /// `BlockHelper.findAndRemoveInInventory`: the items of a block of `state`, the selected slot's
 /// first. None when the player can't pay; what was taken, to give it back.
 fn pay(
     host: &mut dyn ServerHost,
     player: PlayerRef,
-    item: ItemKey,
     state: BlockState,
 ) -> Option<Vec<(Slot, ItemStack)>> {
+    let item = required(&*host, state)?;
     let text = host.block_state_string(state)?;
     let (name, own) = states::split(&text);
     let props: BTreeMap<String, String> = own
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    let mut left = symmetry::cost(name, &props);
     let selected = player
         .selected_slot(&*host)
         .and_then(|s| u32::try_from(s).ok());
     let mut stacks = player.inventory_slots(&*host).unwrap_or_default();
-    stacks.retain(|(_, s)| s.item() == item);
+    stacks.retain(|(_, s)| s.item() == item && !holds_something(s));
     stacks.sort_by_key(|(i, _)| (Some(*i) != selected, *i));
-    let held = stacks.iter().map(|(_, s)| s.count()).sum();
-    let mut left = symmetry::payment(name, &props, held);
-    if left == 0 {
-        return None;
-    }
     let mut plan = Vec::new();
     for (i, stack) in stacks {
         let take = stack.count().min(left);
@@ -259,7 +267,65 @@ fn pay(
         left -= take;
         plan.push((Slot::Inventory(i), stack, take));
     }
+    if left > 0 {
+        return None;
+    }
     debit(host, player, plan)
+}
+
+/// Whether something in `stack` would be lost with it. A box that was placed and broken again
+/// keeps an empty list, a toolbox its id: nothing is in those.
+fn holds_something(stack: &ItemStack) -> bool {
+    let id = UUID_KEY.into();
+    stack.components().is_some_and(|c| {
+        let kept = c.as_nbt();
+        let mut found = symmetry::CONTENTS
+            .iter()
+            .filter_map(|k| kept.get(&(*k).into()));
+        found.any(|tag| match tag {
+            Tag::List(held) => !held.is_empty(),
+            Tag::Compound(held) => held.keys().any(|k| *k != id),
+            _ => true,
+        })
+    })
+}
+
+/// `CartAssemblerBlock.getRailBlock`: the rail a cart assembler of `state` stands for, turned as
+/// it is; none for another block.
+fn rail_of(host: &dyn Host, state: BlockState) -> Option<BlockState> {
+    let text = host.block_state_string(state)?;
+    let (name, props) = states::split(&text);
+    if name != "create:cart_assembler" {
+        return None;
+    }
+    let prop = |key: &str| props.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let kind = RailType::read(prop("rail_type")?)?;
+    let facts = host.block_states();
+    let rail = host.block_state_id(kind.item())?;
+    let rail = rail.with(&facts, "shape", prop("shape")?).ok()?;
+    let backwards = rail.with(&facts, "backwards", prop("backwards")?);
+    Some(backwards.unwrap_or(rail))
+}
+
+/// A mirrored block of `state` paid for: what stands there for it and what it took. A cart
+/// assembler costs its rail too, and without an assembler the rail alone is placed.
+fn buy(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    state: BlockState,
+) -> Option<(BlockState, Vec<(Slot, ItemStack)>)> {
+    let Some(rail) = rail_of(&*host, state) else {
+        return Some((state, pay(host, player, state)?));
+    };
+    let mut paid = pay(host, player, rail)?;
+    let state = match pay(host, player, state) {
+        Some(more) => {
+            paid.extend(more);
+            state
+        }
+        None => rail,
+    };
+    Some((state, paid))
 }
 
 /// The player a placement or a break is by.
@@ -278,11 +344,19 @@ struct Waiting {
     state: BlockState,
     player: u128,
     creative: bool,
+    /// The enabled wands in the hotbar.
     wands: Vec<Wand>,
 }
 
 thread_local! {
     static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+    /// Whether the placement being told of is a mirror image.
+    static IMAGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the placement the game tells of now is a mirror image of one, asked about here.
+pub(crate) fn placing_image() -> bool {
+    IMAGE.get()
 }
 
 /// `SymmetryHandler.onBlockPlaced`. The game tells of a placement before it writes the block, and
@@ -294,8 +368,8 @@ pub(super) fn placed(host: &mut dyn ServerHost, event: &Placed) -> Option<()> {
     let player = player_of(host, event.placer)?;
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     let mut wands = hotbar_wands(&*host, player);
-    wands.retain(|w| !w.copies(pos).is_empty());
-    if wands.is_empty() {
+    wands.retain(Wand::is_enabled);
+    if wands.iter().all(|w| w.kind == Kind::Empty) {
         return None;
     }
     let waiting = Waiting {
@@ -322,88 +396,116 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `SymmetryWandItem.apply`: each wand copies the placed state, turned, to its mirror images
-/// (creative: over anything; survival: only into replaceable, breakable blocks, each paid for).
+/// `SymmetryHandler.onBlockPlaced` once the placed block stands.
 fn mirror(lv: &mut ServerLevel<'_>, placed: &Waiting) -> Option<()> {
     let player = lv.host.player(placed.player)?;
+    apply(
+        lv,
+        player,
+        placed,
+        &mut Vec::new(),
+        placed.pos,
+        placed.state,
+    )
+}
+
+/// `SymmetryWandItem.apply` of each wand not in `busy`: it copies the block put at `pos`,
+/// turned, to its mirror images (creative: over anything; survival: only into replaceable,
+/// breakable blocks, each paid for). In survival the game is told of each image, so the other
+/// wands mirror it too (`SYMMETRY_WAND_SIMULATE` keeps a wand from its own images).
+fn apply(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    placed: &Waiting,
+    busy: &mut Vec<usize>,
+    pos: [i32; 3],
+    state: BlockState,
+) -> Option<()> {
     // `BlockItem.BY_BLOCK`: the block has an item of its own.
-    own_item(&*lv.host, placed.state)?;
-    for w in &placed.wands {
-        for copy in w.copies(placed.pos) {
-            let to = turned(&*lv.host, placed.state, &copy.turns);
-            let p = copy.pos;
-            // `world.isUnobstructed(block, position, ..)`: no entity that blocks building stands
-            // where the mirrored block would collide.
-            if obstructed(lv, to, p) {
-                continue;
-            }
-            let Ok(to) = lv.level.update_from_neighbour_shapes(lv.host, p, to) else {
+    own_item(&*lv.host, state)?;
+    for (i, w) in placed.wands.iter().enumerate() {
+        if busy.contains(&i) || w.kind == Kind::Empty || !w.reaches(pos) {
+            continue;
+        }
+        let mut targets = vec![pos];
+        for copy in w.copies(pos) {
+            let Some(image) = image(lv, player, placed.creative, state, &copy) else {
                 continue;
             };
-            let mut paid = Vec::new();
+            targets.push(copy.pos);
             if !placed.creative {
-                let Some(here) = lv.block_state(p) else {
-                    continue;
-                };
-                let facts = lv.host.block_states();
-                let replaceable = facts.replaceable(here) == Some(true);
-                let unbreakable = facts.destroy_speed(here).is_some_and(|h| h < 0.0);
-                if !replaceable || unbreakable {
-                    continue;
-                }
-                // What the image became is paid for: air, where it can't stand, has no item.
-                let Some(taken) =
-                    own_item(&*lv.host, to).and_then(|item| pay(lv.host, player, item, to))
-                else {
-                    continue;
-                };
-                paid = taken;
-            }
-            if !lv.replace_state(p, to, update_all()) {
-                refund(lv.host, player, paid);
+                busy.push(i);
+                let _ = apply(lv, player, placed, busy, copy.pos, image);
+                busy.pop();
             }
         }
+        send_effect(lv, w, &targets);
     }
     Some(())
 }
 
-/// `Level.isUnobstructed`: an entity but an item, an experience orb or a spectator meets the
-/// collision shape `state` would have at `pos`.
-pub(crate) fn obstructed(lv: &ServerLevel<'_>, state: BlockState, pos: [i32; 3]) -> bool {
-    let host = &*lv.host;
-    let Some(shape) = crate::glue::block_shape(
-        lv.level,
-        host,
-        state,
-        pos,
-        crate::platform::BlockShapeKind::Collision,
-    ) else {
-        return false;
-    };
-    if shape.is_empty() {
-        return false;
+/// One mirror image of a block of `state`, paid for and put down: its state, or None and nothing
+/// taken.
+fn image(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    creative: bool,
+    state: BlockState,
+    copy: &symmetry::Copy,
+) -> Option<BlockState> {
+    let pos = copy.pos;
+    // `world.isUnobstructed(block, position, ..)`, of the block as it was placed.
+    if obstructed(lv, state, pos) {
+        return None;
     }
-    let lo = pos.map(f64::from);
-    let hi = pos.map(|v| f64::from(v) + 1.0);
-    lv.level
-        .entities_in(host, lo, hi)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| {
-            !matches!(
-                e.kind(host).map(|k| k.name(host)).as_deref(),
-                Some("minecraft:item" | "minecraft:experience_orb")
-            ) && e.spectator(host) != Some(true)
+    let turned = turned(&*lv.host, state, &copy.turns);
+    let fitted = lv.level.update_from_neighbour_shapes(lv.host, pos, turned);
+    // What can't stand there became air: Create clears the place with it in creative.
+    let to = fitted.ok().filter(|s| !is_air(&*lv.host, *s))?;
+    if creative {
+        return lv.replace_state(pos, to, update_all()).then_some(to);
+    }
+    let here = lv.block_state(pos)?;
+    let facts = lv.host.block_states();
+    let unbreakable = facts.destroy_speed(here).is_some_and(|h| h < 0.0);
+    if facts.replaceable(here) != Some(true) || unbreakable {
+        return None;
+    }
+    let (to, paid) = buy(lv.host, player, to)?;
+    // `EventHooks.onBlockPlace`: a refusal keeps the items (Create takes them).
+    IMAGE.set(true);
+    let refused = player.place_canceled(lv.host, pos, BlockFace::Up, to);
+    IMAGE.set(false);
+    if refused == Some(false) && lv.replace_state(pos, to, update_all()) {
+        return Some(to);
+    }
+    refund(lv.host, player, paid);
+    None
+}
+
+/// `Level.isUnobstructed` denied: an entity that blocks building meets the collision shape
+/// `state` would have at `pos`.
+pub(crate) fn obstructed(lv: &ServerLevel<'_>, state: BlockState, pos: [i32; 3]) -> bool {
+    lv.level.is_unobstructed(&*lv.host, pos, state) == Ok(false)
+}
+
+/// `SymmetryEffectPacket`: the mirror's block and those placed or broken, to the players near
+/// enough to heed it.
+fn send_effect(lv: &mut ServerLevel<'_>, wand: &Wand, targets: &[[i32; 3]]) {
+    let mirror = wand.position.map(|v| v.floor() as i32);
+    let mut near = lv.players();
+    near.retain(|p| {
+        let at = p.entity().position(&*lv.host);
+        at.is_some_and(|at| {
+            let d = [0, 1, 2].map(|i| at[i] - f64::from(mirror[i]));
+            d.iter().map(|v| v * v).sum::<f64>().sqrt() <= EFFECT_RANGE
         })
-        .any(|e| {
-            e.bounding_box(host).is_some_and(|[min, max]| {
-                shape.iter().any(|b| {
-                    (0..3).all(|a| {
-                        min[a] < f64::from(pos[a]) + b[a + 3] && max[a] > f64::from(pos[a]) + b[a]
-                    })
-                })
-            })
-        })
+    });
+    let data: Vec<u8> = std::iter::once(&mirror)
+        .chain(targets)
+        .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+        .collect();
+    net::send_to_players(lv.host, &near, EFFECT, &data);
 }
 
 /// Whether `state` is air (`BlockState.isAir`).
@@ -427,6 +529,10 @@ pub(super) fn broken(host: &mut dyn ServerHost, event: &BreakBlockEvent<'_>) -> 
     let og = event.state.block();
     let at = event.pos.map(|v| f64::from(v) + 0.5);
     for w in wands {
+        if !w.is_enabled() || w.kind == Kind::Empty || !w.reaches(event.pos) {
+            continue;
+        }
+        let mut targets = vec![event.pos];
         for copy in w.copies(event.pos) {
             let p = copy.pos;
             let Some(here) = lv.block_state(p) else {
@@ -435,6 +541,7 @@ pub(super) fn broken(host: &mut dyn ServerHost, event: &BreakBlockEvent<'_>) -> 
             if (!creative && here.block() != og) || is_air(&*lv.host, here) {
                 continue;
             }
+            targets.push(p);
             let drops = lv
                 .destroy_block_by(p, !creative, tool.as_ref(), Some(player.entity()), true)
                 .unwrap_or_default();
@@ -450,6 +557,7 @@ pub(super) fn broken(host: &mut dyn ServerHost, event: &BreakBlockEvent<'_>) -> 
                 );
             }
         }
+        send_effect(&mut lv, &w, &targets);
     }
     Some(())
 }
@@ -482,6 +590,12 @@ pub(super) fn configure(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8
 
 // ---------------------------------------------------------------------------------------------
 // The mirrors a client draws
+
+/// Server to client: a mirror's block, then the blocks placed or broken through it.
+pub(super) const EFFECT: &str = "create:symmetry_effect";
+
+/// How far from the mirror a client heeds [`EFFECT`].
+const EFFECT_RANGE: f64 = 100.0;
 
 /// Server to client: the enabled mirrors of the wands in the player's hotbar.
 pub(super) const MIRRORS: &str = "create:symmetry_mirrors";
@@ -585,7 +699,7 @@ struct Client {
     mirrors: Vec<Shown>,
     models: HashMap<&'static str, ModelRef>,
     ticks: u64,
-    rng: Option<create_engine::processing::Rng>,
+    rng: Option<Rng>,
 }
 
 thread_local! {
@@ -593,9 +707,11 @@ thread_local! {
 }
 
 static END_ROD: std::sync::OnceLock<ParticleKey> = std::sync::OnceLock::new();
+static DUST: std::sync::OnceLock<ParticleKey> = std::sync::OnceLock::new();
 
 pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
     let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
+    let _ = DUST.set(r.particle_key("minecraft:dust"));
 }
 
 /// `model_baking_completed`: the models looked up once, until the next bake.
@@ -622,7 +738,35 @@ pub(super) fn reset() {
     });
 }
 
-pub(super) fn server_message(channel: &str, data: &[u8]) -> bool {
+/// `SymmetryEffectPacket.handle`: white dust from the mirror to each block placed or broken.
+fn show_effect(host: &mut dyn ClientHost, data: &[u8]) {
+    let mut places = data.as_chunks::<12>().0.iter().map(|p| {
+        let v = |i: usize| i32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+        [v(0), v(4), v(8)]
+    });
+    let (Some(mirror), Some(&dust), Some(&end_rod)) = (places.next(), DUST.get(), END_ROD.get())
+    else {
+        return;
+    };
+    let white = ParticleOptions::dust(dust, [1.0; 3], 1.0);
+    let rod = ParticleOptions::simple(end_rod);
+    let fall = || CLIENT.with_borrow_mut(|c| f64::from(random(&mut c.rng).next_float()));
+    for to in places {
+        let (dusts, rods) = symmetry::effect(mirror, to);
+        for at in dusts {
+            host.add_particle(&white, at, [0.0, fall() * -40.0, 0.0]);
+        }
+        for at in rods {
+            host.add_particle(&rod, at, [0.0, fall() / 32.0, 0.0]);
+        }
+    }
+}
+
+pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+    if channel == EFFECT {
+        show_effect(host, data);
+        return true;
+    }
     if channel != MIRRORS {
         return false;
     }
@@ -630,6 +774,11 @@ pub(super) fn server_message(channel: &str, data: &[u8]) -> bool {
         CLIENT.with_borrow_mut(|c| c.mirrors = m);
     }
     true
+}
+
+/// The particles' random numbers.
+fn random(rng: &mut Option<Rng>) -> &mut Rng {
+    rng.get_or_insert_with(|| Rng::new(0x5EED_5133))
 }
 
 /// `SymmetryHandler.onClientTick`: every ten ticks, an end rod particle rising from near the
@@ -643,9 +792,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         if c.ticks % 10 != 0 || c.mirrors.is_empty() {
             return Vec::new();
         }
-        let rng = c
-            .rng
-            .get_or_insert_with(|| create_engine::processing::Rng::new(0x5EED_5133));
+        let rng = random(&mut c.rng);
         c.mirrors
             .iter()
             .map(|m| {
@@ -737,6 +884,12 @@ pub(super) fn submit_custom_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::test_server::{
+        AIR, ASSEMBLER_NORTH_SOUTH, GRASS, STONE, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+    use crate::platform::{BlockPos, GameMode, prelude::PlayersHost as _};
 
     #[test]
     fn a_client_that_started_over_is_told_its_mirrors_again() {
@@ -783,12 +936,6 @@ mod tests {
     /// The player's own block is told of, then written, then its mirror images follow.
     #[test]
     fn a_placed_block_stays_and_its_mirror_image_is_paid_for_after_it() {
-        use crate::glue::subsystem::Subsystem as _;
-        use crate::glue::trains::test_server::{AIR, GRASS, STONE, TestServer, isolated_assembly};
-        use crate::glue::world::with_test_world;
-        use crate::platform::{BlockPos, GameMode, prelude::PlayersHost as _};
-        const PLAYER: u128 = 7;
-
         isolated_assembly(
             "glue::items::symmetry::tests::a_placed_block_stays_and_its_mirror_image_is_paid_for_after_it",
             || {
@@ -877,5 +1024,248 @@ mod tests {
                 });
             },
         );
+    }
+
+    const FARMLAND: &str = "minecraft:farmland[moisture=0]";
+    const CANDLES: &str = "minecraft:candle[candles=3,lit=false,waterlogged=false]";
+    const STAIRS: [&str; 2] = [
+        "minecraft:oak_stairs[facing=south,half=bottom,shape=straight]",
+        "minecraft:oak_stairs[facing=north,half=bottom,shape=straight]",
+    ];
+    const RAIL: &str = "minecraft:rail[shape=north_south,waterlogged=false]";
+    const PLAYER: u128 = 7;
+    /// Where the player places, and its images in the mirrors north and west of it.
+    const AT: [i32; 3] = [52, 64, 52];
+    const NORTH: [i32; 3] = [52, 64, 48];
+    const WEST: [i32; 3] = [48, 64, 52];
+    const BOTH: [i32; 3] = [48, 64, 48];
+
+    fn mirror_at(host: &TestServer, orientation: usize) -> ItemStack {
+        let mut stack = host.stack_of(symmetry::WAND, 1);
+        let wand = Wand {
+            kind: Kind::Plane,
+            orientation,
+            position: [50.0, 64.0, 50.0],
+            mirror_enable: true,
+            enabled: true,
+        };
+        set_wand(&mut stack, &wand);
+        stack
+    }
+
+    fn wand_game(test: &str, run: impl FnOnce(&mut TestServer)) {
+        isolated_assembly(&format!("glue::items::symmetry::tests::{test}"), || {
+            let mut blocks = [FARMLAND, CANDLES, RAIL].map(|b| (b, 0)).to_vec();
+            blocks.extend([(STAIRS[0], 0), (STAIRS[1], 1)]);
+            let items = [
+                symmetry::WAND,
+                "minecraft:dirt",
+                "minecraft:candle",
+                "minecraft:rail",
+                "minecraft:oak_stairs",
+                "minecraft:farmland",
+                "create:cart_assembler",
+            ];
+            let (mut s, world) = TestServer::with_extra_states_and_items(&blocks, &items, |r| {
+                super::super::resolve_keys(r);
+                for b in [FARMLAND, CANDLES, RAIL, STAIRS[0]] {
+                    r.block_key(states::split(b).0);
+                }
+            });
+            with_test_world(world, || {
+                let placed = [FARMLAND, CANDLES, RAIL, STAIRS[0], ASSEMBLER_NORTH_SOUTH];
+                for state in [&placed[..], &[STONE]].concat() {
+                    let item = s.stack_of(states::split(state).0, 1).item();
+                    let pair = (s.state(state).block(), item);
+                    s.block_items.push(pair);
+                }
+                s.join(PLAYER);
+                run(&mut s);
+            });
+        });
+    }
+
+    /// The blocks at the images and what is left of `pays` once `state` is placed at [`AT`].
+    fn place(
+        s: &mut TestServer,
+        mirrors: usize,
+        state: &str,
+        pays: &[ItemStack],
+    ) -> (Vec<Option<String>>, Vec<u32>) {
+        s.empty(PLAYER);
+        s.act(PLAYER, None);
+        let player = s.player(PLAYER).unwrap();
+        for (i, stack) in pays.iter().enumerate() {
+            player
+                .set_inventory_slot(s, i as u32, Some(stack.clone()))
+                .unwrap();
+        }
+        for i in 0..mirrors {
+            let wand = mirror_at(s, i);
+            player
+                .set_inventory_slot(s, 7 + i as u32, Some(wand))
+                .unwrap();
+        }
+        let state = s.state(state);
+        for pos in [AT, NORTH, WEST, BOTH] {
+            s.blocks.remove(&pos);
+        }
+        let mut event = Placed {
+            placer: Some(player.entity()),
+            pos: BlockPos {
+                x: AT[0],
+                y: AT[1],
+                z: AT[2],
+            },
+            state,
+            cancelled: false,
+        };
+        let _ = crate::glue::items::Items.entity_place(s, &mut event);
+        s.blocks.insert(AT, state);
+        crate::glue::items::Items.level_tick(&mut s.level());
+        let stands = [NORTH, WEST, BOTH].map(|p| {
+            let state = s.blocks.get(&p)?;
+            (&*s as &dyn Host).block_state_string(*state)
+        });
+        let slots = player.inventory_slots(s).unwrap();
+        let left = (0..pays.len()).map(|i| {
+            let mut found = slots.iter().filter(|(slot, _)| *slot == i as u32);
+            found.next().map_or(0, |(_, s)| s.count())
+        });
+        (stands.to_vec(), left.collect())
+    }
+
+    /// `BlockHelper.getRequiredItem`: farmland is paid with dirt.
+    #[test]
+    fn a_mirrored_block_costs_the_item_create_takes_and_all_of_it() {
+        wand_game(
+            "a_mirrored_block_costs_the_item_create_takes_and_all_of_it",
+            |s| {
+                let dirt = s.stack_of("minecraft:dirt", 3);
+                let (stands, left) = place(s, 1, FARMLAND, &[dirt]);
+                assert_eq!(stands.iter().flatten().count(), 1);
+                assert_eq!(left, [2]);
+                // Three candles in one block: two pay for no part of them.
+                for (count, placed, rest) in [(2, 0, 2), (3, 1, 0), (5, 1, 2)] {
+                    let candles = s.stack_of("minecraft:candle", count);
+                    let (stands, left) = place(s, 1, CANDLES, &[candles]);
+                    assert_eq!(stands.iter().flatten().count(), placed, "{count}");
+                    assert_eq!(left, [rest], "{count}");
+                }
+            },
+        );
+    }
+
+    /// What is in a stack is not lost with it.
+    #[test]
+    fn a_stack_that_holds_something_pays_for_no_mirrored_block() {
+        wand_game(
+            "a_stack_that_holds_something_pays_for_no_mirrored_block",
+            |s| {
+                let mut full = s.stack_of(STONE, 1);
+                set_custom(&mut full, &[("Kept", Some(Tag::Byte(1)))]);
+                let (stands, left) = place(s, 1, STONE, std::slice::from_ref(&full));
+                assert_eq!((stands.iter().flatten().count(), left), (0, vec![1]));
+                let plain = s.stack_of(STONE, 1);
+                let (stands, left) = place(s, 1, STONE, &[full, plain]);
+                assert_eq!((stands.iter().flatten().count(), left), (1, vec![1, 0]));
+                // Placed and broken again, with nothing in it.
+                let mut toolbox = s.stack_of(STONE, 1);
+                let id = Tag::IntArray(vec![1, 2, 3, 4]);
+                set_custom(&mut toolbox, &[(UUID_KEY, Some(id))]);
+                let mut emptied = s.stack_of(STONE, 1);
+                let none = Compound::from([("minecraft:container".into(), Tag::List(Vec::new()))]);
+                emptied.apply_components(&none).unwrap();
+                for stack in [toolbox, emptied] {
+                    let (stands, left) = place(s, 1, STONE, std::slice::from_ref(&stack));
+                    let paid = (stands.iter().flatten().count(), left);
+                    assert_eq!(paid, (1, vec![0]), "{stack:?}");
+                }
+            },
+        );
+    }
+
+    /// `SymmetryHandler.onBlockPlaced` hears of each mirrored block too, so a second wand
+    /// mirrors it; `SYMMETRY_WAND_SIMULATE` keeps a wand from its own.
+    #[test]
+    fn two_crossing_wands_fill_all_four_corners_and_each_is_paid_once() {
+        wand_game(
+            "two_crossing_wands_fill_all_four_corners_and_each_is_paid_once",
+            |s| {
+                for (count, placed, rest) in [(5, 3, 2), (3, 3, 0), (2, 2, 0), (0, 0, 0)] {
+                    let stone = match count {
+                        0 => vec![],
+                        n => vec![s.stack_of(STONE, n)],
+                    };
+                    let (stands, left) = place(s, 2, STONE, &stone);
+                    assert_eq!(stands.iter().flatten().count(), placed, "{count}");
+                    assert_eq!(left.first().copied().unwrap_or(0), rest, "{count}");
+                }
+                // No event in creative, so no fourth.
+                s.set_game_mode(PLAYER, GameMode::Creative);
+                let (stands, _) = place(s, 2, STONE, &[]);
+                let stone = Some(STONE.to_owned());
+                assert_eq!(stands, [stone.clone(), stone, None]);
+            },
+        );
+    }
+
+    /// `world.isUnobstructed(block, position, ..)` asks about the block as it was placed; a
+    /// protection's refusal keeps the items.
+    #[test]
+    fn an_image_in_the_way_or_refused_costs_nothing() {
+        wand_game("an_image_in_the_way_or_refused_costs_nothing", |s| {
+            let [south, north] = STAIRS.map(|b| s.state(b));
+            let asked = [(NORTH, north)];
+            for (what, in_the_way, refused, stands, asked) in [
+                ("as placed", Some(south), false, false, &[][..]),
+                ("as turned", Some(north), false, true, &asked),
+                ("refused", None, true, false, &asked),
+            ] {
+                s.in_the_way_of = in_the_way.map(|b| (NORTH, b)).into_iter().collect();
+                s.protected = refused.then_some(NORTH).into_iter().collect();
+                s.asked_to_place.clear();
+                let pays = s.stack_of("minecraft:oak_stairs", 5);
+                let (put, left) = place(s, 1, STAIRS[0], &[pays]);
+                let image = stands.then(|| STAIRS[1].to_owned());
+                assert_eq!(
+                    (put, left),
+                    (vec![image, None, None], vec![5 - u32::from(stands)]),
+                    "{what}"
+                );
+                assert_eq!(s.asked_to_place, asked, "{what}");
+            }
+            assert!(!placing_image());
+        });
+    }
+
+    /// `SymmetryWandItem.apply`: a cart assembler takes its rail too, and is only the rail
+    /// without an assembler to pay with.
+    #[test]
+    fn a_mirrored_cart_assembler_costs_its_rail_too() {
+        wand_game("a_mirrored_cart_assembler_costs_its_rail_too", |s| {
+            for (rails, assemblers, stands, rest) in [
+                (2, 2, Some("create:cart_assembler"), [1, 1]),
+                (2, 0, Some("minecraft:rail"), [1, 0]),
+                (0, 2, None, [0, 2]),
+            ] {
+                let pays = [
+                    ("minecraft:rail", rails),
+                    ("create:cart_assembler", assemblers),
+                ];
+                let pays =
+                    pays.map(|(id, n)| s.stack_of(if n == 0 { STONE } else { id }, n.max(1)));
+                let (put, left) = place(s, 1, ASSEMBLER_NORTH_SOUTH, &pays);
+                let name = put.iter().flatten().next().map(|b| states::split(b).0);
+                assert_eq!(name, stands, "{rails} {assemblers}");
+                for (i, n) in [rails, assemblers].into_iter().enumerate() {
+                    assert_eq!(
+                        left[i],
+                        if n == 0 { 1 } else { rest[i] },
+                        "{rails} {assemblers}"
+                    );
+                }
+            }
+        });
     }
 }

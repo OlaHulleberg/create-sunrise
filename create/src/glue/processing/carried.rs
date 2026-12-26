@@ -68,6 +68,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 if d.crafter_covers.remove(&pos) {
                     out.insert(COVER.into(), Tag::Byte(1));
                 }
+                d.regroup_crafters(pos);
                 if let Some(i) = d.crafter_inputs.remove(&pos) {
                     let mut v = vec![i32::from(i.controller)];
                     v.extend(i.data.iter().flatten());
@@ -258,6 +259,7 @@ pub(super) fn carry_in(
                 }
                 if let Some(i) = input {
                     d.crafter_inputs.insert(pos, i);
+                    d.crafter_regroup.push(pos);
                 }
                 if let Some(c) = crafting {
                     land_crafter(d, pos, c);

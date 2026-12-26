@@ -31,6 +31,10 @@ use std::collections::HashMap;
 /// The block entity data key.
 pub const KEY: &str = "create_station";
 
+/// In a station's data only for the one drawn beside its screen: where the station stands, whose
+/// flag it shows.
+const SCREEN: &str = "create_station_screen";
+
 /// The standalone models drawn.
 pub const FLAG_ON: &str = "create:block/track_station/flag_on";
 pub const FLAG_OFF: &str = "create:block/track_station/flag_off";
@@ -646,6 +650,92 @@ impl BlockEntityPart for StationFlag {
     }
 }
 
+/// The flag's model, and how far `transformFlag` has it up: to 90° over the first fifth, then a
+/// wiggle while it settles upward.
+fn flag_pose(pos: [i32; 3], partial: f32, assembly: bool) -> (&'static str, f32) {
+    let (value, chasing_up, settled) = flag_frame(pos, partial);
+    let mut progress = (value * 5.0).min(1.0).powi(2);
+    if chasing_up && !settled && progress == 1.0 {
+        let wiggle = (value - 0.2) / 0.8;
+        progress += ((wiggle * std::f32::consts::TAU * 4.0).sin() / 8.0) / (8.0 * wiggle).max(1.0);
+    }
+    let flag = if assembly {
+        FLAG_ASSEMBLE
+    } else if value > 0.75 {
+        FLAG_ON
+    } else {
+        FLAG_OFF
+    };
+    (flag, progress)
+}
+
+/// `AbstractStationScreen.renderAdditional`: the station at `pos`, dry, 40 px a block with its
+/// corner at `corner`, and its flag once it has had a track.
+pub(super) fn draw_beside_screen(
+    host: &dyn ClientHost,
+    draw: &mut dyn crate::platform::DrawContext,
+    pos: [i32; 3],
+    assembling: bool,
+    corner: [f32; 2],
+) {
+    const REACH: f32 = 80.0;
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let Some(state) = level
+        .block_state(host, pos)
+        .filter(|s| s.block() == super::super::states::key(create_engine::Block::TrackStation))
+        .and_then(|s| host.block_state_string(s))
+        .and_then(|s| host.block_state_id(&s.replace("waterlogged=true", "waterlogged=false")))
+    else {
+        return;
+    };
+    let entity = host.block_entity(level, pos).and_then(|entity| {
+        let mut nbt = Compound::new();
+        nbt.insert(KEY.into(), entity.data(host)?.get(&KEY.into())?.clone());
+        let mut at = pos.to_vec();
+        at.push(i32::from(assembling));
+        nbt.insert(SCREEN.into(), Tag::IntArray(at));
+        let fields = crate::platform::item::containers::ModBlockEntityFields {
+            nbt,
+            ..Default::default()
+        };
+        let id = crate::platform::Identifier::parse(super::super::kinetics::TYPE).ok()?;
+        Some(crate::platform::SceneBlockEntity::new(id, state, fields))
+    });
+    let block = crate::platform::SceneBlock::new([0, 0, 0], state, entity);
+    let [x, y] = corner;
+    let _ = draw.draw_scene(
+        [x - REACH, y - REACH, x + REACH, y + REACH],
+        &crate::platform::Scene::new(vec![block]),
+        crate::platform::SceneView::new([0.0; 3], 63.0 + 180.0, 22.0, 40.0),
+    );
+}
+
+/// The flag of the station beside its screen, `transformFlag(msr, be, partialTicks, 180, false)`
+/// with the heights Create's screen has upside down turned up.
+fn draw_screen_flag(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, at: &[i32]) {
+    let &[x, y, z, assembling] = at else {
+        return;
+    };
+    let (flag, progress) = flag_pose([x, y, z], draw.partial(), assembling != 0);
+    let Some(m) = model(host, flag) else {
+        return;
+    };
+    let nudge = 1.0 / 512.0;
+    draw.set_light(0xF0F0);
+    draw.push();
+    draw.translate([1.0 / 16.0, 19.0 / 16.0, -12.0 / 16.0]);
+    draw.translate([0.5, -0.5, 0.5]);
+    draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
+    draw.translate([nudge, -9.5 / 16.0, 2.0 / 16.0 + nudge]);
+    draw.translate([-0.5, 0.5, -0.5]);
+    draw.rotate_about([1.0, 0.0, 0.0], progress * 90.0 + 270.0, [0.0; 3]);
+    // `terrain_model` reads the wrong texture in a scene.
+    let _ = draw.model(m, u32::MAX);
+    draw.pop();
+}
+
 /// `StationRenderer.renderSafe` for the station at `pos` with data `nbt`.
 pub fn draw(
     host: &dyn ClientHost,
@@ -653,6 +743,10 @@ pub fn draw(
     pos: [i32; 3],
     nbt: &Compound,
 ) {
+    if let Some(Tag::IntArray(at)) = nbt.get(&SCREEN.into()) {
+        draw_screen_flag(host, draw, at);
+        return;
+    }
     let Some(Tag::Compound(c)) = nbt.get(&KEY.into()) else {
         return;
     };
@@ -664,24 +758,11 @@ pub fn draw(
     if let Some(angle) = s.schedule {
         crate::glue::logistics::client::draw_resting_item(draw, host, "create:schedule", angle);
     }
-    let (value, chasing_up, settled) = flag_frame(pos, draw.partial());
-    let flag = if assembly {
-        FLAG_ASSEMBLE
-    } else if value > 0.75 {
-        FLAG_ON
-    } else {
-        FLAG_OFF
-    };
+    let (flag, progress) = flag_pose(pos, draw.partial(), assembly);
     // `resolveFlagAngle`: turned to the track's way, flipped by the side the track is on.
     let flag_y_rot = -y_rot(s.dir) - 90.0;
     let clockwise = [-s.dir[1], s.dir[0]];
     let flipped = s.track[0] * clockwise[0] + s.track[2] * clockwise[1] > 0;
-    // `transformFlag`: up to 90° over the first fifth, then a wiggle while it settles upward.
-    let mut progress = (value * 5.0).min(1.0).powi(2);
-    if chasing_up && !settled && progress == 1.0 {
-        let wiggle = (value - 0.2) / 0.8;
-        progress += ((wiggle * std::f32::consts::TAU * 4.0).sin() / 8.0) / (8.0 * wiggle).max(1.0);
-    }
     if let Some(m) = model(host, flag) {
         let nudge = 1.0 / 512.0;
         draw.push();

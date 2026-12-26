@@ -4,6 +4,7 @@
 //! size (the octave) and the extensions stacked on it. It consumes nothing.
 
 use crate::kinetics::Dir;
+use crate::language::Language;
 
 /// `WhistleBlock.SIZE`, in its order (`cycle` goes small, medium, large, small).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -112,12 +113,12 @@ pub fn pitch(above: impl Fn(i32) -> Option<Shape>) -> i32 {
     pitch
 }
 
-/// `addToGoggleTooltip`'s note for `pitch` (`create.generic.notes`, en_us).
-pub fn note(pitch: i32) -> &'static str {
-    const NOTES: [&str; 12] = [
-        "F#", "F", "E", "D#", "D", "C#", "C", "B", "A#", "A", "G#", "G",
-    ];
-    NOTES[pitch.rem_euclid(12) as usize]
+/// `WhistleBlockEntity.addToGoggleTooltip`: the note of `pitch` in the language's names.
+pub fn tooltip(pitch: i32, lang: &dyn Language) -> crate::gauge::Line {
+    let notes = lang.text("generic.notes");
+    let notes: Vec<&str> = notes.split(';').collect();
+    let note = notes[pitch.rem_euclid(notes.len() as i32) as usize];
+    crate::gauge::goggles(0, vec![(lang.with("generic.pitch", &[note]), 0xFF_FFFF)])
 }
 
 /// `tickAudio`: the sound's pitch, `2^(-pitch / 12)`.
@@ -194,6 +195,31 @@ pub fn replay_ticks(pitch: i32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_goggles_name_the_note_as_the_language_does() {
+        struct German;
+        impl Language for German {
+            fn text(&self, key: &str) -> String {
+                match key {
+                    "generic.notes" => "F#;F;E;D#;D;C#;C;H;A#;A;G#;G",
+                    _ => "Tonhöhe: %1$s",
+                }
+                .into()
+            }
+            fn number(&self, _: f64) -> String {
+                unreachable!()
+            }
+            fn fluid(&self, _: crate::tank::Fluid) -> String {
+                unreachable!()
+            }
+        }
+        let shown = |pitch| tooltip(pitch, &German)[1].0.clone();
+        assert_eq!(
+            [0, 7, 19].map(shown),
+            ["Tonhöhe: F#", "Tonhöhe: H", "Tonhöhe: H"]
+        );
+    }
 
     #[test]
     fn extensions_set_the_pitch_in_semitones() {

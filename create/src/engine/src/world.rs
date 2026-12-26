@@ -189,10 +189,12 @@ pub struct Dimension {
     /// whether the cranks tick among them.
     entities_ticking: bool,
     cranks_ticking: bool,
-    /// Sliding doors whose `open` changed (position, open before), for the glue to apply
-    /// Create's rules after the tick; and the lower halves whose panel still slides
-    /// (`SlidingDoorBlockEntity.animation`), the only doors that tick.
-    pub door_changes: Vec<([i32; 3], bool)>,
+    /// Sliding doors whose `open` changed, for the glue to apply Create's rules after the tick;
+    /// the lower halves that came to stand somewhere, to look at redstone then (`deferUpdate`);
+    /// and those whose panel still slides (`SlidingDoorBlockEntity.animation`), the only doors
+    /// that tick.
+    pub door_changes: Vec<crate::door::Change>,
+    pub doors_placed: Vec<[i32; 3]>,
     pub doors: HashMap<[i32; 3], crate::door::Slide>,
     /// Millstones and their state (`MillstoneBlockEntity.timer`, last recipe).
     pub millstones: HashMap<[i32; 3], crate::processing::Millstone>,
@@ -457,6 +459,8 @@ pub struct Dimension {
     /// Crafters joined with the wrench (`ConnectedInput`), saved with their chunk; one alone
     /// has no entry.
     pub crafter_inputs: crate::crafter_input::Inputs,
+    /// Crafters whose group may have changed, for their casings to be joined anew.
+    pub crafter_regroup: Vec<[i32; 3]>,
     /// Crafters with a slot cover (`covered`), saved with their chunk.
     pub crafter_covers: HashSet<[i32; 3]>,
     /// Crafters whose neighbours changed, to look at their power; those seen unpowered (any
@@ -662,6 +666,21 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    /// The crafters joined with the one at `pos` are to be looked at for their casings.
+    pub fn regroup_crafters(&mut self, pos: [i32; 3]) {
+        let group = crate::crafter_input::members(&self.crafter_inputs, pos);
+        self.crafter_regroup.extend(group);
+    }
+
+    /// `toggleConnection` between the crafters at `a` and `b`; one left alone has no entry.
+    pub fn toggle_crafters(&mut self, a: [i32; 3], b: [i32; 3]) {
+        self.regroup_crafters(a);
+        self.regroup_crafters(b);
+        crate::crafter_input::toggle(&mut self.crafter_inputs, a, b);
+        self.crafter_inputs
+            .retain(|_, i| *i != crate::crafter_input::Input::default());
+    }
+
     /// A burner's block entity comes to `pos`.
     fn add_burner(&mut self, pos: [i32; 3], burner: crate::burner::Burner) {
         if burner.burning() {
@@ -2009,6 +2028,9 @@ impl CreateWorld {
             d.gantry_checks.push(pos);
         }
         d.crafter_joined |= block == Block::MechanicalCrafter;
+        if block == Block::MechanicalCrafter && d.crafter_inputs.contains_key(&pos) {
+            d.crafter_regroup.push(pos);
+        }
         if block == Block::MechanicalCrafter && !d.crafters.contains_key(&pos) {
             d.crafters.insert(pos, crate::crafter::Crafter::default());
             d.crafter_checks.push(pos);
@@ -2638,12 +2660,18 @@ impl CreateWorld {
                 .table
                 .get(old)
                 .filter(|(o, _)| *o == b)
-                .map(|(_, o)| o.open);
-            // A door placed closed has nothing to do.
-            if was != Some(n.open) && (was.is_some() || n.open) {
-                self.dims[dim]
-                    .door_changes
-                    .push((pos, was.unwrap_or(false)));
+                .map(|(_, o)| (o.open, o.powered));
+            // `SlidingDoorBlock.onPlace`: its block entity, the lower half's, `deferUpdate`s.
+            if was.is_none() && !n.upper {
+                self.dims[dim].doors_placed.push(pos);
+            }
+            let (was_open, was_powered) = was.unwrap_or_default();
+            if was_open != n.open {
+                self.dims[dim].door_changes.push(crate::door::Change {
+                    pos,
+                    was_open,
+                    was_powered,
+                });
             }
         }
         // `AbstractChuteBlock.onPlace` / `onRemove`: the chute a chute leads into, and the
@@ -3304,6 +3332,7 @@ impl CreateWorld {
         // What it held drops with its block entity's slot (`BrassTunnelBlockEntity.destroy`).
         d.brass.remove(&pos);
         if d.crafter_inputs.contains_key(&pos) {
+            d.regroup_crafters(pos);
             match facing {
                 Some(f) => crate::crafter_input::remove(&mut d.crafter_inputs, pos, f),
                 None => {
@@ -15456,9 +15485,17 @@ mod tests {
         w.block_changed(0, [5, 0, 0], 0, 11);
         assert_eq!(
             w.dims[0].door_changes,
-            vec![([0, 0, 0], false), ([5, 0, 0], false)],
-            "opened, and placed open (powered); placed closed, the same state and removal \
-             are not changes"
+            [[0, 0, 0], [5, 0, 0]].map(|pos| crate::door::Change {
+                pos,
+                was_open: false,
+                was_powered: false,
+            }),
+            "opened, and placed open; placed closed, the same state and removal are not changes"
+        );
+        assert_eq!(
+            w.dims[0].doors_placed,
+            [[0, 0, 0], [5, 0, 0]],
+            "each placed door looks at redstone once"
         );
         assert!(w.dims[0].kinetics.is_empty(), "a door is no kinetic block");
     }

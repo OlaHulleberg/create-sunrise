@@ -14,6 +14,7 @@
 //! (`SoulParticle.tick`).
 
 use super::super::server::ServerLevel;
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
@@ -51,12 +52,11 @@ thread_local! {
     static LAYERS: Vec<Vec<[i32; 3]>> = soul::layers();
     /// `HauntedBellPulser.WARMUP`: each holder's countdown and the tick it was last read (it
     /// is forgotten 250 ms, 5 ticks, after).
-    static WARMUP: RefCell<HashMap<u128, (i32, i64)>> = RefCell::new(HashMap::new());
+    static WARMUP: PerClient<(i32, i64)> = PerClient::default();
 }
 
 pub(super) fn forget() {
     LEVELS.with_borrow_mut(HashMap::clear);
-    WARMUP.with_borrow_mut(HashMap::clear);
 }
 
 /// `HauntedBellBlockEntity.ring`: a pulse from the bell and its souls for `EFFECT_TICKS`.
@@ -97,15 +97,10 @@ pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
         return;
     };
     let now = lv.game_time();
-    let key = player.uuid();
-    let pulse = WARMUP.with_borrow_mut(|w| {
-        let e = w.entry(key).or_insert((soul::HELD_WARMUP, now));
-        if now - e.1 > 5 {
-            e.0 = soul::HELD_WARMUP;
-        }
-        e.1 = now;
-        soul::held_pulse(&mut e.0, now as u64)
-    });
+    let read = WARMUP.with(|w| w.get(player)).filter(|e| now - e.1 <= 5);
+    let mut left = read.map_or(soul::HELD_WARMUP, |e| e.0);
+    let pulse = soul::held_pulse(&mut left, now as u64);
+    WARMUP.with(|w| w.set(player, (left, now)));
     if !pulse {
         return;
     }

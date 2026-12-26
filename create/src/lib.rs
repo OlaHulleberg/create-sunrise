@@ -465,12 +465,12 @@ impl Hooks for Create {
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         glue::equipment::player_logged_out(event.player);
-        glue::logistics::arms::player_logged_out(event.player);
         glue::schematics::player_logged_out(event.player);
         glue::trains::player_logged_out(host, event.player);
         glue::trains::rider_logged_out(host, event.player);
         glue::contraptions::rejoin::logged_out(host, event.player);
         glue::trains::riding::logged_out(host, event.player);
+        glue::clients::left(event.player);
     }
 
     fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {
@@ -558,7 +558,14 @@ impl Hooks for Create {
             state: event.state,
             cancelled: event.cancelled,
         };
-        let flow = until_cancel(|s| s.entity_place(host, &mut placed));
+        let image = glue::items::placing_image();
+        let flow = until_cancel(|s| {
+            if image {
+                s.image_place(host, &mut placed)
+            } else {
+                s.entity_place(host, &mut placed)
+            }
+        });
         event.cancelled = placed.cancelled;
         flow
     }
@@ -676,12 +683,15 @@ impl Hooks for Create {
     }
 
     /// The controller between two crushing wheels is air in Create: nothing is drawn round it.
+    /// A chain looked at is outlined in place of the block (`hideVanillaBlockSelection`).
     fn block_highlight(
         &self,
         _host: &dyn ClientHost,
         event: &mut crate::platform::BlockHighlightEvent,
     ) -> Flow {
-        if glue::processing::crusher_client::is_controller(event.state) {
+        if glue::processing::crusher_client::is_controller(event.state)
+            || glue::packages::frog_target::hides_highlight()
+        {
             return Flow::Cancel;
         }
         Flow::Continue
