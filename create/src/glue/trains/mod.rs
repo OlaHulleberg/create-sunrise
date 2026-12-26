@@ -82,7 +82,7 @@ pub(crate) mod conductor;
 pub(super) mod controls;
 mod coupling_draw;
 pub mod curve_pick;
-mod doors;
+pub(crate) mod doors;
 mod encoded;
 pub(crate) mod gui;
 mod horn;

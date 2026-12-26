@@ -17,13 +17,42 @@ use create_engine::network::Place;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Per carriage key, each door's offset and whether it was asked to be open.
-type Asked = HashMap<[i32; 3], HashMap<[i32; 3], bool>>;
+/// What each sliding door of a structure, by its offset, was last asked to be
+/// (`SlidingDoorMovementBehaviour`'s `Open`: true for open).
+#[derive(Debug, Default)]
+pub(crate) struct Asked(HashMap<[i32; 3], bool>);
+
+impl Asked {
+    /// `shouldUpdate`: the door at `at` is asked to be `open`; whether it was not asked that before.
+    pub(crate) fn ask(&mut self, at: [i32; 3], open: bool) -> bool {
+        self.0.insert(at, open) != Some(open)
+    }
+
+    /// Each door's offset, and 1 for open.
+    pub(crate) fn to_nbt(&self) -> Tag {
+        let mut doors: Vec<_> = self.0.iter().collect();
+        doors.sort_unstable();
+        let row = |(at, open): (&[i32; 3], &bool)| [at[0], at[1], at[2], i32::from(*open)];
+        Tag::IntArray(doors.into_iter().flat_map(row).collect())
+    }
+
+    /// What [`Asked::to_nbt`] saved.
+    pub(crate) fn from_nbt(saved: Option<&Tag>) -> Option<Asked> {
+        let Some(Tag::IntArray(v)) = saved else {
+            return None;
+        };
+        let doors = v.as_chunks::<4>().0.iter();
+        Some(Asked(
+            doors
+                .map(|&[x, y, z, open]| ([x, y, z], open != 0))
+                .collect(),
+        ))
+    }
+}
 
 thread_local! {
-    /// What each sliding door of a carriage (by its key and the door's offset) was last asked to
-    /// be (`SlidingDoorMovementBehaviour`'s `Open`), saved with the train's cargo.
-    static ASKED: RefCell<Asked> = RefCell::new(HashMap::new());
+    /// What the doors of each carriage, by its key, were asked; saved with the train's cargo.
+    static ASKED: RefCell<HashMap<[i32; 3], Asked>> = RefCell::new(HashMap::new());
 }
 
 /// What the doors of the carriages `gone` names were asked is forgotten.
@@ -31,32 +60,21 @@ pub(super) fn forget(gone: impl Fn([i32; 3]) -> bool) {
     ASKED.with_borrow_mut(|m| m.retain(|k, _| !gone(*k)));
 }
 
-/// `shouldUpdate`: the door at `at` of carriage `key` is asked to be `open`; whether it was not
-/// asked that before.
+/// Whether the door at `at` of carriage `key`, asked to be `open`, was not asked that before.
 fn asked(key: [i32; 3], at: [i32; 3], open: bool) -> bool {
-    ASKED.with_borrow_mut(|m| m.entry(key).or_default().insert(at, open) != Some(open))
+    ASKED.with_borrow_mut(|m| m.entry(key).or_default().ask(at, open))
 }
 
-/// What carriage `key`'s doors were last asked: each one's offset, and 1 for open.
+/// What carriage `key`'s doors were last asked.
 pub(super) fn to_nbt(key: [i32; 3]) -> Option<Tag> {
-    ASKED.with_borrow(|m| {
-        let mut doors: Vec<_> = m.get(&key)?.iter().collect();
-        doors.sort_unstable();
-        let row = |(at, open): (&[i32; 3], &bool)| [at[0], at[1], at[2], i32::from(*open)];
-        Some(Tag::IntArray(doors.into_iter().flat_map(row).collect()))
-    })
+    ASKED.with_borrow(|m| m.get(&key).map(Asked::to_nbt))
 }
 
 /// What [`to_nbt`] saved.
 pub(super) fn from_nbt(key: [i32; 3], saved: Option<&Tag>) {
-    let Some(Tag::IntArray(v)) = saved else {
-        return;
-    };
-    let doors = v.as_chunks::<4>().0.iter();
-    let doors = doors
-        .map(|&[x, y, z, open]| ([x, y, z], open != 0))
-        .collect();
-    ASKED.with_borrow_mut(|m| m.insert(key, doors));
+    if let Some(doors) = Asked::from_nbt(saved) {
+        ASKED.with_borrow_mut(|m| m.insert(key, doors));
+    }
 }
 
 /// `DoorControlBehaviour`'s data key.

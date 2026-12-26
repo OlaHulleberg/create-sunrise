@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures away from their anchor, elevator doors and frame cost (#1040, #956, #1059, #1488, #1494), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`d2bcde49`, for the first table `045b4b97`) beside this branch.
+
+| Structure away from its anchor's chunk | main | This branch |
+|---|---|---|
+| Gantry ridden 120 blocks, single player, render distance 4 | The platform vanishes under the rider | Drawn all the way |
+| Gantry passing a watcher 130 blocks off, render distance 3 | Nothing is drawn | Drawn as it passes |
+| Piston of 64 poles ridden on a server, view distance 2 | Drawn in what was seen; the ride is uneven | Drawn, the ride is even |
+| Rejoined or reopened far out, the gantry still going, single player and server | Not run | Drawn, the rider on it |
+| Barrel, lever and contraption controls clicked far out, at night | Not run | Barrel opens with its gold, lever turns, the drill goes off |
+| Stopped, or its shaft taken away, far out | Not run | Lands whole, nothing is left drawn |
+| Its stand-in killed by command far out | Not run | Another takes over; drawn and ridden on |
+| A drill's head and the controls' panel; the light at night | Not run | Drawn; as dark as what is around |
+
+A server with view distance 2 and the piston's own chunk not ticking: the piston and its rider go on to the end, also after a
+restart (Create's stands still there). A bearing's, pulley's and elevator's stand-in stays in its anchor's column, as Create's
+entity does, so a 60 block arm at render distance 3 isn't there for a rider at its end, as in Create.
+
+| Elevator's sliding door, single player and server | main | This branch |
+|---|---|---|
+| Shut by hand once the elevator rests | Stays shut | Stays shut |
+| Shut by hand as the elevator arrives | Opens again | Stays shut |
+| Shut, then the world reopened | Opens again | Stays shut |
+| Next floor and back | Opens | Opens |
+
+- **Jumping on an elevator going down at 64 RPM** counts a fall of 6.0 blocks (1.25 up, 4.75 down) and costs 3 health on both
+  sides; going up counts none, a piston going down 0.5 to 3.1. Create lets a player's fall count in the same way
+  (`ContraptionCollider.collideEntities` skips the server's player; `ClientMotionPacket.handle`), so it is kept. A fall of 12
+  onto the elevator hurts.
+- **A click with a pig in front of the barrel** doesn't open it, with the pig behind it does, on both.
+- **Two bearings that took a door from the same spot**, both with a harvester: main draws the second one's open door shut.
+- **Frame cost**: a bearing of 846 blocks with a harvester, timed inside one run (300 frames each, best of six): 1.74 ms with each
+  block's resting parts looked up each frame, 1.27 ms with them looked up once. The block's name, asking every subsystem and
+  looking for a burner cost nothing measurable, so they stay. Other programs were running.
+
+- **A train's door** shut by hand at a station stays shut, as the elevator's now does (single player, this branch).
+- **An elevator halted between floors** by stopping its rotation opens its doors, on both.
+
+The eight new tests were seen failing with the fixes taken out. After the last rebase all checks passed again (mod 2046
+tests, engine 2263, `create-data` 80, `create-fuzz` 173), and the gantry with a rejoin and the elevator's doors on the server,
+and the two bearings in single player (the second door drawn open), were played once more.
+
+Not played: a moving structure's sounds far out, jumping on a train going downhill, a display board's text far out, an addon's door on an elevator (a test covers it).
+
 ## The schedule editor for addon conditions (the review of #1496), in game on Dev `814d486`
 
 Survival, 20 health, two throwaway addons (not committed) with seven conditions. "Before" is #1496 as merged.

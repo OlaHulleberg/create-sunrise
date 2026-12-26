@@ -10,7 +10,7 @@ use super::super::states;
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::actor_draw::{self, Frame, Motion};
-use super::state_text;
+use super::{stand_in, state_text};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
@@ -113,6 +113,7 @@ impl Subsystem for Drawing {
     fn world_closed(&self) {
         LOADED.with_borrow_mut(Vec::clear);
         actor_draw::forget();
+        stand_in::forget();
     }
 
     /// Anchors that came back with a structure in their data that is not running (one that
@@ -228,6 +229,15 @@ fn redraws_each_frame(c: &Compound) -> bool {
     }
 }
 
+/// Whether what is `told` of a structure is of one that goes along a line out of its anchor's column:
+/// a piston's or a gantry's.
+pub(super) fn glides(told: &Compound) -> bool {
+    match told.get(&KEY.into()) {
+        Some(Tag::Compound(c)) => int(c, "Kind") == Some(GLIDE) && !c.contains_key(&"Rope".into()),
+        _ => false,
+    }
+}
+
 /// Whether something on the structure `key` moved in its last drawing (a door sliding, a blaze),
 /// or this is the first drawing of `c`.
 fn carries_movement(key: [i32; 3], c: &Compound) -> bool {
@@ -309,14 +319,16 @@ fn axis_index(a: Axis) -> i32 {
 /// `f` changes what `anchor`'s block entity tells of its structure, which is then sent to the
 /// clients that see it.
 pub(super) fn tell(lv: &mut ServerLevel<'_>, anchor: Anchor, f: impl FnOnce(&mut Compound)) {
-    let Some(entity) = lv.host.block_entity(lv.level, anchor.at) else {
-        return;
-    };
-    let Some(mut data) = entity.data(&*lv.host) else {
+    let dim = lv.dim;
+    let entity = lv.host.block_entity(lv.level, anchor.at);
+    let Some((entity, mut data)) = entity.and_then(|e| Some((e, e.data(&*lv.host)?))) else {
+        // Its column isn't loaded: its stand-in may tell of it.
+        stand_in::tell(dim, anchor.key, None, f);
         return;
     };
     if anchor.key == anchor.at {
         f(&mut data);
+        stand_in::tell(dim, anchor.key, Some(&data), |_| {});
     } else {
         let name = slot_name(anchor.key);
         let mut all = match data.remove(&GANTRIES.into()) {
@@ -328,6 +340,7 @@ pub(super) fn tell(lv: &mut ServerLevel<'_>, anchor: Anchor, f: impl FnOnce(&mut
             _ => Compound::new(),
         };
         f(&mut told);
+        stand_in::tell(dim, anchor.key, Some(&told), |_| {});
         if !told.is_empty() {
             all.insert(name.as_str().into(), Tag::Compound(told));
         }
@@ -369,12 +382,14 @@ pub(super) fn resting(nbt: &Compound) -> i32 {
 /// `anchor` draws its structure no more (it stopped or came apart).
 pub(super) fn hide(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>) {
     let anchor = anchor.into();
+    stand_in::gone(lv.dim, anchor.key);
     if anchor.key == anchor.at {
         actor_draw::write_key(lv, anchor.at, KEY, None);
     } else {
         tell(lv, anchor, |told| *told = Compound::new());
     }
     actor_draw::hide_actors(lv, anchor);
+    stand_in::gone(lv.dim, anchor.key);
 }
 
 /// A bearing's structure (offsets from the bearing) turning about its axis through the
@@ -529,9 +544,52 @@ pub(crate) struct Drawn {
     pub(crate) state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
     pub(crate) entity: Option<Compound>,
-    props: Vec<(String, String)>,
     /// The Create block and facts of its state.
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
+    /// The axis and angle its own model stands at, when its block entity turns all of it.
+    own: Option<(Axis, f32)>,
+    /// Its other parts at rest: each one's model, axis, angle and block.
+    parts: Vec<(Model, Axis, f32, BlockState)>,
+}
+
+impl Drawn {
+    fn new(
+        host: &dyn Host,
+        at: [f32; 3],
+        state: BlockState,
+        entity: Option<Compound>,
+        create: Option<(Block, create_engine::parts::StateInfo)>,
+        props: &[(&str, &str)],
+    ) -> Drawn {
+        let mut drawn = Drawn {
+            at,
+            state,
+            entity,
+            create,
+            own: None,
+            parts: Vec::new(),
+        };
+        let Some((block, info)) = create else {
+            return drawn;
+        };
+        let whole = whole_model(block);
+        for d in parts_at_rest(state, at, block, &info) {
+            if d.model == Model::Own {
+                if (whole || block == Block::LargeCogwheel) && d.phase != 0.0 {
+                    drawn.own.get_or_insert((d.axis, d.phase));
+                }
+            } else if !whole
+                && let Some((key, prop)) = super::super::kinetics::part_model(block, d.model)
+                && let Some(part) = match prop {
+                    Some(p) => state_of(host, key, &[p]),
+                    None => state_of(host, key, props),
+                }
+            {
+                drawn.parts.push((d.model, d.axis, d.phase, part));
+            }
+        }
+        drawn
+    }
 }
 
 /// The state of `b` and what it carried, when it is a display board.
@@ -549,13 +607,7 @@ pub(crate) fn carried_board(b: &Drawn) -> Option<(BlockState, &Compound)> {
 /// .getRenderedBlocks`: purple stained glass), at `at`; none where the game has no such block.
 pub(crate) fn seam_block(host: &dyn Host, at: [f32; 3]) -> Option<Drawn> {
     let state = host.block_state_id("minecraft:purple_stained_glass")?;
-    Some(Drawn {
-        at,
-        state,
-        entity: None,
-        create: None,
-        props: Vec::new(),
-    })
+    Some(Drawn::new(host, at, state, None, None, &[]))
 }
 
 pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
@@ -588,16 +640,8 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
                     .is_some_and(|(b, _)| draws_without_data(b))
                     .then(Compound::new),
             };
-            Some(Drawn {
-                at: o.map(|v| v as f32),
-                state,
-                entity,
-                create,
-                props: props
-                    .into_iter()
-                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect(),
-            })
+            let at = o.map(|v| v as f32);
+            Some(Drawn::new(host, at, state, entity, create, &props))
         })
         .collect()
 }
@@ -844,6 +888,10 @@ struct Shown {
     synced: Option<(i32, Vec<create_engine::elevator::Floor>)>,
     /// It carries a display board, whose text [`submit_carried_boards`] draws.
     carries_board: bool,
+    /// What was last told of its actors.
+    view: Option<actor_draw::View>,
+    /// The stand-in that draws it while this client doesn't have its anchor.
+    stand_in: Option<u32>,
 }
 
 thread_local! {
@@ -853,6 +901,7 @@ thread_local! {
 
 fn client_reset() {
     SHOWN.with_borrow_mut(HashMap::clear);
+    stand_in::stand(HashMap::new());
     actor_draw::client_reset();
 }
 
@@ -880,12 +929,24 @@ fn forget_landed(pos: [i32; 3], told: &Compound) {
     }
 }
 
-/// The structures whose anchor is broken or left with its chunk go
+/// Whether this client has a structure told of at `at` by its stand-in alone: the stand-in is there
+/// and the anchor's column isn't.
+fn stands_alone(
+    host: &dyn Host,
+    level: Option<LevelRef>,
+    at: [i32; 3],
+    stand_in: Option<u32>,
+) -> bool {
+    stand_in.is_some() && level.is_some_and(|l| !l.is_loaded(host, at))
+}
+
+/// The structures whose anchor is broken, or left with its chunk and has no stand-in here, go
 /// (`AbstractContraptionEntity.discard`): nothing draws such an anchor again to tell.
 fn forget_gone(host: &dyn Host, level: Option<LevelRef>) {
     let gone: Vec<[i32; 3]> = SHOWN.with_borrow(|s| {
         s.iter()
             .filter(|(_, x)| level.and_then(|l| host.block_entity(l, x.at)).is_none())
+            .filter(|(_, x)| !stands_alone(host, level, x.at, x.stand_in))
             .map(|(key, _)| *key)
             .collect()
     });
@@ -894,8 +955,17 @@ fn forget_gone(host: &dyn Host, level: Option<LevelRef>) {
     }
 }
 
-/// Whether the block at `at` tells of the structure `key` on this client.
-fn still_holds(host: &dyn Host, level: Option<LevelRef>, at: [i32; 3], key: [i32; 3]) -> bool {
+/// Whether the block at `at`, or the structure's `stand_in` without it, tells of the structure `key`
+/// on this client.
+fn still_holds(
+    host: &dyn Host,
+    level: Option<LevelRef>,
+    (at, stand_in): ([i32; 3], Option<u32>),
+    key: [i32; 3],
+) -> bool {
+    if stands_alone(host, level, at, stand_in) {
+        return true;
+    }
     level
         .and_then(|l| host.block_entity(l, at))
         .and_then(|be| be.data(host))
@@ -907,6 +977,7 @@ fn still_holds(host: &dyn Host, level: Option<LevelRef>, at: [i32; 3], key: [i32
 /// the floor they show (`tickFloorSelection`, set to the floor called when the floors or the
 /// call change, `syncControlDisplays`) and the indicator toward the floor called.
 fn client_tick(host: &mut dyn ClientHost) {
+    take_stand_ins(host);
     forget_gone(&*host, host.level(host.dimension()));
     SHOWN.with_borrow_mut(|s| {
         for (pos, shown) in s.iter_mut() {
@@ -962,6 +1033,115 @@ fn client_tick(host: &mut dyn ClientHost) {
             }
         }
     });
+    record_away(host);
+}
+
+/// The stand-ins this client has without their anchors' columns, and what those tell of their
+/// structures.
+fn take_stand_ins(host: &mut dyn ClientHost) {
+    let here = stand_in::here(host);
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let now = level.game_time(&*host).unwrap_or(0);
+    let mut alone: HashMap<[i32; 3], u32> = HashMap::new();
+    for one in here {
+        let host = &mut *host;
+        let shown = SHOWN.with_borrow(|s| s.get(&one.key).map(|x| (x.at, x.stand_in)));
+        let Some(at) = one.at.or(shown.map(|(at, _)| at)) else {
+            continue;
+        };
+        if !level.is_loaded(host, at) {
+            if let Some(told) = &one.told
+                && let Some(Tag::Compound(c)) = told.get(&KEY.into())
+                && take_told(host, one.key, at, c, now)
+            {
+                SHOWN.with_borrow_mut(|s| {
+                    if let Some(x) = s.get_mut(&one.key) {
+                        x.view = actor_draw::view(told);
+                    }
+                });
+            }
+        } else if shown.is_none_or(|(_, stand_in)| stand_in.is_none()) {
+            continue;
+        }
+        alone.insert(one.key, one.entity.id());
+    }
+    SHOWN.with_borrow_mut(|s| {
+        for (key, x) in s {
+            x.stand_in = alone.get(key).copied();
+        }
+    });
+    stand_in::come_into_view(host, alone, |key| standing(key, 0, now, 0.0));
+}
+
+/// Records what the stand-ins draw of their structures this tick.
+fn record_away(host: &dyn ClientHost) {
+    let level = host.level(host.dimension());
+    let ticks = level.and_then(|l| l.game_time(host)).unwrap_or(0);
+    let now = ticks as f64;
+    let camera = host.camera().map(|c| c.position);
+    let mut standing = HashMap::new();
+    SHOWN.with_borrow_mut(|s| {
+        for (key, shown) in s {
+            let (
+                Some(stand_in),
+                Shape::Glide {
+                    blocks,
+                    origin,
+                    dir,
+                    offset,
+                    per_tick,
+                    since,
+                    clamp,
+                    eased,
+                    rope: false,
+                },
+            ) = (shown.stand_in, &shown.shape)
+            else {
+                continue;
+            };
+            let pos = shown.at;
+            let shift_at = |now: f64| {
+                let (free, at) = glide_at(*offset, *per_tick, *since, *clamp, *eased, now);
+                ([0, 1, 2].map(|i| origin[i] + dir[i] * at), at == free)
+            };
+            let world =
+                |shift: [f32; 3]| [0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(shift[i]));
+            let (shift, moves) = shift_at(now);
+            let from = world(shift);
+            shown.drawn_at = Some(from);
+            let resting = actor_draw::View::default();
+            let burns = blocks.iter().any(blaze);
+            let view = shown.view.as_ref().or(burns.then_some(&resting));
+            let step = if moves { *per_tick } else { 0.0 };
+            let frame = view.map(|view| Frame {
+                anchor: pos,
+                key: *key,
+                view,
+                motion: Motion::Glide {
+                    shift,
+                    velocity: dir.map(|d| d * step),
+                },
+                now,
+                partial: 0.0,
+                camera,
+                elevator: None,
+            });
+            let mut recorder = super::recorded::Recorder::new(host, 0, ticks, now);
+            let lighting = Lighting::Sampled(WorldPose::translated(pos, shift));
+            draw_blocks(host, &mut recorder, *key, blocks, frame.as_ref(), lighting);
+            standing.insert(
+                stand_in,
+                stand_in::Standing {
+                    from,
+                    to: world(shift_at(now + 1.0).0),
+                    blocks: recorder.finish(),
+                },
+            );
+        }
+    });
+    stand_in::stand(standing);
 }
 
 /// The blocks a structure draws (a clock's hour hand's and minute hand's).
@@ -1001,11 +1181,6 @@ pub(crate) fn draw_blocks(
         .then(|| host.level(host.dimension()))
         .flatten();
     for b in blocks {
-        let props: Vec<(&str, &str)> = b
-            .props
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
         let light = match lighting {
             Lighting::Sampled(pose) => Some(pose.light(host, level.as_ref(), b.at)),
             Lighting::Host => None,
@@ -1027,10 +1202,7 @@ pub(crate) fn draw_blocks(
             relight(draw);
         }
         if !block_hidden(b) {
-            let own = b
-                .create
-                .and_then(|(block, info)| own_phase(b, block, &info));
-            if let Some((axis, phase)) = own {
+            if let Some((axis, phase)) = b.own {
                 draw.push();
                 draw.rotate_about(super::super::kinetics::axis_vector(axis), phase, [0.5; 3]);
                 draw.block(b.state);
@@ -1041,7 +1213,7 @@ pub(crate) fn draw_blocks(
         }
         if let Some((block, info)) = b.create {
             let actor = actors.filter(|f| f.draws(block));
-            draw_parts(host, draw, b, block, &info, &props, actor.is_some());
+            draw_parts(draw, b, block, actor.is_some());
             match actor {
                 Some(frame) => {
                     let local = b.at.map(|v| v.round() as i32);
@@ -1214,8 +1386,7 @@ fn drawn_by_movement(block: create_engine::Block) -> bool {
 
 /// `BlockEntityRenderHelper.renderBlockEntities` for one block of a structure: what its block
 /// entity held, drawn by each subsystem as its renderer draws it (`Subsystem::draw_carried`),
-/// for a position of its own far from the world's blocks (`anchor`, the block's offset, and
-/// far up), with the structure keeping what it draws. Whether it is still moving (a tank easing to
+/// for a position of its own far from the world's blocks ([`carried_pos`]), with the structure keeping what it draws. Whether it is still moving (a tank easing to
 /// its level, a door sliding).
 fn draw_carried(
     host: &dyn ClientHost,
@@ -1255,25 +1426,43 @@ fn draw_carried(
     moving
 }
 
-/// The position block `b` of the structure at `anchor` is drawn at, as a block entity.
-fn carried_pos(anchor: [i32; 3], b: &Drawn) -> [i32; 3] {
+thread_local! {
+    /// The number of each structure drawn with block entities, by what it goes by, and the next one.
+    static PLACES: RefCell<(HashMap<[i32; 3], i32>, i32)> = RefCell::new((HashMap::new(), 0));
+}
+
+/// The position block `b` of the structure `key` is drawn at, as a block entity: above any level,
+/// and shared with no block of another structure, as two can be made of blocks from the same place.
+fn carried_pos(key: [i32; 3], b: &Drawn) -> [i32; 3] {
+    let place = PLACES.with_borrow_mut(|(places, next)| {
+        *places.entry(key).or_insert_with(|| {
+            *next = (*next + 1) & 0xFFF_FFFF;
+            *next
+        })
+    });
+    let [x, y, z] = b.at.map(|v| v as i32);
     [
-        anchor[0] + b.at[0] as i32,
-        anchor[1] + b.at[1] as i32 + CARRIED_UP,
-        anchor[2] + b.at[2] as i32,
+        ((place & 0x3FFF) << 16) + x,
+        CARRIED_UP + y,
+        ((place >> 14) << 16) + z,
     ]
 }
 
-/// The structure of `anchor` with `blocks` is no longer drawn: what the subsystems kept for its
-/// blocks goes.
-pub(crate) fn forget_carried<'a>(anchor: [i32; 3], blocks: impl IntoIterator<Item = &'a Drawn>) {
-    let positions: Vec<[i32; 3]> = blocks.into_iter().map(|b| carried_pos(anchor, b)).collect();
+/// The structure `key` with `blocks` is no longer drawn: what the subsystems kept for its blocks
+/// goes.
+pub(crate) fn forget_carried<'a>(key: [i32; 3], blocks: impl IntoIterator<Item = &'a Drawn>) {
+    if !PLACES.with_borrow(|(places, _)| places.contains_key(&key)) {
+        return;
+    }
+    let positions: Vec<[i32; 3]> = blocks.into_iter().map(|b| carried_pos(key, b)).collect();
+    PLACES.with_borrow_mut(|(places, _)| places.remove(&key));
     for s in super::super::SUBSYSTEMS {
         s.forget_carried(&positions);
     }
 }
 
-/// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level.
+/// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level, with
+/// room for a structure's furthest block below it (`sane::MAX_OFFSET`).
 const CARRIED_UP: i32 = 1 << 20;
 
 /// A draw context whose `keep` does nothing: the structure keeps what is drawn, or not. A
@@ -1476,27 +1665,26 @@ fn whole_model(block: create_engine::Block) -> bool {
 
 /// What `b` turns at rest, each part at the angle its place in the structure gives it
 /// (`KineticBlockEntityVisual.rotationOffset`), so cogs mesh.
-fn parts_at_rest(b: &Drawn, block: Block, info: &create_engine::parts::StateInfo) -> Vec<Draw> {
-    let aliased = block == Block::LargeCogwheel && states::aliased(b.state).is_some();
-    client::draws(block, info, b.at.map(|v| v as i32), [0.0; 2])
+fn parts_at_rest(
+    state: BlockState,
+    at: [f32; 3],
+    block: Block,
+    info: &create_engine::parts::StateInfo,
+) -> Vec<Draw> {
+    let aliased = block == Block::LargeCogwheel && states::aliased(state).is_some();
+    client::draws(block, info, at.map(|v| v as i32), [0.0; 2])
         .into_iter()
         .filter_map(|d| super::super::kinetics::alias_draw(aliased, d))
         .collect()
 }
 
-/// The axis and angle `b`'s own model stands at, when its block entity turns all of it.
-fn own_phase(
-    b: &Drawn,
-    block: Block,
-    info: &create_engine::parts::StateInfo,
-) -> Option<(Axis, f32)> {
-    if !whole_model(block) && block != Block::LargeCogwheel {
-        return None;
-    }
-    parts_at_rest(b, block, info)
-        .into_iter()
-        .find(|d| d.model == Model::Own && d.phase != 0.0)
-        .map(|d| (d.axis, d.phase))
+/// `block` with the given properties set; none when it has no such state.
+fn state_of(host: &dyn Host, block: BlockKey, props: &[(&str, &str)]) -> Option<BlockState> {
+    let constraints: Vec<StateConstraint> = props
+        .iter()
+        .map(|(k, v)| StateConstraint::new(*k, *v))
+        .collect();
+    BlockState::of(&host.block_states(), block, &constraints).ok()
 }
 
 /// Draws `block` with the given properties set, as its state; nothing when the block has no such
@@ -1507,11 +1695,7 @@ fn draw_block(
     block: BlockKey,
     props: &[(&str, &str)],
 ) {
-    let constraints: Vec<StateConstraint> = props
-        .iter()
-        .map(|(k, v)| StateConstraint::new(*k, *v))
-        .collect();
-    if let Ok(state) = BlockState::of(&host.block_states(), block, &constraints) {
+    if let Some(state) = state_of(host, block, props) {
         draw.block(state);
     }
 }
@@ -1520,42 +1704,20 @@ fn draw_block(
 /// entity's visual draws in the world, its shafts, cogs, drill head or fan blades), over its
 /// block model; none for a block whose model is already all of it. An actor drawn moving
 /// (`actor`) draws its own drill head.
-fn draw_parts(
-    host: &dyn ClientHost,
-    draw: &mut dyn BlockEntityDrawContext,
-    b: &Drawn,
-    block: create_engine::Block,
-    info: &create_engine::parts::StateInfo,
-    props: &[(&str, &str)],
-    actor: bool,
-) {
-    if whole_model(block) {
-        return;
-    }
+fn draw_parts(draw: &mut dyn BlockEntityDrawContext, b: &Drawn, block: Block, actor: bool) {
     // A wheel with its wood is drawn in it.
     let wheel = b.entity.is_some() && block == Block::WaterWheel;
-    for d in parts_at_rest(b, block, info) {
-        if d.model == Model::Own
-            || (actor && matches!(d.model, Model::DrillHead(_)))
-            || (wheel && matches!(d.model, Model::WaterWheel(_)))
+    for (model, axis, phase, state) in &b.parts {
+        if (actor && matches!(model, Model::DrillHead(_)))
+            || (wheel && matches!(model, Model::WaterWheel(_)))
         {
             continue;
         }
-        let Some((model, prop)) = super::super::kinetics::part_model(block, d.model) else {
-            continue;
-        };
         draw.push();
-        if d.phase != 0.0 {
-            draw.rotate_about(
-                super::super::kinetics::axis_vector(d.axis),
-                d.phase,
-                [0.5; 3],
-            );
+        if *phase != 0.0 {
+            draw.rotate_about(super::super::kinetics::axis_vector(*axis), *phase, [0.5; 3]);
         }
-        match prop {
-            Some(p) => draw_block(host, draw, model, &[p]),
-            None => draw_block(host, draw, model, props),
-        }
+        draw.block(*state);
         draw.pop();
     }
 }
@@ -1739,11 +1901,12 @@ pub(crate) fn submit_carried_boards(
     SHOWN.with_borrow(|s| {
         for (key, shown) in s {
             let anchor = &shown.at;
-            if !shown.carries_board || !within_view(cam, *anchor) {
+            let near = shown.stand_in.is_some() || within_view(cam, *anchor);
+            if !shown.carries_board || !near {
                 continue;
             }
             // Its anchor no longer holding it (broken, or put down), its last drawing is stale.
-            if !still_holds(host, Some(level), *anchor, *key) {
+            if !still_holds(host, Some(level), (*anchor, shown.stand_in), *key) {
                 continue;
             }
             let mut add = |pose: WorldPose, blocks: &[Drawn]| {
@@ -1956,6 +2119,8 @@ fn take_told(host: &dyn Host, key: [i32; 3], at: [i32; 3], c: &Compound, now: i6
                 floors,
                 synced,
                 carries_board,
+                view: None,
+                stand_in: None,
             },
         )
     });
@@ -1986,7 +2151,11 @@ fn submit(
             return;
         };
         let shown = &mut *shown;
-        let view = actor_draw::view(data).or_else(|| {
+        if let Some(stand_in) = shown.stand_in.take() {
+            stand_in::hand_back(stand_in);
+        }
+        shown.view = actor_draw::view(data);
+        let view = shown.view.clone().or_else(|| {
             let burns = shape_blocks(&shown.shape).into_iter().any(blaze);
             burns.then(actor_draw::View::default)
         });
@@ -2315,7 +2484,7 @@ fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     let level = host.level(host.dimension());
     loop {
         let p = nearest(host, controls_only)?;
-        let at = SHOWN.with_borrow(|s| s.get(&p.key).map(|x| x.at));
+        let at = SHOWN.with_borrow(|s| s.get(&p.key).map(|x| (x.at, x.stand_in)));
         if p.on != On::Anchor
             || at.is_some_and(|at| still_holds(host, level, at, p.key))
             || !forget_shown(p.key)
@@ -3220,6 +3389,8 @@ mod tests {
                             floors: Vec::new(),
                             synced: None,
                             carries_board: false,
+                            view: None,
+                            stand_in: None,
                         };
                         SHOWN.with_borrow_mut(|m| m.insert(pos, shown));
                     }
@@ -3235,8 +3406,18 @@ mod tests {
                     s.fake.level.remove_block_entity(broken);
                     forget_gone(&s, level);
                     assert_eq!(shown(), [held, put_down]);
-                    assert!(still_holds(&s, level, held, held));
-                    assert!(!still_holds(&s, level, put_down, put_down));
+                    assert!(still_holds(&s, level, (held, None), held));
+                    assert!(!still_holds(&s, level, (put_down, None), put_down));
+                    s.unloaded.insert([held[0] >> 4, held[2] >> 4]);
+                    s.fake.level.remove_block_entity(held);
+                    SHOWN.with_borrow_mut(|m| m.get_mut(&held).unwrap().stand_in = Some(7));
+                    forget_gone(&s, level);
+                    assert_eq!(shown(), [held, put_down], "its stand-in is here");
+                    assert!(still_holds(&s, level, (held, Some(7)), held));
+                    assert!(!still_holds(&s, level, (held, None), held));
+                    SHOWN.with_borrow_mut(|m| m.get_mut(&held).unwrap().stand_in = None);
+                    forget_gone(&s, level);
+                    assert_eq!(shown(), [put_down], "it left with its stand-in");
                 });
             },
         );
@@ -3678,6 +3859,17 @@ mod carried_draw_tests {
         entities: Vec<Compound>,
         now: i64,
     ) -> (Vec<String>, bool) {
+        drawn_as(s, [0; 3], names, entities, now)
+    }
+
+    /// [`drawn_with`], as the structure `key`.
+    fn drawn_as(
+        s: &TestServer,
+        key: [i32; 3],
+        names: &[(&str, [i32; 3])],
+        entities: Vec<Compound>,
+        now: i64,
+    ) -> (Vec<String>, bool) {
         let c = Compound::from([
             (
                 "Entities".into(),
@@ -3700,7 +3892,7 @@ mod carried_draw_tests {
         let blocks = drawn_blocks(s, &c, "");
         assert_eq!(blocks.len(), names.len());
         let mut r = Recorder::new(s, 0, now, now as f64);
-        let moving = draw_blocks(s, &mut r, [0; 3], &blocks, None, Lighting::Host);
+        let moving = draw_blocks(s, &mut r, key, &blocks, None, Lighting::Host);
         (r.finish().lines(), moving)
     }
 
@@ -3798,6 +3990,31 @@ mod carried_draw_tests {
             },
         );
     }
+
+    /// Two structures can carry doors taken from the same place: each keeps its own panel.
+    #[test]
+    fn doors_taken_from_one_place_by_two_structures_slide_apart() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::doors_taken_from_one_place_by_two_structures_slide_apart",
+            || {
+                let states = states::tests::every_state("create:train_door", DOOR, &[]);
+                let (s, world) = TestServer::with_create(&states, &[]);
+                with_test_world(world, || {
+                    let moving = |key, at, open, now| {
+                        let door = format!(
+                            "create:train_door[facing=north,half=lower,hinge=right,open={open},powered=false,visible=false]"
+                        );
+                        drawn_as(&s, key, &[(&door, at)], Vec::new(), now).1
+                    };
+                    for now in [0, 20, 40] {
+                        assert!(!moving([0, 64, 0], [3, 1, 0], false, now));
+                        assert!(!moving([5, 64, 0], [-2, 1, 0], true, now));
+                    }
+                });
+            },
+        );
+    }
+
     /// `PipeAttachmentModel` in the structure's model: a carried pipe's arms and rims.
     #[test]
     fn a_carried_pipe_draws_its_pieces() {
@@ -3986,14 +4203,10 @@ mod carried_draw_tests {
                         .into_iter()
                         .map(|(text, at)| {
                             let state = s.state(text);
-                            Drawn {
-                                at,
-                                state,
-                                entity: (text == burner)
-                                    .then(|| Compound::from([("Goggles".into(), Tag::Byte(1))])),
-                                create: super::super::super::client_state(&s, state),
-                                props: Vec::new(),
-                            }
+                            let goggles = (text == burner)
+                                .then(|| Compound::from([("Goggles".into(), Tag::Byte(1))]));
+                            let create = super::super::super::client_state(&s, state);
+                            Drawn::new(&s, at, state, goggles, create, &[])
                         })
                         .collect();
                     let view = actor_draw::View::default();
@@ -4098,6 +4311,8 @@ mod carried_draw_tests {
                             floors: Vec::new(),
                             synced: None,
                             carries_board: false,
+                            view: None,
+                            stand_in: None,
                         };
                         SHOWN.with_borrow_mut(|m| m.insert(pos, shown));
                     };

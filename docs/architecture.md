@@ -90,6 +90,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    the trains change in its blocks waits for its own tick (`railway.rs`, `Changes`).
 4. **Clients.** The server writes what clients draw into block entity data (synced keys) or sends it on
    `create:net`; client hooks and block entity parts draw it.
+   A structure on a gantry or a piston leaves its anchor's column. While a player sees its stand-in and not that column, the
+   stand-in tells of it and draws it (`contraptions/stand_in.rs`).
    Where a player stands or sits on a moving structure goes into their own data as they log out. The server keeps which
    structure it had each player on: one whose pose of the last two seconds had its floor at their feet, give or take a
    tick of its way, in their level.
