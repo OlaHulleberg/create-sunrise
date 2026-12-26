@@ -118,9 +118,10 @@ impl MovementContext {
     }
 
     /// The stacks in the structure's shared storage (`contraption.getStorage().getAllItems()`):
-    /// its chests, barrels, vaults and [`register_simple_storage`] blocks, then what its
-    /// [`register_mounted_items`] blocks show; not a dispenser's own slots. On a clock's hand,
-    /// that hand's.
+    /// its chests, barrels, vaults, [`register_simple_storage`] blocks and other mods' plain
+    /// stores, then its depots and creative crates (a full stack of what one gives), then what
+    /// its [`register_mounted_items`] blocks show; not a dispenser's own slots. On a clock's
+    /// hand, that hand's.
     pub fn items(&self, host: &mut dyn ServerHost) -> Vec<ItemStack> {
         crate::glue::contraptions::actors::api_items(host, self)
     }
@@ -568,7 +569,7 @@ pub fn register_sliding_door(_: &mut dyn Registrar, block: &str) -> Result<(), R
 
 /// Like `#create:simple_mounted_storage` for a block entity with an unsided item handler.
 ///
-/// Only 27 and 54 slots open Create's own mounted menu; another count opens nothing and the click
+/// Only 1 to 6 full rows of 9 slots open Create's own mounted menu; another count opens nothing and the click
 /// is used up, unless the block has a menu of its own
 /// ([`register_mounted_menu`](super::mounted_menus::register_mounted_menu)). Any slot count still
 /// works for actor storage and restoration.
@@ -577,6 +578,16 @@ pub fn register_simple_storage(_: &mut dyn Registrar, block: &str) -> Result<(),
         entry.storage = Some(Storage::Simple);
         entry.items = None;
     })
+}
+
+/// Like `#create:fallback_mounted_storage_blacklist`, to which a mod's own files can't add: the
+/// block's slots stay its own on a moving structure. Without this a block of another mod with
+/// a plain store of items rides as [`register_simple_storage`] has it, registered or not.
+pub fn register_no_fallback_storage(
+    _: &mut dyn Registrar,
+    block: &str,
+) -> Result<(), RegisterError> {
+    addon::register(block, |entry| entry.no_fallback = true)
 }
 
 /// Like [`register_simple_storage`], but only the block's own actor reaches its slots

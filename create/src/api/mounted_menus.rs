@@ -4,7 +4,7 @@
 //!
 //! A block registered with [`crate::api::contraptions::register_simple_storage`] carries its
 //! unsided `ITEMS` handler's slots on a moving structure. Clicking it opens Create's generic
-//! chest menu only for 27 or 54 slots. Register a custom menu for any slot count or custom screen
+//! chest menu for 1 to 6 full rows of 9 slots. Register a custom menu for any slot count or custom screen
 //! with [`register_mounted_menu`]: the menu is a content menu type declared in
 //! `data/<namespace>/sunrise/menu/<name>.json` (`Registrar::register_menu_screen` supplies its
 //! client screen). Create opens it, backs its first container slots with the clicked block's

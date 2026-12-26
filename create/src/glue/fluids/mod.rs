@@ -42,6 +42,7 @@
 //! an open end to them, which draws a full one and fills none (`VanillaFluidTargets`).
 
 mod carried;
+pub(crate) use carried::creative_fluid as carried_creative;
 pub(crate) mod clicks;
 pub(crate) mod client;
 mod drawn;

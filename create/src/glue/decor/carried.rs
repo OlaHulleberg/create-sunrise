@@ -67,6 +67,14 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
+/// What the creative crate [`carry_out`] wrote supplies (`CreativeCrateMountedStorage`): a full
+/// stack of it.
+pub(crate) fn supply(host: &dyn crate::platform::Host, data: &Compound) -> Option<ItemStack> {
+    let one = filter_stack(host, &filter_from_nbt(host, data.get(&SUPPLY.into())?)?)?;
+    let full = crate::glue::logistics::items::max_stack(host, &one);
+    crate::glue::logistics::items::with_count(&one, full)
+}
+
 fn carried_bracket(data: &Compound) -> Option<Bracket> {
     let Some(Tag::IntArray(v)) = data.get(&BRACKET.into()) else {
         return None;

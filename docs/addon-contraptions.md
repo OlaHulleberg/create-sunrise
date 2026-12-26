@@ -108,7 +108,7 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   seated, though players and mobs are not. Storage uses the existing simple mounted storage
   path: provide a block entity exposing an unsided `ITEMS` handler that allows exact
   extraction and reinsertion. Its stacks join the structure's shared inventory and may
-  be used while moving. Only 27 and 54 slots open a generic mounted menu; give the
+  be used while moving. 1 to 6 full rows of 9 slots open a generic mounted menu; give the
   block a custom menu with [`create::api::mounted_menus`](addon-mounted-menus.md) for another
   count or a custom screen.
   Without one, another count opens nothing and the click is used up. Any slot count still works
@@ -139,8 +139,15 @@ fn open_channel(block: &MountedItems<'_>) -> Option<Box<dyn ResourceHandler<Item
   and one that stands show the same items.
 - The handler's writes must join the transaction they are given, as any `ITEMS` handler's do.
   An abort then undoes them with the rest.
-- These slots come after those of the storage blocks whose items the structure carries. In Java
-  the order is that of a hash map.
+- These slots come after those the structure carries itself: its storage blocks, then its depots and
+  creative crates. Where it takes items it goes slot by slot in that order; where it puts them it
+  may fill up the same items everywhere before it uses an empty slot (deployers, funnels). So a
+  creative crate on the same structure gives its item before your chest does, and swallows whatever
+  your chest doesn't already hold some of. In Java all of them lie in one map by position
+  (`MountedStorageManager`), so whether a crate comes before or after another block there depends on
+  where they stand.
+- Such a block never rides as a [plain store](#storage), also after a panic dropped its
+  registration.
 - The data does not change while it rides, so a storage that keeps items in its own mounted
   data needs `register_simple_storage`. A block has one of the two; the later registration
   stands.
@@ -177,6 +184,16 @@ moving::register_movement_behaviour(r, "example:thrower", |host, actor, event| {
     actor.set_own_item(slot, left);
 }).unwrap();
 ```
+
+## Storage
+
+`register_simple_storage` makes a block's own item slots part of the structure's storage. A block of another mod that isn't
+registered rides as such storage all the same if it is a plain store: every slot of its item handler is a slot of its
+own block entity and takes any item (`FallbackMountedStorage`). A block with a handler or insert rule of its own rides
+as a block and keeps its items, and one registered with `register_mounted_items` is asked for its handler instead. To keep a plain store out, call `register_no_fallback_storage(r, "example:crate")`;
+a data pack uses the block tag `create:fallback_mounted_storage_blacklist`, to which a mod's own files can't add. Depots and creative
+crates are part of the same storage: `items()`, `extract_item` and `insert_item` reach them, and a creative crate gives
+without end and swallows what it is given.
 
 ## Mounted fluids and portable fluid interfaces
 

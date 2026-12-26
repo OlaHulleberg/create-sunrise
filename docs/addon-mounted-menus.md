@@ -55,7 +55,7 @@ namespaced id, and any sound id must be a namespaced id; otherwise registration 
 
 On the server a click on the moving block first checks the block's own moving interaction, then
 its mounted storage path; a registered mounted menu is tried before the generic Create menus and
-opens whatever the block's slot count, including 27 or 54 slots. The block must also be a simple
+opens whatever the block's slot count, including full rows of 9. The block must also be a simple
 mounted storage (`register_simple_storage`). Create opens the content
 menu type with `PlayerRef::open_mod_menu` and `ModMenuOpen::new(key, title)`, applies `spec.extra`
 and `spec.data`, backs the menu's first slots with `MenuSlotPlace::EntityItems` on the structure's
@@ -72,7 +72,7 @@ block's carried slots, as the structure exposes them through `ENTITY_ITEMS`.
 The menu opens only for the clicked block's carried slots. Combining several blocks' slots into
 one handler (as Create's `ChestMountedStorage.getHandlerForMenu` does for a double chest, or a
 multiblock container) is not exposed; double chests, barrels, shulker boxes, dispensers and
-droppers keep Create's built-in menus (`create:moving_container_3`, `create:moving_container_6`,
+droppers keep Create's built-in menus (`create:moving_container_1` to `create:moving_container_6`,
 `create:moving_container_3x3`).
 
 ## When nothing opens

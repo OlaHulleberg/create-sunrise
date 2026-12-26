@@ -459,6 +459,7 @@ impl Subsystem for Contraptions {
         bearings::tick_pistons(lv);
         actors::tick_mounted(lv);
         lifts::tick_lifts(lv);
+        actors::show_changed(lv);
         superglue::tick(lv);
         mounted_menu::tick(lv);
         chassis::tell_clients(lv);

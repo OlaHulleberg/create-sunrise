@@ -1196,7 +1196,7 @@ A printed schematic keeps the value, as with Create's own blocks.
 ## 16. Mounted menus for addon containers (`create::api::mounted_menus`)
 
 An addon block registered with `contraptions::register_simple_storage` opens Create's generic
-mounted menu only for 27 or 54 slots.
+mounted menu for 1 to 6 full rows of 9 slots.
 Use `mounted_menus::register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))` in
 `Hooks::register` on both sides, beside the storage registration, to open a content mod menu type
 declared in `data/<namespace>/sunrise/menu/<name>.json` instead for any slot count: Create opens

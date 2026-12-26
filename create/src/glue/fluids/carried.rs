@@ -48,6 +48,14 @@ fn put_fluid(out: &mut Compound, key: &str, f: Option<Fluid>) -> i32 {
     code
 }
 
+/// The fluid of a creative tank [`carry_out`] wrote.
+pub(crate) fn creative_fluid(data: &Compound) -> Option<Fluid> {
+    match data.get(&CREATIVE.into()) {
+        Some(Tag::Int(f)) => Codes::fluid(&super::fluid_keys(data, CREATIVE), *f),
+        _ => None,
+    }
+}
+
 pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
     let dim = lv.dim;
     with_world(|w| {
@@ -159,8 +167,7 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
             });
         }
         Block::CreativeFluidTank => {
-            if let Some(Tag::Int(f)) = data.get(&CREATIVE.into()) {
-                let fluid = Codes::fluid(&super::fluid_keys(data, CREATIVE), *f);
+            if let fluid @ Some(_) = creative_fluid(data) {
                 with_world(|w| w.read_creative_tank(dim, pos, fluid, None));
             }
         }

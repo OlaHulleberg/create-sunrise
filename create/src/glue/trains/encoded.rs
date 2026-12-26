@@ -144,6 +144,7 @@ mod tests {
                     let chest = Stored {
                         slots,
                         internal: false,
+                        ..Stored::default()
                     };
                     actors::set_carried_storage(0, key, vec![([1, 1, 0], chest)]);
                     written(&mut s, before);
