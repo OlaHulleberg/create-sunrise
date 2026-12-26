@@ -319,11 +319,11 @@ fn a_roller_counts_and_takes_what_its_filter_passes() {
             (filters::filter_of(s, &deny_list(s)), 5, [4, 2]),
         ] {
             let lv = s.level();
-            let counted = actors::Reader { lv: &lv, key }.material(Some(&filter));
+            let counted = actors::Reader::new(&lv, key).material(Some(&filter));
             assert_eq!(counted, count);
             roller.filter = Some(filter);
             actors::pave(&mut s.level(), key, &roller, [40, 60, 0]);
-            let has = actors::storage_stacks(0, key);
+            let has = actors::own_stacks(0, key);
             assert_eq!(has.iter().map(|i| i.count()).collect::<Vec<_>>(), left);
         }
     });

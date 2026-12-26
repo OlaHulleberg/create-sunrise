@@ -1,6 +1,6 @@
 use crate::api::contraptions::{
-    ActiveAreaFn, AttachmentFn, ContraptionRef, ContraptionUse, InteractionFn, MovementContext,
-    MovementEvent, MovementFn, MovingInteraction, RegisterError,
+    ActiveAreaFn, AttachmentFn, ContraptionRef, ContraptionUse, InteractionFn, MountedItemsFn,
+    MovementContext, MovementEvent, MovementFn, MovingInteraction, RegisterError,
 };
 use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
@@ -21,6 +21,8 @@ pub(crate) struct Entry {
     pub seat: bool,
     pub storage: bool,
     pub door: bool,
+    /// Its items stay the addon's own while it rides ([`super::mounted_items`]).
+    pub items: Option<MountedItemsFn>,
 }
 
 static BLOCKS: RwLock<BTreeMap<String, Entry>> = RwLock::new(BTreeMap::new());
@@ -62,6 +64,7 @@ pub(super) fn entry(name: &str) -> Entry {
         .interaction
         .filter(|_| !Role::MovingInteraction.dropped(name));
     entry.attached = entry.attached.filter(|_| !Role::Attachment.dropped(name));
+    entry.items = entry.items.filter(|_| !Role::MountedItems.dropped(name));
     entry
 }
 

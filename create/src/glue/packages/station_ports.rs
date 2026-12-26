@@ -279,7 +279,8 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
     for car in 0..cars {
         let key = crate::glue::trains::cargo_key(train, car);
         let mut storage = crate::glue::contraptions::actors::lent_back(dim, key);
-        if !storage.iter().any(|(_, s)| s.exposed()) {
+        let shared = crate::glue::contraptions::mounted_items::carried(dim, key);
+        if shared.is_empty() && !storage.iter().any(|(_, s)| s.exposed()) {
             crate::glue::contraptions::actors::lend_storage(dim, key, storage);
             continue;
         }
@@ -311,6 +312,14 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                         break;
                     }
                 }
+                if !put {
+                    put = crate::glue::contraptions::mounted_items::insert(
+                        &mut *lv.host,
+                        &shared,
+                        stack.clone(),
+                    )
+                    .is_none();
+                }
                 if put {
                     *slot = None;
                     changed = true;
@@ -330,28 +339,15 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                 if !is_package(lv, &stack) {
                     continue;
                 }
-                let address = body::address(&stack);
-                for port in &ports {
-                    if !package::match_address(&address, &port.address) {
-                        continue;
-                    }
-                    // Its slots as they are now (an earlier package may have gone in).
-                    let now = PORTS.with_borrow(|m| {
-                        m.get(&(dim, station))
-                            .and_then(|l| l.iter().find(|p| p.pos == port.pos).cloned())
-                    });
-                    let Some(now) = now else { continue };
-                    let (mut slots, loaded) = slots_of(dim, &now);
-                    if insert_stacked(&mut slots, stack.clone()).is_some() {
-                        continue;
-                    }
+                if give(dim, station, &ports, &stack, &mut touched) {
                     *slot = None;
-                    put_slots(dim, station, port.pos, slots, loaded);
-                    if loaded {
-                        touched.push(port.pos);
-                    }
-                    break;
                 }
+            }
+        }
+        for handler in &shared {
+            use crate::platform::ResourceHandler as _;
+            for index in 0..handler.size(&mut *lv.host) {
+                give_shared(lv, station, &ports, handler, index, &mut touched);
             }
         }
         crate::glue::contraptions::actors::lend_storage(dim, key, storage);
@@ -359,6 +355,69 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
     touched.sort_unstable();
     touched.dedup();
     TRADED.with_borrow_mut(|t| t.extend(touched.into_iter().map(|pos| (dim, pos))));
+}
+
+/// `stack`, a package of a carriage at `station`, put into the first of `ports` whose address
+/// takes it and which has room; false when none has.
+fn give(
+    dim: usize,
+    station: [i32; 3],
+    ports: &[StationPort],
+    stack: &ItemStack,
+    touched: &mut Vec<[i32; 3]>,
+) -> bool {
+    let address = body::address(stack);
+    for port in ports {
+        if !package::match_address(&address, &port.address) {
+            continue;
+        }
+        // Its slots as they are now (an earlier package may have gone in).
+        let now = PORTS.with_borrow(|m| {
+            m.get(&(dim, station))
+                .and_then(|l| l.iter().find(|p| p.pos == port.pos).cloned())
+        });
+        let Some(now) = now else { continue };
+        let (mut slots, loaded) = slots_of(dim, &now);
+        if insert_stacked(&mut slots, stack.clone()).is_some() {
+            continue;
+        }
+        put_slots(dim, station, port.pos, slots, loaded);
+        if loaded {
+            touched.push(port.pos);
+        }
+        return true;
+    }
+    false
+}
+
+/// [`give`] for slot `index` of a storage an addon keeps: the package leaves it only with a
+/// postbox to go to.
+fn give_shared(
+    lv: &mut ServerLevel<'_>,
+    station: [i32; 3],
+    ports: &[StationPort],
+    handler: &crate::glue::contraptions::mounted_items::Carried,
+    index: usize,
+    touched: &mut Vec<[i32; 3]>,
+) {
+    use crate::platform::{HostTransaction as _, ResourceHandler as _};
+    let Some(resource) = handler.resource(&mut *lv.host, index) else {
+        return;
+    };
+    let amount = handler.amount(&mut *lv.host, index);
+    let Some(stack) = resource.to_stack(amount).filter(|_| amount > 0) else {
+        return;
+    };
+    if !is_package(lv, &stack) {
+        return;
+    }
+    let dim = lv.dim;
+    let _ = lv.host.transaction(|host, tx| {
+        match handler.extract_at(host, tx, index, &resource, amount) {
+            Ok(n) if n == amount && give(dim, station, ports, &stack, touched) => Ok(()),
+            _ => Err(()),
+        }
+    });
 }
 
 /// `PostboxBlockEntity.spawnParticles`: a few happy villager sparks over it.
@@ -796,6 +855,48 @@ mod tests {
                 let second = PORTS.with_borrow(|m| m[&(0, STATION)][1].buffer.clone());
                 assert_eq!(second, [Some(home)]);
                 assert!(!primed(0) && primed(1));
+            },
+        );
+    }
+
+    #[test]
+    fn mail_goes_in_and_out_of_a_storage_an_addon_keeps() {
+        use crate::glue::contraptions::mounted_items::tests as chest;
+        chest::with_chest(
+            "glue::packages::station_ports::tests::mail_goes_in_and_out_of_a_storage_an_addon_keeps",
+            |s| {
+                let addressed = |s: &TestServer, to| {
+                    let mut package = s.package();
+                    body::set_address(&mut package, Some(to));
+                    package
+                };
+                let (away, home) = (addressed(s, "elsewhere"), addressed(s, "home"));
+                chest::take_chest(s, crate::glue::trains::cargo_key(7, 0));
+                let port = |buffer| StationPort {
+                    pos: POSTBOX,
+                    address: "home".into(),
+                    buffer,
+                    primed: false,
+                };
+                let postbox = || PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
+
+                // A full postbox gives its outgoing package and takes the carriage's.
+                chest::fill([Some(home.clone()), None]);
+                PORTS.with_borrow_mut(|m| {
+                    m.insert((0, STATION), vec![port(vec![Some(away.clone())])])
+                });
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(postbox(), vec![Some(home.clone())]);
+                assert_eq!(chest::counts(1), [0, 1]);
+
+                // With no room at either end, all stays.
+                chest::fill([Some(home.clone()), Some(home.clone())]);
+                PORTS.with_borrow_mut(|m| {
+                    m.insert((0, STATION), vec![port(vec![Some(away.clone())])])
+                });
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(postbox(), vec![Some(away)]);
+                assert_eq!(chest::counts(1), [1, 1]);
             },
         );
     }

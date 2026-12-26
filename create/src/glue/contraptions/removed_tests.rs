@@ -327,7 +327,7 @@ fn hold(s: &TestServer, key: [i32; 3], n: usize) {
 }
 
 fn held(key: [i32; 3]) -> usize {
-    actors::storage_stacks(0, key).len()
+    actors::own_stacks(0, key).len()
 }
 
 /// Column 0 is written as it is now and let go.

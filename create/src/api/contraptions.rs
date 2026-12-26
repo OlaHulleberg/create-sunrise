@@ -5,8 +5,8 @@ pub mod hinge;
 use crate::glue::addon_calls::Role;
 use crate::glue::contraptions::addon;
 use crate::platform::{
-    BlockState, Compound, Direction, FluidStack, Hand, Host, ItemStack, LevelRef, PlayerRef,
-    Registrar, ServerHost,
+    BlockState, Compound, Direction, FluidStack, Hand, Host, ItemResource, ItemStack, LevelRef,
+    PlayerRef, Registrar, ResourceHandler, ServerHost,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::RwLock;
@@ -435,7 +435,39 @@ pub fn register_sliding_door(_: &mut dyn Registrar, block: &str) -> Result<(), R
 /// ([`register_mounted_menu`](super::mounted_menus::register_mounted_menu)). Any slot count still
 /// works for actor storage and restoration.
 pub fn register_simple_storage(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
-    addon::register(block, |entry| entry.storage = true)
+    addon::register(block, |entry| {
+        entry.storage = true;
+        entry.items = None;
+    })
+}
+
+/// A carried block registered with [`register_mounted_items`].
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct MountedItems<'a> {
+    /// The addon block's id.
+    pub block: &'a str,
+    /// What its block entity had saved when the structure took it; empty when that was nothing.
+    /// It goes back to the block entity unchanged when the structure lands.
+    pub data: &'a Compound,
+}
+
+/// Makes the item handler of a carried block; None while it has no items to share.
+pub type MountedItemsFn = fn(&MountedItems<'_>) -> Option<Box<dyn ResourceHandler<ItemResource>>>;
+
+/// Shares a block's items with the structure that carries it while they stay where the addon
+/// keeps them, as a `MountedItemStorageType` does in Java for a block that only points at its
+/// items (a wireless chest). A block that holds its own items registers with
+/// [`register_simple_storage`] instead; the later of the two registrations stands.
+///
+/// Create asks for the handler each time the structure's shared inventory is used, so `open`
+/// only builds it from the block's data and keeps nothing. Register it on both sides.
+pub fn register_mounted_items(
+    _: &mut dyn Registrar,
+    block: &str,
+    open: MountedItemsFn,
+) -> Result<(), RegisterError> {
+    crate::glue::contraptions::mounted_items::register(block, open)
 }
 
 /// Why [`controlled`] refused an item.
