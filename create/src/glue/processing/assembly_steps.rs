@@ -5,8 +5,10 @@
 use super::{recipes, sequenced_api, stacks};
 use crate::api::sequenced::{DescribeStepFn, Step};
 use crate::glue::addon_calls::Role;
+use crate::glue::lang::Shown;
 use crate::platform::text::TextStyle;
 use crate::platform::{ClientHost, Identifier, ItemStack, Text};
+use create_engine::language::Language as _;
 use create_engine::tank;
 use std::sync::RwLock;
 
@@ -70,11 +72,10 @@ fn describe(host: &dyn ClientHost, step: &Step) -> Text {
             .with_fluid
             .as_ref()
             .and_then(|(fluid, _)| tank::Ingredient::of_key(fluid)?.fluids().first().copied())
-            .map(|fluid| match fluid {
-                tank::Fluid::Potion(potion) => potion.name(),
-                fluid => host.fluid_name(fluid.id()),
-            })
-            .map(|name| of("spout_filling_fluid", vec![Text::literal(name)])),
+            .map(|fluid| {
+                let name = Shown(host).fluid(fluid);
+                of("spout_filling_fluid", vec![Text::literal(name)])
+            }),
         id => describer(id)
             .and_then(|describe| Role::AssemblyStep.call(id, "describe", || describe(host, step))),
     };

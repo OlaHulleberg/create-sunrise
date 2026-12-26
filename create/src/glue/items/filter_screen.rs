@@ -18,6 +18,7 @@ use crate::platform::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, SoundPlay, Tag, Text,
 };
+use create_engine::scroll_input::ScrollInput;
 use std::cell::RefCell;
 
 /// Client to server: the buttons; server to client: the reference item's attributes.
@@ -729,24 +730,17 @@ pub(crate) fn screen_mouse_scrolled(
     if !inside(r, event.screen.mouse) {
         return Flow::Continue;
     }
-    let up = event.scroll[1] > 0.0;
-    let stepped = with_open(true, |o| {
-        let n = o.options().len();
-        if n == 0 {
-            return None;
+    let (wheel, shift) = (event.scroll[1], event.modifiers & 1 != 0);
+    with_open(true, |o| {
+        let input = ScrollInput::options(o.options().len());
+        if wheel != 0.0
+            && !o.options().is_empty()
+            && let Some(next) =
+                super::gadget_gui::scroll(host, input, o.option as i32, wheel, shift)
+        {
+            o.option = next as usize;
         }
-        let before = o.option;
-        o.option = if up {
-            o.option.saturating_sub(1)
-        } else {
-            (o.option + 1).min(n - 1)
-        };
-        (o.option != before).then_some((o.option, n))
     });
-    if let Some((state, n)) = stepped {
-        let pitch = 1.5 + 0.1 * state as f32 / n as f32;
-        host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
-    }
     Flow::Cancel
 }
 

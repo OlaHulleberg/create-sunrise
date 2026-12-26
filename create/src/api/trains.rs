@@ -926,6 +926,7 @@ pub mod track {
 pub mod schedule {
     use super::*;
     use crate::glue::addon_calls::{Id, Role};
+    use create_engine::scroll_input::SHIFT_STEP;
     use std::sync::RwLock;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1179,6 +1180,7 @@ pub mod schedule {
             min: i32,
             max: i32,
             step: i32,
+            shift_step: i32,
             suffix: &'static str,
         },
         Select(&'static [&'static str]),
@@ -1215,6 +1217,7 @@ pub mod schedule {
                 min,
                 max,
                 step: 1,
+                shift_step: SHIFT_STEP,
                 suffix: "",
             };
             Self::new(key, x, width, kind)
@@ -1243,20 +1246,27 @@ pub mod schedule {
             Self::new(key, x, width, InputKind::Integer)
         }
 
-        /// Sets how far a [`number`](Self::number) goes at once (`withStepFunction`); nothing for
-        /// the others.
+        /// Sets how far a [`number`](Self::number) goes at once (`withStepFunction`), and five
+        /// times that with Shift; nothing for the others.
         #[must_use]
         pub const fn with_step(mut self, by: i32) -> Self {
             if let InputKind::Number {
-                min, max, suffix, ..
-            } = self.kind
+                step, shift_step, ..
+            } = &mut self.kind
             {
-                self.kind = InputKind::Number {
-                    min,
-                    max,
-                    step: by,
-                    suffix,
-                };
+                *step = by;
+                *shift_step = by.saturating_mul(SHIFT_STEP);
+            }
+            self
+        }
+
+        /// Sets how far a [`number`](Self::number) goes at once with Shift, to a multiple of it
+        /// (`withShiftStep`); nothing for the others. Call it after
+        /// [`with_step`](Self::with_step), which sets it too.
+        #[must_use]
+        pub const fn with_shift_step(mut self, by: i32) -> Self {
+            if let InputKind::Number { shift_step, .. } = &mut self.kind {
+                *shift_step = by;
             }
             self
         }
@@ -1265,13 +1275,8 @@ pub mod schedule {
         /// others.
         #[must_use]
         pub const fn with_suffix(mut self, suffix: &'static str) -> Self {
-            if let InputKind::Number { min, max, step, .. } = self.kind {
-                self.kind = InputKind::Number {
-                    min,
-                    max,
-                    step,
-                    suffix,
-                };
+            if let InputKind::Number { suffix: text, .. } = &mut self.kind {
+                *text = suffix;
             }
             self
         }
@@ -1285,7 +1290,13 @@ pub mod schedule {
 
         fn shows(&self) -> bool {
             let chosen = match self.kind {
-                InputKind::Number { min, max, step, .. } => min <= max && step > 0,
+                InputKind::Number {
+                    min,
+                    max,
+                    step,
+                    shift_step,
+                    ..
+                } => min <= max && step > 0 && shift_step > 0,
                 InputKind::Select(options) => !options.is_empty(),
                 InputKind::Text | InputKind::Integer => true,
             };

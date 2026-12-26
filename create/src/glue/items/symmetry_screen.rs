@@ -14,6 +14,7 @@ use crate::platform::{
     ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ScreenView,
 };
+use create_engine::scroll_input::ScrollInput;
 use create_engine::symmetry::Kind;
 use std::cell::RefCell;
 
@@ -266,15 +267,14 @@ pub(super) fn screen_mouse_scrolled(
         let c = &mut o.configure;
         if inside(at(TYPE_INPUT, x, y), mouse) {
             let state = Kind::SCREEN.iter().position(|k| *k == c.kind).unwrap_or(0) as i32;
-            if let Some(next) = gui::scroll(host, state, (0, 3), wheel, true, shift) {
+            if let Some(next) = gui::scroll(host, ScrollInput::options(3), state, wheel, shift) {
                 // A new mirror of that type at the same place, in its first orientation.
                 c.kind = Kind::SCREEN[next as usize];
                 c.orientation = 0;
             }
         } else if inside(at(ALIGN_INPUT, x, y), mouse) {
-            let n = c.kind.align_keys().len() as i32;
-            if let Some(next) = gui::scroll(host, c.orientation as i32, (0, n), wheel, true, shift)
-            {
+            let input = ScrollInput::options(c.kind.align_keys().len());
+            if let Some(next) = gui::scroll(host, input, c.orientation as i32, wheel, shift) {
                 c.orientation = next as usize;
             }
         }

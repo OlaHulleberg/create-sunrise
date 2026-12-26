@@ -7,6 +7,7 @@
 //! client). Escape closes it without
 //! sending.
 
+use crate::glue::items::gadget_gui::scroll;
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::glue::trains::gui::{
@@ -21,6 +22,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::lifts::DOOR_CONTROLS;
+use create_engine::scroll_input::ScrollInput;
 use std::cell::RefCell;
 
 /// Server to client: the screen opened; client to server: the edit.
@@ -343,7 +345,7 @@ fn styled(text: String, color: &str, italic: bool) -> Text {
 
 /// `SelectionScrollInput.updateTooltip`: its title, the options with the current one marked,
 /// the hint of the way the player faces (`DoorControl.createWidget`), and how to scroll.
-fn door_tooltip(host: &dyn ClientHost, current: u8) -> Vec<Text> {
+pub(crate) fn door_tooltip(host: &dyn ClientHost, current: u8) -> Vec<Text> {
     let mut lines = vec![styled(
         tr(host, "create.contraption.door_control", &[]),
         HEADER,
@@ -438,30 +440,19 @@ pub(super) fn screen_mouse_scrolled(
         return Flow::Continue;
     }
     let mouse = event.screen.mouse;
-    // A `SelectionScrollInput`: the wheel down moves on.
-    let step = if event.scroll[1] > 0.0 {
-        -1
-    } else if event.scroll[1] < 0.0 {
-        1
-    } else {
-        0
-    };
+    let wheel = event.scroll[1];
+    let shift = event.modifiers & 1 != 0;
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
             return;
         };
         let (x, y) = corner(o.size);
-        if step != 0 && inside(door_input(x, y), mouse) {
-            let n = (i32::from(o.view.door) + step).clamp(0, DOOR_CONTROLS.len() as i32 - 1);
-            if n != i32::from(o.view.door) {
-                o.view.door = n as u8;
-                let max = DOOR_CONTROLS.len() as f32;
-                let pitch = 1.5 + 0.1 * n as f32 / max;
-                host.play_local_sound(
-                    &crate::platform::SoundPlay::ui("create:scroll_value").with_pitch(pitch),
-                    0,
-                );
-            }
+        let input = ScrollInput::options(DOOR_CONTROLS.len());
+        if wheel != 0.0
+            && inside(door_input(x, y), mouse)
+            && let Some(n) = scroll(host, input, i32::from(o.view.door), wheel, shift)
+        {
+            o.view.door = n as u8;
         }
     });
     Flow::Cancel

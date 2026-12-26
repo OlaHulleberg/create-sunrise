@@ -5,6 +5,7 @@
 //! needle toward it and turns the dial on the GPU.
 
 use crate::kinetics::{Axis, Dir, MAX_SPEED};
+use crate::language::{Language, NumberFormat};
 use crate::processing::Rng;
 
 /// CKinetics `mediumSpeed` and `fastSpeed` (defaults).
@@ -72,13 +73,13 @@ impl SpeedLevel {
         }
     }
 
-    /// `tooltip.speedRequirement.*` (en_us).
-    pub fn name(self) -> &'static str {
+    /// The key of its name.
+    fn key(self) -> &'static str {
         match self {
-            SpeedLevel::None => "None",
-            SpeedLevel::Slow => "Slow",
-            SpeedLevel::Medium => "Moderate",
-            SpeedLevel::Fast => "Fast",
+            SpeedLevel::None => "tooltip.speedRequirement.none",
+            SpeedLevel::Slow => "tooltip.speedRequirement.slow",
+            SpeedLevel::Medium => "tooltip.speedRequirement.medium",
+            SpeedLevel::Fast => "tooltip.speedRequirement.fast",
         }
     }
 }
@@ -116,13 +117,13 @@ impl StressLevel {
         }
     }
 
-    /// `tooltip.stressImpact.*` (en_us).
-    pub fn name(self) -> &'static str {
+    /// The key of its name.
+    fn key(self) -> &'static str {
         match self {
-            StressLevel::Low => "Low",
-            StressLevel::Medium => "Moderate",
-            StressLevel::High => "High",
-            StressLevel::Overstressed => "Overstressed",
+            StressLevel::Low => "tooltip.stressImpact.low",
+            StressLevel::Medium => "tooltip.stressImpact.medium",
+            StressLevel::High => "tooltip.stressImpact.high",
+            StressLevel::Overstressed => "tooltip.stressImpact.overstressed",
         }
     }
 }
@@ -404,27 +405,9 @@ pub fn dial_glide(face: Dir, from: f32, to: f32, now: f32) -> DialGlide {
     }
 }
 
-/// `CreateLang.number` (LangNumberFormat, en_us): grouped thousands, at most two decimals.
+/// `CreateLang.number` in English, for what a server writes.
 pub fn number(v: f64) -> String {
-    let text = format!("{:.2}", v);
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    let (sign, text) = match text.strip_prefix('-') {
-        Some(t) => ("-", t),
-        None => ("", text),
-    };
-    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
-    let mut grouped = String::from(sign);
-    for (i, c) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    if !frac.is_empty() {
-        grouped.push('.');
-        grouped.push_str(frac);
-    }
-    grouped
+    NumberFormat::of("en_us").format(v)
 }
 
 /// `TooltipHelper.makeProgressBar`.
@@ -443,9 +426,10 @@ pub fn progress_bar(length: usize, filled: usize) -> String {
 /// One tooltip line: its pieces and their colours.
 pub type Line = Vec<(String, u32)>;
 
-/// ChatFormatting WHITE, GRAY and DARK_GRAY.
+/// ChatFormatting WHITE, GRAY, AQUA and DARK_GRAY.
 const WHITE: u32 = 0xFFFFFF;
 const GRAY: u32 = 0xAAAAAA;
+const AQUA: u32 = 0x55FFFF;
 const DARK_GRAY: u32 = 0x555555;
 
 /// `forGoggles`: four spaces, and one more per indent.
@@ -455,23 +439,57 @@ pub fn goggles(indent: usize, pieces: Line) -> Line {
     line
 }
 
-/// `SpeedGaugeBlockEntity.addToGoggleTooltip` and `StressGaugeBlockEntity.addToGoggleTooltip`
-/// (en_us). An overstressed speed is struck through in Create; here it is only dark grey.
-pub fn tooltip(kind: Kind, s: &Shown) -> Vec<Line> {
-    let mut lines = vec![goggles(0, vec![("Gauge Information:".into(), WHITE)])];
+/// A stress and "at current speed", as both kinetic stats end.
+fn stress_now(su: f32, lang: &dyn Language) -> Line {
+    goggles(
+        1,
+        vec![
+            (
+                lang.number(f64::from(su)) + &lang.text("generic.unit.stress") + " ",
+                AQUA,
+            ),
+            (lang.text("gui.goggles.at_current_speed"), DARK_GRAY),
+        ],
+    )
+}
+
+/// `KineticBlockEntity.addStressImpactStats`, for a block that takes `su` now.
+pub fn stress_impact(su: f32, lang: &dyn Language) -> Vec<Line> {
+    vec![
+        goggles(0, vec![(lang.text("tooltip.stressImpact"), GRAY)]),
+        stress_now(su, lang),
+    ]
+}
+
+/// `GeneratingKineticBlockEntity.addToGoggleTooltip`, for a block that gives `su` now.
+pub fn generator_stats(su: f32, lang: &dyn Language) -> Vec<Line> {
+    vec![
+        goggles(0, vec![(lang.text("gui.goggles.generator_stats"), WHITE)]),
+        goggles(0, vec![(lang.text("tooltip.capacityProvided"), GRAY)]),
+        stress_now(su, lang),
+    ]
+}
+
+/// `SpeedGaugeBlockEntity.addToGoggleTooltip` and `StressGaugeBlockEntity.addToGoggleTooltip`.
+pub fn tooltip(kind: Kind, s: &Shown, lang: &dyn Language) -> Vec<Line> {
+    let mut lines = vec![goggles(
+        0,
+        vec![(lang.text("gui.gauge.info_header"), WHITE)],
+    )];
     match kind {
         Kind::Speed => {
-            lines.push(goggles(0, vec![("Rotation Speed".into(), GRAY)]));
+            lines.push(goggles(0, vec![(lang.text("gui.speedometer.title"), GRAY)]));
             // `SpeedLevel.getFormattedSpeedText(speed, isOverStressed())`.
             let level = SpeedLevel::of(s.speed);
             // Overstressed: dark grey and struck through (`ChatFormatting.STRIKETHROUGH`, drawn
             // from its formatting code).
             let text = format!(
-                "{}{}{} ({} RPM) ",
+                "{}{}{} ({} {}) ",
                 if s.overstressed { "\u{a7}m" } else { "" },
                 progress_bar(3, level as usize),
-                level.name(),
-                number(f64::from(s.speed.abs()))
+                lang.text(level.key()),
+                lang.number(f64::from(s.speed.abs())),
+                lang.text("generic.unit.rpm")
             );
             let color = if s.overstressed {
                 DARK_GRAY
@@ -484,11 +502,17 @@ pub fn tooltip(kind: Kind, s: &Shown) -> Vec<Line> {
             let capacity = f64::from(s.capacity);
             let stress = f64::from(s.stress);
             let fraction = stress / if capacity == 0.0 { 1.0 } else { capacity };
-            lines.push(goggles(0, vec![("Network Stress".into(), GRAY)]));
+            lines.push(goggles(
+                0,
+                vec![(lang.text("gui.stressometer.title"), GRAY)],
+            ));
             if s.speed == 0.0 {
                 lines.push(goggles(
                     0,
-                    vec![(format!("{}No Rotation", progress_bar(3, 0)), DARK_GRAY)],
+                    vec![(
+                        progress_bar(3, 0) + &lang.text("gui.stressometer.no_rotation"),
+                        DARK_GRAY,
+                    )],
                 ));
             } else {
                 // `StressImpact.getFormattedStressText`.
@@ -499,18 +523,22 @@ pub fn tooltip(kind: Kind, s: &Shown) -> Vec<Line> {
                         format!(
                             "{}{} ({}%) ",
                             progress_bar(3, (level as usize + 1).min(3)),
-                            level.name(),
+                            lang.text(level.key()),
                             (fraction * 100.0) as i32
                         ),
                         level.relative_color(),
                     )],
                 ));
-                lines.push(goggles(0, vec![("Remaining Capacity".into(), GRAY)]));
+                lines.push(goggles(
+                    0,
+                    vec![(lang.text("gui.stressometer.capacity"), GRAY)],
+                ));
                 let remaining = capacity - stress;
-                let mut tip = vec![(format!("{}su", number(remaining)), level.relative_color())];
+                let su = |v| lang.number(v) + &lang.text("generic.unit.stress");
+                let mut tip = vec![(su(remaining), level.relative_color())];
                 if remaining != capacity {
                     tip.push((" / ".into(), GRAY));
-                    tip.push((format!("{}su", number(capacity)), DARK_GRAY));
+                    tip.push((su(capacity), DARK_GRAY));
                 }
                 lines.push(goggles(1, tip));
             }
@@ -629,6 +657,7 @@ pub fn decode(data: &[u8]) -> Vec<([i32; 3], Shown)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::Keys;
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
@@ -783,12 +812,12 @@ mod tests {
             speed: -64.0,
             ..Shown::default()
         };
-        let t = tooltip(Kind::Speed, &s);
-        assert_eq!(t[0][1].0, "Gauge Information:");
+        let t = tooltip(Kind::Speed, &s, &Keys);
+        assert_eq!(t[0][1].0, "<gui.gauge.info_header>");
         assert_eq!(
             t[2][1],
             (
-                " \u{2588}\u{2588}\u{2592} Moderate (64 RPM) ".into(),
+                " \u{2588}\u{2588}\u{2592} <tooltip.speedRequirement.medium> (64 <generic.unit.rpm>) ".into(),
                 0x55FFFF
             )
         );
@@ -799,13 +828,19 @@ mod tests {
             capacity: 16384.0,
             overstressed: false,
         };
-        let t = tooltip(Kind::Stress, &s);
-        assert_eq!(t[2][1].0, " \u{2588}\u{2592}\u{2592} Low (25%) ");
+        let t = tooltip(Kind::Stress, &s, &Keys);
+        assert_eq!(
+            t[2][1].0,
+            " \u{2588}\u{2592}\u{2592} <tooltip.stressImpact.low> (25%) "
+        );
         assert_eq!(t[4][0].0, "     ");
-        assert_eq!(t[4][1].0, "12,288su");
-        assert_eq!(t[4][3], ("16,384su".into(), 0x555555));
-        let still = tooltip(Kind::Stress, &Shown::default());
-        assert_eq!(still[2][1].0, " \u{2592}\u{2592}\u{2592} No Rotation");
+        assert_eq!(t[4][1].0, "12.288<generic.unit.stress>");
+        assert_eq!(t[4][3], ("16.384<generic.unit.stress>".into(), 0x555555));
+        let still = tooltip(Kind::Stress, &Shown::default(), &Keys);
+        assert_eq!(
+            still[2][1].0,
+            " \u{2592}\u{2592}\u{2592} <gui.stressometer.no_rotation>"
+        );
         assert_eq!(number(1234567.5), "1,234,567.5");
         assert_eq!(number(-1000.0), "-1,000");
     }
