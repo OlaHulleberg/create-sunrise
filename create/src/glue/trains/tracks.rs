@@ -20,6 +20,7 @@ use super::super::server::{ServerLevel, is_water_source, update_all, with_waterl
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use super::saved;
+use crate::glue::clients::PerClient;
 use crate::glue::items;
 use crate::glue::names::Named as _;
 use crate::platform::world::snapshots::PlacementSource;
@@ -40,7 +41,7 @@ use create_engine::track_render::{Mat4, Piece, girder_parts, segment_parts};
 use create_engine::track_target::OverlayPose;
 use create_engine::trains::SignalState;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// The key in a track block entity's data holding the curves drawn from it.
 pub const CURVES: &str = "Curves";
@@ -59,26 +60,20 @@ thread_local! {
     /// from the railway at the level's next tick.
     static LOADED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// The pick a player's signal click is placing with (`useOn` sets the block entity data
-    /// before `BlockItem.useOn` places it), by player: its level and the pick.
-    static PLACING: RefCell<HashMap<u128, (usize, Target)>> = RefCell::new(HashMap::new());
+    /// before `BlockItem.useOn` places it).
+    static PLACING: PerClient<Target> = PerClient::default();
     /// The players whose next join is laid as wide as it fits (`TRACK_EXTENDED_CURVE`).
-    static EXTENDED: RefCell<HashSet<crate::platform::PlayerRef>> = RefCell::new(HashSet::new());
+    static EXTENDED: PerClient<()> = PerClient::default();
 }
 
 /// The world closed.
 pub fn forget() {
     LOADED.with_borrow_mut(Vec::clear);
-    PLACING.with_borrow_mut(HashMap::clear);
-    EXTENDED.with_borrow_mut(HashSet::clear);
 }
 
 #[cfg(test)]
 pub fn note_loaded(dim: usize, pos: [i32; 3]) {
     LOADED.with_borrow_mut(|l| l.push((dim, pos)));
-}
-
-pub fn player_logged_out(player: u128) {
-    EXTENDED.with_borrow_mut(|e| e.retain(|p| p.uuid() != player));
 }
 
 pub fn register(r: &mut dyn Registrar) {
@@ -368,7 +363,7 @@ pub fn extend_message(host: &dyn Host, player: crate::platform::PlayerRef, data:
         is_track_item(host, &s) && items::custom(&s).contains_key(&SELECTION.into())
     };
     if data.is_empty() && items::held(host, player, Hand::Main).is_some_and(picking) {
-        EXTENDED.with_borrow_mut(|e| e.insert(player));
+        EXTENDED.with(|e| e.set(player, ()));
     }
 }
 
@@ -402,7 +397,7 @@ fn use_track(
     face: [i32; 3],
     stack: &crate::platform::ItemStack,
 ) -> bool {
-    let extended = EXTENDED.with_borrow_mut(|e| e.remove(&player));
+    let extended = EXTENDED.with(|e| e.remove(player.uuid())).is_some();
     let entity = player.entity();
     let Some(look) = entity.view_vector(&*lv.host) else {
         return false;
@@ -1928,8 +1923,7 @@ fn use_targeting(
         say_target(lv, player, "too_far", Some("red"));
         return Some(InteractionResult::Fail);
     }
-    let dim = lv.dim;
-    PLACING.with_borrow_mut(|m| m.insert(player.uuid(), (dim, target)));
+    PLACING.with(|m| m.set(player, target));
     None
 }
 
@@ -2461,7 +2455,7 @@ impl ItemPart for TargetingItem {
                 return (!picked).then_some(InteractionResult::Fail);
             }
         };
-        PLACING.with_borrow_mut(|m| m.remove(&event.player));
+        PLACING.with(|m| m.remove(event.player));
         let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player
             .level(&*host)?
@@ -2479,7 +2473,7 @@ impl ItemPart for TargetingItem {
         let Some(player) = event.placer else {
             return;
         };
-        let Some((dim, target)) = PLACING.with_borrow_mut(|m| m.remove(&player.uuid())) else {
+        let Some(target) = PLACING.with(|m| m.remove(player.uuid())) else {
             return;
         };
         let Some(&(_, block, _)) = TARGETING.iter().find(|t| t.0 == self.0) else {
@@ -2494,10 +2488,7 @@ impl ItemPart for TargetingItem {
         let Some(mut lv) = ServerLevel::new(host, &dimension) else {
             return;
         };
-        if lv.dim != dim {
-            return;
-        }
-        let pos = event.pos;
+        let (dim, pos) = (lv.dim, event.pos);
         let Some(entity) = lv.host.block_entity(lv.level, pos) else {
             return;
         };

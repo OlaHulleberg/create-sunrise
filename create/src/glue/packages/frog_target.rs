@@ -14,6 +14,7 @@
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::{chain, with};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::platform::{ClientHost, PlayerRef, ServerHost, Text};
 use create_engine::port::Target;
@@ -37,9 +38,44 @@ pub(super) struct Point {
     pub at: [f64; 3],
 }
 
+/// What the port a player places next joins (`activePackageTarget`): a chain's point for a
+/// frogport or a station for a postbox, the later choice in place of the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Chosen {
+    Chain(Point),
+    Station([i32; 3]),
+}
+
+impl Chosen {
+    /// Whether what was chosen is still there, or can't be told, its chunk not loaded.
+    fn stands(self, lv: &ServerLevel<'_>) -> bool {
+        let (pos, wanted) = match self {
+            Chosen::Chain(p) => (p.conveyor, create_engine::Block::ChainConveyor),
+            Chosen::Station(s) => (s, create_engine::Block::TrackStation),
+        };
+        if lv.block_state(pos).is_none() {
+            return true;
+        }
+        let joined = |p: Point| {
+            let Some(k) = p.connection else {
+                return true;
+            };
+            with(lv.dim, |pk| {
+                let conveyor = pk.chains.conveyors.get(&p.conveyor);
+                conveyor.is_none_or(|c| c.connections.contains(&k))
+            })
+        };
+        super::block_of(lv.block(pos)) == Some(wanted)
+            && match self {
+                Chosen::Chain(p) => joined(p),
+                Chosen::Station(_) => true,
+            }
+    }
+}
+
 thread_local! {
-    /// The server's: each player's chosen point, by level.
-    static CHOSEN: RefCell<HashMap<u128, (usize, Point)>> = RefCell::new(HashMap::new());
+    /// The server's: what each player chose.
+    static CHOSEN: PerClient<Chosen> = PerClient::default();
     /// Frogports placed with a point, set up at their level's next tick.
     static PENDING: RefCell<Vec<(usize, [i32; 3], Point)>> = const { RefCell::new(Vec::new()) };
     /// The client's: conveyors drawn (their chains), the point under the crosshair, the chosen.
@@ -215,7 +251,6 @@ fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
 }
 
 pub(super) fn reset_server() {
-    CHOSEN.with_borrow_mut(HashMap::clear);
     PENDING.with_borrow_mut(Vec::clear);
 }
 
@@ -621,9 +656,8 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         let Some(lv) = ServerLevel::new(host, &dimension) else {
             return;
         };
-        if super::block_of(lv.block(pos)) == Some(create_engine::Block::TrackStation) {
-            super::station_ports::choose(player, lv.dim, pos);
-        }
+        let mut lv = lv;
+        choose(&mut lv, player, Chosen::Station(pos));
         return;
     }
     // The status line a client asks for (`sendStatus`).
@@ -687,7 +721,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return;
     };
-    let Some(dim) = super::level_index(&dimension) else {
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
     let point = Point {
@@ -696,30 +730,55 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         connection: (ints.len() == 3).then(|| [ints[0], ints[1], ints[2]]),
         at,
     };
-    CHOSEN.with_borrow_mut(|c| c.insert(player.uuid(), (dim, point)));
+    choose(&mut lv, player, Chosen::Chain(point));
+}
+
+/// `onUse` on the server: `player` chose `target`; their client drops one that isn't there.
+pub(super) fn choose(lv: &mut ServerLevel<'_>, player: PlayerRef, target: Chosen) {
+    if target.stands(lv) {
+        CHOSEN.with(|c| c.set(player, target));
+    } else {
+        take(lv.host, player);
+    }
+}
+
+/// `player`'s choice, which ends here and on their client.
+pub(super) fn take(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Chosen> {
+    let chosen = CHOSEN.with(|c| c.remove(player.uuid()));
+    net::send_to_player(host, player, CHANNEL, &[]);
+    chosen
+}
+
+/// Nothing chosen for the port just placed.
+pub(super) fn nothing_chosen(host: &mut dyn ServerHost, player: PlayerRef) {
+    let line = Text::translate("create.gui.package_port.not_targeting_anything", Vec::new());
+    let _ = player.action_bar(host, line);
+}
+
+/// What a player chose goes once it is broken, its chain taken off too.
+pub(super) fn forget_gone(lv: &mut ServerLevel<'_>) {
+    for player in lv.players() {
+        if CHOSEN
+            .with(|c| c.get(player))
+            .is_some_and(|c| !c.stands(lv))
+        {
+            take(lv.host, player);
+        }
+    }
 }
 
 /// `PackagePortPlacementPacket` on a frogport placed by `player` at `pos`: its chosen point,
 /// checked (`validateDiff`), set up at the level's next tick; or why not.
 pub(super) fn placed(host: &mut dyn ServerHost, player: PlayerRef, dim: usize, pos: [i32; 3]) {
-    let chosen = CHOSEN.with_borrow_mut(|c| c.remove(&player.uuid()));
-    net::send_to_player(host, player, CHANNEL, &[]);
-    let say = |host: &mut dyn ServerHost, key: &str, red: bool| {
+    let say = |host: &mut dyn ServerHost, key: &str| {
         let mut style = crate::platform::text::TextStyle::default();
-        if red {
-            style.color = Some("#ff7171".to_owned());
-        }
+        style.color = Some("#ff7171".to_owned());
         let _ = player.action_bar(host, Text::translate(key, Vec::new()).with_style(style));
     };
-    let Some((d, point)) = chosen.filter(|c| c.0 == dim) else {
-        say(
-            host,
-            "create.gui.package_port.not_targeting_anything",
-            false,
-        );
+    let Some(Chosen::Chain(point)) = take(host, player) else {
+        nothing_chosen(host, player);
         return;
     };
-    let _ = d;
     let source = [
         f64::from(pos[0]) + 0.5,
         f64::from(pos[1]),
@@ -727,11 +786,11 @@ pub(super) fn placed(host: &mut dyn ServerHost, player: PlayerRef, dim: usize, p
     ];
     let diff = [0, 1, 2].map(|i| point.at[i] - source[i]);
     if diff[1] < 0.0 {
-        say(host, "create.package_port.cannot_reach_down", true);
+        say(host, "create.package_port.cannot_reach_down");
         return;
     }
     if (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt() > RANGE {
-        say(host, "create.package_port.too_far", true);
+        say(host, "create.package_port.too_far");
         return;
     }
     PENDING.with_borrow_mut(|p| p.push((dim, pos, point)));

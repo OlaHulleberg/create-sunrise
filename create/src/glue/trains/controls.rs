@@ -632,7 +632,7 @@ pub(crate) fn wrench_carriage(
     };
     let middle = local.map(|v| f64::from(v) + 0.5);
     let origin = f.to_world(middle).map(|v| v.floor() + 0.5);
-    super::relocate::wrenched(&mut *lv.host, lv.dim, player, at.train, origin);
+    super::relocate::wrenched(&mut *lv.host, player, at.train, origin);
 }
 
 /// What the train tells its driver: the HUD's prompt (`TrainPromptPacket`), or the approach

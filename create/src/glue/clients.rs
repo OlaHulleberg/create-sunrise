@@ -1,15 +1,25 @@
 //! What the server keeps per player's client, good for as long as that client keeps its side. A
 //! client starts over when its player joins and when it drops its level for another
-//! (`client_reset`), so what it was told before no longer counts.
+//! (`client_reset`), so what it was told or chose before no longer counts. Each player's values
+//! live with their client here: gone when it starts over, when the player leaves and when the
+//! world closes.
 
-use crate::platform::{PlayerRef, ServerHost};
+use crate::platform::{Hand, ItemKey, PlayerRef, ServerHost};
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::marker::PhantomData;
+
+/// A player's client since it last started over: its level and the values kept for it.
+#[derive(Default)]
+struct Client {
+    level: Option<String>,
+    values: HashMap<usize, Box<dyn Any>>,
+}
 
 thread_local! {
-    static STARTS: Cell<u64> = const { Cell::new(0) };
-    /// When each player's client last started over, and its level since.
-    static CLIENTS: RefCell<HashMap<u128, (u64, Option<String>)>> = RefCell::new(HashMap::new());
+    static KEYS: Cell<usize> = const { Cell::new(0) };
+    static CLIENTS: RefCell<HashMap<u128, Client>> = RefCell::new(HashMap::new());
 }
 
 fn level(host: &dyn ServerHost, player: u128) -> Option<String> {
@@ -26,7 +36,7 @@ pub(crate) fn entered_level(host: &dyn ServerHost, player: u128) {
     let now = level(host, player);
     let stayed = CLIENTS.with_borrow(|c| {
         c.get(&player)
-            .is_some_and(|(_, before)| now.is_some() && *before == now)
+            .is_some_and(|c| now.is_some() && c.level == now)
     });
     if !stayed {
         start_over(player, now);
@@ -34,9 +44,16 @@ pub(crate) fn entered_level(host: &dyn ServerHost, player: u128) {
 }
 
 fn start_over(player: u128, level: Option<String>) {
-    let start = STARTS.get() + 1;
-    STARTS.set(start);
-    CLIENTS.with_borrow_mut(|c| c.insert(player, (start, level)));
+    let client = Client {
+        level,
+        ..Client::default()
+    };
+    CLIENTS.with_borrow_mut(|c| c.insert(player, client));
+}
+
+/// `player` left.
+pub(crate) fn left(player: u128) {
+    CLIENTS.with_borrow_mut(|c| c.remove(&player));
 }
 
 /// The world closed.
@@ -44,49 +61,59 @@ pub(crate) fn clear() {
     CLIENTS.with_borrow_mut(HashMap::clear);
 }
 
-fn start(player: u128) -> u64 {
-    CLIENTS.with_borrow(|c| c.get(&player).map_or(0, |c| c.0))
+/// A value for each player's client, gone once that client starts over or leaves.
+pub(crate) struct PerClient<T> {
+    key: usize,
+    of: PhantomData<T>,
 }
-
-/// A value for each player's client, gone once that client starts over.
-pub(crate) struct PerClient<T>(RefCell<HashMap<u128, (u64, T)>>);
 
 impl<T> Default for PerClient<T> {
     fn default() -> Self {
-        Self(RefCell::default())
+        let key = KEYS.get();
+        KEYS.set(key + 1);
+        Self {
+            key,
+            of: PhantomData,
+        }
     }
 }
 
-impl<T> PerClient<T> {
+impl<T: 'static> PerClient<T> {
+    /// `f` on `player`'s value, if any.
+    pub(crate) fn with<R>(&self, player: u128, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        CLIENTS.with_borrow_mut(|c| {
+            let value = c.get_mut(&player)?.values.get_mut(&self.key)?;
+            value.downcast_mut().map(f)
+        })
+    }
+
     pub(crate) fn get(&self, player: PlayerRef) -> Option<T>
     where
         T: Clone,
     {
-        let uuid = player.uuid();
-        let now = start(uuid);
-        self.0
-            .borrow()
-            .get(&uuid)
-            .filter(|(at, _)| *at == now)
-            .map(|(_, v)| v.clone())
+        self.with(player.uuid(), |v| v.clone())
     }
 
     pub(crate) fn set(&self, player: PlayerRef, value: T) {
-        let uuid = player.uuid();
-        self.0.borrow_mut().insert(uuid, (start(uuid), value));
+        CLIENTS.with_borrow_mut(|c| {
+            let client = c.entry(player.uuid()).or_default();
+            client.values.insert(self.key, Box::new(value));
+        });
     }
 
-    pub(crate) fn remove(&self, player: u128) {
-        self.0.borrow_mut().remove(&player);
+    pub(crate) fn remove(&self, player: u128) -> Option<T> {
+        CLIENTS.with_borrow_mut(|c| {
+            let value = c.get_mut(&player)?.values.remove(&self.key)?;
+            value.downcast().ok().map(|v| *v)
+        })
     }
 
     pub(crate) fn clear(&self) {
-        self.0.borrow_mut().clear();
-    }
-
-    /// The players with a value, their clients' or from before those started over.
-    pub(crate) fn players(&self) -> Vec<u128> {
-        self.0.borrow().keys().copied().collect()
+        CLIENTS.with_borrow_mut(|c| {
+            for client in c.values_mut() {
+                client.values.remove(&self.key);
+            }
+        });
     }
 
     /// Whether `player`'s client has yet to be told `now`; it counts as told from here on.
@@ -102,12 +129,40 @@ impl<T> PerClient<T> {
     }
 }
 
+/// The item a choice was made with, in the main hand: the choice ends once it is put away
+/// (Create's handlers compare the held stack with the one they chose with).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChosenWith {
+    slot: Option<usize>,
+    item: ItemKey,
+}
+
+impl ChosenWith {
+    /// What `player` holds now.
+    pub(crate) fn held(host: &dyn ServerHost, player: PlayerRef) -> Option<Self> {
+        Some(Self {
+            slot: player.selected_slot(host),
+            item: super::items::held(host, player, Hand::Main)?.item(),
+        })
+    }
+
+    /// Whether `player` still holds it, alive.
+    pub(crate) fn still_held(self, host: &dyn ServerHost, player: PlayerRef) -> bool {
+        player.entity().is_alive(host) != Some(false) && Self::held(host, player) == Some(self)
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::trains::test_server::TestServer;
     use super::*;
     use crate::platform::prelude::*;
     use crate::platform::{DimensionKey, LevelRef};
+
+    /// How many values are kept for `player`'s client; none for a player without one.
+    pub(in crate::glue) fn kept(player: u128) -> Option<usize> {
+        CLIENTS.with_borrow(|c| Some(c.get(&player)?.values.len()))
+    }
 
     /// Players 1 and 2 online while `tell` runs as each tick does for both, on `channel`: told
     /// once, and again only player 1, when they rejoin or change dimension but not when they

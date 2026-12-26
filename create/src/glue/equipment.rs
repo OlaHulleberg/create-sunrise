@@ -746,6 +746,10 @@ impl Subsystem for Equipment {
         }
         Flow::Continue
     }
+
+    fn image_place(&self, host: &mut dyn ServerHost, event: &mut Placed) -> Flow {
+        self.entity_place(host, event)
+    }
 }
 
 /// The item always shows its air as a bar (`BacktankItem.isBarVisible`, `getBarWidth`).

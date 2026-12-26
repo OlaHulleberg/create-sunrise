@@ -1,7 +1,8 @@
 //! Create's sliding doors (`SlidingDoorBlock`, `SlidingDoorBlockEntity`): the iron door's
-//! template places them, keeps their halves together and follows redstone; these are Create's own
-//! rules on top: a double door opens and closes as one, `visible` turns off while the door is open
-//! or sliding, and on again once its panel has slid shut.
+//! template keeps their halves together and follows redstone; these are Create's own rules on top:
+//! a door is placed closed and looks at redstone a moment later, a double door opens and closes as
+//! one, `visible` turns off while the door is open or sliding, and on again once its panel has slid
+//! shut.
 
 use crate::kinetics::Dir;
 use crate::parts::StateInfo;
@@ -13,7 +14,42 @@ pub struct Door {
     pub upper: bool,
     pub hinge_right: bool,
     pub open: bool,
+    /// By a signal of its own (either half's); one its partner opened isn't.
+    pub powered: bool,
     pub visible: bool,
+}
+
+/// A door that opened or closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub pos: [i32; 3],
+    pub was_open: bool,
+    pub was_powered: bool,
+}
+
+/// What stands on one side of a door being placed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// Whole blocks at the lower and the upper half's height.
+    pub whole: [bool; 2],
+    /// A door's lower half.
+    pub door: bool,
+}
+
+/// The hinge of a door placed facing `facing` and clicked at `hit` (x and z within its block),
+/// as every door's: away from a door beside it, else at the more solid side, else at the side
+/// clicked. Whether it is the right one.
+pub fn placed_hinge_right(facing: Dir, left: Beside, right: Beside, hit: [f64; 2]) -> bool {
+    let whole = |b: Beside| b.whole.iter().filter(|w| **w).count();
+    if left.door && !right.door || whole(right) > whole(left) {
+        return true;
+    }
+    if right.door && !left.door || whole(right) < whole(left) {
+        return false;
+    }
+    let to_right = clockwise(facing).offset();
+    let along = f64::from(to_right[0]) * (hit[0] - 0.5) + f64::from(to_right[2]) * (hit[1] - 0.5);
+    along > 0.0
 }
 
 impl Door {
@@ -23,6 +59,7 @@ impl Door {
             upper: info.upper,
             hinge_right: info.hinge_right,
             open: info.open,
+            powered: info.powered,
             visible: info.visible,
         })
     }
@@ -37,6 +74,27 @@ impl Door {
         };
         let o = side.offset();
         [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]]
+    }
+
+    /// `SlidingDoorBlock.isDoorPowered`: `own` signal at either half, or the partner's when it
+    /// stands as this door does.
+    pub fn is_powered(&self, own: bool, partner: Option<&Door>, partners: bool) -> bool {
+        let turned = Door {
+            open: !self.open,
+            ..*self
+        };
+        own || partners && partner.is_some_and(|p| turned.is_double(p))
+    }
+
+    /// Whether the template closed this door, its own signal gone, while Create leaves it open:
+    /// its partner still has one (`neighborChanged` asks `isDoorPowered`).
+    pub fn stays_open(&self, was: &Change, partner: Option<&Door>, partners: bool) -> bool {
+        let lost = was.was_open && was.was_powered && !self.open && !self.powered;
+        let before = Door {
+            open: true,
+            ..*self
+        };
+        lost && before.is_powered(false, partner, partners)
     }
 
     /// The other half's position.
@@ -59,7 +117,7 @@ pub fn survives(upper: bool, on_same_door: bool) -> bool {
     !upper || on_same_door
 }
 
-fn clockwise(d: Dir) -> Dir {
+pub fn clockwise(d: Dir) -> Dir {
     match d {
         Dir::North => Dir::East,
         Dir::East => Dir::South,
@@ -69,7 +127,7 @@ fn clockwise(d: Dir) -> Dir {
     }
 }
 
-fn counter_clockwise(d: Dir) -> Dir {
+pub fn counter_clockwise(d: Dir) -> Dir {
     match d {
         Dir::North => Dir::West,
         Dir::West => Dir::South,
@@ -219,8 +277,61 @@ mod tests {
             upper: false,
             hinge_right,
             open,
+            powered: false,
             visible: !open,
         }
+    }
+
+    #[test]
+    fn a_door_is_hinged_as_every_door() {
+        let none = Beside::default();
+        let door = Beside { door: true, ..none };
+        let wall = Beside {
+            whole: [true; 2],
+            ..none
+        };
+        let step = Beside {
+            whole: [true, false],
+            ..none
+        };
+        // Looking south, the left is east: the side clicked.
+        assert!(!placed_hinge_right(Dir::South, none, none, [0.7, 0.5]));
+        assert!(placed_hinge_right(Dir::South, none, none, [0.3, 0.5]));
+        assert!(placed_hinge_right(Dir::East, none, none, [0.5, 0.7]));
+        assert!(!placed_hinge_right(Dir::East, none, none, [0.5, 0.3]));
+        // The more solid side, and away from another door.
+        for hit in [[0.1, 0.1], [0.9, 0.9]] {
+            assert!(placed_hinge_right(Dir::South, none, wall, hit));
+            assert!(!placed_hinge_right(Dir::South, wall, step, hit));
+            assert!(placed_hinge_right(Dir::South, door, none, hit));
+            assert!(!placed_hinge_right(Dir::South, none, door, hit));
+        }
+    }
+
+    #[test]
+    fn a_double_door_stays_open_while_either_has_a_signal() {
+        let left = door(Dir::North, false, false);
+        let right = door(Dir::North, true, true);
+        let was = Change {
+            pos: [0, 64, 0],
+            was_open: true,
+            was_powered: true,
+        };
+        // The template closed the left one, its signal gone.
+        assert!(left.stays_open(&was, Some(&right), true));
+        assert!(!left.stays_open(&was, Some(&right), false), "no signal");
+        assert!(!left.stays_open(&was, None, true), "a door alone");
+        let by_hand = Change {
+            was_powered: false,
+            ..was
+        };
+        assert!(!left.stays_open(&by_hand, Some(&right), true));
+        // A closed door is powered by its closed partner's signal too.
+        let shut = door(Dir::North, true, false);
+        assert!(left.is_powered(false, Some(&shut), true));
+        assert!(!left.is_powered(false, Some(&shut), false));
+        assert!(left.is_powered(true, None, false));
+        assert!(!left.is_powered(false, Some(&right), true), "already open");
     }
 
     #[test]

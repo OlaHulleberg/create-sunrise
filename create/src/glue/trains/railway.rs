@@ -152,7 +152,6 @@ impl Subsystem for Trains {
         super::cargo::forget();
         assembly::forget();
         super::conductor::forget();
-        super::relocate::forget();
         super::station_screen::forget();
         super::schedule_screen::forget();
         super::station_draw::forget();

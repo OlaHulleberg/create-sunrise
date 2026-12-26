@@ -189,10 +189,12 @@ pub struct Dimension {
     /// whether the cranks tick among them.
     entities_ticking: bool,
     cranks_ticking: bool,
-    /// Sliding doors whose `open` changed (position, open before), for the glue to apply
-    /// Create's rules after the tick; and the lower halves whose panel still slides
-    /// (`SlidingDoorBlockEntity.animation`), the only doors that tick.
-    pub door_changes: Vec<([i32; 3], bool)>,
+    /// Sliding doors whose `open` changed, for the glue to apply Create's rules after the tick;
+    /// the lower halves that came to stand somewhere, to look at redstone then (`deferUpdate`);
+    /// and those whose panel still slides (`SlidingDoorBlockEntity.animation`), the only doors
+    /// that tick.
+    pub door_changes: Vec<crate::door::Change>,
+    pub doors_placed: Vec<[i32; 3]>,
     pub doors: HashMap<[i32; 3], crate::door::Slide>,
     /// Millstones and their state (`MillstoneBlockEntity.timer`, last recipe).
     pub millstones: HashMap<[i32; 3], crate::processing::Millstone>,
@@ -2638,12 +2640,18 @@ impl CreateWorld {
                 .table
                 .get(old)
                 .filter(|(o, _)| *o == b)
-                .map(|(_, o)| o.open);
-            // A door placed closed has nothing to do.
-            if was != Some(n.open) && (was.is_some() || n.open) {
-                self.dims[dim]
-                    .door_changes
-                    .push((pos, was.unwrap_or(false)));
+                .map(|(_, o)| (o.open, o.powered));
+            // `SlidingDoorBlock.onPlace`: its block entity, the lower half's, `deferUpdate`s.
+            if was.is_none() && !n.upper {
+                self.dims[dim].doors_placed.push(pos);
+            }
+            let (was_open, was_powered) = was.unwrap_or_default();
+            if was_open != n.open {
+                self.dims[dim].door_changes.push(crate::door::Change {
+                    pos,
+                    was_open,
+                    was_powered,
+                });
             }
         }
         // `AbstractChuteBlock.onPlace` / `onRemove`: the chute a chute leads into, and the
@@ -15456,9 +15464,17 @@ mod tests {
         w.block_changed(0, [5, 0, 0], 0, 11);
         assert_eq!(
             w.dims[0].door_changes,
-            vec![([0, 0, 0], false), ([5, 0, 0], false)],
-            "opened, and placed open (powered); placed closed, the same state and removal \
-             are not changes"
+            [[0, 0, 0], [5, 0, 0]].map(|pos| crate::door::Change {
+                pos,
+                was_open: false,
+                was_powered: false,
+            }),
+            "opened, and placed open; placed closed, the same state and removal are not changes"
+        );
+        assert_eq!(
+            w.dims[0].doors_placed,
+            [[0, 0, 0], [5, 0, 0]],
+            "each placed door looks at redstone once"
         );
         assert!(w.dims[0].kinetics.is_empty(), "a door is no kinetic block");
     }

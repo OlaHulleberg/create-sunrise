@@ -465,12 +465,12 @@ impl Hooks for Create {
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         glue::equipment::player_logged_out(event.player);
-        glue::logistics::arms::player_logged_out(event.player);
         glue::schematics::player_logged_out(event.player);
         glue::trains::player_logged_out(host, event.player);
         glue::trains::rider_logged_out(host, event.player);
         glue::contraptions::rejoin::logged_out(host, event.player);
         glue::trains::riding::logged_out(host, event.player);
+        glue::clients::left(event.player);
     }
 
     fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {
@@ -558,7 +558,14 @@ impl Hooks for Create {
             state: event.state,
             cancelled: event.cancelled,
         };
-        let flow = until_cancel(|s| s.entity_place(host, &mut placed));
+        let image = glue::items::placing_image();
+        let flow = until_cancel(|s| {
+            if image {
+                s.image_place(host, &mut placed)
+            } else {
+                s.entity_place(host, &mut placed)
+            }
+        });
         event.cancelled = placed.cancelled;
         flow
     }

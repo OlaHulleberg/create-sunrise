@@ -142,7 +142,6 @@ pub(crate) use tracks::signal_state_of;
 
 pub(crate) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {
     changes::players_save(&*host, Some(player));
-    tracks::player_logged_out(player);
     schedule_screen::player_logged_out(player);
 }
 

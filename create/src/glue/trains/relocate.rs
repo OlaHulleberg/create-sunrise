@@ -14,12 +14,10 @@ use crate::glue::clients::PerClient;
 use crate::platform::{PlayerRef, ServerHost, Text};
 use create_engine::network::Place;
 use std::cell::RefCell;
-use std::collections::HashMap;
 
-/// A player's pick: the level, the train, and where the carriage was clicked.
+/// A player's pick: the train, and where the carriage was clicked.
 #[derive(Clone, Copy)]
 struct Pick {
-    dim: usize,
     train: u32,
     origin: [f64; 3],
 }
@@ -28,7 +26,7 @@ struct Pick {
 type Looked = ([i32; 3], [i32; 2]);
 
 thread_local! {
-    static PICKS: RefCell<HashMap<u128, Pick>> = RefCell::new(HashMap::new());
+    static PICKS: PerClient<Pick> = PerClient::default();
     /// What each picking player was last sent: the track looked at (and the way), or none.
     static SENT: PerClient<Option<Looked>> = PerClient::default();
     /// The track block each player's crosshair is on, as their client says (`H`).
@@ -41,12 +39,6 @@ thread_local! {
 
 /// The preview's channel, server to client: none (empty), or whether it fits and the points.
 pub const CHANNEL: &str = "create:train_relocation";
-
-pub fn forget() {
-    PICKS.with_borrow_mut(HashMap::clear);
-    SENT.with(PerClient::clear);
-    HOVERS.with(PerClient::clear);
-}
 
 pub fn client_reset() {
     PREVIEW.with_borrow_mut(|p| *p = None);
@@ -94,7 +86,7 @@ pub fn client_message(player: PlayerRef, data: &[u8]) {
         .collect();
     HOVERS.with(|h| match ints[..] {
         [x, y, z] => h.set(player, [x, y, z]),
-        _ => h.remove(player.uuid()),
+        _ => drop(h.remove(player.uuid())),
     });
 }
 
@@ -102,20 +94,11 @@ pub fn client_message(player: PlayerRef, data: &[u8]) {
 /// where the picked train's wheels would go on it, sent when what they look at changes. A pick
 /// given up stops the preview.
 pub fn preview(lv: &mut ServerLevel<'_>) {
-    let picks: Vec<(u128, Pick)> = PICKS.with_borrow(|p| p.iter().map(|(k, v)| (*k, *v)).collect());
-    let mut gone = SENT.with(PerClient::players);
-    gone.retain(|k| !picks.iter().any(|(p, _)| p == k));
-    for uuid in gone {
-        SENT.with(|s| s.remove(uuid));
-        if let Some(player) = lv.host.player(uuid) {
-            crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
-        }
-    }
-    for (uuid, pick) in picks {
-        if pick.dim != lv.dim {
-            continue;
-        }
-        let Some(player) = lv.host.player(uuid) else {
+    for player in lv.players() {
+        let Some(pick) = PICKS.with(|p| p.get(player)) else {
+            if SENT.with(|s| s.remove(player.uuid())).is_some() {
+                crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
+            }
             continue;
         };
         let host = &*lv.host;
@@ -255,13 +238,7 @@ fn say(
 /// `carriageWrenched`: the wrench's click on train `train` at `origin`. A moving train can't be
 /// picked (`train.cannot_relocate_moving`: Create looks at its carriage's movement, and a
 /// derailed train stands where it is, whatever speed its crash left it).
-pub fn wrenched(
-    host: &mut dyn ServerHost,
-    dim: usize,
-    player: PlayerRef,
-    train: u32,
-    origin: [f64; 3],
-) {
+pub fn wrenched(host: &mut dyn ServerHost, player: PlayerRef, train: u32, origin: [f64; 3]) {
     let found = with_world(|w| {
         w.railway
             .trains
@@ -283,28 +260,28 @@ pub fn wrenched(
         );
         return;
     }
-    PICKS.with_borrow_mut(|p| p.insert(player.uuid(), Pick { dim, train, origin }));
+    PICKS.with(|p| p.set(player, Pick { train, origin }));
     let name = super::status::train_name(&name);
     say(host, player, "create.train.relocate", vec![name], None);
 }
 
 /// Whether `player` has a train picked.
 pub fn picking(player: PlayerRef) -> bool {
-    PICKS.with_borrow(|p| p.contains_key(&player.uuid()))
+    PICKS.with(|p| p.get(player)).is_some()
 }
 
 /// The wrench's click on track `pos` with a train picked (`onClicked`, `TrainRelocationPacket`):
 /// sneaking gives up; too far from the pick is refused; else the train goes there if it fits.
 /// True when the click was the relocator's.
 pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
-    let Some(pick) = PICKS.with_borrow(|p| p.get(&player.uuid()).copied()) else {
+    let Some(pick) = PICKS.with(|p| p.get(player)) else {
         return false;
     };
     let host = &mut *lv.host;
     let wrench = crate::glue::items::held(&*host, player, crate::platform::Hand::Main)
         .is_some_and(|s| crate::glue::items::is_wrench_stack(&*host, Some(&s)));
-    if crate::glue::items::sneaking(&*host, player) || !wrench || pick.dim != lv.dim {
-        PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
+    if crate::glue::items::sneaking(&*host, player) || !wrench {
+        PICKS.with(|p| p.remove(player.uuid()));
         say(
             host,
             player,
@@ -352,7 +329,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     .flatten();
     match moved {
         Some(true) => {
-            PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
+            PICKS.with(|p| p.remove(player.uuid()));
             super::actors::relocated(pick.train);
             super::railway_data::mark_unsaved();
             say(
@@ -374,7 +351,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
             );
         }
         None => {
-            PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
+            PICKS.with(|p| p.remove(player.uuid()));
         }
     }
     true
@@ -390,11 +367,11 @@ mod tests {
     fn a_client_that_started_over_is_told_its_preview_again() {
         crate::glue::clients::tests::told_again(CHANNEL, |s, p| {
             let pick = Pick {
-                dim: 0,
                 train: 1,
                 origin: [0.0; 3],
             };
-            PICKS.with_borrow_mut(|picks| picks.insert(p.uuid(), pick));
+            PICKS.with(|picks| picks.set(p, pick));
+            s.online = vec![1, 2];
             preview(&mut s.level());
         });
     }

@@ -46,8 +46,6 @@ type Standing = ([i32; 3], u32);
 
 thread_local! {
     static PORTS: RefCell<HashMap<At, Vec<StationPort>>> = RefCell::new(HashMap::new());
-    /// Each player's chosen station (`activePackageTarget`), by level.
-    static CHOSEN: RefCell<HashMap<u128, At>> = RefCell::new(HashMap::new());
     /// Each train's station last tick and the ticks since its last transfer.
     static AT: RefCell<HashMap<(usize, u32), Standing>> = RefCell::new(HashMap::new());
     /// The postboxes traded with in this tick, until their level's own tick shows it.
@@ -64,29 +62,16 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 pub(super) fn reset() {
     PORTS.with_borrow_mut(HashMap::clear);
-    CHOSEN.with_borrow_mut(HashMap::clear);
     AT.with_borrow_mut(HashMap::clear);
     TRADED.with_borrow_mut(Vec::clear);
     LOADED.set(false);
     DIRTY.set(false);
 }
 
-/// `onUse` on the server: `player` chose the station at `station`.
-pub(super) fn choose(player: PlayerRef, dim: usize, station: [i32; 3]) {
-    CHOSEN.with_borrow_mut(|c| c.insert(player.uuid(), (dim, station)));
-}
-
-/// `flushSettings` for a postbox placed at `pos` by `player`: joined to the station chosen when
-/// it is in reach (`validateDiff` for a postbox: within `packagePortRange` of the placed block's
-/// bottom centre), else why not. False when no station was chosen.
-pub(super) fn placed(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
-    let Some(station) = CHOSEN.with_borrow_mut(|c| c.remove(&player.uuid())) else {
-        return false;
-    };
-    if station.0 != lv.dim {
-        return false;
-    }
-    let s = station.1;
+/// `flushSettings` for a postbox placed at `pos` by `player`, who chose station `s`: joined to
+/// it when it is in reach (`validateDiff` for a postbox: within `packagePortRange` of the placed
+/// block's bottom centre), else why not.
+pub(super) fn placed(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], s: [i32; 3]) {
     let source = [
         f64::from(pos[0]) + 0.5,
         f64::from(pos[1]),
@@ -102,7 +87,7 @@ pub(super) fn placed(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
             crate::platform::Text::translate("create.package_port.too_far", Vec::new())
                 .with_style(style),
         );
-        return true;
+        return;
     }
     let dim = lv.dim;
     with(dim, |pk| {
@@ -112,7 +97,6 @@ pub(super) fn placed(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     });
     super::mark_unsaved(dim, &[pos]);
     attach(dim, pos);
-    true
 }
 
 /// `StationBlockEntity.attachPackagePort` for the postbox at `pos` (loaded, with a station): a
