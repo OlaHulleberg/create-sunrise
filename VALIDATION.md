@@ -9,6 +9,22 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Release 6.0.11-0.2.11, played before the tag, on Dev `814d486`
+
+Built as released but for the version number. Building in creative, playing in survival with 20 health; single player and a dedicated server with a joined client.
+
+- **Updating**: worlds of 0.2.10 and 0.2.9 with 2,653 Create blocks of 118 kinds, and railways and structures saved while moving or
+  digging: no block, speed, fluid or stored item lost, through restarts, a kill and back to 0.2.10 once.
+- **Item frames on schematic tables** fell off in the first cut (37 of 37) and stay with #1505 (37 of 37, both modes).
+- **Mobs that sat on a moving structure in 0.2.10** can fall off as the world is opened (turning arm on a server 5 of 5, gantry 3 of 3), as
+  0.2.10 saved no seat for them. In the notes as a warning.
+- **After a kill** carts, trains, a gantry and an hour hand can lose or double items about as in 0.2.10 (#1449, #1425).
+- **Running crushing wheels** break minecarts and can destroy what they carry (Create's rule by its code). In the notes.
+- A server with two clients for ten minutes: ticks, memory and log warnings as with 0.2.10. Seated trips to the Nether and back: 12 of 12 in
+  single player, 8 of 8 on the server.
+
+Not played: the derailed look, a full postbox, belts' items on structures, boats on trains, other mods' machines beside a cannon.
+
 ## Addon schedule instructions (the review of #1501), in game on Dev `814d486`
 
 Survival, 20 health, no effects, two throwaway addons (not committed). "Before" is #1501 as merged.
