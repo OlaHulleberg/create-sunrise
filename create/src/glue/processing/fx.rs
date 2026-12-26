@@ -50,6 +50,40 @@ pub(super) fn register(r: &mut dyn Registrar) {
         soul: r.particle_key("minecraft:soul"),
     });
     crate::glue::states::block_part(r, Block::LitBlazeBurner, LitFlame);
+    crate::glue::states::block_part(r, Block::BlazeBurner, Crackle);
+}
+
+/// A campfire's crackle in the middle of the block at `pos`, heard by this client alone.
+fn crackle(host: &mut dyn ClientHost, pos: [i32; 3], (volume, pitch): (f32, f32)) {
+    let sound = crate::platform::SoundPlay::at(
+        "minecraft:block.campfire.crackle",
+        crate::platform::SoundSource::Blocks,
+        pos.map(|c| f64::from(c as f32 + 0.5)),
+    )
+    .with_volume(volume)
+    .with_pitch(pitch);
+    host.play_local_sound(&sound, 0);
+}
+
+/// `BlazeBurnerBlock.animateTick`: a burner with a blaze in it crackles now and then.
+struct Crackle;
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Crackle {
+    fn animate_tick(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::AnimateTickEvent<'_>,
+    ) {
+        let heat = crate::glue::client_state(&*host, event.state).and_then(|(_, i)| i.heat);
+        let lit = heat.is_some_and(|h| h >= create_engine::fan::Heat::Smouldering);
+        let r = &mut *event.random;
+        if r.next_int_bound(10) != 0 || !lit {
+            return;
+        }
+        let tone = fx::burner_crackle(r.next_float(), r.next_float());
+        crackle(host, [event.pos.x, event.pos.y, event.pos.z], tone);
+    }
 }
 
 /// `LitBlazeBurnerBlock.animateTick`: a burner lit with flint and steel smokes, crackles
@@ -77,16 +111,8 @@ impl crate::platform::BlockPart for LitFlame {
             fx::lit_burner_smoke(pos, x, y, z),
         );
         if r.next_int_bound(10) == 0 {
-            let (volume, pitch) = fx::lit_burner_crackle(r.next_float(), r.next_float());
-            let at = pos.map(|c| f64::from(c as f32 + 0.5));
-            let sound = crate::platform::SoundPlay::at(
-                "minecraft:block.campfire.crackle",
-                crate::platform::SoundSource::Blocks,
-                at,
-            )
-            .with_volume(volume)
-            .with_pitch(pitch);
-            host.play_local_sound(&sound, 0);
+            let tone = fx::lit_burner_crackle(r.next_float(), r.next_float());
+            crackle(host, pos, tone);
         }
         let soul = crate::glue::client_state(&*host, event.state).is_some_and(|(_, i)| i.soul);
         if soul {

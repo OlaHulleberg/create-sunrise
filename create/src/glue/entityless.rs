@@ -78,7 +78,7 @@ fn give_missing(lv: &mut ServerLevel<'_>, chunk: [i32; 2], blocks: Vec<([i32; 3]
 }
 
 /// Writes the `block` at `pos` again. Whether it has a block entity now.
-fn give(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) -> bool {
+pub(super) fn give(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) -> bool {
     let (Some(state), Some(air)) = (lv.block_state(pos), lv.host.block_state_id("minecraft:air"))
     else {
         return false;

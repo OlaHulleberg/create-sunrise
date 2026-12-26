@@ -29,6 +29,7 @@ pub(crate) mod addon_recipes;
 mod air;
 mod application;
 pub(crate) mod assembly_steps;
+pub(crate) mod automation;
 pub(crate) mod basin;
 pub(crate) mod burner_draw;
 mod carried;
@@ -524,6 +525,7 @@ impl Subsystem for Processing {
         crusher::world_opened(&*host);
     }
 
+    /// A bottle that breaks near a burner ([`basin::splash`]), and
     /// `BlazeBurnerHandler.thrownEggsGetEatenByBurner`: an egg thrown at a lit blaze burner is
     /// eaten, feeding it 80 ticks of normal fuel (unless it burns special fuel or is creative),
     /// its block's heat updated and the burner munching.
@@ -532,7 +534,19 @@ impl Subsystem for Processing {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::ProjectileImpactEvent<'_>,
     ) -> crate::platform::Flow {
-        if event.kind != "minecraft:egg" || event.cancelled || event.entity.is_some() {
+        if event.cancelled || event.entity.is_some() {
+            return crate::platform::Flow::Continue;
+        }
+        if matches!(
+            event.kind,
+            "minecraft:splash_potion" | "minecraft:lingering_potion"
+        ) {
+            if let Some(mut lv) = ServerLevel::new(host, event.dimension) {
+                basin::splash(&mut lv, event.projectile, event.block, event.face);
+            }
+            return crate::platform::Flow::Continue;
+        }
+        if event.kind != "minecraft:egg" {
             return crate::platform::Flow::Continue;
         }
         let pos = event.block;
@@ -635,6 +649,7 @@ impl Subsystem for Processing {
     fn world_closed(&self) {
         fan::forget_air_source_checks();
         recipes::clear();
+        automation::forget_told();
         stacks::clear_items();
         crusher::clear();
         crusher::clear_heard();
@@ -725,6 +740,7 @@ impl Subsystem for Processing {
     fn tags_updated(&self, cx: &dyn crate::platform::ReloadContext) {
         stacks::publish_items(cx);
         recipes::publish(cx);
+        automation::forget_told();
         basin::recipes_changed();
     }
 
@@ -768,6 +784,20 @@ impl Subsystem for Processing {
         persist::load_entity(lv.dim, pos, block, tag);
     }
 
+    fn load_saved(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: create_engine::Block,
+        tag: &Compound,
+    ) {
+        if block == Block::BlazeBurner {
+            persist::load_burner(lv.dim, pos, tag);
+        } else {
+            self.load_entity(lv, pos, block, tag);
+        }
+    }
+
     fn read_leaving(&self, dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
         if matches!(
             block,
@@ -809,6 +839,7 @@ impl Subsystem for Processing {
     /// themselves work at their own turns in logistics' block-entity walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         THROWN.with_borrow_mut(Vec::clear);
+        automation::tell_level(lv);
         persist::save_left_cuts(&*lv.host);
         drop_left(lv);
         with_world(|w| {
@@ -880,6 +911,7 @@ impl Subsystem for Processing {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        automation::tell(host, &[player]);
         self.player_entered_level(host, player);
     }
 
@@ -904,6 +936,10 @@ impl Subsystem for Processing {
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+        if channel == automation::CHANNEL {
+            automation::from_server(data);
+            return true;
+        }
         if channel == air::CHANNEL {
             air::from_server(data);
             return true;
@@ -951,6 +987,7 @@ impl Subsystem for Processing {
 
     fn client_reset(&self) {
         air::reset();
+        automation::client_reset();
         crusher_client::reset();
         fx::reset();
         client::reset();

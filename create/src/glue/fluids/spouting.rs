@@ -1,8 +1,11 @@
 use crate::api::spouting::{Behaviour, Fill, ItemFillFn};
 use crate::glue::addon_calls::Role;
 use crate::glue::redstone::analog_touched;
-use crate::glue::server::ServerLevel;
+use crate::glue::server::{ServerLevel, update_all};
+use crate::glue::trains::default_state;
 use crate::glue::world::with_world;
+use crate::platform::{BlockState, HostBlockStates};
+use create_engine::spout::{BlockFill, CREATE_PROCESS, block_fill};
 use create_engine::tank::Fluid;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -161,6 +164,9 @@ fn run_target(
     let key = state.block();
     let block = key.id(&*lv.host);
     let basin = block == Some("create:basin");
+    if pending == Some(CREATE_PROCESS) {
+        return create_fill(lv, target, state, fluid, available, false);
+    }
     let entries = if basin { basin_entries() } else { Vec::new() };
     let registered = if basin {
         None
@@ -168,7 +174,8 @@ fn run_target(
         target_of(lv, target, block)
     };
     if entries.is_empty() && registered.is_none() {
-        return None;
+        let idle = pending.is_none();
+        return idle.then(|| create_fill(lv, target, state, fluid, available, true))?;
     }
     let fill = Fill {
         level: lv.level,
@@ -206,9 +213,14 @@ fn run_target(
         return None;
     }
     let amount = if pending.is_none() {
-        role(entity).call(id.as_str(), "fill", || {
+        let amount = role(entity).call(id.as_str(), "fill", || {
             (behaviour.fill)(lv.host, &fill, true)
-        })
+        });
+        if amount.unwrap_or(0) == 0 {
+            // It leaves the fluid: Create's own behaviour for the block, if any.
+            return create_fill(lv, target, state, fluid, available, true);
+        }
+        amount
     } else {
         role(entity).commit(lv.host, id.as_str(), "fill", |host| {
             (behaviour.fill)(host, &fill, false)
@@ -217,12 +229,38 @@ fn run_target(
     Some((generation, amount))
 }
 
+/// Create's own behaviour for the block at `target` (`AllBlockSpoutingBehaviours`): what it takes
+/// of the fluid, and, unless this only asks, the block it is then. It is asked anew as the cycle
+/// commits, so a block put there meanwhile isn't turned to mud, where Java commits the behaviour
+/// the cycle began with.
+fn create_fill(
+    lv: &mut ServerLevel<'_>,
+    target: [i32; 3],
+    state: BlockState,
+    fluid: Fluid,
+    available: u32,
+    simulate: bool,
+) -> Option<(u64, u32)> {
+    let block = state.block().id(&*lv.host)?;
+    let value = |property: &str| lv.property(target, property)?.parse().ok();
+    let (amount, fill) = block_fill(block, value, fluid.id(), available)?;
+    if !simulate {
+        let next = match fill {
+            BlockFill::Becomes(block) => default_state(&*lv.host, block),
+            BlockFill::Step(property, to) => {
+                let states = lv.host.block_states();
+                state.with(&states, property, &to.to_string()).ok()
+            }
+        }?;
+        if !lv.set_state(target, next, update_all()) {
+            return None;
+        }
+    }
+    Some((CREATE_PROCESS, amount))
+}
+
 pub(crate) fn tick(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    if GENERATION.load(Ordering::Acquire) == 0 {
-        with_world(|world| world.tick_spout(dim, pos));
-        return;
-    }
     let request = with_world(|world| {
         let spout = world.dims[dim].spouts.get(&pos)?;
         if spout.processing >= 0 {
@@ -332,15 +370,15 @@ mod tests {
                         with_world(|world| world.dims[0].spouts[&pos].processing),
                         Some(-1)
                     );
-                    // Third tick answers 100 -> starts cycle (processing == 20).
+                    // Third tick answers 100 -> starts cycle, this tick its first.
                     assert_eq!(advance(&mut server, 1), 500);
                     assert_eq!(
                         with_world(|world| world.dims[0].spouts[&pos].processing),
-                        Some(20)
+                        Some(19)
                     );
-                    // 14 ticks later: still not committed (processing == 6).
-                    assert_eq!(advance(&mut server, 14), 500);
-                    // 15th tick after start: commits 100 mB (500 -> 400) and updates comparator.
+                    // 13 ticks later: still not committed (processing == 6).
+                    assert_eq!(advance(&mut server, 13), 500);
+                    // 14th tick after start: commits 100 mB (500 -> 400) and updates comparator.
                     assert_eq!(advance(&mut server, 1), 400);
                     assert!(
                         with_world(|world| world.dims[0].analog_checks.contains(&pos)).unwrap(),
@@ -372,7 +410,7 @@ mod tests {
                     assert_eq!(advance(&mut server, 1), 400);
                     assert_eq!(
                         with_world(|world| world.dims[0].spouts[&pos].processing),
-                        Some(20)
+                        Some(19)
                     );
                     register_block(
                         "test:other",
@@ -385,7 +423,7 @@ mod tests {
                     )
                     .unwrap();
                     // Run out the entire cycle: neither old nor new commit runs.
-                    assert_eq!(advance(&mut server, 21), 400);
+                    assert_eq!(advance(&mut server, 20), 400);
                     assert_eq!(STALE_COMMITS.load(Ordering::Relaxed), 0);
 
                     // Commit answering 0 drains nothing and does not update the comparator.
@@ -395,7 +433,7 @@ mod tests {
                         Behaviour::new(|_, _, simulate| if simulate { 150 } else { 0 }),
                     )
                     .unwrap();
-                    assert_eq!(advance(&mut server, 1 + 15), 400);
+                    assert_eq!(advance(&mut server, 1 + 14), 400);
                     assert!(
                         !with_world(|world| world.dims[0].analog_checks.contains(&pos)).unwrap(),
                         "a zero-drain commit does not update the comparator"
@@ -403,7 +441,7 @@ mod tests {
                     // Finish cycle, then commit a partial 150 mB fill (400 -> 250).
                     assert_eq!(advance(&mut server, 6), 400);
                     register_block("test:other", Behaviour::new(|_, _, _| 150)).unwrap();
-                    assert_eq!(advance(&mut server, 1 + 15), 250);
+                    assert_eq!(advance(&mut server, 1 + 14), 250);
                 });
             },
         );
@@ -802,8 +840,8 @@ mod tests {
                     });
                     // Tick 1: simulates water_only (0), then lava_only (500), starting a cycle.
                     tick(&mut s.level(), spout);
-                    // Tick 15 more times to reach commit at processing == 5.
-                    for _ in 0..15 {
+                    // Tick 14 more times to reach commit at processing == 5.
+                    for _ in 0..14 {
                         tick(&mut s.level(), spout);
                     }
                     assert_eq!(FIRST_COMMITS.load(Ordering::Relaxed), 0);
@@ -816,7 +854,7 @@ mod tests {
                     tick(&mut s.level(), spout);
                     register_basin_behaviour("mymod:lava_basin", Behaviour::new(lava_replaced))
                         .unwrap();
-                    for _ in 0..15 {
+                    for _ in 0..14 {
                         tick(&mut s.level(), spout);
                     }
                     assert_eq!(SECOND_COMMITS.load(Ordering::Relaxed), 500);
@@ -825,7 +863,7 @@ mod tests {
                     assert_eq!(remaining, Some((Fluid::Lava, 500)));
 
                     tick(&mut s.level(), spout);
-                    for _ in 0..15 {
+                    for _ in 0..14 {
                         tick(&mut s.level(), spout);
                     }
                     assert_eq!(REPLACED_COMMITS.load(Ordering::Relaxed), 500);
@@ -894,9 +932,9 @@ mod tests {
                         w.dims[0].spouts.entry(spout).or_default().fluid =
                             Some((Fluid::Water, 1000));
                     });
-                    // One whole cycle: the start, 15 ticks to the commit and 6 to idle again.
+                    // One whole cycle: the start, 14 ticks to the commit and 6 to idle again.
                     let cycle = |s: &mut TestServer| {
-                        for _ in 0..22 {
+                        for _ in 0..21 {
                             tick(&mut s.level(), spout);
                         }
                         assert_eq!(
@@ -947,6 +985,97 @@ mod tests {
     }
 
     #[test]
+    fn a_spout_fills_create_s_own_targets_after_an_addon_leaves_them() {
+        isolated_assembly(
+            "glue::fluids::spouting::tests::a_spout_fills_create_s_own_targets_after_an_addon_leaves_them",
+            || {
+                let states = [
+                    ("create:spout", 0),
+                    ("minecraft:dirt", 0),
+                    ("minecraft:mud", 0),
+                    ("minecraft:stone", 0),
+                    ("minecraft:cauldron", 0),
+                    ("minecraft:water_cauldron[level=1]", 0),
+                    ("minecraft:water_cauldron[level=2]", 1),
+                    ("minecraft:water_cauldron[level=3]", 2),
+                    ("minecraft:lava_cauldron", 0),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    for id in [
+                        "dirt",
+                        "mud",
+                        "stone",
+                        "cauldron",
+                        "water_cauldron",
+                        "lava_cauldron",
+                    ] {
+                        r.block_key(&format!("minecraft:{id}"));
+                    }
+                });
+                let (spout, target) = ([0, 66, 0], [0, 64, 0]);
+                s.place(spout, "create:spout");
+                with_test_world(world, || {
+                    let hold = |fluid| {
+                        with_world(|w| {
+                            w.dims[0].spouts.entry(spout).or_default().fluid = fluid;
+                        });
+                    };
+                    let run = |s: &mut TestServer, turns| {
+                        for _ in 0..turns {
+                            tick(&mut s.level(), spout);
+                        }
+                        let left = with_world(|w| w.dims[0].spouts[&spout].fluid)
+                            .flatten()
+                            .map_or(0, |(_, n)| n);
+                        let state = s.level().block_state(target).unwrap();
+                        (left, state)
+                    };
+                    // A full cycle turns the dirt to mud, and mud takes no more.
+                    hold(Some((Fluid::Water, 600)));
+                    s.place(target, "minecraft:dirt");
+                    assert_eq!(run(&mut s, 14), (600, s.state("minecraft:dirt")));
+                    assert_eq!(run(&mut s, 1), (350, s.state("minecraft:mud")));
+                    assert_eq!(run(&mut s, 50), (350, s.state("minecraft:mud")));
+                    // The block goes while the spout pours: nothing is turned to mud or drained.
+                    s.place(target, "minecraft:dirt");
+                    run(&mut s, 5);
+                    s.place(target, "minecraft:stone");
+                    assert_eq!(run(&mut s, 50), (350, s.state("minecraft:stone")));
+                    // A cauldron fills level by level and is then full.
+                    hold(Some((Fluid::Water, 1000)));
+                    s.place(target, "minecraft:cauldron");
+                    let level = |s: &TestServer, n| {
+                        s.state(&format!("minecraft:water_cauldron[level={n}]"))
+                    };
+                    assert_eq!(run(&mut s, 21), (750, level(&s, 1)));
+                    assert_eq!(run(&mut s, 21), (500, level(&s, 2)));
+                    assert_eq!(run(&mut s, 200), (250, level(&s, 3)));
+                    // Lava only as a whole bucket.
+                    s.place(target, "minecraft:cauldron");
+                    hold(Some((Fluid::Lava, 999)));
+                    assert_eq!(run(&mut s, 50), (999, s.state("minecraft:cauldron")));
+                    hold(Some((Fluid::Lava, 1000)));
+                    assert_eq!(run(&mut s, 50), (0, s.state("minecraft:lava_cauldron")));
+                    // An addon's behaviour for the block goes first; where it takes nothing,
+                    // Create's stands.
+                    register_block(
+                        "minecraft:cauldron",
+                        Behaviour::new(|_, fill, _| {
+                            u32::from(fill.fluid == "minecraft:water") * 40
+                        }),
+                    )
+                    .unwrap();
+                    s.place(target, "minecraft:cauldron");
+                    hold(Some((Fluid::Water, 1000)));
+                    assert_eq!(run(&mut s, 21), (960, s.state("minecraft:cauldron")));
+                    hold(Some((Fluid::Lava, 1000)));
+                    assert_eq!(run(&mut s, 21), (0, s.state("minecraft:lava_cauldron")));
+                });
+            },
+        );
+    }
+
+    #[test]
     fn a_panicking_fill_drains_nothing_and_is_not_asked_again() {
         use crate::api::spouting::register_basin_behaviour;
         isolated_assembly(
@@ -986,7 +1115,7 @@ mod tests {
                 register_block("test:other", Behaviour::new(|_, _, _| 100)).unwrap();
                 with_test_world(world, || {
                     let left = |server: &mut TestServer| {
-                        for _ in 0..22 {
+                        for _ in 0..21 {
                             tick(&mut server.level(), pos);
                         }
                         let spout = with_world(|w| w.dims[0].spouts[&pos]).unwrap();

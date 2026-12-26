@@ -1200,24 +1200,9 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
             Some(by_facing(&CRANK)),
             own(&[("facing", facing), ("waterlogged", bools)]),
         ),
-        // BeltTunnelBlock (andesite): its own `axis` (HORIZONTAL_AXIS) and shape. Content shapes select by one
-        // property, so every state takes the cross's boxes (BeltTunnelShapes, all four sides
-        // open: a closed side's lower wall is missing).
+        // BeltTunnelBlock (andesite): its own `axis` (HORIZONTAL_AXIS) and shape, which its walls
+        // follow (`BeltTunnelShapes.getShape`).
         "andesite_tunnel" | "brass_tunnel" => {
-            let boxes: Vec<Value> = [
-                [2., -5., 2., 14., 16., 14.],
-                [0., -5., 0., 2., 16., 2.],
-                [14., -5., 0., 16., 16., 2.],
-                [0., -5., 14., 2., 16., 16.],
-                [14., -5., 14., 16., 16., 16.],
-                [2., 10., 0., 14., 16., 2.],
-                [2., 10., 14., 14., 16., 16.],
-                [0., 10., 2., 2., 16., 14.],
-                [14., 10., 2., 16., 16., 14.],
-            ]
-            .iter()
-            .map(|b: &Px| json!(b.map(|v| v / 16.0)))
-            .collect();
             (
                 // BrassTunnelBlock: brass's properties (gold), andesite's for the other.
                 if b.name == "brass_tunnel" {
@@ -1225,8 +1210,7 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
                 } else {
                     "minecraft:polished_andesite"
                 },
-                Some(json!({ "property": "axis", "values": {
-                    "x": boxes, "z": boxes } })),
+                Some(crate::shapes::belt_tunnel()),
                 own(&[
                     ("axis", &["x", "z"]),
                     (

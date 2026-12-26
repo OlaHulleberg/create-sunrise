@@ -207,6 +207,12 @@ pub fn carrier(dim: usize, owner: Owner) -> Option<EntityRef> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.entity))
 }
 
+/// The boxes structure `owner` in level `dim` has now (its blocks' collision shapes), a block's own
+/// offset off its centre and shifted (`Shape::shift`).
+pub fn shape(dim: usize, owner: Owner) -> Option<Arc<Shape>> {
+    PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.shape.clone()))
+}
+
 /// Where structure `owner` in level `dim` stands, as placed last in a level tick.
 pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.pose))

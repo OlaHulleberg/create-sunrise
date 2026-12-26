@@ -17,6 +17,32 @@ pub fn overlaps(a: &Aabb, b: &Aabb) -> bool {
     (0..3).all(|i| a[i] < b[i + 3] && a[i + 3] > b[i])
 }
 
+/// Whether the box `centre`, `half` along the three unit `axes`, overlaps one of `boxes`: a body
+/// in the world as a turned structure's own frame has it. Touching faces are apart.
+pub fn meets(boxes: &[Aabb], centre: [f64; 3], half: [f64; 3], axes: [[f64; 3]; 3]) -> bool {
+    const OWN: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let mut split: Vec<[f64; 3]> = OWN.into_iter().chain(axes).collect();
+    split.extend(OWN.iter().flat_map(|a| axes.map(|b| cross(*a, b))));
+    // Edges that run the same way give no axis.
+    split.retain(|n| dot(*n, *n) > 1e-9);
+    boxes.iter().any(|b| {
+        let off = [0, 1, 2].map(|i| centre[i] - (b[i] + b[i + 3]) / 2.0);
+        split.iter().all(|&n| {
+            let own: f64 = (0..3).map(|i| (b[i + 3] - b[i]) / 2.0 * n[i].abs()).sum();
+            let body: f64 = (0..3).map(|i| half[i] * dot(axes[i], n).abs()).sum();
+            dot(off, n).abs() < own + body - 1e-9
+        })
+    })
+}
+
 /// Where a structure stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -471,6 +497,24 @@ mod tests {
         let beside = [7.5, 152.875, 6.2, 8.1, 154.675, 6.8];
         assert_eq!(placed_rider(&boxes, frame, beside, &placed), None);
         assert_eq!(placed_rider(&boxes, frame, body(153.5), &placed), None);
+    }
+
+    #[test]
+    fn a_body_meets_a_turned_structure_s_boxes_and_not_the_corners_beside_them() {
+        // A slab's lower half, the structure turned an eighth about up.
+        let slab = [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]];
+        let (s, c) = 45f64.to_radians().sin_cos();
+        let axes = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
+        let half = [0.3, 0.9, 0.3];
+        assert!(meets(&slab, [0.5, 0.6, 0.5], half, axes));
+        assert!(!meets(&slab, [0.5, 1.4, 0.5], half, axes), "stands on it");
+        // The body's corner reaches 0.42 along the slab's sides, not its box's 0.6 at the corner.
+        assert!(meets(&slab, [1.4, 0.6, 0.5], half, axes));
+        assert!(!meets(&slab, [1.43, 0.6, 0.5], half, axes));
+        assert!(!meets(&slab, [1.25, 0.6, 1.25], half, axes));
+        let straight = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(meets(&slab, [1.25, 0.6, 1.25], half, straight));
+        assert!(!meets(&slab, [1.3, 0.6, 0.5], half, straight), "touching");
     }
 
     #[test]

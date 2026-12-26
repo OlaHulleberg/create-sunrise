@@ -12,12 +12,14 @@ use crate::glue::contraptions::{actors, colliders, contacts, footing, rejoin};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use create_engine::actors::{Carried, Context, Kind};
+use create_engine::collider;
 use create_engine::train_controls::Frame;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// A carriage's pivot last tick and the entities its blocks met then.
-type Touching = ([f64; 3], Vec<u32>, Vec<u32>);
+/// A carriage's pivot last tick, the entities its blocks met then, and those near it that stood on
+/// the ground then with whether they rode the train.
+type Touching = ([f64; 3], Vec<u32>, HashMap<u32, bool>);
 
 thread_local! {
     /// Each carriage's actors (`MovementContext`s), by level, train and carriage.
@@ -97,7 +99,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         m.retain(|k, _| k.0 != dim || poses.iter().any(|(t, c, _)| (*t, *c) == (k.1, k.2)));
     });
     for (train, car, frame) in &poses {
-        run_over(lv, *train, *car, frame);
+        let shape = colliders::shape(dim, colliders::Owner::Carriage(*train, *car));
+        run_over(lv, *train, *car, frame, &shape.unwrap_or_default());
     }
     if poses.is_empty() {
         return;
@@ -337,7 +340,8 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32, cars: &mut [Vec<([i32;
     }
 }
 
-/// `ContraptionCollider.handleDamageFromTrain` for carriage `car` of `train`, posed `frame`:
+/// `ContraptionCollider.handleDamageFromTrain` for carriage `car` of `train`, posed `frame`, its
+/// blocks' collision shapes joined in `shape`:
 /// an entity on the ground the carriage's blocks newly meet while it moves faster than 0.35
 /// blocks a tick (and faster than the entity, by as much) is hurt by 16 times that difference
 /// (twice for a monster; not a creative or spectating player), with a critical hit's sound, and
@@ -347,16 +351,24 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32, cars: &mut [Vec<([i32;
 /// they stand on the level's ground ([`footing::rides`]), or as long as their client has them on it
 /// ([`rejoin::says_on`]). So is a rider taken across a portal, who
 /// waits on the track for their seat ([`super::riding::crosses`]).
-fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
+fn run_over(
+    lv: &mut ServerLevel<'_>,
+    train: u32,
+    car: usize,
+    frame: &Frame,
+    shape: &contacts::Shape,
+) {
     let dim = lv.dim;
     let key = (dim, train, car);
-    let (last, touching, grounded) =
-        LAST.with_borrow(|m| m.get(&key).cloned())
-            .unwrap_or((frame.pivot, Vec::new(), Vec::new()));
+    let (last, touching, grounded) = LAST.with_borrow(|m| m.get(&key).cloned()).unwrap_or((
+        frame.pivot,
+        Vec::new(),
+        HashMap::new(),
+    ));
     let motion: [f64; 3] = std::array::from_fn(|i| frame.pivot[i] - last[i]);
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
     let mut now_touching = Vec::new();
-    let mut now_grounded = Vec::new();
+    let mut now_grounded = HashMap::new();
     if speed > 0.35 {
         let (blocks, cars, name) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
@@ -394,6 +406,14 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 .unwrap_or_default()
         };
         let drivers = super::controls::drivers(train);
+        // The world's axes as the carriage has them.
+        let middle = frame.to_local(frame.pivot);
+        let axes = [0, 1, 2].map(|axis| {
+            let mut to = frame.pivot;
+            to[axis] += 1.0;
+            let to = frame.to_local(to);
+            [0, 1, 2].map(|i| to[i] - middle[i])
+        });
         for e in found {
             let host: &dyn crate::platform::Host = &*lv.host;
             if lv.host.item_entity(e).is_some() || lv.host.living(e).is_none() {
@@ -406,27 +426,25 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             let Some([emin, emax]) = e.bounding_box(host) else {
                 continue;
             };
-            // Any corner or the middle of its box, or where it stood a carriage's move ago,
-            // inside one of the carriage's blocks: a client has already pushed its player out of
-            // them, ahead of the carriage.
-            let meets = (0..9).any(|c| {
-                let p = if c == 8 {
-                    std::array::from_fn(|i| (emin[i] + emax[i]) / 2.0)
-                } else {
-                    [
-                        if c & 1 == 0 { emin[0] } else { emax[0] },
-                        if c & 2 == 0 { emin[1] + 0.05 } else { emax[1] },
-                        if c & 4 == 0 { emin[2] } else { emax[2] },
-                    ]
-                };
-                [0.0, 0.5, 1.0].iter().any(|k| {
-                    let at = std::array::from_fn(|i| p[i] - motion[i] * k);
-                    solid.contains(&frame.to_local(at).map(|v| v.floor() as i32))
-                })
+            // Its box, or where that was a carriage's move ago, inside one of the carriage's
+            // blocks' shapes (`getCollisionShape`): a client has already pushed its player out of
+            // them, ahead of the carriage. Its feet may be on one.
+            let bottom = [emin[0], emin[1] + 0.05, emin[2]];
+            let half = [0, 1, 2].map(|i| (emax[i] - bottom[i]) / 2.0);
+            let meets = [0.0, 0.5, 1.0].iter().any(|k| {
+                let middle = [0, 1, 2].map(|i| bottom[i] + half[i] - motion[i] * k);
+                let middle = frame.to_local(middle);
+                let place = [0, 1, 2].map(|i| middle[i] - 0.5 + shape.shift[i]);
+                collider::meets(&shape.boxes, place, half, axes)
             });
             let on_ground = e.on_ground(host) == Some(true);
+            let rides = carriers.iter().any(|c| contacts::rides(dim, *c, e))
+                || footing::rides(dim, e.id())
+                || e.uuid(&mut *lv.host)
+                    .is_some_and(|u| carriers.iter().any(|c| rejoin::says_on(u, c.id())));
+            let before = grounded.get(&e.id()).copied();
             if on_ground {
-                now_grounded.push(e.id());
+                now_grounded.insert(e.id(), rides);
             }
             if !meets {
                 continue;
@@ -436,12 +454,10 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 continue;
             }
             // A player's is what their client last said, maybe from after the carriage met them.
-            // Who jumped off ahead of it is hurt as they land.
-            if !(on_ground || grounded.contains(&e.id()))
-                || carriers.iter().any(|c| contacts::rides(dim, *c, e))
-                || footing::rides(dim, e.id())
-                || e.uuid(&mut *lv.host)
-                    .is_some_and(|u| carriers.iter().any(|c| rejoin::says_on(u, c.id())))
+            // Who jumped off ahead of it is hurt as they land. Who stood in its way is hurt though
+            // their client has them on it by now (`registerColliding` comes after the damage).
+            if !(on_ground || before.is_some())
+                || rides && before != Some(false)
                 || super::riding::crosses(lv, train, e)
             {
                 continue;
@@ -518,6 +534,97 @@ mod tests {
     use crate::platform::prelude::{PlayersHost as _, PlayersServerHost as _};
     use create_engine::actors::{Controls, Kind};
     use create_engine::collider::Pose;
+
+    /// The boxes `boxes` of a carriage's blocks, in their own space, as its colliders hold them.
+    fn shape_of(boxes: &[[f64; 6]]) -> contacts::Shape {
+        let boxes = boxes.iter().map(|b| b.map(|v| v - 0.5)).collect();
+        contacts::Shape::new(boxes, [0.0; 3], HashMap::new(), HashMap::new())
+    }
+
+    /// Who carriage `car` of `train`, all of whole blocks, runs over at `frame`.
+    fn pass(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
+        let blocks = with_world(|w| w.railway.trains[0].cars[car].clone()).unwrap();
+        let cells = blocks.iter().map(|(o, _)| o.map(f64::from));
+        let whole: Vec<_> = cells
+            .map(|[x, y, z]| [x, y, z, x + 1.0, y + 1.0, z + 1.0])
+            .collect();
+        run_over(lv, train, car, frame, &shape_of(&whole));
+    }
+
+    #[test]
+    fn a_train_hits_with_its_blocks_shapes() {
+        isolated_assembly(
+            "glue::trains::actors::tests::a_train_hits_with_its_blocks_shapes",
+            || {
+                // Who stands in the cell of a carriage's one block of the shape `boxes`, `beside`
+                // its middle, as the carriage runs aslant.
+                let hurt = |boxes: &[[f64; 6]], beside: f64| {
+                    let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                    let id = super::super::riding::tests::one_car_train(&mut world);
+                    let stone = num(s.state(STONE));
+                    world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
+                    let way = [0.5f64.sqrt(), 0.0, 0.5f64.sqrt()];
+                    let at =
+                        |x: f64| Frame::new([20.0 + way[0] * x, 65.0, way[2] * x], way, [1, 0]);
+                    let mut spot = at(1.0).to_world([0.5, 1.2, 0.5]);
+                    spot[0] += way[0] * beside;
+                    spot[2] -= way[2] * beside;
+                    s.fake.join(1, 101);
+                    s.standing.push((1, spot));
+                    s.in_reach = vec![s.player(1).unwrap().entity()];
+                    let shape = shape_of(boxes);
+                    with_test_world(world, || {
+                        run_over(&mut s.level(), id, 0, &at(0.0), &shape);
+                        run_over(&mut s.level(), id, 0, &at(1.0), &shape);
+                    });
+                    forget();
+                    s.hurts.len()
+                };
+                let whole = [[0.0, 1.0, 0.0, 1.0, 2.0, 1.0]];
+                assert_eq!(hurt(&whole, 0.0), 1);
+                assert_eq!(hurt(&[], 0.0), 0, "nothing to hit");
+                // A pane along its side, the other side of it from where they stand.
+                let pane = |z: f64| [[0.0, 1.0, z, 1.0, 2.0, z + 0.1]];
+                let sides = [hurt(&pane(0.0), 0.35), hurt(&pane(0.9), 0.35)];
+                assert_eq!(sides[0] + sides[1], 1, "one of the two sides");
+                assert_eq!(hurt(&whole, 0.85), 1);
+                assert_eq!(hurt(&whole, 1.0), 0, "beside it");
+            },
+        );
+    }
+
+    /// A client that pushes its player has them on the carriage at once.
+    #[test]
+    fn a_train_hits_who_is_on_it_only_since_it_met_them() {
+        isolated_assembly(
+            "glue::trains::actors::tests::a_train_hits_who_is_on_it_only_since_it_met_them",
+            || {
+                let hurt = |rode_before: bool| {
+                    let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                    let id = super::super::riding::tests::one_car_train(&mut world);
+                    let stone = num(s.state(STONE));
+                    world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
+                    let at = |x: f64| Frame::new([20.0 + x, 65.0, 0.0], [1.0, 0.0, 0.0], [1, 0]);
+                    let slab = shape_of(&[[0.0, 1.0, 0.0, 1.0, 1.5, 1.0]]);
+                    s.fake.join(1, 101);
+                    s.standing.push((1, at(1.0).to_world([0.5, 1.0, 0.5])));
+                    s.in_reach = vec![s.player(1).unwrap().entity()];
+                    with_test_world(world, || {
+                        if rode_before {
+                            footing::rode(0, 101);
+                        }
+                        run_over(&mut s.level(), id, 0, &at(-2.0), &slab);
+                        run_over(&mut s.level(), id, 0, &at(-1.0), &slab);
+                        footing::rode(0, 101);
+                        run_over(&mut s.level(), id, 0, &at(1.0), &slab);
+                    });
+                    forget();
+                    s.hurts.len()
+                };
+                assert_eq!([hurt(false), hurt(true)], [1, 0]);
+            },
+        );
+    }
 
     #[test]
     fn carriage_actors_are_turned_off_by_the_controls_it_carries() {
@@ -614,13 +721,13 @@ mod tests {
                     contacts::server_pass(&mut s.level(), &placing);
                 }
             }
-            run_over(&mut s.level(), id, 2, &next(ticks - 1));
-            run_over(&mut s.level(), id, 2, &next(ticks));
+            pass(&mut s.level(), id, 2, &next(ticks - 1));
+            pass(&mut s.level(), id, 2, &next(ticks));
             if hop {
                 assert!(s.hurts.is_empty(), "still in the air");
                 footing::landed(0, rider.id());
                 s.standing[0].1[0] += 0.8;
-                run_over(&mut s.level(), id, 2, &next(ticks + 1));
+                pass(&mut s.level(), id, 2, &next(ticks + 1));
             }
         });
         crate::glue::Subsystem::world_closed(&colliders::Colliders);
@@ -675,7 +782,7 @@ mod tests {
         };
         super::super::riding::tests::seated(1, seat, stand);
         with_test_world(world, || {
-            run_over(&mut s.level(), id, 0, &at(0));
+            pass(&mut s.level(), id, 0, &at(0));
             super::super::riding::dismounted(&mut s, stand.id(), rider.id());
             let told = s.sent.iter().filter(|(_, c, _)| c == contacts::SEAT_LEFT);
             assert_eq!(told.count(), usize::from(player), "told a player's client");
@@ -687,7 +794,7 @@ mod tests {
                 if tick == 3 {
                     footing::landed(0, rider.id());
                 }
-                run_over(&mut s.level(), id, 0, &at(tick));
+                pass(&mut s.level(), id, 0, &at(tick));
                 s.hurts.len()
             })
         })
@@ -729,8 +836,8 @@ mod tests {
                     let mut lv = s.level();
                     // Their client has them on the train still.
                     footing::rode(lv.dim, people[2].id());
-                    run_over(&mut lv, id, 0, &at(20.0));
-                    run_over(&mut lv, id, 0, &at(21.0));
+                    pass(&mut lv, id, 0, &at(20.0));
+                    pass(&mut lv, id, 0, &at(21.0));
                 });
                 let hurt: Vec<_> = s.hurts.iter().map(|(e, kind, _)| (*e, &**kind)).collect();
                 assert_eq!(hurt, [(people[0], "create:run_over")]);
@@ -772,8 +879,8 @@ mod tests {
                             let word = rejoin::encode(carrier.id(), [0.5, 1.0, 0.5]);
                             rejoin::said(&s, player, &word);
                         }
-                        run_over(&mut s.level(), id, 0, &at(20.0));
-                        run_over(&mut s.level(), id, 0, &at(21.0));
+                        pass(&mut s.level(), id, 0, &at(20.0));
+                        pass(&mut s.level(), id, 0, &at(21.0));
                         Some(carrier)
                     });
                     if !says {
@@ -823,8 +930,8 @@ mod tests {
                     crossing(3, seat(id, 3), true);
                     seated(9, seat(id, 3), stand);
                     crossing(4, seat(id + 1, 1), true);
-                    run_over(&mut s.level(), id, 0, &at(20.0));
-                    run_over(&mut s.level(), id, 0, &at(21.0));
+                    pass(&mut s.level(), id, 0, &at(20.0));
+                    pass(&mut s.level(), id, 0, &at(21.0));
                     super::super::riding::forget();
                 });
                 let hurt: Vec<_> = s.hurts.iter().map(|h| h.0).collect();
