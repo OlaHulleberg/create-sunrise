@@ -289,10 +289,12 @@ pub const EMPTY_SCHEMATIC: &str = "create:empty_schematic";
 
 /// How many of `blank` slot 1 holds once the schematic in slot 0 is done, `there` being in it: one
 /// more when it is `finished`, and one when it has expired, as Create does, whose blanks are all
-/// one kind. Another mod's blanks are all kept, and beside another item none goes in: it drops.
-pub fn blanks(there: Option<(&str, u32)>, blank: &str, finished: bool) -> Option<u32> {
+/// one kind. Another mod's blanks are all kept, up to the `most` that stack, and beside another
+/// item none goes in: it drops.
+pub fn blanks(there: Option<(&str, u32)>, blank: &str, finished: bool, most: u32) -> Option<u32> {
     match there {
         Some((item, _)) if item != blank => None,
+        Some((_, n)) if blank != EMPTY_SCHEMATIC && n >= most => None,
         Some((_, n)) if finished || blank != EMPTY_SCHEMATIC => Some(n.saturating_add(1)),
         _ => Some(1),
     }
@@ -4778,10 +4780,17 @@ mod tests {
             (None, OTHER, false, Some(1)),
             (Some((OTHER, 2)), OTHER, true, Some(3)),
             (Some((OTHER, 2)), OTHER, false, Some(3)),
+            (Some((OTHER, 15)), OTHER, true, Some(16)),
+            (Some((OTHER, 16)), OTHER, true, None),
+            (Some((EMPTY_SCHEMATIC, 16)), EMPTY_SCHEMATIC, true, Some(17)),
             (Some((OTHER, 2)), EMPTY_SCHEMATIC, true, None),
             (Some((EMPTY_SCHEMATIC, 2)), OTHER, false, None),
         ] {
-            assert_eq!(blanks(there, blank, finished), left, "{there:?} {blank}");
+            assert_eq!(
+                blanks(there, blank, finished, 16),
+                left,
+                "{there:?} {blank}"
+            );
         }
     }
 

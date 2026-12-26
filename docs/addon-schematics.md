@@ -68,7 +68,7 @@ register_item_requirement("example:tweaked_lectern", lectern_controller_cost)?;
 schematic change Create's printer, cannon and table from inside. A native addon can't, so
 `register_schematic_item` does it for them. Create's own schematic is not changed by it.
 
-From the release after `6.0.11-0.2.10`, it makes an item of the addon's a schematic beside
+From the release after `6.0.11-0.2.11`, it makes an item of the addon's a schematic beside
 `create:schematic`, which may print its schematic several times over:
 
 ```rust
@@ -90,14 +90,18 @@ register_schematic_item("example:row_schematic", Some("example:empty_row_schemat
 - `empty` is its blank. Create's schematic table takes it and writes the addon's item, also over an
   `example:row_schematic` put in again. A cannon leaves it when it is done, or when the file is gone.
   With `None` the cannon leaves Create's empty schematic and the table writes only over the item.
-- Blanks may stack: the table uses one of them, and the cannon adds one to those in its output slot.
-  One that finds another kind there drops beside the cannon.
+- The item and its blank may stack: the table uses one blank, and the cannon prints one item after
+  the other and adds a blank to those in its output slot. One that finds another kind or a full
+  stack there drops beside the cannon.
 - `repeat` answers from the stack alone: keep the addon's settings in the stack's own data. It is
   asked on the server once each time a print loads the schematic, and on the client each tick a player
   holds the item, so keep it quick and give both sides the same answer.
 - `before` and `after` count the copies on the negative and positive side of each axis. `gap` is the
   free blocks between two copies. Below zero they overlap by as many blocks, and where they do the
-  later copy's block stands: copies are laid x first, then z, then y.
+  later copy's block stands, air too if the file holds it (Create's own files don't): copies are laid
+  x first, then z, then y. Entities are printed with every copy, also those in the same place.
+- The cannon's "replace with empty" mode clears everything in the box around all copies, the gaps
+  between them too.
 - The axes are the schematic file's, so the copies turn and mirror with the placed schematic.
 - The checklist, the prices and the print are all of the copies the load was told of. A cannon
   loaded from a save asks again: the same answer goes on where the print stood, another one starts

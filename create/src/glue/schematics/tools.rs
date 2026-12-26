@@ -268,7 +268,8 @@ impl Handler {
     }
 
     /// The box a print fills: the schematic's own (`bounds`), or the one around all its copies. A
-    /// print that would be refused shows the schematic alone.
+    /// print refused for where its copies lie shows the schematic alone; how much they hold isn't
+    /// known here.
     fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
         let (min, max) = self.copies.or(Some(([0; 3], self.size?)))?;
         Some((min.map(f64::from), max.map(f64::from)))
