@@ -115,8 +115,10 @@ fn a_block_that_does_not_stand_is_not_glued() {
             stands(s, PLAYER, [0.5, 64.0, 0.5]);
             place(s, ON, STONE);
             glue(s, PLAYER, 0);
-            // Not on the face looked at: refused.
-            assert!(!puts(s, PLAYER, [1, 65, 3]));
+            // Not on the face looked at: put down, and not glued.
+            assert!(puts(s, PLAYER, [1, 65, 3]));
+            superglue::tick(&mut s.level());
+            assert_eq!(areas(), []);
             // Gone again before the tick.
             assert!(puts(s, PLAYER, PUT));
             crate::glue::deployer_clicks::clear(s, PUT);

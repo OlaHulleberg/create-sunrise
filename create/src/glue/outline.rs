@@ -8,7 +8,7 @@ use crate::platform::{
 use create_engine::outline::{self, Cluster, Corners, Outliner};
 use std::hash::Hash;
 
-fn argb(rgb: u32, alpha: f32) -> u32 {
+pub fn argb(rgb: u32, alpha: f32) -> u32 {
     (((alpha.clamp(0.0, 1.0) * 255.0) as u32) << 24) | (rgb & 0xFF_FFFF)
 }
 

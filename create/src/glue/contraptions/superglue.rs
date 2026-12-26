@@ -208,7 +208,6 @@ pub(super) fn entity_place(host: &mut dyn ServerHost, event: &mut Placed) -> Flo
     let uuid = event.placer.and_then(|e| e.uuid(host));
     let player = uuid.and_then(|id| host.player(id));
     let join = match player.map(|p| (p, off_hand(&*host, level, p, pos, event.state))) {
-        Some((_, OffHand::Refuse)) => return Flow::Cancel,
         Some((p, OffHand::Join(on, face))) => Some((on, face, p.uuid())),
         _ => None,
     };

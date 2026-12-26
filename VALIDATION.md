@@ -20,7 +20,7 @@ block alone. Link frequencies, filter slots, girders and the display link's targ
 | Where | Check | Result |
 | --- | --- | --- |
 | `create/` | `sunrise-mod check`, fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
-| `create/` | `test --locked` | Pass (2033 tests and 9 doctests, 8 ignored) |
+| `create/` | `test --locked` | Pass (2034 tests and 9 doctests, 8 ignored) |
 | `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2266 + 1) |
 | `tools/create-data/` | `test --locked` | Pass (79) |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
@@ -49,6 +49,16 @@ Screenshots were looked at beside the Java, main's only for the pipe: both link 
 girders, the linked controller's list of keys, the display link's box, glue's selection, area and slime; sneaking, in
 adventure, with something in each hand, and in German (link, observer, glue). Playing found two faults the tests had let
 through: slime at the joint wasn't drawn, and the client never picked out the area looked at, so a hit took no glue off.
+
+A review played it again, in survival but for the frame times, and found three things, now changed:
+
+| Played, single player | Before the review | Now |
+| --- | --- | --- |
+| Glue in the off hand, a block into grass, a slab onto a slab, snow onto layers | refused as in Create, and the client's count one short | put down, not glued, counts equal (64 clicks in a meadow) |
+| A wrench with only the tag on a redstone link | two spots nothing, one dropped it | toggles it |
+| 2610 small areas of glue near, glue in hand | 61 to 70 ms a frame (main 11) | 10 to 13 ms |
+
+It also placed about 65 kinds of block, wrenched 178 kinds and turned a 3x3x9 vault with 33,210 items; nothing was lost.
 
 The branch was rebased onto `7108530e` after most of this; the glue, wrench and vault rows and the outlines were
 played again after it, some in one mode only. Not played: choosing a frogport's target with a tagged wrench, belts at a vault as it turns,

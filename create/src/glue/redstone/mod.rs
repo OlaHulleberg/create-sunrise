@@ -174,6 +174,27 @@ impl Subsystem for Detectors {
 }
 
 impl Subsystem for Redstone {
+    /// `RedstoneLinkBlock.onWrenched`: a wrench known by its tag alone. Create's own toggles the
+    /// link in the block's use (`parts::use_link`), which comes first.
+    fn wrench_used(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        _player: crate::platform::PlayerRef,
+        pos: [i32; 3],
+        block: Block,
+        _clicked: create_engine::kinetics::Dir,
+        _point: [f64; 3],
+        sneaking: bool,
+    ) -> bool {
+        if sneaking || block != Block::RedstoneLink {
+            return false;
+        }
+        if let Some(receiver) = lv.property(pos, "receiver") {
+            ticks::toggle_link(lv, pos, receiver == "true");
+        }
+        true
+    }
+
     fn draw_carried(
         &self,
         host: &dyn crate::platform::ClientHost,

@@ -178,13 +178,13 @@ pub fn place(
     }
 }
 
-/// What glue in the off hand does with a block put down (`glueInOffHandAppliesOnBlockPlace`).
+/// What glue in the off hand does with a block put down (`glueInOffHandAppliesOnBlockPlace`,
+/// which refuses a block that doesn't stand on the face looked at, as one put into grass or onto a
+/// slab may not. Refused, a block is still gone from the client's count, so here it isn't glued).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffHand {
-    /// The player looks at nothing.
+    /// The player looks at nothing, or at a face the block doesn't stand on.
     Nothing,
-    /// The block doesn't stand on the face looked at: it isn't put down.
-    Refuse,
     /// It is glued to this face of this block.
     Join([i32; 3], Dir),
 }
@@ -200,9 +200,8 @@ pub fn off_hand(
     let hit =
         crate::worldshaper::clip(eye, end, |p| if p == pos { Vec::new() } else { outline(p) });
     match hit {
-        None => OffHand::Nothing,
         Some((on, face, _)) if add(on, face.offset()) == pos => OffHand::Join(on, face),
-        Some(_) => OffHand::Refuse,
+        _ => OffHand::Nothing,
     }
 }
 
@@ -461,7 +460,7 @@ mod tests {
         // One that went somewhere else, and one put down while looking at the sky.
         assert_eq!(
             off_hand(eye, [0.5, -2.0, 0.5], [1, 1, 0], floor),
-            OffHand::Refuse
+            OffHand::Nothing
         );
         assert_eq!(
             off_hand(eye, [0.5, 9.0, 0.5], [0, 2, 0], floor),

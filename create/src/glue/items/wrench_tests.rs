@@ -89,3 +89,24 @@ fn a_wrench_switches_a_lamp_and_turns_a_vault_and_an_observer() {
         },
     );
 }
+
+#[test]
+fn a_wrench_known_by_its_tag_toggles_a_link() {
+    const SENDS: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+    const HEARS: &str = "create:redstone_link[facing=up,powered=false,receiver=true]";
+    run(
+        "glue::items::wrench_tests::a_wrench_known_by_its_tag_toggles_a_link",
+        &[(SENDS, 0), (HEARS, 1)],
+        &[TAGGED],
+        |s| {
+            s.tag_item("c:tools/wrench", TAGGED);
+            place(s, POS, SENDS);
+            for to in [HEARS, SENDS] {
+                let stack = s.stack(TAGGED, 1);
+                let result = s.click(PLAYER, Some(&stack), middle(Dir::North), &[]);
+                assert_eq!(result, InteractionResult::Success);
+                assert!(stands(s, to), "{to}");
+            }
+        },
+    );
+}

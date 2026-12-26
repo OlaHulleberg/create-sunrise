@@ -6,12 +6,12 @@ use super::super::items::{held, sneaking};
 use super::superglue::{CHANNEL, ITEM, Selection, bytes, words};
 use super::{class_name, facts, is_passable_name, name_props, num, sail_facing};
 use crate::glue::names::Named as _;
-use crate::glue::outline::{Lines, cluster_faces};
+use crate::glue::outline::{Lines, argb, cluster_faces};
 use crate::glue::pipelines::{self, Textured};
 use crate::platform::{
     ClientHost, CrosshairTarget, Flow, Hand, Host, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ItemKey, ItemStack, LevelRef, PrepareRenderBuffersEvent,
-    Registrar, SubmitCustomGeometryEvent, Text,
+    Registrar, SubmitCustomGeometryEvent, Text, WorldDepth, WorldLine,
 };
 use create_engine::contraption::{Found, glueable_faces};
 use create_engine::glue::{self, Glue, Sides};
@@ -415,9 +415,11 @@ pub(super) fn prepare_render_buffers(
         return;
     };
     let mut lines = Lines::default();
+    let mut thin = Vec::new();
     CLIENT.with_borrow(|c| {
         for (o, alpha) in c.outlines.drawn(event.view.partial_tick) {
             match &o.shape {
+                Shape::Box(g) if !o.textured => box_lines(&mut thin, g, argb(o.colour, alpha)),
                 Shape::Box(g) => {
                     let bb = (g.min.map(f64::from), g.max.map(|v| f64::from(v) + 1.0));
                     lines.boxed(bb, camera, o.width, o.colour, alpha);
@@ -427,6 +429,24 @@ pub(super) fn prepare_render_buffers(
         }
     });
     lines.prepare(event);
+    crate::glue::subsystem::prepare_lines(event, &thin);
+}
+
+/// The twelve edges of `area` as plain lines: a glued build can have hundreds of areas near, and
+/// `Lines::boxed` draws 72 quads for each.
+fn box_lines(lines: &mut Vec<WorldLine>, area: &Glue, colour: u32) {
+    let lo = area.min.map(|v| f64::from(v) - 0.005);
+    let hi = area.max.map(|v| f64::from(v) + 1.005);
+    for axis in 0..3 {
+        for corner in 0..4 {
+            let mut a = lo;
+            a[(axis + 1) % 3] = if corner & 1 == 0 { lo } else { hi }[(axis + 1) % 3];
+            a[(axis + 2) % 3] = if corner & 2 == 0 { lo } else { hi }[(axis + 2) % 3];
+            let mut b = a;
+            b[axis] = hi[axis];
+            lines.push(WorldLine::new(a, b, colour, 1.5, WorldDepth::Tested));
+        }
+    }
 }
 
 /// `AABBOutline.renderBoxFaces` with no highlighted face: the six faces of `area`, 1/128 out (in,
