@@ -23,12 +23,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "vaultCapacity",
         "the API fixes a container's slots when its block is registered",
     ),
-    ("poweredTrainTopSpeed", "the port's trains take no fuel"),
-    (
-        "poweredTrainTurningTopSpeed",
-        "the port's trains take no fuel",
-    ),
-    ("poweredTrainAcceleration", "the port's trains take no fuel"),
     ("explainRenderErrors", "Flywheel's drawing errors"),
     (
         "ignoreFabulousWarning",

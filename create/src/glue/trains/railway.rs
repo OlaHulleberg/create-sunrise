@@ -1179,6 +1179,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             }
         }
     });
+    let offers = super::fuel::offer(lv);
     let mut events = EVENTS.take();
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
@@ -1252,6 +1253,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         (due, fresh, left, lights)
     })
     .unwrap_or_default();
+    super::fuel::burn(lv, offers);
     events.clear();
     EVENTS.set(events);
     for c in &crashes {

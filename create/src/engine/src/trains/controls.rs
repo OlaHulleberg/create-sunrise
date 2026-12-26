@@ -24,11 +24,11 @@ impl Train {
     /// runs; it leaves the station.
     pub(super) fn drive(&mut self, g: &Graph, m: Manual) {
         let way = m.throttle.signum();
-        let mut top = self.pace.top * self.pace.manual;
+        let mut top = self.pace().top * self.pace().manual;
         let capped = top * m.throttle.abs().min(1.0) * self.throttle;
         let (lead, trail) = (self.points[0], self.points[self.points.len() - 1]);
         if g.edges[lead.edge].turn.is_some() || g.edges[trail.edge].turn.is_some() {
-            top = self.pace.turn;
+            top = self.pace().turn;
         }
         // `slow`: driven against the way the controls face.
         if m.inverted ^ (way < 0.0) {
@@ -40,7 +40,7 @@ impl Train {
             self.backwards = true;
         }
         self.at_station = None;
-        let rate = if countering { 2.0 } else { 1.0 } * self.pace.acceleration;
+        let rate = if countering { 2.0 } else { 1.0 } * self.pace().acceleration;
         if (target - self.speed).abs() >= 1.0e-5 {
             self.speed = if self.speed < target {
                 (self.speed + rate).min(target)
@@ -118,6 +118,8 @@ impl Railway {
             speed = -speed;
             steer = -steer;
         }
+        // `burnFuel`, before the jump key ends the rest.
+        self.trains[i].train.fuel.keyed |= speed != 0;
         let space = has(JUMP);
         let name = |r: &Railway, p: Place| {
             r.stations
@@ -313,6 +315,48 @@ mod tests {
         }
         let top = Pace::default().top * Pace::default().manual;
         assert!((r.trains[a].train.speed - top / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_key_held_burns_fuel_whatever_the_jump_key_does() {
+        use crate::train_controls::{Driving, FORWARD, JUMP};
+        let (w, space) = (1 << FORWARD, 1 << JUMP);
+        let mut r = straight(600);
+        r.add_station(at([10, 64, 1]));
+        r.add_station(at([500, 64, 1]));
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let a = assemble(&mut r, &[[8, 64, 0]], [1.0, 0.0, 0.0]);
+        let id = r.trains[a].id;
+        r.trains[a].train.at_station = Some(at([10, 64, 1]));
+        r.trains[a].train.fuel.left = 100;
+        let (mut d, mut events) = (Driving::default(), Vec::new());
+        let mut burns = |r: &mut Railway, held| {
+            let had = r.trains[a].train.fuel.left;
+            r.control(id, held, false, &mut d);
+            r.tick(&mut events);
+            had - r.trains[a].train.fuel.left
+        };
+        // At a station space keeps the train, and the key burns all the same.
+        assert_eq!(burns(&mut r, space), 0);
+        assert_eq!(burns(&mut r, w | space), 1);
+        assert_eq!(r.trains[a].train.speed, 0.0);
+        assert_eq!(burns(&mut r, 0), 0);
+        assert_eq!(burns(&mut r, w), 1);
+        for _ in 0..5 {
+            burns(&mut r, w);
+        }
+        // Space brings it to the station ahead, which burns too: with the key, twice.
+        assert_eq!(burns(&mut r, space), 1);
+        assert!(r.trains[a].train.nav.is_some());
+        assert_eq!(burns(&mut r, w | space), 2);
+        // On its last tick of fuel, the second one takes the next item.
+        r.trains[a].train.fuel.left = 1;
+        assert!(!r.trains[a].train.looks_for_fuel());
+        r.control(id, w | space, false, &mut Driving::default());
+        assert!(r.trains[a].train.looks_for_fuel());
+        r.trains[a].train.fuel.offered = 30;
+        r.tick(&mut Vec::new());
+        assert_eq!(r.trains[a].train.fuel.left, 30);
     }
 
     #[test]
