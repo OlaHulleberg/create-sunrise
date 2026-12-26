@@ -4,6 +4,8 @@ From the release after `6.0.11-0.2.4`. Use `create::api::trains::schedule::regis
 make an addon's train schedule wait condition run (`Schedule.CONDITION_TYPES`,
 `ScheduleWaitCondition.tickCompletion`). A train that waits at a station on a registered condition
 asks the callback each tick, as Create asks its own conditions, and leaves when its column is met.
+From the release after `6.0.11-0.2.10`, `register_editor` lets players put the condition in a
+schedule and change it on the schedule's screen (`IScheduleInput`).
 
 | Item | What it is | Create anchor |
 |---|---|---|
@@ -11,7 +13,9 @@ asks the callback each tick, as Create asks its own conditions, and leaves when 
 | `ConditionFn` | `fn(&ConditionContext<'_>, &Compound) -> Wait` | `ScheduleWaitCondition.tickCompletion` |
 | `Wait` | `Pending` or `Complete` | `tickCompletion`'s `boolean` |
 | `ConditionContext` | `train_id`, `key`, `entry`, `station`, `day_time`, `elapsed_ticks`, `station_entity_ticking` | The `Level` and `Train` given to `tickCompletion` |
-| `RegisterError` | `InvalidId` or `ReservedNamespace` | |
+| `register_editor(kind, id, editor)` | Lets the schedule's screen add and change the part | `IScheduleInput` |
+| `Editor`, `Input` | The part's inputs, first `Data`, icon and summary | `initConfigurationWidgets`, `getSummary` |
+| `RegisterError` | `InvalidId`, `ReservedNamespace` or, for an editor, `InvalidInputs` | |
 | `entries(train_id)` | `PartView.available` is `true` for a registered condition | `Schedule.entries` |
 
 ## Registration
@@ -42,9 +46,60 @@ register_condition("example:loaded_after", loaded_after)?;
 ```
 
 A schedule holds the condition as Create saves any condition, `{Id: "example:loaded_after",
-Data: {Ticks: 200}}`. The schedule screen keeps such a condition but can't add one, as no editor
-is generated for addon conditions yet, so schedules holding it are made outside the screen (a
-schedule item given with its data by a command, for example).
+Data: {Ticks: 200}}`. With an [editor](#the-schedules-screen) players add and change it on the
+schedule's screen. Without one the screen keeps such a condition but can't add it, so schedules
+holding it are made outside the screen (a schedule item given with its data by a command, for
+example).
+
+## The schedule's screen
+
+```rust
+use create::api::trains::schedule::{Editor, Input, PartKind, register_editor};
+use mod_api::{Compound, Tag, Text};
+
+fn summary(data: &Compound) -> Text {
+    let ticks = match data.get(&"Ticks".into()) {
+        Some(Tag::Int(t)) => *t,
+        _ => 0,
+    };
+    Text::literal(format!("Loaded, {ticks} ticks"))
+}
+
+let editor = Editor::new()
+    .with_defaults(Compound::from([("Ticks".into(), Tag::Int(200))]))
+    .with_icon("minecraft:clock")
+    .with_summary(summary)
+    .with_input(
+        Input::number("Ticks", 0, 121, 0, 1200)
+            .with_step(20)
+            .with_title("example.schedule.ticks"),
+    );
+register_editor(PartKind::Condition, "example:loaded_after", editor)?;
+```
+
+Register it on both sides: the client shows it, and the server takes a condition that a client added
+or changed only when it has the editor too. The screen lists it after Create's own, in the order they
+were registered, under the name `<namespace>.schedule.condition.<path>`, as in Create.
+
+- `Input::number(key, x, width, min, max)` scrolls through whole numbers, both ends included, and
+  keeps an int. `with_step` and `with_suffix` set how far it goes at once and the text after it.
+- `Input::select(key, x, width, options)` scrolls through options and keeps the index, an int.
+- `Input::text(key, x, width)` and `Input::integer(key, x, width)` are a text box, one to an editor,
+  and keep a string of up to `MAX_TEXT` (256) UTF-16 units; `integer` takes a whole number only and
+  may be left empty.
+- An input lies `x` pixels into a line of `MAX_INPUT` (121) pixels. One that doesn't fit there, has
+  no key, another's key or nothing to choose, or a second text box, is refused with `InvalidInputs`.
+- When the editor closes, every input writes what it shows, touched or not, as in Create. A saved
+  number out of its range is shown, and then written, as the nearest in it.
+- `with_summary` gives the text shown in the schedule, from the part's `Data`; otherwise its name is.
+  If it panics it is [dropped](addon-api.md#a-callback-that-panics), and the name is shown.
+- Keys in `Data` that no input writes are kept as they were.
+
+The server checks what the screen sends. It takes a condition with an editor when it is as the schedule
+held it, or when each input's value is one that input can write and all other keys are those of the
+editor's defaults or of a condition of that id already in the schedule. Otherwise nothing is
+changed and the player is told so. Commands and other mods can still put anything in a schedule, so
+the callback should not trust `Data`.
 
 ## When it is asked
 
@@ -106,10 +161,11 @@ out as for an entry of Create's own conditions (from its columns made only of de
 
 ## Limits compared with Create
 
-Create's `ScheduleWaitCondition` also draws its editor row, its status line on the train and on
-display boards (`getWaitingStatus`), and keeps a mutable per-column context tag. Here addon
-conditions have no editor controls, labels or status text, and no context tag: the timer
-`elapsed_ticks` is all a condition keeps between ticks, besides what the addon keys by `key`.
+Create's `ScheduleWaitCondition` also writes its status line on the train and on display boards
+(`getWaitingStatus`), and keeps a mutable per-column context tag. Here addon conditions have no
+status text and no context tag: the timer `elapsed_ticks` is all a condition keeps between ticks,
+besides what the addon keys by `key`. An editor has no item slots (`slotsTargeted`), one text box and
+one line of inputs, and its summary is one line.
 Addon instructions (`ScheduleInstruction`), navigation and waypoints, metadata entries and timed
 effects (a redstone pulse, for example) are not exposed; an entry with an addon instruction still
 pauses its train.

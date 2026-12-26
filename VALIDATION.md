@@ -9,6 +9,90 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The schedule editor for addon conditions (the review of #1496), in game on Dev `814d486`
+
+Survival, 20 health, two throwaway addons (not committed) with seven conditions. "Before" is #1496 as merged.
+
+- **The server's check** of 2,000 different conditions, the second edit (57 KB, release build, unit test only): 2.6 s before, 27 ms now.
+- **Taking a condition off** where the server has no editor for it, or a narrower one: by the trash button and by making it one of
+  Create's, refused before, taken now. One added and removed again in the same screen no longer refuses the rest. A schedule that
+  still holds a refused value is refused as before. On a server with one joined client.
+- **A saved `Seconds:50L`** showed 5 and was saved as 5; now 50 (single player).
+- **Both modes**: two addons in one entry, changed, copied, moved and removed, beside a condition and an instruction with no
+  editor; a schedule cut because of a shulker box of books beside an addon's condition, every page still there; the whole-number
+  box; a train that runs the schedule, over a reload.
+- **Create's own** nine conditions and five instructions save the same data as on main, letter for letter (single player).
+
+Not played: GUI scale 4, two clients at once, the big message in a game.
+
+## What an addon's block changes as its structure stops (the review of #1491), in game on Dev `814d486`
+
+Survival, a throwaway addon (not committed) whose block changes itself and a neighbour. "Before" is #1491 as merged.
+
+- **Landing**: piston, gantry, bearing, both clock hands, pulley, elevator, cart and train of an actor that switches itself off in
+  `StopMoving`: before, `block` gave none there and the old state landed; now all land switched off, with the 33 gold in each barrel. In
+  single player and on a server with a joined client.
+- **Contraption controls** turning the actor off, everywhere but on the elevator (there they pick floors): before, a gantry's
+  clients kept the old block and a cart's was refused; now both change, in the world and on screen. A gantry that turns round gives
+  its actor its blocks too.
+- **Reopened**: single player, and a server killed right after a save with the client joined again: the same blocks are drawn.
+- **An elevator's door without `half`**: the door in the world in front of it now goes with it, for "all" and the doors' own side;
+  for the other sides and "none" both stay shut.
+- **Single player only**: a train changed on both sides of a portal, reloaded there and landed; a cart picked up, placed and landed.
+- Create's own andesite door on an elevator and a train: as before.
+
+Not played: a windmill, coupled pulleys and carts, a gantry on another axis, two clients at once, a 0.2.10 world.
+
+## Addon API: moving-block reads and writes and sliding doors (branch `feat/addon-moving-blocks`), in game on Dev `814d486`
+
+`create::api::contraptions` gains `MovementContext::block`/`set_block` and `MovingInteraction::block`/`set_block`
+(`contraption.getBlocks()` and `AbstractContraptionEntity.setBlock`/`MovingInteractionBehaviour.setContraptionBlockData`),
+and `register_sliding_door` (Java's `SlidingDoorMovementBehaviour`). A block is read or replaced by its local offset on
+the structure; players see the change, it is saved and lands, while its block entity data and the actor stay. Gantry and
+cart actor ticks lend their blocks to addon actors (`with_blocks_lent`); a clock hand's actor sees and changes only that
+hand's blocks. Addon `register_sliding_door` blocks open at an elevator floor or train station on the sides the contact's
+or station's door control allows and close as it leaves, with a `visible` property optional on a train. Contraption
+controls turning an actor off keep it closed. `docs/addon-contraptions.md` documents the callbacks, states and limits.
+
+Checks on this worktree off `origin/main` `7108530e` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 2,023 unit tests + 9 doctests (8 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2,258 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 79 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+
+The branch adds `an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure` and
+`a_gantrys_blocks_are_lent_to_its_addons_actors_alone` in `glue::contraptions::addon::tests`,
+`an_addons_sliding_door_opens_at_a_floor_and_closes_as_the_elevator_leaves` in `lifts::tests`,
+`a_cart_keeps_the_block_an_addons_actor_changed` in `carts::tests`, and
+`an_addons_sliding_door_without_visible_closes_away_from_a_station` in `doors::tests`.
+
+In game on `814d486`, single player (creative, worlds `MovingProbeSP`, native
+`native-814d486-16face2fcb35`) and on a dedicated server exported with `native-build --server-output`
+(`/home/dev/apitest-server-moving-blocks`, offline, port 25583, run `/home/dev/apitest-run-moving-blocks`,
+data `/work/.tmp/opencode/moving-blocks-probe/ds-run`) with a separate client joined, using the throwaway
+`movingprobe` addon (`/work/.tmp/opencode/moving-blocks-probe`). It registers `movingprobe:gate`
+(movement behaviour reading/writing `open`) and `movingprobe:door` (`facing`/`open`; movement behaviour and
+`register_sliding_door`). Transcripts and logs are in
+`/work/.tmp/opencode/moving-blocks-probe/{sp-run,ds-run}`:
+
+| Case | Single player | Dedicated server |
+|---|---|---|
+| Gate rig: bearing `[20,109,4]` facing up (motor `[20,108,4]`), glued stone `[20,110,4]` and `movingprobe:gate[open=false]` `[20,110,3]` | `StartMoving` saw `open=false`; `Tick flip ok=true before="movingprobe:gate[open=false]" after="movingprobe:gate[open=true]"`; `data get block 20 109 4` showed `Contraption.States ["minecraft:stone","movingprobe:gate[open=true]"]` and held `{actor:{flipped:1b}}` | The same at game time 43 |
+| Save/quit/reopen (single player), stop/restart the server (dedicated) while the gate is open and the bearing turns | After reload the bearing turned with `Contraption.States` still `open=true` and held `{actor:{flipped:1b}}`; every `Visit` logged `state="movingprobe:gate[open=true]"` | The same: every `Visit` logged `open=true`, `data get` kept `open=true` and `flipped:1b` |
+| Stop motor: the structure lands with the gate still `open=true` | `StopMoving state="movingprobe:gate[open=true]" set_block=true`; `blocks` search found `movingprobe:gate[open=true]` at `[20,110,3]` and stone at `[20,110,4]` | `StopMoving ... set_block=true`; `execute if block 20 110 3 movingprobe:gate[open=true]` and `execute if block 20 110 4 minecraft:stone` both `Test passed` |
+| Elevator door rig: pulley `[36,100,4]` facing south (motor `[35,100,4]`), glued `create:redstone_contact[facing=west]` `[36,99,4]` and `movingprobe:door[facing=west,open=false]` `[36,98,4]`; floor contacts `create:elevator_contact[facing=east]` at `[35,90,4]` and `[35,85,4]`; player clicked the pulley with an empty hand | `data get block 36 100 4` showed `Lift Kind: 3` and `States [contact, "movingprobe:door[facing=west,open=false]"]`; after powering the y=90 contact (`redstone_block` at `[35,91,4]`), `door Tick state="...open=true"` at y≈89.75 and `States` showed `open=true` | A separate client joined (`DS_CLIENT_JOINED=1`), its `sunrise-ctl interact 36 100 4` clicked the pulley; `data get` showed the same Lift and `open=false`; the same call to y=90 gave `open=true` |
+| Call to floor y=85: the door closes while leaving and opens on arrival | `door Tick` logged `open=false` at y≈89.45, then `open=true` at y≈84.75; `data get` at y=85 showed `open=true` | The same `open=false` then `open=true` `door Tick` lines; `data get` showed `open=true` at floor 85 |
+| Save/quit/reopen (single player), stop/restart the server (dedicated) with the elevator parked open at y=85 | After reload `door Tick` logged `open=true` at `[36.5,84.5,4.5]` and `data get` showed `States` door `open=true` (Since 348) | After restart `door Tick` logged `open=true`, `data get` showed `States` door `open=true` (Since 422) |
+
+No probe errors or panics appeared. Not played in game: the `MovingInteraction` click path (covered by
+`an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure`), gantry/cart/clock-hand actor block
+paths, the optional `visible` property on a train door and train-station door control (covered by the
+Rust tests above), and `./run.sh fuzz check` against a running server was not run.
+
 ## Contraption actors stall, keep data, read block data, collect or drop items, use carried fluids and have an active area (branch `feat/addon-actor-context`), in game on Dev `814d486`
 
 `create::api::contraptions` gains `register_active_area(..)` (`MovementBehaviour.getActiveAreaOffset`), and
@@ -18096,3 +18180,24 @@ Survival, 20 health, single player (SP) and a server with one joined client. "Ma
 
 Not played: a nozzle whose fan's chunk is unloaded (#1361, unit test), more than 4,096 fluids (unit test), most blocks with a refused fluid, a
 hopper or wrench on a huge package, `-0.0` in a fluid.
+
+## Addon API: editor rows for schedule conditions (branch `feat/api-schedule-editor`, #1481), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_editor` puts an addon's wait condition on the schedule's screen
+(`IScheduleInput`). Played in survival with a throwaway addon (not committed): a condition with a number (5 to 60 by 5) and a
+choice, one with a text box, and one whose summary panics. Played on main `7108530e`; #1491 went in after that, and
+only the checks were run again on it.
+
+- **Single player.** The addon's conditions come after Create's own, with their names, icon, tooltips and summary. Confirmed
+  untouched, the first saves `Seconds:5, Mode:0`, as shown, and the addon's own `Kept:7L`. Scrolled, typed (`Port * é 12`),
+  put in a second column, the entry duplicated, closed and opened again: all as set. The panicking summary is dropped after
+  one call and the condition shows its name.
+- **A train** given the schedule made in the screen held at its stop for 5 seconds (100 ticks) and left. One set to 30 seconds was
+  at tick 200 when the game was closed, and went on at 220 after the reopen.
+- **Dedicated server, one joined client.** 15 seconds set in the screen: taken, and the train held for 300 ticks each round, also
+  with a server restart in the middle. A client whose editor goes past the server's 60 seconds sent 75: refused, the schedule
+  as it was and the player told. A server without the editor: the same, and the train still ran its schedule.
+- **Unit tests** cover the refused values (below, above, wrong type, too long a text, an unknown key, a key left out, a key beside
+  `Data`), and what the schedule already held, which stays as it was.
+
+Not played: `Input::integer` (unit tests), a schedule cut because of big items beside an addon's condition, two addons at once.

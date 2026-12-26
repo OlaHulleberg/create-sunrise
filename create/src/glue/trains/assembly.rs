@@ -393,13 +393,13 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         Some((t, lands))
     })
     .flatten();
-    let Some((t, lands)) = stopped else {
+    let Some((mut t, lands)) = stopped else {
         return false;
     };
     // A train taken apart here: its comparators read `trainPresent` again.
     crate::glue::redstone::analog_touched(dim, pos);
     // Its actors stop before its blocks stand again (`disassemble`).
-    super::actors::disassembled(lv, t.id);
+    super::actors::disassembled(lv, t.id, &mut t.cars);
     land(lv, &t, &lands);
     super::railway_data::mark_unsaved();
     super::super::persist::mark_pos_unsaved(dim, pos);

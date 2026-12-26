@@ -395,7 +395,10 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
             initial: on.m.initial,
         };
         let stalled = actors::on_vehicle(&[nc.entity.id()], carrier, || {
-            actors::tick_posed_actors(lv, key, &mut on.carried, pivot, &turns)
+            let blocks = &mut on.m.blocks;
+            let tick = |carried: &mut _| actors::tick_posed_actors(lv, key, carried, pivot, &turns);
+            // What an addon's actor changed is the rider's, saved and sent with it.
+            actors::with_blocks_lent(dim, key, blocks, &mut on.carried, tick).0
         });
         on.carried.stalled = stalled;
         // Storage first: `held_to_nbt` saves what is lent under the key, and the storage is
@@ -2254,37 +2257,40 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
             c.dirty = true;
         });
     }
-    let m = &on.m;
     let origin = [
         at[0].floor() as i32,
         (at[1] + 0.5).floor() as i32,
         at[2].floor() as i32,
     ];
-    let (quarter, blocks) = mounted::placed_back(&m.blocks, mounted::y_rot(m.initial), m.turn.yaw);
+    let (initial, yaw) = (mounted::y_rot(on.m.initial), on.m.turn.yaw);
+    let (quarter, blocks) = mounted::placed_back(&on.m.blocks, initial, yaw);
     let key = held_key(on.cart);
     let world_pos = |o: [i32; 3]| create_engine::pos::saturating_add(origin, o);
     let place = |o| world_pos(create_engine::contraption::rotate(o, quarter, Axis::Y));
-    let blocks: Vec<_> = blocks
-        .into_iter()
-        .filter_map(|(o, state)| {
-            if is_anchor(state) {
-                return None;
-            }
-            Some((
-                world_pos(o),
-                turned_state(&*lv.host, super::car_state(state)?, quarter, Axis::Y),
-            ))
-        })
+    let planned: HashSet<_> = blocks
+        .iter()
+        .filter(|(_, state)| !is_anchor(*state))
+        .map(|(o, _)| world_pos(*o))
         .collect();
-    let planned: HashSet<_> = blocks.iter().map(|(p, _)| *p).collect();
     actors::expect_cart_held(lv, key, on.held.as_ref(), place, |p| planned.contains(&p));
     // `Contraption.stop`: its actors stop before what it held goes back, their cracks gone and
     // deployers letting go of what they broke (the deployers' state is the staged held data).
     let mut carried = on.carried;
     carried.glue = on.glue;
     actors::lend_storage(lv.dim, key, on.storage);
-    actors::stop(lv, key, &mut carried);
+    actors::stop_with(lv, key, &mut on.m.blocks, &mut carried);
     let storage = actors::lent_back(lv.dim, key);
+    let blocks: Vec<_> = mounted::placed_back(&on.m.blocks, initial, yaw)
+        .1
+        .into_iter()
+        .filter(|(_, state)| !is_anchor(*state))
+        .filter_map(|(o, state)| {
+            Some((
+                world_pos(o),
+                turned_state(&*lv.host, super::car_state(state)?, quarter, Axis::Y),
+            ))
+        })
+        .collect();
     // `addBlocksToWorld` (`Contraption.java:1104-1206`), as every contraption puts its blocks
     // back: sturdy blocks fitted first, then brittle ones; what is in the way breaks, and a block
     // that can't land drops (delivered with the cart's other drops).
@@ -3008,7 +3014,7 @@ fn take_up(
     let key = held_key(on.cart);
     actors::lend_storage(lv.dim, key, on.storage);
     actors::storage_from_nbt(lv, key, on.held.as_ref());
-    actors::stop(lv, key, &mut on.carried);
+    actors::stop_with(lv, key, &mut on.m.blocks, &mut on.carried);
     // Its interfaces let go (`PortableStorageInterfaceMovement.reset`).
     let interface = |a: &&mut Actor| matches!(a.kind, Kind::Interface { .. });
     for a in on.carried.actors.iter_mut().filter(interface) {
@@ -6862,6 +6868,67 @@ mod tests {
                     let now = cart_tanks(&mut s, rider).unwrap();
                     assert_eq!(now[0].mounted().tank.amount, 4_000);
                     assert_eq!(now[1].mounted().tank.amount, 800);
+                });
+            },
+        );
+    }
+    #[test]
+    fn a_cart_keeps_the_block_an_addons_actor_changed() {
+        use crate::api::contraptions::{self as api, MovementEvent};
+        const LIT: [&str; 2] = ["example:lamp[lit=false]", "example:lamp[lit=true]"];
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_keeps_the_block_an_addons_actor_changed",
+            || {
+                let positions = [[0.5, 64.0, 0.5]];
+                let states = [(LIT[0], 0), (LIT[1], 1)];
+                let (mut s, world) = TestServer::with_extra_states(&positions, &states, |r| {
+                    register_attachments(r);
+                    r.block_key("example:lamp");
+                    api::register_movement_behaviour(r, "example:lamp", |host, c, event| {
+                        use crate::platform::HostBlockStates as _;
+                        let to = match event {
+                            MovementEvent::Tick => "true",
+                            MovementEvent::StopMoving => "false",
+                            _ => return,
+                        };
+                        let now = c.block(c.local).unwrap();
+                        let lit = now.with(&host.block_states(), "lit", to).unwrap();
+                        assert!(c.set_block(host, c.local, lit));
+                    })
+                    .unwrap();
+                });
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], LIT[0]);
+                let [dark, lit] = LIT.map(|name| s.state(name));
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    tick_cart_actors(&mut s.level(), &nc, &mut on);
+                    let states = on.m.blocks.iter().map(|b| super::super::car_state(b.1));
+                    assert!(states.into_iter().any(|now| now == Some(lit)));
+
+                    // Its controls stop it: the cart keeps what it changes then.
+                    assert!(save_rider(&mut s, rider, Arc::new(on.clone())));
+                    CARTS.with_borrow_mut(|c| {
+                        let known = Known {
+                            dim: 0,
+                            entity: nc.entity,
+                            rider: Some(rider),
+                            pos: nc.pos,
+                            prev: nc.pos,
+                        };
+                        c.known.insert(nc.uuid, known);
+                    });
+                    actors::debug_controls(&mut s.level(), None, [0, 64, 0], Some(None));
+                    let off = payload(&mut s, rider).unwrap();
+                    let states = off.m.blocks.iter().map(|b| super::super::car_state(b.1));
+                    assert!(states.into_iter().any(|now| now == Some(dark)));
+
+                    // What it changes as it stops lands.
+                    put_back(&mut s.level(), rider, [0.5, 64.0, 0.5], on);
+                    assert_eq!(s.level().block_state([0, 65, 0]), Some(dark));
                 });
             },
         );
