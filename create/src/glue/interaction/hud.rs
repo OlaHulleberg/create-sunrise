@@ -773,6 +773,68 @@ fn cut_hint(text_width: &dyn Fn(&str) -> f32, text: &str) -> Vec<Vec<(String, u3
         .collect()
 }
 
+/// `ValueBox.render` of the highlighted box (`passive(false)`), the white lines: the hovered
+/// gauge panel's outline, or the frame round the box where the icon atlas has no world pipeline
+/// (`value_box_outline` draws the frame with it).
+pub(super) fn prepare_render_buffers(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+) {
+    use crate::platform::{WorldDepth, WorldLine};
+    let mut panel = Vec::new();
+    if crate::glue::stock::gauge_client::hover_outline(host, &mut panel) {
+        crate::glue::subsystem::prepare_lines(event, &panel);
+        return;
+    }
+    if crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons).is_some() {
+        return;
+    }
+    let lines: Vec<WorldLine> = frames(host)
+        .iter()
+        .flat_map(|(f, _)| {
+            let corner = |i: usize| {
+                let (x, y) = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)][i % 4];
+                f.world([x, y, -0.004])
+            };
+            [0, 1, 2, 3].map(|i| {
+                WorldLine::new(
+                    corner(i),
+                    corner(i + 1),
+                    0xFFFF_FFFF,
+                    2.0,
+                    WorldDepth::Tested,
+                )
+            })
+        })
+        .collect();
+    crate::glue::subsystem::prepare_lines(event, &lines);
+}
+
+/// The value boxes looked at that are not passive, and their frames' icons: a scroll value's
+/// (`wideOutline`), a filter slot's (`ItemValueBox.getOutline`), and a link's frequency slot's.
+fn frames(host: &dyn ClientHost) -> Vec<(BoxFrame, [f32; 2])> {
+    let mut out = Vec::new();
+    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host)
+        && let Some(f) = BoxFrame::of(host, pos, side, slot, scale)
+    {
+        out.push((f, VALUE_BOX_HOVER_6PX));
+    }
+    let icon = |filled| {
+        if filled {
+            VALUE_BOX_HOVER_6PX
+        } else {
+            VALUE_BOX_HOVER_4PX
+        }
+    };
+    if let Some(l) = super::filter_slots::looked_at(host) {
+        out.push((BoxFrame::posed(l.pos, &l.pose), icon(l.filled)));
+    }
+    if let Some(l) = crate::glue::redstone::client::looked_at(host) {
+        out.push((BoxFrame::posed(l.pos, &l.pose), icon(l.filled)));
+    }
+    out
+}
+
 /// `ValueBox.render` of the box looked at (`passive(false)`): the frame round it, and an option
 /// box's icon (`IconValueBox.renderContents`). A number is its block entity's to draw
 /// (`value_text`).
