@@ -9,6 +9,26 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
+
+An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon
+(not committed): a flag, one with several values per item, one shown by an item's name, one read from the stack's `custom_data`, and one
+that panics on a diamond.
+
+- **The screen** (single player) offers them after Create's own for the item laid in it, with the values in their order, an item's
+  name translated and accents and Chinese characters whole. Added as they are and inverted, they are listed so, saved in the filter and
+  there again when it is opened anew.
+- **Sorting** through a smart chute between chests: any of, all of, none of, inverted, a value of the stack's own data, and together with
+  one of Create's attributes. What should pass passed and the rest stayed.
+- **An attribute no mod registers** is left out of the test, inverted too; a deny list of it alone passes everything.
+- **The one that panics** is reported once with the mod's name and dropped, and the item it panicked on stays. After reopening the world it
+  tests again.
+- **Saved and reopened**, the chutes went on sorting.
+- **Dedicated server, one joined client**: the screen, and sorting before and after a restart.
+- **Refused**: ids in `create:` and `minecraft:` and a malformed one.
+
+Not played: belts, funnels, arms and deployers (they test the same compiled filter), and values past the limits (unit tested).
+
 ## Release 6.0.11-0.2.12, played before the tag, on Dev `814d486`
 
 Built as released but for the version number. Building in creative, playing in survival with 20 health, some long runs watched as a
