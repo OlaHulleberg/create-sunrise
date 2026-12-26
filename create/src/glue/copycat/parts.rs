@@ -81,8 +81,12 @@ fn helper(
             next = n;
         }
     }
-    let helpers = crate::glue::interaction::helpers::place_in_world;
-    Some(helpers(lv, player, click, at, next))
+    use crate::glue::interaction::helpers::{kept, place_in_world};
+    let answer = place_in_world(lv, player, click, at, next);
+    Some(match shape {
+        Shape::Panel(_) => kept(answer),
+        Shape::Step { .. } => answer,
+    })
 }
 
 /// The copycat helpers' `getOffset`: where a copycat item clicked at `point` on the copycat at
@@ -509,8 +513,6 @@ pub(super) struct CopycatItem;
 
 #[crate::platform::sunrise_part]
 impl ItemPart for CopycatItem {
-    /// `setPlacedBy`: a block in the placer's off hand becomes the material, turned to the side
-    /// nearest their view.
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
         let Some(player) = event.placer else {
             return;
@@ -518,41 +520,46 @@ impl ItemPart for CopycatItem {
         let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
             return;
         };
-        let Some(living) = host.living(player.entity()) else {
-            return;
-        };
-        let Some(offhand) = living.hand_item(&*host, Hand::Off) else {
-            return;
-        };
-        let rotation = player.entity().rotation(&*host).unwrap_or([0.0; 2]);
-        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-            return;
-        };
-        let Some(shape) = shape_of(&*lv.host, event.state) else {
-            return;
-        };
-        let pos = event.pos;
-        let nearest = create_engine::place::ordered_by_nearest(rotation[0], rotation[1])[0];
-        let Some((material, _)) =
-            body::accepted(&*lv.host, lv.level, pos, shape, &offhand, Some(nearest))
-        else {
-            return;
-        };
-        let dim = lv.dim;
-        if with(dim, |d| {
-            d.copycats.get(&pos).is_some_and(|c| c.material.is_some())
-        }) {
-            return;
+        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+            placed(&mut lv, player, event.pos, event.state);
         }
-        if !use_one(&mut *lv.host, player, Hand::Off) {
-            return;
-        }
-        set_material(&mut lv, pos, material);
-        with(dim, |d| {
-            d.copycats.entry(pos).or_default().item = Some(one(&offhand))
-        });
-        persist::mark_pos_unsaved(dim, pos);
     }
+}
+
+/// `setPlacedBy`: a block in the off hand of the `player` who put the copycat `state` at `pos`
+/// becomes the material, turned to the side nearest their view.
+pub(crate) fn placed(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    state: BlockState,
+) {
+    let Some(shape) = shape_of(&*lv.host, state) else {
+        return;
+    };
+    let offhand = lv.host.living(player.entity());
+    let Some(offhand) = offhand.and_then(|l| l.hand_item(&*lv.host, Hand::Off)) else {
+        return;
+    };
+    let [yaw, pitch] = player.entity().rotation(&*lv.host).unwrap_or_default();
+    let nearest = create_engine::place::ordered_by_nearest(yaw, pitch)[0];
+    let Some((material, _)) =
+        body::accepted(&*lv.host, lv.level, pos, shape, &offhand, Some(nearest))
+    else {
+        return;
+    };
+    let dim = lv.dim;
+    if with(dim, |d| {
+        d.copycats.get(&pos).is_some_and(|c| c.material.is_some())
+    }) || !use_one(&mut *lv.host, player, Hand::Off)
+    {
+        return;
+    }
+    set_material(lv, pos, material);
+    with(dim, |d| {
+        d.copycats.entry(pos).or_default().item = Some(one(&offhand))
+    });
+    persist::mark_pos_unsaved(dim, pos);
 }
 
 /// The copycat's block entity: what it shows reaches its clients, which draw it.

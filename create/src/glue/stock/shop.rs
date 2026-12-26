@@ -1258,7 +1258,7 @@ pub(super) fn discard_list(
 /// `TableClothBlock.setPlacedBy` with `AutoRequestData.readFromItem`: a programmed cloth
 /// placed by a player becomes their shop, facing them; whether its ticker is near enough and in
 /// this dimension is said.
-pub(super) fn placed(
+pub(crate) fn placed(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],

@@ -1503,7 +1503,8 @@ pub(super) fn clicked(
     }
     // `DeployerBlock.useItemOn`: its placement helper first.
     if block == Block::Deployer
-        && crate::glue::interaction::helpers::click(lv, player, click).is_some()
+        && crate::glue::interaction::helpers::click(lv, player, click)
+            .is_some_and(|answer| answer != crate::platform::InteractionResult::Pass)
     {
         return Some((block, true));
     }

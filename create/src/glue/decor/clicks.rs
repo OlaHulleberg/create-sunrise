@@ -11,7 +11,7 @@ use super::{
     Timer, add, block_of, dir, flag, girders, player_dimension, sneaking, stack_of, use_one, with,
     with_props,
 };
-use crate::glue::interaction::helpers::place_in_world;
+use crate::glue::interaction::helpers::{kept, place_in_world};
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -716,7 +716,7 @@ fn use_cloth(
     else {
         return Some(InteractionResult::Success);
     };
-    Some(place_in_world(&mut lv, player, click, at, state))
+    Some(kept(place_in_world(&mut lv, player, click, at, state)))
 }
 
 /// `TableClothBlock.PlacementHelper.getOffset`: the free side of the cloth at `pos` nearest the
@@ -845,7 +845,7 @@ pub(in crate::glue) fn use_sail(
             .and_then(|b| lv.host.block_state_default(b))
             .and_then(|s| with_props(&*lv.host, s, &[("facing", facing_name)]));
         if let (Some(at), Some(state)) = (free, state) {
-            return Some(place_in_world(&mut lv, player, click, at, state));
+            return Some(kept(place_in_world(&mut lv, player, click, at, state)));
         }
         return Some(InteractionResult::Success);
     }

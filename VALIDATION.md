@@ -53,7 +53,17 @@ While a piston carries them the borders show again, as they do on andesite casin
 | This branch, joined client | 686 | 299 |
 
 The machine was shared, so the numbers without Ctrl show how much it varied. The chassis' numbers and outline look the same on both from
-three sides. The sounds were not heard, and spawn protection was not tried: `place_block` doesn't ask for it.
+three sides. The sounds were not heard.
+
+A second agent played it too, clicks in survival, scenes and some wrench clicks in creative:
+
+- **World border** (single player): poles and drills are not put down outside; the first version of this branch did it.
+- **A programmed table cloth and a copycat panel put down by a helper** (single player; the first version on a server too): the cloth is a shop, the
+  panel takes the block in the off hand. On main the cloth is plain and its order is gone.
+- **Two clients on a server:** two joining the same conveyors at once, one pays; the second one sees crafters joined and parts them.
+- **Spawn protection** (server): a pole or shaft clicked just outside it grows into it, one block a click. The mod API can't say where it is.
+
+Not played: other mods' blocks with the helpers, joined crafters printed by a schematic, a helper's block refused by another mod (tests only).
 
 ## The symmetry wand's costs, sliding doors beside a signal, targets chosen before placing (#940, #945, #917), in game on Dev `814d486`
 

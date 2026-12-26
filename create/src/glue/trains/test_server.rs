@@ -560,6 +560,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
     pub(in crate::glue) sneaking: bool,
+    /// The world border: its least and greatest x and z.
+    pub(in crate::glue) border: Option<[f64; 4]>,
     /// What a ray meets in the level (`BlockGetter.clip`); None: unreadable.
     pub(in crate::glue) clip: Option<crate::platform::ClipOutcome>,
     /// The fake players told to act and who each acted for, in order.
@@ -748,6 +750,7 @@ impl TestServer {
             fakes: HashMap::new(),
             places_on: Vec::new(),
             sneaking: false,
+            border: None,
             clip: None,
             acted: Vec::new(),
             online: Vec::new(),
@@ -1728,6 +1731,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_signals,
         level_ticking,
         level_time,
+        level_world_border,
         living,
         minecarts,
         player_fakes,
@@ -1879,6 +1883,12 @@ impl LevelRulesBackend for TestServer {
     ) -> Result<Option<crate::platform::GameRuleValue>, LevelReadError> {
         let name = rule.strip_prefix("minecraft:").unwrap_or(rule);
         Ok((name == "block_drops").then_some(crate::platform::GameRuleValue::Bool(true)))
+    }
+}
+
+impl crate::platform::prelude::LevelWorldBorderBackend for TestServer {
+    fn level_world_border(&self, _: LevelRef) -> Option<[f64; 4]> {
+        self.border
     }
 }
 

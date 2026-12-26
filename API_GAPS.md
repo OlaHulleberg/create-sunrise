@@ -127,8 +127,10 @@ API, and remove it once the API has it and the port uses it.
   `CommonHooks.onLeftClickBlock` and `BlockState.attack` with its fake player
   ([`DeployerHandler.java:250-256`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L250-L256)).
   sunrise-org/sunrise#8355
-- **Whether a player may touch a block** (`ServerLevel.mayInteract`: spawn protection, the world border): only a whole
-  scoped action answers it, by refusing (`ActionRefused::Protected`). So a deployer's uses are refused under spawn
+- **Whether a player may touch a block** (`ServerLevel.mayInteract`: spawn protection; the world border can be read): only a
+  whole scoped action answers it, by refusing (`ActionRefused::Protected`). So a placement helper used on a block just
+  outside spawn protection puts a row of blocks inside it, one a click (seen on a dedicated server); Create uses:
+  `world.mayInteract(player, newPos)` in Catnip's `PlacementOffset.placeInWorld`. And a deployer's uses are refused under spawn
   protection, but its punches aren't: it digs there, takes a placard's item and pastes a clipboard (seen on a dedicated
   server). Create uses: `level.mayInteract(player, clickedPos)` before a punch does anything to a block
   ([`DeployerHandler.java:243`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L243)).

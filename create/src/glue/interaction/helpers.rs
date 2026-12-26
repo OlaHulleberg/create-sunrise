@@ -165,7 +165,17 @@ pub(crate) fn click(
     let state = props
         .iter()
         .fold(base, |s, (k, v)| s.with(&facts, k, v).unwrap_or(s));
-    Some(place_in_world(lv, player, click, at, state))
+    let answer = place_in_world(lv, player, click, at, state);
+    Some(if h.keeps_click { kept(answer) } else { answer })
+}
+
+/// The answer of a block that takes the click whatever `placeInWorld` answers.
+pub(crate) fn kept(answer: InteractionResult) -> InteractionResult {
+    if answer == InteractionResult::Pass {
+        InteractionResult::Success
+    } else {
+        answer
+    }
 }
 
 /// The client's answer without a target: a helper that keeps the click keeps it here too.
@@ -191,7 +201,8 @@ pub(crate) fn placing() -> bool {
 
 /// `PlacementOffset.placeInWorld`: `state` at `at`, holding the water there, by `player` as any
 /// block they place (other mods may refuse it); its place sound, one used up outside creative.
-/// `Fail` when it can't stand there, so that the click puts it nowhere else.
+/// `Fail` when it can't stand there, so that the click puts it nowhere else; `Pass` outside the
+/// world border (`mayInteract`), the click going on as usual.
 pub(crate) fn place_in_world(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -202,6 +213,11 @@ pub(crate) fn place_in_world(
     let (Some(there), Some(stack)) = (lv.block_state(at), click.stack) else {
         return InteractionResult::Fail;
     };
+    if let Some([west, north, east, south]) = lv.level.world_border(&*lv.host)
+        && !((west..east).contains(&f64::from(at[0])) && (north..south).contains(&f64::from(at[2])))
+    {
+        return InteractionResult::Pass;
+    }
     let water = is_water_source(&*lv.host, there);
     let state = with_waterlogged(&*lv.host, state, water);
     let toward = |d: &Dir| {
@@ -225,6 +241,12 @@ pub(crate) fn place_in_world(
     }
     player.award_stat(&mut *lv.host, StatType::Used, &item, 1);
     lv.place_sound(at);
+    // `setPlacedBy` with the stack before: the placement above has no placer to tell the items.
+    let block = with_world(|w| w.table.get(states::id(state)?).map(|(b, _)| b)).flatten();
+    if block.is_some_and(crate::glue::stock::shop::is_cloth) {
+        crate::glue::stock::shop::placed(lv, player, at, stack);
+    }
+    crate::glue::copycat::placed(lv, player, at, state);
     InteractionResult::Success
 }
 
@@ -234,8 +256,8 @@ mod tests {
     use crate::glue::contraptions::superglue;
     use crate::glue::deployer_clicks::{PLAYER, POS, clear, place, run, run_refused};
     use crate::glue::trains::test_server::{DEPLOYER, POLE_EAST, TestServer};
-    use crate::platform::GameMode;
     use crate::platform::prelude::*;
+    use crate::platform::{Compound, GameMode, Tag};
 
     const SAW: &str = "create:mechanical_saw[axis_along_first=true,facing=north,flipped=true]";
     const COG: &str = "create:large_cogwheel[axis=x]";
@@ -368,6 +390,103 @@ mod tests {
                     assert_eq!(s.carried(PLAYER), [(item.to_owned(), 2)], "{on}");
                 }
                 assert!(s.stats.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn outside_the_world_border_a_helper_puts_nothing_down() {
+        run(
+            "glue::interaction::helpers::tests::outside_the_world_border_a_helper_puts_nothing_down",
+            STATES,
+            ITEMS,
+            |s| {
+                give_blocks(s);
+                // The place just outside each edge, then just inside.
+                let around = |at: Pos, d: f64| {
+                    let [x, z] = [at[0], at[2]].map(f64::from);
+                    [
+                        [-90.0, -90.0, x + d, 90.0],
+                        [-90.0, -90.0, 90.0, z + d],
+                        [x + 0.5 - d, -90.0, 90.0, 90.0],
+                        [-90.0, z + 0.5 - d, 90.0, 90.0],
+                    ]
+                };
+                for (on, item, at, want) in CASES {
+                    place(s, POS, on);
+                    let before = s.blocks.get(&at).copied();
+                    let keeps = [ROLLER_SOUTH, DRILL].contains(&on);
+                    let answer = if keeps {
+                        InteractionResult::Success
+                    } else {
+                        InteractionResult::Pass
+                    };
+                    for border in around(at, 0.0) {
+                        s.border = Some(border);
+                        assert_eq!(clicks(s, item), answer, "{on} {border:?}");
+                        assert_eq!(s.blocks.get(&at).copied(), before, "{on} {border:?}");
+                        assert_eq!(s.carried(PLAYER), [(item.to_owned(), 2)], "{on}");
+                    }
+                    for border in around(at, 0.5) {
+                        s.border = Some(border);
+                        assert_eq!(clicks(s, item), InteractionResult::Success, "{on}");
+                        let there = s.blocks[&at];
+                        assert_eq!(s.block_state_string(there).as_deref(), Some(want), "{on}");
+                        clear(s, at);
+                    }
+                }
+            },
+        );
+    }
+
+    /// `setPlacedBy`: the cloth is the player's shop, the copycat takes their off hand's block.
+    #[test]
+    fn what_a_helper_puts_down_knows_its_placer() {
+        const CLOTH: &str = "create:red_table_cloth[entity=false]";
+        const SHOP: &str = "create:red_table_cloth[entity=true]";
+        const PANEL: &str = "create:copycat_panel[facing=up,waterlogged=false]";
+        const AT: Pos = [1, 64, 0];
+        fn beside(
+            host: &mut dyn ServerHost,
+            state: BlockState,
+            click: &BlockClick<'_>,
+        ) -> Option<InteractionResult> {
+            let player = crate::glue::clicker(host, click)?;
+            let mut lv = ServerLevel::new(host, "minecraft:overworld")?;
+            Some(place_in_world(&mut lv, player, click, AT, state))
+        }
+        run(
+            "glue::interaction::helpers::tests::what_a_helper_puts_down_knows_its_placer",
+            &[(CLOTH, 0), (SHOP, 1), (PANEL, 0)],
+            &["create:red_table_cloth", "create:copycat_panel"],
+            |s| {
+                place(s, POS, CLOTH);
+                let mut cloth = s.stack("create:red_table_cloth", 2);
+                let ticker = Tag::IntArray(vec![0, 64, 9]);
+                let request = Compound::from([("TargetPos".into(), ticker)]);
+                let request = ("AutoRequest", Some(Tag::Compound(request)));
+                crate::glue::items::set_custom(&mut cloth, &[request]);
+                s.click(PLAYER, Some(&cloth), (POS, Dir::Up, POINT), &[beside]);
+                assert_eq!(s.blocks[&AT], s.state(SHOP));
+                assert!(crate::glue::stock::shop::may_paste(0, AT, PLAYER));
+                assert!(!crate::glue::stock::shop::may_paste(0, AT, 0xB0B));
+
+                clear(s, AT);
+                place(s, POS, PANEL);
+                let player = s.player(PLAYER).unwrap();
+                let stone = s.stack("minecraft:stone", 3);
+                let block = s.state("minecraft:stone").block();
+                s.block_items.push((block, stone.item()));
+                assert!(crate::glue::items::set_held(
+                    s,
+                    player,
+                    Hand::Off,
+                    Some(stone)
+                ));
+                let panel = s.stack("create:copycat_panel", 2);
+                s.click(PLAYER, Some(&panel), (POS, Dir::Up, POINT), &[beside]);
+                assert_eq!(s.blocks[&AT], s.state(PANEL));
+                assert!(crate::glue::copycat::material_at(0, AT).is_some());
             },
         );
     }
