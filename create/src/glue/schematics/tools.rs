@@ -22,7 +22,6 @@ use super::body;
 use super::quill::CHANNEL;
 use super::renderer::Preview;
 use super::transform::{Placing, block_pos, trace_until};
-use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, GameMode, Hand, InputKeyEvent, InteractionAttempt,
@@ -159,6 +158,8 @@ struct Handler {
     active: bool,
     deployed: bool,
     size: Option<[i32; 3]>,
+    /// The box around the schematic and its copies, for another mod's item that repeats it.
+    copies: Option<([i32; 3], [i32; 3])>,
     transformation: Placing,
     tool: Tool,
     aim: Aim,
@@ -179,6 +180,7 @@ impl Handler {
             active: false,
             deployed: false,
             size: None,
+            copies: None,
             transformation: Placing::default(),
             tool: Tool::Deploy,
             aim: Aim::default(),
@@ -265,6 +267,13 @@ impl Handler {
         self.sync_cooldown = SYNC_DELAY;
     }
 
+    /// The box a print fills: the schematic's own (`bounds`), or the one around all its copies. A
+    /// print that would be refused shows the schematic alone.
+    fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let (min, max) = self.copies.or(Some(([0; 3], self.size?)))?;
+        Some((min.map(f64::from), max.map(f64::from)))
+    }
+
     /// `bounds.getCenter()`.
     fn center(&self) -> [f64; 3] {
         self.size.unwrap_or([0; 3]).map(|v| f64::from(v) / 2.0)
@@ -311,7 +320,7 @@ fn creative(host: &dyn ClientHost) -> bool {
 fn held(host: &dyn ClientHost) -> Option<(u8, ItemStack, SchematicData)> {
     let player = host.local_player()?;
     let stack = host.living(player.entity())?.hand_item(host, Hand::Main)?;
-    if stack.item().name(host) != super::SCHEMATIC {
+    if !super::is_schematic(host, &stack) {
         return None;
     }
     let data = body::schematic_data(&stack);
@@ -352,7 +361,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         return;
     }
     HANDLER.with_borrow_mut(|h| h.transformation.tick());
-    let Some((slot, _, data)) = held(host) else {
+    let Some((slot, stack, data)) = held(host) else {
         HANDLER.with_borrow_mut(|h| {
             h.active = false;
             h.sync_cooldown = 0;
@@ -368,6 +377,10 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                 h.setup_preview(host);
             }
         }
+        // Asked each tick: the item's own tools may set it anew.
+        h.copies = super::repeat_of(host, &stack)
+            .and_then(Result::ok)
+            .and_then(|repeat| repeat.bounds(h.size?).ok());
         if h.sync_cooldown > 0 {
             h.sync_cooldown -= 1;
         }
@@ -454,7 +467,7 @@ fn update_target(h: &mut Handler, view: Option<([f64; 3], [f64; 3])>, hit: Optio
         return;
     };
     if h.deployed {
-        let size = h.size.unwrap_or([0; 3]).map(f64::from);
+        let (min, max) = h.bounds().unwrap_or_default();
         let start = h.transformation.to_local(eye, 1.0);
         let end = h
             .transformation
@@ -462,7 +475,7 @@ fn update_target(h: &mut Handler, view: Option<([f64; 3], [f64; 3])>, hit: Optio
         let found = trace_until(start, end, |p| {
             (0..3).all(|i| {
                 let c = f64::from(p[i]) + 0.5;
-                c >= 0.0 && c < size[i]
+                c >= min[i] && c < max[i]
             })
         });
         h.aim.schematic_selected = found.is_some();
@@ -920,17 +933,16 @@ fn geometry(view: &WorldRenderView<'_>) -> Option<Geometry> {
         if !h.active {
             return false;
         }
-        let Some(size) = h.size else {
+        let (Some(size), Some(bounds)) = (h.size.map(|s| s.map(f64::from)), h.bounds()) else {
             return false;
         };
-        let bounds = ([0.0; 3], size.map(f64::from));
         let t = &h.transformation;
         // `renderTool`: Position's outline where a click would deploy it.
         if h.tool == Tool::Deploy && h.aim.selected.is_some() {
             let a = &h.aim;
             let at = [0, 1, 2]
                 .map(|i| a.last_chasing[i] + (a.chasing[i] - a.last_chasing[i]) * f64::from(pt));
-            let origin = [bounds.1[0] / 2.0, 0.0, bounds.1[2] / 2.0];
+            let origin = [size[0] / 2.0, 0.0, size[2] / 2.0];
             let ro = t.rotation_offset(true);
             let rot = f64::from(t.current_rotation(pt));
             let shift = h.deploy_target(at);
@@ -939,17 +951,21 @@ fn geometry(view: &WorldRenderView<'_>) -> Option<Geometry> {
                 let q = super::transform::rotate_y(q, rot);
                 [0, 1, 2].map(|i| q[i] + origin[i] + ro[i] + shift[i])
             };
-            let inside = contains(bounds.0, bounds.1, [0.0; 3]);
-            outline(&mut g, bounds.0, bounds.1, BLUE, None, inside, eye, &place);
+            let (min, max) = t.mirrored(bounds, false, pt);
+            let inside = contains(min, max, [0.0; 3]);
+            outline(&mut g, min, max, BLUE, None, inside, eye, &place);
         }
         let place = |p: [f64; 3]| t.apply(p, pt);
+        let bounds = t.mirrored(bounds, true, pt);
         // `renderOnSchematic`.
         match h.tool {
             Tool::Rotate => {
                 let c = h.center();
                 let ro = t.rotation_offset(false);
-                let height = bounds.1[1] + bounds.1[1].max(20.0);
-                let centre = [c[0] + ro[0], c[1] + ro[1], c[2] + ro[2]];
+                // Copies turn round the schematic's own middle, whatever their height.
+                let (low, high) = (bounds.0[1], bounds.1[1]);
+                let height = (high - low) + (high - low).max(20.0);
+                let centre = [c[0] + ro[0], (low + high) / 2.0 + ro[1], c[2] + ro[2]];
                 let start = [centre[0], centre[1] - height / 2.0, centre[2]];
                 cuboid_line(&mut g, start, 1, height, argb(GREY, 1.0), &place);
             }
@@ -964,14 +980,14 @@ fn geometry(view: &WorldRenderView<'_>) -> Option<Geometry> {
                         _ => 2,
                     };
                     let (mut min, mut max) = bounds;
-                    max[axis] = min[axis];
+                    (min[axis], max[axis]) = (0.0, 0.0);
                     for i in 0..3 {
                         if i != axis {
                             min[i] -= 1.0;
                             max[i] += 1.0;
                         }
                     }
-                    let half = bounds.1[axis] / 2.0;
+                    let half = size[axis] / 2.0;
                     min[axis] += half;
                     max[axis] += half;
                     let inside = contains(min, max, [0.0; 3]);
@@ -1228,6 +1244,33 @@ mod tests {
         h.init(&data, false);
         assert_eq!(h.tool, Tool::Rotate);
         assert_eq!(h.screen.tools[h.screen.selection], Tool::Rotate);
+    }
+
+    #[test]
+    fn copies_are_looked_at_as_part_of_the_schematic() {
+        let mut h = Handler::new();
+        let mut data = SchematicData::written("a.nbt", "me", [2, 2, 2]);
+        (data.deployed, data.anchor) = (Some(true), Some([10, 64, 10]));
+        h.init(&data, false);
+        assert_eq!(h.bounds(), Some(([0.0; 3], [2.0; 3])));
+        // At a copy eight blocks east, from the north.
+        let view = Some(([18.5, 65.0, 0.5], [0.0, 0.0, 1.0]));
+        update_target(&mut h, view, None);
+        assert!(!h.aim.schematic_selected);
+        h.copies = Some(([0; 3], [10, 2, 2]));
+        update_target(&mut h, view, None);
+        assert_eq!(
+            (h.aim.schematic_selected, h.aim.face),
+            (true, Some(Dir::North))
+        );
+        // And at one before it.
+        h.copies = Some(([-10, 0, 0], [2; 3]));
+        update_target(&mut h, view, None);
+        assert!(!h.aim.schematic_selected);
+        update_target(&mut h, Some(([0.5, 65.0, 0.5], [0.0, 0.0, 1.0])), None);
+        assert!(h.aim.schematic_selected);
+        // It still goes where its own middle is aimed.
+        assert_eq!(h.deploy_target([20.0, 64.0, 20.0]), [19.0, 64.0, 19.0]);
     }
 
     #[test]

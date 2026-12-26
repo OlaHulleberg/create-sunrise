@@ -1154,10 +1154,16 @@ own price for the block. Re-registering a block replaces its callback; malformed
 
 See [Addon schematic item requirements](addon-schematics.md) for the checklist and per-shot
 pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
-requirement registries and schematic state filters are not. Pattern schematics and connected
-deployers have no schematic printer API; [`create::api::contraptions`](#19-item-use-actors-and-deployer-filters-on-moving-structures-createapicontraptions)
+requirement registries and schematic state filters are not.
+
+From the release after `6.0.11-0.2.10`, `register_schematic_item(item, empty, repeat)` makes an
+addon's item a schematic that Create's table, cannon and placement tools take, and that may print its
+schematic [several times over](addon-schematics.md#schematic-items-that-repeat). Java has no such
+registration: it is a deliberate step beyond Create.
+
+For connected deployers, [`create::api::contraptions`](#19-item-use-actors-and-deployer-filters-on-moving-structures-createapicontraptions)
 adds the moving-item use hook, actor list and deployer filter writes a port uses to bulk-apply an
-item to connected deployers, not the table, cannon, clone tool or repeating print.
+item to them, not a clone tool.
 
 ---
 
@@ -1310,8 +1316,8 @@ drops, after its next use); when the structure lands the standing deployer gets 
 block data and filter slot, with `FilterShown` for its renderer. `FilterAmount` and `UpTo` stay as
 they were. The structure's save is marked and clients told once per batch.
 
-Not exposed: changing a moving deployer's blueprint or repeating print, the schematicannon and
-schematic table internals, the clone tool and quill upload handler, and a connected-deployer
+Not exposed: a moving deployer's repeating print, the schematicannon and schematic table internals,
+the clone tool and quill upload handler, and a connected-deployer
 search (done by the addon over `actors`). See
 [Addon blocks on contraptions](addon-contraptions.md#item-use-actors-and-deployer-filters) for
 the contracts, persistence and full limits.

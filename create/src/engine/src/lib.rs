@@ -125,6 +125,7 @@ pub mod schedule;
 pub mod scheduled;
 pub mod schematic;
 pub mod schematic_capture;
+pub mod schematic_copies;
 pub mod schematic_file;
 pub mod schematic_java;
 pub mod schematic_upload;
