@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## An addon's items on moving structures (the review of #1518), in game on Dev `814d486`
+
+Survival, 20 health, no effects, creative only to build; a throwaway addon with linked chests (not committed). Items were counted.
+
+| Check | #1518 | Now |
+| --- | --- | --- |
+| Furnace, drill and chest cart with 9 coal in the addon's chest, their fuel run down | all 9 gone in 1.5 s, no fuel | 1 coal, 3,600 ticks |
+| Drill on a clock's hour hand, the chest on the minute hand | 7 of 7 cobblestone in the chest | all 7 drop, as with a barrel |
+| A slot of 27 packages for a postbox (server) | one slot of 27, a hopper can't take it | 18 in the postbox, 9 stay aboard, a hopper gets all 27 |
+| A train waiting for two stacks, 32 ender pearls aboard | stays | leaves |
+| A click on the riding chest | doesn't tell its channel | tells it, on a piston, a cart and a train |
+
+The changes were played in single player but for the packages. #1518 itself was played in both, with rows of drills, deployers, rollers and
+interfaces, reloads and `kill -9` (server): nothing lost or doubled with ordinary slots.
+
+Not played: a menu opened from the click, comparators and the like on an interface, stock links, portals, coupled carts.
+
 ## Addon API: addon-owned item storage on moving structures (branch `feat/addon-mounted-storage`), in game on Dev `814d486`
 
 `create::api::contraptions` adds `register_mounted_items(r, block, open)` (Java's `MountedItemStorageType`) with
@@ -43,7 +60,7 @@ The branch adds `a_carried_chest_reads_and_writes_its_addons_items_and_lands_wit
 `glue::contraptions::mounted_items::tests`,
 `actors_fill_and_use_a_storage_an_addon_keeps_after_their_own` in `actors::tests`,
 `mail_goes_in_and_out_of_a_storage_an_addon_keeps` in `station_ports::tests`, and
-`a_furnace_cart_burns_coal_from_a_storage_an_addon_keeps` in `carts::tests`.
+`a_ticking_furnace_cart_is_fuelled_from_a_storage_an_addon_keeps` in `carts::tests`.
 
 In game on `814d486`, single player (creative, world `MountedItemsSP`, native
 `native-814d486-ecd9de0ccf0f`) and on a dedicated server exported with `native-build --server-output`
@@ -65,6 +82,7 @@ tests above); gantries, pistons, carts and trains with an addon-owned storage (t
 the shared storage paths in game). The probe's external channel lives in memory and does not persist itself
 across a restart; only the structure's carried block data and `items_of` were tested for persistence. `./run.sh
 fuzz check` against a running server was not run.
+
 ## Placement helpers, a crafter's edge, joining chain conveyors, large groups of chassis (#858, #888, #857, #902, #936), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client. For each
@@ -524,7 +542,7 @@ Checks on this worktree off `origin/main` `7108530e` (Linux x86_64, Rust 1.99.1;
 | `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 2,023 unit tests + 9 doctests (8 ignored) passed; usual generated-data warnings only |
 | `create/src/engine` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2,258 + 1 passed |
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
-| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 79 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 456 visual assets) |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 79 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
 
 The branch adds `an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure` and
 `a_gantrys_blocks_are_lent_to_its_addons_actors_alone` in `glue::contraptions::addon::tests`,

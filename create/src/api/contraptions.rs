@@ -146,6 +146,12 @@ impl MovingInteraction {
         crate::glue::contraptions::actors::api_clicked_block(host, self, local)
     }
 
+    /// The block entity data the clicked block rides with, with its type under `id`; None for a
+    /// block without a block entity.
+    pub fn block_data(&self, host: &mut dyn ServerHost) -> Option<Compound> {
+        crate::glue::contraptions::actors::api_clicked_data(host, self)
+    }
+
     /// Makes the block at offset `local` of the structure `state` for its players, its save and
     /// its landing (`MovingInteractionBehaviour.setContraptionBlockData`); its block entity data
     /// stays. False, with nothing changed, where the structure has no block.

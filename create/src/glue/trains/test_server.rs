@@ -484,6 +484,8 @@ pub(in crate::glue) struct TestServer {
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
+    /// The fuel of the furnace carts; None refuses a new one.
+    pub(in crate::glue) furnace_fuel: Option<i32>,
     /// A write of another state of the same block keeps its block entity and data, as the game
     /// does (`LevelChunk.setBlockState`); off, every write gives the new state a fresh one.
     pub(in crate::glue) keep_entities_of_same_block: bool,
@@ -716,6 +718,7 @@ impl TestServer {
             set_changed: Vec::new(),
             resent: Vec::new(),
             whole_transactions: false,
+            furnace_fuel: None,
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
             break_effects: Vec::new(),
@@ -1775,6 +1778,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_spawning,
         level_ticking,
         living,
+        minecarts,
         payloads,
         player_cooldowns,
         player_fakes,
@@ -4500,6 +4504,45 @@ impl MinecartsBackend for TestServer {
 
     fn minecart_fuel(&self, _: MinecartRef) -> Option<i32> {
         None
+    }
+}
+
+impl MinecartsBackendMut for TestServer {
+    fn minecart_set_fuel(&mut self, _: MinecartRef, fuel: i32) -> bool {
+        let burns = self.furnace_fuel.is_some();
+        if burns {
+            self.furnace_fuel = Some(fuel);
+        }
+        burns
+    }
+
+    fn minecart_set_push(&mut self, _: MinecartRef, _: [f64; 3]) -> bool {
+        false
+    }
+
+    fn minecart_set_flipped(&mut self, _: MinecartRef, _: bool) -> bool {
+        false
+    }
+    fn minecart_set_damage(&mut self, _: MinecartRef, _: f32) -> bool {
+        false
+    }
+    fn minecart_set_hurt_time(&mut self, _: MinecartRef, _: i32) -> bool {
+        false
+    }
+    fn minecart_set_custom_display_block(&mut self, _: MinecartRef, _: Option<BlockState>) -> bool {
+        false
+    }
+    fn minecart_set_display_offset(&mut self, _: MinecartRef, _: i32) -> bool {
+        false
+    }
+    fn minecart_prime_fuse(&mut self, _: MinecartRef) -> bool {
+        false
+    }
+    fn minecart_set_hopper_enabled(&mut self, _: MinecartRef, _: bool) -> bool {
+        false
+    }
+    fn minecart_set_command(&mut self, _: MinecartRef, _: &str) -> bool {
+        false
     }
 }
 

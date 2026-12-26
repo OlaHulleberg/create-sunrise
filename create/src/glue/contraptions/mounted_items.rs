@@ -231,8 +231,9 @@ pub(crate) fn stacks(host: &mut dyn ServerHost, handlers: &[Carried]) -> Vec<Ite
                 continue;
             };
             // A slot may hold more than a stack can say.
+            let max = host.max_stack_size(resource.item()).unwrap_or(64).max(1);
             while left > 0 {
-                let n = left.min(64);
+                let n = left.min(max);
                 out.extend(resource.to_stack(n));
                 left -= n;
             }
@@ -254,7 +255,7 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    const CHEST: &str = "example:linked_chest";
+    pub(in crate::glue) const CHEST: &str = "example:linked_chest";
     const KEY: [i32; 3] = [5, 64, 5];
     const SLOTS: usize = 2;
     type Slots = Vec<Option<ItemStack>>;
@@ -265,6 +266,8 @@ pub(crate) mod tests {
         static KIND: Cell<Option<crate::platform::BlockEntityTypeKey>> = const { Cell::new(None) };
         static JOURNAL: Arc<Journal> = Arc::new(Journal(1));
         static PANICS: Cell<bool> = const { Cell::new(false) };
+        /// How many times over a slot holds its stack.
+        static BULK: Cell<u32> = const { Cell::new(1) };
     }
 
     struct Channel(i32);
@@ -314,7 +317,7 @@ pub(crate) mod tests {
             channel(self.0)[index].as_ref().map(ItemResource::of)
         }
         fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u32 {
-            counts(self.0)[index]
+            counts(self.0)[index] * BULK.get()
         }
         fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
             64
@@ -376,6 +379,7 @@ pub(crate) mod tests {
         isolated_assembly(path, || {
             let (mut s, world) =
                 TestServer::with_extra_states(&[[0.5, 64.0, 0.5]], &[(CHEST, 0)], |r| {
+                    crate::glue::trains::register_riders(r);
                     r.block_key(CHEST);
                     KIND.set(Some(r.block_entity_type(CHEST).blocks(&[CHEST]).build()));
                     api::register_simple_storage(r, CHEST).unwrap();
@@ -386,6 +390,11 @@ pub(crate) mod tests {
             CHANNELS.with_borrow_mut(|c| c.insert(1, vec![None; SLOTS]));
             with_test_world(world, || f(&mut s));
         });
+    }
+
+    /// A chest of channel 1 put at `pos`.
+    pub(in crate::glue) fn place_chest(s: &mut TestServer, pos: [i32; 3]) {
+        s.with_entity(pos, CHEST, KIND.get().unwrap(), data(1));
     }
 
     pub(in crate::glue) fn fill(slots: [Option<ItemStack>; SLOTS]) {
@@ -457,6 +466,36 @@ pub(crate) mod tests {
         assert!(failed.is_empty());
     }
 
+    /// An addon opens the menu of the channel the clicked chest rides with.
+    #[test]
+    fn a_clicked_chest_gives_its_data() {
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_clicked_chest_gives_its_data",
+            |s| {
+                take_chest(s, KEY);
+                s.join(42);
+                let host: &dyn ServerHost = s;
+                let player = host.players().server_players()[0];
+                let clicked = |local| api::MovingInteraction {
+                    level: host.level("minecraft:overworld").unwrap(),
+                    player,
+                    hand: crate::platform::Hand::Main,
+                    state: s.state(CHEST),
+                    local,
+                    dim: 0,
+                    clicked: actors::Clicked::Anchored {
+                        anchor: KEY,
+                        key: KEY,
+                    },
+                };
+                let (chest, none) = (clicked([0; 3]), clicked([0, 1, 0]));
+                let data = chest.block_data(s).unwrap();
+                assert_eq!(data.get(&"Channel".into()), Some(&Tag::Int(1)));
+                assert_eq!(none.block_data(s), None);
+            },
+        );
+    }
+
     /// `MountedItemStorageType.REGISTRY`: a block's own registration comes before the storage its
     /// tag would give it (`MountedItemStorageFallbackProvider`).
     #[test]
@@ -489,6 +528,31 @@ pub(crate) mod tests {
                 assert_eq!(handlers[0].size(s), 0);
                 assert!(carried(0, KEY).is_empty());
                 assert!(actors::storage_stacks(s, 0, KEY).is_empty());
+            },
+        );
+    }
+
+    /// A cargo condition counts whole stacks by the item's own size.
+    #[test]
+    fn a_slot_of_many_stacks_is_read_as_stacks_of_the_items_size() {
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_slot_of_many_stacks_is_read_as_stacks_of_the_items_size",
+            |s| {
+                fill([
+                    Some(s.stack("minecraft:slime_ball", 16)),
+                    Some(s.stack("minecraft:coal", 50)),
+                ]);
+                take_chest(s, KEY);
+                s.fake.registries.item_component(
+                    "minecraft:slime_ball",
+                    "minecraft:max_stack_size",
+                    Tag::Int(16),
+                );
+                BULK.set(2);
+                let read = actors::storage_stacks(s, 0, KEY);
+                BULK.set(1);
+                let read: Vec<u32> = read.iter().map(ItemStack::count).collect();
+                assert_eq!(read, [16, 16, 64, 36]);
             },
         );
     }

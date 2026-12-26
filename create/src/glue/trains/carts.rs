@@ -182,7 +182,7 @@ fn decode_drops(
 }
 
 /// Declare the attachments once and keep their issued keys.
-fn register_attachments(r: &mut dyn Registrar) {
+pub(in crate::glue) fn register_attachments(r: &mut dyn Registrar) {
     SAVED.register(r);
     let payload = r.register_attachment_type(
         AttachmentDescriptor::new("create:cart_rider", || RiderPayload::Saved(Compound::new()))
@@ -3664,11 +3664,23 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
         let slot = &mut on.storage[block].1[slot];
         *slot = slot.take().and_then(|stack| stack.shrink(1));
     } else {
+        // An addon's coal is not saved with `on`: it is taken only if the cart takes the fuel.
         use crate::glue::contraptions::mounted_items;
         let handlers = mounted_items::saved(on.held.as_ref());
-        mounted_items::extract_one(&mut *lv.host, &handlers, |host, stack| {
-            fuel(&stack.item().name(&*host))
-        })?;
+        let _ = lv.host.transaction(|host, _| {
+            mounted_items::extract_one(host, &handlers, |host, stack| {
+                fuel(&stack.item().name(&*host))
+            })
+            .filter(|_| {
+                refuel(
+                    host,
+                    &[(cart.entity, cart.fuel, cart.fuel.saturating_add(3600))],
+                )
+            })
+            .map(|_| ())
+            .ok_or(())
+        });
+        return None;
     }
     Some(cart.fuel.saturating_add(3600))
 }
@@ -6054,35 +6066,39 @@ mod tests {
         );
     }
 
+    /// The coal of an addon's storage gives its cart fuel, one at a time, and stays when the cart
+    /// takes no fuel.
     #[test]
-    fn a_furnace_cart_burns_coal_from_a_storage_an_addon_keeps() {
-        use crate::glue::contraptions::{actors, mounted_items::tests as chest};
+    fn a_ticking_furnace_cart_is_fuelled_from_a_storage_an_addon_keeps() {
+        use crate::glue::contraptions::mounted_items::tests as chest;
         chest::with_chest(
-            "glue::trains::carts::tests::a_furnace_cart_burns_coal_from_a_storage_an_addon_keeps",
+            "glue::trains::carts::tests::a_ticking_furnace_cart_is_fuelled_from_a_storage_an_addon_keeps",
             |s| {
-                let key = [1, 2, 3];
-                chest::take_chest(s, key);
-                chest::fill([
-                    Some(s.stack("minecraft:diamond", 1)),
-                    Some(s.stack(COAL, 1)),
-                ]);
-                let furnace = Cart {
+                let nc = Cart {
                     kind: "minecraft:furnace_minecart".to_owned(),
                     ..cart(s, 0)
                 };
-                let mut on = OnCart {
-                    cart: furnace.uuid,
-                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
-                    link: None,
-                    storage: Vec::new(),
-                    glue: Vec::new(),
-                    held: actors::held_to_nbt(&s.level(), key),
-                    carried: Default::default(),
-                    stall: None,
-                };
-                assert_eq!(fuel_furnace(&mut s.level(), &furnace, &mut on), Some(3600));
-                assert_eq!(chest::counts(1), [1, 0]);
-                assert_eq!(fuel_furnace(&mut s.level(), &furnace, &mut on), None);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                chest::place_chest(s, [0, 65, 0]);
+                assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                let rider = s.rider.unwrap();
+                follow_cart(&nc);
+                CARTS.with_borrow_mut(|c| c.known.get_mut(&nc.uuid).unwrap().rider = Some(rider));
+                s.place(ASSEMBLER_POS, AIR);
+                chest::fill([
+                    Some(s.stack(COAL, 3)),
+                    Some(s.stack("minecraft:diamond", 1)),
+                ]);
+                for (fuel, burnt) in [(None, 0), (Some(0), 1)] {
+                    s.furnace_fuel = fuel;
+                    let here = HashMap::from([(nc.uuid, nc.clone())]);
+                    tick_mounted(&mut s.level(), &here);
+                    let gave = s.furnace_fuel.unwrap_or(0);
+                    assert_eq!(
+                        (chest::counts(1)[0], gave),
+                        (3 - burnt, 3600 * burnt as i32)
+                    );
+                }
             },
         );
     }
