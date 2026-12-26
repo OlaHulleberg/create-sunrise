@@ -39,6 +39,7 @@ moving::register_attachment(r, "example:panel", |_, face| face == Direction::Dow
 moving::register_seat(r, "example:bench").unwrap();
 moving::register_sliding_door(r, "example:glass_door").unwrap();
 moving::register_simple_storage(r, "example:crate").unwrap();
+moving::register_mounted_items(r, "example:linked_chest", open_channel).unwrap();
 moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
 ```
 
@@ -101,6 +102,37 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   Without one, another count opens nothing and the click is used up. Any slot count still works
   for actor storage and restoration. On landing, a stack goes back to its own slot first, then
   to any other slot of the block; only what fits none drops, rather than disappearing.
+
+## Items the addon keeps itself
+
+`register_simple_storage` moves a block's items into the structure. A block that only points at
+its items, such as a chest on a shared channel, registers with
+`register_mounted_items(r, block, open)` instead, Create's `MountedItemStorageType` for a
+storage of the addon's own:
+
+```rust
+fn open_channel(block: &MountedItems<'_>) -> Option<Box<dyn ResourceHandler<ItemResource>>> {
+    Some(Box::new(ChannelItems(channel_in(block.data)?)))
+}
+```
+
+- Assembly takes no items. The block's saved data rides with the structure, is in its save, and
+  goes back to the block entity when it lands. `MountedItems` gives `open` the block id and
+  that data; `None` means the block shares nothing now.
+- Create opens the handler each time it uses the structure's shared inventory: actors that
+  collect or use items, portable storage interfaces, a train's item conditions and its mail at
+  a station, and a furnace cart's coal. Nothing is copied, so two carried chests on one channel
+  and one that stands show the same items.
+- The handler's writes must join the transaction they are given, as any `ITEMS` handler's do.
+  An abort then undoes them with the rest.
+- These slots come after those of the storage blocks whose items the structure carries. In Java
+  the order is that of a hash map.
+- The data does not change while it rides, so a storage that keeps items in its own mounted
+  data needs `register_simple_storage`. A block has one of the two; the later registration
+  stands.
+- Clicking the block opens nothing. Java's default opens a generic menu for 1 to 6 rows of 9
+  slots; an addon opens its own menu from `register_moving_interaction`.
+- A panic in `open` or in the handler undoes what that call wrote and drops the registration.
 
 ## Mounted fluids and portable fluid interfaces
 

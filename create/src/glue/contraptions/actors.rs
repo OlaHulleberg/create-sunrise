@@ -147,6 +147,8 @@ struct BlockData<T = ItemStack> {
     tank: Option<create_engine::tank::Multi>,
     /// A registered addon block's snapshotted `FLUIDS` tanks (with its block id).
     mounted: Option<MountedFluid>,
+    /// The addon block it is, when its items stay the addon's own ([`super::mounted_items`]).
+    items_of: Option<String>,
     /// The Create block it was, its block entity's data (but what the kinetics and the
     /// structure's drawing write again), and what the subsystems keep for it (for another mod's
     /// edge point, whose data is `data`, which way its pick pointed).
@@ -171,6 +173,7 @@ impl<T> Default for BlockData<T> {
             deployer: None,
             tank: None,
             mounted: None,
+            items_of: None,
             block: None,
             own: None,
             engine: None,
@@ -188,6 +191,7 @@ impl<T> BlockData<T> {
             && self.deployer.is_none()
             && self.tank.is_none()
             && self.mounted.is_none()
+            && self.items_of.is_none()
             && self.own.is_none()
             && self.engine.is_none()
     }
@@ -520,8 +524,12 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
         }
         return Some(StorageTarget::Slots(entity, size));
     }
+    let entry = super::addon::of(&*lv.host, state);
+    if entry.items.is_some() {
+        return None;
+    }
     let kind = vanilla_storage(&*lv.host, state)?;
-    let addon = super::addon::of(&*lv.host, state).storage;
+    let addon = entry.storage;
     if lv.host.block_entity(lv.level, pos).is_some() {
         return Some(StorageTarget::Container(pos, kind, addon));
     }
@@ -2112,6 +2120,11 @@ fn take_block_data(
     } else if let Some(slots) = take_pot(lv, pos) {
         out.slots = slots;
     }
+    if let Some(state) = lv.block_state(pos)
+        && super::addon::of(&*lv.host, state).items.is_some()
+    {
+        out.items_of = Some(state.block().name(&*lv.host).to_string());
+    }
     // Its rest is read anew where it lands, so it goes along even with nothing saved.
     if block == Some(Block::RopePulley) {
         out.own.get_or_insert_default();
@@ -2902,7 +2915,21 @@ fn release_stored<T>(
 }
 
 /// Every stack contraption `key` carries (`MountedStorageManager.getAllItems`), copied.
-pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
+pub(crate) fn storage_stacks(
+    host: &mut dyn ServerHost,
+    dim: usize,
+    key: [i32; 3],
+) -> Vec<ItemStack> {
+    let mut all = own_stacks(dim, key);
+    all.extend(super::mounted_items::stacks(
+        host,
+        &super::mounted_items::carried(dim, key),
+    ));
+    all
+}
+
+/// Those in its storage blocks, without the ones an addon keeps ([`super::mounted_items`]).
+pub(crate) fn own_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
     STORAGE.with_borrow(|m| {
         m.get(&home(dim, key))
             .map(|list| {
@@ -3090,6 +3117,9 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
             if !d.kept.is_empty() {
                 held.insert(KEPT.into(), Tag::Compound(d.kept.clone()));
             }
+            if let Some(block) = &d.items_of {
+                held.insert(ITEMS_OF.into(), Tag::String(block.as_str().into()));
+            }
             c.insert("held".into(), Tag::Compound(held));
             blocks.push(Tag::Compound(c));
         }
@@ -3164,6 +3194,46 @@ pub(crate) fn held_carried_tanks(tag: Option<&Tag>) -> Vec<CarriedTank> {
         }
     }
     out
+}
+
+/// The key of [`BlockData::items_of`] in a saved `held` block.
+const ITEMS_OF: &str = "items_of";
+
+/// The carried blocks of contraption `key` whose items stay the addon's own.
+pub(super) fn item_accesses(dim: usize, key: [i32; 3]) -> Vec<super::mounted_items::Access> {
+    HELD.with_borrow(|m| {
+        m.get(&home(dim, key))
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, d)| {
+                let data = d.data.as_ref().or(d.own.as_ref());
+                Some((d.items_of.clone()?, data.cloned().unwrap_or_default()))
+            })
+            .collect()
+    })
+}
+
+/// The same among what [`held_to_nbt`] saved.
+pub(crate) fn saved_item_accesses(tag: Option<&Tag>) -> Vec<super::mounted_items::Access> {
+    let Some(Tag::List(list)) = tag else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|b| {
+            let Tag::Compound(b) = b else { return None };
+            let Some(Tag::Compound(h)) = b.get(&"held".into()) else {
+                return None;
+            };
+            let Some(Tag::String(block)) = h.get(&ITEMS_OF.into()) else {
+                return None;
+            };
+            let data = match (h.get(&"data".into()), h.get(&"own".into())) {
+                (Some(Tag::Compound(data)), _) | (None, Some(Tag::Compound(data))) => data.clone(),
+                _ => Compound::new(),
+            };
+            Some((block.to_string_lossy(), data))
+        })
+        .collect()
 }
 
 /// The deployer contraption `key` carries at offset `local`.
@@ -3259,6 +3329,9 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         if let Some(Tag::Compound(kept)) = h.get(&KEPT.into()) {
             d.kept = kept.clone();
         }
+        if let Some(Tag::String(block)) = h.get(&ITEMS_OF.into()) {
+            d.items_of = Some(block.to_string_lossy());
+        }
         held.push(([x, y, z], d));
     }
     if !stored.is_empty() {
@@ -3291,8 +3364,20 @@ pub(super) fn release(
 
 /// What an actor reads of the world (`canBreak`, `FallingBlock`), and the contraption's storage.
 pub(super) struct Reader<'a, 'b> {
-    pub(super) lv: &'a ServerLevel<'b>,
-    pub(super) key: [i32; 3],
+    lv: &'a ServerLevel<'b>,
+    key: [i32; 3],
+    /// The stacks in the storage an addon keeps, read before the actor's tick.
+    shared: Vec<ItemStack>,
+}
+
+impl<'a, 'b> Reader<'a, 'b> {
+    pub(super) fn new(lv: &'a ServerLevel<'b>, key: [i32; 3]) -> Self {
+        Self {
+            lv,
+            key,
+            shared: Vec::new(),
+        }
+    }
 }
 
 impl ServerLevel<'_> {
@@ -3420,12 +3505,12 @@ impl actors::Probe for Reader<'_, '_> {
     }
     fn material(&self, filter: Option<&Filter>) -> u32 {
         STORAGE.with_borrow(|m| {
-            let Some(list) = m.get(&home(self.lv.dim, self.key)) else {
-                return 0;
-            };
-            list.iter()
+            m.get(&home(self.lv.dim, self.key))
+                .into_iter()
+                .flatten()
                 .filter(|(o, s)| s.exposed() && in_reach(*o))
                 .flat_map(|(_, s)| s.iter().flatten())
+                .chain(&self.shared)
                 .filter(|stack| filters::passes(&*self.lv.host, filter, stack))
                 .fold(0u32, |n, stack| n.saturating_add(stack.count()))
         })
@@ -3628,7 +3713,17 @@ fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>)
 }
 
 /// `ItemHandlerHelper.insertItem` into contraption `key`'s storage: what is left of `stack`.
-fn store(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Option<ItemStack> {
+fn store(lv: &mut ServerLevel<'_>, key: [i32; 3], stack: ItemStack) -> Option<ItemStack> {
+    let left = store_own(lv, key, stack)?;
+    let handlers = super::mounted_items::carried(lv.dim, key);
+    if handlers.is_empty() {
+        return Some(left);
+    }
+    super::mounted_items::insert(&mut *lv.host, &handlers, left)
+}
+
+/// [`store`] in the storage blocks whose items the contraption itself carries.
+fn store_own(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Option<ItemStack> {
     let limit = slot_limit(lv, &stack);
     let dim = lv.dim;
     let count = stack.count();
@@ -3866,7 +3961,7 @@ pub(super) fn breaker_clears(
     cell: [i32; 3],
 ) -> Option<bool> {
     use actors::Probe;
-    let reader = Reader { lv, key };
+    let reader = Reader::new(lv, key);
     carried
         .actors
         .iter()
@@ -3942,11 +4037,17 @@ fn tick_each(
             stalled |= tick_interface(lv, key, a, position);
             continue;
         }
+        // A roller counts what an addon's own storage holds too.
+        let shared = if a.kind == Kind::Roller {
+            super::mounted_items::stacks(&mut *lv.host, &super::mounted_items::carried(lv.dim, key))
+        } else {
+            Vec::new()
+        };
         let mut stall = a.tick(
             position,
             facing,
             actors::lowest_speed(CARRIER.get()),
-            &Reader { lv, key },
+            &Reader { lv, key, shared },
             &mut effects,
         );
         if !effects.is_empty() {
@@ -4287,10 +4388,24 @@ fn deployer_should_use(lv: &ServerLevel<'_>, held: Option<&(String, u8)>, at: [i
 /// `ItemHelper.extract(storage, filter, 1, false)` for a deployer's empty hand: one of the first
 /// stack in contraption `key`'s storage that the deployer's filter (`getFilterFromBE`, carried
 /// with its block) passes.
-fn take_one(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<ItemStack> {
+fn take_one(lv: &mut ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<ItemStack> {
     let filter = riding_filter(lv, key, local);
-    extract_one(lv.dim, key, |stack| {
-        filters::passes(&*lv.host, filter.as_ref(), stack)
+    take_passing(lv, key, filter.as_ref())
+}
+
+/// `ItemHelper.extract(storage, filter, 1, false)`: one of the first stack contraption `key`
+/// carries that `filter` passes.
+fn take_passing(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    filter: Option<&Filter>,
+) -> Option<ItemStack> {
+    let host = &*lv.host;
+    extract_one(lv.dim, key, |stack| filters::passes(host, filter, stack)).or_else(|| {
+        let handlers = super::mounted_items::carried(lv.dim, key);
+        super::mounted_items::extract_one(&mut *lv.host, &handlers, |host, stack| {
+            filters::passes(&*host, filter, stack)
+        })
     })
 }
 
@@ -4692,8 +4807,7 @@ pub(super) fn pave(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 
     let Some(state) = state else {
         return;
     };
-    let host = &*lv.host;
-    let taken = extract_one(lv.dim, key, |stack| filters::passes(host, filter, stack));
+    let taken = take_passing(lv, key, filter);
     if taken.is_some() {
         lv.set_num(p, state, update_all());
     }
@@ -8215,6 +8329,44 @@ mod tests {
     }
 
     #[test]
+    fn actors_fill_and_use_a_storage_an_addon_keeps_after_their_own() {
+        use super::super::mounted_items::tests as chest;
+        use create_engine::actors::Probe as _;
+        chest::with_chest(
+            "glue::contraptions::actors::tests::actors_fill_and_use_a_storage_an_addon_keeps_after_their_own",
+            |s| {
+                let key = [5, 64, 5];
+                chest::take_chest(s, key);
+                let coal = |s: &crate::glue::trains::test_server::TestServer, n| {
+                    s.stack("minecraft:coal", n)
+                };
+                let (some, more) = (coal(s, 60), coal(s, 10));
+                set_carried_storage(0, key, vec![([1, 0, 0], vec![Some(some)].into())]);
+                assert_eq!(store(&mut s.level(), key, more), None);
+                assert_eq!(own_stacks(0, key)[0].count(), 64);
+                assert_eq!(chest::counts(1), [6, 0]);
+                let full = coal(s, 64);
+                chest::fill([Some(full.clone()), Some(full.clone())]);
+                let three = coal(s, 3);
+                let left = store(&mut s.level(), key, three).unwrap();
+                assert_eq!(left.count(), 3);
+
+                // What a roller counts, and its own storage is used up first.
+                let filter = filters::filter_of(s, &full);
+                let lv = s.level();
+                let mut reader = Reader::new(&lv, key);
+                reader.shared = vec![full.clone()];
+                assert_eq!(reader.material(Some(&filter)), 128);
+                set_carried_storage(0, key, vec![([1, 0, 0], vec![Some(coal(s, 1))].into())]);
+                for left in [[64, 64], [63, 64]] {
+                    assert!(take_passing(&mut s.level(), key, Some(&filter)).is_some());
+                    assert_eq!(chest::counts(1), left);
+                }
+            },
+        );
+    }
+
+    #[test]
     fn the_breaker_ids_wrap_as_a_java_int_does() {
         NEXT_BREAKER.set(0);
         assert_eq!(next_breaker(), -1);
@@ -8861,7 +9013,7 @@ mod tests {
                 assert!(list[1].1.exposed() && takes_any(&list[1].1));
                 let key = [9, 9, 9];
                 lend_storage(0, key, list);
-                assert!(storage_stacks(0, key).is_empty());
+                assert!(own_stacks(0, key).is_empty());
                 assert_eq!(extract_one(0, key, |_| true), None);
                 assert_eq!(lent_back(0, key)[0].1[0], Some(diamond));
             },
@@ -10555,8 +10707,8 @@ mod tests {
                         vec![([0; 3], vec![Some(coal.clone()), Some(probe.clone())].into())],
                     );
                     {
-                        let lv = s.level();
-                        let taken = take_one(&lv, key, a).unwrap();
+                        let mut lv = s.level();
+                        let taken = take_one(&mut lv, key, a).unwrap();
                         assert_eq!(stacks::id(&*lv.host, &taken), use_probe::ITEM);
                     }
 
@@ -10590,8 +10742,8 @@ mod tests {
                         );
                     }
                     {
-                        let lv = s.level();
-                        let taken = take_one(&lv, key, a).unwrap();
+                        let mut lv = s.level();
+                        let taken = take_one(&mut lv, key, a).unwrap();
                         assert_eq!(stacks::id(&*lv.host, &taken), "minecraft:coal");
                     }
                     // Put the filter back for a save/load and landing.

@@ -1476,7 +1476,7 @@ fn probe_schedules(
                 .iter()
                 .any(|(_, c, _)| matches!(c, Condition::ItemThreshold { .. }));
         let stacks = if needs_items {
-            super::cargo::stacks(dim, id, cars)
+            super::cargo::stacks(&mut *lv.host, dim, id, cars)
         } else {
             Vec::new()
         };

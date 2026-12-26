@@ -231,9 +231,14 @@ pub(super) fn keep_only(
 }
 
 /// Every stack the train's carriages hold.
-pub fn stacks(dim: usize, train: u32, cars: usize) -> Vec<ItemStack> {
+pub fn stacks(
+    host: &mut dyn crate::platform::ServerHost,
+    dim: usize,
+    train: u32,
+    cars: usize,
+) -> Vec<ItemStack> {
     (0..cars)
-        .flat_map(|c| actors::storage_stacks(dim, key(train, c)))
+        .flat_map(|c| actors::storage_stacks(host, dim, key(train, c)))
         .collect()
 }
 

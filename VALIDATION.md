@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: addon-owned item storage on moving structures (branch `feat/addon-mounted-storage`), in game on Dev `814d486`
+
+`create::api::contraptions` adds `register_mounted_items(r, block, open)` (Java's `MountedItemStorageType`) with
+`MountedItems { block, data }` and `MountedItemsFn`. A block registered this way keeps its items where the addon
+stores them: assembly takes no items out, the block's saved entity data rides with the structure's save and
+returns unchanged when it lands, and `open(block)` builds an optional `ResourceHandler<ItemResource>` from the
+block id and that data each time the shared inventory is used. Such a block is not read as a vanilla container;
+the later of `register_simple_storage` and `register_mounted_items` stands. Carried handlers join the structure's
+shared inventory after its own storage blocks: actors that collect or use items (`collect_or_drop`, deployers),
+rollers counting material, portable storage interfaces (slots and transactional insert/extract), train cargo item
+conditions and station mail, and furnace-cart coal. The carried block's `held` save records `items_of` alongside
+its data and restores it on load; a panic in `open` or the handler drops the registration and rolls the
+transaction back (`Role::MountedItems`). `docs/addon-contraptions.md` documents the calls, ordering and limits.
+
+Checks on this worktree off `origin/main` `a3d9c637` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 2,103 unit tests + 9 doctests (8 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2,308 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 80 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 456 visual assets) |
+
+The branch was rebased from `4e9f8b0a` onto `a3d9c637`; the checks above were rerun on the rebased head.
+The in-game runs used `native-814d486-ecd9de0ccf0f`, built before those rebases, so they do not include #1520's or #1521's changes.
+
+The branch adds `a_carried_chest_reads_and_writes_its_addons_items_and_lands_with_its_data`,
+`a_registered_block_in_the_simple_storage_tag_keeps_its_items`,
+`a_panic_undoes_what_the_handler_wrote_and_drops_it` and
+`an_interface_reaches_an_addons_items_after_the_structures_own` in
+`glue::contraptions::mounted_items::tests`,
+`actors_fill_and_use_a_storage_an_addon_keeps_after_their_own` in `actors::tests`,
+`mail_goes_in_and_out_of_a_storage_an_addon_keeps` in `station_ports::tests`, and
+`a_furnace_cart_burns_coal_from_a_storage_an_addon_keeps` in `carts::tests`.
+
+In game on `814d486`, single player (creative, world `MountedItemsSP`, native
+`native-814d486-ecd9de0ccf0f`) and on a dedicated server exported with `native-build --server-output`
+(offline, port 25584) with a separate client joined, using the throwaway `storageprobe` addon. It registers
+`storageprobe:linked_chest` (block entity data `Channel`, `register_simple_storage` then
+`register_mounted_items`; `open` builds a 2-slot snapshot-journal transaction handler for an in-memory channel)
+and `storageprobe:giver` (movement behaviour calling `collect_or_drop` with one coal on `StartMoving`):
+
+| Case | Single player | Dedicated server |
+|---|---|---|
+| Registration | `registered be=BlockEntityTypeKey(13) simple=Ok(()) mounted=Ok(()) giver=Ok(()) bad=Ok(()) reserved=Err(ReservedNamespace { block: "create:chest" })` | The same |
+| Bearing rig `[20,109,4]` facing up (motor `[20,108,4]`), glued `storageprobe:giver` `[20,110,3]` and `storageprobe:linked_chest` `[20,110,4]` with block data `Channel:1` | On `StartMoving`, log `giver StartMoving collect coal ch1 before=[0, 0]`, `open block=storageprobe:linked_chest ch=1 counts=[0, 0]`, `insert_at ch=1 slot=0 amount=1 put=1 counts=[1, 0]`, `after ch1=[1, 0]`; `data get block 20 109 4` showed `Contraption.Entities [{Channel:1,id:"storageprobe:linked_chest"},{}]` and `Bearing.storage` `held: {data:{Channel:1}, kind:"storageprobe:linked_chest", items_of:"storageprobe:linked_chest"}, items:[]` (no items taken) | The same |
+| Save/quit/reopen (single player), stop/restart the server (dedicated) while it turns | After reload `data get` still showed `Entities` `Channel:1` and held `items_of`/`data`; the landing cycle logged `giver StopMoving ch1=[0, 0]`, then `open ... ch=1` and `insert_at ... counts=[1, 0]` (the probe's in-memory channel was empty after restart, so the restored `Channel` data opened it again); landed blocks `storageprobe:linked_chest` `[20,110,4]` and `storageprobe:giver` `[20,110,5]`, and `data get block 20 110 4` gave `{Channel:1}` | After restart `data get` still showed `Channel:1` and held `items_of`/`data`; `execute if block 20 110 4 storageprobe:linked_chest run data get block 20 110 4` gave `{Channel:1}` and `execute if block 20 110 5 storageprobe:giver` `Test passed`; logs showed the same post-reload `open`/`insert_at` |
+| Elevator rig: pulley `[36,100,4]` facing south (motor `[35,100,4]`), glued contact `[36,99,4]` facing west, `storageprobe:linked_chest` `[36,98,4]` `Channel:2`, moving `create:portable_storage_interface[facing=west]` `[36,97,4]`; floor contact `[35,85,4]` facing east; fixed interface `[34,83,4]` facing east; hopper `[34,84,4]` with 5 cobblestone above it and hopper `[34,82,4]` below it; player clicked the pulley | `data get block 36 100 4` showed `Lift` with 3 states including the interface, `Entities [{}, {Channel:2,id:"storageprobe:linked_chest"},{}]`, storage held `data:{Channel:2}, items_of:"storageprobe:linked_chest"`; after powering the floor contact the lift reached y=85 (`Since 386`) with `WorkingPos [34,83,4]`; the probe logged alternating `insert_at ch=2 slot=0 amount=1 put=1 counts=[1, 0]` and `extract_at ch=2 slot=0 amount=1 took=1 counts=[0, 0]`; bottom hopper `[34,82,4]` held 5 cobblestone and top hopper `[34,84,4]` was empty | A separate client joined (`DS_CLIENT_JOINED=1`) and clicked the pulley; same 3-state lift and `Channel:2`; same alternating probe insert/extract logs; bottom hopper held 5 cobblestone and top hopper was empty; after `stop`/`start` at y=85, `data get block 36 100 4` (`Since 350`) still showed `Entities` `Channel:2`, storage held `data:{Channel:2}` and `items_of:"storageprobe:linked_chest"`, and `WorkingPos [34,83,4]` |
+
+No probe errors or panics appeared. Not played in game: train cargo item conditions and station mail, furnace-cart
+coal, transaction aborts/panics in game, and the `simple_mounted_storage` tag precedence (all covered by the Rust
+tests above); gantries, pistons, carts and trains with an addon-owned storage (the bearing and elevator exercised
+the shared storage paths in game). The probe's external channel lives in memory and does not persist itself
+across a restart; only the structure's carried block data and `items_of` were tested for persistence. `./run.sh
+fuzz check` against a running server was not run.
 ## Placement helpers, a crafter's edge, joining chain conveyors, large groups of chassis (#858, #888, #857, #902, #936), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client. For each
@@ -438,7 +494,7 @@ Checks on this worktree off `origin/main` `7108530e` (Linux x86_64, Rust 1.99.1;
 | `create/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 2,023 unit tests + 9 doctests (8 ignored) passed; usual generated-data warnings only |
 | `create/src/engine` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 2,258 + 1 passed |
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
-| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 79 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 451 visual assets) |
+| `tools/create-data/` | `cargo +1.99.1 fmt --all -- --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 79 passed; registry outputs check clean (3,674 data overlays, 726 verified item definitions and 456 visual assets) |
 
 The branch adds `an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure` and
 `a_gantrys_blocks_are_lent_to_its_addons_actors_alone` in `glue::contraptions::addon::tests`,

@@ -4,6 +4,7 @@
 
 use super::actors::{self, CarriedTank, Mounted, Stored};
 use super::carried::{self, Source};
+use super::mounted_items;
 use crate::glue::fluids::handler::{fluid_of, stack_of};
 use crate::glue::world::with_world;
 use crate::platform::{
@@ -131,11 +132,35 @@ impl Shared {
         Ok(n)
     }
 
-    fn slots(self, host: &mut dyn ServerHost) -> usize {
+    /// The slots of the storage blocks whose items the contraption carries itself.
+    fn own_slots(self, host: &mut dyn ServerHost) -> usize {
         carried::with_items(host, self.source, |s| {
             s.iter().map(|(_, b)| reached(b)).sum()
         })
         .unwrap_or(0)
+    }
+
+    fn slots(self, host: &mut dyn ServerHost) -> usize {
+        let shared = mounted_items::of(host, self.source);
+        self.own_slots(host) + shared.iter().map(|h| h.size(host)).sum::<usize>()
+    }
+
+    /// The handler an addon keeps that slot `index` is of, which come after the contraption's
+    /// own storage blocks, and the slot in it.
+    fn shared(
+        self,
+        host: &mut dyn ServerHost,
+        index: usize,
+    ) -> Option<(mounted_items::Carried, usize)> {
+        let mut index = index.checked_sub(self.own_slots(host))?;
+        for handler in mounted_items::of(host, self.source) {
+            let size = handler.size(host);
+            if index < size {
+                return Some((handler, index));
+            }
+            index -= size;
+        }
+        None
     }
 
     fn slot(self, host: &mut dyn ServerHost, index: usize) -> Option<(Option<ItemStack>, bool)> {
@@ -152,6 +177,10 @@ impl Shared {
         amount: u32,
     ) -> Moved {
         let Some((held, true)) = self.slot(host, index) else {
+            if let Some((handler, index)) = self.shared(host, index) {
+                let n = handler.insert_at(host, tx, index, resource, amount)?;
+                return self.transferred(host, tx, n);
+            }
             return Ok(0);
         };
         if held
@@ -184,6 +213,10 @@ impl Shared {
         amount: u32,
     ) -> Moved {
         let Some((Some(held), _)) = self.slot(host, index) else {
+            if let Some((handler, index)) = self.shared(host, index) {
+                let n = handler.extract_at(host, tx, index, resource, amount)?;
+                return self.transferred(host, tx, n);
+            }
             return Ok(0);
         };
         let n = amount.min(held.count());
@@ -271,6 +304,15 @@ impl InterfaceItems {
     fn slot(&self, host: &mut dyn ServerHost, index: usize) -> Option<(Option<ItemStack>, bool)> {
         self.shared(&*host)?.slot(host, index)
     }
+
+    /// The addon's handler slot `index` is of, and the slot in it.
+    fn addon(
+        &self,
+        host: &mut dyn ServerHost,
+        index: usize,
+    ) -> Option<(mounted_items::Carried, usize)> {
+        self.shared(&*host)?.shared(host, index)
+    }
 }
 
 impl ResourceHandler<ItemResource> for InterfaceItems {
@@ -278,12 +320,18 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
         self.shared(&*host).map_or(0, |s| s.slots(host))
     }
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
-        Some(ItemResource::of(&self.slot(host, index)?.0?))
+        if let Some((held, _)) = self.slot(host, index) {
+            return held.as_ref().map(ItemResource::of);
+        }
+        let (handler, index) = self.addon(host, index)?;
+        handler.resource(host, index)
     }
     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.slot(host, index)
-            .and_then(|(held, _)| held)
-            .map_or(0, |s| s.count())
+        if let Some((held, _)) = self.slot(host, index) {
+            return held.map_or(0, |s| s.count());
+        }
+        self.addon(host, index)
+            .map_or(0, |(handler, index)| handler.amount(host, index))
     }
     fn capacity(
         &self,
@@ -292,15 +340,21 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
         resource: Option<&ItemResource>,
     ) -> u32 {
         let Some((held, _)) = self.slot(host, index) else {
-            return 0;
+            return self.addon(host, index).map_or(0, |(handler, index)| {
+                handler.capacity(host, index, resource)
+            });
         };
         resource
             .map(ItemResource::as_stack)
             .or(held.as_ref())
             .map_or(64, |s| max_stack(&*host, s))
     }
-    fn is_valid(&self, host: &mut dyn ServerHost, index: usize, _: &ItemResource) -> bool {
-        self.slot(host, index).is_some_and(|(_, takes)| takes)
+    fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &ItemResource) -> bool {
+        if let Some((_, takes)) = self.slot(host, index) {
+            return takes;
+        }
+        self.addon(host, index)
+            .is_some_and(|(handler, index)| handler.is_valid(host, index, resource))
     }
     fn insert_at(
         &self,

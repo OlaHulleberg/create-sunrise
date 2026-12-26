@@ -35,7 +35,7 @@ impl Source {
 
     /// The key its items and tanks are under now; None for a cart, which keeps its own unless
     /// they are lent to the tick's logistics.
-    fn key(self) -> Option<(usize, [i32; 3])> {
+    pub(super) fn key(self) -> Option<(usize, [i32; 3])> {
         match self {
             Source::Anchored { dim, key } => Some((dim, key)),
             Source::Cart { rider } => crate::glue::trains::cart_lent(rider),

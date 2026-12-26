@@ -1516,8 +1516,8 @@ pub(super) mod tests {
         cargo::from_nbt(&server.level(), TRAIN, Some(&Tag::List(carriages)));
     }
 
-    fn mounted_counts() -> Vec<u32> {
-        let mut counts: Vec<u32> = cargo::stacks(0, TRAIN, 2)
+    fn mounted_counts(server: &mut TestServer) -> Vec<u32> {
+        let mut counts: Vec<u32> = cargo::stacks(server, 0, TRAIN, 2)
             .iter()
             .map(crate::platform::ItemStack::count)
             .collect();
@@ -1575,7 +1575,7 @@ pub(super) mod tests {
                 &BOGEYS,
                 cars
             ));
-            assert_eq!(mounted_counts(), vec![3, 5]);
+            assert_eq!(mounted_counts(&mut s), vec![3, 5]);
             assert_eq!(held_offsets(&mut s, 0), vec![[0, 0, 0]]);
             assert!(held_offsets(&mut s, 1).is_empty());
             assert_eq!(
@@ -1619,7 +1619,7 @@ pub(super) mod tests {
                 &BOGEYS,
                 cars
             ));
-            assert!(mounted_counts().is_empty());
+            assert!(mounted_counts(&mut s).is_empty());
             assert!(held_offsets(&mut s, 0).is_empty());
             assert!(held_offsets(&mut s, 1).is_empty());
             assert_eq!(

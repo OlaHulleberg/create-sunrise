@@ -124,6 +124,7 @@ pub(super) mod lifts;
 pub(crate) mod log;
 pub(crate) mod lost_hands;
 pub(crate) mod mounted_fluids;
+pub(crate) mod mounted_items;
 pub(crate) use lifts::hanging_rope;
 pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::closed as container_closed;
