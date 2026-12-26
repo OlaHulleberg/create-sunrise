@@ -53,6 +53,16 @@ API, and remove it once the API has it and the port uses it.
   hopper, off a landing structure, out of a moving drill. A structure on a minecart is saved with the cart, so its blocks can
   be there twice or nowhere. Such a pair of hooks, or both files in one write, would close it.
   sunrise-org/sunrise#8575.
+- **Slowing a dropped item**: `make_stuck_in_block` answers true for a dropped item, and its next move is not slowed: asked to
+  slow one to 0.25, 0.05, 0.25 at y 224.4927, the item stood at 224.1327 a tick later, the full 0.36 it was falling at (seen on
+  Dev `814d486`; the same call slows a mob or a player). `CrushingWheelControllerBlock.entityInside` holds items this way, so the
+  port scales the next move itself in `entity_move`. The multiplier taking effect on every kind the call accepts, or a
+  refusal for the ones it can't slow, would do.
+- **Two entities through a portal whose other side isn't loaded**: two minecarts that went in half a
+  second apart were both held back until the level behind the portal had loaded there, and came out on the same spot in the same
+  tick. They push each other apart and the rear one can go back in; it does so without Create too (Dev `814d486`). The
+  port starts the cooldown of two carts that were coupled again each tick for three seconds; plain carts still do it. Letting each
+  one in as many ticks after the other as they went in would do.
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from

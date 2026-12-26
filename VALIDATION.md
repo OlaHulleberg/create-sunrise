@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Crushing wheels, one structure on two carts, coupled carts in a portal (#1500, #954, #1487), in game on Dev `814d486`
+
+Building in creative, playing in survival with 20 health and no effects; single player and a dedicated server with a joined client.
+Main is `2f585502` unless named; the build played was made on it, before #1507. Items counted in containers and by selector.
+
+| Check | Main | This branch |
+| --- | --- | --- |
+| 64 cobblestones by belt or thrown in, a chute under the wheels, at 16, 64 and 256 rpm (main at `d4d0aaf0`, single player) | in 3 of 6 all 64 come out as cobblestones | gravel only, 64 of 64 in all 6, both modes; the same through a hopper |
+| 27 to 64 items by hand, belt, hopper, funnel, drills, all in one tick; wheels stopped, reversed; reloaded or killed after a save in mid-crush | all there | all there, both modes |
+| Chute below full, a smart chute powered or with another filter, then opened | not run | the items wait and all 64 come through, both modes |
+| Two assemblers with a cart each under one structure | on one cart only; a broken front cart leaves it on the other | on both, 4 blocks apart; over a curve, 3 up and 3 down |
+| That one taken apart, either cart broken or wrenched, reloaded, killed after a save, one half where nothing ticks | not run | all 5 casings, the barrel and its 33 gold, both modes |
+| Two coupled carts through a portal, the Nether side not loaded, a wall 2 blocks past it | the rear cart comes back: 5 of 15 single player, 6 of 15 server | 0 of 40 and 0 of 43 |
+| Two carts with one structure through a portal | not run | both carts arrive in 62 of 65 rounds (the others: see below); the structure stands where the rear cart was, a block that would stand in the portal lies as an item in the Nether |
+
+- **"Items that fall in together are lost" was the tester's**: a player over the wheels picked them up. As a spectator 27 of 27 in 5 of 5 runs, on main.
+- **A roller gives nothing for about half the blocks, as in Create** (`RollerMovementBehaviour.destroyBlock` tosses a coin for each stack and
+  gives nothing for what needs a stone tool or better): 80 each gave stone 37, planks 37, deepslate 38, dirt 36, gravel 32, iron ore 0.
+- **The rear cart** goes back because the game puts both carts on one spot in one tick; two plain minecarts do it without Create too.
+- Not counted as arrived: rounds with both carts gone in a Nether room open to lava, 3 with a coupling and 2 with one structure (none in a
+  sealed room: 42 coupled rounds and 22 with one structure), and 5 where the game had crashed with "entity pass is lifted"
+  (sunrise-org/sunrise#8305, on main too).
+
+Not played: a real unload of one half of a pair (4 blocks apart they always go together), a package in the wheels, other mods' wheels.
+
 ## Repeated schematics (the review of #1509), in game on Dev `814d486`
 
 Survival, 20 health, no effects, two throwaway addons at once (not committed); creative only to build and for the creative print. Single player ran #1509 as merged and one
