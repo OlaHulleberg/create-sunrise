@@ -4265,8 +4265,6 @@ fn own_collision(name: &str) -> Option<Value> {
         ]),
         // DeployerBlock: AllShapes.CASING_12PX, without the pole.
         "deployer" => by_facing(&[[0., 0., 0., 16., 12., 16.]]),
-        // SchematicTableBlock: AllShapes.TABLE_POLE_SHAPE.
-        "schematic_table" => fixed(&[[4., 0., 4., 12., 2., 12.], [5., 2., 5., 11., 14., 11.]]),
         // ControlsBlock: AllShapes.CONTROLS_COLLISION.
         "controls" => by_horizontal(&[[0., 0., 6., 16., 16., 16.]]),
         // ContraptionControlsBlock: AllShapes.CONTRAPTION_CONTROLS_COLLISION.
@@ -4287,6 +4285,13 @@ fn context_collision(name: &str) -> Option<(&'static str, Value)> {
         n if dyed(n, "seat").is_some() => (
             "player",
             crate::shapes::fixed(&[[0., 0., 0., 16., 3., 16.]]),
+        ),
+        // SchematicTableBlock: AllShapes.TABLE_POLE_SHAPE. To players only: Create's block is
+        // `forceSolidOn`, which a declaration can't say (API_GAPS.md), and by so narrow a shape it
+        // isn't solid, so item frames would fall off it.
+        "schematic_table" => (
+            "player",
+            crate::shapes::fixed(&[[4., 0., 4., 12., 2., 12.], [5., 2., 5., 11., 14., 11.]]),
         ),
         "andesite_funnel" | "brass_funnel" => {
             let outline = crate::shapes::funnel();
@@ -4939,7 +4944,10 @@ mod tests {
             assert_eq!(of(&doc["collision_shapes"]), collision, "{name}");
         }
         let table = read("schematic_table");
-        assert_eq!(top(&table["collision_shapes"]["default"]), Some(14.0));
+        assert!(table.get("collision_shapes").is_none());
+        let pole = &table["collision_context_shapes"]["player"]["default"];
+        assert_eq!(top(pole), Some(14.0));
+        assert_eq!(pole[1][0], json!(0.3125));
         for name in ["andesite_funnel", "brass_funnel"] {
             let item = &read(name)["collision_context_shapes"]["item"]["values"];
             assert_eq!(item["north"], json!([[0.0, 0.0, 0.75, 1.0, 1.0, 1.0]]));
