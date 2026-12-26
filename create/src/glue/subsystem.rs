@@ -196,6 +196,10 @@ pub trait Subsystem: Sync {
     /// to a level above 31), before the game unloads its entities.
     fn chunk_left_ticking(&self, _lv: &mut ServerLevel<'_>, _chunk: [i32; 2]) {}
 
+    /// The entities saved with `chunk` came into level `dim`, or there were none. Not told of the
+    /// chunks that load as the server prepares its levels (`Hooks::entities_load`).
+    fn entities_loaded(&self, _dim: usize, _chunk: [i32; 2]) {}
+
     /// The entities of `chunk` in level `dim` left the world and are queued to be written, outside
     /// a world save (`Hooks::entities_unload`).
     fn entities_unloaded(&self, _dim: usize, _chunk: [i32; 2]) {}

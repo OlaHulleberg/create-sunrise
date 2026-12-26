@@ -430,6 +430,51 @@ A second agent played it too, clicks in survival, scenes and some wrench clicks 
 
 Not played: other mods' blocks with the helpers, joined crafters printed by a schematic, a helper's block refused by another mod (tests only).
 
+## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
+
+Three carts, each with 5 casings and a barrel with 33 of an item of its own; single player and a dedicated server with a joined client. Picked up,
+set down and thrown in survival with 20 health and no effects, watched as a spectator between. The engine killed (`kill -9`), the world opened
+again, every chunk visited, saved, and all casings and items counted in the world's files. Main is `a3d9c637`.
+
+**A random run**, the same script and seeds on both. Each round takes 3 to 11 random steps and a kill 0 to 15 seconds after the last. The steps:
+put together, apart, to a rail 400 blocks off, to the Nether and back, picked up, into a chest or hopper and out,
+thrown, dispensed, set down here or 400 blocks off, the cart or what it carries killed, chunks unloaded, a save flushed or not, the player leaving.
+Some rounds are killed again as the world opens or seconds after.
+
+| | Kills | Structures right | Gone | There twice |
+| --- | --- | --- | --- | --- |
+| Main, single player | 21 | 36 of 42 | 5 | 1 |
+| Main, server | 20 | 35 of 42 | 5 | 2 |
+| This branch, single player | 50 | 102 of 102 | 0 | 0 |
+| This branch, server | 53 | 102 of 102 | 0 | 0 |
+
+| Scenes on this branch | |
+| --- | --- |
+| Its cart burnt in lava after a save, killed 0 or 1 seconds later (both modes) | right in 12 of 12 |
+| Cactus, TNT and the void after a save, killed a second later (both modes) | right in 21 of 21 |
+| Item on the ground, its chunk unloaded, killed (both modes) | right in 6 of 6 |
+| 400 blocks off with its chunk unloaded, a drill that dug 12 stones there (both modes) | there, with the 12 |
+| Together, saved, apart and together again, killed 0 to 20 seconds later (both modes) | there once in 17 of 17 |
+| Set down 400 blocks off from its item, both chunks unloaded; set down, saved and taken apart; each killed (both modes) | there once in 8 of 8 |
+| Item in a chest 400 blocks off, its chunk unloaded 3 or 30 seconds (single player) | in the chest only |
+| Item into a shulker box, ender chest, hopper or on the ground, killed 0 or 3 seconds later; or taken out again after a save, then killed | single player 27 of 30, server 30 of 30; main, single player 12 of 14 |
+| Four carts killed for good, each before a kill of the game (single player) | the log is empty after each, and after a clean quit |
+| A world of 0.2.11, and one of this branch in 0.2.11, after a clean quit: riding, as an item on the player and in a chest (single player) | all right, both ways |
+| Two carts under one structure: put together, or taken apart, after a save, then killed; either cart wrenched; half unloaded (both modes) | there once; at one kill no file had it, at two it was on disk twice |
+
+On main the ones gone had been put together, or set down from the item, after the last save of their chunk's entities; the ones there twice had been
+taken apart after it.
+
+A player on a seat of the cart, killed (single player): right. By the code the cart is saved with its chunk then too, as they sit on a stand-in.
+
+The ones gone in single player (three here, two on main) are one case: the item taken out of a shulker box or a hopper's chest that a save had written, killed 3 seconds later. The
+chest was written without it, the player not yet with it (sunrise-org/sunrise#8575).
+
+After the random run one change followed: an item's column that the game never tells of is no longer waited for without end. The unit test shows it;
+the drop, cactus, TNT, void and lava scenes were played again after it.
+
+Not played: another player's hand, a deployer that sets a cart down, a coupling, a mod dimension, a disk that takes more than 5 seconds to load a chunk.
+
 ## Crushing wheels, one structure on two carts, coupled carts in a portal (#1500, #954, #1487), in game on Dev `814d486`
 
 Building in creative, playing in survival with 20 health and no effects; single player and a dedicated server with a joined client.

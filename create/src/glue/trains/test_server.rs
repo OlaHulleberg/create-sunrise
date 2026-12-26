@@ -414,6 +414,8 @@ pub(in crate::glue) struct TestServer {
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
+    /// The one level a cart is found in by its UUID; `None`: any.
+    pub(super) carts_in: Option<DimensionKey>,
     /// The portal cooldowns that were set.
     pub(super) portal_waits: Vec<(EntityRef, i32)>,
     /// The fuel carts were given.
@@ -691,6 +693,7 @@ impl TestServer {
             mobs: Vec::new(),
             summons: Vec::new(),
             not_ticking: HashSet::new(),
+            carts_in: None,
             refuse_persistent: false,
             crafting: None,
             parked: false,
@@ -4349,9 +4352,11 @@ impl LevelEntitiesBackend for TestServer {
             .try_for_each(visit))
     }
 
-    fn level_entity_by_uuid(&self, _: LevelRef, uuid: EntityUuid) -> Option<EntityRef> {
+    fn level_entity_by_uuid(&self, level: LevelRef, uuid: EntityUuid) -> Option<EntityRef> {
+        let in_it = self.carts_in.is_none_or(|key| key == level.dimension());
         self.carts
             .iter()
+            .filter(|_| in_it)
             .find(|cart| cart.uuid == uuid.0)
             .map(|cart| cart.entity)
             .or_else(|| {

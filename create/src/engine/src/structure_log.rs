@@ -88,6 +88,8 @@ pub struct Change<T, R> {
     pub cells: Vec<(Pos, T)>,
     pub rests: Vec<(Column, R)>,
     pub names: BTreeSet<i64>,
+    /// Whether a cart has the other half, in the game's file for entities.
+    pub of_cart: bool,
 }
 
 /// A level's log.
@@ -96,7 +98,7 @@ pub struct Log<T, R> {
     columns: BTreeMap<Column, Left<T, R>>,
     /// The last change each column has that has any, on disk or not.
     names: HashMap<Column, i64>,
-    /// The changes to several columns and those of trains that the log on disk hasn't got.
+    /// The changes to several columns and those of trains and carts that the log on disk hasn't got.
     unfiled: BTreeSet<i64>,
 }
 
@@ -130,18 +132,20 @@ impl<T, R> Log<T, R> {
             left.names.extend(names);
             left.written = None;
         }
-        if columns.len() > 1 {
+        // The entities' file counts as one more column, which never names a change.
+        let files = columns.len() + usize::from(change.of_cart);
+        if files > 1 {
             for c in &columns {
                 let left = self.columns.entry(*c).or_default();
-                left.shared.insert(id, columns.len() as i64);
+                left.shared.insert(id, files as i64);
             }
         }
-        if columns.len() > 1 || change.names.iter().any(|n| *n > 0) {
+        if files > 1 || change.names.iter().any(|n| *n > 0) {
             self.unfiled.insert(id);
         }
     }
 
-    /// Whether the log on disk lacks a change to several columns or one of a train.
+    /// Whether the log on disk lacks a change to several columns or one of a train or cart.
     pub fn is_unfiled(&self) -> bool {
         !self.unfiled.is_empty()
     }
@@ -418,6 +422,7 @@ mod tests {
             cells: cells.to_vec(),
             rests: Vec::new(),
             names: BTreeSet::new(),
+            of_cart: false,
         }
     }
 
@@ -651,5 +656,19 @@ mod tests {
             "it keeps what it had"
         );
         assert!(!left_out && next.unread().is_empty());
+    }
+
+    #[test]
+    fn a_column_older_than_a_change_of_a_cart_is_brought_up_to_it_alone() {
+        let mut log = Log::default();
+        let mut of_cart = change(&[(IN_A, "air")]);
+        of_cart.of_cart = true;
+        log.changed(5, of_cart);
+        assert!(log.is_unfiled());
+        assert_eq!(log.write(A), write(5, true));
+        let mut log = reopened(&log);
+        let (torn, left_out) = log.compare(&BTreeMap::from([(A, 0)]));
+        assert_eq!(torn[&A].cells[&IN_A], (5, "air"));
+        assert!(!left_out);
     }
 }

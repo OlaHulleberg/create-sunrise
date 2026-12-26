@@ -64,9 +64,17 @@ API, and remove it once the API has it and the port uses it.
 - **A mod's data in the file with a chunk's entities** (what `chunk_data_save` and `chunk_data_load` are for the chunk): the
   game writes the two at different moments and a mod can't tell which moment an entity file is from. A game that dies in
   between has an item twice or not at all when it went from a block to the ground or back: out of a funnel, up into a
-  hopper, off a landing structure, out of a moving drill. A structure on a minecart is saved with the cart, so its blocks can
-  be there twice or nowhere. Such a pair of hooks, or both files in one write, would close it.
+  hopper, off a landing structure, out of a moving drill. A structure on a minecart is saved with the
+  cart too: the port logs it and looks where the cart was written as the world opens. An item of such a cart can be in any
+  container, ours or another mod's, and in an entity: the port notes the column a tick after it was written, and looks into it as
+  the world opens, so a kill in that tick can have it twice, and one after the next save can lose an item taken out of a chest before its
+  player was written. Such a pair of hooks, or both files in one write, would close it.
   sunrise-org/sunrise#8575.
+- **Entities that come while a server prepares its levels**: `entities_load` isn't told of the chunks around the spawn and those
+  `/forceload` holds when they load before the first tick, and nothing says whether a chunk's entities are there (seen on Dev
+  `814d486`: a column loaded and ticking in the first tick, its neighbours told of, it never). The port looks for a cart by loading
+  the column it was written in with a ticket, and takes its entities as there after 5 seconds of ticking. The hook for those
+  chunks too, or a way to ask, would do. sunrise-org/sunrise#8667.
 - **Slowing a dropped item**: `make_stuck_in_block` answers true for a dropped item, and its next move is not slowed: asked to
   slow one to 0.25, 0.05, 0.25 at y 224.4927, the item stood at 224.1327 a tick later, the full 0.36 it was falling at (seen on
   Dev `814d486`; the same call slows a mob or a player). `CrushingWheelControllerBlock.entityInside` holds items this way, so the
