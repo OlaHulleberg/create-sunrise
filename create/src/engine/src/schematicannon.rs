@@ -535,6 +535,8 @@ pub fn entity_requirement(nbt: &mut Nbt, read: impl Fn(&Nbt) -> Option<ReadStack
                 c.insert("equipment".to_owned(), Nbt::Compound(equipment));
             }
         }
+        // `BlueprintEntity.getRequiredItems`.
+        crate::blueprint::ENTITY => {}
         _ => return Requirement::Invalid,
     }
     Requirement::Stacks(stacks)
@@ -3883,6 +3885,9 @@ mod tests {
             let mut nbt = Nbt::compound([("id", Nbt::String(format!("minecraft:{kind}")))]);
             assert_eq!(entity_requirement(&mut nbt, read), Requirement::Invalid);
         }
+        let kind = crate::blueprint::ENTITY;
+        let mut nbt = Nbt::compound([("id", Nbt::String(kind.into()))]);
+        assert_eq!(charged(&mut nbt), [(kind.into(), 1)]);
     }
 
     #[test]

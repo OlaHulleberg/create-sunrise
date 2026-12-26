@@ -12,7 +12,7 @@ use crate::platform::{
     ServerHost,
 };
 use create_engine::package_entity::MissTime;
-use create_engine::pick::{self, Pick, Slot};
+use create_engine::pick::{self as picked, Pick, Slot};
 use std::cell::Cell;
 
 pub(super) const PICK: &str = "create:package_pick";
@@ -90,10 +90,14 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         entity::tell_too_big(host, player);
         return;
     }
-    if crate::glue::processing::toolbelt::pick_from_toolboxes(host, player, &stack) {
-        return;
+    pick(host, player, stack);
+}
+
+/// A picked `stack` goes to `player`'s hand: out of a toolbox near by, else as vanilla does it.
+pub(crate) fn pick(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
+    if !crate::glue::processing::toolbelt::pick_from_toolboxes(host, player, &stack) {
+        try_pick(host, player, stack);
     }
-    try_pick(host, player, stack);
 }
 
 /// `ServerGamePacketListenerImpl.tryPickItem`. The main inventory is read through the player's
@@ -122,7 +126,7 @@ fn try_pick(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
     let owned = |i: usize| stacks[i].clone().flatten();
     let selected = player.selected_slot(&*host).unwrap_or(0);
     let infinite = player.has_infinite_materials(&*host) == Some(true);
-    let (into, writes) = match pick::pick(&slots, selected, infinite) {
+    let (into, writes) = match picked::pick(&slots, selected, infinite) {
         Pick::Select(i) => {
             player.set_selected_slot(host, i);
             return;
@@ -156,7 +160,7 @@ fn main_inventory(
     player: PlayerRef,
 ) -> Option<Vec<Option<Option<ItemStack>>>> {
     let menu = player.container_menu(host)?;
-    let mut main = vec![None; pick::MAIN];
+    let mut main = vec![None; picked::MAIN];
     for i in 0..menu.slot_count(host)? {
         if let Some(MenuSlotBacking::Player(at)) = menu.slot_backing(host, i)
             && let Some(slot) = main.get_mut(at)

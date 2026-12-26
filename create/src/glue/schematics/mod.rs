@@ -63,6 +63,7 @@ pub(crate) fn forget_models() {
 
 use super::contraptions::log as changes;
 use super::decor::has_block_entity;
+use super::items::blueprint;
 use super::packages::{self, block_of, debug_verb, feedback, ints, text};
 use super::persist;
 use super::server::ServerLevel;
@@ -1369,6 +1370,11 @@ impl CannonWorld for World<'_, '_> {
         let Some(kind) = self.access.entities(&*self.lv.host, &mut nbt) else {
             return;
         };
+        if kind.as_str() == create_engine::blueprint::ENTITY {
+            let turn = |d: &str| sch::transform_dir(d, e.mirror, e.rotation);
+            blueprint::print(&mut *self.lv.host, self.lv.level, &nbt, e.pos, turn);
+            return;
+        }
         nbt.remove(&"id".into());
         nbt.remove(&"UUID".into());
         nbt.insert(
@@ -2953,7 +2959,8 @@ fn export(
             loaded_blocks(host, lv.level, min, max, add)
         })?;
     for (e, kind, at) in box_entities(host, lv.level, min, max) {
-        let Some(nbt) = e.nbt(&mut *lv.host) else {
+        let own = blueprint::saved(&mut *lv.host, e);
+        let Some(nbt) = own.or_else(|| e.nbt(&mut *lv.host)) else {
             continue;
         };
         add_entity(&mut structure, &mut left, min, &kind, at, nbt)?;
@@ -2993,6 +3000,10 @@ fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Stru
             continue;
         };
         add_entity(&mut structure, &mut left, min, &kind, at, nbt)?;
+    }
+    for (at, nbt) in blueprint::client_saved(host, min, max) {
+        let kind = create_engine::blueprint::ENTITY;
+        add_entity(&mut structure, &mut left, min, kind, at, nbt)?;
     }
     structure.clamp_glue_boxes(min, max, &super::contraptions::glue_client::seen());
     Some(structure)

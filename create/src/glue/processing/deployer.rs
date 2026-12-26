@@ -1386,9 +1386,11 @@ fn finish_using(
 }
 
 /// The entities in the block `at`, but a contraption (`AbstractContraptionEntity`).
-fn entities_at(lv: &ServerLevel<'_>, at: [i32; 3]) -> Vec<crate::platform::EntityRef> {
+fn entities_at(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Vec<crate::platform::EntityRef> {
     let lo = at.map(f64::from);
     let hi = at.map(|v| f64::from(v) + 1.0);
+    // A blueprint is found by its plate, not the small box at its middle.
+    let plates = crate::glue::items::blueprint::in_block(&mut *lv.host, lv.level, at);
     lv.level
         .entities_in(&*lv.host, lo, hi)
         .unwrap_or_default()
@@ -1398,6 +1400,8 @@ fn entities_at(lv: &ServerLevel<'_>, at: [i32; 3]) -> Vec<crate::platform::Entit
                 .map(|k| k.name(&*lv.host))
                 .is_none_or(|k| !(k.starts_with("create:") && k.ends_with("contraption")))
         })
+        .filter(|e| !plates.contains(e))
+        .chain(plates.iter().copied())
         .collect()
 }
 

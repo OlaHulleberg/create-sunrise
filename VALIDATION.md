@@ -68,6 +68,42 @@ Not played: each setting by itself (the rest are covered by the tests or read wh
 a train or a fan works; belts and trains in a scene for speed. The log
 lines weren't seen in single player: the client in this setup writes no log file.
 
+## The Crafting Blueprint (#878), in game on Dev `814d486`
+
+Survival, 20 health, no effects, creative only to build. Single player, and a dedicated server with two joined clients.
+Items were counted, on the server on both sides.
+
+| Check | Before | Now |
+| --- | --- | --- |
+| The item used on a wall, floor or ceiling | nothing happens | a plate of 3×3, 2×2 or 1×1, the largest that fits; not over another one or an item frame |
+| Support gone, a block set in it, TNT, an arrow, a piston, `/damage`, a teleport into the air | - | one item each time; none with `entity_drops` off or for a player in creative |
+| A punch | - | empties a section with a result, else takes the plate down; a deployer's punch does the same, its use crafts nothing |
+| Sticks, sneaking with 2 stacks of planks | - | 64 sticks for 32 planks; 12 sticks from 7 planks, one plank left |
+| Cake; the same with one bucket short | - | cake and 3 buckets; nothing taken |
+| Inventory full | - | 64 sticks dropped at the player, none lost |
+| Firework, two worn picks, a map copied and grown, a signed book copied | - | as at a crafting table, the original book kept |
+| Two players on one section, 12 clicks each | - | 40 planks and 48 sticks each, the same on server and clients |
+| Two players with one section's menu open | - | the last to close it decides |
+| Beside the world spawn with spawn protection, not an operator | - | can't be hung (nor can stone), the item stays; one that hangs there can be used and punched, as any entity |
+| Adventure mode | - | crafts, can't be hung |
+| Its chunk unloaded, a client far away and back, the Nether and back, a death, a client joined later, the world left and opened again, the server restarted | - | still there; each time a click made 4 sticks |
+| Printed from a schematic turned and mirrored | - | recipes kept; one item a plate |
+| Overlay at GUI scales 1 to 4 and auto; with F1 | - | centred; hidden |
+| Overlay of a track join, a chain, a shop and a shopping list | the chain's stays with F1 (the others not looked at) | the same pictures as main's; hidden with F1 (looked at for a chain, a track join and a blueprint) |
+| A cow under the crosshair, a blueprint 18 blocks off (single player) | seen 40 of 40, milked 10 of 10 (no blueprint) | seen 37 of 40, milked 10 of 10; before the review's fix 1 of 40 and 0 of 10 |
+| A piston's structure driven through one; a painting hung beside one | - | stays; before the review's fix it fell. The painting overlaps it: the game picks its size and doesn't know the plate |
+| 1,000 blueprints loaded at once (server), P99 tick | 68 and 92 ms with item frames | 61 and 72 ms; 428 and 396 ms before the review's fix |
+| Killed (`kill -9`) up to 5.5 s after hanging, taking down and crafting | - | the sum of items was right each time |
+| A world saved by main with the item in the inventory and a chest | - | the same items, and they can be hung |
+
+`fmt`, `clippy -D warnings` and all tests pass: 2,127 + 9 doctests in `create/`, 2,328 + 1 in the engine, 80 in
+`tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`; `registry --check` is clean. Each new test was seen to fail
+with its rule broken.
+
+Not played: a recipe viewer's "+" (the builtin one shows none on a mod's menu; the call behind it was made by a
+throwaway probe, and it filled cake, chest, stairs, torch and others), more than two players, a train carrying or
+passing a blueprint.
+
 ## Copied filters and schedules, the station's slot, legacy items, small screen features (#880, #1069, #895, #1190), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance (the rows marked "commands" had no survival player acting), main (`ea38005f`) beside this branch, single player and a server with a joined client;

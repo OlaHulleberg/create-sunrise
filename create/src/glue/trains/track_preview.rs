@@ -9,8 +9,8 @@ use super::tracks::{self, Join, Second};
 use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::outline::{self, Shown, cluster_faces};
+use crate::glue::overlay;
 use crate::glue::pipelines::Textured;
-use crate::glue::stock::shop;
 use crate::glue::{items, keys, packages};
 use crate::platform::{
     BlockState, ClientHost, CrosshairTarget, DrawContext, Hand, HostBlockStates as _, ItemKey,
@@ -228,10 +228,10 @@ fn cost(host: &dyn ClientHost, aim: &Aim, join: &Join) -> Vec<(ItemStack, bool)>
     let id = aim.stack.item().name(host);
     let track = packages::body::new_stack(host, &id, 1);
     let mut out = track.map_or_else(Vec::new, |t| {
-        shop::required(&t, join.tracks, join.has_tracks)
+        overlay::required(&t, join.tracks, join.has_tracks)
     });
     if let Some(p) = items::held(host, aim.player, Hand::Off) {
-        out.extend(shop::required(&p, join.pavement, join.has_pavement));
+        out.extend(overlay::required(&p, join.pavement, join.has_pavement));
     }
     out
 }
@@ -298,11 +298,11 @@ fn draw_hints(
 
 /// `BlueprintOverlayRenderer.renderOverlay` of the join's cost, and `TrackPlacementOverlay`.
 pub fn render_gui_post(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-    if host.mod_screen().is_some() || host.screen_title().is_some() {
+    if overlay::covered(host) {
         return;
     }
     let size = draw.size();
-    PREVIEW.with_borrow(|p| shop::requirements(draw, &p.cost));
+    PREVIEW.with_borrow(|p| overlay::requirements(draw, &p.cost));
     let alpha = PREVIEW.with_borrow(|p| {
         (p.curved && p.highlight == 0)
             .then(|| rules::tip_alpha(p.warmup))

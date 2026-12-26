@@ -31,6 +31,7 @@ use super::super::net;
 use super::super::processing::recipes::{self, Recipes};
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use super::blueprint;
 use super::filter_screen;
 use super::{
     creative, custom, give_back, held, set_custom, set_held, set_slot, shrink_held, slot_stack,
@@ -246,6 +247,70 @@ fn spec_of_saved(host: &dyn Host, saved: &Compound) -> Option<Spec> {
         }
     }
     ItemStack::from_nbt(host, saved).map(|s| spec(host, &s))
+}
+
+/// An attribute filter that passes what is in the item tag `tag`.
+pub(super) fn tag_filter(host: &dyn Host, tag: &str) -> Option<ItemStack> {
+    let mut stack = crate::glue::packages::body::new_stack(host, filter::ATTRIBUTE_FILTER, 1)?;
+    let test = ("create:in_tag".to_owned(), Some(tag.to_owned()), false);
+    write_attributes(&mut stack, Mode::WhitelistDisj, &[test]);
+    Some(stack)
+}
+
+/// A list filter that passes `stacks`, with their data where `exact`.
+pub(super) fn list_filter(
+    host: &dyn Host,
+    stacks: Vec<ItemStack>,
+    exact: bool,
+) -> Option<ItemStack> {
+    let mut stack = crate::glue::packages::body::new_stack(host, filter::FILTER, 1)?;
+    let slots: Vec<Option<ItemStack>> = stacks.into_iter().map(Some).collect();
+    let mut entries = vec![(ITEMS_KEY, Some(encode_items(host, &slots)))];
+    if exact {
+        entries.push((RESPECT_NBT_KEY, Some(Tag::Byte(1))));
+    }
+    set_custom(&mut stack, &entries);
+    Some(stack)
+}
+
+/// `FilterItem.getFilterItems`: what an allow list or a filter of one tag stands for, to be shown
+/// in turn; empty for any other. At most `most` of a tag's.
+pub(super) fn stands_for(host: &dyn Host, stack: &ItemStack, most: usize) -> Vec<ItemStack> {
+    let s = spec(host, stack);
+    match filter::FilterItem::of(&s.item) {
+        Some(filter::FilterItem::List) if !s.blacklist => {
+            let c = custom(stack);
+            let items = decode_items(host, c.get(&ITEMS_KEY.into()), LIST_SLOTS);
+            items.into_iter().flatten().collect()
+        }
+        Some(filter::FilterItem::Attribute) => {
+            let one = s.mode.as_deref().and_then(Mode::parse).unwrap_or_default();
+            let Some([(kind, Some(tag), _)]) = s.attributes.as_deref() else {
+                return Vec::new();
+            };
+            if one != Mode::WhitelistDisj || kind.trim_start_matches("create:") != "in_tag" {
+                return Vec::new();
+            }
+            items_of_tag(host, tag, most)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn items_of_tag(host: &dyn Host, tag: &str, most: usize) -> Vec<ItemStack> {
+    let key = Identifier::parse(tag.trim_start_matches('#'))
+        .ok()
+        .and_then(|id| host.tags().key(&id));
+    let Some(key) = key else {
+        return Vec::new();
+    };
+    let tags = host.tags();
+    host.item_keys()
+        .into_iter()
+        .filter(|k| tags.is_in_tag(*k, key.typed()) == Some(true))
+        .take(most)
+        .map(ItemStack::of)
+        .collect()
 }
 
 /// `FilterItemStack.of` on a copy of `stack` (a filter item one of it): the compiled filter,
@@ -1074,10 +1139,10 @@ impl ghost_menu::Stack for Held {
 }
 
 /// An open filter menu (`FilterMenu`, `AttributeFilterMenu`): the ghost slots and their rules,
-/// the stack it is of, and its settings until `saveData`.
+/// what it is of, and its settings until `saveData`.
 struct Session {
     window: i32,
-    stack: ItemStack,
+    of: Of,
     menu: ghost_menu::Menu<Held>,
     deny: bool,
     respect: bool,
@@ -1085,6 +1150,21 @@ struct Session {
     chosen: Vec<(String, Option<String>, bool)>,
     /// What the attribute selector offers for the reference item (`getAllAttributes`).
     options: Vec<(String, Option<String>)>,
+}
+
+/// What an open ghost menu is of (`contentHolder`).
+enum Of {
+    /// The stack in the player's main hand.
+    Held(ItemStack),
+    /// A section of a blueprint.
+    Blueprint(blueprint::click::Open),
+}
+
+impl Of {
+    /// The hand the game's own menu keeps to the stack in.
+    fn hand(&self) -> Option<Hand> {
+        matches!(self, Of::Held(_)).then_some(Hand::Main)
+    }
 }
 
 thread_local! {
@@ -1149,7 +1229,7 @@ fn open_menu(host: &mut dyn ServerHost, player: PlayerRef) {
     let selected = player.selected_slot(h).unwrap_or(0);
     let session = Session {
         window: 0,
-        stack,
+        of: Of::Held(stack),
         menu: ghost_menu::Menu::new(kind, ghost, Vec::new(), selected),
         deny: s.blacklist,
         respect: s.respect_nbt,
@@ -1178,7 +1258,7 @@ pub(super) fn open_controller(
     let selected = player.selected_slot(h).unwrap_or(0);
     let session = Session {
         window: 0,
-        stack,
+        of: Of::Held(stack),
         menu: ghost_menu::Menu::new(
             ghost_menu::Kind::LinkedController,
             ghost,
@@ -1218,10 +1298,125 @@ pub(crate) fn open_schedule(
     open_session(host, player, menu, "item.create.schedule", extra, session);
 }
 
+/// `player.openMenu(section)`: section `index` of the blueprint `e`, its eleven items in the ghost
+/// slots (`BlueprintMenu`).
+pub(crate) fn open_blueprint(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    e: crate::platform::EntityRef,
+    index: usize,
+) {
+    let Some(section) = blueprint::sheet_of(host, e).and_then(|s| s.sections.get(index).cloned())
+    else {
+        return;
+    };
+    let h: &dyn Host = &*host;
+    let ghost = section.items.iter();
+    let ghost = ghost.map(|s| s.clone().map(|s| Held::of(h, s))).collect();
+    let selected = player.selected_slot(h).unwrap_or(0);
+    let session = Session {
+        window: 0,
+        of: Of::Blueprint(blueprint::click::Open {
+            entity: e,
+            index,
+            inferred: section.inferred,
+        }),
+        menu: ghost_menu::Menu::new(ghost_menu::Kind::Blueprint, ghost, Vec::new(), selected),
+        deny: false,
+        respect: false,
+        mode: Mode::WhitelistDisj,
+        chosen: Vec::new(),
+        options: Vec::new(),
+    };
+    let extra = blueprint::screen::opening(e, section.inferred);
+    let title = "item.create.crafting_blueprint";
+    open_session(host, player, blueprint::screen::MENU, title, extra, session);
+}
+
+/// Puts `items` in the open blueprint menu, as the player's own. False without such a menu.
+pub(super) fn change_blueprint(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    items: Vec<Option<ItemStack>>,
+) -> bool {
+    let uuid = player.uuid();
+    let ours = |s: &Session| matches!(s.of, Of::Blueprint(_));
+    if !SESSIONS.with_borrow(|m| m.get(&uuid).is_some_and(ours)) {
+        return false;
+    }
+    let Some(mut session) = SESSIONS.with_borrow_mut(|m| m.remove(&uuid)) else {
+        return false;
+    };
+    let before = session.menu.ghost.clone();
+    let h: &dyn Host = &*host;
+    let held = items.into_iter().map(|s| s.map(|s| Held::of(h, s)));
+    session.menu.ghost = held.collect();
+    session.menu.ghost.resize(before.len(), None);
+    if let Of::Blueprint(open) = &mut session.of {
+        open.inferred = false;
+        blueprint::screen::tell_inferred(host, player, false);
+    }
+    show_ghosts(host, uuid, &session, Some(&before));
+    SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
+    true
+}
+
+/// Whether `player` has a blueprint's section open.
+pub(super) fn blueprint_open(player: PlayerRef) -> bool {
+    SESSIONS.with_borrow(|m| {
+        m.get(&player.uuid())
+            .is_some_and(|s| matches!(s.of, Of::Blueprint(_)))
+    })
+}
+
+/// `BlueprintCraftSlot.setChanged`: the result follows the nine cells, or is the player's own.
+fn blueprint_changed(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    session: &mut Session,
+    before: &[Option<Held>],
+) {
+    use create_engine::blueprint::{RESULT, Result9, result_after};
+    let Of::Blueprint(open) = &mut session.of else {
+        return;
+    };
+    let ghost = &mut session.menu.ghost;
+    let changed = |i: usize| !same_slot(before[i].as_ref(), ghost[i].as_ref());
+    let after = result_after(
+        (0..RESULT).any(changed),
+        changed(RESULT),
+        ghost[RESULT].is_some(),
+    );
+    let was = open.inferred;
+    match after {
+        Result9::Keep => {}
+        Result9::Own => open.inferred = false,
+        Result9::Infer => {
+            let grid = ghost[..RESULT].iter();
+            let grid = grid.map(|g| g.as_ref().map(|g| g.stack.clone())).collect();
+            match blueprint::click::matches(host, player, grid) {
+                Some(m) => {
+                    ghost[RESULT] = Some(Held::of(&*host, m.output));
+                    open.inferred = true;
+                }
+                None if open.inferred => {
+                    ghost[RESULT] = None;
+                    open.inferred = false;
+                }
+                None => {}
+            }
+        }
+    }
+    if open.inferred != was {
+        let inferred = open.inferred;
+        blueprint::screen::tell_inferred(host, player, inferred);
+    }
+}
+
 fn schedule_session(stack: ItemStack, selected: usize) -> Session {
     Session {
         window: 0,
-        stack,
+        of: Of::Held(stack),
         menu: ghost_menu::Menu::new(ghost_menu::Kind::Schedule, Vec::new(), Vec::new(), selected),
         deny: false,
         respect: false,
@@ -1297,7 +1492,7 @@ fn open_session(
     };
     let mut request = crate::platform::ModMenuOpen::new(key, Text::translate(title, Vec::new()));
     request.extra = extra;
-    request.opening_hand = Some(Hand::Main);
+    request.opening_hand = session.of.hand();
     request.replace = crate::platform::MenuReplace::CloseFirst;
     let Ok(Some(opened)) = player.open_mod_menu(host, request) else {
         return;
@@ -1415,7 +1610,7 @@ pub(crate) fn menu_clicked(
     let size = session.menu.ghost.len();
     let cursor = menu.carried(&*host).flatten();
     refresh(&*host, player, cursor, &mut session.menu);
-    if !still_valid(&*host, player, &session) {
+    if !still_valid(host, player, &session) {
         SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
         crate::glue::close_menu(host, uuid);
         return crate::platform::Flow::Cancel;
@@ -1460,6 +1655,7 @@ pub(crate) fn menu_clicked(
         SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
         return crate::platform::Flow::Cancel;
     }
+    blueprint_changed(host, player, &mut session, &before.ghost);
     show_ghosts(host, uuid, &session, Some(&before.ghost));
     if let Some(living) = host.living(player.entity()) {
         for h in thrown {
@@ -1502,6 +1698,9 @@ pub(crate) fn pick_all_keeps_the_held(host: &dyn Host, event: &mut MenuPickAllEv
     let Some(player) = event.context.player.and_then(|uuid| host.player(uuid)) else {
         return;
     };
+    if blueprint_open(player) {
+        return;
+    }
     // `event.slot` is the inventory index in the player's container, as the engine's rule is.
     if player
         .selected_slot(host)
@@ -1512,21 +1711,26 @@ pub(crate) fn pick_all_keeps_the_held(host: &dyn Host, event: &mut MenuPickAllEv
 }
 
 /// `HeldItemGhostItemMenu.stillValid`: the selected slot still holds the filter it is of.
-fn still_valid(host: &dyn Host, player: PlayerRef, session: &Session) -> bool {
+fn still_valid(host: &mut dyn ServerHost, player: PlayerRef, session: &Session) -> bool {
+    let stack = match &session.of {
+        Of::Held(stack) => stack,
+        Of::Blueprint(open) => {
+            let reach = create_engine::blueprint::MENU_REACH;
+            return blueprint::within(host, player, open.entity, reach);
+        }
+    };
+    let host: &dyn Host = &*host;
     let selected = player.selected_slot(host);
     selected.is_some()
         && session.menu.holder == selected
-        && held(host, player, Hand::Main).is_some_and(|s| {
-            s.item() == session.stack.item() && components(&s) == components(&session.stack)
-        })
+        && held(host, player, Hand::Main)
+            .is_some_and(|s| s.item() == stack.item() && components(&s) == components(stack))
 }
 
 /// The open filter menu's `stillValid`, asked each tick.
 pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
-    let invalid = SESSIONS.with_borrow(|m| {
-        m.get(&player.uuid())
-            .map(|s| !still_valid(&*host, player, s))
-    });
+    let invalid =
+        SESSIONS.with_borrow(|m| m.get(&player.uuid()).map(|s| !still_valid(host, player, s)));
     if invalid == Some(true) {
         crate::glue::close_menu(host, player.uuid());
     }
@@ -1908,6 +2112,7 @@ fn clear_list(host: &mut dyn ServerHost, player: PlayerRef) {
     };
     let before = session.menu.ghost.clone();
     session.menu.clear();
+    // `clearContents` tells no slot of it: a result the recipe gave stays marked so.
     show_ghosts(host, player.uuid(), &session, Some(&before));
     SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
 }
@@ -1926,6 +2131,15 @@ pub(crate) fn menu_removed(
     let Some(player) = host.player(event.uuid) else {
         return;
     };
+    let held = match &session.of {
+        Of::Held(stack) => stack,
+        Of::Blueprint(open) => {
+            let items = session.menu.ghost.iter();
+            let items = items.map(|g| g.as_ref().map(|g| g.stack.clone())).collect();
+            blueprint::click::save(host, open, items);
+            return;
+        }
+    };
     let Some(slot) = session.menu.holder else {
         return;
     };
@@ -1935,7 +2149,7 @@ pub(crate) fn menu_removed(
         .into_iter()
         .find(|(s, _)| *s as usize == slot)
         .map(|(_, s)| s);
-    let Some(mut stack) = now.filter(|s| s.item() == session.stack.item()) else {
+    let Some(mut stack) = now.filter(|s| s.item() == held.item()) else {
         return;
     };
     let h: &dyn Host = &*host;
@@ -1956,7 +2170,7 @@ pub(crate) fn menu_removed(
             super::super::contraptions::controller::set_controller_items(&mut stack, &items);
         }
         // `ScheduleMenu.saveData` writes nothing: the schedule goes back with `ScheduleEditPacket`.
-        ghost_menu::Kind::Schedule => return,
+        ghost_menu::Kind::Schedule | ghost_menu::Kind::Blueprint => return,
         ghost_menu::Kind::Filter => {
             let slots: Vec<Option<ItemStack>> = session
                 .menu
