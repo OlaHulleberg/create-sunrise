@@ -4,7 +4,7 @@ From the release after `6.0.11-0.2.4`. Use `create::api::trains::schedule::regis
 make an addon's train schedule wait condition run (`Schedule.CONDITION_TYPES`,
 `ScheduleWaitCondition.tickCompletion`). A train that waits at a station on a registered condition
 asks the callback each tick, as Create asks its own conditions, and leaves when its column is met.
-From the release after `6.0.11-0.2.10`, `register_instruction` does the same for an instruction
+From the release after `6.0.11-0.2.11`, `register_instruction` does the same for an instruction
 (`Schedule.INSTRUCTION_TYPES`, `ScheduleInstruction.start`), and `register_editor` lets players put
 either in a schedule and change it on the schedule's screen.
 

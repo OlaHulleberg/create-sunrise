@@ -240,6 +240,23 @@ impl Placing {
         add(q, self.position(pt))
     }
 
+    /// The box `apply` is given for the file's box `(min, max)`. Create draws only the schematic's
+    /// own box, the same mirrored or not; one that reaches further to one side isn't. `turns`:
+    /// mirrored both ways it is drawn half turned, as `apply` does and the Position tool doesn't.
+    pub(super) fn mirrored(&self, (min, max): (Vec3, Vec3), turns: bool, pt: f32) -> (Vec3, Vec3) {
+        let (fb, lr) = self.scales(pt);
+        let (x, z) = (fb < 0.0, lr < 0.0);
+        let half = turns && x && z;
+        let mut to = (min, max);
+        for (i, flips, middle) in [(0, x, self.x_origin), (2, z, self.z_origin)] {
+            if flips && !half {
+                to.0[i] = 2.0 * middle - max[i];
+                to.1[i] = 2.0 * middle - min[i];
+            }
+        }
+        to
+    }
+
     /// The affine map of [`apply`](Self::apply) split into the world-space image of `(0, 0, 0)`
     /// (`origin`, in `f64`) and the 3×4 row-major linear part (`[f32; 12]`, zero translation) for
     /// [`crate::platform::ModelInstance`].
@@ -577,6 +594,76 @@ mod tests {
                         printed([10, 64, -20], size, r, m),
                         "{size:?} {r:?} {m:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The outline round another mod's repeated schematic, and the blocks its copies print.
+    #[test]
+    fn the_outline_goes_round_all_copies() {
+        use create_engine::schematic::{BlockInfo, PaletteState, Structure};
+        use create_engine::schematic_copies::{CellData, Repeat, lay};
+        use create_engine::schematic_file::Limits;
+        for size in EVEN {
+            for gap in [[2, 0, 1], [1 - size[0], 1 - size[1], 1 - size[2]]] {
+                let repeat = Repeat {
+                    before: [1, 0, 2],
+                    after: [0, 3, 1],
+                    gap,
+                };
+                let (min, max) = repeat.bounds(size).unwrap();
+                let bounds = (min.map(f64::from), max.map(f64::from));
+                for r in Rotation::ALL {
+                    for m in Mirror::ALL {
+                        let anchor = [10, 64, -20];
+                        let mut t = Placing::default();
+                        t.init(anchor, r, m, size);
+                        settle(&mut t);
+                        let span = |a: Vec3, b: Vec3| {
+                            [0, 1, 2].map(|i| [a[i].min(b[i]).round(), a[i].max(b[i]).round()])
+                        };
+                        let (low, high) = t.mirrored(bounds, true, 1.0);
+                        let drawn = span(t.apply(low, 1.0), t.apply(high, 1.0));
+                        // Mirrored both ways and turned half round it is the same.
+                        let mut both = t.clone();
+                        both.flip_x();
+                        both.flip_z();
+                        both.rotate90(true);
+                        both.rotate90(true);
+                        settle(&mut both);
+                        let (low, high) = both.mirrored(bounds, true, 1.0);
+                        assert_eq!(span(both.apply(low, 1.0), both.apply(high, 1.0)), drawn);
+                        let far = size.map(|v| v - 1);
+                        let block = |pos| BlockInfo {
+                            pos,
+                            state: 0,
+                            nbt: None,
+                        };
+                        let mut s = Structure {
+                            size,
+                            palette: vec![PaletteState::air()],
+                            blocks: vec![block([0; 3]), block(far)],
+                            ..Default::default()
+                        };
+                        let mut cells = CellData::new();
+                        let limits = &Limits::UPLOAD;
+                        let laid =
+                            lay(&mut s, &mut cells, &repeat, anchor, (m, r), limits).unwrap();
+                        let at = s.blocks.iter().map(|b| {
+                            let rel = transform(b.pos, m, r, [0; 3]);
+                            [0, 1, 2].map(|i| laid.anchor[i] + rel[i])
+                        });
+                        let at: Vec<_> = at.collect();
+                        let printed = [0, 1, 2].map(|i| {
+                            let along = || at.iter().map(|p| f64::from(p[i]));
+                            [
+                                along().fold(f64::MAX, f64::min),
+                                along().fold(f64::MIN, f64::max) + 1.0,
+                            ]
+                        });
+                        assert_eq!(drawn, printed, "{size:?} {gap:?} {r:?} {m:?}");
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@
 //! in the table until the file is whole and readable.
 
 use super::{EMPTY_SCHEMATIC, QUILL, SCHEMATIC, TABLE_MENU, TURNS, block_of, body, quill};
+use crate::api::schematics::written_for;
 use crate::glue::net;
 use crate::glue::packages;
 use crate::glue::server::ServerLevel;
@@ -187,7 +188,7 @@ fn show(lv: &mut ServerLevel<'_>) {
 }
 
 /// `SchematicTableMenu.canWrite` and its input slot's `mayPlace`, or why not.
-fn table_ready(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Result<(), Vec<String>> {
+pub(super) fn table_ready(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Result<(), Vec<String>> {
     if block_of(lv.block(pos)) != Some(Block::SchematicTable) {
         let [x, y, z] = pos;
         return Err(vec![format!("no schematic table at {x} {y} {z}")]);
@@ -195,7 +196,7 @@ fn table_ready(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Result<(), Vec<String>> {
     let items = super::slots(lv, pos);
     let writable = items[0].as_ref().is_some_and(|s| {
         let id = packages::body::item_id(&*lv.host, s);
-        matches!(id.as_str(), EMPTY_SCHEMATIC | QUILL | SCHEMATIC)
+        matches!(id.as_str(), EMPTY_SCHEMATIC | QUILL | SCHEMATIC) || written_for(&id).is_some()
     });
     if !writable || items[1].is_some() {
         return Err(vec![
@@ -232,6 +233,14 @@ pub(super) fn from_server(
     }
 }
 
+/// The schematic item the table writes: Create's, or another mod's for that mod's blank.
+pub(super) fn written_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
+    super::slots(lv, pos)[0]
+        .as_ref()
+        .and_then(|s| written_for(&packages::body::item_id(&*lv.host, s)))
+        .unwrap_or_else(|| SCHEMATIC.to_owned())
+}
+
 fn failed(file: &str) -> Vec<String> {
     vec![format!("upload of {file} failed")]
 }
@@ -249,7 +258,8 @@ fn finish(
     let failed = || failed(file);
     let host: &dyn Host = &*lv.host;
     let target = body::Uploaded::new(player, file).map_err(|_| failed())?;
-    let mut stack = packages::body::new_stack(host, SCHEMATIC, 1).ok_or_else(failed)?;
+    let written = written_at(lv, pos);
+    let mut stack = packages::body::new_stack(host, &written, 1).ok_or_else(failed)?;
     // `handleNewUpload` excludes a same-name copy before counting.
     if let Err(e) = body::store_upload(host, target, sch::SchematicUpload::Table, bytes) {
         crate::create_log!(
@@ -258,7 +268,11 @@ fn finish(
         return Err(failed());
     }
     body::set_schematic_data(&mut stack, &SchematicData::written(file, player, bounds));
-    if !super::write_own(lv, pos, &[(0, None), (1, Some(stack))]) {
+    // Create empties the slot: its blanks don't stack. Another mod's may.
+    let left = (super::slots(lv, pos)[0].take())
+        .filter(|_| written != SCHEMATIC)
+        .and_then(|s| s.shrink(1));
+    if !super::write_own(lv, pos, &[(0, left), (1, Some(stack))]) {
         crate::create_log!(
             "[create] Failed to finish schematic upload: {player}/{file}: table slots not written"
         );

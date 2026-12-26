@@ -73,6 +73,80 @@ As one of a double door's two signals goes, a lamp behind an observer on that ha
 Not played: a protection's refusal of an image and a cart assembler placed by another mod (tests cover both), an addon's sliding door, a
 folding door on an elevator beside a signal, real lag.
 
+## Repeated schematics (the review of #1509), in game on Dev `814d486`
+
+Survival, 20 health, no effects, two throwaway addons at once (not committed); creative only to build and for the creative print. Single player ran #1509 as merged and one
+scene with the changes; a server with a joined client ran the changes.
+
+| Check | #1509 | Now |
+| --- | --- | --- |
+| One block, a palette of 4,096 states, 131,072 copies: one load (release build) | 5.3 s | 0.9 s (0.7 s without copies) |
+| Three of an addon's schematic item in the cannon, one print | all three gone, one blank | one gone, one blank |
+| 64 blanks in the output as a print ends | the schematic stays, no blank | the blank drops |
+
+- 15 cannons with belts, vaults, tanks, crafters, beds, doors and track over the seam: paid exactly three times one. Saved, reopened and, in single player, killed in
+  the middle of prints; an addon gone and back; a callback that panics; refusals; the outline in four turns and mirrors.
+- Create's own: 400 random structures in 12 turns load as before. Copies beside each printed alone: 700 random cases, the same but for track
+  curves in two where another copy covers an end.
+
+Not played: two players at one table, an upload stopped halfway, a panic in the middle of a print, entities in repeated schematics (tests only).
+
+## Addon API: schematic items that repeat (branch `feat/api-repeating-schematics`, #1481), in game on Dev `814d486`
+
+`create::api::schematics::register_schematic_item` makes an addon's item a schematic that may print several copies, a deliberate
+step beyond Java. Played in survival with a throwaway addon (not committed) and a schematic of gold, planks, stairs, iron and a
+fluid tank: an item with a blank of its own, one without, and a callback that panics. Every print was compared, block by block, with
+positions worked out apart from the mod. Single player on main `1d6a6e37`, the dedicated server on `5c23f32e`.
+
+- **The table** wrote the addon's item for its blank and took one of a stack of three (single player and server).
+- **The outline** went round all copies as they stood after the print: turned, mirrored, both, and with the Rotate and Mirror
+  tools.
+- **The cannon, single player.** The checklist asked for 6 of each block, 30 blocks were placed and 6 of each were paid, and the
+  addon's blank was left. Mirrored, turned and mirrored, and overlapping (46 and 38 blocks): exact in place and price.
+- **Saved and reopened** in the middle of a print, and again while it waited for items: 30 blocks placed and paid, the callback
+  asked once a load.
+- **Refused:** too many copies, too far, on top of each other, and the callback that panics. The cannon stopped with "Incompatible
+  Blocks / Check Server Logs", nothing was placed or paid, the item stayed in the cannon and the log said why. Set to fewer
+  copies, it printed.
+- **A file that is gone** expired as in Create, and left the addon's blank. The item without a blank left Create's; beside
+  blanks of another kind it dropped.
+- **Creative print:** 30 blocks; refused, nothing was placed and the player was told why in red.
+- **Dedicated server, one joined client.** Turned (40 blocks) and mirrored with overlap (23): exact in place and price. Too many:
+  as in single player, then 15 blocks once set to fewer. The server restarted 5 blocks into a print of 120: 120 placed and
+  paid. Creative print, and its refusal told to the joined player. Create's own schematic with the addon's data on it printed
+  once.
+- **Unit tests** also cover each limit, every turn and mirror, a save at every tick of a print, an answer that changed after a
+  save, the cannon's range with copies on its far side, and glue cropped to each copy.
+
+Not played: two addons at once, entities in the schematic (unit tests).
+
+## Addon API: schedule instructions (branch `feat/api-schedule-instructions`, #1481), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_instruction` runs an addon's instruction (`ScheduleInstruction.start`), and
+`register_editor` puts it on the schedule's screen. Played in survival with a throwaway addon (not committed): an instruction
+that takes conditions and gives each answer by a choice in its row, with the same id as one of the addon's conditions, and one
+that takes none and goes on.
+
+- **The screen, single player.** Both come after Create's own, with their names, icon, tooltips and summary. Confirmed untouched,
+  the first saves `Mode:0, Rank:1, Name:""` and the addon's own `Kept:3L`. A choice, a number and a text were changed and
+  kept, the entry duplicated, and the type changed back to Create's. The condition of the same id was added beside it with
+  its own row. The entry's conditions were hidden at first; fixed, with a test.
+- **A train**, single player and server: `Travel("Bet*")` took it to Beta, where it waited for the entry's 3 seconds; the one that
+  goes on was asked once and the next entry began in the same second; `TravelTo` with a station that is gone and Alpha took it
+  to Alpha. Round after round each was asked once a visit.
+- **No way:** `Retry`, `TravelTo` a station on another graph, and `TravelTo` with only one that is gone: asked again every
+  40 ticks, and the owner told once "No suitable path to the next Scheduled destination could be found". `Travel` to a name
+  no station has: "No station on graph matches 'Nowhere'". The same on the server.
+- **A callback that panics** (single player): the train pauses, and its driver says that the schedule can't run.
+- **Closed on the way** (single player and server): the trip went on after the reopen, and the schedule after it.
+- **Dedicated server, one joined client.** An instruction made in the screen is taken. A client whose row goes past the server's
+  9 sent 60: refused, the schedule as it was and the player told. A server without the editors refuses a changed
+  instruction too, and the train still ran its schedule.
+- A creeper blew up the track under the train: it stood there, said that tracks are missing, and the addon wasn't asked.
+
+Not played: the missing driver's message, looking for the way again on the way (every 100 blocks and at cross signals), and arrival
+times on display boards (all unit tests), two addons at once.
+
 ## Release 6.0.11-0.2.11, played before the tag, on Dev `814d486`
 
 Built as released but for the version number. Building in creative, playing in survival with 20 health; single player and a dedicated server with a joined client.
@@ -18408,30 +18482,3 @@ only the checks were run again on it.
   `Data`), and what the schedule already held, which stays as it was.
 
 Not played: `Input::integer` (unit tests), a schedule cut because of big items beside an addon's condition, two addons at once.
-
-## Addon API: schedule instructions (branch `feat/api-schedule-instructions`, #1481), in game on Dev `814d486`
-
-`create::api::trains::schedule::register_instruction` runs an addon's instruction (`ScheduleInstruction.start`), and
-`register_editor` puts it on the schedule's screen. Played in survival with a throwaway addon (not committed): an instruction
-that takes conditions and gives each answer by a choice in its row, with the same id as one of the addon's conditions, and one
-that takes none and goes on.
-
-- **The screen, single player.** Both come after Create's own, with their names, icon, tooltips and summary. Confirmed untouched,
-  the first saves `Mode:0, Rank:1, Name:""` and the addon's own `Kept:3L`. A choice, a number and a text were changed and
-  kept, the entry duplicated, and the type changed back to Create's. The condition of the same id was added beside it with
-  its own row. The entry's conditions were hidden at first; fixed, with a test.
-- **A train**, single player and server: `Travel("Bet*")` took it to Beta, where it waited for the entry's 3 seconds; the one that
-  goes on was asked once and the next entry began in the same second; `TravelTo` with a station that is gone and Alpha took it
-  to Alpha. Round after round each was asked once a visit.
-- **No way:** `Retry`, `TravelTo` a station on another graph, and `TravelTo` with only one that is gone: asked again every
-  40 ticks, and the owner told once "No suitable path to the next Scheduled destination could be found". `Travel` to a name
-  no station has: "No station on graph matches 'Nowhere'". The same on the server.
-- **A callback that panics** (single player): the train pauses, and its driver says that the schedule can't run.
-- **Closed on the way** (single player and server): the trip went on after the reopen, and the schedule after it.
-- **Dedicated server, one joined client.** An instruction made in the screen is taken. A client whose row goes past the server's
-  9 sent 60: refused, the schedule as it was and the player told. A server without the editors refuses a changed
-  instruction too, and the train still ran its schedule.
-- A creeper blew up the track under the train: it stood there, said that tracks are missing, and the addon wasn't asked.
-
-Not played: the missing driver's message, looking for the way again on the way (every 100 blocks and at cross signals), and arrival
-times on display boards (all unit tests), two addons at once.
