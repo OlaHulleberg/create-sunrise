@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Placement helpers, a crafter's edge, joining chain conveyors, large groups of chassis (#858, #888, #857, #902, #936), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client. For each
+helper the ghost was looked at on the screen, one click made, and the blocks and items counted on the server and on the client.
+
+| One click with the item on the block | main | This branch |
+|---|---|---|
+| Extension pole, also at the end of a row of four; gantry shaft | In front of the face clicked, turned by the player | Next in line, turned as the row |
+| Drill, saw, roller | In front of the face clicked | Beside, turned as the one clicked |
+| Deployer | Beside, no ghost | The same, with its ghost |
+| Large cogwheel on a rotation speed controller | In front of it | On top, across its axis |
+| Shaft on a steam engine, on a wall and on the floor | Against the engine | Powered shaft two blocks out, across it |
+| Shaft at the end of 13, copycat step at the end of 13, extendo grip in the off hand | Shaft: in front of the face clicked; step not run | Next in line; without the grip a step goes to the other end |
+| Cogwheels on a crafter and a millstone, shaft, sail, girder, table cloth, display board, copycat panel and step, ladder | Right | Right |
+
+One item was taken by each click, none in creative. Also on this branch: sneaking, or a pole with both ends blocked, places as any block; a
+roller or drill with no room keeps the click and the item; with one end blocked the pole goes to the other; into water a drill holds it; from the off
+hand; in adventure mode no ghost and no block. Glue in the off hand leaves a helper's block alone and still glues a stone put down by hand.
+
+| Mechanical crafters, wrench in hand | main | This branch |
+|---|---|---|
+| Crosshair near an edge between two | Nothing | A frame on it, "Click to merge" or "Click to separate Inventories" |
+| Joined ones | Borders between them stay | One casing: back, front, top, underside and both ends, for each of the four facings |
+| One broken; world left and opened; carried by a piston and landed | Not run | The rest stay joined |
+
+While a piston carries them the borders show again, as they do on andesite casing there on main.
+
+| Chain conveyors, chains in hand | main | This branch |
+|---|---|---|
+| First one chosen | A message | A white outline too |
+| Second one looked at | Nothing | Both outlined and two lines, green or red, with "Can Connect" or the reason, and the 4 chains it costs |
+| 3 chains; too far; too close; vertical; too steep; already joined; four chains on it | The reason after the click | The reason at once, nothing taken |
+| Chains in the off hand | Nothing | Joined, 4 taken |
+| Sneaking, a click on another block, first one broken, another dimension | Not compared | "Selection Cleared", nothing placed |
+| A chain looked at with a package or frogport | Nothing; a thin box with the frogport | The chain outlined and a white point on it |
+| The same with a wrench | Nothing | The chain outlined |
+
+| 1728 chassis, wrench in hand, frames a second | Without Ctrl | With Ctrl |
+|---|---|---|
+| main, single player | 459 to 820 | 48 to 58 |
+| This branch, single player | 693 | 414 |
+| This branch, joined client | 686 | 299 |
+
+The machine was shared, so the numbers without Ctrl show how much it varied. The chassis' numbers and outline look the same on both from
+three sides. The sounds were not heard.
+
+A second agent played it too, clicks in survival, scenes and some wrench clicks in creative:
+
+- **World border** (single player): poles and drills are not put down outside; the first version of this branch did it.
+- **A programmed table cloth and a copycat panel put down by a helper** (single player; the first version on a server too): the cloth is a shop, the
+  panel takes the block in the off hand. On main the cloth is plain and its order is gone.
+- **Two clients on a server:** two joining the same conveyors at once, one pays; the second one sees crafters joined and parts them.
+- **Spawn protection** (server): a pole or shaft clicked just outside it grows into it, one block a click. The mod API can't say where it is.
+
+Not played: other mods' blocks with the helpers, joined crafters printed by a schematic, a helper's block refused by another mod (tests only).
+
 ## Goggle texts, stress of addon blocks, the station beside its screen, Shift in screens (#887, #1028, #918, #1119, #1497), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client;

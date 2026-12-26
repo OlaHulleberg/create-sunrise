@@ -107,6 +107,33 @@ pub fn toggle(inputs: &mut Inputs, a: [i32; 3], b: [i32; 3]) {
     inputs.insert(ca, one);
 }
 
+/// The crafters of the group of the one at `pos`, that one among them.
+pub fn members(inputs: &Inputs, pos: [i32; 3]) -> Vec<[i32; 3]> {
+    let controller = input(inputs, pos).controller_of(pos);
+    let group = input(inputs, controller).data;
+    let mut out: Vec<_> = group.into_iter().map(|o| add(controller, o)).collect();
+    if !out.contains(&pos) {
+        out.push(pos);
+    }
+    out
+}
+
+/// `CrafterHelper.areCraftersConnected` and `CrafterCTBehaviour.connectsTo`, for connected
+/// textures: the crafter at `pos`, facing `facing`, joins those with the same number, none for
+/// one alone.
+pub fn casing_group(inputs: &Inputs, pos: [i32; 3], facing: Dir) -> Option<u64> {
+    let [x, y, z] = inputs.get(&pos)?.controller_of(pos).map(i64::from);
+    let place = (x & 0x3FF_FFFF) << 38 | (z & 0x3FF_FFFF) << 12 | (y & 0xFFF);
+    // One turned away stays in its group and shows no join.
+    let turn = match facing {
+        Dir::North => 0,
+        Dir::South => 1,
+        Dir::West => 2,
+        _ => 3,
+    };
+    Some(place.cast_unsigned() ^ turn << 62)
+}
+
 /// `getInventories`: the crafters whose slots a group's inventory is, for the crafter at `pos`
 /// facing `facing`: top row first, then along the row as a player in front reads it. None of
 /// them for a crafter whose controller doesn't lead a group.
@@ -184,6 +211,32 @@ pub fn edge_box(pos: [i32; 3], direction: Dir) -> ([f64; 3], [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_crafters_that_face_one_way_share_a_casing() {
+        let row = [[0, 64, 0], [1, 64, 0], [2, 64, 0], [3, 64, 0]];
+        let mut inputs = Inputs::new();
+        toggle(&mut inputs, row[0], row[1]);
+        toggle(&mut inputs, row[1], row[2]);
+        let casing = |inputs: &Inputs, i: usize, facing| casing_group(inputs, row[i], facing);
+        let one = casing(&inputs, 0, Dir::South);
+        assert!(one.is_some());
+        assert_eq!(casing(&inputs, 1, Dir::South), one);
+        assert_eq!(casing(&inputs, 2, Dir::South), one);
+        assert_ne!(casing(&inputs, 2, Dir::North), one);
+        assert_eq!(casing(&inputs, 3, Dir::South), None);
+        for p in &row[..3] {
+            let mut all = members(&inputs, *p);
+            all.sort_unstable();
+            assert_eq!(all, row[..3]);
+        }
+        assert_eq!(members(&inputs, row[3]), [row[3]]);
+        toggle(&mut inputs, row[1], row[2]);
+        assert_ne!(
+            casing(&inputs, 1, Dir::South),
+            casing(&inputs, 2, Dir::South)
+        );
+    }
 
     #[test]
     fn crafters_join_read_top_first_and_split_where_parted() {

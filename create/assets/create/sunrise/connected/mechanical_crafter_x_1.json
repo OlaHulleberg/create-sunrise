@@ -1,0 +1,35 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:mechanical_crafter",
+      "state": {
+        "facing": [
+          "east"
+        ]
+      }
+    },
+    {
+      "block": "create:mechanical_crafter",
+      "state": {
+        "facing": [
+          "west"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/crafter_side"
+  ],
+  "faces": [
+    "north",
+    "south",
+    "up",
+    "down"
+  ],
+  "connect": "block",
+  "sheet": "create:block/crafter_side_connected",
+  "table": "horizontal_by_texture",
+  "connect_group": true,
+  "orient": "texture"
+}

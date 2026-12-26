@@ -2,6 +2,7 @@ use super::*;
 use crate::glue::kinetics::register_kinetics;
 use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
 use crate::glue::world::{note_level, with_test_world};
+use crate::platform::prelude::PlayersHost as _;
 use crate::platform::{BlockUpdateFlags, GameMode};
 
 const CREATE: &str = "create:chain_conveyor[waterlogged=false]";
@@ -396,6 +397,46 @@ fn a_wrench_s_question_keeps_no_chains() {
             assert!(!kept());
             assert_eq!(player.break_canceled(host, A), Some(false));
             assert!(kept(), "broken by hand");
+        },
+    );
+}
+
+#[test]
+fn a_player_joins_two_conveyors_for_their_chains() {
+    each_kind(
+        "a_player_joins_two_conveyors_for_their_chains",
+        |s, name| {
+            s.standing.push((PLAYER, [6.5, 64.0, 6.5]));
+            let asks = |s: &mut TestServer, held: u32, mode, k: [i32; 3]| {
+                s.empty(PLAYER);
+                s.set_game_mode(PLAYER, mode);
+                let stack = s.stack_of("minecraft:iron_chain", held);
+                s.act(PLAYER, Some(&stack));
+                let player = s.player(PLAYER).unwrap();
+                let m: Vec<u8> = A.into_iter().chain(k).flat_map(i32::to_le_bytes).collect();
+                assert!(Packages.client_message(s, player, chain_preview::CONNECT, &m));
+                let joined = connections(0, A).contains(&k);
+                (joined, chains_held(s))
+            };
+            joined(s, name);
+            with(0, |pk| {
+                pk.chains.disconnect(A, B, &mut Vec::new());
+                pk.chains.disconnect(A, C, &mut Vec::new());
+            });
+            let (to_b, to_c) = ([20, 0, 0], [0, 0, 10]);
+            let survival = GameMode::Survival;
+            assert_eq!(asks(s, 7, survival, to_b), (false, 7), "{name}: too few");
+            assert_eq!(
+                asks(s, 9, GameMode::Adventure, to_b),
+                (false, 9),
+                "{name}: may not build"
+            );
+            assert_eq!(asks(s, 9, survival, [20, 1, 0]), (false, 9), "{name}: air");
+            assert_eq!(asks(s, 9, survival, [0; 3]), (false, 9), "{name}: itself");
+            assert_eq!(asks(s, 9, survival, to_b), (true, 1), "{name}");
+            assert_eq!(asks(s, 9, survival, to_b), (true, 9), "{name}: again");
+            assert_eq!(asks(s, 1, GameMode::Creative, to_c), (true, 1), "{name}");
+            assert_eq!(connections(0, C), [[0, 0, -10]], "{name}");
         },
     );
 }

@@ -1873,64 +1873,6 @@ pub fn wrench_deployer(lv: &mut ServerLevel<'_>, pos: [i32; 3], point: [f64; 3])
     true
 }
 
-fn placement_beside(
-    lv: &ServerLevel<'_>,
-    pos: [i32; 3],
-    facing: Dir,
-    point: [f64; 3],
-) -> Option<([i32; 3], crate::platform::BlockState)> {
-    let hit = std::array::from_fn(|i| point[i] - f64::from(pos[i]) - 0.5);
-    let at = deployer::helper_offset(pos, facing, hit, |p| lv.replaceable(p))?;
-    let state = crate::glue::states::as_create(lv.block_state(pos)?)?;
-    Some((at, state))
-}
-
-/// `DeployerBlock.useItemOn`'s placement helper (`DeployerBlock.PlacementHelper`,
-/// `PlacementOffset.placeInWorld`): a deployer item, not sneaking, by a player who may build,
-/// goes on the free side of the deployer at `pos` nearest the click
-/// ([`deployer::helper_offset`]), as that one stands; its place sound, one used up outside
-/// creative. True when it was placed.
-pub fn place_beside(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    facing: Dir,
-    click: &BlockClick<'_>,
-    player: PlayerRef,
-) -> bool {
-    let Some(stack) = click.stack else {
-        return false;
-    };
-    if stacks::id(&*lv.host, stack) != "create:deployer"
-        || player.entity().is_shift_key_down(&*lv.host) == Some(true)
-        || player.may_build(&*lv.host) != Some(true)
-    {
-        return false;
-    }
-    let Some((at, state)) = placement_beside(lv, pos, facing, click.hit.point) else {
-        return false;
-    };
-    let level = lv.level;
-    let face = match Dir::ALL.into_iter().find(|d| super::step(pos, *d, 1) == at) {
-        Some(Dir::Down) => crate::platform::BlockFace::Down,
-        Some(Dir::North) => crate::platform::BlockFace::North,
-        Some(Dir::South) => crate::platform::BlockFace::South,
-        Some(Dir::West) => crate::platform::BlockFace::West,
-        Some(Dir::East) => crate::platform::BlockFace::East,
-        _ => crate::platform::BlockFace::Up,
-    };
-    if player
-        .place_block(&mut *lv.host, level, at, state, face, true)
-        .is_err()
-    {
-        return false;
-    }
-    if !crate::glue::items::use_one(&mut *lv.host, player, click.hand) {
-        return false;
-    }
-    lv.place_sound(at);
-    true
-}
-
 /// `DeployerBlock.useItemOn`: a click on its front half swaps the player's hand with the
 /// deployer's. True when the click was the deployer's.
 pub fn use_deployer(
@@ -2003,46 +1945,6 @@ pub fn show_deployers(lv: &mut ServerLevel<'_>, player: PlayerRef, columns: &nea
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::TestServer;
-
-    #[test]
-    fn beside_an_addon_deployer_the_item_places_creates_with_the_same_orientation() {
-        use crate::glue::states;
-        use crate::glue::trains::test_server::{DEPLOYER, isolated_assembly};
-
-        isolated_assembly(
-            "glue::processing::deployer::tests::beside_an_addon_deployer_the_item_places_creates_with_the_same_orientation",
-            || {
-                let extra = [
-                    ("create:deployer[axis_along_first=true,facing=east]", 1),
-                    (
-                        "addon:deployer[axis_along_first=false,facing=down,finish=bare]",
-                        0,
-                    ),
-                    (
-                        "addon:deployer[axis_along_first=true,facing=east,finish=bare]",
-                        1,
-                    ),
-                ];
-                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
-                    states::add_alias(registrar, "addon:deployer", create_engine::Block::Deployer)
-                        .unwrap();
-                });
-                crate::glue::world::with_test_world(world, || {
-                    let pos = [0, 64, 0];
-                    for (own, alias, facing) in [
-                        (DEPLOYER, extra[1].0, Dir::Down),
-                        (extra[0].0, extra[2].0, Dir::East),
-                    ] {
-                        server.place(pos, alias);
-                        assert_eq!(
-                            placement_beside(&server.level(), pos, facing, [0.5, 64.5, 1.0]),
-                            Some(([0, 64, 1], server.state(own)))
-                        );
-                    }
-                });
-            },
-        );
-    }
 
     #[test]
     fn a_deployer_acts_as_the_one_fake_player_whoever_owns_it() {

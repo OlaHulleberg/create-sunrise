@@ -232,13 +232,12 @@ pub(super) fn chassis_ranges(
     let Some((at, side)) = looked(host) else {
         return;
     };
-    for (pos, range) in crate::glue::contraptions::chassis::boxes(host, at) {
+    crate::glue::contraptions::chassis::with_boxes(at, side, |(pos, range)| {
         let slot = create_engine::board::centred_slot(side);
-        let Some(frame) = super::hud::BoxFrame::of(host, pos, side, slot, 0.5) else {
-            continue;
-        };
-        world_number(event, &frame, &styled(range.to_string()));
-    }
+        if let Some(frame) = super::hud::BoxFrame::of(host, pos, side, slot, 0.5) {
+            world_number(event, &frame, &styled(range.to_string()));
+        }
+    });
 }
 
 /// Draws a number on a value box's frame as world text (`TextValueBox.renderContents` in

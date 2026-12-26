@@ -459,6 +459,8 @@ pub struct Dimension {
     /// Crafters joined with the wrench (`ConnectedInput`), saved with their chunk; one alone
     /// has no entry.
     pub crafter_inputs: crate::crafter_input::Inputs,
+    /// Crafters whose group may have changed, for their casings to be joined anew.
+    pub crafter_regroup: Vec<[i32; 3]>,
     /// Crafters with a slot cover (`covered`), saved with their chunk.
     pub crafter_covers: HashSet<[i32; 3]>,
     /// Crafters whose neighbours changed, to look at their power; those seen unpowered (any
@@ -664,6 +666,21 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    /// The crafters joined with the one at `pos` are to be looked at for their casings.
+    pub fn regroup_crafters(&mut self, pos: [i32; 3]) {
+        let group = crate::crafter_input::members(&self.crafter_inputs, pos);
+        self.crafter_regroup.extend(group);
+    }
+
+    /// `toggleConnection` between the crafters at `a` and `b`; one left alone has no entry.
+    pub fn toggle_crafters(&mut self, a: [i32; 3], b: [i32; 3]) {
+        self.regroup_crafters(a);
+        self.regroup_crafters(b);
+        crate::crafter_input::toggle(&mut self.crafter_inputs, a, b);
+        self.crafter_inputs
+            .retain(|_, i| *i != crate::crafter_input::Input::default());
+    }
+
     /// A burner's block entity comes to `pos`.
     fn add_burner(&mut self, pos: [i32; 3], burner: crate::burner::Burner) {
         if burner.burning() {
@@ -2011,6 +2028,9 @@ impl CreateWorld {
             d.gantry_checks.push(pos);
         }
         d.crafter_joined |= block == Block::MechanicalCrafter;
+        if block == Block::MechanicalCrafter && d.crafter_inputs.contains_key(&pos) {
+            d.crafter_regroup.push(pos);
+        }
         if block == Block::MechanicalCrafter && !d.crafters.contains_key(&pos) {
             d.crafters.insert(pos, crate::crafter::Crafter::default());
             d.crafter_checks.push(pos);
@@ -3312,6 +3332,7 @@ impl CreateWorld {
         // What it held drops with its block entity's slot (`BrassTunnelBlockEntity.destroy`).
         d.brass.remove(&pos);
         if d.crafter_inputs.contains_key(&pos) {
+            d.regroup_crafters(pos);
             match facing {
                 Some(f) => crate::crafter_input::remove(&mut d.crafter_inputs, pos, f),
                 None => {

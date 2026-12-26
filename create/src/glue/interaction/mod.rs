@@ -21,6 +21,7 @@ mod commands;
 mod crank;
 mod filter_slots;
 mod ghost;
+pub(crate) mod helpers;
 mod hover;
 mod hud;
 mod item_use_overrides;
@@ -64,6 +65,7 @@ pub(crate) fn register_pipelines(event: &mut crate::platform::RegisterRenderPipe
 impl Subsystem for Interaction {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         crank::register(r);
+        helpers::register(r);
     }
 
     fn client_reset(&self) {

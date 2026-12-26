@@ -1,5 +1,5 @@
 //! What a player chose for the block they place next, on both sides: an arm's points, an
-//! ejector's target, a frogport's chain or a postbox's station, the first of two chain conveyors.
+//! ejector's target, a frogport's chain or a postbox's station.
 
 use super::clients::tests::kept;
 use super::kinetics;
@@ -64,7 +64,7 @@ fn chain(s: &mut TestServer, player: u128, _: &Choice) {
     message(s, player, &m);
 }
 
-const CHOICES: [Choice; 5] = [
+const CHOICES: [Choice; 4] = [
     Choice {
         block: DEPOT,
         held: ARM,
@@ -97,15 +97,6 @@ const CHOICES: [Choice; 5] = [
         held: CHAIN,
         choose: chain,
         channel: FROG_TARGET,
-        none: &[],
-        in_hand: false,
-        stands: true,
-    },
-    Choice {
-        block: CONVEYOR,
-        held: CHAIN,
-        choose: click,
-        channel: "",
         none: &[],
         in_hand: false,
         stands: true,
@@ -176,10 +167,8 @@ fn ended(s: &TestServer, c: &Choice, before: [Option<usize>; 2], ends: bool, wha
     let now = [ANNA, BEN].map(kept);
     let left = before[0].map(|n| n - usize::from(ends));
     assert_eq!(now, [left, before[1]], "{what}: the server's");
-    if !c.channel.is_empty() {
-        assert_eq!(told_none(s, ANNA, c), ends, "{what}: the client's");
-        assert!(!told_none(s, BEN, c), "{what}: another player's client");
-    }
+    assert_eq!(told_none(s, ANNA, c), ends, "{what}: the client's");
+    assert!(!told_none(s, BEN, c), "{what}: another player's client");
 }
 
 #[test]
@@ -228,7 +217,7 @@ fn a_choice_ends_with_the_block_chosen() {
     chosen("a_choice_ends_with_the_block_chosen", |s, c, what| {
         s.unloaded.insert([0, 0]);
         let before = [ANNA, BEN].map(kept);
-        if c.channel == FROG_TARGET || c.channel.is_empty() {
+        if c.channel == FROG_TARGET {
             tick(s);
             ended(s, c, before, false, &format!("{what}, not loaded"));
         }
@@ -237,11 +226,7 @@ fn a_choice_ends_with_the_block_chosen() {
         let now = [ANNA, BEN].map(kept);
         assert_eq!(now, before.map(|n| n.map(|n| n - usize::from(c.stands))));
         for player in [ANNA, BEN] {
-            assert_eq!(
-                told_none(s, player, c),
-                c.stands && !c.channel.is_empty(),
-                "{what}"
-            );
+            assert_eq!(told_none(s, player, c), c.stands, "{what}");
         }
     });
 }

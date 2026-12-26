@@ -658,14 +658,20 @@ fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
 /// `AllConfigs.server().equipment.placementAssistRange`: how far a shaft line is extended.
 pub const PLACEMENT_ASSIST_RANGE: usize = 12;
 
+/// How far a line is followed, further with an extendo grip in hand.
+pub fn assist_range(extendo_grip: bool) -> usize {
+    PLACEMENT_ASSIST_RANGE + if extendo_grip { 4 } else { 0 }
+}
+
 /// `ShaftBlock.PlacementHelper` (a `PoleHelper`): a shaft or cog item on a shaft along `axis`
-/// at `pos` goes at the free end of the shafts in line with it, the end nearest the hit first,
-/// with the same axis. `pole(p)` says whether `p` holds a shaft along `axis`, `free(p)` whether
-/// it can be replaced.
+/// at `pos` goes at the free end of the shafts in line with it, fewer than `range`, the end
+/// nearest the hit first, with the same axis. `pole(p)` says whether `p` holds a shaft along
+/// `axis`, `free(p)` whether it can be replaced.
 pub fn pole_helper(
     pos: [i32; 3],
     axis: Axis,
     hit: [f64; 3],
+    range: usize,
     pole: impl Fn([i32; 3]) -> bool,
     free: impl Fn([i32; 3]) -> bool,
 ) -> Option<[i32; 3]> {
@@ -676,7 +682,7 @@ pub fn pole_helper(
             poles += 1;
             at = add(at, dir);
         }
-        if poles >= PLACEMENT_ASSIST_RANGE {
+        if poles >= range {
             continue;
         }
         if free(at) {
@@ -1199,10 +1205,10 @@ mod tests {
     fn helpers_extend_shafts_and_mesh_cogs() {
         // Shafts at x 0..=2 on x; clicked at x 0 near its west end: the line grows west first.
         let pole = |p: [i32; 3]| p[1] == 0 && p[2] == 0 && (0..=2).contains(&p[0]);
-        let at = pole_helper([0, 0, 0], Axis::X, [-0.4, 0.0, 0.0], pole, |_| true);
+        let at = pole_helper([0, 0, 0], Axis::X, [-0.4, 0.0, 0.0], 12, pole, |_| true);
         assert_eq!(at, Some([-1, 0, 0]));
         // Near its east end: past the line's end.
-        let at = pole_helper([0, 0, 0], Axis::X, [0.4, 0.0, 0.0], pole, |_| true);
+        let at = pole_helper([0, 0, 0], Axis::X, [0.4, 0.0, 0.0], 12, pole, |_| true);
         assert_eq!(at, Some([3, 0, 0]));
         let valid = |_: [i32; 3], _: bool, _: Axis| true;
         let small = ClickedCog {

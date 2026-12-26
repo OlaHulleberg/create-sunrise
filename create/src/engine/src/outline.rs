@@ -170,6 +170,61 @@ pub fn box_edges((min, max): Corners, camera: [f64; 3], width: f64) -> [Corners;
     })
 }
 
+/// `VoxelShape.forAllEdges`: the edges of the shape that `boxes` (each `min` then `max`) make
+/// together.
+pub fn shape_edges(boxes: &[[f64; 6]]) -> Vec<[[f64; 3]; 2]> {
+    let cuts: [Vec<f64>; 3] = std::array::from_fn(|i| {
+        let mut at: Vec<f64> = boxes.iter().flat_map(|b| [b[i], b[i + 3]]).collect();
+        at.sort_unstable_by(f64::total_cmp);
+        at.dedup();
+        at
+    });
+    // Whether the cell above cut `c` of each axis is filled.
+    let filled = |c: [Option<usize>; 3]| {
+        let mid = |i: usize| Some((cuts[i].get(c[i]?)? + cuts[i].get(c[i]? + 1)?) / 2.0);
+        let (Some(x), Some(y), Some(z)) = (mid(0), mid(1), mid(2)) else {
+            return false;
+        };
+        let at = [x, y, z];
+        boxes
+            .iter()
+            .any(|b| (0..3).all(|i| b[i] < at[i] && at[i] < b[i + 3]))
+    };
+    let mut edges = Vec::new();
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for a in 0..cuts[u].len() {
+            for b in 0..cuts[v].len() {
+                let mut open: Option<usize> = None;
+                for c in 0..cuts[axis].len() {
+                    let around = [(0, 0), (0, 1), (1, 1), (1, 0)].map(|(da, db)| {
+                        let mut cell = [None; 3];
+                        cell[axis] = Some(c);
+                        cell[u] = (a + da).checked_sub(1);
+                        cell[v] = (b + db).checked_sub(1);
+                        filled(cell)
+                    });
+                    let n = around.iter().filter(|f| **f).count();
+                    let edge = n % 2 == 1 || n == 2 && around[0] == around[2];
+                    if edge {
+                        open.get_or_insert(c);
+                    } else if let Some(from) = open.take() {
+                        let end = |c: usize| {
+                            let mut p = [0.0; 3];
+                            p[axis] = cuts[axis][c];
+                            p[u] = cuts[u][a];
+                            p[v] = cuts[v][b];
+                            p
+                        };
+                        edges.push([end(from), end(c)]);
+                    }
+                }
+            }
+        }
+    }
+    edges
+}
+
 /// The corners of the box `min` to `max` grown by `by` (`AABB.inflate`: a box shrunk past
 /// itself has its corners put back in order).
 pub fn inflated((min, max): Corners, by: f64) -> Corners {
@@ -183,6 +238,29 @@ pub fn inflated((min, max): Corners, by: f64) -> Corners {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shape_s_edges_run_only_where_its_outside_turns() {
+        let cube = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        assert_eq!(shape_edges(&[cube]).len(), 12);
+        // Two halves are one box, a box inside another adds none.
+        let halves = [
+            [0.0, 0.0, 0.0, 0.5, 1.0, 1.0],
+            [0.5, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ];
+        assert_eq!(shape_edges(&halves), shape_edges(&[cube]));
+        assert_eq!(
+            shape_edges(&[cube, [0.2, 0.2, 0.2, 0.8, 0.8, 0.8]]),
+            shape_edges(&[cube])
+        );
+        // An upright cross: twelve corners, above, below and between.
+        let cross = [
+            [-1.0, 0.0, 0.0, 2.0, 1.0, 1.0],
+            [0.0, 0.0, -1.0, 1.0, 1.0, 2.0],
+        ];
+        assert_eq!(shape_edges(&cross).len(), 36);
+        assert!(shape_edges(&[]).is_empty());
+    }
 
     #[test]
     fn an_outline_stays_while_kept_then_fades() {
