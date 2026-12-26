@@ -1056,13 +1056,16 @@ fn addon_part_to_nbt(part: create_engine::kinetics::Part) -> Compound {
         nbt.insert("ChainNegative".into(), Tag::Byte(chain.negative as i8));
         nbt.insert("ChainModifier".into(), float(chain.modifier));
     }
+    if part.context == create_engine::kinetics::SequenceContextSource::Owned {
+        nbt.insert("OwnSequence".into(), Tag::Byte(1));
+    }
     nbt
 }
 
 /// [`addon_part_to_nbt`]'s part, or `None` for one it didn't write: a value out of range, or a
 /// figure that isn't finite or is past [`crate::api::kinetics::FIGURE_LIMIT`].
 fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> {
-    use create_engine::kinetics::{Cog, Part, ShaftRotation as R};
+    use create_engine::kinetics::{Cog, Part, SequenceContextSource, ShaftRotation as R};
     let byte = |k: &str| match nbt.get(&k.into()) {
         Some(Tag::Byte(v)) => Some(*v),
         _ => None,
@@ -1136,6 +1139,10 @@ fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> 
         generated: float("Generated")?,
         capacity: float("Capacity")?.max(0.0),
         impact: float("Impact")?.max(0.0),
+        context: match byte("OwnSequence") {
+            Some(1) => SequenceContextSource::Owned,
+            _ => SequenceContextSource::Inherited,
+        },
         ..Part::shaft(axis)
     })
 }
@@ -2751,6 +2758,10 @@ mod saved_state_tests {
                 ..Part::shaft(Axis::Y)
             },
             Part::gearbox(Axis::Y),
+            Part {
+                context: create_engine::kinetics::SequenceContextSource::Owned,
+                ..Part::half(Dir::South)
+            },
             Part {
                 rotation: ShaftRotation::Faces([[0.5; 6]; 6]),
                 ..Part::shaft(Axis::X)
