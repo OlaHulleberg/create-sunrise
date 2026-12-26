@@ -26,6 +26,7 @@ mod observers;
 mod points;
 mod railway;
 mod relocate;
+pub mod report;
 mod saved;
 mod signals;
 mod sounds;

@@ -21,6 +21,8 @@ pub enum Textured {
     HighlightCheckered,
     /// `AllSpecialTextures.GLUE`: super glue areas' faces.
     Glue,
+    /// `AllSpecialTextures.SELECTION`: the block `/create highlight` shows.
+    Selection,
     /// `AllIcons.ICON_ATLAS` (`textures/gui/icons.png`): value boxes' frames and icons.
     Icons,
     /// The display link's bulb glow (`DISPLAY_LINK_GLOW`, `link_details`), added to the frame.
@@ -34,11 +36,12 @@ pub enum Textured {
 }
 
 impl Textured {
-    const ALL: [Textured; 9] = [
+    const ALL: [Textured; 10] = [
         Textured::Checkered,
         Textured::ThinCheckered,
         Textured::HighlightCheckered,
         Textured::Glue,
+        Textured::Selection,
         Textured::Icons,
         Textured::LinkGlow,
         Textured::SignalGlow,
@@ -52,6 +55,7 @@ impl Textured {
             Textured::ThinCheckered => "create:thin_checkered",
             Textured::HighlightCheckered => "create:highlight_checkered",
             Textured::Glue => "create:glue",
+            Textured::Selection => "create:selection",
             Textured::Icons => "create:icons",
             Textured::LinkGlow => "create:link_glow",
             Textured::SignalGlow => "create:signal_glow",
@@ -66,6 +70,7 @@ impl Textured {
             Textured::ThinCheckered => "create:special/thin_checkerboard",
             Textured::HighlightCheckered => "create:special/highlighted_checkerboard",
             Textured::Glue => "create:special/glue",
+            Textured::Selection => "create:special/selection",
             Textured::Icons => "create:gui/icons",
             Textured::LinkGlow => "create:block/link_details",
             Textured::SignalGlow | Textured::SignalCube => "create:block/signal_glow",

@@ -3671,6 +3671,7 @@ mod carried_draw_tests {
             client_view,
             draw,
             effects,
+            item_particles,
             menus,
             payloads,
             screens

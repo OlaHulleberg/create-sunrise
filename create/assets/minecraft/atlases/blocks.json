@@ -110,6 +110,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:special/selection"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:gui/icons"
     },
     {

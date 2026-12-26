@@ -16,26 +16,25 @@ use super::net;
 use super::subsystem::{CommandCall, Subsystem};
 use crate::platform::text::{TextClick, TextHover, TextStyle};
 use crate::platform::wire::{Reader, Writer};
-use crate::platform::{
-    ClientHost, Command, CommandSource, Flow, Host, PlayerRef, ServerHost, Text,
-};
+use crate::platform::{ClientHost, Command, Flow, Host, ServerHost, Text};
 use create_engine::debug_info as di;
 
 pub struct DebugInfo;
 
 impl Subsystem for DebugInfo {
     fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<Command>) {
-        commands.push(Command::new("create debuginfo"));
+        for root in ["create", "c"] {
+            commands.push(Command::new(&format!("{root} debuginfo")));
+        }
     }
 
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut CommandCall<'_>) -> Flow {
-        if event.command.literals != ["create", "debuginfo"] {
+        if !matches!(&event.command.literals[..], [_, word] if word == "debuginfo") {
             return Flow::Continue;
         }
-        let Some(player) = player_of(event.source) else {
-            let _ = host
-                .commands()
-                .failure(Text::translate("permissions.requires.player", Vec::new()));
+        let Some(player) = event.command.player() else {
+            let key = "permissions.requires.player";
+            event.answer = Err(Box::new(Text::translate(key, Vec::new())));
             return Flow::Cancel;
         };
         let _ = player.tell(
@@ -78,14 +77,6 @@ fn show(host: &mut dyn ClientHost, server: &str, text: String) {
     let line = Text::literal("Debug information: ").append(copy);
     if let Err(e) = host.chat_line_tagged(LINE, line) {
         crate::create_log!("[create] the debug report can't be shown: {e}");
-    }
-}
-
-/// `DebugInfoCommand`: a player runs the command and gets the answer.
-fn player_of(source: &CommandSource) -> Option<PlayerRef> {
-    match source {
-        CommandSource::Player { player, .. } => Some(*player),
-        _ => None,
     }
 }
 

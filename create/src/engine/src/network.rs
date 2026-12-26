@@ -1007,6 +1007,16 @@ impl Network {
         self.section_of.len()
     }
 
+    /// How many sections there are (`signalEdgeGroups`).
+    pub fn section_count(&self) -> usize {
+        let own = |(slot, section): (usize, &usize)| slot == *section;
+        self.section_of
+            .iter()
+            .enumerate()
+            .filter(|s| own(*s))
+            .count()
+    }
+
     /// The section a place on an edge is in; one exactly at a signal is in the section beyond
     /// it, the way the edge runs.
     pub fn section(&self, edge: usize, position: f64) -> usize {

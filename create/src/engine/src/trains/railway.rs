@@ -193,6 +193,15 @@ impl Railway {
         self.auto_schedules.contains_key(&pos) && !self.moved_schedules.contains_key(&pos)
     }
 
+    /// `Train.invalid`: train `id` goes. The next tick runs even with no train left, so that the
+    /// signals and observers it held and the station it stood at hear of it.
+    pub fn remove_train(&mut self, id: u32) -> Option<TrainOnTrack> {
+        let i = self.trains.iter().position(|t| t.id == id)?;
+        self.occupied.remove(&id);
+        self.signals_dirty = true;
+        Some(self.trains.remove(i))
+    }
+
     /// The next train id: the counter goes up only, so an id is not reused in a session (nor
     /// after a reload, which keeps the counter).
     pub fn next_id(&mut self) -> u32 {

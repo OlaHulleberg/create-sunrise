@@ -1611,7 +1611,7 @@ fn open_particles(
     player: PlayerRef,
     stack: &ItemStack,
 ) {
-    let Some(key) = ITEM_PARTICLE.get() else {
+    let Some(options) = host.item_particle_options(stack) else {
         return;
     };
     let e = player.entity();
@@ -1624,7 +1624,6 @@ fn open_particles(
         at[1] + 0.5 + look[1] * 0.5,
         at[2] + look[2] * 0.5,
     ];
-    let options = ParticleOptions::item_stack(*key, stack.clone());
     for _ in 0..10 {
         let draws: [f32; 3] = OPEN_RNG.with_borrow_mut(|r| std::array::from_fn(|_| r.next_float()));
         let (from, motion) = pe::crumb(centre, draws);
@@ -1671,6 +1670,35 @@ mod tests {
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 
     const BOX: &str = "create:cardboard_package_12x12";
+
+    impl crate::platform::prelude::ItemParticlesClientHost for TestServer {
+        fn item_particle_options(&self, stack: &ItemStack) -> Option<ParticleOptions> {
+            let layers = vec![stack.item().name(self)];
+            Some(ParticleOptions::item(*ITEM_PARTICLE.get()?, layers))
+        }
+    }
+
+    /// A client draws an item's crumbs only by its sprites: a stack is for a server to send.
+    #[test]
+    fn who_opens_a_package_sees_ten_crumbs_of_it() {
+        use crate::platform::prelude::PlayersHost as _;
+        isolated_assembly(
+            "glue::packages::entity::tests::who_opens_a_package_sees_ten_crumbs_of_it",
+            || {
+                let (mut s, _world) = TestServer::with_create(&[], &[BOX]);
+                s.join(7);
+                s.standing.push((7, [2.5, 65.0, 0.5]));
+                let player = s.player(7).unwrap();
+                s.rotations = vec![(player.entity(), [0.0, 0.0])];
+                let stack = s.stack(BOX, 1);
+                open_particles(&mut s, player, &stack);
+                assert_eq!(s.thrown.len(), 10);
+                for (crumb, _) in &s.thrown {
+                    assert_eq!(crumb.item.as_deref(), Some(&[BOX.to_owned()][..]));
+                }
+            },
+        );
+    }
 
     /// A package of nine things of `each` bytes, as it is saved.
     fn saved(each: usize) -> Compound {

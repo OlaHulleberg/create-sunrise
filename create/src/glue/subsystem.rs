@@ -132,6 +132,8 @@ pub struct Placed {
 pub struct CommandCall<'a> {
     pub source: &'a crate::platform::CommandSource,
     pub command: &'a crate::platform::CommandInvocation,
+    /// What a handled command answers: its result, or the error it failed with. 1 unless set.
+    pub answer: Result<i32, Box<crate::platform::Text>>,
 }
 
 pub trait Subsystem: Sync {

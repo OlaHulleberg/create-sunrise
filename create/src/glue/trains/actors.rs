@@ -11,6 +11,7 @@ use super::super::world::with_world;
 use crate::glue::contraptions::{actors, colliders, contacts, footing, rejoin};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
+use crate::platform::ServerHost;
 use create_engine::actors::{Carried, Context, Kind};
 use create_engine::collider;
 use create_engine::train_controls::Frame;
@@ -338,6 +339,20 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32, cars: &mut [Vec<([i32;
             None => actors::stop(lv, key, &mut carried),
         }
     }
+}
+
+/// Train `train` goes with its carriages: their actors stop in each level they worked in.
+pub fn removed(host: &mut dyn ServerHost, train: u32) {
+    let list: Vec<((usize, u32, usize), Carried)> =
+        CARRIED.with_borrow_mut(|m| m.extract_if(|k, _| k.1 == train).collect());
+    for ((dim, t, c), mut carried) in list {
+        if let Some(id) = crate::glue::world::level_id(dim)
+            && let Some(mut at) = ServerLevel::new(&mut *host, &id)
+        {
+            actors::stop(&mut at, super::cargo::key(t, c), &mut carried);
+        }
+    }
+    relocated(train);
 }
 
 /// `ContraptionCollider.handleDamageFromTrain` for carriage `car` of `train`, posed `frame`, its

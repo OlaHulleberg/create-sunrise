@@ -988,7 +988,7 @@ impl TestServer {
     }
 
     /// A mob of kind `kind` with UUID `uuid` and data `nbt` in the level, riding nothing.
-    pub(super) fn mob(&mut self, kind: &str, uuid: u128, nbt: Compound) -> EntityRef {
+    pub(in crate::glue) fn mob(&mut self, kind: &str, uuid: u128, nbt: Compound) -> EntityRef {
         let id = SEAT_KINDS_FROM + 3 + self.mobs.len() as u32;
         self.fake.level.entity(id, kind).uuid = uuid;
         let entity = self.fake.entity(id).unwrap();

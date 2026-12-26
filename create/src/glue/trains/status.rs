@@ -7,7 +7,7 @@ use crate::platform::{ServerHost, Text};
 use create_engine::trains::Said;
 
 /// `Train.name`, "Unnamed Train" until it is given one.
-pub(super) fn train_name(name: &str) -> Text {
+pub(in crate::glue) fn train_name(name: &str) -> Text {
     if name.is_empty() {
         Text::translate("create.train.unnamed", Vec::new())
     } else {
