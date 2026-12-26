@@ -105,9 +105,8 @@ pub type MechanicalRecipe = MechanicalRecipeOf<ItemStack>;
 /// Create's recipe serializers (`AllRecipeTypes`), each declaring a recipe type of the same id:
 /// the game loads a recipe file only through a registered serializer, and lists it under its
 /// serializer's type (`recipes_of_type`), the file as written. `toolbox_dyeing` and
-/// `item_copying` are crafting recipes in Create, special ones no grid here runs: they keep a
-/// type of their own, as their files were listed before.
-const SERIALIZERS: [&str; 19] = [
+/// `item_copying` are crafting recipes, which `special_crafting` registers.
+const SERIALIZERS: [&str; 17] = [
     "create:conversion",
     "create:crushing",
     "create:cutting",
@@ -125,8 +124,6 @@ const SERIALIZERS: [&str; 19] = [
     "create:item_application",
     "create:mechanical_crafting",
     "create:sequenced_assembly",
-    "create:toolbox_dyeing",
-    "create:item_copying",
 ];
 
 /// An addon basin recipe type registered through `create::api::basin`.
@@ -205,6 +202,7 @@ pub fn register(r: &mut dyn crate::platform::Registrar) {
         r.register_recipe_type(id);
         r.register_raw_recipe_serializer(id, id);
     }
+    super::special_crafting::register(r);
 }
 
 fn item_name(host: &dyn ReloadContext, item: crate::platform::ItemKey) -> String {

@@ -570,6 +570,39 @@ fn take_slot(
     Some((item, n))
 }
 
+/// One item off the depot or belt segment at `pos` if it holds what `wanted` takes
+/// (`TransportedItemStackHandlerBehaviour.handleProcessingOnAllItems`): whether it did, and None
+/// where there is neither.
+pub(crate) fn take_transported(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    wanted: impl Fn(&dyn crate::platform::ServerHost, &crate::platform::ItemStack) -> bool,
+) -> Option<bool> {
+    let dim = lv.dim;
+    if let Some((c, index, _)) = belt_segment(lv, pos) {
+        let item = with_world(|w| w.dims[dim].belts.get(&c)?.items.stack_at(index).cloned());
+        let stack = item.flatten().and_then(|i| super::belt::belt_stack(lv, &i));
+        let taken = stack.is_some_and(|s| wanted(&*lv.host, &s))
+            && with_world(|w| w.extract_belt_item(dim, c, index, 1, false))
+                .flatten()
+                .is_some();
+        return Some(taken);
+    }
+    if with_world(|w| w.dims[dim].depots.contains_key(&pos)) != Some(true) {
+        return None;
+    }
+    let taken = items::slot(lv, pos, 0).is_some_and(|s| wanted(&*lv.host, &s))
+        && take_slot(lv, pos, 0, 1, false).is_some();
+    if taken {
+        if slot_at(lv, pos, 0).is_none() {
+            with_world(|w| w.depot_put(dim, pos, None));
+        } else {
+            with_world(|w| w.depot_changed(dim, pos));
+        }
+    }
+    Some(taken)
+}
+
 /// Puts what fits of a stack into a block entity's slots `slots` (onto the same items, then
 /// into empty slots: `insertItemStacked`); the count left.
 fn put_slots(
@@ -1241,7 +1274,7 @@ pub(super) fn depot_insert(
     if is_ejector(dim, pos) {
         return super::depot::merge_insert(lv, pos, item, count, motion, simulate);
     }
-    if !super::depot::depot_is_empty(lv, pos) {
+    if !super::depot::depot_is_empty(lv, pos) || !super::depot::accepts(dim, pos, item) {
         return count;
     }
     let n = count.min(stack_limit(&*lv.host, item));
@@ -1573,7 +1606,7 @@ fn land(
     }
     let is_depot = with_world(|w| w.dims[dim].depots.contains_key(&target)) == Some(true);
     if is_depot {
-        if !super::depot::depot_is_empty(lv, target) {
+        if !super::depot::depot_is_empty(lv, target) || !super::depot::accepts(dim, target, item) {
             return Some(count);
         }
         let n = count.min(stack_limit(&*lv.host, item));

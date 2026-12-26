@@ -73,6 +73,10 @@ impl DataDir {
             .subdir(Leaf("create"), create)
     }
 
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
     pub(super) fn subdir(&self, leaf: Leaf<'_>, create: bool) -> io::Result<Self> {
         let path = self.0.join(leaf.0);
         let meta = match path.symlink_metadata() {

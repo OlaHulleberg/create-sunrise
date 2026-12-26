@@ -886,6 +886,13 @@ fn set_stack_air(stack: &mut ItemStack, air: i32) -> Result<(), StackError> {
     stack.apply_components(&patch)
 }
 
+/// The backtank `stack` as Create's tab hands it out (`BacktankUtil.maxAirWithoutEnchants`).
+pub fn full_tank(stack: &ItemStack) -> ItemStack {
+    let mut full = stack.clone();
+    let _ = set_stack_air(&mut full, eq::max_air(0));
+    full
+}
+
 /// The component patch that gives `stack` `air`.
 fn air_patch(stack: &ItemStack, air: i32) -> Compound {
     let mut c = match stack

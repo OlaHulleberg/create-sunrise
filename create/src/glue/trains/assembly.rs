@@ -11,6 +11,7 @@ use super::changes::{self, Landing};
 use super::railway::{railway_ready, send_train_clear, send_trains};
 use super::structure::{found_carrying, turned_state};
 use crate::glue::contraptions::{Exception, exception};
+use crate::glue::logistics::{self, items};
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, HostBlockStates, InteractionResult, PlayerRef, ServerHost,
@@ -85,16 +86,11 @@ pub(in crate::glue) fn click_station(
     let mut lv = ServerLevel::new(host, &dimension)?;
     // A schedule the station holds comes back to the player first.
     let dim = lv.dim;
-    let held = with_world(|w| {
-        w.railway.auto_schedules.remove(&Place {
-            dim,
-            pos: click.pos,
-        })
-    })
-    .flatten();
-    if let Some(s) = held {
-        super::super::persist::mark_pos_unsaved(dim, click.pos);
-        super::conductor::give_schedule(lv.host, player, &s);
+    if let Some(held) = items::slot(&lv, click.pos, 0) {
+        if items::set_slot(&mut lv, click.pos, 0, None) {
+            with_world(|w| w.depot_put(dim, click.pos, None));
+            super::conductor::give_back(lv.host, player, held);
+        }
         return Some(InteractionResult::SuccessServer);
     }
     if !fake {
@@ -127,8 +123,7 @@ impl BlockPart for Station {
         }
     }
 
-    /// `SharedDepotBlockMethods.onLanded` with the station's `DepotBehaviour`, which takes only
-    /// schedules: a schedule landing on a station with none becomes its auto-schedule.
+    /// `StationBlock.updateEntityAfterFallOn`: `SharedDepotBlockMethods.onLanded`.
     fn item_after_vertical_collision(
         &self,
         host: crate::platform::HostSide,
@@ -140,41 +135,47 @@ impl BlockPart for Station {
         if event.client {
             return crate::platform::Flow::Continue;
         }
-        let Some(stack) = event.stack.as_ref() else {
-            return crate::platform::Flow::Continue;
-        };
-        if stack.item().name(&*host) != "create:schedule" {
-            return crate::platform::Flow::Continue;
-        }
-        let schedule = super::schedule_screen::schedule_of(stack).unwrap_or_default();
-        let Some(lv) = ServerLevel::new(host, event.dimension) else {
-            return crate::platform::Flow::Continue;
-        };
-        if station_takes(lv.dim, event.block_pos, &schedule) {
-            *event.stack = None;
+        if let Some(mut lv) = ServerLevel::new(host, event.dimension) {
+            lv.land(event, logistics::item_landed);
         }
         crate::platform::Flow::Continue
     }
+
+    fn contents_changed(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::ContentsChangedEvent,
+    ) {
+        if event.observer.is_some() {
+            return;
+        }
+        let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
+            return;
+        };
+        if let Some(lv) = ServerLevel::new(host, &dimension) {
+            let pos = [event.pos.x, event.pos.y, event.pos.z];
+            logistics::contents_changed(&lv, pos);
+            super::conductor::slot_changed(&lv, pos);
+        }
+    }
 }
 
-/// The station at `pos`, if it has no auto-schedule, takes `schedule` as it.
-pub(super) fn station_takes(dim: usize, pos: [i32; 3], schedule: &Schedule) -> bool {
-    let took = with_world(|w| {
-        let r = &mut w.railway;
-        let place = Place { dim, pos };
-        if !r.stations.contains_key(&place) || r.auto_schedules.contains_key(&place) {
-            return false;
-        }
-        r.auto_schedules.insert(place, schedule.clone());
-        true
-    })
-    .unwrap_or(false);
+/// The station at `pos`, if it holds nothing, takes `schedule`.
+pub(super) fn station_takes(lv: &mut ServerLevel<'_>, pos: [i32; 3], schedule: &Schedule) -> bool {
+    let place = Place { dim: lv.dim, pos };
+    if with_world(|w| w.railway.stations.contains_key(&place)) != Some(true)
+        || items::entity(lv, pos).is_none()
+        || !logistics::depot::depot_is_empty(lv, pos)
+    {
+        return false;
+    }
+    let Some(stack) = super::conductor::schedule_stack(&*lv.host, schedule) else {
+        return false;
+    };
+    let took = items::set_slot(lv, pos, 0, Some(stack));
     if took {
-        super::super::persist::mark_pos_unsaved(dim, pos);
-        super::railway_data::mark_unsaved();
-        // A train standing there takes it at once (`applyAutoSchedule` from the callback).
-        super::conductor::apply_auto(dim, pos, true);
-        changes::station_took(dim, pos, schedule);
+        let held = create_engine::depot::Held::new(items::random_angle(lv, pos), false);
+        with_world(|w| w.depot_put(lv.dim, pos, Some(held)));
     }
     took
 }
@@ -1726,6 +1727,7 @@ pub(super) mod tests {
                 (COPYCAT, 0),
                 (CLOTH, 0),
                 (PLATE, 0),
+                ("create:track_station", 0),
             ],
             &["create:schedule", "minecraft:stone"],
             |r| {

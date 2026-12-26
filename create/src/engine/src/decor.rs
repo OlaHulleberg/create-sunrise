@@ -8,6 +8,25 @@
 
 use crate::kinetics::{Axis, Dir};
 
+/// `MetalScaffoldingBlockItem.updatePlacementContext`: whether another scaffolding used on the one
+/// at height `y` would go on top of a column that reaches the build limit `top` (the first height
+/// above the level). `same` tells whether the block at a height above it is that scaffolding too.
+pub fn scaffolding_too_high(
+    y: i32,
+    top: i32,
+    face: Dir,
+    sneaking: bool,
+    inside: bool,
+    same: impl Fn(i32) -> bool,
+) -> bool {
+    let up = match (sneaking, inside) {
+        (true, true) => face == Dir::Down,
+        (true, false) => face == Dir::Up,
+        (false, _) => face != Dir::Up,
+    };
+    up && (y + 1..top).all(same)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Girders
 
@@ -918,6 +937,19 @@ pub fn girder_post_process(mut g: Girder) -> Girder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scaffolding_is_too_high_only_on_a_column_up_to_the_limit() {
+        let high = |face, sneaking, inside, end| {
+            scaffolding_too_high(316, 320, face, sneaking, inside, |y| y < end)
+        };
+        assert!(high(Dir::North, false, false, 320));
+        assert!(!high(Dir::North, false, false, 319), "room below the limit");
+        assert!(!high(Dir::Up, false, false, 320), "goes on sideways");
+        assert!(high(Dir::Up, true, false, 320));
+        assert!(!high(Dir::North, true, false, 320));
+        assert!(high(Dir::Down, true, true, 320));
+    }
+
     #[test]
     fn a_wrench_toggles_a_beam_girders_bracket_nearest_the_hit() {
         use super::*;

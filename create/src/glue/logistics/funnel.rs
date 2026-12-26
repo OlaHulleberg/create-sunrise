@@ -131,18 +131,35 @@ fn take_filtered(
     pos: [i32; 3],
     behind: [i32; 3],
     side: Direction,
+    max: (u32, bool),
+) -> Option<crate::platform::ItemStack> {
+    take_accepted(lv, pos, behind, side, max, None)
+}
+
+/// [`take_filtered`] of what the depot at `onto` takes.
+fn take_accepted(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    behind: [i32; 3],
+    side: Direction,
     (amount, exact): (u32, bool),
+    onto: Option<[i32; 3]>,
 ) -> Option<crate::platform::ItemStack> {
     let dim = lv.dim;
     let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
-    let Some(filter) = filter else {
+    if filter.is_none() && onto.is_none() {
         return items::take_from(lv, behind, side, |_| true, amount, exact);
-    };
+    }
     let from = items::items_at(lv, behind, Some(side))?;
     items::extract_matching(
         lv,
         &*from,
-        |host, r| crate::glue::items::filters::passes(&*host, Some(&filter), r.as_stack()),
+        |host, r| {
+            crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack())
+                && onto.is_none_or(|onto| {
+                    super::depot::accepts(dim, onto, &items::id_of(&*host, r.as_stack()))
+                })
+        },
         amount,
         exact,
     )
@@ -197,8 +214,12 @@ fn belt_facing_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Option<Dir>>
 /// Whether a depot or a weighted ejector is below `pos` (`DepotBehaviour`'s input takes belt
 /// funnels, `allowingBeltFunnels`).
 fn depot_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    info_at(lv, [pos[0], pos[1] - 1, pos[2]])
-        .is_some_and(|(b, _)| matches!(b, Block::Depot | Block::WeightedEjector))
+    info_at(lv, [pos[0], pos[1] - 1, pos[2]]).is_some_and(|(b, _)| {
+        matches!(
+            b,
+            Block::Depot | Block::TrackStation | Block::WeightedEjector
+        )
+    })
 }
 
 /// Whether a weighted ejector is below `pos`.
@@ -444,7 +465,7 @@ fn push_onto_depot(
         return Some(Some(false));
     }
     let Some(moved) = lv.atomically(|lv| {
-        let stack = take_filtered(lv, pos, behind, side, max)?;
+        let stack = take_accepted(lv, pos, behind, side, max, Some(below))?;
         items::set_slot(lv, below, 0, Some(stack.clone())).then_some(stack)
     }) else {
         return Some(None);

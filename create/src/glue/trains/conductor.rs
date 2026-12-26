@@ -16,15 +16,18 @@ use crate::api::trains::conductors::{
 };
 use crate::glue::addon_calls::Role;
 use crate::glue::items;
+use crate::glue::logistics::items as station_items;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockState, EntityInteractEvent, EntityRef, Hand, Host, InteractionResult, PlayerRef,
-    ServerHost, SoundSource, Text,
+    BlockState, EntityInteractEvent, EntityRef, Hand, Host, InteractionResult, ItemStack,
+    PlayerRef, ServerHost, SoundSource, Text,
 };
 use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 use create_engine::train_controls::Target;
 use create_engine::trains::{ConductorClick, InHand, OnTrain, TrainOnTrack, conductor_click};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -555,7 +558,7 @@ pub(super) fn click_block(
 }
 
 /// A schedule item holding `s`.
-fn schedule_stack(
+pub(super) fn schedule_stack(
     host: &dyn crate::platform::Host,
     s: &Schedule,
 ) -> Option<crate::platform::ItemStack> {
@@ -570,13 +573,18 @@ fn pickup_sound(host: &mut dyn ServerHost, player: PlayerRef) {
     sound_at(host, player, "minecraft:entity.item.pickup", 0.2, 1.5);
 }
 
-/// A schedule item holding `s` into `player`'s inventory (`placeItemBackInInventory`), with
-/// `playItemPickup`'s sound.
-pub fn give_schedule(host: &mut dyn ServerHost, player: PlayerRef, s: &Schedule) {
-    if let Some(stack) = schedule_stack(&*host, s) {
-        items::give_back(host, player, stack);
-    }
+/// `stack` into `player`'s inventory (`placeItemBackInInventory`), with `playItemPickup`'s sound.
+pub fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: crate::platform::ItemStack) {
+    items::give_back(host, player, stack);
     pickup_sound(host, player);
+}
+
+/// A schedule item holding `s` given back to `player`.
+pub fn give_schedule(host: &mut dyn ServerHost, player: PlayerRef, s: &Schedule) {
+    match schedule_stack(&*host, s) {
+        Some(stack) => give_back(host, player, stack),
+        None => pickup_sound(host, player),
+    }
 }
 
 static HAPPY_VILLAGER: std::sync::OnceLock<crate::platform::ParticleKey> =
@@ -588,106 +596,178 @@ pub fn register(r: &mut dyn crate::platform::Registrar) {
     let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
 }
 
+type Stations<T> = RefCell<HashMap<usize, HashMap<[i32; 3], T>>>;
+
 thread_local! {
-    /// The stations a train stood at as of the last tick, by level (`trainPresent`).
-    static PRESENT: std::cell::RefCell<std::collections::HashMap<usize, std::collections::HashSet<[i32; 3]>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The loaded stations a train stood at as of the last tick, by level (`trainPresent`).
+    static PRESENT: Stations<()> = RefCell::default();
+    /// What each loaded station's slot held when last looked at, by its name (`key_of`)
+    /// and count.
+    static HELD: Stations<(String, u32)> = RefCell::default();
+    /// The schedule each station's slot was given since the last tick (`onHeldInserted`), which a
+    /// hopper may have taken out again.
+    static GIVEN: Stations<ItemStack> = RefCell::default();
 }
 
 pub fn forget() {
-    PRESENT.with_borrow_mut(std::collections::HashMap::clear);
+    PRESENT.with_borrow_mut(HashMap::clear);
+    HELD.with_borrow_mut(HashMap::clear);
+    GIVEN.with_borrow_mut(HashMap::clear);
 }
 
-/// `applyAutoSchedule`: the train standing at station `pos` runs the schedule it holds. With
-/// `now`, whatever stood there; else only when it newly arrived (the level's tick).
-pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
-    let _ = now;
-    let applied = with_world(|w| {
-        let r = &mut w.railway;
-        let place = Place { dim, pos };
-        let s = r.auto_schedules.get(&place)?.clone();
-        if s.entries.is_empty() {
-            return None;
-        }
-        let id = r.present_train(place)?.id;
-        let t = r.trains.iter_mut().find(|t| t.id == id)?;
-        t.set_schedule(s, true);
-        Some(())
-    })
-    .flatten();
-    if applied.is_some() {
-        super::railway_data::mark_unsaved();
-        crate::glue::advancements::award_later(dim, pos, "conductor");
+fn name(lv: &ServerLevel<'_>, stack: &ItemStack) -> (String, u32) {
+    (station_items::key_of(&*lv.host, stack), stack.count())
+}
+
+/// The station at `pos` made way for another block without `Containers.dropContents`
+/// (`StationBlock.onRemove` drops them all the same): the game took its slots away before it told
+/// of the change, so what they last held drops.
+pub(in crate::glue) fn slot_cleared(dim: usize, pos: [i32; 3]) {
+    let held = HELD.with_borrow_mut(|h| h.get_mut(&dim)?.remove(&pos));
+    if let Some((item, count)) = held {
+        let count = u8::try_from(count).unwrap_or(u8::MAX);
+        with_world(|w| w.dims[dim].depot_drops.push((pos, item, count)));
     }
-    applied.is_some()
 }
 
-/// Each tick: a train newly standing at a station holding a schedule takes it (`newlyArrived`
-/// in `StationBlockEntity.tick`), with its sound and particles.
-pub fn tick(lv: &mut ServerLevel<'_>) {
+/// The slot of the station at `pos` changed: another schedule in it goes to the train standing
+/// there.
+pub(in crate::glue) fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let held = station_items::slot(lv, pos, 0);
+    let new = HELD.with_borrow_mut(|h| {
+        let h = h.entry(lv.dim).or_default();
+        match held.as_ref().map(|stack| name(lv, stack)) {
+            Some(now) => {
+                let key = now.0.clone();
+                h.insert(pos, now).is_none_or(|(was, _)| was != key)
+            }
+            None => {
+                h.remove(&pos);
+                false
+            }
+        }
+    });
+    if let Some(stack) = held.filter(|_| new) {
+        GIVEN.with_borrow_mut(|g| g.entry(lv.dim).or_default().insert(pos, stack));
+    }
+}
+
+/// `applyAutoSchedule`: the train standing at station `pos` runs the schedule on `stack`, with
+/// its sound and particles. Create loses the item of a schedule the train was given by hand; here
+/// it drops at the station.
+fn apply_auto(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) {
     let dim = lv.dim;
-    let now: std::collections::HashSet<[i32; 3]> = with_world(|w| {
+    let Some(s) = super::schedule_screen::schedule_of(stack).filter(|s| !s.entries.is_empty())
+    else {
+        return;
+    };
+    let present = with_world(|w| Some(w.railway.present_train(Place { dim, pos })?.id)).flatten();
+    let Some(train) = present else {
+        return;
+    };
+    let by_hand = take_schedule(train).flatten();
+    set_schedule(train, s, true);
+    if let Some(s) = by_hand {
+        drop_schedule(lv, [pos[0], pos[1] + 1, pos[2]], &s);
+    }
+    crate::glue::advancements::award_later(dim, pos, "conductor");
+    let at = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1]) + 1.0,
+        f64::from(pos[2]) + 0.5,
+    ];
+    lv.level.play_sound(
+        &mut *lv.host,
+        "create:confirm",
+        at,
+        SoundSource::Blocks,
+        1.0,
+        1.0,
+        None,
+    );
+    for (key, at, spread, speed, count) in [
+        (&HAPPY_VILLAGER, at, [0.35, 0.05, 0.35], 1.0, 8),
+        (
+            &END_ROD,
+            [at[0], at[1] + 0.25, at[2]],
+            [0.05, 1.0, 0.05],
+            0.005,
+            10,
+        ),
+    ] {
+        if let Some(&k) = key.get() {
+            let options = crate::platform::ParticleOptions::simple(k);
+            let _ =
+                lv.level
+                    .send_particles(&mut *lv.host, &options, None, at, spread, speed, count);
+        }
+    }
+}
+
+/// The schedules older versions kept in the railway's file go into their stations' slots, as those
+/// load.
+fn move_old_schedules(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let old: Vec<_> = with_world(|w| {
         let r = &w.railway;
-        r.trains
+        r.auto_schedules
             .iter()
-            .filter_map(|t| t.train.current_station().filter(|p| p.dim == dim))
-            .filter(|p| r.present_train(*p).is_some())
-            .map(|p| p.pos)
+            .filter(|(p, _)| p.dim == dim && r.schedule_waits(**p))
+            .filter(|(p, _)| w.dims[dim].depots.contains_key(&p.pos))
+            .map(|(p, s)| (*p, s.clone()))
             .collect()
     })
     .unwrap_or_default();
-    let newly: Vec<[i32; 3]> = PRESENT.with_borrow_mut(|p| {
-        let before = p.entry(dim).or_default();
-        let newly = now.difference(before).copied().collect();
-        *before = now;
-        newly
-    });
-    for pos in newly {
-        if !apply_auto(dim, pos, false) {
+    for (place, s) in old {
+        let pos = place.pos;
+        if station_items::entity(lv, pos).is_none() {
             continue;
         }
-        let at = [
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]) + 1.0,
-            f64::from(pos[2]) + 0.5,
-        ];
-        lv.level.play_sound(
-            &mut *lv.host,
-            "create:confirm",
-            at,
-            SoundSource::Blocks,
-            1.0,
-            1.0,
-            None,
-        );
-        for (key, at, spread, speed, count) in [
-            (&HAPPY_VILLAGER, at, [0.35, 0.05, 0.35], 1.0, 8),
-            (
-                &END_ROD,
-                [at[0], at[1] + 0.25, at[2]],
-                [0.05, 1.0, 0.05],
-                0.005,
-                10,
-            ),
-        ] {
-            if let Some(&k) = key.get() {
-                let options = crate::platform::ParticleOptions::simple(k);
-                let _ = lv.level.send_particles(
-                    &mut *lv.host,
-                    &options,
-                    None,
-                    at,
-                    spread,
-                    speed,
-                    count,
-                );
+        if !super::assembly::station_takes(lv, pos, &s) {
+            drop_schedule(lv, pos, &s);
+        }
+        with_world(|w| w.railway.schedule_moved(place));
+        crate::glue::persist::mark_pos_unsaved(dim, pos);
+    }
+}
+
+/// `StationBlockEntity.tick`: a train newly standing at a station, or at one whose slot was just
+/// given a schedule, takes that. A station that isn't loaded has no train standing there for it.
+pub fn tick(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    move_old_schedules(lv);
+    let now: HashMap<[i32; 3], ()> = with_world(|w| {
+        let (r, d) = (&w.railway, &w.dims[dim]);
+        r.trains
+            .iter()
+            .filter_map(|t| t.train.current_station().filter(|p| p.dim == dim))
+            .filter(|p| d.depots.contains_key(&p.pos) && r.present_train(*p).is_some())
+            .map(|p| (p.pos, ()))
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut due = GIVEN.with_borrow_mut(|g| g.remove(&dim).unwrap_or_default());
+    PRESENT.with_borrow_mut(|p| {
+        let before = p.entry(dim).or_default();
+        for pos in now.keys().filter(|p| !before.contains_key(*p)) {
+            if let Some(stack) = station_items::slot(lv, *pos, 0) {
+                due.insert(*pos, stack);
             }
         }
+        *before = now;
+    });
+    HELD.with_borrow_mut(|h| {
+        if let Some(h) = h.get_mut(&dim) {
+            with_world(|w| h.retain(|p, _| w.dims[dim].depots.contains_key(p)));
+        }
+    });
+    for (pos, stack) in due {
+        apply_auto(lv, pos, &stack);
     }
     drop_schedules(lv);
 }
 
-/// The schedules of stations taken away drop where they stood.
+/// `dropped_schedules` drop at their stations.
 pub(super) fn drop_schedules(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
     let dropped: Vec<_> = with_world(|w| {
@@ -704,10 +784,7 @@ pub(super) fn drop_schedules(lv: &mut ServerLevel<'_>) -> bool {
 
 /// A schedule item holding `s` dropped at block `pos` (`Containers.dropItemStack`): its UUID.
 pub fn drop_schedule(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Schedule) -> Option<u128> {
-    let key = crate::platform::Identifier::parse("create:schedule")
-        .ok()
-        .and_then(|i| lv.host.item_key(&i))?;
-    let stack = with_schedule(&crate::platform::ItemStack::of(key), s);
+    let stack = schedule_stack(&*lv.host, s)?;
     let p = pos.map(|v| f64::from(v) + 0.5);
     let item = lv
         .level

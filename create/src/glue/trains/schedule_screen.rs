@@ -78,19 +78,31 @@ pub fn schedule_of(stack: &ItemStack) -> Option<Schedule> {
     }
 }
 
-/// The stack with `schedule` on it.
 pub fn with_schedule(stack: &ItemStack, schedule: &Schedule) -> ItemStack {
+    write_schedule(stack, Some(schedule))
+}
+
+fn write_schedule(stack: &ItemStack, schedule: Option<&Schedule>) -> ItemStack {
     let mut stack = stack.clone();
     let mut patch = stack
         .components()
         .map(|c| c.as_nbt().clone())
         .unwrap_or_default();
     let mut c = custom(&stack).cloned().unwrap_or_default();
-    c.insert(
-        SCHEDULE_KEY.into(),
-        Tag::Compound(super::saved::schedule_to_nbt(schedule)),
-    );
-    patch.insert(CUSTOM_DATA.into(), Tag::Compound(c));
+    match schedule {
+        Some(schedule) => {
+            let saved = super::saved::schedule_to_nbt(schedule);
+            c.insert(SCHEDULE_KEY.into(), Tag::Compound(saved));
+        }
+        None => {
+            c.remove(&SCHEDULE_KEY.into());
+        }
+    }
+    if c.is_empty() {
+        patch.remove(&CUSTOM_DATA.into());
+    } else {
+        patch.insert(CUSTOM_DATA.into(), Tag::Compound(c));
+    }
     if let Err(e) = stack.set_components(patch) {
         crate::create_log!("[create] the schedule could not be written: {e:?}");
     }
@@ -501,7 +513,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
     } else {
         schedule.saved_progress.min(schedule.entries.len() - 1)
     };
-    let written = with_schedule(&stack, &schedule);
+    let written = write_schedule(&stack, Some(&schedule).filter(|s| !s.entries.is_empty()));
     if let Err(e) = player.set_inventory_slot(host, slot_u32, Some(written)) {
         crate::create_log!("[create] the schedule could not be kept: {e:?}");
     }
@@ -3753,7 +3765,14 @@ mod tests {
                     };
                     client_message(&mut s, player, &encode(0, &removed, &[addon_part], None));
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
-                    assert_eq!(schedule_of(&held), Some(removed));
+                    assert_eq!(schedule_of(&held), Some(removed.clone()));
+
+                    // Every entry taken out: an item like one never written.
+                    let mut emptied = removed;
+                    emptied.entries.clear();
+                    client_message(&mut s, player, &encode(0, &emptied, &[], None));
+                    let held = player.inventory_slots(&s).unwrap()[0].1.clone();
+                    assert_eq!(held, ItemStack::of(sched_item));
                 });
             },
         );
