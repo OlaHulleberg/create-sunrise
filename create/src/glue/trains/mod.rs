@@ -119,6 +119,8 @@ pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 #[cfg(test)]
 pub(crate) use railway_data::take_unsaved as take_railway_unsaved;
 
+#[cfg(test)]
+pub(in crate::glue) use carts::register_attachments as register_riders;
 pub use carts::{CONTRAPTION, Carts, assembler_mode, assembler_turn, set_assembler_mode};
 pub(crate) use carts::{
     cart_blocks, cart_by_uuid, cart_item_accesses, cart_key_of, cart_lent, cart_rider, cart_states,

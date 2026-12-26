@@ -301,27 +301,25 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                 {
                     continue;
                 }
-                let mut put = false;
+                let mut left = Some(stack.clone());
                 for (_, s) in storage
                     .iter_mut()
                     .filter(|(_, s)| crate::glue::contraptions::actors::takes_any(s))
                 {
                     if let Some(free) = s.iter_mut().find(|x| x.is_none()) {
-                        *free = Some(stack.clone());
-                        put = true;
+                        *free = left.take();
                         break;
                     }
                 }
-                if !put {
-                    put = crate::glue::contraptions::mounted_items::insert(
+                if let Some(stack) = left.take() {
+                    left = crate::glue::contraptions::mounted_items::insert(
                         &mut *lv.host,
                         &shared,
-                        stack.clone(),
-                    )
-                    .is_none();
+                        stack,
+                    );
                 }
-                if put {
-                    *slot = None;
+                if left.as_ref() != Some(&stack) {
+                    *slot = left;
                     changed = true;
                 }
             }
@@ -366,6 +364,23 @@ fn give(
     stack: &ItemStack,
     touched: &mut Vec<[i32; 3]>,
 ) -> bool {
+    let Some((pos, slots, loaded)) = room(dim, station, ports, stack) else {
+        return false;
+    };
+    put_slots(dim, station, pos, slots, loaded);
+    if loaded {
+        touched.push(pos);
+    }
+    true
+}
+
+/// The postbox [`give`] puts `stack` into, its slots with it and whether it is loaded.
+fn room(
+    dim: usize,
+    station: [i32; 3],
+    ports: &[StationPort],
+    stack: &ItemStack,
+) -> Option<([i32; 3], Vec<Option<ItemStack>>, bool)> {
     let address = body::address(stack);
     for port in ports {
         if !package::match_address(&address, &port.address) {
@@ -381,17 +396,13 @@ fn give(
         if insert_stacked(&mut slots, stack.clone()).is_some() {
             continue;
         }
-        put_slots(dim, station, port.pos, slots, loaded);
-        if loaded {
-            touched.push(port.pos);
-        }
-        return true;
+        return Some((port.pos, slots, loaded));
     }
-    false
+    None
 }
 
-/// [`give`] for slot `index` of a storage an addon keeps: the package leaves it only with a
-/// postbox to go to.
+/// [`give`] for the packages of slot `index` of a storage an addon keeps, one at a time: each
+/// leaves it only with a postbox to go to, which gets it once it has left.
 fn give_shared(
     lv: &mut ServerLevel<'_>,
     station: [i32; 3],
@@ -405,19 +416,27 @@ fn give_shared(
         return;
     };
     let amount = handler.amount(&mut *lv.host, index);
-    let Some(stack) = resource.to_stack(amount).filter(|_| amount > 0) else {
+    let Some(stack) = resource.to_stack(1).filter(|_| amount > 0) else {
         return;
     };
     if !is_package(lv, &stack) {
         return;
     }
     let dim = lv.dim;
-    let _ = lv.host.transaction(|host, tx| {
-        match handler.extract_at(host, tx, index, &resource, amount) {
-            Ok(n) if n == amount && give(dim, station, ports, &stack, touched) => Ok(()),
-            _ => Err(()),
+    for _ in 0..amount {
+        if room(dim, station, ports, &stack).is_none() {
+            return;
         }
-    });
+        let took = lv.host.transaction(|host, tx| {
+            match handler.extract_at(host, tx, index, &resource, 1) {
+                Ok(1) => Ok(()),
+                _ => Err(()),
+            }
+        });
+        if took.is_err() || !give(dim, station, ports, &stack, touched) {
+            return;
+        }
+    }
 }
 
 /// `PostboxBlockEntity.spawnParticles`: a few happy villager sparks over it.
@@ -897,6 +916,46 @@ mod tests {
                 mail_transfer(&mut s.level(), STATION, 7, 1);
                 assert_eq!(postbox(), vec![Some(away)]);
                 assert_eq!(chest::counts(1), [1, 1]);
+            },
+        );
+    }
+
+    /// A slot of many packages gives them one by one; of a postbox's slot of many, those with no
+    /// room aboard stay.
+    #[test]
+    fn mail_moves_each_package_once() {
+        use crate::glue::contraptions::mounted_items::tests as chest;
+        chest::with_chest(
+            "glue::packages::station_ports::tests::mail_moves_each_package_once",
+            |s| {
+                let addressed = |s: &TestServer, to, n| {
+                    let mut package = s.package();
+                    body::set_address(&mut package, Some(to));
+                    let _ = package.set_count(n);
+                    package
+                };
+                let home = addressed(s, "home", 1);
+                chest::take_chest(s, crate::glue::trains::cargo_key(7, 0));
+                let port = |buffer| StationPort {
+                    pos: POSTBOX,
+                    address: "home".into(),
+                    buffer,
+                    primed: false,
+                };
+                let postbox = || PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
+                chest::fill([Some(addressed(s, "home", 5)), None]);
+                PORTS.with_borrow_mut(|m| m.insert((0, STATION), vec![port(vec![None; 3])]));
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(postbox(), vec![Some(home); 3]);
+                assert_eq!(chest::counts(1), [2, 0]);
+
+                let coal = s.stack("minecraft:coal", 64);
+                chest::fill([Some(addressed(s, "away", 62)), Some(coal)]);
+                let sent = vec![Some(addressed(s, "away", 5)), None, None];
+                PORTS.with_borrow_mut(|m| m.insert((0, STATION), vec![port(sent)]));
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(postbox()[0], Some(addressed(s, "away", 3)));
+                assert_eq!(chest::counts(1), [64, 64]);
             },
         );
     }

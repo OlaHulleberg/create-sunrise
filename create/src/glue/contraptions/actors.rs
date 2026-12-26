@@ -3205,6 +3205,7 @@ pub(super) fn item_accesses(dim: usize, key: [i32; 3]) -> Vec<super::mounted_ite
         m.get(&home(dim, key))
             .into_iter()
             .flatten()
+            .filter(|(o, _)| in_reach(*o))
             .filter_map(|(_, d)| {
                 let data = d.data.as_ref().or(d.own.as_ref());
                 Some((d.items_of.clone()?, data.cloned().unwrap_or_default()))
@@ -6295,6 +6296,27 @@ pub(crate) fn api_clicked_block(
     blocks.iter().find(|(o, _)| *o == local).map(|(_, s)| *s)
 }
 
+/// `MovingInteraction::block_data`.
+pub(crate) fn api_clicked_data(
+    host: &mut dyn ServerHost,
+    query: &crate::api::contraptions::MovingInteraction,
+) -> Option<Compound> {
+    let read = |host: &dyn Host, key| {
+        with_held(query.dim, key, query.local, |d| {
+            (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d))
+        })
+        .flatten()
+    };
+    match query.clicked {
+        Clicked::Cart { rider, .. } => in_level(host, query.level, query.dim, |lv| {
+            crate::glue::trains::with_cart_held(lv, rider, |lv, key| read(&*lv.host, key))
+        })
+        .flatten()
+        .flatten(),
+        Clicked::Anchored { key, .. } | Clicked::Carriage { key } => read(&*host, key),
+    }
+}
+
 /// `MovingInteraction::set_block`.
 pub(crate) fn api_set_clicked_block(
     host: &mut dyn ServerHost,
@@ -8361,6 +8383,25 @@ mod tests {
                 for left in [[64, 64], [63, 64]] {
                     assert!(take_passing(&mut s.level(), key, Some(&filter)).is_some());
                     assert_eq!(chest::counts(1), left);
+                }
+            },
+        );
+    }
+
+    /// A clock's hands are two contraptions, each with its own storage.
+    #[test]
+    fn a_clock_s_hand_reaches_only_its_own_chests() {
+        use super::super::mounted_items::{self, tests as chest};
+        chest::with_chest(
+            "glue::contraptions::actors::tests::a_clock_s_hand_reaches_only_its_own_chests",
+            |s| {
+                let key = [5, 64, 5];
+                chest::take_chest(s, key);
+                for (hand, reached) in [([0; 3], 1), ([0, 1, 0], 0)] {
+                    HAND.with_borrow_mut(|h| *h = Some([hand].into()));
+                    let has = mounted_items::carried(0, key).len();
+                    HAND.with_borrow_mut(|h| *h = None);
+                    assert_eq!(has, reached);
                 }
             },
         );

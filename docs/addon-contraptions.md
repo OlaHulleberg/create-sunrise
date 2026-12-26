@@ -131,8 +131,15 @@ fn open_channel(block: &MountedItems<'_>) -> Option<Box<dyn ResourceHandler<Item
   data needs `register_simple_storage`. A block has one of the two; the later registration
   stands.
 - Clicking the block opens nothing. Java's default opens a generic menu for 1 to 6 rows of 9
-  slots; an addon opens its own menu from `register_moving_interaction`.
+  slots; an addon opens its own menu from `register_moving_interaction`, whose
+  `MovingInteraction::block_data(host)` is the data `open` gets.
 - A panic in `open` or in the handler undoes what that call wrote and drops the registration.
+  A panic in the `SnapshotJournal` your handler writes with isn't caught: it runs when the game ends
+  the transaction, and the game then stops Create's level tick until it is started again.
+- Create opens the handler again for every slot a hopper or funnel looks at through a portable
+  storage interface, so keep `open` cheap.
+- Don't put items into the same structure's own storage from inside the handler: a train's and a
+  cart's cargo is out of it while Create works on it, and what you add is lost.
 
 ## Mounted fluids and portable fluid interfaces
 
