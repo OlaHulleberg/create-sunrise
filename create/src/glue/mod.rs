@@ -43,6 +43,7 @@ pub mod names;
 pub mod nearby;
 pub mod net;
 pub mod outline;
+pub(crate) mod overlay;
 pub mod owned;
 pub mod packages;
 pub mod persist;

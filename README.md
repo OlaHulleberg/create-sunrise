@@ -49,7 +49,8 @@ Every subsystem of Create is ported to the mod API. Highlights:
 - **Trains.** Tracks and girder curves, stations, schedules, signals, bogeys and train controls.
 - **Packages and stock.** Packagers, frogports, postboxes, chain conveyors, stock tickers, factory gauges, shops.
 - **Redstone and display.** Redstone links, smart observers, display links and boards, nixie tubes.
-- **Equipment.** Wrench, goggles, backtank and diving gear, potato cannon, extendo grip, toolboxes, worldshaper.
+- **Equipment.** Wrench, goggles, backtank and diving gear, potato cannon, extendo grip, toolboxes, worldshaper,
+  Crafting Blueprint.
 - **Schematics.** Schematic tools, the schematic table and schematicannon.
 - **Advancements.** Create's advancement tree, awarded where Create awards them.
 - **Commands.** `/create`, or `/c`: find, reach or remove trains, clone and glue areas, couple carts, and more.

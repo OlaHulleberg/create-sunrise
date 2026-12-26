@@ -493,7 +493,8 @@ fn compile(create: &Path, repo: &Path) {
 
     // AllMenuTypes' menus: those opened with no block, as many slots as their ghost inventories
     // (`ListFilterItem.getFilterItemHandler`, `AttributeFilterMenu.createGhostInventory`,
-    // `LinkedControllerItem.getFrequencyItems`, `ScheduleMenu.slots`), and those of the blocks the port gives a
+    // `LinkedControllerItem.getFrequencyItems`, `BlueprintSection.getItems`,
+    // `ScheduleMenu.slots`), and those of the blocks the port gives a
     // container of its own (a hopper's five slots for the schematicannon and table, a 9x4
     // chest's for the toolbox, `PackagePortBlockEntity`'s 18 for the frogport and postbox), and
     // the stock keeper's request menu with none of its own (`StockKeeperRequestMenu.addSlots`),
@@ -504,6 +505,7 @@ fn compile(create: &Path, repo: &Path) {
         ("filter", 18),
         ("attribute_filter", 2),
         ("linked_controller", 12),
+        ("crafting_blueprint", 11),
         ("schedule", 2),
         ("schematicannon", 5),
         ("schematic_table", 5),

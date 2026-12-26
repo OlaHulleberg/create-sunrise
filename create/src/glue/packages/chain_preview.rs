@@ -6,7 +6,7 @@ use super::{CHAINS, chain, net};
 use crate::glue::items::{self, creative, sneaking};
 use crate::glue::names::Named as _;
 use crate::glue::outline::{Shown, Thick, thick_lines};
-use crate::glue::stock::shop;
+use crate::glue::overlay;
 use crate::platform::{
     ClientHost, CrosshairTarget, DrawContext, Flow, Hand, Host, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ItemStack, PlayerRef, SoundPlay, SoundSource,
@@ -220,7 +220,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     };
     PREVIEW.with_borrow_mut(|p| {
         if let Some(cost) = join.cost {
-            p.cost = shop::required(&stack, cost.cast_signed(), join.refused.is_none());
+            p.cost = overlay::required(&stack, cost.cast_signed(), join.refused.is_none());
         }
         p.from = Shown::new((rings(first), color));
         p.to = Shown::new((rings(second), color));
@@ -237,7 +237,7 @@ pub(super) fn submit_custom_geometry(
 
 /// `BlueprintOverlayRenderer.displayChainRequirements`.
 pub(super) fn render_gui_post(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-    if host.mod_screen().is_none() && host.screen_title().is_none() {
-        PREVIEW.with_borrow(|p| shop::requirements(draw, &p.cost));
+    if !overlay::covered(host) {
+        PREVIEW.with_borrow(|p| overlay::requirements(draw, &p.cost));
     }
 }

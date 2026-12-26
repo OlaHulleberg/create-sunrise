@@ -31,7 +31,7 @@ mod carried_tests;
 mod chain_preview;
 #[cfg(test)]
 mod chain_tests;
-mod clicks;
+pub(crate) mod clicks;
 pub mod entity;
 mod frog_draw;
 pub(crate) mod frog_target;

@@ -19,6 +19,7 @@
 
 mod belt_connector;
 pub(crate) use belt_connector::create_belts;
+pub(crate) mod blueprint;
 pub(crate) mod controller_screen;
 mod fertilizer;
 pub(crate) mod filter_screen;
@@ -426,6 +427,7 @@ impl Subsystem for Items {
         sequenced::reset_addon();
         symmetry::register(r);
         belt_connector::register(r);
+        blueprint::register(r);
         let _ = sandpaper::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));
         resolve_keys(r);
         let Some(k) = KEYS.get() else {
@@ -518,8 +520,51 @@ impl Subsystem for Items {
     /// `CardboardSwordItem.cardboardSwordsCannotHurtYou`, and
     /// `WrenchItem.wrenchInstaKillsMinecarts`.
     fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {
+        if blueprint::attack(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         wrench_hits_minecart(host, event);
         sword::attack(host, event)
+    }
+
+    fn entity_interact(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::EntityInteractEvent<'_>,
+    ) -> Option<crate::platform::InteractionResult> {
+        blueprint::interact(host, event)
+    }
+
+    fn projectile_impact(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ProjectileImpactEvent<'_>,
+    ) -> Flow {
+        blueprint::projectile_impact(host, event)
+    }
+
+    fn interaction_key(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        blueprint::interaction_key(host, event)
+    }
+
+    fn render_frame(&self, host: &mut dyn ClientHost, _partial: f32) {
+        blueprint::render_frame(host);
+    }
+
+    fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
+        blueprint::entity_renderers(renderers);
+    }
+
+    fn render_gui_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
+    ) {
+        blueprint::overlay::render(host, event.draw);
     }
 
     fn player_tick(
@@ -553,6 +598,7 @@ impl Subsystem for Items {
     fn world_closed(&self) {
         filters::invalidate_item_groups();
         symmetry::world_closed();
+        blueprint::world_closed();
     }
 
     fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {
@@ -572,18 +618,21 @@ impl Subsystem for Items {
             symmetry_screen::CHANNEL => symmetry::configure(host, player, data),
             worldshaper_screen::CHANNEL => worldshaper::configure(host, player, data),
             filter_screen::CHANNEL => filters::client_message(host, player, data),
+            blueprint::CHANNEL => blueprint::client_message(host, player, data),
             _ => return false,
         }
         true
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-        symmetry::server_message(host, channel, data)
+        blueprint::server_message(host, channel, data)
+            || symmetry::server_message(host, channel, data)
             || filter_screen::server_message(host, channel, data)
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
         belt_connector::client_tick(host);
+        blueprint::client_tick(host);
         symmetry::tick(host);
         symmetry_screen::tick(host);
         worldshaper::tick(&*host);
@@ -592,6 +641,7 @@ impl Subsystem for Items {
     }
 
     fn client_reset(&self) {
+        blueprint::client_reset();
         symmetry::reset();
         symmetry_screen::reset();
         worldshaper::reset();
@@ -604,10 +654,12 @@ impl Subsystem for Items {
     }
 
     fn standalone_models(&self, models: &mut Vec<String>) {
+        blueprint::standalone_models(models);
         models.extend(symmetry::MODELS.iter().map(|m| (*m).to_owned()));
     }
 
     fn models_baked(&self, host: &mut dyn ClientHost) {
+        blueprint::models_baked(&*host);
         symmetry::models_baked(&*host);
     }
 
@@ -644,11 +696,12 @@ impl Subsystem for Items {
         let screens: [for<'e> fn(
             &dyn ClientHost,
             &mut ScreenMouseButtonPressedPreEvent<'e>,
-        ) -> Flow; 4] = [
+        ) -> Flow; 5] = [
             symmetry_screen::screen_mouse_pressed,
             worldshaper_screen::screen_mouse_pressed,
             filter_screen::screen_mouse_pressed,
             controller_screen::screen_mouse_pressed,
+            blueprint::screen::screen_mouse_pressed,
         ];
         screens
             .iter()
@@ -665,11 +718,12 @@ impl Subsystem for Items {
         let screens: [for<'e> fn(
             &dyn ClientHost,
             &mut ScreenMouseButtonReleasedPreEvent<'e>,
-        ) -> Flow; 4] = [
+        ) -> Flow; 5] = [
             symmetry_screen::screen_mouse_released,
             worldshaper_screen::screen_mouse_released,
             filter_screen::screen_mouse_released,
             controller_screen::screen_mouse_released,
+            blueprint::screen::screen_mouse_released,
         ];
         screens
             .iter()
