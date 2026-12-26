@@ -108,6 +108,21 @@ With its fix taken out each new test fails, but for the ones of the blaze burner
 Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon killed while an addon's track is printed, a second
 player filling the chest.
 
+## Addon API: items held under an empty spout (branch `feat/api-empty-spout`), in game on Dev `814d486`
+
+What `FillingBySpout.canItemBeFilled` answers for an addon's items, so that an empty spout holds them. Played on main `01eae42d` with a
+throwaway addon (not committed): bread can be filled and 250 mB of water makes a golden carrot of it, a carrot can be filled but nothing
+ever fills it, and a potato makes its callback panic. In single player and on a dedicated server with a joined client:
+
+- **Dry**: bread and carrots waited under a spout on a belt or a depot, a stick went on. A depot asked each tick.
+- **500 mB of water** under three breads: two were filled, the spout ran dry and the third waited.
+- **A fluid nothing takes**: bread under lava and carrots under water were let go, and held again once the spout was dry.
+- **A potato**: one line in the log names the addon and its registration; the potato went on, and bread was still held after it.
+- **Saved and reopened**, and the **server restarted**, with bread waiting on the belt: still held, and filled as water came.
+
+In single player also: 100 mB held the bread until there was enough, and a held carrot went on when its spout was broken. Fluid was put in
+with `/data`, not by a pipe. Not played: an addon's block that acts as a spout, and an item told apart by its components.
+
 ## Addon API: a train signal's state (branch `feat/api-signal-state`), in game on Dev `814d486`
 
 What a train signal shows, for an addon's semaphore (`SignalBlockEntity.getState`). Played on main `da333cf8` with a throwaway addon (not

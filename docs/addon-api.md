@@ -1123,8 +1123,12 @@ the commit tick the callbacks are asked in order again, the first to answer then
 `simulate = false`; nothing remembers which started the cycle, so a restart or a re-registered
 `id` mid-cycle still fills the item. Results with `drain == 0`, another output count or air output
 are ignored; a panic counts as `None`. Callbacks are server-only and read-only, and need a fluid
-to be asked: an empty spout lets items only they can fill pass. See
-[Dynamic item spouting](addon-spout-items.md).
+to be asked: an empty spout lets items only they can fill pass, unless `register_fillable_item`
+says it can be filled. See [Dynamic item spouting](addon-spout-items.md).
+
+From the release after `6.0.11-0.2.12`, `register_fillable_item(id, callback)` lets an empty spout
+hold an addon's item until it has fluid (`FillingBySpout.canItemBeFilled`;
+[details](addon-spout-items.md#holding-items-under-an-empty-spout)).
 
 ---
 
