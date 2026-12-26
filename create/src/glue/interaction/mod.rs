@@ -15,6 +15,7 @@
 //! `create:gui/icons`).
 
 pub(crate) mod addon_filters;
+pub(crate) mod addon_helpers;
 pub(crate) mod addon_settings;
 mod board;
 mod commands;

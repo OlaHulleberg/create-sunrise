@@ -31,6 +31,7 @@ pub mod kinetics;
 pub mod links;
 pub mod mounted_menus;
 pub mod packages;
+pub mod placement;
 pub mod processing;
 pub mod recipes;
 pub mod schematics;

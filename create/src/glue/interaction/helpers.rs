@@ -84,8 +84,13 @@ fn gripping(host: &dyn Host, player: PlayerRef) -> bool {
 
 /// How far `player`'s helpers follow a line (`PoleHelper.getOffset`).
 pub(crate) fn assist_range(lv: &ServerLevel<'_>, player: PlayerRef) -> usize {
+    range_of(&*lv.host, player)
+}
+
+/// [`assist_range`] by the host alone.
+pub(crate) fn range_of(host: &dyn ServerHost, player: PlayerRef) -> usize {
     let most = config::rules().placement_assist_range;
-    create_engine::place::assist_range(most, gripping(&*lv.host, player))
+    create_engine::place::assist_range(most, gripping(host, player))
 }
 
 /// `getOffset` of `h` clicked at `point` on the block at `pos`: where its block goes and the
