@@ -98,7 +98,7 @@ mod signal;
 mod station_draw;
 pub(super) mod station_map;
 mod station_screen;
-mod status;
+pub(super) mod status;
 mod structure;
 mod structure_renderer;
 pub(crate) use structure_renderer::for_each_cart;
@@ -115,6 +115,7 @@ pub(crate) use actors::{
 #[cfg(test)]
 pub(crate) use cargo::tick_interfaces;
 pub(crate) use cargo::{carriage_of, key as cargo_key};
+pub(crate) use railway::{railway_ready, remove_train};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 #[cfg(test)]
 pub(crate) use railway_data::take_unsaved as take_railway_unsaved;
@@ -127,6 +128,7 @@ pub(crate) use carts::{
     cart_structure, cart_tanks, cart_uuid, is_cart_key, put_cart_carried, set_cart_states,
     set_cart_storage, set_cart_tanks, take_cart_carried, with_cart_held, with_cart_storage,
 };
+pub(crate) use carts::{command_couple, couplings_of, uncouple};
 pub(crate) use carts::{held_move, hold_stalled, rider_logged_out};
 #[cfg(test)]
 pub(in crate::glue) use client::tests as client_tests;

@@ -275,6 +275,28 @@ pub(super) fn click(
     sit(lv, owner, local, rider)
 }
 
+/// `addSittingPassenger` of `/create passenger`: a player puts a mob off the seat at `local`; anyone
+/// else keeps it.
+pub(crate) fn board(
+    lv: &mut ServerLevel<'_>,
+    owner: Owner,
+    local: [i32; 3],
+    rider: EntityRef,
+) -> bool {
+    let on = |s: &Seated| s.owner == owner && s.local == local;
+    let dim = lv.dim;
+    let sitting = SEATED.with_borrow(|s| s.iter().find(|s| s.dim == dim && on(s)).copied());
+    if let Some(s) = sitting {
+        let uuid = rider.uuid(&mut *lv.host);
+        if s.player.is_some() || uuid.and_then(|u| lv.host.player(u)).is_none() {
+            return false;
+        }
+        SEATED.with_borrow_mut(|all| all.retain(|a| a.stand != s.stand));
+        let_off(lv, s);
+    }
+    sit(lv, owner, local, rider)
+}
+
 /// The seat player `rider` sits on: its structure and offset.
 pub(super) fn seat_of(rider: u128) -> Option<(Owner, [i32; 3])> {
     SEATED.with_borrow(|s| {

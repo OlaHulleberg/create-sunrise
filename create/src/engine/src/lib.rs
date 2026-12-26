@@ -17,6 +17,7 @@ pub mod block_item;
 pub mod block_use;
 pub mod board;
 pub mod burner;
+pub mod camera_angle;
 pub mod cart;
 pub mod chain;
 pub mod chain_conveyor;

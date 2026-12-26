@@ -311,6 +311,41 @@ pub(super) fn add(lv: &mut ServerLevel<'_>, g: Glue) {
     mark_unsaved(dim, [cx, cz]);
 }
 
+/// `/create glue` (`GlueCommand`), with `playPlaceSound`.
+pub(in crate::glue) fn command_glue(lv: &mut ServerLevel<'_>, g: Glue) {
+    add(lv, g);
+    let at = [0, 1, 2].map(|i| {
+        if i == 1 {
+            g.min[1]
+        } else {
+            (g.min[i] + g.max[i] + 1).div_euclid(2)
+        }
+    });
+    lv.level.play_sound(
+        &mut *lv.host,
+        "create:slime_added",
+        center(at),
+        SoundSource::Blocks,
+        0.5,
+        0.75,
+        None,
+    );
+}
+
+/// `CloneCommand.cloneGlue`: the glue in `area` again, `by` further on; how many.
+pub(in crate::glue) fn clone_glue(lv: &mut ServerLevel<'_>, area: &Glue, by: [i32; 3]) -> i32 {
+    let dim = lv.dim;
+    let parts: Vec<Glue> = with_world(|w| {
+        let all = w.dims[dim].glue.iter();
+        all.filter_map(|g| g.cropped(area.min, area.max)).collect()
+    })
+    .unwrap_or_default();
+    for g in &parts {
+        add(lv, g.moved(by));
+    }
+    parts.len() as i32
+}
+
 /// One charge of the glue in `slot`, outside creative.
 fn wear(lv: &mut ServerLevel<'_>, player: PlayerRef, slot: EquipmentSlot) {
     if !creative(&*lv.host, player)

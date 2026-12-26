@@ -974,9 +974,13 @@ impl Hooks for Create {
                 event
                     .commands
                     .push(usage.executes(move |host, source, command| {
-                        let mut call = glue::subsystem::CommandCall { source, command };
+                        let mut call = glue::subsystem::CommandCall {
+                            source,
+                            command,
+                            answer: Ok(1),
+                        };
                         match SUBSYSTEMS[i].run_mod_command(host, &mut call) {
-                            Flow::Cancel => Ok(1),
+                            Flow::Cancel => call.answer,
                             _ => Err(Box::new(crate::platform::Text::literal(
                                 "create_debug: unknown arguments",
                             ))),

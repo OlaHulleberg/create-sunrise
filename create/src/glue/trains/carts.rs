@@ -1824,6 +1824,8 @@ fn prepare_coupling(
             .is_some()
     })?;
     let link = merged.get(a).leading.ok_or(coupling::Refused::Silent)?;
+    let pair = |l: &coupling::Link| (l.main.min(l.connected), l.main.max(l.connected));
+    let mut riders: HashSet<_> = links.iter().map(|(_, _, l)| pair(l)).collect();
     let reversed = links
         .into_iter()
         .filter_map(|(rider, mut on, before)| {
@@ -1835,9 +1837,12 @@ fn prepare_coupling(
             Some((rider, on))
         })
         .collect();
+    // What a rider keeps isn't kept here too; a command's contraption coupling is.
+    riders.insert(pair(&link));
     merged.carts.retain(|_, c| {
-        c.leading = c.leading.filter(|l| !l.contraption);
-        c.connected = c.connected.filter(|l| !l.contraption);
+        let kept = |l: &coupling::Link| !l.contraption || !riders.contains(&pair(l));
+        c.leading = c.leading.filter(kept);
+        c.connected = c.connected.filter(kept);
         !c.is_empty()
     });
     Ok(CouplingEdit {
@@ -2727,7 +2732,8 @@ fn read_link(tag: &Compound, rider_cart: Option<u128>) -> Option<coupling::Link>
         main,
         connected,
         length,
-        contraption: rider_cart.is_some(),
+        contraption: rider_cart.is_some()
+            || matches!(get(tag, CONTRAPTION_COUPLING), Some(Tag::Byte(1))),
     })
 }
 
@@ -3190,16 +3196,7 @@ fn click_coupling(
             edit.apply(lv.host);
             CARTS.with_borrow_mut(|c| {
                 for k in [&first, nc] {
-                    c.known.insert(
-                        k.uuid,
-                        Known {
-                            dim: lv.dim,
-                            entity: k.entity,
-                            rider: c.known.get(&k.uuid).and_then(|known| known.rider),
-                            pos: k.pos,
-                            prev: k.pos,
-                        },
-                    );
+                    follow_from(c, lv.dim, k);
                 }
             });
         }
@@ -3207,6 +3204,112 @@ fn click_coupling(
             if let Some(m) = e.message() {
                 status(lv.host, Some(player), m);
             }
+        }
+    }
+}
+
+/// `/create coupling add`: `tryToCoupleCarts` of carts `a` and `b`, by `player` with a coupling they
+/// may hold. Without one it is a contraption's coupling: no item lies there once it goes.
+pub(crate) fn command_couple(
+    lv: &mut ServerLevel<'_>,
+    player: Option<crate::platform::PlayerRef>,
+    a: EntityRef,
+    b: EntityRef,
+) {
+    let (Some(a), Some(b)) = (Cart::read(lv.host, a), Cart::read(lv.host, b)) else {
+        return;
+    };
+    let distance = (0..3).map(|k| (a.pos[k] - b.pos[k]).powi(2)).sum::<f64>();
+    let edit = match prepare_coupling(lv, a.uuid, b.uuid, distance.sqrt(), player.is_none()) {
+        Ok(edit) => edit,
+        Err(e) => {
+            if let Some(line) = e.message() {
+                status(lv.host, player, line);
+            }
+            return;
+        }
+    };
+    let held = |host: &dyn ServerHost, p, hand| {
+        crate::glue::items::held(host, p, hand)
+            .is_some_and(|s| s.item().name(host) == COUPLING_ITEM)
+    };
+    if let Some(p) = player
+        && let Some(hand) = [Hand::Main, Hand::Off]
+            .into_iter()
+            .find(|h| held(&*lv.host, p, *h))
+    {
+        let _ = crate::glue::items::use_one(lv.host, p, hand);
+    }
+    let link = edit.apply(lv.host);
+    CARTS.with_borrow_mut(|c| {
+        if link.contraption {
+            c.couplings.carts.entry(link.main).or_default().leading = Some(link);
+            let other = c.couplings.carts.entry(link.connected).or_default();
+            other.connected = Some(link);
+            c.dirty = true;
+        }
+        for k in [&a, &b] {
+            follow_from(c, lv.dim, k);
+        }
+    });
+}
+
+fn follow_from(c: &mut State, dim: usize, k: &Cart) {
+    let rider = c.known.get(&k.uuid).and_then(|known| known.rider);
+    let known = Known {
+        dim,
+        entity: k.entity,
+        rider,
+        pos: k.pos,
+        prev: k.pos,
+    };
+    c.known.insert(k.uuid, known);
+}
+
+/// The carts `cart` is coupled to.
+pub(crate) fn couplings_of(lv: &mut ServerLevel<'_>, cart: EntityRef) -> Vec<u128> {
+    let Some(uuid) = cart.uuid(lv.host) else {
+        return Vec::new();
+    };
+    let c = CARTS.with_borrow(|c| c.couplings.get(uuid));
+    let mut out: Vec<u128> = [true, false]
+        .into_iter()
+        .filter_map(|main| c.coupled_cart(main))
+        .collect();
+    out.extend(live_links(lv).into_iter().filter_map(|(_, _, link)| {
+        if link.main == uuid {
+            Some(link.connected)
+        } else {
+            (link.connected == uuid).then_some(link.main)
+        }
+    }));
+    out
+}
+
+/// `/create coupling remove` and `removeAll`: `MinecartController.removeConnection` of `cart` with
+/// each of `others`. A contraption that spans two of them goes back into the world.
+pub(crate) fn uncouple(lv: &mut ServerLevel<'_>, cart: EntityRef, others: &[u128]) {
+    let Some(uuid) = cart.uuid(lv.host) else {
+        return;
+    };
+    CARTS.with_borrow_mut(|c| {
+        for main in [true, false] {
+            if let Some(other) = c.couplings.get(uuid).coupled_cart(main)
+                && others.contains(&other)
+            {
+                c.couplings.remove_connection(uuid, main);
+                c.couplings.remove_connection(other, !main);
+                c.dirty = true;
+            }
+        }
+    });
+    for (rider, on, link) in live_links(lv) {
+        let pair = [link.main, link.connected];
+        if pair.contains(&uuid)
+            && others.iter().any(|o| *o != uuid && pair.contains(o))
+            && let Some(at) = rider.position(&*lv.host)
+        {
+            put_back(lv, rider, at, (*on).clone());
         }
     }
 }
@@ -4098,11 +4201,15 @@ fn save(lv: &ServerLevel<'_>) {
     let links: Vec<Tag> = couplings
         .iter()
         .map(|l| {
-            Tag::Compound(Compound::from([
+            let mut c = Compound::from([
                 ("Main".into(), Tag::IntArray(uuid_ints(l.main))),
                 ("Connected".into(), Tag::IntArray(uuid_ints(l.connected))),
                 ("Length".into(), Tag::Double(f64::from(l.length).to_bits())),
-            ]))
+            ]);
+            if l.contraption {
+                c.insert(CONTRAPTION_COUPLING.into(), Tag::Byte(1));
+            }
+            Tag::Compound(c)
         })
         .collect();
     let stations: Vec<Tag> = stations
@@ -4143,6 +4250,9 @@ fn save(lv: &ServerLevel<'_>) {
 
 const INTERNAL_STALLS: &str = "InternalStallData";
 const STALLS: &str = "StallData";
+
+/// A command's coupling, made as a contraption's.
+const CONTRAPTION_COUPLING: &str = "ContraptionCoupling";
 
 /// Before riders stored their own links, a level link marked `[I;1]` spent no coupling item.
 fn old_contraption_link(tag: &Compound) -> bool {
@@ -5799,6 +5909,34 @@ mod tests {
                     assert!(CARTS.with_borrow(|c| c.left.is_empty()));
                     let given = stall_for_actors(&mut s.level(), &nc, &mut on);
                     assert_eq!((given, on.stall), (Some([0.4, 0.0, 0.0]), None));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_command_block_s_coupling_costs_no_item_and_lasts_through_a_save() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_command_block_s_coupling_costs_no_item_and_lasts_through_a_save",
+            || {
+                let positions = [[1.5, 64.0, 0.5], [4.5, 64.0, 0.5], [7.5, 64.0, 0.5]];
+                let (mut s, world) = TestServer::with_carts(&positions, register_attachments);
+                let e: Vec<EntityRef> = s.carts.iter().map(|c| c.entity).collect();
+                let of = |s: &mut TestServer, i: usize| couplings_of(&mut s.level(), e[i]);
+                with_test_world(world, || {
+                    CARTS.with_borrow_mut(|c| c.loaded = true);
+                    command_couple(&mut s.level(), None, e[0], e[1]);
+                    command_couple(&mut s.level(), None, e[1], e[2]);
+                    assert_eq!((of(&mut s, 0), of(&mut s, 1).len()), (vec![2], 2));
+                    save(&s.level());
+                    CARTS.with_borrow_mut(|c| c.couplings = Couplings::default());
+                    load(&mut s.level());
+                    assert_eq!((of(&mut s, 0), of(&mut s, 1).len()), (vec![2], 2));
+                    uncouple(&mut s.level(), e[2], &[2]);
+                    assert_eq!((of(&mut s, 1), of(&mut s, 2)), (vec![1], vec![]));
+                    cart_left(&mut s.level(), e[0].id());
+                    assert!(of(&mut s, 1).is_empty());
+                    assert!(s.dropped_items.is_empty(), "{:?}", s.dropped_items);
                 });
             },
         );

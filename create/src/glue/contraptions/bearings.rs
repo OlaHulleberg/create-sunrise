@@ -758,6 +758,25 @@ pub(crate) fn set_exception(
     }
 }
 
+/// `getLastAssemblyException` of the block at `pos`, by its position if it has one.
+pub(in crate::glue) fn last_exception(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+) -> Option<Option<[i32; 3]>> {
+    let data = lv.host.block_entity(lv.level, pos)?.data(&*lv.host)?;
+    let Some(Tag::Compound(e)) = data.get(&LAST_EXCEPTION.into()) else {
+        return None;
+    };
+    Some(match e.get(&"Position".into()) {
+        Some(Tag::Long(p)) => Some([
+            (*p >> 38) as i32,
+            ((*p << 52) >> 52) as i32,
+            ((*p << 26) >> 38) as i32,
+        ]),
+        _ => None,
+    })
+}
+
 /// `BlockPos.asLong`: x and z in 26 bits, y in 12.
 fn pos_long(p: [i32; 3]) -> i64 {
     ((i64::from(p[0]) & 0x3FF_FFFF) << 38)
@@ -4093,6 +4112,31 @@ mod assembly_order_tests {
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::{BlockUpdateFlags, Compound, Tag};
     use create_engine::Block;
+
+    #[test]
+    fn a_failed_assembly_tells_the_block_that_stopped_it_wherever_it_is() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_failed_assembly_tells_the_block_that_stopped_it_wherever_it_is",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(BEARING_UP, 0)], &[]);
+                let at = [1, 64, 1];
+                with_test_world(world, || {
+                    place(&mut s, at, BEARING_UP);
+                    s.stand_entity(at);
+                    s.set_entity_data(at, Compound::new());
+                    assert_eq!(super::last_exception(&mut s.level(), at), None);
+                    for p in [[3, 70, 5], [-3, -64, -5], [-29_999_999, 319, 29_999_999]] {
+                        let refused = create_engine::contraption::Refused::Unmovable(p);
+                        super::set_exception(&mut s.level(), at, Some(&refused));
+                        assert_eq!(super::last_exception(&mut s.level(), at), Some(Some(p)));
+                    }
+                    let refused = create_engine::contraption::Refused::TooLarge;
+                    super::set_exception(&mut s.level(), at, Some(&refused));
+                    assert_eq!(super::last_exception(&mut s.level(), at), Some(None));
+                });
+            },
+        );
+    }
 
     const POLE: [i32; 3] = [0, 64, 0];
     const PISTON: [i32; 3] = [1, 64, 0];

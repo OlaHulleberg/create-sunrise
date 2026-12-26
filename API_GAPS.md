@@ -533,6 +533,15 @@ API, and remove it once the API has it and the port uses it.
   is right at once. A `has_fluid_capability` beside the item one would do (sunrise-org/sunrise#8613). Create uses: `Level.getCapability` in
   `SmartObserverBlock.getStateForPlacement` ([`SmartObserverBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/smartObserver/SmartObserverBlock.java#L68)).
 
+## Commands
+
+- **Capitals in a command's words**: a usage's literal words may only be lowercase letters, digits, `_` and `-` (`Command`'s
+  documentation, Dev `814d486`). Create has `removeAll`, `skipBlocks` and `replaceInCommandBlocks`. The port reads each as an argument
+  that takes one word, so they work and are suggested, but a wrong word there is refused as an argument and the syntax shown names the
+  argument. Capitals in literal words would do. Create uses:
+  [`CouplingCommand.java:158`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/command/CouplingCommand.java#L158).
+  Not asked for yet.
+
 ## Client
 
 - **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API

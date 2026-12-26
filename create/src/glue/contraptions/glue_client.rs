@@ -451,7 +451,7 @@ fn box_lines(lines: &mut Vec<WorldLine>, area: &Glue, colour: u32) {
 
 /// `AABBOutline.renderBoxFaces` with no highlighted face: the six faces of `area`, 1/128 out (in,
 /// with the camera inside), the texture once a block, at half its alpha.
-fn box_faces(
+pub(in crate::glue) fn box_faces(
     faces: &mut Vec<crate::platform::PipelineQuad>,
     area: &Glue,
     rgb: u32,
