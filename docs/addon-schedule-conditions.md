@@ -88,7 +88,7 @@ were registered, under the name `<namespace>.schedule.condition.<path>`, as in C
   and keep a string of up to `MAX_TEXT` (256) UTF-16 units; `integer` takes a whole number only and
   may be left empty.
 - An input lies `x` pixels into a line of `MAX_INPUT` (121) pixels. One that doesn't fit there, has
-  no key or nothing to choose, or a second text box, is refused with `InvalidInputs`.
+  no key, another's key or nothing to choose, or a second text box, is refused with `InvalidInputs`.
 - When the editor closes, every input writes what it shows, touched or not, as in Create. A saved
   number out of its range is shown, and then written, as the nearest in it.
 - `with_summary` gives the text shown in the schedule, from the part's `Data`; otherwise its name is.
