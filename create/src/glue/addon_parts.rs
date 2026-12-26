@@ -348,6 +348,9 @@ pub fn placed(
 
 /// `create::api::kinetics::refresh`: asks the registered block at `pos` for its part again.
 pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    if let Some(done) = super::own_speed::refresh(host, level, pos) {
+        return done;
+    }
     if !ANY.load(Ordering::Relaxed) {
         return false;
     }
@@ -381,6 +384,9 @@ pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
 /// mod's block at `pos`, if there is one, is asked again with it. Two lookups in Create's world
 /// for any other block entity.
 pub fn data_replaced(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    if super::own_speed::refresh(host, level, pos).is_some() {
+        return;
+    }
     if !ANY.load(Ordering::Relaxed) {
         return;
     }

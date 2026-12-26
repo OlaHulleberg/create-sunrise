@@ -40,7 +40,8 @@ pub enum SettingsError {
     /// (`create:`, `minecraft:`).
     ReservedNamespace { id: String },
     /// The block acts as one of Create's (`create::api::blocks::acts_as`), or its block entity
-    /// type is Create's kinetic type or the type of a block acting as one of Create's.
+    /// type is Create's kinetic type or the type of a block acting as one of Create's. A pump that
+    /// turns by itself (`AliasOptions::with_own_speed`) may have a setting.
     ActsAsCreate { id: String },
     /// The block, or its block entity type, already has another addon role (a kinetic forwarder,
     /// a hinge, a belt processing machine, a Redstone Link, a spouting target, a railway edge
@@ -944,7 +945,8 @@ fn has_shared_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
 ///
 /// Re-registering `block` replaces its spec and type. Ids in `create:` or `minecraft:`, malformed
 /// ids, blocks acting as one of Create's or whose type is Create's kinetic type, and blocks or
-/// types with another addon role are refused.
+/// types with another addon role are refused. A pump that turns by itself
+/// ([`with_own_speed`](crate::api::blocks::AliasOptions::with_own_speed)) may have a setting.
 pub fn register_scroll_value(
     r: &mut dyn Registrar,
     block: &str,
@@ -965,7 +967,11 @@ pub fn register_scroll_value(
         });
     }
     spec.validate()?;
-    if crate::glue::states::is_alias_name(block) || crate::glue::kinetics::is_kind(Some(*kind)) {
+    // Create's own pump has no setting that one turning by itself could clash with.
+    if !crate::glue::own_speed::is_registered_id(block)
+        && (crate::glue::states::is_alias_name(block)
+            || crate::glue::kinetics::is_kind(Some(*kind)))
+    {
         return Err(SettingsError::ActsAsCreate {
             id: block.to_owned(),
         });

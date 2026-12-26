@@ -1642,6 +1642,7 @@ impl TestServer {
                 crate::glue::addon_parts::placed(
                     &view, self.dim, n.pos, old_state, new_state, n.flags,
                 );
+                crate::glue::own_speed::placed(&view, self.dim, n.pos, new_state);
             }
         }
         let level = self.fake.level.level();
@@ -4501,6 +4502,7 @@ impl LevelBlocksBackendMut for TestServer {
             if let Some(was) = addon {
                 let view = LevelView(self);
                 crate::glue::addon_parts::placed(&view, self.dim, pos, was, state, flags);
+                crate::glue::own_speed::placed(&view, self.dim, pos, state);
             }
             if !flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
                 self.ask_neighbours(level, pos, state)?;

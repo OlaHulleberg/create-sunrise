@@ -175,6 +175,8 @@ pub struct Settings {
     pub signal: i8,
     /// What drives a powered shaft: its steam engine's direction and efficiency.
     pub steam: crate::steam::Output,
+    /// The speed of another mod's pump that turns by itself.
+    pub own_speed: Option<f32>,
 }
 
 impl Default for Settings {
@@ -187,6 +189,7 @@ impl Default for Settings {
             windmill: 0.0,
             signal: 0,
             steam: crate::steam::Output::default(),
+            own_speed: None,
         }
     }
 }
@@ -437,6 +440,14 @@ pub fn parts_with(
         Block::MechanicalDrill => s.facing.and_then(|f| one(Part::half(f.opposite()))),
         // PumpBlock: a small cog on its facing's axis, no shaft.
         Block::MechanicalPump => s.facing.and_then(|f| {
+            // One that turns by itself: `PumpBlockEntity` with an empty `attachKinetics`.
+            if let Some(rpm) = settings.own_speed {
+                return Some(Part {
+                    shafts: 0,
+                    generated: rpm,
+                    ..Part::shaft(f.axis())
+                });
+            }
             one(Part {
                 shafts: 0,
                 ..Part::cog(f.axis(), false)

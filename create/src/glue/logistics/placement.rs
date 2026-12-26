@@ -8,9 +8,11 @@
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use crate::glue::names::Named as _;
+use crate::glue::own_speed;
 use crate::platform::{BlockPart, BlockState, LevelHost, Registrar, StateForPlacementEvent};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::parts::StateInfo;
 use create_engine::place::Neighbours;
 
 /// The blocks other subsystems place.
@@ -77,6 +79,17 @@ fn can_place_tunnel(level: &dyn LevelHost, below: [i32; 3]) -> bool {
     create_engine::tunnel::valid_position(belt)
 }
 
+/// The block at `pos` as one placed near it sees it. A pump that turns by itself is no cogwheel,
+/// all a placement would take it for.
+pub(in crate::glue) fn beside_placed(
+    level: &dyn LevelHost,
+    pos: [i32; 3],
+) -> Option<(Block, StateInfo)> {
+    let state = level.block_state(pos)?;
+    let own = (level.state_block(state)).is_some_and(own_speed::is_registered_id);
+    states::level_info(level, state).filter(|_| !own)
+}
+
 struct Placement;
 
 #[crate::platform::sunrise_part]
@@ -88,7 +101,7 @@ impl BlockPart for Placement {
     ) -> Option<Option<BlockState>> {
         let (level, _) = states::level_view(level);
         let block = states::level_block(level, event.state)?;
-        let info_at = |p| states::level_info_at(level, p);
+        let info_at = |p| beside_placed(level, p);
         let neighbours = Neighbours(&info_at);
         let c = event.context;
         let pos = [c.pos.x, c.pos.y, c.pos.z];

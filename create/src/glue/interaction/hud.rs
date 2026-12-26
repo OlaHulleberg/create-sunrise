@@ -299,7 +299,9 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             return Some((Some(block), 0.0, 0.0, true));
         }
         let stress = &config::told().stress;
-        let part = create_engine::parts::parts_with(block, info, &Default::default(), stress);
+        let part = create_engine::parts::parts_with(block, info, &Default::default(), stress)
+            // `calculateStressApplied` of a pump that turns by itself: none.
+            .filter(|_| !super::super::own_speed::is_registered(host, state));
         Some(part.map_or((Some(block), 0.0, 0.0, false), |p| {
             (Some(block), p.impact, p.capacity, true)
         }))

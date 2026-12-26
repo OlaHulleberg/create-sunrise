@@ -313,6 +313,26 @@ with a joined client, logged each tick: a red one, a yellow one and two red ones
 station and a signal placed and broken 80 blocks away, 36 times, changed no light. A train of three carriages passed two signals and a cross
 signal to its station on the server; each turned red once. Not played: a closed ring of cross signals.
 
+## Addon API: pumps that turn by themselves (branch `feat/api-pumps`), in game on Dev `814d486`
+
+What an electric pump is in Java: a `PumpBlockEntity` that sets its own `speed` and joins no network. Played on main `b5491a8d` with a
+throwaway addon (not committed): a pump with a scroll value for its speed, off while `powered`, one like it that draws itself, and one
+that acts as Create's as before. They stood between a creative tank of water and a tank, in single player and on a dedicated server with
+a joined client:
+
+- **Flow**: in 60 ticks at 32 RPM it moved 560 mB, as did Create's pump beside it and the plain alias; 3392 mB at 128 RPM.
+- **Cogwheels**: one turning beside it at -32 RPM neither turned it nor was slowed. Create's pump put in its place was turned.
+- **Speed**: `powered` stopped it and let it go again; its value box set 14 RPM by hand. A wrench beside the box turned it around.
+- **Contraptions**: a piston carried it and put it back at its 77 RPM.
+- **Saves**: unloading its chunk, closing the game or the server and killing them (after a save) left each pump at its speed. A value
+  written with `/data`, which asks nothing, counted from the next load on.
+
+In single player also: 15 pipes to each side it filled the far tank with 2864 mB in 400 ticks, as Create's did, and neither reached past 16;
+goggles showed no stress on it, and 128 su on Create's; a cogwheel put against it took the axis of the face, as against any block; two
+facing each other kept their speeds; a schematicannon printed both kinds with their values, and `/clone` copied them. That play found that a
+pump loaded at the speed it was saved at instead of its value's; the same world opened with the fix had them right.
+Not played: the missing cogwheel sound and the item's tooltip (unit tests only), and a pump on a train.
+
 ## Addon API: a kinetic part's speed level (branch `feat/api-kinetic-speed-level`), in game on Dev `814d486`
 
 What `IRotate.getMinimumRequiredSpeedLevel`, `isSpeedRequirementFulfilled` and the particle radii are for an addon's block. Played on main
