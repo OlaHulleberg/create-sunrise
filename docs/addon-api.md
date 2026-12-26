@@ -734,6 +734,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
 | `schedule::entries(train_id)` | `Option<Vec<EntryView>>` | `Schedule.entries` (`ScheduleEntry`, `ScheduleInstruction`, `ScheduleWaitCondition`) — owned copies of definition data only |
 | `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
+| `schedule::register_editor(PartKind, id, Editor)` | `Result<(), RegisterError>` | `IScheduleInput` — the condition's inputs, first `Data`, icon and summary on the schedule's screen |
 | `conductors::register_conductor(r, block, ConductorCheckFn, Option<ScheduleUpdateFn>)` | `Result<(), RegisterError>` | `ConductorBlockInteractionBehavior` — an addon block that conducts a train beside controls, takes Create's conductor clicks (hand over, continue, take back a schedule) and may update its own state on the carriage when a click gives or takes one (`ScheduleUpdate`) |
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
@@ -788,8 +789,9 @@ saturating tick to its column's timer; `Wait::Complete` moves its column on and 
 callback must be pure: it is asked while the railway is held, so reads of `create::api::trains` from it answer `None`,
 and it must not change the world. If it panics it is [dropped](#a-callback-that-panics), and its trains pause as for an
 unregistered condition. A registered condition reads `available: true` and keeps its entry's `dwell`,
-`waited` and predictions; an unregistered one still pauses its train with its data and progress kept. Editor
-controls, labels and status text for addon conditions, addon instructions, metadata entries, navigation/waypoint
+`waited` and predictions; an unregistered one still pauses its train with its data and progress kept. From the release after `6.0.11-0.2.10`,
+`schedule::register_editor` lets players add and change such a condition on the schedule's screen, and the server checks
+what the screen sends. Status text for addon conditions, addon instructions, metadata entries, navigation/waypoint
 routing and timed effects are left for later slices. See [Addon schedule wait conditions](addon-schedule-conditions.md)
 for an example and the full semantics.
 

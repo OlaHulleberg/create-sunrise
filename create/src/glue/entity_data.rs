@@ -807,6 +807,15 @@ pub fn pending_columns(lv: &ServerLevel<'_>) -> Vec<[i32; 2]> {
 /// `SmartBlockEntity.read` for each block entity of column `chunk` of `lv` that loaded data;
 /// `legacy`: the column's data is an older version's, so data without the marker is not read.
 pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
+    read_loaded(lv, chunk, legacy, false);
+}
+
+/// [`load`] as the column comes in: what was not placed since is what it saved.
+pub fn load_with_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
+    read_loaded(lv, chunk, legacy, true);
+}
+
+fn read_loaded(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool, column: bool) {
     let level = lv.level;
     let loaded: Vec<([i32; 3], Record, bool)> = PENDING.with_borrow_mut(|p| {
         let (mine, rest) = std::mem::take(p)
@@ -823,6 +832,8 @@ pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
         for s in SUBSYSTEMS {
             if placed {
                 s.load_placed(lv, pos, record.block, &record.fields);
+            } else if column {
+                s.load_saved(lv, pos, record.block, &record.fields);
             } else {
                 s.load_entity(lv, pos, record.block, &record.fields);
             }

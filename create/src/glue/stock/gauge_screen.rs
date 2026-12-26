@@ -508,7 +508,8 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
 }
 
 /// `searchForCraftingRecipe` and `convertRecipeToPackageOrderContext`: a crafting recipe making
-/// the output from the inputs' items (each used), laid out 3x3.
+/// the output from the inputs' items (each used), laid out 3x3; none that machines leave alone
+/// (`shouldIgnoreInAutomation`).
 fn find_recipe(
     host: &dyn ClientHost,
     output: &ItemStack,
@@ -522,8 +523,11 @@ fn find_recipe(
     let mut distinct: Vec<String> = items.iter().map(|s| s.item().name(host)).collect();
     distinct.sort();
     distinct.dedup();
+    let ignored = crate::glue::processing::automation::client_ignored();
     for kind in ["minecraft:crafting_shaped", "minecraft:crafting_shapeless"] {
-        for r in crate::glue::processing::recipes::crafting_of(host, kind).iter() {
+        for r in
+            crate::glue::processing::recipes::automatable_crafting_of(host, kind, &ignored).iter()
+        {
             let Some(result) = r.results.first() else {
                 continue;
             };

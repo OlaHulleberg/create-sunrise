@@ -551,12 +551,8 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
             w.read_crusher(dim, pos, crusher);
         }
         Block::BlazeBurner => {
-            // A creative burner's heat is its block's (`getHeatLevelFromBlock`).
-            let shown = w
-                .state_at(dim, pos)
-                .and_then(|s| w.table.get(s))
-                .and_then(|(_, info)| info.heat);
-            w.read_burner(dim, pos, read_burner(tag, shown));
+            let saved = read_burner(tag, burner_heat(w, dim, pos));
+            w.read_burner(dim, pos, saved);
         }
         Block::Basin => {
             let tanks = compound(BASIN).map(|c| {
@@ -929,6 +925,24 @@ fn write_burner(b: &burner::Burner, out: &mut Compound) {
         out.insert(FUEL_LEVEL.into(), Tag::Int(b.fuel.index()));
         out.insert(BURN_TIME.into(), Tag::Int(b.remaining));
     }
+}
+
+/// The heat the burner at `pos` shows (`getHeatLevelFromBlock`), which a creative one keeps.
+fn burner_heat(
+    w: &create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+) -> Option<create_engine::fan::Heat> {
+    let (_, info) = w.table.get(w.state_at(dim, pos)?)?;
+    info.heat
+}
+
+/// [`load_entity`] of a burner that came with its column.
+pub fn load_burner(dim: usize, pos: [i32; 3], tag: &Compound) {
+    with_world(|w| {
+        let saved = read_burner(tag, burner_heat(w, dim, pos));
+        w.load_burner(dim, pos, saved);
+    });
 }
 
 /// `BlazeBurnerBlockEntity.read`: `fuelLevel`, `burnTimeRemaining` and `isCreative`, each 0 when

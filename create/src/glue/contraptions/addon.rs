@@ -20,6 +20,7 @@ pub(crate) struct Entry {
     pub attached: Option<AttachmentFn>,
     pub seat: bool,
     pub storage: bool,
+    pub door: bool,
 }
 
 static BLOCKS: RwLock<BTreeMap<String, Entry>> = RwLock::new(BTreeMap::new());
@@ -62,6 +63,18 @@ pub(super) fn entry(name: &str) -> Entry {
         .filter(|_| !Role::MovingInteraction.dropped(name));
     entry.attached = entry.attached.filter(|_| !Role::Attachment.dropped(name));
     entry
+}
+
+/// Whether block `name` is an addon's sliding door (`SlidingDoorMovementBehaviour`).
+pub(crate) fn is_door(name: &str) -> bool {
+    let blocks = BLOCKS.read().unwrap_or_else(|error| error.into_inner());
+    blocks.get(name).is_some_and(|entry| entry.door)
+}
+
+/// Whether any addon has a sliding door.
+pub(super) fn any_door() -> bool {
+    let blocks = BLOCKS.read().unwrap_or_else(|error| error.into_inner());
+    blocks.values().any(|entry| entry.door)
 }
 
 pub(super) fn of(host: &dyn Host, state: BlockState) -> Entry {
@@ -111,6 +124,7 @@ pub(crate) fn interact(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     hand: Hand,
+    clicked: super::actors::Clicked,
     state: BlockState,
     local: [i32; 3],
 ) -> bool {
@@ -123,6 +137,8 @@ pub(crate) fn interact(
         hand,
         state,
         local,
+        dim: lv.dim,
+        clicked,
     };
     let block = state.block().name(&*lv.host);
     let used = Role::MovingInteraction.call(&*block, "interaction", || callback(lv.host, &query));
@@ -275,6 +291,11 @@ mod tests {
 
     const BLOCK: &str = "example:bench";
     const STATE: &str = "example:bench[facing=east]";
+    const KEY: [i32; 3] = [5, 64, 5];
+    const CLICKED: actors::Clicked = actors::Clicked::Anchored {
+        anchor: KEY,
+        key: KEY,
+    };
     thread_local! {
         static EVENTS: RefCell<Vec<MovementEvent>> = const { RefCell::new(Vec::new()) };
     }
@@ -329,8 +350,22 @@ mod tests {
                     let mut level = server.level();
                     assert_eq!(found(&level, origin).unwrap().attached, Dir::West.bit());
                     let player = level.host.player(42).unwrap();
-                    assert!(!interact(&mut level, player, Hand::Main, state, [0; 3]));
-                    assert!(interact(&mut level, player, Hand::Main, state, [1; 3]));
+                    assert!(!interact(
+                        &mut level,
+                        player,
+                        Hand::Main,
+                        CLICKED,
+                        state,
+                        [0; 3]
+                    ));
+                    assert!(interact(
+                        &mut level,
+                        player,
+                        Hand::Main,
+                        CLICKED,
+                        state,
+                        [1; 3]
+                    ));
                     let blocks = [([0; 3], num(state))];
                     let mut carried = actors::structure_actors(&*level.host, &blocks, unnum);
                     assert_eq!(carried.actors.len(), 1);
@@ -432,8 +467,22 @@ mod tests {
                     assert_eq!(attached(BLOCK, &[]), 0);
                     assert!(Role::Attachment.dropped(BLOCK));
                     assert!(moving_seats::is_seat(&*level.host, bad));
-                    assert!(interact(&mut level, player, Hand::Main, bad, [0; 3]));
-                    assert!(!interact(&mut level, player, Hand::Main, good, [0; 3]));
+                    assert!(interact(
+                        &mut level,
+                        player,
+                        Hand::Main,
+                        CLICKED,
+                        bad,
+                        [0; 3]
+                    ));
+                    assert!(!interact(
+                        &mut level,
+                        player,
+                        Hand::Main,
+                        CLICKED,
+                        good,
+                        [0; 3]
+                    ));
                     assert!(of(&*level.host, good).interaction.is_none());
                 });
             },
@@ -645,6 +694,238 @@ mod tests {
                             (vec![], 0, 0, at)
                         ]
                     );
+                });
+            },
+        );
+    }
+    const CLOSED: &str = "example:gate[open=false]";
+    const OPEN: &str = "example:gate[open=true]";
+
+    /// The other of a gate's two states.
+    fn flipped(host: &dyn Host, state: BlockState) -> BlockState {
+        use crate::platform::HostBlockStates as _;
+        let facts = host.block_states();
+        let open = host.block_state_string(state).unwrap().contains("true");
+        let to = if open { "false" } else { "true" };
+        state.with(&facts, "open", to).unwrap()
+    }
+
+    /// Flips itself on every cell it reaches, and has no block a cell above it.
+    fn flip_on_visit(
+        host: &mut dyn crate::platform::ServerHost,
+        c: &MovementContext,
+        event: MovementEvent,
+    ) {
+        if let MovementEvent::VisitNewPosition(_) = event {
+            let now = c.block(c.local).expect("it is on the structure");
+            let to = flipped(host, now);
+            assert!(c.set_block(host, c.local, to));
+            assert_eq!(c.block(c.local), Some(to), "read back at once");
+            let above = [c.local[0], c.local[1] + 1, c.local[2]];
+            assert_eq!(c.block(above), None);
+            assert!(!c.set_block(host, above, to));
+        }
+    }
+
+    fn gates(r: &mut dyn Registrar) {
+        r.block_key("example:gate");
+        api::register_movement_behaviour(r, "example:gate", flip_on_visit).unwrap();
+        api::register_moving_interaction(r, "example:gate", |host, q| {
+            // Both halves, as a door's.
+            for local in [q.local, [0, 1, 0]] {
+                let now = q.block(host, local).unwrap();
+                let to = flipped(host, now);
+                assert!(q.set_block(host, local, to));
+            }
+            assert!(q.block(host, [0, 9, 0]).is_none());
+            !q.set_block(host, [0, 9, 0], q.state)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure() {
+        use create_engine::world::Moving;
+        isolated_assembly(
+            "glue::contraptions::addon::tests::an_addon_actor_and_a_click_change_the_blocks_of_a_moving_structure",
+            || {
+                let states = [(CLOSED, 0), (OPEN, 1)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, gates);
+                server.join(42);
+                let [closed, open] = [CLOSED, OPEN].map(|name| server.state(name));
+                with_test_world(world, || {
+                    let blocks = vec![([0; 3], num(closed)), ([0, 1, 0], num(open))];
+                    let mut level = server.level();
+                    let mut carried = actors::structure_actors(&*level.host, &blocks, unnum);
+                    let moving = Moving {
+                        anchor: KEY,
+                        blocks,
+                        facing: Some(Dir::East),
+                        ..Moving::default()
+                    };
+                    crate::glue::world::with_world(|w| w.dims[0].pistons.insert(KEY, moving));
+                    let blocks = || {
+                        actors::structure_blocks(0, KEY)
+                            .unwrap()
+                            .into_iter()
+                            .map(|(_, s)| unnum(s).unwrap())
+                            .collect::<Vec<_>>()
+                    };
+                    // Only the lower one has nothing above it when the upper one is no actor.
+                    carried.actors.remove(0);
+                    for x in [5.0, 6.0] {
+                        actors::tick_actors(&mut level, KEY, &mut carried, [x, 64.0, 5.0]);
+                    }
+                    assert_eq!(blocks(), [closed, closed], "kept by the piston");
+
+                    let player = level.host.player(42).unwrap();
+                    assert!(interact(
+                        &mut level,
+                        player,
+                        Hand::Main,
+                        CLICKED,
+                        closed,
+                        [0; 3]
+                    ));
+                    assert_eq!(blocks(), [open, open]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_gantrys_blocks_are_lent_to_its_addons_actors_alone() {
+        isolated_assembly(
+            "glue::contraptions::addon::tests::a_gantrys_blocks_are_lent_to_its_addons_actors_alone",
+            || {
+                let states = [(CLOSED, 0), (OPEN, 1)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, gates);
+                let [closed, open] = [CLOSED, OPEN].map(|name| num(server.state(name)));
+                with_test_world(world, || {
+                    let mut level = server.level();
+                    let mut blocks = vec![([0; 3], closed), ([1, 0, 0], closed)];
+                    let mut carried = actors::structure_actors(&*level.host, &blocks, unnum);
+                    carried.actors.truncate(1);
+                    let mut tick = |x| {
+                        actors::with_blocks_lent(0, KEY, &mut blocks, &mut carried, |carried| {
+                            actors::tick_actors(&mut level, KEY, carried, [x, 64.0, 5.0])
+                        })
+                        .1
+                    };
+                    assert_eq!(tick(5.0), []);
+                    assert_eq!(tick(6.0), [([0; 3], open)]);
+                    assert_eq!(blocks, [([0; 3], open), ([1, 0, 0], closed)]);
+                    assert_eq!(actors::structure_blocks(0, KEY), None);
+                });
+            },
+        );
+    }
+
+    /// `AbstractContraptionEntity.disassemble` stops the actors before `addBlocksToWorld`: what
+    /// one changes in `StopMoving` lands.
+    #[test]
+    fn what_an_addons_actor_changes_as_it_stops_lands() {
+        use crate::glue::contraptions::{bearings, lifts};
+        use crate::glue::world::with_world;
+        use create_engine::world as engine;
+        isolated_assembly(
+            "glue::contraptions::addon::tests::what_an_addons_actor_changes_as_it_stops_lands",
+            || {
+                let states = [(CLOSED, 0), (OPEN, 1)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key("example:gate");
+                    api::register_movement_behaviour(r, "example:gate", |host, c, event| {
+                        if event == MovementEvent::StopMoving {
+                            let now = c.block(c.local).expect("it is on the structure");
+                            let to = flipped(host, now);
+                            assert!(c.set_block(host, c.local, to));
+                        }
+                    })
+                    .unwrap();
+                });
+                let [closed, open] = [CLOSED, OPEN].map(|name| server.state(name));
+                with_test_world(world, || {
+                    let mut lv = server.level();
+                    let written = std::collections::HashSet::new();
+                    let ticked = |lv: &mut ServerLevel<'_>, key: [i32; 3], blocks: &[_]| {
+                        let mut carried = actors::structure_actors(&*lv.host, blocks, unnum);
+                        actors::tick_actors(lv, key, &mut carried, key.map(f64::from));
+                        carried
+                    };
+
+                    let blocks = vec![([0, 1, 0], num(closed))];
+                    let key = [0, 64, 0];
+                    let moving = engine::Moving {
+                        anchor: key,
+                        carried: ticked(&mut lv, key, &blocks),
+                        blocks: blocks.clone(),
+                        facing: Some(Dir::Up),
+                        ..Default::default()
+                    };
+                    bearings::land_removed_piston(&mut lv, key, moving, &written);
+                    let landed = |lv: &ServerLevel<'_>, x: i32| {
+                        (60..75).find_map(|y| lv.block_state([x, y, 0]).filter(|s| *s == open))
+                    };
+                    assert_eq!(landed(&lv, 0), Some(open), "piston");
+
+                    let key = [4, 64, 0];
+                    let carried = ticked(&mut lv, key, &blocks);
+                    bearings::BEARING_CARRIED.with_borrow_mut(|c| c.insert((0, key), carried));
+                    let bearing = engine::Windmill {
+                        blocks: blocks.clone(),
+                        sails: 0,
+                        clockwise: true,
+                        kind: engine::BearingKind::Mechanical,
+                        turn: Default::default(),
+                        stalled: false,
+                        extras: Default::default(),
+                        hinge: None,
+                    };
+                    bearings::land_removed(&mut lv, key, Some(Dir::Up), bearing, &written);
+                    assert_eq!(landed(&lv, 4), Some(open), "bearing");
+
+                    let key = [8, 64, 0];
+                    let carried = ticked(&mut lv, key, &blocks);
+                    lifts::put_lift(&mut lv, key, lifts::Hand::First, carried);
+                    let column = create_engine::elevator::column_of([9, 64, 0], Dir::West);
+                    let elevator = create_engine::elevator::Elevator::new(
+                        64,
+                        key,
+                        3,
+                        20,
+                        column,
+                        0,
+                        blocks.clone(),
+                    );
+                    let held = create_engine::lifts::Held::Elevator(elevator);
+                    lifts::land_removed(&mut lv, key, held, &written);
+                    assert_eq!(landed(&lv, 8), Some(open), "elevator");
+
+                    let key = crate::glue::trains::cargo_key(7, 0);
+                    let carried = ticked(&mut lv, key, &blocks);
+                    crate::glue::trains::put_carriage_carried(&mut lv, key, carried);
+                    let [was, now] = [closed, open].map(crate::glue::trains::car_id);
+                    let mut cars = [vec![([0, 1, 0], was)]];
+                    crate::glue::trains::actors::disassembled(&mut lv, 7, &mut cars);
+                    assert_eq!(cars, [vec![([0, 1, 0], now)]], "train");
+
+                    // A gantry's clients are told through its shaft.
+                    let gantry = create_engine::gantry::Moving {
+                        start: [12, 64, 0],
+                        nth: 1,
+                        carriage_facing: Dir::Up,
+                        shaft_facing: Dir::East,
+                        offset: 0.0,
+                        per_tick: None,
+                        axis_motion: 0.0,
+                        blocks,
+                        carried: Default::default(),
+                        limit: None,
+                    };
+                    let key = gantry.key();
+                    with_world(|w| w.dims[0].gantries.push(gantry));
+                    assert_eq!(actors::gantry_shaft(0, key), Some([12, 63, 0]));
+                    assert_eq!(actors::gantry_shaft(0, KEY), None);
                 });
             },
         );

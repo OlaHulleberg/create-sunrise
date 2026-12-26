@@ -33,6 +33,12 @@ register_block_entity("mymod:casting_table", Behaviour::new(fill_mould))
 - **Replacing:** registering the same id again replaces the earlier registration (unlike Create's
   Java registry, which refuses a second registration for the same id). A block registration and a
   block entity registration are separate.
+- **Create's own targets** are dirt, coarse and rooted dirt (250 mB of water to mud), farmland (100 mB of
+  water a moisture level), an empty cauldron (250 mB of water, 1000 mB of lava) and a water cauldron
+  (250 mB a level). A behaviour registered for one of those blocks is asked first; where it answers `0`,
+  Create's own is used. So an addon can give an empty cauldron its own fluid, as
+  `CauldronSpoutingBehavior.CAULDRON_INFO` does in Java, by registering `minecraft:cauldron` and answering
+  `0` for every other fluid.
 - **Ids:** `namespace:path` of lowercase letters, digits and `_-.` (and `/` in the path), outside
   `create:` (`minecraft:` is allowed).
 
@@ -44,7 +50,7 @@ A single callback `fn(&mut dyn ServerHost, &Fill, bool) -> u32` is asked twice p
    calls `Behaviour::fill(host, &fill, true)` on the server thread. Any answer above `0` starts a
    cycle. While the answer is `0` the callback is asked every tick, so the
    `simulate = true` path must be cheap and change nothing.
-2. **Commit (`simulate = false`).** Fifteen ticks after the start (when `ProcessingTicks` reaches
+2. **Commit (`simulate = false`).** Fourteen ticks after the start (when `ProcessingTicks` reaches
    `5`), the spout calls `Behaviour::fill(host, &fill, false)` with the fluid then in its tank
    (`Fill::available` is the current tank amount and `Fill::state` is the target's state then).
    The spout drains what the callback answers, capped to what is actually in the tank; a target
@@ -122,7 +128,7 @@ register_basin_behaviour("mymod:basin_casting", Behaviour::new(cast_into_basin))
 ```
 
 - **Order:** an idle spout over `create:basin` asks the basin behaviours with `simulate = true` in
-  the order they were registered, until one answers above `0`; 15 ticks later only that
+  the order they were registered, until one answers above `0`; 14 ticks later only that
   registration is asked to commit. That is the only order promised: between addons that don't
   depend on each other, which registers first is not set, so don't count on being asked before or
   after another.

@@ -614,7 +614,7 @@ fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
     if legacy {
         persist::mark_unsaved(lv.dim, chunk);
     }
-    entity_data::load(lv, chunk, legacy);
+    entity_data::load_with_column(lv, chunk, legacy);
 }
 
 /// Has the subsystems read the data block entities of `lv` loaded since they last asked: a

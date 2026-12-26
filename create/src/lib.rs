@@ -96,6 +96,14 @@ impl Hooks for Create {
         }
     }
 
+    fn block_entity_type_add_blocks(
+        &self,
+        _cx: &RegistrationContext,
+        event: &mut crate::platform::BlockEntityTypeAddBlocksEvent<'_>,
+    ) {
+        glue::kinetics::add_blocks(event);
+    }
+
     fn standalone_models(&self, _cx: &RegistrationContext, event: &mut StandaloneModelsEvent<'_>) {
         let mut models = Vec::new();
         for s in SUBSYSTEMS {

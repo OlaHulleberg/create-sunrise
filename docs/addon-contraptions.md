@@ -37,6 +37,7 @@ moving::controlled(r, "example:counter").unwrap();
 moving::register_moving_interaction(r, "example:panel", use_panel).unwrap();
 moving::register_attachment(r, "example:panel", |_, face| face == Direction::Down).unwrap();
 moving::register_seat(r, "example:bench").unwrap();
+moving::register_sliding_door(r, "example:glass_door").unwrap();
 moving::register_simple_storage(r, "example:crate").unwrap();
 moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).unwrap();
 ```
@@ -77,6 +78,16 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   hand, local offset and state after server reach and spectator checks. True consumes
   the click and swings the hand; false allows normal handling, including storage.
   Seats take ordinary use first. Carriages send main-hand use only and reserve the wrench.
+- Both callbacks can read and change the structure's blocks: `block(local)` (a click's takes the
+  host too) and `set_block(host, local, state)`, as `contraption.getBlocks()` and
+  `AbstractContraptionEntity.setBlock` in Java. Players see the new state, and it is saved and
+  lands. The block entity data and the actor stay, and `state` in the context stays what it was
+  until a reload. What a `StopMoving` changes as the structure comes apart lands. `set_block`
+  answers false where the structure has no block.
+- `register_sliding_door` is Java's `SlidingDoorMovementBehaviour` on a door block of your own
+  (with `facing` and `open`): trains at a station and elevators at a floor open it as the
+  station's or floor's door control says, and close it as they leave. It changes the state only;
+  the slide is drawn by your block entity renderer or not at all.
 - Attachment predicates get the state properties and direction **toward the support**.
   They add faces to the existing rules, not permission to move an immovable block.
 - Seats use Create's moving passenger and landing rules. This does not install a

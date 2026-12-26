@@ -929,24 +929,31 @@ pub mod schedule {
     use std::sync::RwLock;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// Why [`register_condition`] refused a condition id.
+    /// Why [`register_condition`] or [`register_editor`] refused.
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum RegisterError {
         /// Not a `namespace:path` resource location.
         InvalidId { id: String },
-        /// In `create:` or `minecraft:`, which addons can't register conditions in.
+        /// In `create:` or `minecraft:`, which addons can't register parts in.
         ReservedNamespace { id: String },
+        /// An [`Editor`] with an input the schedule's editor can't show: no key, no width or
+        /// wider than [`MAX_INPUT`], no values or options to choose from, another's key, or a
+        /// second text box.
+        InvalidInputs { id: String },
     }
 
     impl std::fmt::Display for RegisterError {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
-                Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced condition id"),
+                Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
                 Self::ReservedNamespace { id } => write!(
                     f,
-                    "`{id}` is in a namespace another mod can't register schedule conditions in"
+                    "`{id}` is in a namespace another mod can't register schedule parts in"
                 ),
+                Self::InvalidInputs { id } => {
+                    write!(f, "the editor of `{id}` has an input it can't show")
+                }
             }
         }
     }
@@ -1009,18 +1016,271 @@ pub mod schedule {
     /// Re-registering `id` replaces the previous callback. Ids in `create:` or `minecraft:` and
     /// malformed ids are refused.
     pub fn register_condition(id: &str, callback: ConditionFn) -> Result<(), RegisterError> {
-        if !crate::api::is_id(id) {
-            return Err(RegisterError::InvalidId { id: id.to_owned() });
-        }
-        if id.starts_with("create:") || id.starts_with("minecraft:") {
-            return Err(RegisterError::ReservedNamespace { id: id.to_owned() });
-        }
+        addon_id(id)?;
         let mut list = CONDITIONS.write().unwrap_or_else(|e| e.into_inner());
         list.retain(|(existing, _)| existing != id);
         list.push((id.to_owned(), callback));
         Role::Condition.registered(id);
         ANY_CONDITION.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn addon_id(id: &str) -> Result<(), RegisterError> {
+        if !crate::api::is_id(id) {
+            return Err(RegisterError::InvalidId { id: id.to_owned() });
+        }
+        if id.starts_with("create:") || id.starts_with("minecraft:") {
+            return Err(RegisterError::ReservedNamespace { id: id.to_owned() });
+        }
+        Ok(())
+    }
+
+    /// Which of a schedule's parts an [`Editor`] is for.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum PartKind {
+        /// `Schedule.CONDITION_TYPES`.
+        Condition,
+    }
+
+    /// The width of the editor's line of inputs, in pixels.
+    pub const MAX_INPUT: u8 = 121;
+
+    /// The most UTF-16 units a text box takes, as in Create's own parts.
+    pub const MAX_TEXT: usize = 256;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum InputKind {
+        Number {
+            min: i32,
+            max: i32,
+            step: i32,
+            suffix: &'static str,
+        },
+        Select(&'static [&'static str]),
+        Text,
+        Integer,
+    }
+
+    /// One input of an [`Editor`]'s line (`ModularGuiLineBuilder`), which writes the part's `Data`
+    /// under its key.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Input {
+        pub(crate) key: &'static str,
+        pub(crate) x: u8,
+        pub(crate) width: u8,
+        pub(crate) kind: InputKind,
+        pub(crate) title: Option<&'static str>,
+    }
+
+    impl Input {
+        const fn new(key: &'static str, x: u8, width: u8, kind: InputKind) -> Self {
+            Self {
+                key,
+                x,
+                width,
+                kind,
+                title: None,
+            }
+        }
+
+        /// A number from `min` to `max`, both included, scrolled through and kept as an int
+        /// (`addScrollInput`).
+        pub const fn number(key: &'static str, x: u8, width: u8, min: i32, max: i32) -> Self {
+            let kind = InputKind::Number {
+                min,
+                max,
+                step: 1,
+                suffix: "",
+            };
+            Self::new(key, x, width, kind)
+        }
+
+        /// One of `options`, kept as its index, an int (`addSelectionScrollInput`). Each is a
+        /// translation key of the client's, or the text itself.
+        pub const fn select(
+            key: &'static str,
+            x: u8,
+            width: u8,
+            options: &'static [&'static str],
+        ) -> Self {
+            Self::new(key, x, width, InputKind::Select(options))
+        }
+
+        /// A text box, kept as a string (`addTextInput`) of up to [`MAX_TEXT`] UTF-16 units. An
+        /// editor has one box at most.
+        pub const fn text(key: &'static str, x: u8, width: u8) -> Self {
+            Self::new(key, x, width, InputKind::Text)
+        }
+
+        /// A text box that takes a whole number only, kept as a string as Create keeps it
+        /// (`addIntegerTextInput`).
+        pub const fn integer(key: &'static str, x: u8, width: u8) -> Self {
+            Self::new(key, x, width, InputKind::Integer)
+        }
+
+        /// Sets how far a [`number`](Self::number) goes at once (`withStepFunction`); nothing for
+        /// the others.
+        #[must_use]
+        pub const fn with_step(mut self, by: i32) -> Self {
+            if let InputKind::Number {
+                min, max, suffix, ..
+            } = self.kind
+            {
+                self.kind = InputKind::Number {
+                    min,
+                    max,
+                    step: by,
+                    suffix,
+                };
+            }
+            self
+        }
+
+        /// Sets the text after a [`number`](Self::number) (`Label.withSuffix`); nothing for the
+        /// others.
+        #[must_use]
+        pub const fn with_suffix(mut self, suffix: &'static str) -> Self {
+            if let InputKind::Number { min, max, step, .. } = self.kind {
+                self.kind = InputKind::Number {
+                    min,
+                    max,
+                    step,
+                    suffix,
+                };
+            }
+            self
+        }
+
+        /// Sets the title of its tooltip (`titled`): a translation key, or the text itself.
+        #[must_use]
+        pub const fn with_title(mut self, title: &'static str) -> Self {
+            self.title = Some(title);
+            self
+        }
+
+        fn shows(&self) -> bool {
+            let chosen = match self.kind {
+                InputKind::Number { min, max, step, .. } => min <= max && step > 0,
+                InputKind::Select(options) => !options.is_empty(),
+                InputKind::Text | InputKind::Integer => true,
+            };
+            let end = u16::from(self.x) + u16::from(self.width);
+            chosen && !self.key.is_empty() && self.width > 0 && end <= u16::from(MAX_INPUT)
+        }
+
+        /// Whether the input may have written `value`.
+        pub(crate) fn writes(&self, value: &crate::platform::Tag) -> bool {
+            use crate::platform::Tag;
+            let fits = |s: &str| s.encode_utf16().count() <= MAX_TEXT;
+            match (self.kind, value) {
+                (InputKind::Number { min, max, .. }, Tag::Int(v)) => (min..=max).contains(v),
+                (InputKind::Select(options), Tag::Int(v)) => {
+                    usize::try_from(*v).is_ok_and(|v| v < options.len())
+                }
+                (InputKind::Text, Tag::String(s)) => fits(&s.to_string_lossy()),
+                (InputKind::Integer, Tag::String(s)) => {
+                    let s = s.to_string_lossy();
+                    s.is_empty() || (fits(&s) && s.parse::<i32>().is_ok())
+                }
+                _ => false,
+            }
+        }
+
+        fn typed(&self) -> bool {
+            matches!(self.kind, InputKind::Text | InputKind::Integer)
+        }
+    }
+
+    /// Writes the short text a part shows in the schedule from its `Data` (`getSummary`).
+    pub type SummaryFn = fn(&Compound) -> crate::platform::Text;
+
+    /// How the schedule's editor shows a part (`IScheduleInput`). The part's name is the
+    /// translation `<namespace>.schedule.condition.<path>`, as in Create.
+    #[derive(Clone, Default)]
+    pub struct Editor {
+        pub(crate) inputs: Vec<Input>,
+        pub(crate) defaults: Compound,
+        pub(crate) icon: Option<&'static str>,
+        pub(crate) summary: Option<SummaryFn>,
+    }
+
+    impl Editor {
+        /// An editor with no inputs, whose part shows its name.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Adds an input to the line (`initConfigurationWidgets`).
+        #[must_use]
+        pub fn with_input(mut self, input: Input) -> Self {
+            self.inputs.push(input);
+            self
+        }
+
+        /// The `Data` of a new part, as Create's constructors fill it in; empty unless set.
+        #[must_use]
+        pub fn with_defaults(mut self, data: Compound) -> Self {
+            self.defaults = data;
+            self
+        }
+
+        /// The item drawn beside the part (`getSummary`'s and `getSecondLineIcon`'s).
+        #[must_use]
+        pub fn with_icon(mut self, item: &'static str) -> Self {
+            self.icon = Some(item);
+            self
+        }
+
+        /// The text the part shows in the schedule instead of its name (`getSummary`).
+        #[must_use]
+        pub fn with_summary(mut self, summary: SummaryFn) -> Self {
+            self.summary = Some(summary);
+            self
+        }
+    }
+
+    type Editors = Vec<(PartKind, String, &'static Editor)>;
+    static EDITORS: RwLock<Editors> = RwLock::new(Vec::new());
+
+    /// Lets players put the part `id` in a schedule and change it, in the schedule's screen.
+    /// Without one, the screen keeps such a part as it is.
+    ///
+    /// Call it on both sides, from `Hooks::register`: the client shows the editor, and the server
+    /// takes a new or changed part only when it has one too, and what the inputs wrote is in their
+    /// range. It says nothing of what the part does: [`register_condition`] does.
+    ///
+    /// Registering `id` again replaces its editor.
+    pub fn register_editor(kind: PartKind, id: &str, editor: Editor) -> Result<(), RegisterError> {
+        addon_id(id)?;
+        let boxes = editor.inputs.iter().filter(|i| i.typed()).count();
+        let mut keys = std::collections::HashSet::new();
+        let shown = |i: &Input| i.shows() && keys.insert(i.key);
+        if boxes > 1 || !editor.inputs.iter().all(shown) {
+            return Err(RegisterError::InvalidInputs { id: id.to_owned() });
+        }
+        let mut list = EDITORS.write().unwrap_or_else(|e| e.into_inner());
+        // Registered once a game, for as long as it runs.
+        let editor: &'static Editor = Box::leak(Box::new(editor));
+        match list.iter_mut().find(|(k, i, _)| *k == kind && i == id) {
+            Some(known) => known.2 = editor,
+            None => list.push((kind, id.to_owned(), editor)),
+        }
+        Role::ScheduleSummary.registered(id);
+        Ok(())
+    }
+
+    pub(crate) fn editor(kind: PartKind, id: &str) -> Option<&'static Editor> {
+        let list = EDITORS.read().unwrap_or_else(|e| e.into_inner());
+        let of = list.iter().find(|(k, i, _)| *k == kind && i == id);
+        of.map(|(_, _, editor)| *editor)
+    }
+
+    /// The ids with an editor, in the order they were registered.
+    pub(crate) fn edited_ids(kind: PartKind) -> Vec<String> {
+        let list = EDITORS.read().unwrap_or_else(|e| e.into_inner());
+        let of = list.iter().filter(|(k, ..)| *k == kind);
+        of.map(|(_, id, _)| id.clone()).collect()
     }
 
     pub(crate) fn condition_registered(id: &str) -> bool {
@@ -2018,5 +2278,49 @@ mod tests {
             assert_eq!(sc.waited, Some(6));
             assert_eq!(sc.entries[1].dwell, None);
         });
+    }
+
+    #[test]
+    fn a_schedule_editor_with_an_input_it_can_t_show_is_refused() {
+        use super::schedule::{Editor, Input, MAX_INPUT, PartKind, RegisterError};
+        use super::schedule::{edited_ids, editor, register_editor};
+        let id = "editor_test:part";
+        let try_with = |inputs: &[Input]| {
+            let editor = inputs.iter().fold(Editor::new(), |e, i| e.with_input(*i));
+            register_editor(PartKind::Condition, id, editor)
+        };
+        let refused = Err(RegisterError::InvalidInputs { id: id.into() });
+        for bad in [
+            Input::text("", 0, 50),
+            Input::text("A", 0, 0),
+            Input::text("A", 1, MAX_INPUT),
+            Input::number("A", 0, 50, 5, 4),
+            Input::number("A", 0, 50, 0, 4).with_step(0),
+            Input::select("A", 0, 50, &[]),
+        ] {
+            assert_eq!(try_with(&[bad]), refused, "{bad:?}");
+        }
+        assert_eq!(
+            try_with(&[Input::text("A", 0, 50), Input::integer("B", 50, 50)]),
+            refused,
+            "one text box at most"
+        );
+        assert_eq!(
+            try_with(&[Input::text("A", 0, 50), Input::number("A", 50, 50, 0, 9)]),
+            refused,
+            "one input to a key"
+        );
+        assert!(editor(PartKind::Condition, id).is_none());
+        for reserved in ["create:rename", "minecraft:x", "nonsense"] {
+            assert!(register_editor(PartKind::Condition, reserved, Editor::new()).is_err());
+        }
+
+        // The last one registered counts, for its own kind; it is listed once.
+        assert_eq!(try_with(&[Input::text("A", 0, MAX_INPUT)]), Ok(()));
+        let number = Input::number("N", 0, 50, 3, 3).with_suffix("%");
+        assert_eq!(try_with(&[number]), Ok(()));
+        assert_eq!(editor(PartKind::Condition, id).unwrap().inputs, [number]);
+        let listed = edited_ids(PartKind::Condition);
+        assert_eq!(listed.iter().filter(|i| *i == id).count(), 1);
     }
 }

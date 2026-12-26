@@ -26,7 +26,7 @@ thread_local! {
     /// The square crafting recipe a press is compacting with, by dimension and press.
     static PRESS_CRAFTED: RefCell<HashMap<(usize, [i32; 3]), basin::Recipe>> =
         RefCell::new(HashMap::new());
-    /// `canCompress` answers by item: its 3×3 and 2×2 crafting recipes of only it. Forgotten
+    /// `canCompress` answers by item: the 3×3 and 2×2 crafting recipes that take it. Forgotten
     /// with the recipes (a data reload or the world closing).
     static COMPRESSED: RefCell<HashMap<String, Vec<basin::Recipe>>> = RefCell::new(HashMap::new());
     /// Whether a packager is unpacking into a basin ([`PackagerMode`]).
@@ -827,44 +827,66 @@ pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
-/// The crafting recipes made of 9, else 4, of one item in the basin, its outputs too
-/// (`MechanicalPressBlockEntity.canCompress`: 4 or 9 ingredients, all the same), as basin
-/// recipes, 9 first; looked up once per item.
+/// The crafting recipes of 9, else 4, of the same (`MechanicalPressBlockEntity.canCompress`) that
+/// take an item of the basin, its outputs too, as basin recipes, 9 first; looked up once per item.
+/// Each takes any mix of the items that fit it.
 fn compressible(lv: &ServerLevel<'_>, slots: &[Slot]) -> Vec<basin::Recipe> {
     let mut items: Vec<&str> = slots.iter().flatten().map(|(i, _)| i.as_str()).collect();
     items.sort();
     items.dedup();
-    let mut out = Vec::new();
+    let mut out: Vec<basin::Recipe> = Vec::new();
     for item in items {
         let known = COMPRESSED.with_borrow(|c| c.get(item).cloned());
         let found = known.unwrap_or_else(|| {
-            let found: Vec<basin::Recipe> = [3usize, 2]
-                .into_iter()
-                .filter_map(|size| {
-                    let square = vec![Some(item.to_string()); size * size];
-                    let (made, n) = recipes::craft(lv, &square, size)?;
-                    Some(basin::Recipe {
-                        id: format!("crafting:{item}:{size}"),
-                        ingredients: vec![vec![item.to_string()]; size * size],
-                        results: vec![Output {
-                            item: made,
-                            count: n,
-                            chance: 1.0,
-                        }],
-                        time: 0,
-                        heat: Default::default(),
-                        fluids: Vec::new(),
-                        fluid_results: Vec::new(),
-                    })
+            let found = stacks::stack(&*lv.host, item, 1)
+                .and_then(|stack| {
+                    recipes::with(|r| squares_of(&*lv.host, &r.squares, item, &stack))
                 })
-                .collect();
+                .unwrap_or_default();
             COMPRESSED.with_borrow_mut(|c| c.insert(item.to_string(), found.clone()));
             found
         });
-        out.extend(found);
+        for recipe in found {
+            match out.iter_mut().find(|r| r.id == recipe.id) {
+                Some(known) => known
+                    .ingredients
+                    .iter_mut()
+                    .for_each(|cell| cell.push(item.to_owned())),
+                None => out.push(recipe),
+            }
+        }
     }
     out.sort_by_key(|r| std::cmp::Reverse(r.ingredients.len()));
     out
+}
+
+/// The `squares` that take `stack`, the basin's `item`, as basin recipes of it.
+fn squares_of(
+    host: &dyn Host,
+    squares: &[crate::platform::Recipe],
+    item: &str,
+    stack: &ItemStack,
+) -> Vec<basin::Recipe> {
+    squares
+        .iter()
+        .filter(|r| r.ingredients.iter().all(|i| i.test(host, stack)))
+        .filter_map(|r| {
+            let made = r.results.first()?;
+            Some(basin::Recipe {
+                id: r.id.clone(),
+                ingredients: vec![vec![item.to_owned()]; r.ingredients.len()],
+                results: vec![Output {
+                    item: stacks::id(host, made),
+                    count: made.count().min(64) as u8,
+                    chance: 1.0,
+                }],
+                time: 0,
+                heat: Default::default(),
+                fluids: Vec::new(),
+                fluid_results: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 /// `tryProcessInBasin` at the head's lowest point: the press's compacting recipe on the basin.
@@ -1577,14 +1599,7 @@ pub fn feed_burner(
             burner::heat_name(heat),
             crate::glue::server::update_all(),
         );
-        sound(
-            lv,
-            "minecraft:entity.blaze.shoot",
-            pos,
-            crate::platform::SoundSource::Blocks,
-            0.2,
-            0.6,
-        );
+        burner_sound(lv, pos, burner::fuelled);
         return Some(None);
     }
     let host = &*lv.host;
@@ -1604,13 +1619,74 @@ pub fn feed_burner(
             .flatten()
     })
     .flatten()?;
+    burner_sound(lv, pos, burner::fuelled);
     lv.set_property(
         pos,
         "blaze",
         burner::heat_name(heat),
         crate::glue::server::update_all(),
     );
+    if info.heat != Some(heat) {
+        burner_sound(lv, pos, burner::heat_changed);
+    }
     Some(remainder)
+}
+
+/// Plays one of a burner's sounds for all near it, its volume and pitch rolled.
+fn burner_sound(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    of: fn(f32, f32) -> (&'static str, f32, f32),
+) {
+    let mut rng = Rng::new(lv.seed_at(pos));
+    let (name, volume, pitch) = of(rng.next_float(), rng.next_float());
+    let source = crate::platform::SoundSource::Blocks;
+    sound(lv, name, pos, source, volume, pitch);
+}
+
+/// `BlazeBurnerHandler.splashExtinguishesBurner`: a splash or lingering bottle of plain water
+/// that broke on the side `face` of the block `hit` puts out the flames near it.
+pub(super) fn splash(lv: &mut ServerLevel<'_>, projectile: u32, hit: [i32; 3], face: [i32; 3]) {
+    let bottle = lv.host.entity(projectile);
+    if bottle
+        .and_then(|e| e.nbt(&mut *lv.host))
+        .is_some_and(|data| plain_water(&data))
+    {
+        put_out_flames(lv, hit, face);
+    }
+}
+
+/// Whether a thrown bottle, by its entity's data, holds water and no effect.
+fn plain_water(data: &Compound) -> bool {
+    let of = |c: &Compound, key: &str| match c.get(&key.into()) {
+        Some(Tag::Compound(inner)) => Some(inner.clone()),
+        _ => None,
+    };
+    of(data, "Item")
+        .and_then(|item| of(&item, "components"))
+        .and_then(|c| {
+            c.get(&crate::glue::logistics::items::POTION_CONTENTS.into())
+                .map(crate::glue::logistics::items::contents_of_tag)
+        })
+        .is_some_and(|c| {
+            c.potion.as_deref() == Some("minecraft:water") && c.custom_effects.is_empty()
+        })
+}
+
+/// The burners with a flame and no blaze that a splash reaches ([`burner::splashed`]) are empty.
+fn put_out_flames(lv: &mut ServerLevel<'_>, hit: [i32; 3], face: [i32; 3]) {
+    let Some(empty) = crate::glue::trains::default_state(&*lv.host, "create:blaze_burner") else {
+        return;
+    };
+    for pos in burner::splashed(hit, face) {
+        if lv
+            .info(pos)
+            .is_some_and(|(b, _)| b == Block::LitBlazeBurner)
+        {
+            burner_sound(lv, pos, burner::extinguished);
+            lv.set_state(pos, empty, crate::glue::server::update_all());
+        }
+    }
 }
 
 /// What `stack` burns as in a blaze burner, and for how long: a data map's superheating fuel (the
@@ -1857,6 +1933,73 @@ mod shown_tests {
         });
     }
 
+    #[test]
+    fn a_splash_of_plain_water_puts_out_the_flames_it_reaches() {
+        isolated_assembly(
+            "glue::processing::basin::shown_tests::a_splash_of_plain_water_puts_out_the_flames_it_reaches",
+            || {
+                const LIT: &str = "create:lit_blaze_burner[flame_type=regular]";
+                const EMPTY: &str = "create:blaze_burner[blaze=none,facing=north]";
+                const KINDLED: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+                let states = [(EMPTY, 0), (KINDLED, 1), (LIT, 0)];
+                let (mut s, world) = TestServer::with_create(&states, &[]);
+                with_test_world(world, || {
+                    let [hit, beside, blaze, far] =
+                        [[0, 64, 0], [1, 65, 0], [-1, 65, 0], [2, 65, 0]];
+                    for (pos, state) in [(hit, LIT), (beside, LIT), (far, LIT), (blaze, KINDLED)] {
+                        s.place(pos, state);
+                    }
+                    let shown = |s: &mut TestServer, pos| s.level().info(pos).map(|(b, _)| b);
+                    put_out_flames(&mut s.level(), hit, [0, 1, 0]);
+                    let burners = [hit, beside, blaze, far].map(|p| shown(&mut s, p));
+                    let (blaze, lit) = (Some(Block::BlazeBurner), Some(Block::LitBlazeBurner));
+                    assert_eq!(burners, [blaze, blaze, blaze, lit]);
+                    assert_eq!(s.sounds, ["minecraft:block.fire.extinguish"; 2]);
+                });
+                let bottle = |contents: Compound| {
+                    let key = |k: &str, v| Compound::from([(k.into(), Tag::Compound(v))]);
+                    key(
+                        "Item",
+                        key("components", key("minecraft:potion_contents", contents)),
+                    )
+                };
+                let potion = |id: &str| Compound::from([("potion".into(), Tag::String(id.into()))]);
+                assert!(plain_water(&bottle(potion("minecraft:water"))));
+                assert!(!plain_water(&bottle(potion("minecraft:swiftness"))));
+                assert!(!plain_water(&Compound::new()));
+            },
+        );
+    }
+
+    /// `tryUpdateFuel`: a fed blaze is heard, and once more when the heat it shows changes.
+    #[test]
+    fn a_fed_burner_is_heard() {
+        isolated_assembly(
+            "glue::processing::basin::shown_tests::a_fed_burner_is_heard",
+            || {
+                const POS: [i32; 3] = [4, 64, 4];
+                const LOW: &str = "create:blaze_burner[blaze=smouldering,facing=north]";
+                const SEETHING: &str = "create:blaze_burner[blaze=seething,facing=north]";
+                let cake = "create:blaze_cake";
+                let (mut s, world) = TestServer::with_create(&[(LOW, 0), (SEETHING, 1)], &[cake]);
+                with_test_world(world, || {
+                    s.place(POS, LOW);
+                    let state = crate::glue::states::id(s.state(LOW)).unwrap();
+                    with_world(|w| w.apply_block_change(0, POS, 0, state, false));
+                    let stack = s.stack(cake, 1);
+                    let shoot = "minecraft:entity.blaze.shoot";
+                    assert!(feed_burner(&mut s.level(), POS, &stack, true, true).is_some());
+                    assert_eq!(s.sounds, [""; 0]);
+                    assert!(feed_burner(&mut s.level(), POS, &stack, true, false).is_some());
+                    assert_eq!(s.sounds, [shoot, "minecraft:entity.blaze.ambient"]);
+                    with_world(|w| w.dims[0].burners.get_mut(&POS).unwrap().remaining = 9);
+                    assert!(feed_burner(&mut s.level(), POS, &stack, true, false).is_some());
+                    assert_eq!(s.sounds[2..], [shoot]);
+                });
+            },
+        );
+    }
+
     /// A burner's clients are told whether it is creative, which its saved `isCreative` doesn't
     /// tell them: once it reads data (a saved world, a command) or takes a creative blaze cake.
     #[test]
@@ -1985,6 +2128,9 @@ mod addon_basin_tests {
             mechanical_crafting: Vec::new(),
             polishing: Book::default(),
             firework_rockets: Vec::new(),
+            ignored: Vec::new(),
+            ignored_crafting: Default::default(),
+            squares: Vec::new(),
         });
     }
 

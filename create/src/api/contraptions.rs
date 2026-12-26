@@ -109,6 +109,21 @@ impl MovementContext {
     pub fn drain_fluid(&self, host: &mut dyn ServerHost, fluid: &FluidStack) -> u32 {
         crate::glue::contraptions::actors::api_drain(host, self, fluid)
     }
+
+    /// The block at offset `local` of the structure as it is now
+    /// (`contraption.getBlocks().get(localPos)`); `state` stays what the actor was found as.
+    /// None where the structure has no block.
+    pub fn block(&self, local: [i32; 3]) -> Option<BlockState> {
+        crate::glue::contraptions::actors::api_riding_block(self, local)
+    }
+
+    /// Makes the block at offset `local` of the structure `state` for its players, its save and
+    /// its landing (`AbstractContraptionEntity.setBlock`); its block entity data stays. False,
+    /// with nothing changed, where the structure has no block, and in a `StopMoving` whose
+    /// structure is already landing or is a cart's.
+    pub fn set_block(&self, host: &mut dyn ServerHost, local: [i32; 3], state: BlockState) -> bool {
+        crate::glue::contraptions::actors::api_set_riding_block(host, self, local, state)
+    }
 }
 
 /// `MovingInteractionBehaviour.handlePlayerInteraction` after reach and spectator checks.
@@ -119,6 +134,24 @@ pub struct MovingInteraction {
     pub hand: Hand,
     pub state: BlockState,
     pub local: [i32; 3],
+    pub(crate) dim: usize,
+    pub(crate) clicked: crate::glue::contraptions::actors::Clicked,
+}
+
+impl MovingInteraction {
+    /// The block at offset `local` of the structure as it is now
+    /// (`contraption.getBlocks().get(localPos)`), a door's other half say. None where the
+    /// structure has no block.
+    pub fn block(&self, host: &mut dyn ServerHost, local: [i32; 3]) -> Option<BlockState> {
+        crate::glue::contraptions::actors::api_clicked_block(host, self, local)
+    }
+
+    /// Makes the block at offset `local` of the structure `state` for its players, its save and
+    /// its landing (`MovingInteractionBehaviour.setContraptionBlockData`); its block entity data
+    /// stays. False, with nothing changed, where the structure has no block.
+    pub fn set_block(&self, host: &mut dyn ServerHost, local: [i32; 3], state: BlockState) -> bool {
+        crate::glue::contraptions::actors::api_set_clicked_block(host, self, local, state)
+    }
 }
 
 /// A moving structure a player clicked, for [`actors`] and [`set_deployer_filters`] while a
@@ -380,6 +413,19 @@ pub fn register_attachment(
 /// package that lands on the standing block is seated, though players and mobs are not.
 pub fn register_seat(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
     addon::register(block, |entry| entry.seat = true)
+}
+
+/// Lets a door block open by itself on moving structures, as an addon does in Java by registering
+/// a `SlidingDoorMovementBehaviour` for its `SlidingDoorBlock`: on a train that stands at a
+/// station and on an elevator that arrived at a floor, it opens on the sides the station's or
+/// floor's door control lets open, with the door in the world in front of it, and closes as they
+/// leave. Contraption controls that turn it off keep it closed.
+///
+/// The block needs a horizontal `facing` and an `open` property; each half of a door is a block
+/// of its own. Only its state changes (a `visible` property too, on a train, as on Create's
+/// doors): how it slides is its own renderer's or model's.
+pub fn register_sliding_door(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
+    addon::register(block, |entry| entry.door = true)
 }
 
 /// Like `#create:simple_mounted_storage` for a block entity with an unsided item handler.

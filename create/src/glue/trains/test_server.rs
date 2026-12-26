@@ -459,6 +459,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// The data packs' copies of a file by its identifier, lowest first.
+    pub(in crate::glue) data_files: HashMap<String, Vec<Vec<u8>>>,
     /// Tank capacities of each block state whose writes bring a mod block entity's tanks.
     tank_capacities: HashMap<BlockKey, Vec<u32>>,
     /// What a block entity waiting for its loot table (`LootTable`) is given.
@@ -688,6 +690,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            data_files: HashMap::new(),
             tank_capacities: HashMap::new(),
             loot: Compound::new(),
             data_sent: Vec::new(),
@@ -1672,6 +1675,7 @@ crate::platform::__mod_api_impl_host_areas!(
         mod_state,
         players,
         recipes,
+        resources,
         tags,
         text
     )
@@ -1935,6 +1939,20 @@ fn tag_of(json: &crate::platform::serde_json::Value) -> Tag {
         Value::Bool(b) => Tag::Byte(i8::from(*b)),
         Value::String(s) => Tag::String(s.as_str().into()),
         Value::Null => Tag::String("".into()),
+    }
+}
+
+/// The data packs' files a test set.
+impl ResourcesHost for TestServer {
+    fn resource_stack(
+        &self,
+        _: crate::platform::PackType,
+        file: &crate::platform::Identifier,
+    ) -> Vec<Vec<u8>> {
+        self.data_files
+            .get(&file.to_string())
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -3086,6 +3104,13 @@ impl TextHost for TestServer {
             out.push_str(&self.text_string(child));
         }
         out
+    }
+
+    fn text_from_json(&self, json: &str) -> Result<Option<Text>, TextFormError> {
+        use crate::platform::serde_json::{Value, from_str};
+        let json: Value = from_str(json).unwrap_or_default();
+        let text = json.as_str().or_else(|| json.get("text")?.as_str());
+        Ok(text.map(Text::literal))
     }
 
     fn text_from_nbt(&self, tag: &Tag) -> Result<Option<Text>, TextFormError> {

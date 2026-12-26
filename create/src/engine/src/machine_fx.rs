@@ -299,6 +299,12 @@ pub fn lit_burner_crackle(volume: f32, pitch: f32) -> (f32, f32) {
     (0.25 + volume * 0.25, pitch * 0.7 + 0.6)
 }
 
+/// `BlazeBurnerBlock.animateTick`: the crackle of a burner with a blaze in it, one time in ten:
+/// its volume and pitch from two `nextFloat`s.
+pub fn burner_crackle(volume: f32, pitch: f32) -> (f32, f32) {
+    (0.5 + volume, pitch * 0.7 + 0.6)
+}
+
 /// The same tick's soul over a soul flame, one time in eight: `nextDouble`, `nextBoolean` across,
 /// `nextDouble` up, `nextDouble`, `nextBoolean` along, `nextDouble` for how fast it rises.
 pub fn lit_burner_soul(pos: [i32; 3], x: (f64, bool), y: f64, z: (f64, bool), rise: f64) -> Spawn {
@@ -582,6 +588,8 @@ mod tests {
         assert_eq!(s.at, [4.0 + 0.5 + 0.3, 11.25, -2.0 + 0.5 - 0.1]);
         assert_eq!(s.motion, [0.0, 0.07, 0.0]);
         assert_eq!(lit_burner_crackle(1.0, 0.0), (0.5, 0.6));
+        assert_eq!(burner_crackle(0.0, 0.0), (0.5, 0.6));
+        assert_eq!(burner_crackle(1.0, 0.0), (1.5, 0.6));
     }
 
     #[test]
