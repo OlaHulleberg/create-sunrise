@@ -35,7 +35,7 @@ entity does, so a 60 block arm at render distance 3 isn't there for a rider at i
 | Shut, then the world reopened | Opens again | Stays shut |
 | Next floor and back | Opens | Opens |
 
-- **Jumping on an elevator going down at 64 RPM** counts a fall of 6.0 blocks (1.25 up, 4.75 down) and costs 3 health on both
+- **Jumping on an elevator going down at 64 RPM** counts a fall of 6.0 blocks (1.25 up, 4.75 down) and costs 2 or 3 health on both
   sides; going up counts none, a piston going down 0.5 to 3.1. Create lets a player's fall count in the same way
   (`ContraptionCollider.collideEntities` skips the server's player; `ClientMotionPacket.handle`), so it is kept. A fall of 12
   onto the elevator hurts.
@@ -48,11 +48,16 @@ entity does, so a 60 block arm at render distance 3 isn't there for a rider at i
 - **A train's door** shut by hand at a station stays shut, as the elevator's now does (single player, this branch).
 - **An elevator halted between floors** by stopping its rotation opens its doors, on both.
 
-The eight new tests were seen failing with the fixes taken out. After the last rebase all checks passed again (mod 2046
+The six new tests and two extended ones were seen failing with the fixes taken out. After the last rebase all checks passed again (mod 2046
 tests, engine 2263, `create-data` 80, `create-fuzz` 173), and the gantry with a rejoin and the elevator's doors on the server,
 and the two bearings in single player (the second door drawn open), were played once more.
 
-Not played: a moving structure's sounds far out, jumping on a train going downhill, a display board's text far out, an addon's door on an elevator (a test covers it).
+A review played it again in survival, single player and a server with two clients: the gantry through `kill -9` of the server
+and all the way back, pistons, elevator doors called away, held and halted, eight gantries at once, looking away and back,
+the Nether, death, `/reload` and F3+T. It found one cost, now gone: a structure away from its anchor was copied every tick
+(0.15 ms for 5000 blocks). A world of main with a door shut by hand opens it once after the update.
+
+Not played: a moving structure's sounds far out, two players at one elevator door, jumping on a train going downhill, a display board's text far out, an addon's door on an elevator (a test covers it).
 
 ## The schedule editor for addon conditions (the review of #1496), in game on Dev `814d486`
 

@@ -166,9 +166,7 @@ pub(super) fn sync(
     if !known || last.is_some_and(|l| l.loaded != loaded) || (last.is_none() && !loaded) {
         show(lv);
     }
-    let Some((serial, mut told)) =
-        TOLD.with_borrow(|t| t.get(&id).map(|t| (t.serial, t.told.clone())))
-    else {
+    let Some(serial) = TOLD.with_borrow(|t| t.get(&id).map(|t| t.serial)) else {
         return;
     };
     let given = Given {
@@ -179,6 +177,9 @@ pub(super) fn sync(
     if last == Some(given) {
         return;
     }
+    let Some(mut told) = TOLD.with_borrow(|t| t.get(&id).map(|t| t.told.clone())) else {
+        return;
+    };
     told.insert(AT.into(), Tag::IntArray(at.to_vec()));
     if let Err(e) = tells.set(&mut *lv.host, holder, Some(Arc::new(told))) {
         crate::create_log!("[create] structure {key:?} cannot be told of away from {at:?}: {e:?}");

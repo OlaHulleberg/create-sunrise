@@ -215,8 +215,9 @@ API, and remove it once the API has it and the port uses it.
 - **A general entity's culling box** (`EntityRenderer.shouldRender`): the client leaves out a general entity whose
   small box is off screen, so a structure drawn by its stand-in (`structure_told`, when its anchor's chunk isn't there) would
   vanish as the player looks away from its corner. Create's contraption entity has a box as large as its structure
-  (`AbstractContraptionEntity.setPos`, `ContraptionEntityRenderer.shouldRender`). The port puts the client's own copy of the stand-in in front of the camera
-  while it draws and back after. sunrise-org/sunrise#8627.
+  (`AbstractContraptionEntity.setPos`, `ContraptionEntityRenderer.shouldRender`). As long as that
+  chunk is away the port keeps the client's own copy of the stand-in at the camera, where another mod reading its position
+  on the client finds it. The server's isn't touched. sunrise-org/sunrise#8627.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
