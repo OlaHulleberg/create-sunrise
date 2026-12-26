@@ -370,7 +370,7 @@ impl Railway {
         let status = &mut self.trains[i].train.status;
         match order {
             Order::Navigate(filter) if !matched => status.failed_navigation_no_target(filter),
-            Order::Navigate(_) | Order::NavigateTo(_) | Order::NoWay => status.failed_navigation(),
+            Order::Navigate(_) | Order::NavigateTo(_) => status.failed_navigation(),
             Order::NoConductor => status.missing_conductor(),
             Order::NoPackageTarget(address) => status.failed_package_no_target(address),
             Order::Nothing | Order::Throttle(_) => {}
@@ -534,10 +534,7 @@ impl Railway {
                 // `ChangeThrottleInstruction`: `train.throttle`.
                 t.train.set_throttle(p);
             }
-            if matches!(
-                order,
-                Order::NoConductor | Order::NoPackageTarget(_) | Order::NoWay
-            ) {
+            if matches!(order, Order::NoConductor | Order::NoPackageTarget(_)) {
                 self.tell_unanswered(i, &order);
             }
             if let Order::Navigate(filter) = &order {

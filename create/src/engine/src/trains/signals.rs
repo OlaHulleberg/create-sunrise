@@ -1195,6 +1195,98 @@ mod tests {
         }
     }
 
+    /// On its way, another mod's instruction is asked again where Create's own looks for its way: once
+    /// it is due the train goes where it says now, and only `Next` ends the entry.
+    #[test]
+    fn another_mod_s_instruction_is_asked_again_on_the_way() {
+        use crate::schedule::{Entry, Instruction, Known, Part, Probes, Start, State};
+        let gone = std::cell::Cell::new(false);
+        let known = Known {
+            instruction: &|_: &str| (!gone.get()).then_some(true),
+            ..Known::NONE
+        };
+        let near = at([250, 64, 1]);
+        let answers = [
+            Some(Start::Named("Stop 2".into())),
+            Some(Start::To(vec![near])),
+            Some(Start::To(Vec::new())),
+            Some(Start::Retry),
+            Some(Start::Next),
+            None,
+            // Its callback failed, so it is not registered any more.
+            None,
+        ];
+        for (k, answer) in answers.into_iter().enumerate() {
+            let mut r = straight(400);
+            let far = named(&mut r, [380, 64, 1], "Stop 1");
+            named(&mut r, [250, 64, 1], "Stop 2");
+            r.ensure(curves());
+            let a = assemble(&mut r, &[[10, 64, 0]], [1.0, 0.0, 0.0]);
+            let mut schedule = bound_for("Stop 1");
+            schedule.entries.insert(
+                0,
+                Entry {
+                    instruction: Instruction::Addon(Part::new("m:go", Vec::new())),
+                    conditions: vec![Vec::new()],
+                },
+            );
+            r.trains[a].schedule = Some(schedule);
+            let (mut events, mut asked, mut due) = (Vec::new(), 0, None);
+            for tick in 0..3000 {
+                let t = &mut r.trains[a];
+                let on_the_way = t.train.nav.is_some();
+                t.probes = Probes::default();
+                if t.start_wanted(known) {
+                    asked += usize::from(on_the_way);
+                    gone.set(on_the_way && k == 6);
+                    t.probes.start = if on_the_way {
+                        answer.clone()
+                    } else {
+                        Some(Start::Named("Stop 1".into()))
+                    };
+                }
+                let left = t.train.nav.as_ref().map_or(0.0, |n| n.distance);
+                r.tick_with(&mut events, known);
+                let t = &r.trains[a];
+                assert!(tick == 0 || t.train.nav.is_some() || t.train.at_station.is_some());
+                assert!(!t.runtime.paused, "{k}: not before it arrives");
+                let changed = t.runtime.current == 1
+                    || t.runtime.cooldown > 0
+                    || t.train.nav.as_ref().is_some_and(|n| n.station == near);
+                if due.is_none() && changed {
+                    due = Some(left);
+                    let nav = t.train.nav.as_ref().map(|n| n.station);
+                    assert_eq!(nav, Some(if k < 2 { near } else { far }), "{k}");
+                    assert_eq!(t.runtime.current, usize::from(k == 4));
+                }
+                if t.train.nav.is_none() && t.train.at_station.is_some() {
+                    break;
+                }
+            }
+            let t = &r.trains[a];
+            assert_eq!(t.train.at_station, Some(if k < 2 { near } else { far }));
+            assert_eq!(due.is_some(), k < 5, "{k}");
+            assert!(
+                due.is_none_or(|left| left > 320.0 && left < 322.0),
+                "{due:?}"
+            );
+            // `Next` ended the entry: its conditions are not waited on.
+            let state = if k == 4 {
+                (1, State::PreTransit)
+            } else {
+                (0, State::PostTransit)
+            };
+            assert_eq!((t.runtime.current, t.runtime.state), state, "{k}");
+            let all = match k {
+                0 | 1 => 1..=6,
+                6 => 1..=1,
+                _ => 3..=12,
+            };
+            assert!(k == 4 || all.contains(&asked), "{k}: {asked}");
+            gone.set(false);
+        }
+    }
+
     #[test]
     fn a_train_at_a_platform_keeps_its_place_as_it_looks_for_another_way() {
         let mut r = l_shape();

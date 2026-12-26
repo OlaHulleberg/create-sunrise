@@ -689,8 +689,6 @@ pub enum Order {
     NavigateTo(Vec<Place>),
     /// `ChangeThrottleInstruction`: the train's throttle is now this many percent.
     Throttle(i32),
-    /// Another mod's instruction can't tell where to go yet.
-    NoWay,
     /// It is to go somewhere and waits: no conductor drives the train either way.
     NoConductor,
     /// `DeliverPackagesInstruction`: no station takes the packages aboard, the first of which
@@ -715,8 +713,7 @@ pub struct Probes {
 pub enum Start {
     /// It is done: on to the next entry.
     Next,
-    /// It can't yet: asked again after [`INTERVAL`] (`startCooldown`), and the owner is told as by a
-    /// `DestinationInstruction` that finds no way.
+    /// It can't yet: asked again after [`INTERVAL`] (`startCooldown`). Nobody is told.
     Retry,
     /// To the nearest station matching this filter, or the nearest of these stations.
     Named(String),
@@ -1146,7 +1143,7 @@ impl Runtime {
                 Order::Throttle(*p)
             }
             Instruction::Addon(_) => match &probes.start {
-                Some(Start::Named(_) | Start::To(_) | Start::Retry) if !conductor => {
+                Some(Start::Named(_) | Start::To(_)) if !conductor => {
                     self.no_path();
                     Order::NoConductor
                 }
@@ -1159,7 +1156,7 @@ impl Runtime {
                 }
                 Some(Start::Retry) => {
                     self.no_path();
-                    Order::NoWay
+                    Order::Nothing
                 }
                 None => Order::Nothing,
             },
@@ -2780,13 +2777,13 @@ mod tests {
         let (order, _) = run(&starts(Start::To(to.clone())), true, RUNS);
         assert_eq!(order, Order::NavigateTo(to.clone()));
 
-        // `Next` needs no driver, all else does.
-        for (driven, told) in [(true, Order::NoWay), (false, Order::NoConductor)] {
+        // Only what goes somewhere needs a driver.
+        for driven in [true, false] {
             let (order, r) = run(&starts(Start::Next), driven, RUNS);
             assert_eq!((order, r.current), (Order::Nothing, 1));
             assert_eq!((r.state, r.cooldown), (State::PreTransit, -1));
             let (order, mut r) = run(&starts(Start::Retry), driven, RUNS);
-            assert_eq!((order, r.current, r.cooldown), (told, 0, 40));
+            assert_eq!((order, r.current, r.cooldown), (Order::Nothing, 0, 40));
             // Not asked again before the wait is over.
             for left in (0..40).rev() {
                 assert!(!r.start_wanted_with(&s, RUNS));
@@ -2808,6 +2805,48 @@ mod tests {
         assert!(!r.start_wanted_with(&s, known));
         r.tick_with(&s, false, idle(0), &none(), known);
         assert!(r.paused);
+    }
+
+    /// Create predicts its `DestinationInstruction` alone: another mod's entry is shown while the train
+    /// is on its way for it or waits there, not ahead, where it takes no time.
+    #[test]
+    fn an_entry_of_another_mod_is_predicted_on_its_way_and_not_ahead() {
+        let s = Schedule {
+            entries: vec![addon_entry("m:go", delay(5)), Entry::station("B", delay(5))],
+            ..Schedule::default()
+        };
+        let mut r = Runtime::for_schedule(&s, false);
+        r.predictions = vec![100, 100];
+        let shown = |r: &Runtime, at: &Whereabouts, known| -> Vec<(String, i32)> {
+            let all = r.predict_with(&s, at, known).into_iter();
+            all.map(|p| (p.destination, p.ticks)).collect()
+        };
+        let of = |name: &str, ticks| (name.to_owned(), ticks);
+        r.state = State::InTransit;
+        let way = Whereabouts {
+            destination: Some(("A".into(), 50.0, 100.0)),
+            speed: 1.0,
+            ..Whereabouts::default()
+        };
+        assert_eq!(
+            shown(&r, &way, RUNS),
+            [of("A", 75), of("B", 75 + 100 + 100)]
+        );
+        r.state = State::PostTransit;
+        let there = |name: &str| Whereabouts {
+            station: Some(name.into()),
+            ..Whereabouts::default()
+        };
+        assert_eq!(
+            shown(&r, &there("A"), RUNS),
+            [of("A", 0), of("B", 100 + 100)]
+        );
+        r.current = 1;
+        assert_eq!(shown(&r, &there("B"), RUNS), [of("B", 0)]);
+        // Before it is asked nothing is known of where it goes.
+        (r.current, r.state) = (0, State::PreTransit);
+        assert_eq!(shown(&r, &there("B"), RUNS), [of("B", 100)]);
+        assert_eq!(shown(&r, &there("B"), Known::NONE), []);
     }
 
     #[test]

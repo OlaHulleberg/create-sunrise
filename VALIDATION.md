@@ -9,6 +9,24 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon schedule instructions (the review of #1501), in game on Dev `814d486`
+
+Survival, 20 health, no effects, two throwaway addons (not committed). "Before" is #1501 as merged.
+
+| Check | Before | Now |
+| --- | --- | --- |
+| Create's own "fetch packages" comes up while the train is off broken track, the track is laid again | the train drives on without the package (single player; not so before #1501) | fetches it, single player and server |
+| An addon waits with `Start::Retry`, with and without a driver | the owner is told "no path", or that the driver is missing | nothing; told once as it wants to go somewhere |
+| 200 trains and 500 stations, asked each tick (a release test) | 18.9 ms | 0.10 ms |
+
+Played with the changes: `Travel`, `TravelTo` (a list, empty, where it stands, another railway, the Nether), `Next` and `Retry`,
+stations renamed or removed on the way, broken track, a callback that panics with a second client riding (server), the screen,
+an addon taken out and put back with its entries whole (server). Create's own schedules: 400 random runs of 3,000 ticks beside
+main differ only where a train came back on its track, and with the change nowhere.
+
+Not played: `takes_conditions` changed in the middle of a wait, an addon's train at a red cross signal or taken over by hand,
+2,000 parts sent by a client (timed in a test), a world of 0.2.10 itself.
+
 ## Structures away from their anchor, elevator doors and frame cost (#1040, #956, #1059, #1488, #1494), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, main (`d2bcde49`, for the first table `045b4b97`) beside this branch.

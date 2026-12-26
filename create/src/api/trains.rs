@@ -1059,7 +1059,7 @@ pub mod schedule {
         pub stations: &'a [Station],
         /// The overworld's day time (`Level.getDayTime`, the level the railway ticks with).
         pub day_time: i64,
-        /// The train is on its way for this very entry and may look for its way again
+        /// The train is on its way and may look for its way again
         /// (`Train.updateNavigationTarget`), as it does every 100 blocks and at cross signals.
         /// It may turn out not to be due yet: the answer is then left unused.
         pub on_the_way: bool,
@@ -1072,8 +1072,9 @@ pub mod schedule {
         /// It is done: on to the next entry (`currentEntry++`), as Create's title and throttle
         /// instructions go.
         Next,
-        /// It can't tell where to go yet: asked again after 40 ticks (`ScheduleRuntime.startCooldown`).
-        /// The train's owner is told once that there is no path, as by a `DestinationInstruction`.
+        /// It waits: asked again after 40 ticks (`ScheduleRuntime.startCooldown`). Nobody is told, and
+        /// it needs no conductor. To have the train's owner told that there is no path, answer
+        /// [`Start::TravelTo`] with no station.
         Retry,
         /// To the station cheapest to reach whose name matches this filter (`*` any text), as
         /// `DestinationInstruction` goes.
@@ -1100,9 +1101,12 @@ pub mod schedule {
     /// `takes_conditions` is `ScheduleInstruction.supportsConditions`: the train waits on the
     /// entry's conditions once it is at the station the instruction sent it to. `start` is asked
     /// on the server only, when the train comes to the entry and again after each
-    /// [`Start::Retry`] or failed departure; also on the way ([`StartContext::on_the_way`]). All but
-    /// [`Start::Next`] need a conductor, as Create's own do: without one the owner is told, and it is
-    /// asked again.
+    /// [`Start::Retry`] or failed departure; also on the way ([`StartContext::on_the_way`]).
+    /// [`Start::Travel`] and [`Start::TravelTo`] need a conductor, as Create's own do: without one the
+    /// owner is told, and it is asked again.
+    ///
+    /// Call it on both sides, from `Hooks::register`: the schedule's screen shows an entry's
+    /// conditions by `takes_conditions`.
     ///
     /// As a [`ConditionFn`] it is asked while the railway is held: reads of this module answer
     /// `None`, and it may not change the world. If it panics it is dropped ([`crate::api`]) and

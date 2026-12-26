@@ -810,7 +810,7 @@ impl Railway {
                 self.trains[i].train.set_throttle(*p);
                 return;
             }
-            Order::NoConductor | Order::NoPackageTarget(_) | Order::NoWay => {
+            Order::NoConductor | Order::NoPackageTarget(_) => {
                 self.tell_unanswered(i, &order);
                 return;
             }
@@ -1289,14 +1289,19 @@ mod tests {
         assert_eq!(t.runtime.state, State::InTransit);
     }
 
-    /// What packages there are isn't known as a station closes: the train looks for them again in its
-    /// next tick, and doesn't pass over the entry.
+    /// What packages there are, or what another mod's instruction does, isn't known as a station
+    /// closes: the train looks for it again in its next tick, and doesn't pass over the entry.
     #[test]
     fn a_trip_for_packages_keeps_its_entry_as_its_station_closes() {
-        use crate::schedule::{Instruction, State};
+        use crate::schedule::{Instruction, Part, State};
+        let known = Known {
+            instruction: &|_: &str| Some(true),
+            ..Known::NONE
+        };
         for instruction in [
             Instruction::FetchPackages("*".into()),
             Instruction::DeliverPackages,
+            Instruction::Addon(Part::new("m:go", Vec::new())),
         ] {
             let (mut r, a, front, _) = two_way_line();
             r.trains[a].conductors = vec![[true, true]];
@@ -1315,9 +1320,9 @@ mod tests {
             r.trains[a].runtime.started();
             let closing = r.net.stations[front].0;
             r.assembling.insert(closing, [1, 0, 0]);
-            r.closes(closing, Known::NONE);
+            r.closes(closing, known);
             let t = &r.trains[a];
-            assert!(t.train.nav.is_none());
+            assert!(t.train.nav.is_none() && t.start_wanted(known));
             assert_eq!((t.runtime.current, t.runtime.state), (0, State::PreTransit));
         }
     }
