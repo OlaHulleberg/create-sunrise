@@ -243,7 +243,7 @@ API, and remove it once the API has it and the port uses it.
   `execute if data entity` say "No entity was found" for one that `/kill`, `/tp`, `/tag`, `/damage` and `execute as`
   do find (Dev `814d486`). What would do: `/data` reading and writing the entity's saved data (its attachments), and
   `/summon` making one from it. Create uses: a registered `EntityType` with `addAdditionalSaveData`
-  ([`BlueprintEntity.java:105`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintEntity.java#L105)).
+  ([`BlueprintEntity.java:105`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintEntity.java#L105)). sunrise-org/sunrise#8646.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
@@ -561,11 +561,11 @@ API, and remove it once the API has it and the port uses it.
 - **The recipe viewer's "+" on a mod's own menu**: the builtin JEI shows none there and never asks the menu's
   `menu_transfer` part, though `transfer_recipe_id` reaches it (Dev `814d486`). So a Crafting Blueprint takes a known
   recipe from a viewer that calls that, not from the builtin one. Create uses: a JEI transfer handler
-  ([`BlueprintTransferHandler.java:48`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/compat/jei/BlueprintTransferHandler.java#L48)).
+  ([`BlueprintTransferHandler.java:48`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/compat/jei/BlueprintTransferHandler.java#L48)). sunrise-org/sunrise#8647.
 - **Matching a crafting grid on a client** (`RecipeManager.getRecipeFor`): only the server can. A blueprint's overlay
   asks it when another section is looked at and every ten ticks, so what it shows comes a round trip late. Create uses:
   `BlueprintOverlayRenderer.rebuild` on the client
-  ([`BlueprintOverlayRenderer.java:263`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintOverlayRenderer.java#L263)).
+  ([`BlueprintOverlayRenderer.java:263`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintOverlayRenderer.java#L263)). sunrise-org/sunrise#8648.
 
 - **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API
   names the GPU, renderer or backend version, reads vanilla's graphics mode, the process's used and total memory, or
