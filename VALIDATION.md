@@ -20,9 +20,9 @@ block alone. Link frequencies, filter slots, girders and the display link's targ
 | Where | Check | Result |
 | --- | --- | --- |
 | `create/` | `sunrise-mod check`, fmt, clippy `--all-targets --locked -- -D warnings` | Pass |
-| `create/` | `test --locked` | Pass (2034 tests and 9 doctests, 8 ignored) |
-| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2266 + 1) |
-| `tools/create-data/` | `test --locked` | Pass (79) |
+| `create/` | `test --locked` | Pass (2056 tests and 9 doctests, 8 ignored) |
+| `create/src/engine/` | fmt, clippy `--all-targets -- -D warnings`, `test --locked` | Pass (2271 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (80) |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | each fix taken back | the 24 new tests | each fails |
 
