@@ -7,6 +7,7 @@ use super::navigation::{Control, follow};
 use super::train::Train;
 use crate::bezier::Vec3;
 use crate::graph::Graph;
+use crate::track::TrackType;
 use std::sync::Arc;
 
 /// `StandardBogeyBlock.getWheelPointSpacing` (both sizes).
@@ -61,6 +62,16 @@ pub struct Bogey {
     pub radius: f64,
     pub spacing: f64,
     pub addon: Option<Arc<AddonBogey>>,
+    /// The track it runs on; none for `create:standard` alone, as Create's own do.
+    pub runs_on: Option<Arc<RunsOn>>,
+}
+
+/// The track types of another mod's bogey: the one it runs on (`getTrackType`), where any other
+/// stops its train, and those its train looks for its way over (`getValidPathfindingTypes`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunsOn {
+    pub track: TrackType,
+    pub routes: Vec<TrackType>,
 }
 
 /// What a train keeps of another mod's bogey (`CarriageBogey.type` and `bogeyData`), opaque to
@@ -102,7 +113,25 @@ impl Bogey {
             radius: size.wheel_radius(),
             spacing: WHEEL_SPACING,
             addon: None,
+            runs_on: None,
         }
+    }
+
+    /// This bogey running on `runs_on`.
+    pub fn running_on(mut self, runs_on: RunsOn) -> Bogey {
+        let standard = runs_on.track.is_none() && runs_on.routes == [None];
+        self.runs_on = (!standard).then(|| Arc::new(runs_on));
+        self
+    }
+
+    /// The type of track it runs on.
+    fn track(&self) -> &TrackType {
+        self.runs_on.as_ref().map_or(&None, |r| &r.track)
+    }
+
+    /// The types of track its train looks for its way over.
+    fn routes(&self) -> &[TrackType] {
+        self.runs_on.as_ref().map_or(&[None], |r| &r.routes)
     }
 
     /// Another mod's bogey of `size` with wheels of `radius` and `spacing`, none when they can't
@@ -115,6 +144,7 @@ impl Bogey {
                 radius,
                 spacing,
                 addon: Some(Arc::new(addon)),
+                runs_on: None,
             })
         } else if !addon.physical {
             let stock = Bogey::stock(size);
@@ -164,6 +194,40 @@ impl Train {
     pub fn last_bogey(&self, c: usize) -> usize {
         let s = self.carriages[c];
         s.first + usize::from(s.two)
+    }
+
+    /// `Carriage.isOnIncompatibleTrack`: carriage `c`'s leading or trailing point is on a type of
+    /// track its bogey there doesn't run on.
+    pub(super) fn carriage_on_other_track(&self, g: &Graph, c: usize) -> bool {
+        let (lead, trail) = self.ends(c);
+        [(self.carriages[c].first, lead), (self.last_bogey(c), trail)]
+            .into_iter()
+            .any(|(b, p)| {
+                let (Some(bogey), Some(point)) = (self.bogeys.get(b), self.points.get(p)) else {
+                    return false;
+                };
+                g.edges
+                    .get(point.edge)
+                    .is_some_and(|e| e.track != *bogey.track())
+            })
+    }
+
+    /// Whether the train, on the graph, stands on a type of track one of its bogeys doesn't run on.
+    pub(super) fn on_other_track(&self, g: &Graph) -> bool {
+        !self.off_track()
+            && !self.immobile()
+            && (0..self.carriages.len()).any(|c| self.carriage_on_other_track(g, c))
+    }
+
+    /// The types of track the train looks for its way over (`Navigation.search`): those every one of
+    /// its bogeys does. None: it finds no way.
+    pub fn routes(&self) -> Vec<TrackType> {
+        let mut bogeys = self.bogeys.iter().map(Bogey::routes);
+        let mut types = bogeys.next().unwrap_or(&[None]).to_vec();
+        for routes in bogeys {
+            types.retain(|t| routes.contains(t));
+        }
+        types
     }
 
     /// Carriage `c`'s leading and trailing points (`getLeadingPoint`, `getTrailingPoint`).
@@ -370,13 +434,24 @@ impl Train {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::track::{TrackShape, track_type};
+    use crate::track_curves::Curves;
     use crate::trains::assembly::{AssemblyError, layout_spaced};
     use crate::trains::chunk_ahead;
     use crate::trains::motion::Motion;
+    use crate::trains::railway::Railway;
     use crate::trains::test_support::{
-        assemble, at, l_curves, l_shape, portal_railway, push, structure, three_carriage_layout,
+        assemble, at, l_curves, l_shape, portal_railway, push, straight, structure,
+        three_carriage_layout,
     };
     use crate::trains::train::Run;
+    use std::collections::HashMap;
+
+    /// No curves, for [`Railway::ensure`].
+    fn none() -> std::iter::Once<(usize, &'static Curves)> {
+        static NONE: std::sync::OnceLock<Curves> = std::sync::OnceLock::new();
+        std::iter::once((0, NONE.get_or_init(Curves::default)))
+    }
 
     #[test]
     fn carriages_follow_a_curve_without_drifting_apart() {
@@ -691,5 +766,144 @@ mod tests {
         // Its level is the first wheel's, not the middle of two levels.
         r.trains[i].train = t;
         assert_eq!(r.trains[i].level(&r.net), 1);
+    }
+
+    /// A straight of 100 along x, laid from `material` from x 48 to 63, with stations by x 30 and
+    /// 90, in a game that has the material as narrow track.
+    fn narrow_stretch(material: &str) -> Railway {
+        let mut r = straight(100);
+        r.set_materials(HashMap::from([(
+            "mymod:thin".into(),
+            track_type("mymod:narrow"),
+        )]));
+        for x in 48..64 {
+            r.lay_track(at([x, 64, 0]), TrackShape::Xo, Some(material.into()));
+        }
+        r.add_station(at([30, 64, 1]));
+        r.add_station(at([90, 64, 1]));
+        r.ensure(none());
+        r
+    }
+
+    fn running_on(track: &str, routes: &[&str]) -> RunsOn {
+        RunsOn {
+            track: track_type(track),
+            routes: routes.iter().map(|id| track_type(id)).collect(),
+        }
+    }
+
+    const STANDARD: &str = crate::track::STANDARD_TRACK_TYPE;
+    const NARROW: &str = "mymod:narrow";
+
+    #[test]
+    fn a_train_finds_its_way_only_over_the_track_every_bogey_takes() {
+        // Its bogeys' routes, and whether it gets over the narrow stretch.
+        let cases: [(&[&[&str]], bool); 6] = [
+            (&[&[STANDARD]], false),
+            (&[&[NARROW]], false),
+            (&[&[STANDARD, NARROW]], true),
+            (&[&[STANDARD, NARROW], &[NARROW, STANDARD]], true),
+            (&[&[STANDARD, NARROW], &[STANDARD]], false),
+            (&[&[]], false),
+        ];
+        for (routes, goes) in cases {
+            let mut r = narrow_stretch("mymod:thin");
+            let under: Vec<_> = (0..routes.len() as i32)
+                .map(|i| [20 - 5 * i, 64, 0])
+                .collect();
+            let i = assemble(&mut r, &under, [1.0, 0.0, 0.0]);
+            for (b, routes) in r.trains[i].train.bogeys.iter_mut().zip(routes) {
+                *b = b.clone().running_on(running_on(STANDARD, routes));
+            }
+            let far = r.station_index(at([90, 64, 1])).unwrap();
+            assert_eq!(r.navigate(i, &[far]), goes, "{routes:?}");
+        }
+        // Track of a material this game doesn't have is Create's own.
+        let mut r = narrow_stretch("mymod:gone");
+        let i = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        let far = r.station_index(at([90, 64, 1])).unwrap();
+        assert!(r.navigate(i, &[far]));
+        // It is what it was again once the game has it.
+        r.set_materials(HashMap::from([(
+            "mymod:gone".into(),
+            track_type("mymod:narrow"),
+        )]));
+        r.trains[i].train.nav = None;
+        assert!(r.ensure(none()));
+        assert!(!r.navigate(i, &[far]));
+    }
+
+    #[test]
+    fn a_train_stops_where_its_bogey_doesn_t_run() {
+        let mut r = narrow_stretch("mymod:thin");
+        let i = assemble(&mut r, &[[40, 64, 0]], [1.0, 0.0, 0.0]);
+        // It looks for its way over both, but runs on Create's alone.
+        let bogey = &mut r.trains[i].train.bogeys[0];
+        *bogey = bogey
+            .clone()
+            .running_on(running_on(STANDARD, &[STANDARD, NARROW]));
+        let far = r.station_index(at([90, 64, 1])).unwrap();
+        assert!(r.navigate(i, &[far]));
+        let mut blocked = 0;
+        for _ in 0..400 {
+            let mut events = Vec::new();
+            r.tick(&mut events);
+            blocked += events.iter().filter(|e| e.run == Run::Blocked).count();
+        }
+        let t = &r.trains[i].train;
+        assert_eq!(blocked, 1);
+        assert!(t.nav.is_none() && t.speed == 0.0 && !t.derailed);
+        // Its leading point is over the edge of the narrow track, at x 48.
+        let front = t.wheel(&r.net.graph, 0).at[0];
+        assert!((48.0..49.5).contains(&front), "{front}");
+        assert!(t.on_other_track(&r.net.graph));
+        // Standing there it takes a way again, and loses it in the same tick.
+        assert!(r.navigate(i, &[far]));
+        r.trains[i].train.waiting = true;
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert!(events.iter().any(|e| e.run == Run::Blocked), "{events:?}");
+        assert!(r.trains[i].train.nav.is_none());
+        // By hand it creeps, stopped after each tick, further on or back to its own track.
+        let id = r.trains[i].id;
+        r.trains[i].train.waiting = false;
+        let creep = |r: &mut Railway, throttle, ticks| {
+            let from = r.trains[i].train.wheel(&r.net.graph, 0).at[0];
+            let manual = super::super::controls::Manual {
+                throttle,
+                ..Default::default()
+            };
+            r.drive(id, manual).unwrap();
+            for _ in 0..ticks {
+                r.tick(&mut Vec::new());
+            }
+            r.trains[i].train.wheel(&r.net.graph, 0).at[0] - from
+        };
+        let on = creep(&mut r, 1.0, 40);
+        assert!(on > 0.1 && on < 0.5, "{on}");
+        assert!(creep(&mut r, -1.0, 120) < -2.0);
+        assert!(!r.trains[i].train.on_other_track(&r.net.graph));
+        // It drives on it again, to the same edge.
+        let mut ticks = 0;
+        while !r.trains[i].train.on_other_track(&r.net.graph) && ticks < 200 {
+            creep(&mut r, 1.0, 1);
+            ticks += 1;
+        }
+        assert_eq!(r.trains[i].train.speed, 0.0);
+        assert!(r.trains[i].train.on_other_track(&r.net.graph));
+        r.trains[i].train.manual = None;
+        // A bogey for the narrow track stands well there.
+        let t = &mut r.trains[i].train;
+        t.bogeys[0] = t.bogeys[0]
+            .clone()
+            .running_on(running_on(NARROW, &[NARROW]));
+        assert!(t.on_other_track(&r.net.graph), "its back is on Create's");
+        let i = assemble(&mut r, &[[56, 64, 0]], [1.0, 0.0, 0.0]);
+        let t = &mut r.trains[i].train;
+        assert!(t.on_other_track(&r.net.graph), "Create's own bogey");
+        t.bogeys[0] = t.bogeys[0]
+            .clone()
+            .running_on(running_on(NARROW, &[NARROW]));
+        assert!(!t.on_other_track(&r.net.graph));
     }
 }

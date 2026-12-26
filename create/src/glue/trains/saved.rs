@@ -1448,6 +1448,29 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
         .collect();
     data.insert("Tracks".into(), Tag::IntArray(tracks));
 
+    // Other mods' track by its material (`TrackEdge.write`), the materials named once.
+    let mut laid: Vec<_> = r.track_materials().iter().collect();
+    laid.sort_by_key(|(p, _)| **p);
+    if !laid.is_empty() {
+        let mut materials: Vec<&str> = Vec::new();
+        let mut rows = Vec::new();
+        for (p, id) in laid {
+            let Some(place) = palette.place(*p) else {
+                continue;
+            };
+            let known = materials.iter().position(|m| **m == **id);
+            let i = known.unwrap_or_else(|| {
+                materials.push(id);
+                materials.len() - 1
+            });
+            rows.extend(place);
+            rows.push(i as i32);
+        }
+        let names = materials.into_iter().map(|m| Tag::String(m.into()));
+        data.insert("TrackMaterials".into(), Tag::List(names.collect()));
+        data.insert("TracksLaid".into(), Tag::IntArray(rows));
+    }
+
     let mut portals: Vec<_> = r.portals.iter().collect();
     portals.sort_by_key(|(p, _)| **p);
     let portals = portals
@@ -1635,12 +1658,37 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             pos: [row[1], row[2], row[3]],
         })
     };
+    let materials: Vec<Option<std::sync::Arc<str>>> = match data.get(&"TrackMaterials".into()) {
+        Some(Tag::List(names)) => names
+            .iter()
+            .map(|t| match t {
+                Tag::String(id) => Some(id.to_string_lossy()),
+                _ => None,
+            })
+            .map(|id| {
+                Some(
+                    id.filter(|id| create_engine::track::is_material_id(id))?
+                        .into(),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let laid: std::collections::HashMap<Place, std::sync::Arc<str>> = int_rows(data, "TracksLaid")
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .filter_map(|row| {
+            let i = usize::try_from(row[4]).ok()?;
+            Some((place(&row[..4])?, materials.get(i)?.clone()?))
+        })
+        .collect();
     for row in int_rows(data, "Tracks").as_chunks::<5>().0 {
         let shape = usize::try_from(row[4])
             .ok()
             .and_then(|i| TrackShape::ALL.get(i));
         if let (Some(at), Some(shape)) = (place(&row[..4]), shape) {
-            w.railway.set_track(at, *shape);
+            w.railway.lay_track(at, *shape, laid.get(&at).cloned());
         }
     }
     for row in int_rows(data, "Portals").as_chunks::<8>().0 {

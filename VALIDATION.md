@@ -9,6 +9,27 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
+
+A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,
+`AbstractBogeyBlock.getTrackType`, `getValidPathfindingTypes`). Played on main `948fb85` with a throwaway addon (not committed): one
+material of a type of its own, one of Create's type, a bogey for the addon's type and one that runs on Create's but looks for its way over
+both. A line of 300 blocks between two stations, driven by schedule.
+
+- **Create's bogey, with 21 blocks of the addon's type on its line**, finds no way and stays at the station. With Create's track laid back
+  it leaves by itself. Track of the addon's other material, of Create's type, it crosses.
+- **The bogey that looks over both** finds the way, stops where the type changes without derailing and creeps on from there, a fraction of a
+  block a second. With Create's track laid back it goes on to its station.
+- **The whole line of the addon's type:** the addon's bogey runs it there and back. Create's bogey assembles on it and doesn't leave.
+- **Saved and reopened with the changed track's chunks unloaded** (single player): Create's bogey still finds no way.
+- **Dedicated server, one joined client** (branch on main `5fc27e5`). The same but for the crossing and Create's bogey on the whole line,
+  which weren't repeated; after a restart the train on the wrong type still stood there, and left once the track was laid back.
+- **Refused**: track types in `create:` (but `create:standard`) and `minecraft:`, and a malformed one.
+- **Unit tests** also cover trains with bogeys of different types, curves, driving by hand, a style's own types, a style no mod registered
+  and an inactive material. Thirteen deliberate breaks: twelve fail a test, the other changed nothing and its line was made simpler.
+
+Not played: driving by hand, curves and trains with bogeys of two types (unit tested).
+
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main

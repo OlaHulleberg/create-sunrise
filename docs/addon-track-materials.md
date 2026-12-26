@@ -1,6 +1,6 @@
 # Railway track materials (`create::api::trains::track`)
 
-Use `create::api::trains::track` to make an addon block a standard-gauge track material: its blocks act as Create's
+Use `create::api::trains::track` to make an addon block a track material: its blocks act as Create's
 `create:track` when placed and joined, its item lays, picks and joins track, and each curve remembers the material of
 the stack that laid it (`TrackMaterial`). Create's own track is the material `create:andesite`.
 
@@ -9,6 +9,8 @@ the stack that laid it (`TrackMaterial`). Create's own track is the material `cr
 | `register_material(r, id, kind, Material)` | Registers material `id` (`mymod:copper`) for block item type `kind`; `Result<(), RegisterError>` | `TrackMaterial`, `ITrackBlock.getTrackMaterial` |
 | `Material::new(block, item)` | The material's track block and its placing/refunding item | `TrackMaterial.trackBlock`, `trackItem` |
 | `Material::with_curve_models(tie, left_rail, right_rail)` (or the `tie`, `left_rail`, `right_rail` fields) | Optional blocks drawn for a curve's sleepers and rails | `TrackMaterial`'s `TrackModelHolder` (`tie`, `segment_left`, `segment_right`) |
+| `Material::with_track_type(id)` (or the `track_type` field) | The type of its track (`mymod:narrow`), which bogeys name to run on it; `create:standard` by default | `TrackMaterial.trackType`, `TrackType` |
+| `STANDARD_TRACK_TYPE` | `"create:standard"`, the type of Create's own track | `TrackType.STANDARD` |
 | `material_at(host, level, pos)` | The material id of the loaded block at `pos` (`Some("create:andesite")` for Create's own track); server thread only | `TrackBlock.getMaterial` |
 | `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `UnknownBlock`, `UnknownItem`, `IncompatibleState` | |
 
@@ -46,9 +48,11 @@ parts are attached once.
 
 Refused synchronously:
 
-- `InvalidId`: the material id, block id or item id, or a curve model block id, is not a `namespace:path` id, or
+- `InvalidId`: the material id, block id, item id or track type, or a curve model block id, is not a `namespace:path`
+  id, or
   the material id is longer than 1024 bytes, the longest a curve keeps.
-- `ReservedNamespace`: the material id, block id or item id is in `create:` or `minecraft:`. Curve model blocks may
+- `ReservedNamespace`: the material id, block id, item id or a track type other than `create:standard` is in `create:`
+  or `minecraft:`. Curve model blocks may
   be any block, the game's and Create's included.
 - `Duplicate`: the material id, block id or item id is registered already, or the block or its block entity type has
   another Create role. The first registration stands. Conflicts are refused both ways: a track material block or type
@@ -113,10 +117,28 @@ the registered active material id for an addon material block that is active, an
 inactive material or unloaded position. It answers by the block there, not by every curve crossing the cell. It is a
 server-thread call and returns `None` when no world is open.
 
+## Track types
+
+From the release after `6.0.11-0.2.12`. A material's track type says which bogeys run on it (`TrackMaterial.trackType`);
+several materials may share one. A bogey names the type it runs on and those its train looks for its way over ([Railway
+bogeys](addon-bogeys.md)); Create's own bogeys run on `create:standard` alone.
+
+- **Routes:** a train looks for its way over the types every one of its bogeys names, so it goes round track of another
+  type, or finds no way (`Navigation.search`). The piece of track it stands on is not asked.
+- **Driving:** a train whose first or last wheels in a carriage come onto a type their bogey doesn't run on stops there,
+  loses its way and says that the track ends (`Carriage.isOnIncompatibleTrack`). It doesn't derail. By hand it only
+  creeps from there, on or back to its own track.
+- **Where materials meet:** a run of track ends where its material changes, also between two of one type
+  (`DiscoveredLocation.differentMaterials`). A curve is of its own material, whatever the track at its ends.
+
+Tracks of different types join as any do, as in Create, and a station assembles a train on a type its bogeys don't run
+on; it then doesn't leave. The railway's save keeps each track block's material, so a train's way is the same with its
+track unloaded. Track of an unknown or inactive material is `create:standard`.
+
 ## Limits
 
-This slice covers standard-gauge materials only. Gauge-specific routing and bogey physical compatibility, switch
-controllers, universal adapters, monorail and altered collision or curve geometry are left to later rounds; layout
-and joining here do not check a bogey's compatibility. A curve model is a block's default state: Create's per-material
+A track type changes nothing but which bogeys run on it: the track's shape, its curves, its collision and where the
+wheels stand are Create's, so narrow, wide or monorail track looks as its models make it. Switch controllers and
+universal adapters are left to later rounds. A curve model is a block's default state: Create's per-material
 partial models, render types and the model's own lighting choices are not offered. An addon's own block model, sounds,
 drops and crafting are its own.
