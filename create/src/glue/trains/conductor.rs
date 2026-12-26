@@ -19,8 +19,8 @@ use crate::glue::items;
 use crate::glue::logistics::items as station_items;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockState, EntityInteractEvent, EntityRef, Hand, Host, InteractionResult, PlayerRef,
-    ServerHost, SoundSource, Text,
+    BlockState, EntityInteractEvent, EntityRef, Hand, Host, InteractionResult, ItemStack,
+    PlayerRef, ServerHost, SoundSource, Text,
 };
 use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
@@ -604,8 +604,9 @@ thread_local! {
     /// What each loaded station's slot held when last looked at, by its name (`key_of`)
     /// and count.
     static HELD: Stations<(String, u32)> = RefCell::default();
-    /// Stations whose slot was given a schedule since the last tick (`onHeldInserted`).
-    static GIVEN: Stations<()> = RefCell::default();
+    /// The schedule each station's slot was given since the last tick (`onHeldInserted`), which a
+    /// hopper may have taken out again.
+    static GIVEN: Stations<ItemStack> = RefCell::default();
 }
 
 pub fn forget() {
@@ -614,9 +615,8 @@ pub fn forget() {
     GIVEN.with_borrow_mut(HashMap::clear);
 }
 
-fn in_slot(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(String, u32)> {
-    let s = station_items::slot(lv, pos, 0)?;
-    Some((station_items::key_of(&*lv.host, &s), s.count()))
+fn name(lv: &ServerLevel<'_>, stack: &ItemStack) -> (String, u32) {
+    (station_items::key_of(&*lv.host, stack), stack.count())
 }
 
 /// The station at `pos` made way for another block without `Containers.dropContents`
@@ -633,10 +633,10 @@ pub(in crate::glue) fn slot_cleared(dim: usize, pos: [i32; 3]) {
 /// The slot of the station at `pos` changed: another schedule in it goes to the train standing
 /// there.
 pub(in crate::glue) fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
-    let held = in_slot(lv, pos);
+    let held = station_items::slot(lv, pos, 0);
     let new = HELD.with_borrow_mut(|h| {
         let h = h.entry(lv.dim).or_default();
-        match held {
+        match held.as_ref().map(|stack| name(lv, stack)) {
             Some(now) => {
                 let key = now.0.clone();
                 h.insert(pos, now).is_none_or(|(was, _)| was != key)
@@ -647,19 +647,17 @@ pub(in crate::glue) fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
             }
         }
     });
-    if new {
-        GIVEN.with_borrow_mut(|g| g.entry(lv.dim).or_default().insert(pos, ()));
+    if let Some(stack) = held.filter(|_| new) {
+        GIVEN.with_borrow_mut(|g| g.entry(lv.dim).or_default().insert(pos, stack));
     }
 }
 
-/// `applyAutoSchedule`: the train standing at station `pos` runs the schedule in its slot, with
+/// `applyAutoSchedule`: the train standing at station `pos` runs the schedule on `stack`, with
 /// its sound and particles. Create loses the item of a schedule the train was given by hand; here
 /// it drops at the station.
-fn apply_auto(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+fn apply_auto(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) {
     let dim = lv.dim;
-    let Some(s) = station_items::slot(lv, pos, 0)
-        .and_then(|stack| super::schedule_screen::schedule_of(&stack))
-        .filter(|s| !s.entries.is_empty())
+    let Some(s) = super::schedule_screen::schedule_of(stack).filter(|s| !s.entries.is_empty())
     else {
         return;
     };
@@ -751,7 +749,11 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     let mut due = GIVEN.with_borrow_mut(|g| g.remove(&dim).unwrap_or_default());
     PRESENT.with_borrow_mut(|p| {
         let before = p.entry(dim).or_default();
-        due.extend(now.iter().filter(|(p, ())| !before.contains_key(*p)));
+        for pos in now.keys().filter(|p| !before.contains_key(*p)) {
+            if let Some(stack) = station_items::slot(lv, *pos, 0) {
+                due.insert(*pos, stack);
+            }
+        }
         *before = now;
     });
     HELD.with_borrow_mut(|h| {
@@ -759,12 +761,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             with_world(|w| h.retain(|p, _| w.dims[dim].depots.contains_key(p)));
         }
     });
-    for pos in due.into_keys() {
-        // What it holds is looked at now, not again as the slot tells of it.
-        if let Some(held) = in_slot(lv, pos) {
-            HELD.with_borrow_mut(|h| h.entry(dim).or_default().insert(pos, held));
-            apply_auto(lv, pos);
-        }
+    for (pos, stack) in due {
+        apply_auto(lv, pos, &stack);
     }
     drop_schedules(lv);
 }

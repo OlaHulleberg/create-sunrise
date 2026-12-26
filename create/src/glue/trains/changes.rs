@@ -2067,7 +2067,17 @@ mod tests {
             });
             let tick = |s: &mut TestServer| super::super::conductor::tick(&mut s.level());
             let kept = || with_world(|w| w.railway.auto_schedules.len()).unwrap();
+            s.set_entity_data(STATION, crate::platform::Compound::new());
+            let saved = |s: &mut TestServer| {
+                crate::glue::logistics::depot::save_depots(&mut s.level());
+                s.entity_data[&STATION].contains_key(&"DepotState".into())
+            };
+            assert!(
+                !saved(s),
+                "a slot of its own on disk would lose the schedule"
+            );
             tick(s);
+            assert!(saved(s));
             assert_eq!(held(s).map(|s| s.count()), Some(1));
             assert_eq!(kept(), 1, "not on disk yet");
             station_holds(s, None);
@@ -2123,6 +2133,40 @@ mod tests {
                 crate::glue::block_changed(0, STATION, 0, was, Flags::NEIGHBORS);
             }
         });
+    }
+
+    /// `onHeldInserted`: the train standing there has it even if a hopper takes it out again in
+    /// the same tick.
+    #[test]
+    fn a_schedule_that_only_passes_a_station_goes_to_its_train() {
+        run(
+            "a_schedule_that_only_passes_a_station_goes_to_its_train",
+            |s| {
+                let place = create_engine::network::Place {
+                    dim: 0,
+                    pos: STATION,
+                };
+                with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+                assert!(assemble(&mut s.level(), STATION));
+                station_holds(s, None);
+                with_world(|w| w.dims[0].depots.insert(STATION, None));
+                super::super::conductor::tick(&mut s.level());
+                let schedule = create_engine::schedule::Schedule {
+                    entries: one_stop(),
+                    cyclic: true,
+                    saved_progress: 0,
+                };
+                assert!(assembly::station_takes(&mut s.level(), STATION, &schedule));
+                super::super::conductor::slot_changed(&s.level(), STATION);
+                station_holds(s, None);
+                super::super::conductor::slot_changed(&s.level(), STATION);
+                super::super::conductor::tick(&mut s.level());
+                assert_eq!(
+                    with_world(|w| w.railway.trains[0].schedule.clone()).unwrap(),
+                    Some(schedule)
+                );
+            },
+        );
     }
 
     /// `applyAutoSchedule` replaces the schedule of the train standing there. One a player gave it

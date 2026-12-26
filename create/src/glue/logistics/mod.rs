@@ -1370,6 +1370,10 @@ pub(crate) fn item_landed(
             );
             with_world(|w| w.depot_put(dim, spot, Some(held)));
             depot::arrival_sound(lv, spot, &held);
+            // Before a hopper under it takes it out again.
+            if depot::is_station(dim, spot) {
+                crate::glue::trains::conductor::slot_changed(lv, spot);
+            }
         }
         _ => {
             // A belt carries the stack by its name, components and all (a sequenced

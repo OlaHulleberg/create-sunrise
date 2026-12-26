@@ -153,7 +153,9 @@ impl BlockPart for Station {
             return;
         };
         if let Some(lv) = ServerLevel::new(host, &dimension) {
-            logistics::contents_changed(&lv, [event.pos.x, event.pos.y, event.pos.z]);
+            let pos = [event.pos.x, event.pos.y, event.pos.z];
+            logistics::contents_changed(&lv, pos);
+            super::conductor::slot_changed(&lv, pos);
         }
     }
 }

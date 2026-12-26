@@ -356,8 +356,13 @@ impl ResourceHandler<ItemResource> for DepotItems {
         let e = self.0.entity(&*host, self.0.pos);
         let n = take(host, tx, e, index, resource, amount)?;
         // `extractItem`: a held stack taken whole is no longer held.
-        if n > 0 && index == 0 && read(&*host, e, 0).is_none() {
-            hold_journaled(host, tx, self.0.dim, self.0.pos, None)?;
+        if n > 0 && index == 0 {
+            if read(&*host, e, 0).is_none() {
+                hold_journaled(host, tx, self.0.dim, self.0.pos, None)?;
+            } else if super::depot::is_station(self.0.dim, self.0.pos) {
+                // The game tells of no part taken, and the port has to know what is left.
+                with_world(|w| w.depot_changed(self.0.dim, self.0.pos));
+            }
         }
         Ok(n)
     }
@@ -1298,6 +1303,44 @@ mod depot_tests {
                             assert_eq!(at.is_valid(&mut s, 0, &resource), taken, "{id}");
                         }
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_part_taken_out_of_a_station_is_noticed() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::handlers::depot_tests::a_part_taken_out_of_a_station_is_noticed",
+            || {
+                let (mut s, _) =
+                    TestServer::with_create(&[("create:track_station", 0)], &["create:schedule"]);
+                with_test_world(world(), || {
+                    s.whole_transactions = true;
+                    s.container(DEPOT, "create:track_station", create_engine::depot::SLOTS);
+                    let stack = s.stack("create:schedule", 5);
+                    assert!(super::super::items::set_slot(
+                        &mut s.level(),
+                        DEPOT,
+                        0,
+                        Some(stack)
+                    ));
+                    let level = s.level().level;
+                    let place = create_engine::network::Place { dim: 0, pos: DEPOT };
+                    with_world(|w| w.railway.stations.insert(place, "Alpha".into()));
+                    let at = DepotItems(At {
+                        level,
+                        dim: 0,
+                        pos: DEPOT,
+                    });
+                    told();
+                    let one = ItemResource::of(&s.stack("create:schedule", 1));
+                    let host: &mut dyn ServerHost = &mut s;
+                    let taken = host.transaction(|host, tx| at.extract_at(host, tx, 0, &one, 1));
+                    assert_eq!(taken.ok(), Some(1));
+                    assert_eq!(told(), 1);
                 });
             },
         );

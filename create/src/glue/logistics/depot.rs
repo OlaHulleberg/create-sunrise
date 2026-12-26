@@ -25,7 +25,7 @@ pub(super) fn accepts(dim: usize, pos: [i32; 3], item: &str) -> bool {
 }
 
 /// Whether the depot at `pos` is a station's.
-fn is_station(dim: usize, pos: [i32; 3]) -> bool {
+pub(super) fn is_station(dim: usize, pos: [i32; 3]) -> bool {
     let place = create_engine::network::Place { dim, pos };
     with_world(|w| w.railway.stations.contains_key(&place)) == Some(true)
 }
@@ -322,9 +322,13 @@ fn land_incoming(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// the held one.
 pub(super) fn tick_depot(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     land_incoming(lv, pos);
-    let standing = depot_items(lv, pos)
-        .first()
-        .is_some_and(|(slot, item, _)| *slot == 0 && upright(&*lv.host, item));
+    // Asked of the stack only while it slides in: reading a slot is dear.
+    let slides = with_world(|w| w.dims[lv.dim].depots.get(&pos).copied().flatten())
+        .flatten()
+        .is_some_and(|held| held.sliding());
+    let standing = slides
+        && items::slot(lv, pos, 0)
+            .is_some_and(|stack| upright(&*lv.host, &items::id_of(&*lv.host, &stack)));
     let arrived = with_world(|w| w.tick_depot(lv.dim, pos, standing)) == Some(true);
     // `handleBeltFunnelOutput` before the processing above.
     if !super::funnel::depot_output(lv, pos, arrived) && arrived {
@@ -414,7 +418,7 @@ pub fn send_changed_depots(lv: &mut ServerLevel<'_>) {
     }
 }
 
-pub(super) fn save_depots(lv: &mut ServerLevel<'_>) {
+pub(in crate::glue) fn save_depots(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     // Persist motion even on ticks that need no client notification. Empty records clear
     // the old HeldItem when the host inventory has been emptied.

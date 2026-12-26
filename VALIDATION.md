@@ -11,7 +11,7 @@ running server was not. Earlier in-game results below are historical, from the b
 
 ## Copied filters and schedules, the station's slot, legacy items, small screen features (#880, #1069, #895, #1190), in game on Dev `814d486`
 
-Survival, 20 health, no damage resistance, main (`ea38005f`) beside this branch, single player and a server with a joined client;
+Survival, 20 health, no damage resistance (the rows marked "commands" had no survival player acting), main (`ea38005f`) beside this branch, single player and a server with a joined client;
 items counted on the server and on the client. A "-" was not run on main. In single player only: the old world of main, the creative
 search and tab, the reload with a schedule given by hand, and all of main.
 
@@ -33,6 +33,10 @@ search and tab, the reload with a schedule given by hand, and all of main.
 | Schedule in the slot, then the train is assembled | - | The new train takes it |
 | Empty hand on it | - | Gives the stack back; a second click opens the screen |
 | Broken by hand, `/setblock` over it | - | Drops them, once |
+| `/fill` over 24 stations of 40 schedules each while hoppers pull from them (commands) | - | All 960 there in 24 of 24 rounds (16 single player, 8 server); 141 to 291 too many in each of 8 rounds before the review's fix |
+| A schedule that only passes through to a hopper below, a train standing there (commands) | - | The train has it 12 of 12 times; 0 of 12 before the review's fix |
+| Two clients clicking one station at once, 8 times; over a hopper, 4 times (server) | - | One gets them all; none lost or doubled |
+| In the Nether, with hoppers (server) | - | The same |
 | Saved, closed, opened; saved, `kill -9`, opened | - | There once |
 | Arm: station clicked with the arm in hand, then placed | - | "Take items from", then "Deposit items to"; it fills the slot |
 | Arm beside it after a reload | - | Goes on |
@@ -45,7 +49,7 @@ search and tab, the reload with a schedule given by hand, and all of main.
 | Half-made item's next step, egg in a burner, water on a lit burner, light of five blocks and the elevator contact (10 while `powering`), cart assembler's message | There | There |
 | Schematic table | No buttons | Folder opens the folder the table lists; a file put there is listed |
 | Schematicannon's options | Names only | What each does, with Shift |
-| Chromatic compound | An item | Shadow steel in the void, refined radiance over a beacon or after ten lights, also from a depot; both float |
+| Chromatic compound | An item | Shadow steel in the void, refined radiance over a beacon or after ten lights, also from a depot; both float. Lava counts as light and stays (single player) |
 | Scaffolding on a column that ends at height 319 | Nothing | "The height limit for building is 319" |
 | Creative tab: backtanks | Empty | Full; the search has both |
 | Creative search | Old dyed sails and the like listed | The same: the mod API can't take them out (`API_GAPS.md`) |
@@ -53,8 +57,7 @@ search and tab, the reload with a schedule given by hand, and all of main.
 `/give` gives an old dyed sail, and picking a placed one gives the white sail, as in Create.
 Each new test was seen failing with its fix taken out. The dropped items' motion and particles were only looked at.
 
-Not played: two players at one station, another mod's ores for the crushed ones in the tab, a world saved by a version whose blocks gave no light,
-a station in the Nether.
+Not played: an explosion that breaks a station, two trains at one station, another mod's ores for the crushed ones in the tab, a world saved by a version whose blocks gave no light.
 
 The folder was checked with a stand-in for the desktop's file manager, as the test machine has none.
 

@@ -301,9 +301,14 @@ fn eat_light(host: &mut dyn ServerHost, d: &Dropped) -> bool {
     match super::super::logistics::take_transported(&mut lv, pos, wanted) {
         Some(taken) => taken,
         None => {
-            lv.block_state(pos)
-                .is_some_and(|state| is_light(&*lv.host, state))
-                && lv.destroy_block(pos, false)
+            let lit = lv
+                .block_state(pos)
+                .is_some_and(|state| is_light(&*lv.host, state));
+            // Lava stays where it is, and is taken in all the same.
+            if lit {
+                lv.destroy_block(pos, false);
+            }
+            lit
         }
     }
 }

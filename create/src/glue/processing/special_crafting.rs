@@ -74,18 +74,21 @@ impl CraftingRecipeKind for Copying {
         self.check(&grid).is_some()
     }
 
-    /// `SupportsItemCopying.createCopy`.
     fn assemble(&self, _: &dyn LoopContext, _: &String, grid: CraftingGrid) -> Option<ItemStack> {
         let (source, count) = self.check(&grid)?;
-        let source = grid.cells[source].as_ref()?;
-        let mut patch = source.components()?.as_nbt().clone();
-        for key in NOT_COPIED {
-            patch.remove(&key.into());
-        }
-        let mut copies = ItemStack::new(source.item(), count)?;
-        copies.set_components(patch).ok()?;
-        Some(copies)
+        copies(grid.cells[source].as_ref()?, count)
     }
+}
+
+/// `SupportsItemCopying.createCopy`.
+fn copies(source: &ItemStack, count: u32) -> Option<ItemStack> {
+    let mut patch = source.components()?.as_nbt().clone();
+    for key in NOT_COPIED {
+        patch.remove(&key.into());
+    }
+    let mut copies = ItemStack::new(source.item(), count)?;
+    copies.set_components(patch).ok()?;
+    Some(copies)
 }
 
 struct Dyeing {
@@ -141,10 +144,56 @@ impl CraftingRecipeKind for Dyeing {
         grid: CraftingGrid,
     ) -> Option<ItemStack> {
         let (toolbox, colour) = self.check(context, &grid)?;
-        let mut dyed = ItemStack::of(self.toolboxes[colour as usize]);
-        if let Some(patch) = grid.cells[toolbox].as_ref()?.components() {
-            dyed.set_components(patch.as_nbt().clone()).ok()?;
-        }
-        Some(dyed)
+        dyed_as(
+            self.toolboxes[colour as usize],
+            grid.cells[toolbox].as_ref()?,
+        )
+    }
+}
+
+/// One `item` with all that `toolbox` holds and is called.
+fn dyed_as(item: ItemKey, toolbox: &ItemStack) -> Option<ItemStack> {
+    let mut dyed = ItemStack::of(item);
+    if let Some(patch) = toolbox.components() {
+        dyed.set_components(patch.as_nbt().clone()).ok()?;
+    }
+    Some(dyed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Compound;
+
+    #[test]
+    fn a_copy_and_a_dyed_toolbox_keep_what_they_hold() {
+        crate::glue::deployer_clicks::run(
+            "glue::processing::special_crafting::tests::a_copy_and_a_dyed_toolbox_keep_what_they_hold",
+            &[],
+            &["create:brown_toolbox", "create:red_toolbox"],
+            |s| {
+                let written = |id: &str, more: &[&str]| {
+                    let mut stack = s.stack(id, 1);
+                    let data = Compound::from([("kept".into(), Tag::Int(7))]);
+                    let mut patch =
+                        Compound::from([("minecraft:custom_data".into(), Tag::Compound(data))]);
+                    for key in more {
+                        patch.insert((*key).into(), Tag::Compound(Compound::new()));
+                    }
+                    stack.set_components(patch).unwrap();
+                    stack
+                };
+                let plain = written("create:filter", &[]);
+                let copy = copies(&written("create:filter", &NOT_COPIED), 5).unwrap();
+                assert_eq!((copy.item(), copy.count()), (plain.item(), 5));
+                assert_eq!(copy.components(), plain.components());
+
+                let brown = written("create:brown_toolbox", &["minecraft:enchantments"]);
+                let red = s.stack("create:red_toolbox", 1).item();
+                let dyed = dyed_as(red, &brown).unwrap();
+                assert_eq!((dyed.item(), dyed.count()), (red, 1));
+                assert_eq!(dyed.components(), brown.components());
+            },
+        );
     }
 }

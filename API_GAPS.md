@@ -483,7 +483,7 @@ API, and remove it once the API has it and the port uses it.
   drop the rest as they go. The port drops what its own engine keeps of it (a crafter's grid and cover, a deployer's
   held and leftover items, an ejector's stacks in flight). What lies in the host's slots is lost: a crafter's own item,
   an ejector's resting stack and a deployer's overflow. A station's schedules drop as the port last saw them in its slot
-  (`trains/conductor.rs`), up to a tick ago. The old block entity lent to `block_changed`, or a removal
+  (`trains/conductor.rs`), which it hears of with every change, also a part taken out. The old block entity lent to `block_changed`, or a removal
   event that tells the side effects are skipped, would close this. Nearest request: sunrise-org/sunrise#8349.
 - **What a block holds in the moment its chunk comes in**: a chunk is in its level before `block_entity_load_additional` and
   `chunk_load` tell of it, and what runs in between can change its blocks: commands queued after the last tick's end, and
@@ -544,7 +544,7 @@ API, and remove it once the API has it and the port uses it.
   (#1190). Neither an item's nor a tab's declaration has a field for it. A flag in the item's, or the search tab's hook given the final list, would do. Create uses:
   `makeExclusionPredicate`
   ([`AllCreativeModeTabs.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllCreativeModeTabs.java)).
-  Not asked yet.
+  Asked in sunrise-org/sunrise#1145.
 
 - **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API
   names the GPU, renderer or backend version, reads vanilla's graphics mode, the process's used and total memory, or
