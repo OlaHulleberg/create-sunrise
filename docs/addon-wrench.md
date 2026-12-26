@@ -26,6 +26,9 @@ fn register(r: &mut dyn Registrar) {
 - Items in `create:` or `minecraft:` and malformed ids are refused.
 - Add your item to the `c:tools/wrench` item tag as well: riding a chain conveyor and taking a
   chain off it are checked by that tag, not by `register_wrench`.
+- **The tag alone** is enough to turn and dismantle Create's blocks, for players who may build
+  (`WrenchEventHandler`), and to pass over a frogport's target. Such an item is no wrench elsewhere:
+  it goes into filters and deployers and picks up no `create:wrench_pickup` block, as in Create.
 - **Goes further than Create Java, on purpose:** most of Java's checks are
   `AllItems.WRENCH.isIn(stack)`, which only Create's own wrench passes, so a `WrenchItem` subclass
   there would still be put into a crate filter or a deployer and would open a station's screen.
@@ -43,7 +46,4 @@ fn register(r: &mut dyn Registrar) {
 
 Create's rotation wheel (`RadialWrenchHandler`/`RadialWrenchMenu`) is missing from the port
 altogether, including for `create:wrench` (issue #893); until it lands, a registered wrench
-cannot open it either. `WrenchEventHandler`'s fallback for vanilla/NeoForge `c:tools/wrench`
-tagged items is also not ported, so an item with only the tag (without `register_wrench`) does not
-act as a wrench on blocks yet; that gap is on `main` too. Use both `register_wrench` and the tag
-for a full addon wrench.
+cannot open it either. Use both `register_wrench` and the tag for a full addon wrench.

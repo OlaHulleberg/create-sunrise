@@ -29,7 +29,7 @@ pub(super) fn run(
     });
 }
 
-/// Refuses every break.
+/// Refuses every break and placement.
 struct Refuser;
 
 #[crate::platform::__subscriptions]
@@ -41,9 +41,17 @@ impl crate::platform::Hooks for Refuser {
     ) -> crate::platform::Flow {
         crate::platform::Flow::Cancel
     }
+
+    fn entity_place(
+        &self,
+        _: &mut dyn crate::platform::ServerHost,
+        _: &mut crate::platform::EntityPlaceEvent,
+    ) -> crate::platform::Flow {
+        crate::platform::Flow::Cancel
+    }
 }
 
-/// [`run`] beside another mod that refuses every break.
+/// [`run`] beside another mod that refuses every break and placement.
 pub(super) fn run_refused(
     test: &str,
     states: &'static [(&'static str, u16)],
@@ -62,10 +70,20 @@ pub(super) fn run_refused(
 
 /// Player `uuid` uses a wrench, sneaking, on [`POS`] from the north.
 pub(super) fn sneak_wrench(s: &mut TestServer, uuid: u128) {
-    let wrench = s.stack(WRENCH, 1);
     s.sneaking = true;
+    let result = wrench_on(s, uuid, Dir::North);
+    assert_eq!(result, Some(crate::platform::InteractionResult::Success));
+}
+
+/// What player `uuid`'s use of a wrench on `face` of [`POS`] answers.
+pub(super) fn wrench_on(
+    s: &mut TestServer,
+    uuid: u128,
+    face: Dir,
+) -> Option<crate::platform::InteractionResult> {
+    let wrench = s.stack(WRENCH, 1);
     s.act(uuid, Some(&wrench));
-    let (pos, face, point) = middle(Dir::North);
+    let (pos, face, point) = middle(face);
     let mut result = None;
     crate::platform::dispatch_use_on(
         crate::platform::HostSide::Server(s),
@@ -80,7 +98,7 @@ pub(super) fn sneak_wrench(s: &mut TestServer, uuid: u128) {
             result: &mut result,
         },
     );
-    assert_eq!(result, Some(crate::platform::InteractionResult::Success));
+    result
 }
 
 pub(super) fn place(s: &mut TestServer, pos: [i32; 3], name: &str) {

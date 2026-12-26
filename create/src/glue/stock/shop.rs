@@ -1485,6 +1485,29 @@ pub(crate) fn client_price_hit(host: &dyn ClientHost, pos: [i32; 3], local: [f64
     shop && (owner == 0 || owner == me) && hits_price(facing, occluded, local)
 }
 
+/// The price tag's value box of the shop at `pos` (`TableClothFilterSlot`), and whether it has a
+/// price.
+pub(crate) fn client_price_tag(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+) -> Option<(create_engine::filter_box::Pose, bool)> {
+    let (facing, occluded, ..) = client_cloth(host, pos)?;
+    let pose = create_engine::filter_box::Pose {
+        at: price_slot(facing, occluded).map(|v| v as f32),
+        turn: [
+            create_engine::decor::horizontal_angle(facing) + 180.0,
+            if occluded { 90.0 } else { 0.0 },
+            0.0,
+        ],
+        scale: 0.5,
+    };
+    let data = client_cloth_data(host, pos)?;
+    let Some(Tag::Compound(c)) = data.get(&DATA.into()) else {
+        return None;
+    };
+    Some((pose, stack_of(host, c.get(&"Price".into())).is_some()))
+}
+
 /// The amount the price tag of the cloth at `pos` shows to this client.
 pub(crate) fn client_price_count(host: &dyn ClientHost, pos: [i32; 3]) -> Option<i32> {
     let level = host.level(host.dimension())?;

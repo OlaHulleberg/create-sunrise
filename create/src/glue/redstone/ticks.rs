@@ -335,8 +335,6 @@ pub(super) fn tick_lamps(lv: &mut ServerLevel<'_>) {
     if due.is_empty() && checks.is_empty() {
         return;
     }
-    let lamp_at =
-        |lv: &ServerLevel<'_>, p: [i32; 3]| block_at(lv, p).and_then(|(b, i)| lamp_of(b, &i));
     for (pos, _) in due {
         let Some(l) = lamp_at(lv, pos) else {
             continue;
@@ -384,6 +382,17 @@ pub(super) fn tick_lamps(lv: &mut ServerLevel<'_>) {
                 schedule(pos);
             }
         }
+    }
+}
+
+fn lamp_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<create_engine::lamp::Lamp> {
+    block_at(lv, p).and_then(|(b, i)| lamp_of(b, &i))
+}
+
+/// `RoseQuartzLampBlock.onWrenched`: the lamps joined to the one at `pos` tell their neighbours.
+pub(crate) fn lamp_wrenched(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    for p in create_engine::lamp::cluster(pos, |p| lamp_at(lv, p).is_some()) {
+        lv.update_signal_neighbors(p);
     }
 }
 

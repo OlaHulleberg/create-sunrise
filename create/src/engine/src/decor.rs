@@ -891,6 +891,22 @@ pub fn girder_wrench(
     Some((d, valid(d)?))
 }
 
+/// `GirderWrenchBehavior.tick`: the box round the end up or down (`side`) of the girder at `pos`
+/// that a wrench would change, reaching into the girder beyond when that changes too (`pair`).
+pub fn girder_wrench_box(pos: [i32; 3], side: Dir, pair: bool) -> crate::outline::Corners {
+    let (out, back) = (if pair { 0.4 } else { 0.1 }, 0.2);
+    let edge = pos.map(|v| f64::from(v) + 0.5);
+    let (low, high) = if side == Dir::Up {
+        (0.4 - back, 0.4 + out)
+    } else {
+        (-0.4 - out, -0.4 + back)
+    };
+    (
+        [edge[0] - 0.3, edge[1] + low, edge[2] - 0.3],
+        [edge[0] + 0.3, edge[1] + high, edge[2] + 0.3],
+    )
+}
+
 /// `GirderWrenchBehavior.postProcess`: a girder that is not both topped and bottomed lies along
 /// its beam (`x` first) rather than standing.
 pub fn girder_post_process(mut g: Girder) -> Girder {
@@ -937,6 +953,16 @@ mod tests {
         assert_eq!(girder_wrench(&pole, [0.0, 0.4, 0.0], |_| None), None);
         let cross = Girder { z: true, ..beam };
         assert_eq!(girder_wrench(&cross, [0.0, 0.4, 0.0], |_| None), None);
+        // The end a wrench would change, half a block into the girder beyond when that does too.
+        let y = |(low, high): crate::outline::Corners| {
+            [low[1], high[1]].map(|v| (v * 100.0).round() / 100.0)
+        };
+        assert_eq!(y(girder_wrench_box([0, 0, 0], Dir::Up, false)), [0.7, 1.0]);
+        assert_eq!(y(girder_wrench_box([0, 0, 0], Dir::Up, true)), [0.7, 1.3]);
+        assert_eq!(
+            y(girder_wrench_box([0, 0, 0], Dir::Down, true)),
+            [-0.3, 0.3]
+        );
         // Standing girders lie down unless both ends are held.
         let standing = Girder {
             axis: Axis::Y,

@@ -19,6 +19,7 @@ use crate::platform::{
     PreRemoveSideEffectsEvent, Registrar, ServerHost, Tag,
 };
 use create_engine::board::{self, Settings};
+use create_engine::filter_box::Pose;
 use create_engine::kinetics::Dir;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -466,6 +467,20 @@ impl Slot {
         })
     }
 
+    /// The value box of the slot on `side` (`ValueBoxTransform.Sided.rotate`).
+    fn pose_on(&self, side: Dir) -> Option<Pose> {
+        let x = match side {
+            Dir::Up => 90.0,
+            Dir::Down => 270.0,
+            _ => 0.0,
+        };
+        Some(Pose {
+            at: self.on_side(side)?.map(|v| v as f32),
+            turn: [create_engine::decor::horizontal_angle(side) + 180.0, x, 0.0],
+            scale: self.entry.spec.placement.scale,
+        })
+    }
+
     /// Whether `local`, in the block, is on the slot of `side` (`testHit`); a fake player (None)
     /// needs no aim.
     fn is_hit(&self, side: Dir, local: Option<[f64; 3]>) -> bool {
@@ -900,9 +915,14 @@ pub(super) fn client_board(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Sett
     Some((amount_in(&slot.data).settings(max), max))
 }
 
-/// The slot's name, and whether it holds a filter, for its hover tip.
-pub(crate) fn client_label(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(String, bool)> {
+/// The slot on `side`, its name, and whether it holds a filter.
+pub(super) fn client_slot(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    side: Dir,
+) -> Option<(Pose, String, bool)> {
     let slot = Slot::at_client(host, pos)?;
+    let pose = slot.pose_on(side)?;
     let named = |key: &str, en: &str| host.translate(key).unwrap_or_else(|| en.to_owned());
     let label = match &slot.entry.spec.label {
         FilterLabel::Items => named("create.logistics.filter", "Filter"),
@@ -910,7 +930,7 @@ pub(crate) fn client_label(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Stri
         FilterLabel::Fluids => named("create.logistics.fluid_filter", "Fluid Filter"),
         FilterLabel::Custom(label) => label.clone(),
     };
-    Some((label, stack_in(host, &slot.data).is_some()))
+    Some((pose, label, stack_in(host, &slot.data).is_some()))
 }
 
 /// Create's part on the block entity type of a block with a filter slot.
@@ -965,11 +985,8 @@ impl BlockEntityPart for FilterPart {
             return;
         };
         for side in Dir::ALL {
-            if let Some(at) = slot.on_side(side) {
-                let scale = slot.entry.spec.placement.scale;
-                crate::glue::logistics::client::draw_side_item(
-                    event.draw, host, &stack, side, at, 0.0, scale,
-                );
+            if let Some(pose) = slot.pose_on(side) {
+                crate::glue::logistics::client::draw_posed_item(event.draw, host, &stack, &pose);
             }
         }
         event.draw.keep();

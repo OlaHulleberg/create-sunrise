@@ -3,13 +3,18 @@
 //! else happens with the item or the other hand. The block's own click sets the filter; a wrench
 //! or a mechanical arm (`canShortInteract`) changes nothing.
 
-use crate::platform::{BlockClick, ClientHost, ServerHost};
+use crate::platform::{
+    BlockClick, BlockState, ClientHost, Compound, CrosshairTarget, ServerHost, Tag,
+};
 use create_engine::Block;
 use create_engine::board::{FilterClick, filter_click, reaches};
+use create_engine::filter_box::{self, Pose};
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
 
+use super::addon_filters;
 use super::values::may_use_value_box;
+use crate::glue::decor::HATCH_FILTER;
 use crate::glue::names::Named as _;
 use crate::glue::stock::shop;
 use crate::glue::{contraptions, fluids, items, logistics, processing};
@@ -57,6 +62,108 @@ fn reached(
     }
 }
 
+/// The value box under the crosshair, as `ValueBox` draws it and its hover tip tells.
+pub(super) struct Looked {
+    pub(super) pos: [i32; 3],
+    pub(super) pose: Pose,
+    pub(super) filled: bool,
+    pub(super) tip: Vec<String>,
+}
+
+/// `FilteringRenderer.tick`: the filter slot the player looks at, unless they sneak.
+pub(super) fn looked_at(host: &dyn ClientHost) -> Option<Looked> {
+    let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
+        return None;
+    };
+    if items::sneaking(host, host.local_player()?) {
+        return None;
+    }
+    let pos = [pos.x, pos.y, pos.z];
+    let side = Dir::from_offset(hit.face)?;
+    let local = [0, 1, 2].map(|i| hit.point[i] - f64::from(pos[i]));
+    let say = |(key, en): (&str, &str)| {
+        host.translate(&format!("create.{key}"))
+            .unwrap_or_else(|| en.to_owned())
+    };
+    let (pose, label, filled, amount) = if shop::client_price_hit(host, pos, local) {
+        let (pose, filled) = shop::client_price_tag(host, pos)?;
+        let label = say(("table_cloth.price_per_order", "Price per Order"));
+        (pose, label, filled, filled)
+    } else if addon_filters::client_hit(host, pos, hit.face, hit.point) == Some(true) {
+        let (pose, label, filled) = addon_filters::client_slot(host, pos, side)?;
+        (
+            pose,
+            label,
+            filled,
+            logistics::amount::client_shown(host, pos).is_some(),
+        )
+    } else {
+        let level = host.level(host.dimension())?;
+        let state = level.block_state(host, pos)?;
+        let (block, info) = crate::glue::client_state(host, state)?;
+        let flipped = flipped(host, state);
+        if !reached(block, &info, flipped, side, Some(local)) {
+            return None;
+        }
+        let pose = filter_box::on_side(block, &info, side)
+            .or_else(|| processing::filtering::pose_on(block, &info, flipped, side))?;
+        let data = host.block_entity(level, pos).and_then(|e| e.data(host));
+        let filled = data.is_some_and(|d| filled(block, &d, side));
+        let amount = logistics::amount::client_shown(host, pos).is_some();
+        (pose, say(filter_box::label(block)), filled, amount)
+    };
+    let mut tip = vec![
+        label,
+        say(if filled {
+            CLICK_TO_REPLACE
+        } else {
+            CLICK_TO_SET
+        }),
+    ];
+    if amount {
+        tip.push(say((
+            "logistics.filter.hold_to_set_amount",
+            "Click and hold for amount",
+        )));
+    }
+    Some(Looked {
+        pos,
+        pose,
+        filled,
+        tip,
+    })
+}
+
+/// `getTip` of a filter or frequency slot.
+pub(crate) const CLICK_TO_SET: (&str, &str) =
+    ("logistics.filter.click_to_set", "Click with item to set");
+pub(crate) const CLICK_TO_REPLACE: (&str, &str) = (
+    "logistics.filter.click_to_replace",
+    "Click with item to replace",
+);
+
+/// Whether the slot on `side` of `block` shows a filter, by its block entity's `data`.
+fn filled(block: Block, data: &Compound, side: Dir) -> bool {
+    let named =
+        |t: Option<&Tag>| matches!(t, Some(Tag::String(s)) if !s.to_string_lossy().is_empty());
+    match block {
+        Block::BrassTunnel => match data.get(&logistics::tunnel::SIDE_FILTERS.into()) {
+            Some(Tag::List(ids)) => named(ids.get(side as usize)),
+            _ => false,
+        },
+        Block::SmartFluidPipe => named(data.get(&fluids::plumbing::FILTER.into())),
+        Block::ItemHatch => {
+            matches!(data.get(&HATCH_FILTER.into()), Some(Tag::Compound(c)) if !c.is_empty())
+        }
+        _ => named(data.get(&logistics::FILTER_SHOWN.into())),
+    }
+}
+
+fn flipped(host: &dyn ClientHost, state: BlockState) -> bool {
+    host.block_state_string(state)
+        .is_some_and(|s| s.contains("flipped=true"))
+}
+
 /// Whether the client takes `click` as a filter slot's.
 pub(super) fn client_hit(host: &dyn ClientHost, click: &BlockClick<'_>) -> bool {
     let shown = || {
@@ -65,15 +172,13 @@ pub(super) fn client_hit(host: &dyn ClientHost, click: &BlockClick<'_>) -> bool 
             .level(host.dimension())?
             .block_state(host, click.pos)
             .filter(|_| may_use_value_box(host, player))?;
-        let flipped = host
-            .block_state_string(state)
-            .is_some_and(|s| s.contains("flipped=true"));
         let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(click.pos[i]));
         if shop::client_price_hit(host, click.pos, local) {
             return Some(true);
         }
         let (block, info) = crate::glue::client_state(host, state)?;
         let side = Dir::from_offset(click.hit.face)?;
+        let flipped = flipped(host, state);
         Some(reached(block, &info, flipped, side, Some(local)))
     };
     shown() == Some(true)
@@ -110,9 +215,15 @@ pub(super) fn taken(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::looked_at;
     use crate::glue::deployer_clicks::{PLAYER, POS, place, run};
-    use crate::glue::trains::test_server::TestServer;
-    use crate::platform::{BlockHit, Hand, HostSide, InteractionResult, TriState};
+    use crate::glue::interaction::TestClient;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::platform::prelude::PlayersHost as _;
+    use crate::platform::{
+        BlockHit, BlockPos, CrosshairTarget, Hand, HostSide, InteractionResult, TriState,
+    };
+    use create_engine::kinetics::Dir;
 
     /// What the client answers a click with `held` in `hand`, at `at` on the south side of
     /// [`POS`]; None: it goes on to the block and the item.
@@ -186,6 +297,94 @@ mod tests {
                     super::super::board::reset();
                     assert_eq!(shown(s, "minecraft:coal", Hand::Main, off), None, "{block}");
                 }
+            },
+        );
+    }
+
+    /// Runs `look` as the test `test` on a client with `state` at [`POS`].
+    fn looking(test: &str, state: &'static str, look: impl FnOnce(&mut TestClient)) {
+        isolated_assembly(test, || {
+            let (mut s, world) = TestServer::with_create(&[(state, 0)], &[]);
+            crate::glue::world::with_test_world(world, || {
+                s.join(PLAYER);
+                place(&mut s, POS, state);
+                let player = s.player(PLAYER).unwrap();
+                look(&mut TestClient {
+                    server: s,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: None,
+                });
+            });
+        });
+    }
+
+    fn aim(c: &mut TestClient, state: &str, side: Dir, at: [f64; 3]) {
+        let point = [0, 1, 2].map(|i| f64::from(POS[i]) + at[i]);
+        c.target = Some(CrosshairTarget::Block {
+            pos: BlockPos::new(POS[0], POS[1], POS[2]),
+            state: c.server.state(state),
+            hit: BlockHit::new(point, side.offset(), false),
+        });
+    }
+
+    /// `FilteringRenderer.tick`: the slot looked at, what the tip says of it, and nothing while
+    /// the player sneaks.
+    #[test]
+    fn a_filter_slot_looked_at_says_what_it_is() {
+        const PIPE: &str = "create:smart_fluid_pipe[face=wall,facing=south,waterlogged=false]";
+        looking(
+            "glue::interaction::filter_slots::tests::a_filter_slot_looked_at_says_what_it_is",
+            PIPE,
+            |c| {
+                let (slot, ..) = create_engine::fluids::smart_pipe_filter_slot(
+                    create_engine::steam::Face::Wall,
+                    Dir::South,
+                );
+                aim(c, PIPE, Dir::South, slot);
+                let seen = looked_at(c).unwrap();
+                assert_eq!(seen.tip, ["Fluid Filter", "Click with item to set"]);
+                assert!(!seen.filled);
+                assert_eq!(super::super::board::hovered_box(c).unwrap().1, seen.tip);
+                c.server.sneaking = true;
+                assert!(looked_at(c).is_none());
+                c.server.sneaking = false;
+                aim(c, PIPE, Dir::South, [0.5, 0.1, 1.0]);
+                assert!(looked_at(c).is_none());
+            },
+        );
+    }
+
+    /// `LinkRenderer.tick`: which frequency is looked at, sneaking too, though the tip then hides.
+    #[test]
+    fn a_links_slot_looked_at_says_which_it_is() {
+        const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+        looking(
+            "glue::interaction::filter_slots::tests::a_links_slot_looked_at_says_which_it_is",
+            LINK,
+            |c| {
+                use crate::glue::redstone::client::looked_at;
+                let key = ("minecraft:coal".to_owned(), String::new());
+                let told = create_engine::link::encode(&[(POS, Dir::Up, key)]);
+                let channel = create_engine::link::CHANNEL;
+                crate::glue::redstone::client::hear(channel, &told);
+                for (first, filled, tip) in [
+                    (true, true, ["Frequency #1", "Click with item to replace"]),
+                    (false, false, ["Frequency #2", "Click with item to set"]),
+                ] {
+                    aim(
+                        c,
+                        LINK,
+                        Dir::Up,
+                        create_engine::link::slot_offset(Dir::Up, first),
+                    );
+                    assert_eq!(looked_at(c).unwrap().filled, filled);
+                    assert_eq!(super::super::board::hovered_box(c).unwrap().1, tip);
+                }
+                c.server.sneaking = true;
+                assert!(looked_at(c).is_some());
+                assert!(super::super::board::hovered_box(c).is_none());
             },
         );
     }

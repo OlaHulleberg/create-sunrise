@@ -8,6 +8,7 @@
 //! (kind, value, speed and direction) that the mouse wheel changes (`ScrollInput`), their
 //! tooltips, the confirm button and the block's item; closing it sends the instructions.
 
+use super::addon_parts;
 use super::net;
 use super::persist;
 use super::server::ServerLevel;
@@ -17,7 +18,7 @@ use crate::glue::names::Named as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     BlockEntityRef, ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult,
-    PlayerRef, Registrar, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
+    ItemStack, PlayerRef, Registrar, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
     ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text, UseItemOnEvent,
 };
 use create_engine::Block;
@@ -186,6 +187,18 @@ pub fn written(dim: usize, pos: [i32; 3]) -> Compound {
     data
 }
 
+/// `BlockItem.getBlock() instanceof KineticBlock`: Create's, or another mod's block registered as
+/// a kinetic part or acting as one of Create's.
+fn kinetic_item(host: &dyn Host, stack: &ItemStack) -> bool {
+    let places = || {
+        let block = host.item_block(stack.item())?;
+        let name = block.name(host);
+        let acts_as = states::registered_alias(&name).is_some_and(create_engine::parts::is_kinetic);
+        Some(acts_as || addon_parts::is_registered_id(&name))
+    };
+    block_use::kinetic_item(&stack.item().name(host)) || places() == Some(true)
+}
+
 struct Gearshift;
 
 #[crate::platform::sunrise_part]
@@ -199,29 +212,30 @@ impl crate::platform::BlockPart for Gearshift {
     ) -> Option<InteractionResult> {
         let click = event.click;
         let face = create_engine::kinetics::Dir::from_offset(click.hit.face)?;
-        let kinetic = |item: &Option<String>| item.as_deref().is_some_and(block_use::kinetic_item);
         let host = match host {
             HostSide::Server(host) => host,
             HostSide::Client(host) => {
                 let held = click.stack.map(|s| s.item().name(&*host));
+                let kinetic = click.stack.is_some_and(|s| kinetic_item(&*host, s));
                 let own = crate::glue::client_state(&*host, event.state);
                 let shaft =
                     create_engine::place::Neighbours(&|_| own).has_shaft_towards(click.pos, face);
                 return block_use::sequencer(
                     crate::glue::items::wrench::engine_held(held.as_deref()),
-                    kinetic(&held),
+                    kinetic,
                     shaft,
                 )
                 .map(crate::glue::click_result);
             }
         };
         let held = click.stack.map(|s| s.item().name(&*host));
+        let kinetic = click.stack.is_some_and(|s| kinetic_item(&*host, s));
         let player = crate::glue::clicker(&*host, click)?;
         let dim = level_index(click.dimension.key().id())?;
         let shaft = with_world(|w| w.has_shaft_towards(dim, click.pos, face)) == Some(true);
         block_use::sequencer(
             crate::glue::items::wrench::engine_held(held.as_deref()),
-            kinetic(&held),
+            kinetic,
             shaft,
         )?;
         let dim = level_index(click.dimension.key().id())?;
@@ -659,5 +673,58 @@ pub fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {
         LATER.with_borrow_mut(|l| l.send = Some(open));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::kinetics::{register_forwarder, register_part};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    #[test]
+    fn another_mods_kinetic_block_in_hand_goes_on_like_creates() {
+        isolated_assembly(
+            "glue::sequencer::tests::another_mods_kinetic_block_in_hand_goes_on_like_creates",
+            || {
+                // The motor's item goes by another name than its block.
+                const ITEMS: [(&str, &str, bool); 4] = [
+                    ("test:motor", "test:motor_item", true),
+                    ("test:copper_shaft", "test:copper_shaft", true),
+                    ("test:cross", "test:cross", true),
+                    ("test:lamp", "test:lamp", false),
+                ];
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &ITEMS.map(|i| (i.0, 0)),
+                    &ITEMS.map(|i| i.1),
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        let mut kind = |id, block| r.block_entity_type(id).blocks(&[block]).build();
+                        let motors = kind("test:motors", "test:motor");
+                        let copper = kind("test:copper", "test:copper_shaft");
+                        for (block, ..) in ITEMS {
+                            r.block_key(block);
+                        }
+                        register_part(r, "test:motor", &motors, |_| None).unwrap();
+                        register_forwarder(r, "test:cross", |_| [true; 3]).unwrap();
+                        crate::api::blocks::acts_as(
+                            r,
+                            "test:copper_shaft",
+                            &copper,
+                            "create:shaft",
+                        )
+                        .unwrap();
+                    },
+                );
+                for (block, item, kinetic) in ITEMS {
+                    let key = crate::platform::__private::part_tests::block_key(block);
+                    let stack = s.stack(item, 1);
+                    s.block_items.push((key, stack.item()));
+                    assert_eq!(kinetic_item(&s, &stack), kinetic, "{item}");
+                }
+                let shaft = s.stack("create:shaft", 1);
+                assert!(kinetic_item(&s, &shaft));
+            },
+        );
     }
 }

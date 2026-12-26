@@ -922,55 +922,12 @@ fn stack_of(lv: &ServerLevel<'_>, id: &str) -> Option<ItemStack> {
 // ---------------------------------------------------------------------------------------------
 // Glue
 
-/// `SuperGlueEntity.isSideSticky` for the glue selection: the sides of a block already sticky.
-pub(super) fn sticky_sides(lv: &ServerLevel<'_>, p: [i32; 3]) -> u8 {
-    let Some((name, props)) = lv.name_props(p) else {
-        return 0;
-    };
-    let facing = || prop(&props, "facing").and_then(dir_of).map_or(0, Dir::bit);
-    match name.as_str() {
-        "minecraft:slime_block" | "minecraft:honey_block" => 0x3f,
-        "create:sticky_mechanical_piston"
-        | "create:sticker"
-        | "create:gantry_carriage"
-        | "create:mechanical_bearing"
-        | "create:windmill_bearing"
-        | "create:clockwork_bearing" => facing(),
-        "create:cart_assembler" => Dir::Up.bit(),
-        "create:linear_chassis" | "create:secondary_linear_chassis" => {
-            let (top, bottom) = match prop(&props, "axis").unwrap_or("y") {
-                "x" => (Dir::East, Dir::West),
-                "z" => (Dir::South, Dir::North),
-                _ => (Dir::Up, Dir::Down),
-            };
-            (if flag(&props, "sticky_top") {
-                top.bit()
-            } else {
-                0
-            }) | (if flag(&props, "sticky_bottom") {
-                bottom.bit()
-            } else {
-                0
-            })
-        }
-        _ => 0,
-    }
-}
-
 /// `/create_debug glue <from> <to>`: what `SuperGlueSelectionPacket` does once the player
 /// picked two corners with the glue item (its charges and reach aside).
 fn debug_glue(lv: &mut ServerLevel<'_>, from: [i32; 3], to: [i32; 3]) -> String {
-    let dim = lv.dim;
-    let placed = glue::place(from, to, |p| {
-        found(lv, p)
-            .filter(|f| f.necessary)
-            .map(|_| sticky_sides(lv, p))
-    });
-    match placed {
+    match super::superglue::between(lv, from, to) {
         Ok(g) => {
-            with_world(|w| w.dims[dim].glue.push(g));
-            let (cx, cz) = g.column();
-            mark_unsaved(dim, [cx, cz]);
+            super::superglue::add(lv, g);
             format!(
                 "glued {} {} {} to {} {} {}",
                 g.min[0], g.min[1], g.min[2], g.max[0], g.max[1], g.max[2]

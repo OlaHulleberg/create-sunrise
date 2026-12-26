@@ -11,6 +11,7 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::filter::Filter;
+use create_engine::filter_box::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 
@@ -89,6 +90,19 @@ pub fn drawn(block: Block, info: &StateInfo, flipped: bool) -> Vec<(Dir, [f64; 3
         out.push((side, s, y, x));
     }
     out
+}
+
+/// The slot a player looking at `face` sees (`ValueBoxTransform.transform`).
+pub(crate) fn pose_on(block: Block, info: &StateInfo, flipped: bool, face: Dir) -> Option<Pose> {
+    let all = drawn(block, info, flipped);
+    let (_, at, y, x) = all
+        .into_iter()
+        .find(|(side, ..)| block == Block::MechanicalSaw || *side == face)?;
+    Some(Pose {
+        at: at.map(|v| v as f32),
+        turn: [y, x, 0.0],
+        scale: 0.5,
+    })
 }
 
 /// The slot a click on `face` can reach. The saw's is not sided: any face reaches it.

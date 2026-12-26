@@ -564,6 +564,15 @@ pub(crate) fn not_supportive(f: &Found, facing: Dir) -> bool {
     f.unsupportive & facing.bit() != 0 || f.sail_facing.is_some_and(|d| facing.axis() == d.axis())
 }
 
+/// `SuperGlueEntity.isValidFace`: the faces of the block super glue holds on to, a `Dir::bit`
+/// each.
+pub fn glueable_faces(f: &Found) -> u8 {
+    Dir::ALL
+        .into_iter()
+        .filter(|d| attached_towards(f, *d) || f.necessary && !not_supportive(f, *d))
+        .fold(0, |acc, d| acc | d.bit())
+}
+
 /// `canStickTo` both ways, as vanilla pistons treat sticky blocks: slime and honey blocks stick
 /// to any block but each other, and to nothing a piston only pushes.
 pub(crate) fn sticks(a: &Found, b: &Found) -> bool {

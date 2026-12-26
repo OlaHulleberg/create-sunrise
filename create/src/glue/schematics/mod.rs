@@ -2870,7 +2870,7 @@ fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Stru
         };
         add_entity(&mut structure, &mut left, min, &kind, at, nbt)?;
     }
-    structure.clamp_glue_boxes(min, max, &super::contraptions::superglue::seen());
+    structure.clamp_glue_boxes(min, max, &super::contraptions::glue_client::seen());
     Some(structure)
 }
 

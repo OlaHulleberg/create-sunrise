@@ -129,6 +129,7 @@ pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::closed as container_closed;
 pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) use mounted_menu::tick_ended as container_tick_ended;
+pub(crate) mod glue_client;
 pub(crate) mod moving_seats;
 pub(crate) mod poles;
 pub(crate) mod recorded;
@@ -146,7 +147,7 @@ use super::world::with_world;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockClick, BlockState, BlockUpdateFlags, Compound, Flow, Host, HostBlockStates, ItemStack,
-    LeftClickBlockEvent, LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
+    LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
 use create_engine::Block;
 use create_engine::contraption::{Found, Part, Sticky};
@@ -470,6 +471,10 @@ impl Subsystem for Contraptions {
             rejoin::said(&*host, player, data);
             return true;
         }
+        if channel == superglue::CHANNEL {
+            let _ = superglue::removed(host, player, data);
+            return true;
+        }
         if channel != draw::CONTROLS_CHANNEL && channel != draw::CART_CHANNEL {
             return false;
         }
@@ -492,13 +497,16 @@ impl Subsystem for Contraptions {
         true
     }
 
-    /// The use key on contraption controls riding a moving structure (`ContraptionHandlerClient`
-    /// raycasts the structures the client draws).
+    /// The attack key on a glue area, and the use key on contraption controls riding a moving
+    /// structure (`ContraptionHandlerClient` raycasts the structures the client draws).
     fn interaction_key(
         &self,
         host: &mut dyn crate::platform::ClientHost,
         event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
+        if glue_client::attack_key(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         draw::use_key(host, event)
     }
 
@@ -538,15 +546,19 @@ impl Subsystem for Contraptions {
             contacts::leaves_seat(data);
             return true;
         }
+        if channel == superglue::EFFECT {
+            let _ = glue_client::effect(host, data);
+            return true;
+        }
         if channel != superglue::CHANNEL {
             return false;
         }
-        superglue::from_server(data);
+        glue_client::from_server(data);
         true
     }
 
     fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
-        superglue::client_tick(host);
+        glue_client::client_tick(host);
         chassis::client_tick(host);
         seated_view::tick(host);
     }
@@ -571,7 +583,7 @@ impl Subsystem for Contraptions {
     }
 
     fn client_reset(&self) {
-        superglue::client_reset();
+        glue_client::client_reset();
         chassis::client_reset();
         seated_view::client_reset();
     }
@@ -581,7 +593,7 @@ impl Subsystem for Contraptions {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
-        superglue::render(host, event);
+        glue_client::render(host, event);
         chassis::submit(host, event);
         draw::submit_carried_boards(host, event);
     }
@@ -591,7 +603,7 @@ impl Subsystem for Contraptions {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
-        superglue::prepare_render_buffers(host, event);
+        glue_client::prepare_render_buffers(host, event);
         chassis::prepare(event);
     }
 
@@ -604,12 +616,13 @@ impl Subsystem for Contraptions {
         superglue::right_click_block(&mut host, event)
     }
 
-    /// A left click with super glue in hand takes the glue off the block hit.
-    fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut LeftClickBlockEvent) -> Flow {
-        if superglue::left_click(host, event) {
-            return Flow::Cancel;
-        }
-        Flow::Continue
+    /// Super glue in the off hand glues the block put down.
+    fn entity_place(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::glue::subsystem::Placed,
+    ) -> Flow {
+        superglue::entity_place(host, event)
     }
 
     fn register_commands(
@@ -2029,6 +2042,39 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str, state: BlockStat
     .unwrap_or(0)
 }
 
+/// `SuperGlueEntity.isSideSticky` for the block `name` with `props`: its sides already
+/// sticky, a `Dir::bit` each.
+fn sticky_sides(name: &str, props: &[(String, String)]) -> u8 {
+    let facing = || prop(props, "facing").and_then(dir_of).map_or(0, Dir::bit);
+    match name {
+        "minecraft:slime_block" | "minecraft:honey_block" => 0x3f,
+        "create:sticky_mechanical_piston"
+        | "create:sticker"
+        | "create:gantry_carriage"
+        | "create:mechanical_bearing"
+        | "create:windmill_bearing"
+        | "create:clockwork_bearing" => facing(),
+        "create:cart_assembler" => Dir::Up.bit(),
+        "create:linear_chassis" | "create:secondary_linear_chassis" => {
+            let (top, bottom) = match prop(props, "axis").unwrap_or("y") {
+                "x" => (Dir::East, Dir::West),
+                "z" => (Dir::South, Dir::North),
+                _ => (Dir::Up, Dir::Down),
+            };
+            (if flag(props, "sticky_top") {
+                top.bit()
+            } else {
+                0
+            }) | (if flag(props, "sticky_bottom") {
+                bottom.bit()
+            } else {
+                0
+            })
+        }
+        _ => 0,
+    }
+}
+
 /// A block state turned `quarter`° about `axis` (`StructureTransform.apply`): its `facing` or
 /// `axis` turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times; a
 /// belt by `BeltBlock.transform`, what hangs on a face by
@@ -2244,6 +2290,8 @@ mod carried_parts_tests;
 mod carried_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod glue_tests;
 #[cfg(test)]
 mod hinge_tests;
 #[cfg(test)]
