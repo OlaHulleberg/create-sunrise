@@ -1338,7 +1338,7 @@ pub fn draw_moving(
     let view = frame.view;
     let o = facing.offset().map(f64::from);
     // Where it acts in the structure, from the anchor's corner.
-    let point = [0, 1, 2].map(|i| f64::from(local[i]) + 0.5 + o[i] * kind.reach());
+    let point = [0, 1, 2].map(|i| f64::from(local[i]) + 0.5 + o[i] * kind.reach(facing));
     // `relativeMotion` (in the structure's own frame) and the point in the world, from the
     // anchor's corner; the way it faces in the world.
     let (relative, world, world_facing) = match frame.motion {

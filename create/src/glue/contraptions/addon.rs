@@ -19,8 +19,9 @@ pub(crate) struct Entry {
     pub interaction: Option<InteractionFn>,
     pub attached: Option<AttachmentFn>,
     pub seat: bool,
-    pub storage: bool,
+    pub storage: Option<create_engine::mounted_menu::Storage>,
     pub door: bool,
+    pub always_on: bool,
     /// Its items stay the addon's own while it rides ([`super::mounted_items`]).
     pub items: Option<MountedItemsFn>,
 }
@@ -217,24 +218,45 @@ fn context(lv: &ServerLevel<'_>, key: [i32; 3], actor: &Actor) -> Option<Movemen
     let Kind::Addon { state } = actor.kind else {
         return None;
     };
-    let state = super::unnum(state)?;
-    let block = state.block().name(&*lv.host);
+    let query = context_in(lv, key, actor, super::unnum(state)?)?;
+    let block = query.state.block().name(&*lv.host);
     Some(Movement {
         callback: entry(&block).movement?,
         block,
-        query: MovementContext {
-            level: lv.level,
-            state,
-            local: actor.local,
-            position: actor.position?,
-            motion: actor.motion,
-            relative_motion: actor.relative_motion,
-            contraption: super::actors::contraption_id(lv.dim, key),
-            dim: lv.dim,
-            key,
-            stall: Cell::new(actor.stall),
-            data: RefCell::new(super::actors::actor_data(lv.dim, key, actor.local)),
-        },
+        query,
+    })
+}
+
+/// `actor`'s context as it is now, for an addon's callback about one of Create's own actors.
+pub(super) fn context_of(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    actor: &Actor,
+) -> Option<MovementContext> {
+    let state = super::actors::riding_block(lv.dim, key, actor.local)?;
+    context_in(lv, key, actor, state)
+}
+
+fn context_in(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    actor: &Actor,
+    state: BlockState,
+) -> Option<MovementContext> {
+    Some(MovementContext {
+        level: lv.level,
+        state,
+        local: actor.local,
+        position: actor.position?,
+        motion: actor.motion,
+        relative_motion: actor.relative_motion,
+        contraption: super::actors::contraption_id(lv.dim, key),
+        dim: lv.dim,
+        key,
+        stall: Cell::new(actor.stall),
+        data: RefCell::new(super::actors::actor_data(lv.dim, key, actor.local)),
+        turns: actor.turns,
+        dispensing: RefCell::default(),
     })
 }
 
@@ -290,7 +312,7 @@ mod tests {
     use crate::glue::contraptions::{actors, found, moving_seats, num, unnum};
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
-    use crate::platform::{Compound, Registrar, Tag};
+    use crate::platform::{Compound, ItemStack, Registrar, Tag};
 
     const BLOCK: &str = "example:bench";
     const STATE: &str = "example:bench[facing=east]";
@@ -413,6 +435,128 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// An addon's block does what a funnel and a dropper do on a structure.
+    #[test]
+    fn an_addon_s_actor_reaches_the_storage_and_dispenses() {
+        const NAME: &str =
+            "glue::contraptions::addon::tests::an_addon_s_actor_reaches_the_storage_and_dispenses";
+        isolated_assembly(NAME, || {
+            const THROWER: &str = "example:thrower[facing=east]";
+            const ID: &str = "example:thrower";
+            let (mut s, world) = TestServer::with_extra_states(&[], &[(THROWER, 0)], |r| {
+                r.block_key(ID);
+                api::register_dispenser_storage(r, ID).unwrap();
+                api::register_always_active(r, ID).unwrap();
+                api::register_movement_behaviour(r, ID, |host, actor, event| {
+                    let MovementEvent::VisitNewPosition(cell) = event else {
+                        return;
+                    };
+                    assert_eq!(actor.items(host).len(), 1, "its own slots are not shared");
+                    let none = actor.extract_item(host, 9, true, &mut |_| true);
+                    assert_eq!(none, None, "there are 5 only");
+                    let taken = actor.extract_item(host, 2, true, &mut |_| true).unwrap();
+                    assert_eq!(taken.count(), 2);
+                    assert_eq!(actor.insert_item(host, taken), None);
+                    let mine = actor.own_items().unwrap()[1].clone().unwrap();
+                    let left = actor.dispense(host, mine, cell);
+                    assert!(actor.set_own_item(1, left));
+                    assert!(!actor.set_own_item(9, None), "no such slot");
+                })
+                .unwrap();
+            });
+            let state = s.state(THROWER);
+            let diamonds = |s: &TestServer, n| Some(s.stack("minecraft:diamond", n));
+            let mut own = vec![None; 9];
+            own[1] = diamonds(&s, 3);
+            let own = actors::Stored {
+                slots: own,
+                internal: true,
+            };
+            let chest = vec![diamonds(&s, 5), None].into();
+            with_test_world(world, || {
+                actors::set_carried_storage(0, KEY, vec![([0; 3], own), ([0, 1, 0], chest)]);
+                let blocks = [([0; 3], num(state))];
+                let mut carried = actors::structure_actors(&*s.level().host, &blocks, unnum);
+                assert!(!carried.actors[0].controllable());
+                for x in [5.0, 6.0] {
+                    actors::tick_actors(&mut s.level(), KEY, &mut carried, [x, 64.0, 5.0]);
+                }
+                let now = actors::carried_storage(0, KEY).unwrap();
+                assert_eq!(now[0].1[1], diamonds(&s, 2));
+                assert_eq!(now[1].1[0], diamonds(&s, 5));
+                assert_eq!(s.dropped_stacks, [s.stack("minecraft:diamond", 1)]);
+                assert!(s.dropped_motions[0][0] > 0.0, "thrown the way it points");
+            });
+        });
+    }
+
+    /// The behaviours registered for two items call each other through the actor: each runs once,
+    /// and the item is thrown out as any other then.
+    #[test]
+    fn a_registered_dispense_behaviour_is_not_called_from_within_itself() {
+        const NAME: &str = "glue::contraptions::addon::tests::a_registered_dispense_behaviour_is_not_called_from_within_itself";
+        isolated_assembly(NAME, || {
+            const THROWER: &str = "example:thrower[facing=east]";
+            const ID: &str = "example:thrower";
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(THROWER, 0)],
+                &["example:one", "example:two"],
+                |r| {
+                    r.block_key(ID);
+                    api::register_dispenser_storage(r, ID).unwrap();
+                    api::register_mounted_dispense(r, "example:one", |host, actor, stack, cell| {
+                        EVENTS.with_borrow_mut(|e| e.push(MovementEvent::StartMoving));
+                        let two = host
+                            .item_key(&crate::platform::Identifier::parse("example:two").ok()?)?;
+                        actor.dispense(host, ItemStack::new(two, 1)?, cell);
+                        actor.dispense(host, stack, cell)
+                    })
+                    .unwrap();
+                    api::register_mounted_dispense(r, "example:two", |host, actor, stack, cell| {
+                        EVENTS.with_borrow_mut(|e| e.push(MovementEvent::StopMoving));
+                        let one = host
+                            .item_key(&crate::platform::Identifier::parse("example:one").ok()?)?;
+                        actor.dispense(host, ItemStack::new(one, 1)?, cell);
+                        actor.dispense(host, stack, cell)
+                    })
+                    .unwrap();
+                    api::register_movement_behaviour(r, ID, |host, actor, event| {
+                        if let MovementEvent::VisitNewPosition(cell) = event {
+                            let mine = actor.own_items().unwrap()[0].clone().unwrap();
+                            let left = actor.dispense(host, mine, cell);
+                            assert!(actor.set_own_item(0, left));
+                        }
+                    })
+                    .unwrap();
+                },
+            );
+            let mut own = vec![None; 9];
+            own[0] = Some(s.stack("example:one", 3));
+            let own = actors::Stored {
+                slots: own,
+                internal: true,
+            };
+            let state = s.state(THROWER);
+            with_test_world(world, || {
+                actors::set_carried_storage(0, KEY, vec![([0; 3], own)]);
+                let blocks = [([0; 3], num(state))];
+                let mut carried = actors::structure_actors(&*s.level().host, &blocks, unnum);
+                for x in [5.0, 6.0] {
+                    actors::tick_actors(&mut s.level(), KEY, &mut carried, [x, 64.0, 5.0]);
+                }
+                let now = actors::carried_storage(0, KEY).unwrap();
+                assert_eq!(now[0].1[0], Some(s.stack("example:one", 2)));
+                EVENTS.with_borrow(|e| {
+                    assert_eq!(*e, [MovementEvent::StartMoving, MovementEvent::StopMoving]);
+                });
+                let thrown: Vec<_> = ["one", "two", "one"]
+                    .map(|n| s.stack(&format!("example:{n}"), 1))
+                    .into();
+                assert_eq!(s.dropped_stacks, thrown);
+            });
+        });
     }
 
     #[test]

@@ -66,6 +66,16 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
     get the data.
   - `block_data(host)` is the block entity data the block was taken with.
   - `collect_or_drop(host, stack)` puts items into the structure's storage and drops the rest.
+  - `items(host)`, `extract_item(host, amount, exact, test)` and `insert_item(host, stack)` are the
+    structure's shared storage (`contraption.getStorage().getAllItems()`), as Create's funnels
+    and deployers use it, [another addon's items](#items-the-addon-keeps-itself) after its own.
+    `own_items()` and `set_own_item(slot, stack)` are the slots of the
+    actor's own block (`getItemStorage`).
+  - `dispense(host, stack, cell)` fires one of a stack as a dispenser on a structure does,
+    `dispense_default` throws one out as a dropper does, and `put_back` stores what an item
+    turned into. See [Dispensers](#dispensers).
+  - `turned(vector)` turns a direction as the structure is turned, and `set_block_data(data)`
+    sets the block entity data the block lands with.
   - `fluids(host)` and `drain_fluid(host, &fluid)` read and drain the structure's tanks, those
     with a storage kind of their own left out.
   - `contraption` tells structures apart (an `Eq` and `Hash` id, for the running game only).
@@ -74,7 +84,8 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   `StopMoving` (Create only cancels its stall there). Do not rely on a final callback on
   unload. The controls match the block's own item, not necessarily its block id.
   `controlled` accepts an **item** id as a filter; an itemless block responds only to
-  unfiltered controls. An `acts_as` block with a Create actor keeps that actor.
+  unfiltered controls. `register_always_active` keeps controls of any kind from turning the
+  block off, as with a blaze burner. An `acts_as` block with a Create actor keeps that actor.
 - `use_panel(&mut dyn ServerHost, &MovingInteraction) -> bool` receives level, player,
   hand, local offset and state after server reach and spectator checks. True consumes
   the click and swings the hand; false allows normal handling, including storage.
@@ -88,7 +99,8 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
 - `register_sliding_door` is Java's `SlidingDoorMovementBehaviour` on a door block of your own
   (with `facing` and `open`): trains at a station and elevators at a floor open it as the
   station's or floor's door control says, and close it as they leave. It changes the state only;
-  the slide is drawn by your block entity renderer or not at all.
+  the slide is drawn by your block entity renderer or not at all. On any other structure an open
+  one shuts as the structure starts moving, with an open door in the world right in front of it.
 - Attachment predicates get the state properties and direction **toward the support**.
   They add faces to the existing rules, not permission to move an immovable block.
 - Seats use Create's moving passenger and landing rules. This does not install a
@@ -120,7 +132,9 @@ fn open_channel(block: &MountedItems<'_>) -> Option<Box<dyn ResourceHandler<Item
   goes back to the block entity when it lands. `MountedItems` gives `open` the block id and
   that data; `None` means the block shares nothing now.
 - Create opens the handler each time it uses the structure's shared inventory: actors that
-  collect or use items, portable storage interfaces, a train's item conditions and its mail at
+  collect or use items, funnels, droppers and dispensers (to top up their last item and for what
+  one turned into), an addon actor's `items`, `extract_item`, `insert_item`, `collect_or_drop`
+  and `put_back`, portable storage interfaces, a train's item conditions and its mail at
   a station, and a furnace cart's coal. Nothing is copied, so two carried chests on one channel
   and one that stands show the same items.
 - The handler's writes must join the transaction they are given, as any `ITEMS` handler's do.
@@ -140,6 +154,29 @@ fn open_channel(block: &MountedItems<'_>) -> Option<Box<dyn ResourceHandler<Item
   storage interface, so keep `open` cheap.
 - Don't put items into the same structure's own storage from inside the handler: a train's and a
   cart's cargo is out of it while Create works on it, and what you add is lost.
+
+## Dispensers
+
+`register_mounted_dispense(r, item, callback)` is `MountedDispenseBehavior.REGISTRY`: what a
+dispenser on a moving structure does with an item of yours. The callback gets the host, the
+dispenser's `MovementContext`, the stack and the cell reached, and returns what is left of the
+stack. An item without one is thrown out, its behaviour in a standing dispenser unused, as the
+mod API can't run that without the dispenser.
+
+A dispenser block of your own registers its slots with `register_dispenser_storage` (no other
+actor, portable interface or fuel reaches them) and fires from a movement behaviour. This one
+throws out one of its first stack in each block it comes to:
+
+```rust
+moving::register_dispenser_storage(r, "example:thrower").unwrap();
+moving::register_movement_behaviour(r, "example:thrower", |host, actor, event| {
+    let MovementEvent::VisitNewPosition(cell) = event else { return };
+    let slots = actor.own_items().unwrap_or_default();
+    let Some(slot) = slots.iter().position(Option::is_some) else { return };
+    let left = actor.dispense(host, slots[slot].clone().unwrap(), cell);
+    actor.set_own_item(slot, left);
+}).unwrap();
+```
 
 ## Mounted fluids and portable fluid interfaces
 
@@ -202,11 +239,12 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   shift-key read, `ItemStack` components); the item is not consumed or changed.
 - `actors(host, contraption)` lists the structure's actors in the structure's order, each
   with its `local` offset and block `state`: drills, saws, harvesters, ploughs, rollers,
-  deployers, redstone contacts, portable storage and fluid interfaces, lit campfires, bells, and
-  addon blocks that act as one of these or are registered with `register_movement_behaviour`. This is
-  shorter than Java's `Contraption.getActors`, which also has, among others, seats,
-  contraption and train controls, funnels, sliding doors, dispensers, droppers, basins,
-  blaze burners, fluid tanks, stabilized bearings and unlit campfires. It works on anchored structures (pistons, bearings, gantries,
+  deployers, redstone contacts, portable storage and fluid interfaces, lit campfires, bells,
+  dispensers, droppers, funnels, basins, blaze burners, sliding doors (not on elevators and
+  trains), and addon blocks that act as one of these or are registered with
+  `register_movement_behaviour`. This is shorter than Java's `Contraption.getActors`, which also
+  has, among others, seats, contraption and train controls, fluid tanks, stabilized bearings and
+  unlit campfires. It works on anchored structures (pistons, bearings, gantries,
   pulleys, elevators, clocks...), carts and train carriages alike. `actors` returns `None`
   when the structure is gone, outside the callback that handed out the reference, or inside
   one of Create's own writes.
@@ -239,4 +277,4 @@ the same in Java through `AbstractContraptionEntity` and `MovementContext` does.
 This is a server behaviour subset, not a virtual level, custom rendering or mounted kinetic
 networks. Of Java's `MovementBehaviour`, `mustTickWhileDisabled`, `onSpeedChanged` (compare
 `motion` between ticks), `canBeDisabledVia` other than the block's own item, an active area that
-changes on the way and an actor's own `blockEntityData` writes are not here.
+changes on the way are not here.

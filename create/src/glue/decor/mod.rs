@@ -37,7 +37,7 @@ pub(crate) use clicks::picked_clipboard;
 #[cfg(test)]
 pub(crate) use clicks::predict_item_on;
 pub(crate) mod cloth;
-mod copper;
+pub(crate) mod copper;
 mod crates;
 pub(crate) mod doors;
 mod girders;

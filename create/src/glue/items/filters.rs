@@ -474,20 +474,13 @@ fn colors_of(host: &dyn Host, stack: &ItemStack, id: &str) -> Vec<String> {
     out
 }
 
-/// `ShulkerLevels.canApply`'s count for a shulker box: none for another item or one with a loot
-/// table, else its container's slots (`getSlots`, to its last stack), `i32::MAX` for 27 full
-/// stacks.
-fn shulker_level(host: &dyn Host, stack: &ItemStack, id: &str) -> Option<i32> {
-    if !id.ends_with("shulker_box") {
-        return None;
-    }
-    if component(host, stack, "minecraft:container_loot").is_some() {
-        return None;
-    }
+/// The filled slots of the box `stack` (`minecraft:container`), each with its stack; None for one
+/// that can't be read.
+pub(crate) fn box_slots(host: &dyn Host, stack: &ItemStack) -> Vec<(i32, Option<ItemStack>)> {
     let Some(Tag::List(slots)) = component(host, stack, "minecraft:container") else {
-        return Some(0);
+        return Vec::new();
     };
-    let mut filled: Vec<(i32, Option<ItemStack>)> = Vec::new();
+    let mut filled = Vec::new();
     for t in slots {
         let Tag::Compound(c) = t else { continue };
         let slot = match c.get(&"slot".into()) {
@@ -501,6 +494,20 @@ fn shulker_level(host: &dyn Host, stack: &ItemStack, id: &str) -> Option<i32> {
         };
         filled.push((slot, item));
     }
+    filled
+}
+
+/// `ShulkerLevels.canApply`'s count for a shulker box: none for another item or one with a loot
+/// table, else its container's slots (`getSlots`, to its last stack), `i32::MAX` for 27 full
+/// stacks.
+fn shulker_level(host: &dyn Host, stack: &ItemStack, id: &str) -> Option<i32> {
+    if !id.ends_with("shulker_box") {
+        return None;
+    }
+    if component(host, stack, "minecraft:container_loot").is_some() {
+        return None;
+    }
+    let filled = box_slots(host, stack);
     let size = filled.iter().map(|(s, _)| s + 1).max().unwrap_or(0);
     if size < 27 {
         return Some(size);

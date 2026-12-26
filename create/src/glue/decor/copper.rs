@@ -38,6 +38,12 @@ fn as_block(host: &dyn Host, state: BlockState, to: Block) -> Option<BlockState>
     super::state_with(host, to, &props)
 }
 
+/// `state` of one of Create's copper blocks waxed (`HoneycombItem.getWaxed`).
+pub(crate) fn waxed(host: &dyn Host, state: BlockState) -> Option<BlockState> {
+    let block = create_block(host, state)?;
+    as_block(host, state, decor::copper_waxed(block)?)
+}
+
 /// `state` as block `to` with its properties, read off the level.
 fn as_block_on(level: &dyn LevelHost, state: BlockState, to: Block) -> Option<BlockState> {
     let text = level.state_string(state)?;

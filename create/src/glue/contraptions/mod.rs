@@ -115,6 +115,7 @@ mod blast;
 pub(crate) mod carried;
 pub(crate) mod chassis;
 pub mod controller;
+pub(crate) mod dispensing;
 pub mod draw;
 pub mod footing;
 pub(crate) mod hinge;
@@ -142,6 +143,7 @@ pub mod seats;
 pub(crate) mod stand_in;
 mod stickers;
 pub(crate) mod superglue;
+mod working;
 
 use super::server::ServerLevel;
 use super::states;

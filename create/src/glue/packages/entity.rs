@@ -536,46 +536,52 @@ fn egg(host: &dyn Host, stack: &ItemStack) -> Option<Egg> {
     })
 }
 
-/// `EntityType.spawn(level, stack, ..., SPAWN_EGG)` of a spawn egg let out of a box, at the bottom
-/// middle of `pos`: one of the stack becomes the mob, named as the stack is
-/// (`appendCustomNameConfig`) and given its data (`updateCustomEntityTag`). What is left of the
-/// stack.
+/// Whether `stack` is a spawn egg.
+pub(crate) fn is_egg(host: &dyn Host, stack: &ItemStack) -> bool {
+    egg(host, stack).is_some()
+}
+
+/// `EntityType.spawn(level, stack, ..., reason)`: the mob of the spawn egg `stack` at the bottom
+/// middle of `pos`, named as the stack is (`appendCustomNameConfig`) and given its data
+/// (`updateCustomEntityTag`).
+pub(crate) fn spawn_from_egg(
+    host: &mut dyn ServerHost,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+    reason: crate::platform::SpawnReason,
+    stack: &ItemStack,
+) -> Option<EntityRef> {
+    let egg = egg(&*host, stack)?;
+    let at = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1]),
+        f64::from(pos[2]) + 0.5,
+    ];
+    let mob = level.spawn_mob(host, &egg.kind, at, reason)?;
+    if let Some(name) = egg.name.and_then(|t| host.text_from_nbt(&t).ok().flatten()) {
+        let _ = mob.set_custom_name(host, Some(name));
+    }
+    if let Some(mut data) = egg.data {
+        data.remove(&"id".into());
+        data.remove(&"UUID".into());
+        if !data.is_empty() {
+            mob.merge_nbt(host, data);
+        }
+    }
+    Some(mob)
+}
+
+/// A spawn egg let out of a box makes its mob; any other stack stays. What is left of the stack.
 fn hatch(
     host: &mut dyn ServerHost,
     level: crate::platform::LevelRef,
     pos: [i32; 3],
     stack: ItemStack,
 ) -> Option<ItemStack> {
-    let Some(egg) = egg(&*host, &stack) else {
-        return Some(stack);
-    };
-    let at = [
-        f64::from(pos[0]) + 0.5,
-        f64::from(pos[1]),
-        f64::from(pos[2]) + 0.5,
-    ];
-    let mob = level.spawn_mob(
-        host,
-        &egg.kind,
-        at,
-        crate::platform::SpawnReason::SpawnItemUse,
-    );
-    if let Some(mob) = mob {
-        if let Some(name) = egg.name.and_then(|t| host.text_from_nbt(&t).ok().flatten()) {
-            let _ = mob.set_custom_name(host, Some(name));
-        }
-        if let Some(mut data) = egg.data {
-            data.remove(&"id".into());
-            data.remove(&"UUID".into());
-            if !data.is_empty() {
-                mob.merge_nbt(host, data);
-            }
-        }
-    }
-    if mob.is_some() {
-        stack.shrink(1)
-    } else {
-        Some(stack)
+    let reason = crate::platform::SpawnReason::SpawnItemUse;
+    match spawn_from_egg(host, level, pos, reason, &stack) {
+        Some(_) => stack.shrink(1),
+        None => Some(stack),
     }
 }
 
