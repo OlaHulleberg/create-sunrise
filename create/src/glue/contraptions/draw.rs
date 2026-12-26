@@ -11,6 +11,7 @@ use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::actor_draw::{self, Frame, Motion};
 use super::{stand_in, state_text};
+use crate::glue::addon_calls::Role;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
@@ -550,6 +551,8 @@ pub(crate) struct Drawn {
     own: Option<(Axis, f32)>,
     /// Its other parts at rest: each one's model, axis, angle and block.
     parts: Vec<(Model, Axis, f32, BlockState)>,
+    /// Another mod's drawing of it (`register_movement_renderer`), and the block's name.
+    render: Option<(super::addon::Renderer, String)>,
 }
 
 impl Drawn {
@@ -568,6 +571,7 @@ impl Drawn {
             create,
             own: None,
             parts: Vec::new(),
+            render: None,
         };
         let Some((block, info)) = create else {
             return drawn;
@@ -589,6 +593,16 @@ impl Drawn {
             }
         }
         drawn
+    }
+
+    /// Whether another mod draws it as it moves.
+    pub(crate) fn renders(&self) -> bool {
+        self.render.is_some()
+    }
+
+    /// Whether it is drawn by its mod alone, though it acts as one of Create's.
+    fn own_alone(&self) -> bool {
+        self.renders() && states::keeps_renderer(self.state)
     }
 }
 
@@ -632,8 +646,9 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             }
             let text = t.to_string_lossy();
             let state = host.block_state_id(&text)?;
-            let (_, props) = states::split(&text);
+            let (name, props) = states::split(&text);
             let create = super::super::client_state(host, state);
+            let render = super::addon::entry(name).render;
             let entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(at_rest(e)),
                 _ => create
@@ -641,7 +656,9 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
                     .then(Compound::new),
             };
             let at = o.map(|v| v as f32);
-            Some(Drawn::new(host, at, state, entity, create, &props))
+            let mut drawn = Drawn::new(host, at, state, entity, create, &props);
+            drawn.render = render.map(|r| (r, name.to_owned()));
+            Some(drawn)
         })
         .collect()
 }
@@ -1195,7 +1212,14 @@ pub(crate) fn draw_blocks(
         draw.translate(b.at);
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
-        if let (Some((block, _)), Some(entity)) = (b.create, &b.entity)
+        // A block another mod draws as it moves: without Create's parts where it keeps its own
+        // renderer, without its block entity's where it says so.
+        let create = b.create.filter(|_| !b.own_alone());
+        let entity = b
+            .entity
+            .as_ref()
+            .filter(|_| b.render.as_ref().is_none_or(|(r, _)| r.block_entity));
+        if let (Some((block, _)), Some(entity)) = (create, entity)
             && block != create_engine::Block::DisplayBoard
         {
             animated |= draw_carried(host, draw, key, blocks, b, block, entity);
@@ -1211,7 +1235,7 @@ pub(crate) fn draw_blocks(
                 draw.block(b.state);
             }
         }
-        if let Some((block, info)) = b.create {
+        if let Some((block, info)) = create {
             let actor = actors.filter(|f| f.draws(block));
             draw_parts(draw, b, block, actor.is_some());
             match actor {
@@ -1232,17 +1256,68 @@ pub(crate) fn draw_blocks(
                 }
                 None => {}
             }
-        } else if let Some(entity) = &b.entity {
-            draw_block_entity(draw, b.state, entity);
+        } else if b.create.is_none() {
+            if let Some(entity) = entity {
+                draw_block_entity(draw, b.state, entity);
+            }
+        } else if let Some(entity) = own_entity(host, b) {
+            draw_block_entity(draw, b.state, &entity);
+        }
+        if let Some((renderer, name)) = &b.render {
+            draw_addon(host, draw, actors, b, renderer.render, name);
+            relight(draw);
+            animated = true;
         }
         // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
-        if let Some((Block::BlazeBurner, info)) = b.create {
+        if let Some((Block::BlazeBurner, info)) = create {
             animated |= draw_burner(host, draw, actors, blocks, b, &info);
         }
         draw.pop();
     }
     draw.set_light(own);
     animated
+}
+
+/// The block entity data of a block drawn by its mod alone ([`Drawn::own_alone`]), under its own
+/// type as [`draw_block_entity`] finds its renderer by (a Create block's rides without); none
+/// where its movement renderer leaves the block entity's out.
+fn own_entity(host: &dyn Host, b: &Drawn) -> Option<Compound> {
+    use crate::glue::names::Named as _;
+    b.render.as_ref().filter(|(r, _)| r.block_entity)?;
+    let kind = states::alias_kind(b.state)?.name(host);
+    let mut data = b.entity.clone().unwrap_or_default();
+    data.insert("id".into(), Tag::String(kind.as_str().into()));
+    Some(data)
+}
+
+/// `MovementBehaviour.renderInContraption` of another mod's block `name`.
+fn draw_addon(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    frame: Option<&Frame<'_>>,
+    b: &Drawn,
+    render: crate::api::contraptions::render::MovementRenderFn,
+    name: &str,
+) {
+    let local = b.at.map(|v| v.round() as i32);
+    let now = draw.game_time() as f64 + f64::from(draw.partial());
+    let doing = frame.map(|f| f.addon(local)).unwrap_or_default();
+    let query = crate::api::contraptions::render::MovingRender {
+        state: b.state,
+        local,
+        data: b.entity.as_ref(),
+        time: frame.map_or(now, |f| f.now),
+        motion: doing.motion,
+        animation_speed: doing.animation_speed,
+        disabled: doing.disabled,
+        stalled: doing.stalled,
+    };
+    let mut inner = Unkept(draw, false, 0);
+    let done = Role::MovementRenderer.call(name, "render", || render(host, &mut inner, &query));
+    drop(inner);
+    if done.is_none() {
+        draw.unlit(false);
+    }
 }
 
 /// Whether `b` is a burner holding a blaze, which moves in each frame.
@@ -1403,7 +1478,7 @@ fn draw_carried(
     let pos = carried_pos(anchor, b);
     let name = format!("create:{}", block.name());
     let data = crate::platform::DetachedBlockEntityData::new(&name, nbt);
-    let mut inner = Unkept(draw, false);
+    let mut inner = Unkept(draw, false, 0);
     let block_at = |p: [i32; 3]| {
         let at = p.map(|v| v as f32);
         blocks.iter().find(|b| b.at == at).map(|b| b.state)
@@ -1469,11 +1544,15 @@ const CARRIED_UP: i32 = 1 << 20;
 /// part a block entity turns (`spin`) is drawn at its phase, still: the structure's own turn is
 /// the draw's spin, which a spin inside it would replace (and a riding block entity's kinetic
 /// parts stand still, as its speed is not carried).
-struct Unkept<'a>(&'a mut dyn BlockEntityDrawContext, bool);
+///
+/// Holds whether a spin's pose is pushed and how many of the caller's own are. Those left are
+/// popped with it, as after a panic, and a pop without a push does nothing: what is drawn next
+/// starts where it would have.
+struct Unkept<'a>(&'a mut dyn BlockEntityDrawContext, bool, usize);
 
 impl Drop for Unkept<'_> {
     fn drop(&mut self) {
-        if self.1 {
+        for _ in 0..self.2 + usize::from(self.1) {
             self.0.pop();
         }
     }
@@ -1482,9 +1561,13 @@ impl Drop for Unkept<'_> {
 impl BlockEntityDrawContext for Unkept<'_> {
     fn push(&mut self) {
         self.0.push();
+        self.2 += 1;
     }
     fn pop(&mut self) {
-        self.0.pop();
+        if let Some(left) = self.2.checked_sub(1) {
+            self.0.pop();
+            self.2 = left;
+        }
     }
     fn translate(&mut self, by: [f32; 3]) {
         self.0.translate(by);
@@ -2156,8 +2239,9 @@ fn submit(
         }
         shown.view = actor_draw::view(data);
         let view = shown.view.clone().or_else(|| {
-            let burns = shape_blocks(&shown.shape).into_iter().any(blaze);
-            burns.then(actor_draw::View::default)
+            let mut blocks = shape_blocks(&shown.shape).into_iter();
+            let alive = blocks.any(|b| blaze(b) || b.renders());
+            alive.then(actor_draw::View::default)
         });
         match &shown.shape {
             Shape::Turn {
@@ -4223,6 +4307,12 @@ mod carried_draw_tests {
                                 heading: [1, 0],
                             },
                             per_tick: [0.5, 0.0, 0.0],
+                            step: [0.0, 0.5].map(|x| create_engine::train_controls::Frame {
+                                pivot: [x, 0.0, 0.0],
+                                yaw: 0.0,
+                                pitch: 0.0,
+                                heading: [1, 0],
+                            }),
                             backwards: false,
                             drive: None,
                             scheduled: true,
@@ -4241,6 +4331,275 @@ mod carried_draw_tests {
                     // The two blocks, the head, its goggles and hat, and two rods.
                     assert_eq!(other, 7);
                     assert!(lines.contains(&ahead), "{lines:?}");
+                });
+            },
+        );
+    }
+
+    /// `MovementBehaviour.renderInContraption` of another mod's block: over its model, told its
+    /// place, data and motion, from its own corner whatever the callback leaves pushed or turned;
+    /// its block entity's renderer too unless `disableBlockEntityRendering`. One that panics is
+    /// dropped and what comes after it is drawn where it would have been.
+    #[test]
+    fn another_mod_s_block_draws_itself_as_it_moves() {
+        use crate::api::contraptions::render::{MovingRender, register_movement_renderer};
+        use std::cell::RefCell;
+        type Seen = ([i32; 3], Option<Compound>, f64, [f64; 3], f32, bool, bool);
+        thread_local! {
+            static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+        }
+        fn render(_: &dyn ClientHost, d: &mut dyn BlockEntityDrawContext, q: &MovingRender<'_>) {
+            SEEN.with_borrow_mut(|s| {
+                s.push((
+                    q.local,
+                    q.data.cloned(),
+                    q.time,
+                    q.motion,
+                    q.animation_speed,
+                    q.disabled,
+                    q.stalled,
+                ));
+            });
+            // One pop too many, then a push and a spin left.
+            d.pop();
+            d.push();
+            d.spin([0.0, 1.0, 0.0], [0.5; 3], 9.0, 30.0);
+            d.translate([0.25; 3]);
+        }
+        fn bad(_: &dyn ClientHost, d: &mut dyn BlockEntityDrawContext, _: &MovingRender<'_>) {
+            d.push();
+            d.unlit(true);
+            d.push();
+            panic!("the addon's own mistake");
+        }
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::another_mod_s_block_draws_itself_as_it_moves",
+            || {
+                let names = ["test:fan", "test:lamp", "test:bad"];
+                let extra = names.map(|n| (n, 0));
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    for block in ["test:fan", "test:lamp", "test:bad"] {
+                        r.block_key(block);
+                    }
+                    register_movement_renderer(r, "test:fan", render, true).unwrap();
+                    register_movement_renderer(r, "test:lamp", render, false).unwrap();
+                    register_movement_renderer(r, "test:bad", bad, false).unwrap();
+                    assert!(register_movement_renderer(r, "create:fan", render, true).is_err());
+                });
+                with_test_world(world, || {
+                    let held = Compound::from([
+                        ("id".into(), Tag::String("test:fan".into())),
+                        ("Colour".into(), Tag::Int(3)),
+                    ]);
+                    let with =
+                        |name, data: Compound| drawn_with(&s, &[(name, [2, 0, 0])], vec![data], 7);
+                    let (lines, moving) = with("test:fan", held.clone());
+                    assert!(moving, "drawn anew each frame");
+                    // The block, its block entity, then the renderer's.
+                    assert_eq!(
+                        lines.iter().filter(|l| *l == "other").count(),
+                        2,
+                        "{lines:?}"
+                    );
+                    let ours = [
+                        "push",
+                        "push",
+                        "rotate [0.0, 1.0, 0.0] 30 [0.5, 0.5, 0.5]",
+                        "translate [0.25, 0.25, 0.25]",
+                        "pop",
+                        "pop",
+                    ];
+                    assert!(lines.windows(6).any(|w| w == ours), "{lines:?}");
+                    let (own, _) = with("test:lamp", held.clone());
+                    assert_eq!(own.iter().filter(|l| *l == "other").count(), 1, "{own:?}");
+                    let seen = SEEN.take();
+                    // No frame of actors: it stands.
+                    let stands = ([2, 0, 0], Some(held), 7.0, [0.0; 3], 0.0, false, false);
+                    assert_eq!(seen, [stands.clone(), stands]);
+                    drawn(&s, &[("test:lamp", [0; 3])], 7);
+                    assert_eq!(SEEN.take()[0].1, None);
+
+                    for asked in [true, false] {
+                        let (lines, _) =
+                            drawn(&s, &[("test:bad", [0; 3]), ("test:lamp", [1, 0, 0])], 0);
+                        let count = |l: &str| lines.iter().filter(|x| *x == l).count();
+                        assert_eq!(count("push"), count("pop"), "{lines:?}");
+                        assert_eq!(count("unlit true"), usize::from(asked));
+                        assert_eq!(count("unlit false"), usize::from(asked));
+                        assert_eq!(SEEN.take().len(), 1, "the next block is drawn");
+                    }
+                });
+            },
+        );
+    }
+
+    /// The motion another mod's block is told (`MovementContext.relativeMotion`), in the
+    /// structure's own frame, and its `getAnimationSpeed`.
+    #[test]
+    fn another_mod_s_block_is_told_how_it_moves() {
+        let told = |motion, view: &actor_draw::View, local| {
+            Frame {
+                anchor: [0; 3],
+                key: [0; 3],
+                view,
+                motion,
+                now: 0.0,
+                partial: 0.0,
+                camera: None,
+                elevator: None,
+            }
+            .addon(local)
+        };
+        let still = actor_draw::View::default();
+        let glide = || Motion::Glide {
+            shift: [0.0, 4.0, 0.0],
+            velocity: [0.0, 0.5, 0.0],
+        };
+        let up = told(glide(), &still, [1, 0, 0]);
+        assert_eq!(
+            (up.motion, up.disabled, up.stalled),
+            ([0.0, 0.5, 0.0], false, false)
+        );
+        assert!(up.animation_speed < 0.0);
+        // About its anchor's middle: faster further out, none on the axis; the same however far
+        // it has turned.
+        let turn = |angle, local| {
+            let motion = Motion::Turn {
+                axis: Axis::Y,
+                angle,
+                rate: 90.0,
+            };
+            told(motion, &still, local).motion
+        };
+        let arc = std::f64::consts::FRAC_PI_2;
+        for angle in [0.0, 60.0] {
+            assert_eq!(turn(angle, [0, 3, 0]), [0.0; 3]);
+            let [x, y, z] = turn(angle, [2, 0, 0]);
+            assert_eq!((x, y), (0.0, 0.0));
+            assert!((z.abs() - 2.0 * arc).abs() < 1e-5, "{z}");
+        }
+        // Turned a quarter with its cart, it still goes the way it faces.
+        let carriage = |z: f64, was: f64| {
+            let at = |z: f64, yaw: f64| create_engine::train_controls::Frame {
+                pivot: [5.0, 64.0, z],
+                yaw,
+                pitch: 0.0,
+                heading: [1, 0],
+            };
+            Motion::Carriage {
+                frame: at(5.0, 90.0),
+                per_tick: [0.0, 0.0, z],
+                step: [at(5.0, was), at(5.0 + z, 90.0)],
+                backwards: false,
+                drive: None,
+                scheduled: false,
+            }
+        };
+        let along = told(carriage(0.5, 90.0), &still, [3, 0, 0]).motion;
+        assert!(
+            (along[0].abs() - 0.5).abs() < 1e-5 && along[2].abs() < 1e-5,
+            "{along:?}"
+        );
+        // A block swings with its carriage or cart as that turns, further out faster.
+        let swing = |motion, x| {
+            let m = told(motion, &still, [x, 0, 0]).motion;
+            m.iter().map(|v| v * v).sum::<f64>().sqrt()
+        };
+        let chord = 2.0 * 2f64.to_radians().sin();
+        assert!(swing(carriage(0.0, 86.0), 0) < 1e-5);
+        assert!((swing(carriage(0.0, 86.0), 3) - 3.0 * chord).abs() < 1e-5);
+        let cart = |x: f64, yaw: f64| {
+            let posed = |x, yaw| create_engine::mounted::posed_at([x, 64.5, 0.5], 0.0, yaw, 0.0);
+            Motion::Cart {
+                pose: posed(x, yaw),
+                last: posed(0.0, 90.0),
+            }
+        };
+        assert!((swing(cart(0.4, 90.0), 5) - 0.4).abs() < 1e-5);
+        assert!(swing(cart(0.0, 94.0), 0) < 1e-5);
+        assert!((swing(cart(0.0, 94.0), 5) - 5.0 * chord).abs() < 1e-5);
+
+        let off = actor_draw::view_of(&Compound::from([(
+            "Off".into(),
+            Tag::IntArray(vec![1, 0, 0]),
+        )]));
+        assert!(told(glide(), &off, [1, 0, 0]).disabled);
+        assert_eq!(told(glide(), &off, [1, 0, 0]).animation_speed, 0.0);
+        assert!(!told(glide(), &off, [0; 3]).disabled);
+    }
+
+    /// An alias that keeps its own renderer is drawn by its own as it moves, without Create's
+    /// parts; without one of its own it draws Create's, as any alias.
+    #[test]
+    fn an_alias_with_its_own_renderer_draws_no_create_parts_as_it_moves() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        use crate::api::contraptions::render::register_movement_renderer;
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::an_alias_with_its_own_renderer_draws_no_create_parts_as_it_moves",
+            || {
+                let extra = [
+                    ("test:own[axis=x]", 0),
+                    ("test:shared[axis=x]", 0),
+                    ("test:bare[axis=x]", 0),
+                    ("test:alone[axis=x]", 0),
+                    ("test:burner[blaze=kindled,facing=north]", 0),
+                    ("create:blaze_burner[blaze=kindled,facing=north]", 0),
+                    ("create:andesite_encased_shaft[axis=x]", 0),
+                    ("create:shaft[axis=x,waterlogged=false]", 0),
+                ];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let kind = r
+                        .block_entity_type("test:shafts")
+                        .blocks(&["test:own", "test:shared", "test:bare", "test:alone"])
+                        .build();
+                    let burners = r
+                        .block_entity_type("test:burners")
+                        .blocks(&["test:burner"])
+                        .build();
+                    let own = || AliasOptions::new().keep_own_renderer();
+                    for (block, options) in [
+                        ("test:own", own()),
+                        ("test:shared", AliasOptions::new()),
+                        ("test:bare", own()),
+                        ("test:alone", own()),
+                    ] {
+                        acts_as_with(r, block, &kind, "create:andesite_encased_shaft", options)
+                            .unwrap();
+                    }
+                    acts_as_with(r, "test:burner", &burners, "create:blaze_burner", own()).unwrap();
+                    for (block, entity) in [
+                        ("test:own", true),
+                        ("test:shared", true),
+                        ("test:alone", false),
+                        ("test:burner", false),
+                    ] {
+                        register_movement_renderer(r, block, |_, d, _| d.scale([2.0; 3]), entity)
+                            .unwrap();
+                    }
+                });
+                with_test_world(world, || {
+                    let draws = |name: &str| {
+                        let (lines, _) = drawn(&s, &[(name, [0; 3])], 0);
+                        let count = |l: &str| lines.iter().filter(|x| *x == l).count();
+                        (count("other"), count("scale [2.0, 2.0, 2.0]"))
+                    };
+                    assert_eq!(draws("create:andesite_encased_shaft[axis=x]"), (2, 0));
+                    assert_eq!(
+                        draws("test:own[axis=x]"),
+                        (2, 1),
+                        "its model, its block entity's renderer and its own"
+                    );
+                    assert_eq!(draws("test:alone[axis=x]"), (1, 1), "no block entity's");
+                    // Nor Create's blaze over a burner of its own.
+                    let lines = |name: &str| drawn(&s, &[(name, [0; 3])], 0).0;
+                    let burner = "[blaze=kindled,facing=north]";
+                    let alone = lines("test:alone[axis=x]");
+                    assert_eq!(lines(&format!("test:burner{burner}")), alone);
+                    let stock = lines(&format!("create:blaze_burner{burner}"));
+                    assert!(stock.len() > alone.len(), "{stock:?}");
+                    assert_eq!(draws("test:shared[axis=x]"), (2, 1));
+                    assert_eq!(draws("test:bare[axis=x]"), (2, 0));
                 });
             },
         );

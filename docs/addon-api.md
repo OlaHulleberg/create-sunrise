@@ -8,7 +8,7 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Types:** `create::api` takes and returns only `mod_api` types and its own value types, never `create_engine`'s.
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
-See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
+See also [mechanical arm points](addon-arms.md), [moving blocks and drawing them](addon-contraptions.md),
 [fan processing types and air current sources](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),

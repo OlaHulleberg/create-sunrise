@@ -906,7 +906,7 @@ pub fn carriage_view(data: &Compound) -> View {
     }
 }
 
-fn view_of(c: &Compound) -> View {
+pub(super) fn view_of(c: &Compound) -> View {
     let float = |c: &Compound, k: &str| match c.get(&k.into()) {
         Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
@@ -947,10 +947,11 @@ pub enum Motion {
     Turn { axis: Axis, angle: f32, rate: f32 },
     /// As a carriage stands (`CarriageContraptionEntity`): its blocks' offsets are in its own
     /// space, `frame` poses them in the world (absolute, not from an anchor's corner), and it
-    /// moves `per_tick` blocks a tick.
+    /// moves `per_tick` blocks a tick, from the first of `step` to the second.
     Carriage {
         frame: create_engine::train_controls::Frame,
         per_tick: [f64; 3],
+        step: [create_engine::train_controls::Frame; 2],
         /// `movingBackwards`.
         backwards: bool,
         /// The train controls a player here holds (block offset) and the keys held (a bit per
@@ -960,10 +961,10 @@ pub enum Motion {
         scheduled: bool,
     },
     /// As a cart's contraption stands (`OrientedContraptionEntity`): `pose` poses its blocks'
-    /// offsets in the world, and it moves `per_tick` blocks a tick.
+    /// offsets in the world, and `last` did a tick ago.
     Cart {
         pose: create_engine::collider::Pose,
-        per_tick: [f64; 3],
+        last: create_engine::collider::Pose,
     },
 }
 
@@ -1010,11 +1011,57 @@ impl Frame<'_> {
         }
     }
 
+    /// `relativeMotion` at `point` of the structure (from the anchor's corner), in the
+    /// structure's own frame: how far that point goes in a tick, the structure's own turning
+    /// included (`shouldActorTrigger`).
+    fn relative(&self, point: [f64; 3]) -> [f64; 3] {
+        match self.motion {
+            Motion::Glide { velocity, .. } => velocity.map(f64::from),
+            Motion::Turn { axis, rate, .. } => {
+                let r = point.map(|v| v - 0.5);
+                let w = f64::from(rate).to_radians();
+                cross(axis_of(axis), r).map(|c| c * w)
+            }
+            Motion::Carriage { frame: f, step, .. } => {
+                let [was, is] = step.map(|s| s.to_world(point));
+                let from = f.to_local(f.pivot);
+                let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + is[i] - was[i]));
+                std::array::from_fn(|i| to[i] - from[i])
+            }
+            Motion::Cart { pose, last } => {
+                let (is, was) = (pose.to_world(point), last.to_world(point));
+                actors::unturn(std::array::from_fn(|i| is[i] - was[i]), &pose.turns)
+            }
+        }
+    }
+
+    /// What another mod's block at `local` is told of its movement.
+    pub(super) fn addon(&self, local: [i32; 3]) -> AddonDoing {
+        let motion = self.relative(local.map(|v| f64::from(v) + 0.5));
+        let disabled = self.view.off.contains(&local);
+        let stalled = self.view.stalled;
+        AddonDoing {
+            motion,
+            animation_speed: client_animation_speed(motion, disabled, stalled),
+            disabled,
+            stalled,
+        }
+    }
+
     /// Whether `block` is an actor this frame draws: train controls only on a carriage
     /// (`ControlsMovementBehaviour.renderInContraption`).
     pub fn draws(&self, block: Block) -> bool {
         draws(block) || (block == Block::Controls && matches!(self.motion, Motion::Carriage { .. }))
     }
+}
+
+/// How another mod's block moves this frame ([`Frame::addon`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AddonDoing {
+    pub motion: [f64; 3],
+    pub animation_speed: f32,
+    pub disabled: bool,
+    pub stalled: bool,
 }
 
 /// What an elevator's client knows for its contraption controls: its column's floors
@@ -1338,28 +1385,18 @@ pub fn draw_moving(
     let point = [0, 1, 2].map(|i| f64::from(local[i]) + 0.5 + o[i] * kind.reach());
     // `relativeMotion` (in the structure's own frame) and the point in the world, from the
     // anchor's corner; the way it faces in the world.
-    let (relative, world, world_facing) = match frame.motion {
-        Motion::Glide { shift, velocity } => (
-            velocity.map(f64::from),
-            [0, 1, 2].map(|i| point[i] + f64::from(shift[i])),
-            facing,
-        ),
-        Motion::Turn { axis, angle, rate } => {
+    let relative = frame.relative(point);
+    let (world, world_facing) = match frame.motion {
+        Motion::Glide { shift, .. } => ([0, 1, 2].map(|i| point[i] + f64::from(shift[i])), facing),
+        Motion::Turn { axis, angle, .. } => {
             let r = [0, 1, 2].map(|i| point[i] - 0.5);
-            let w = f64::from(rate).to_radians();
-            let v = cross(axis_of(axis), r).map(|c| c * w);
             let turned = actors::turn_vec(r, axis, f64::from(angle));
             (
-                v,
                 [0, 1, 2].map(|i| turned[i] + 0.5),
                 actors::turned_facing(facing, axis, f64::from(angle)),
             )
         }
-        Motion::Carriage {
-            frame: f, per_tick, ..
-        } => {
-            let from = f.to_local(f.pivot);
-            let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + per_tick[i]));
+        Motion::Carriage { frame: f, .. } => {
             let way = f.to_world(o);
             let origin = f.to_world([0.0; 3]);
             let way: [f64; 3] = std::array::from_fn(|i| way[i] - origin[i]);
@@ -1369,7 +1406,6 @@ pub fn draw_moving(
             let mut off = [0; 3];
             off[k] = way[k].signum() as i32;
             (
-                std::array::from_fn(|i| to[i] - from[i]),
                 f.to_world(point),
                 Dir::ALL
                     .into_iter()
@@ -1377,8 +1413,7 @@ pub fn draw_moving(
                     .unwrap_or(facing),
             )
         }
-        Motion::Cart { pose, per_tick } => (
-            actors::unturn(per_tick, &pose.turns),
+        Motion::Cart { pose, .. } => (
             pose.to_world(point),
             actors::posed_facing(facing, &pose.turns),
         ),

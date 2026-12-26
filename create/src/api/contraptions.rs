@@ -1,6 +1,7 @@
 //! Create's contraptions, for other mods.
 
 pub mod hinge;
+pub mod render;
 
 use crate::glue::addon_calls::Role;
 use crate::glue::contraptions::addon;

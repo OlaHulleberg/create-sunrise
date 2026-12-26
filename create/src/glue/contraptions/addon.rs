@@ -18,11 +18,19 @@ pub(crate) struct Entry {
     pub area: Option<ActiveAreaFn>,
     pub interaction: Option<InteractionFn>,
     pub attached: Option<AttachmentFn>,
+    pub render: Option<Renderer>,
     pub seat: bool,
     pub storage: bool,
     pub door: bool,
     /// Its items stay the addon's own while it rides ([`super::mounted_items`]).
     pub items: Option<MountedItemsFn>,
+}
+
+/// How a block draws itself on a moving structure, and whether its block entity's renderer does too.
+#[derive(Clone, Copy)]
+pub(crate) struct Renderer {
+    pub render: crate::api::contraptions::render::MovementRenderFn,
+    pub block_entity: bool,
 }
 
 static BLOCKS: RwLock<BTreeMap<String, Entry>> = RwLock::new(BTreeMap::new());
@@ -65,6 +73,9 @@ pub(super) fn entry(name: &str) -> Entry {
         .filter(|_| !Role::MovingInteraction.dropped(name));
     entry.attached = entry.attached.filter(|_| !Role::Attachment.dropped(name));
     entry.items = entry.items.filter(|_| !Role::MountedItems.dropped(name));
+    entry.render = entry
+        .render
+        .filter(|_| !Role::MovementRenderer.dropped(name));
     entry
 }
 

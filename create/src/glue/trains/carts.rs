@@ -3393,7 +3393,6 @@ fn show_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart)
             pivot: [nc.pos[0], nc.pos[1] + 0.5, nc.pos[2]],
             initial: mounted::y_rot(on.m.initial),
             turn: on.m.turn,
-            motion: nc.velocity,
             blocks: &on.m.blocks,
             storage: held_key(on.cart),
             held: on.held.as_ref(),

@@ -236,7 +236,40 @@ connected-deployer search is the addon's (using `actors`); this API only supplie
 hook, actor list and filter write bulk-applying a pattern schematic needs, as an addon doing
 the same in Java through `AbstractContraptionEntity` and `MovementContext` does.
 
-This is a server behaviour subset, not a virtual level, custom rendering or mounted kinetic
+## Drawing a moving block
+
+From the release after `6.0.11-0.2.11`, `register_movement_renderer` draws a block while it moves
+(`MovementBehaviour.renderInContraption`), over the model of its state, which Create draws as
+before:
+
+```rust
+use create::api::contraptions::render::{MovingRender, register_movement_renderer};
+use mod_api::{BlockEntityDrawContext, ClientHost};
+
+fn draw_fan(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, at: &MovingRender<'_>) {
+    let turned = at.time as f32 * at.animation_speed / 20.0;
+    draw_blades(host, draw, at.state, turned);
+}
+
+register_movement_renderer(r, "example:fan", draw_fan, false).unwrap();
+```
+
+- Draw from the block's own corner: Create has put the draw where the block is, turned as the
+  structure is. The renderer is called on clients only, every frame on anchored structures and once
+  a tick on trains and minecart contraptions.
+- `MovingRender` has the block's `state`, its offset `local`, its block entity's client `data`,
+  the `time` in ticks, its `motion` in the structure's own frame, `animation_speed` as Create's
+  `getAnimationSpeed`, and whether it is `disabled` by controls or the structure `stalled`.
+- The last argument is whether the block entity's own renderer draws it too
+  (`disableBlockEntityRendering` is its opposite).
+- An `acts_as` block that keeps its own renderer is drawn by this one (and by its block entity's,
+  as above) without the parts Create draws for its own block.
+- It needs no movement behaviour, though controls turn off only blocks that have one.
+- Transforms and lights left on the draw are taken off again. A renderer that panics is
+  [dropped](addon-api.md#a-callback-that-panics).
+- On a clockwork bearing's hands `motion` is zero, and `disabled` and `stalled` are false.
+
+This is a server behaviour subset, not a virtual level or mounted kinetic
 networks. Of Java's `MovementBehaviour`, `mustTickWhileDisabled`, `onSpeedChanged` (compare
 `motion` between ticks), `canBeDisabledVia` other than the block's own item, an active area that
 changes on the way and an actor's own `blockEntityData` writes are not here.
