@@ -263,7 +263,6 @@ pub fn player_angle(to: [f64; 3]) -> f32 {
 mod tests {
     use super::*;
 
-    /// `BlazeBurnerMovementBehaviour`: a head at 0 looks north, and a conductor looks ahead.
     #[test]
     fn a_splash_reaches_the_block_it_hits_and_around_the_side_it_hit() {
         let up = splashed([0, 64, 0], [0, 1, 0]);
@@ -274,6 +273,7 @@ mod tests {
         assert_eq!(splashed([0, 64, 0], [1, 0, 0])[0], [1, 64, 0]);
     }
 
+    /// `BlazeBurnerMovementBehaviour`: a head at 0 looks north, and a conductor looks ahead.
     #[test]
     fn a_burner_s_sounds_vary_as_create_s() {
         assert_eq!(fuelled(0.0, 0.0).1..fuelled(1.0, 1.0).1, 0.125..0.25);

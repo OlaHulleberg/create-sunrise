@@ -138,7 +138,7 @@ them (`AllRecipeTypes.shouldIgnoreInAutomation`). A burner's data comes with its
 | each fix taken back | the 17 new tests | each fails |
 
 In game in survival at 20 health, in single player and on a dedicated server with a joined client, `0f4bd92f` beside this
-branch; both modes gave the same results. The setups were built with commands and the train was sent by one, for the mobs with
+branch. The setups were built with commands and the train was sent by one, for the mobs with
 the player in creative.
 
 | Played | Main | This branch |
@@ -159,6 +159,11 @@ the player in creative.
 This branch's column is of the final build on `7108530e`. Not played: the sounds (their volumes and pitches are tested), an
 addon's own spout target (tested), a second player watching, and a world made in Create opened here: the board came from a
 structure file, and one read with its column is tested only.
+
+- **The review** (survival, but for the mob runs) found the press leaving a shaped recipe with blank rows or columns round it, which main makes;
+  cured and played in single player. In its run on a server with two clients main spared the player level with the slab and at the whole block;
+  the branch was right in all 8 checks. Also played: spouts fed by pumps, killed and closed in mid-fill, nothing lost or doubled; an addon's spout
+  target, which goes before Create's; a 0.2.10 world with tunnels; 120 press recipes and 33 crafter layouts beside main; boards over a chunk border and cloned.
 
 ## Filter slots and deployer clicks (branch `fix/deployer-clicks-2`), in game on Dev `814d486`
 

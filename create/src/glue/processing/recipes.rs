@@ -235,8 +235,16 @@ pub fn automatable_crafting_of(
 /// and nothing else. A shaped one with a hole in it counts the hole.
 fn can_compress(r: &crate::platform::Recipe) -> bool {
     let cells = r.json["pattern"].as_array().map(|rows| {
-        let widths = rows.iter().filter_map(Value::as_str);
-        rows.len() * widths.map(|row| row.chars().count()).max().unwrap_or(0)
+        // The game cuts the blank rows and columns round a pattern away (`ShapedRecipePattern.shrink`).
+        let filled: Vec<(usize, usize)> = (rows.iter().filter_map(Value::as_str).enumerate())
+            .flat_map(|(y, row)| (row.chars().enumerate()).map(move |(x, c)| (x, y, c)))
+            .filter_map(|(x, y, c)| (c != ' ').then_some((x, y)))
+            .collect();
+        let span = |of: fn(&(usize, usize)) -> usize| {
+            let (low, high) = (filled.iter().map(of).min(), filled.iter().map(of).max());
+            low.zip(high).map_or(0, |(low, high)| high - low + 1)
+        };
+        span(|cell| cell.0) * span(|cell| cell.1)
     });
     matches!(r.ingredients.len(), 4 | 9)
         && r.rule.is_none()
@@ -480,13 +488,13 @@ pub(crate) fn set_test_recipes(next: Recipes) {
     replace(next);
 }
 
-/// Installs `create:emptying` recipes alone in a test: each item and the fluid it gives.
 #[cfg(test)]
 pub(super) fn install_ignored(ignored: Vec<String>) {
     install_empty();
     RECIPES.with_borrow_mut(|r| r.as_mut().unwrap().books.ignored = ignored);
 }
 
+/// Installs `create:emptying` recipes alone in a test: each item and the fluid it gives.
 #[cfg(test)]
 pub(crate) fn install_emptying(recipes: &[(&str, tank::Fluid)]) {
     install_empty();
@@ -1534,6 +1542,22 @@ mod tests {
         assert!(!recipe(None, &["a", "a", "a", "b"]));
         // Four round a hole, as Create counts the empty cell.
         assert!(!recipe(Some(&["# #", "# #"]), &["a"; 4]));
+        // Blank rows and columns round it don't count: the game cuts them away.
+        assert!(recipe(Some(&["   ", " ##", " ##"]), &["a"; 4]));
+        assert!(recipe(Some(&["## ", "## "]), &["a"; 4]));
+        assert!(!recipe(Some(&["#  ", " # ", "## "]), &["a"; 4]));
+    }
+
+    #[test]
+    fn a_machine_leaves_a_recipe_whose_file_is_of_an_ignored_type() {
+        use crate::platform::serde_json::json;
+        let json = json!({ "type": "minecraft:crafting_shaped" });
+        let recipe =
+            |id| crate::platform::Recipe::new(id, "minecraft:crafting", json.clone().into());
+        let shaped = ["minecraft:crafting_shaped".to_owned()];
+        assert!(automatable(&recipe("x:r"), &[]));
+        assert!(!automatable(&recipe("x:r"), &shaped));
+        assert!(!automatable(&recipe("x:r_manual_only"), &[]));
     }
 
     #[test]
