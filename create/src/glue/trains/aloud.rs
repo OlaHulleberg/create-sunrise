@@ -23,7 +23,8 @@ const SILENT: f32 = 1.0e-4;
 /// device none plays, and Create makes each once.
 const RETRY: u32 = 100;
 
-/// `BogeyStyle.contactParticle` and `smokeParticle`, as every style of Create's has them.
+/// `BogeyStyle.contactParticle` and `smokeParticle`, as every style of Create's has them, and the
+/// smoke of a train off its track.
 struct Keys {
     crit: ParticleKey,
     poof: ParticleKey,
@@ -44,6 +45,8 @@ pub fn register(r: &mut dyn Registrar) {
 struct Train {
     aloud: Aloud,
     playing: [Option<SoundRef>; 3],
+    /// What its wheels sound as (`closestBogeySound`), Create's until told.
+    wheels: Option<String>,
     /// How many ticks each has played.
     played: [u32; 3],
     /// How many ticks until each that could not play is tried again.
@@ -73,6 +76,16 @@ impl Train {
         }
     }
 
+    /// Its wheels sound as `wheels` (`BogeyStyle.soundEvent`), Create's when none.
+    fn roll_as(&mut self, host: &dyn ClientHost, wheels: Option<String>) {
+        if self.wheels != wheels {
+            self.wheels = wheels;
+            if let Some(sound) = self.playing[1].take() {
+                sound.stop(host);
+            }
+        }
+    }
+
     fn play(&mut self, host: &dyn ClientHost, now: Loops) {
         let was = std::mem::replace(&mut self.told, now);
         for (i, slot) in self.playing.iter_mut().enumerate() {
@@ -88,7 +101,11 @@ impl Train {
             self.played[i] = self.played[i].saturating_add(1);
             let Some(sound) = *slot else {
                 if volume > SILENT && self.wait[i] == 0 {
-                    let play = SoundPlay::at(LOOPS[i], SoundSource::Neutral, now.at)
+                    let name = match &self.wheels {
+                        Some(wheels) if i == 1 => wheels,
+                        _ => LOOPS[i],
+                    };
+                    let play = SoundPlay::at(name, SoundSource::Neutral, now.at)
                         .with_volume(volume)
                         .with_pitch(pitch)
                         .looping(0);
@@ -129,11 +146,18 @@ fn camera(host: &mut dyn ClientHost) -> Option<Camera> {
     })
 }
 
+/// `contactParticle` for a spark, else `smokeParticle`: a bogey's `own`, or Create's.
+fn thrown_as<K: Copy>(spark: bool, own: Option<[K; 2]>, stock: [K; 2]) -> K {
+    own.unwrap_or(stock)[usize::from(!spark)]
+}
+
 /// A client tick after the trains moved. While the world stands (paused, frozen) the loops go on
 /// as they are, and only those of a train that left this client's level stop.
 pub fn tick(host: &mut dyn ClientHost, stands: bool) {
     let trains = super::client::rolling();
     let (mut puffs, mut thrown, mut smoke) = (Vec::new(), Vec::new(), Vec::new());
+    // What each bogey threw, with its style's particles when it is another mod's.
+    let mut flung = Vec::new();
     if trains.is_empty() && HEARD.with_borrow(|h| h.trains.is_empty()) {
         return;
     }
@@ -161,7 +185,13 @@ pub fn tick(host: &mut dyn ClientHost, stands: bool) {
             let seed = id.wrapping_add(first as u32);
             let mut random = || rng.next_float();
             let now = (t.aloud).tick(cars, seed, &camera, &mut random, &mut puffs, &mut thrown);
+            let look = super::client::look_of(*id, first, now.trailing);
+            t.roll_as(&*host, look.map(|l| l.sound.clone()));
             t.play(&*host, now);
+            for p in thrown.drain(..) {
+                let look = super::client::look_of(*id, p.car, p.trailing);
+                flung.push((p, look.and_then(|l| l.particles)));
+            }
         }
         if !stands {
             smoke = super::client::smoke(&mut || rng.next_float());
@@ -176,8 +206,8 @@ pub fn tick(host: &mut dyn ClientHost, stands: bool) {
     let Some(keys) = KEYS.get() else {
         return;
     };
-    for p in thrown {
-        let kind = if p.spark { keys.crit } else { keys.poof };
+    for (p, own) in flung {
+        let kind = thrown_as(p.spark, own, [keys.crit, keys.poof]);
         host.add_particle(&ParticleOptions::simple(kind), p.at, p.motion);
     }
     for at in smoke {
@@ -192,6 +222,17 @@ mod tests {
     use crate::platform::__private::game::{self, BackendRefOf as _};
     use crate::platform::BackendRef;
     use std::cell::Cell;
+
+    #[test]
+    fn a_bogey_throws_its_own_particles_else_creates() {
+        let stock = ["crit", "poof"];
+        let own = Some(["dust", "steam"]);
+        assert_eq!([true, false].map(|s| thrown_as(s, None, stock)), stock);
+        assert_eq!(
+            [true, false].map(|s| thrown_as(s, own, stock)),
+            ["dust", "steam"]
+        );
+    }
 
     /// What the sounds were told, in order, and whether the game ended the one that plays.
     #[derive(Default)]
@@ -254,6 +295,7 @@ mod tests {
             at: [x, 64.0, 0.0],
             volumes: [0.0, volume, 0.0],
             pitches: [1.0, pitch, 1.0],
+            trailing: false,
         };
         let mut train = Train::default();
         let mut told = |now| {
@@ -275,6 +317,12 @@ mod tests {
         assert_eq!(told(loops(2.0, 0.0, 0.75)), ["stop"]);
         assert!(told(loops(3.0, 0.0, 0.75)).is_empty());
         told(loops(3.0, 0.5, 1.0));
+        // Wheels of another style sound as it says from the next tick on.
+        train.roll_as(&client, Some("mymod:hum".to_owned()));
+        assert_eq!(client.0.take(), ["stop"]);
+        train.roll_as(&client, Some("mymod:hum".to_owned()));
+        train.play(&client, loops(3.0, 0.5, 1.0));
+        assert_eq!(client.0.take(), ["start mymod:hum 0.5 1"]);
         train.stop(&client);
         assert_eq!(client.0.take(), ["stop"]);
         train.stop(&client);
@@ -289,6 +337,7 @@ mod tests {
             at: [0.0, 64.0, 0.0],
             volumes: [0.0, 0.5, 0.0],
             pitches: [1.0; 3],
+            trailing: false,
         };
         for _ in 0..250 {
             client.1.set(true);

@@ -9,6 +9,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: looks of an addon's bogeys (branch `feat/api-bogey-looks`), in game on Dev `814d486`
+
+A bogey style of an addon's has its own renderer, rolling sound and particles (`BogeyRenderer`, `BogeyStyle.soundEvent`, `contactParticle`,
+`smokeParticle`), and a bogey its coupling's place and whether it carries a carriage alone (`getConnectorAnchorOffset`,
+`allowsSingleBogeyCarriage`). Played on main `c45f791` with a throwaway addon (not committed): one bogey of the radius of Create's large one
+with a renderer that marks where Create's wheel has its pin, one for pairs whose renderer panics, one without a renderer.
+
+- **Single player.** Behind a carriage on Create's large bogey the mark stood as Create's pin did at every angle looked at, from both sides.
+  What the renderer left pushed and unlit showed on nothing else. The coupling hung a block up and two out of the addon's bogey and where it
+  always does at Create's. The renderer was told the data set on the placed bogey.
+- **Sound and particles**, by the subtitles and on screen: a train whose first carriage stands on the addon's bogey hums as its style says
+  beside Create's other two loops; the addon's bogey throws its own sparks, the other carriage's bogey Create's.
+- **A carriage on the bogey for pairs alone** is refused with `single_bogey_carriage` and its number, in front and at the rear; with a second
+  bogey it assembles. Its renderer panicked once and the block's own model was drawn from then on; the bogey behind it kept its own.
+- **Taken apart** the bogeys landed with their data. **Saved and reopened** on the way the train looked and sounded the same.
+- **Dedicated server, one joined client.** The same, and after a restart.
+- **Refused**: a second renderer, one for a size the style lacks, one for an unknown style, a malformed sound, a coupling that isn't finite.
+- **Unit tests** also cover which bogey a train sounds as, a style no mod registered, data over 4096 bytes and a cable with no room for a
+  piece. Thirteen deliberate breaks each fail one.
+
+Also found: a station now names the carriage for too many bogeys, sideways controls and bogeys not connected in order, as Create does.
+
+Not played: the steam's particle of a style of an addon's (`smokeParticle`; unit tested), couplings on a slope.
+
 ## Create's item looks (branch `fix/equipment-24`), in game on Dev `814d486`
 
 Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.

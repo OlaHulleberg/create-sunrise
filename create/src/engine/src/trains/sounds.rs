@@ -58,6 +58,9 @@ pub struct Puff {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thrown {
     pub spark: bool,
+    /// The carriage, and its trailing bogey or the leading one.
+    pub car: usize,
+    pub trailing: bool,
     pub at: Vec3,
     pub motion: Vec3,
 }
@@ -72,6 +75,9 @@ pub struct Loops {
     pub at: Vec3,
     pub volumes: [f32; 3],
     pub pitches: [f32; 3],
+    /// The wheels sound as the first carriage's trailing bogey's (`BogeyStyle.soundEvent`), else
+    /// as its leading one's.
+    pub trailing: bool,
 }
 
 const STEAM: &str = "create:steam";
@@ -108,6 +114,9 @@ struct Heard {
     speed: Chased,
     approach: Chased,
     seat: Chased,
+    /// Which bogey the wheels sound as: the farther one as it was first heard
+    /// (`bogeys.get(distance1 > distance2)` is the first when it is the farther).
+    trailing: Option<bool>,
     /// `CarriageParticles`' own.
     stopped: bool,
     depressurise: i32,
@@ -124,6 +133,7 @@ impl Default for Heard {
             speed: Chased::default(),
             approach: Chased::default(),
             seat: Chased::default(),
+            trailing: None,
             stopped: true,
             depressurise: 0,
             last_length: 0.0,
@@ -162,6 +172,7 @@ impl Heard {
         } else {
             (a, to_a)
         };
+        self.trailing.get_or_insert(length(to_a) <= length(to_b));
         let nears = {
             let (t, m) = (unit(to), unit(sub(car.motion, camera.motion)));
             t[0] * m[0] + t[1] * m[1] + t[2] * m[2]
@@ -211,6 +222,7 @@ impl Heard {
     fn particles(
         &mut self,
         car: &Rolling,
+        c: usize,
         steam: f32,
         camera: &Camera,
         random: &mut dyn FnMut() -> f32,
@@ -245,7 +257,8 @@ impl Heard {
             cutoff = cutoff.max(self.brakes.0 * 1.15);
         }
         let mut skips = || random() > cutoff && (spark || random() < 0.25);
-        for bogey in car.bogeys.iter().flatten() {
+        let bogeys = car.bogeys.iter().zip([false, true]);
+        for (bogey, trailing) in bogeys.filter_map(|(b, last)| Some((b.as_ref()?, last))) {
             let (place, [side, up, along]) = (bogey.anchor(), bogey.axes());
             for j in [1.0, -1.0] {
                 if skips() {
@@ -263,6 +276,8 @@ impl Heard {
                     };
                     out.push(Thrown {
                         spark,
+                        car: c,
+                        trailing,
                         at: std::array::from_fn(|k| {
                             place[k] + side[k] * off[0] + up[k] * off[1] + along[k] * off[2]
                         }),
@@ -314,7 +329,7 @@ impl Aloud {
                 self.loops.submit(main, main_is(cars, c), at, volume, seed);
             }
             if let Some(heard) = &mut self.cars[c] {
-                heard.particles(car, self.steam, camera, random, thrown);
+                heard.particles(car, c, self.steam, camera, random, thrown);
             }
         }
         self.loops
@@ -341,6 +356,7 @@ impl Loops {
             let off = (seed % 13 * 10 % 13) as f32 / 36.0;
             let pitch = (main.speed.0 * 2.0 + 0.25).clamp(0.75, 1.95) - off;
             self.pitches = [pitch * 1.5, 1.0, 1.0];
+            self.trailing = main.trailing.unwrap_or_default();
         } else if self.volumes[1] > volume {
             return;
         } else {
@@ -474,6 +490,26 @@ mod tests {
             &mut thrown,
         );
         (puffs, thrown)
+    }
+
+    /// `bogeys.get(distance1 > distance2)`: the first when it is the farther; kept while it plays.
+    #[test]
+    fn the_wheels_sound_as_the_farther_bogey_at_first() {
+        let camera = Camera::default();
+        let mut train = Aloud::default();
+        run(&mut train, &car(5.0, 1.0, 3.0), &camera, 0.5);
+        assert!(!train.loops.trailing);
+        run(&mut train, &car(-5.0, 1.0, 3.0), &camera, 0.5);
+        assert!(!train.loops.trailing);
+        train.leave();
+        run(&mut train, &car(-5.0, 1.0, 3.0), &camera, 0.5);
+        assert!(train.loops.trailing);
+        // What each bogey throws says which it is.
+        let (_, thrown) = run(&mut train, &car(5.0, 1.0, 20.0), &camera, 0.0);
+        assert!(thrown.iter().any(|t| t.trailing) && thrown.iter().any(|t| !t.trailing));
+        for t in thrown {
+            assert_eq!((t.car, t.trailing), (0, t.at[0] < -5.0), "{t:?}");
+        }
     }
 
     #[test]

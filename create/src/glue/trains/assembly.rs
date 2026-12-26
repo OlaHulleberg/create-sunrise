@@ -213,12 +213,13 @@ pub fn failure(dim: usize, pos: [i32; 3]) -> Option<Failure> {
 }
 
 /// `exception`: the station keeps why it failed (`create.train_assembly.*`).
-fn assembly_failed(lv: &ServerLevel<'_>, pos: [i32; 3], e: AssemblyError) {
+/// `exception`; `carriage` is the one whose structure was looked at last, from 1.
+fn assembly_failed(lv: &ServerLevel<'_>, pos: [i32; 3], e: AssemblyError, carriage: i32) {
     let failure = Failure {
         key: format!("create.train_assembly.{}", e.key()),
         args: e.args(),
         block: None,
-        carriage: -1,
+        carriage: if e.names_carriage() { carriage } else { -1 },
     };
     let dim = lv.dim;
     FAILURES.with_borrow_mut(|f| f.insert((dim, pos), failure));
@@ -644,8 +645,12 @@ pub fn assemble_by(lv: &mut ServerLevel<'_>, pos: [i32; 3], owner: Option<u128>)
                 return Structure::default();
             }
         };
+        let alone = |k: &create_engine::trains::Bogey| {
+            (k.addon.as_ref()).is_none_or(|a| super::bogeys::carries_alone(&a.block))
+        };
         let mut s = Structure {
             blocks: blocks.len(),
+            needs_two: !bogeys[i].kind.as_ref().is_none_or(alone),
             ..Structure::default()
         };
         for (o, state) in &blocks {
@@ -681,7 +686,7 @@ pub fn assemble_by(lv: &mut ServerLevel<'_>, pos: [i32; 3], owner: Option<u128>)
     let laid = match laid {
         Ok(l) => l,
         Err(e) => {
-            assembly_failed(lv, pos, e);
+            assembly_failed(lv, pos, e, gathered.len() as i32);
             return false;
         }
     };
@@ -745,7 +750,7 @@ fn commit_assembly(
     let Some(mut train) =
         with_world(|w| Train::assembled(&w.railway.net, dim, origin, dir, laid, &kinds)).flatten()
     else {
-        assembly_failed(lv, pos, AssemblyError::NoBogeys);
+        assembly_failed(lv, pos, AssemblyError::NoBogeys, -1);
         return false;
     };
     // `removeBlocksFromWorld` runs only once every carriage's cells can be cleared: nothing is
@@ -1227,8 +1232,7 @@ pub(super) mod tests {
             blocks: 2,
             bogeys: vec![[0, 4][i]],
             forward: i == 0,
-            backward: false,
-            sideways: false,
+            ..Structure::default()
         })
         .unwrap();
         let mut s = TestServer::with_states(&ALL);
@@ -1245,7 +1249,7 @@ pub(super) mod tests {
             ([19, 65, 0], stone),
             ([20, 65, 0], stone),
         ]);
-        assembly_failed(&s.level(), TARGET.station, AssemblyError::NoControls);
+        assembly_failed(&s.level(), TARGET.station, AssemblyError::NoControls, 1);
         AssemblyFixture {
             world,
             server: s,

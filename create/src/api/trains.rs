@@ -493,13 +493,14 @@ pub mod points {
 /// `BogeySizes`, `AbstractBogeyBlockEntity`'s `BogeyData`): blocks a station assembles into a
 /// train as it does Create's bogeys, each with its own wheel radius and wheel point spacing, and
 /// styles mapping each size to the block drawn for it. A moving carriage draws such a bogey as its
-/// selected block's own model, rigid at the bogey's pose. See `docs/addon-bogeys.md`.
+/// selected block's own model, rigid at the bogey's pose, unless its style has a renderer
+/// ([`register_renderer`](bogeys::register_renderer)). See `docs/addon-bogeys.md`.
 ///
 /// Register bogeys and styles at registration, on both sides; a block needs its bogey registered
 /// before a style names it, its default style may come later. Every read is of what was
 /// registered; none panics.
 pub mod bogeys {
-    use crate::platform::{BlockEntityTypeKey, Registrar};
+    use crate::platform::{BlockEntityDrawContext, BlockEntityTypeKey, Compound, Registrar};
 
     /// The key of a bogey block entity's data holding its style and any data of its own
     /// (`AbstractBogeyBlockEntity.BOGEY_DATA_KEY`).
@@ -541,6 +542,12 @@ pub mod bogeys {
         pub spacing: f64,
         /// The id of its default style, which may be registered after the bogey.
         pub default_style: String,
+        /// How far up from its anchor on the track, and out from it along the train, the coupling
+        /// to the next carriage hangs (`getConnectorAnchorOffset`), in blocks; Create's are 7/32
+        /// and 1.
+        pub coupling: [f64; 2],
+        /// Whether a carriage may stand on it alone (`allowsSingleBogeyCarriage`).
+        pub single: bool,
     }
 
     impl Geometry {
@@ -551,7 +558,23 @@ pub mod bogeys {
                 radius,
                 spacing,
                 default_style: default_style.into(),
+                coupling: [7.0 / 32.0, 1.0],
+                single: true,
             }
+        }
+
+        /// The coupling to the next carriage hangs `up` over its anchor and `out` along the train
+        /// (`getConnectorAnchorOffset`).
+        pub fn with_coupling(mut self, up: f64, out: f64) -> Self {
+            self.coupling = [up, out];
+            self
+        }
+
+        /// No carriage may stand on it alone (`allowsSingleBogeyCarriage`): a station refuses to
+        /// assemble one, saying so.
+        pub fn in_pairs(mut self) -> Self {
+            self.single = false;
+            self
         }
     }
 
@@ -564,6 +587,12 @@ pub mod bogeys {
         pub blocks: Vec<(Size, String)>,
         /// The id of the group it is cycled in.
         pub cycle_group: String,
+        /// The sound its wheels make as they roll (`soundEvent`), `create:train2` unless told.
+        pub sound: String,
+        /// The particle its wheels throw off the track (`contactParticle`), `minecraft:crit` unless
+        /// told, and the one of its steam (`smokeParticle`), `minecraft:poof`. Particles without
+        /// options only, and ones that exist: the game doesn't load with an unknown one.
+        pub particles: [String; 2],
     }
 
     impl Style {
@@ -572,7 +601,27 @@ pub mod bogeys {
             Self {
                 blocks,
                 cycle_group: cycle_group.into(),
+                sound: "create:train2".into(),
+                particles: ["minecraft:crit".into(), "minecraft:poof".into()],
             }
+        }
+
+        /// Its wheels roll with the sound event `id` (`soundEvent`), a loop. A train sounds as one
+        /// bogey of its first carriage does.
+        pub fn with_sound(mut self, id: impl Into<String>) -> Self {
+            self.sound = id.into();
+            self
+        }
+
+        /// Its wheels throw the particle `contact` off the track and `smoke` as steam
+        /// (`contactParticle`, `smokeParticle`), each one without options.
+        pub fn with_particles(
+            mut self,
+            contact: impl Into<String>,
+            smoke: impl Into<String>,
+        ) -> Self {
+            self.particles = [contact.into(), smoke.into()];
+            self
         }
 
         /// Its block for `size`.
@@ -597,7 +646,7 @@ pub mod bogeys {
         /// Already registered as a bogey, or the style already registered; the first stands.
         Duplicate { id: String },
         /// A radius or spacing not finite, below [`MIN_GEOMETRY`], or over [`MAX_RADIUS`] or
-        /// [`MAX_SPACING`].
+        /// [`MAX_SPACING`], or a coupling not finite or farther than [`MAX_SPACING`].
         InvalidGeometry,
         /// The block, or its block entity type, has another role: it acts as one of Create's
         /// blocks (`create::api::blocks::acts_as`), is Create's own kinetic or bogey type, or is
@@ -609,6 +658,8 @@ pub mod bogeys {
         InvalidStyle { id: String },
         /// A style names a block not registered as a bogey (register the bogey first).
         UnknownBlock { id: String },
+        /// A renderer for a style that isn't registered or has no such size.
+        UnknownStyle { id: String },
     }
 
     impl std::fmt::Display for RegisterError {
@@ -623,7 +674,8 @@ pub mod bogeys {
                 Self::InvalidGeometry => write!(
                     f,
                     "a bogey's wheel radius and spacing must be finite, at least {MIN_GEOMETRY} \
-                     and at most {MAX_RADIUS} and {MAX_SPACING} blocks"
+                     and at most {MAX_RADIUS} and {MAX_SPACING} blocks, and its coupling finite \
+                     and at most {MAX_SPACING} blocks away"
                 ),
                 Self::InvalidBlock { id } => write!(
                     f,
@@ -635,11 +687,31 @@ pub mod bogeys {
                     "style `{id}` must name one block for each size it has, each size once"
                 ),
                 Self::UnknownBlock { id } => write!(f, "`{id}` is not a registered bogey"),
+                Self::UnknownStyle { id } => {
+                    write!(f, "`{id}` is not a registered style with that size")
+                }
             }
         }
     }
 
     impl std::error::Error for RegisterError {}
+
+    /// A bogey of a moving carriage as a [`BogeyRenderFn`] draws it.
+    #[derive(Clone, Copy, Debug)]
+    #[non_exhaustive]
+    pub struct BogeyRender<'a> {
+        /// How far its wheels have turned, in degrees (`wheelAngle`), by the wheel radius of the
+        /// placed bogey.
+        pub wheel_angle: f32,
+        /// Its `BogeyData` as the train was assembled; empty when it takes over 4096 bytes.
+        pub data: &'a Compound,
+    }
+
+    /// Draws a bogey (`BogeyRenderer.render`) from its anchor in the middle of the track, running
+    /// along z: where the wheels' origin of Create's bogey models is. The wheels turn about x by
+    /// `wheel_angle`. Called on clients, each frame, for each such bogey. It is told no
+    /// host: find the block states or models it draws before, at registration or in a client tick.
+    pub type BogeyRenderFn = fn(&mut dyn BlockEntityDrawContext, &BogeyRender<'_>);
 
     /// Registers `block`, whose block entity type is `kind`, as a bogey of `geometry`
     /// (`AbstractBogeyBlock`). Call it at registration, on both sides, after declaring the block
@@ -684,8 +756,7 @@ pub mod bogeys {
     /// registered already, and its cycle group. Call it at registration, on both sides, after
     /// the bogeys it names. Refused, as [`RegisterError`] says: an id that isn't namespaced, a
     /// style or block in `create:` or `minecraft:`, a style registered already, a style naming no
-    /// block, a size twice or a block twice, and a block that isn't a registered bogey. `r` is
-    /// asked nothing; it marks the call as registration's.
+    /// block, a size twice or a block twice, and a block that isn't a registered bogey.
     ///
     /// Whether the sizes agree with the blocks' own (each block's size is the one its default
     /// style names it under) is known only once every mod registered: a style naming a block
@@ -696,8 +767,23 @@ pub mod bogeys {
         style_id: &str,
         style: Style,
     ) -> Result<(), RegisterError> {
+        crate::glue::trains::bogeys::register_style(r, style_id, style)
+    }
+
+    /// Draws the bogeys of style `style_id` and `size` on moving carriages with `render`
+    /// (`BogeyStyle.Builder.size`'s renderer) in place of the style's block's own model, which
+    /// doesn't turn its wheels. Call it at registration, after the style's; a server ignores it.
+    ///
+    /// Refused: a style that isn't registered or has no block of that size, and one with a renderer
+    /// for it already. If it panics it is dropped ([`crate::api`]) and the block's model is drawn.
+    pub fn register_renderer(
+        r: &mut dyn Registrar,
+        style_id: &str,
+        size: Size,
+        render: BogeyRenderFn,
+    ) -> Result<(), RegisterError> {
         let _ = r;
-        crate::glue::trains::bogeys::register_style(style_id, style)
+        crate::glue::trains::bogeys::register_renderer(style_id, size, render)
     }
 
     /// The geometry `block` was registered with, `None` for a block that isn't a bogey.
