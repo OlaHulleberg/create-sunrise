@@ -476,11 +476,7 @@ impl Railway {
 
     /// Like [`Self::tick`], with the schedule conditions and instructions of other mods that are
     /// `known`.
-    pub fn tick_with(
-        &mut self,
-        events: &mut Vec<Event>,
-        known: Known,
-    ) {
+    pub fn tick_with(&mut self, events: &mut Vec<Event>, known: Known) {
         events.clear();
         if self.trains.is_empty() && !self.signals_dirty && !self.observers_active {
             return;
@@ -530,13 +526,9 @@ impl Railway {
                 conductor: t.has_conductor(true) || t.has_conductor(false),
             };
             let probes = std::mem::take(&mut t.probes);
-            let order = t.runtime.tick_with(
-                &schedule,
-                t.train.nav.is_some(),
-                inputs,
-                &probes,
-                known,
-            );
+            let order =
+                t.runtime
+                    .tick_with(&schedule, t.train.nav.is_some(), inputs, &probes, known);
             t.probes = probes;
             if let Order::Throttle(p) = order {
                 // `ChangeThrottleInstruction`: `train.throttle`.
@@ -754,8 +746,8 @@ mod tests {
             r.trains[i].probes = Probes::default();
             if r.trains[i].start_wanted(known) {
                 asked += 1;
-                let south_next = r.trains[i].train.at_station != Some(south)
-                    && visits.last() != Some(&south);
+                let south_next =
+                    r.trains[i].train.at_station != Some(south) && visits.last() != Some(&south);
                 r.trains[i].probes.start = Some(if south_next {
                     Start::Named("Sou*".into())
                 } else {

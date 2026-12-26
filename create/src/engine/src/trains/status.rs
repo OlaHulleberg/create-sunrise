@@ -263,7 +263,8 @@ mod tests {
             schedule.entries[0].instruction = Instruction::Addon(Part::new("m:go", Vec::new()));
             for answer in answers {
                 for _ in 0..ticks {
-                    r.trains[0].probes.start = r.trains[0].start_wanted(known).then(|| answer.clone());
+                    r.trains[0].probes.start =
+                        r.trains[0].start_wanted(known).then(|| answer.clone());
                     r.tick_with(&mut Vec::new(), known);
                 }
             }
@@ -275,21 +276,40 @@ mod tests {
         // is still on its way, and has told nothing.
         let gone = || vec![at([5, 80, 1]), at([1, 2, 3])];
         let no_path = Said::Bad("no_path");
-        assert_eq!(run(both, &[Start::Retry], 200), std::slice::from_ref(&no_path));
-        assert_eq!(run(both, &[Start::To(gone())], 30), std::slice::from_ref(&no_path));
-        assert_eq!(run(both, &[Start::To(Vec::new())], 30), std::slice::from_ref(&no_path));
+        assert_eq!(
+            run(both, &[Start::Retry], 200),
+            std::slice::from_ref(&no_path)
+        );
+        assert_eq!(
+            run(both, &[Start::To(gone())], 30),
+            std::slice::from_ref(&no_path)
+        );
+        assert_eq!(
+            run(both, &[Start::To(Vec::new())], 30),
+            std::slice::from_ref(&no_path)
+        );
         let named = Start::Named("Nowhere".into());
         let no_match = Said::About("no_match", "Nowhere".into());
         assert_eq!(run(both, &[named], 200), [no_match]);
-        for answer in [Start::Retry, Start::To(vec![there()]), Start::Named("There".into())] {
-            assert_eq!(run([false; 2], &[answer], 200), [Said::Bad("missing_driver")]);
+        for answer in [
+            Start::Retry,
+            Start::To(vec![there()]),
+            Start::Named("There".into()),
+        ] {
+            assert_eq!(
+                run([false; 2], &[answer], 200),
+                [Said::Bad("missing_driver")]
+            );
         }
         assert_eq!(run(both, &[Start::Next], 200), []);
         assert_eq!(run(both, &[Start::To(vec![there()])], 30), []);
         let mut some = gone();
         some.push(there());
         let answers = [Start::Retry, Start::To(some)];
-        assert_eq!(run(both, &answers, 60), [no_path, Said::Good("navigation_success")]);
+        assert_eq!(
+            run(both, &answers, 60),
+            [no_path, Said::Good("navigation_success")]
+        );
     }
 
     #[test]

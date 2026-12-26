@@ -620,9 +620,8 @@ impl Schedule {
         edited
             .kinds_of_parts()
             .all(|(kind, p)| edits(kind, p) || take(p, &[kind]))
-            && (removed.iter()).all(|p| {
-                take(p, &[0, 1]) || edits(0, p) || edits(1, p) || !held.contains(&key(p))
-            })
+            && (removed.iter())
+                .all(|p| take(p, &[0, 1]) || edits(0, p) || edits(1, p) || !held.contains(&key(p)))
             && left.values().all(|n| *n == [0, 0])
     }
 
@@ -1016,9 +1015,7 @@ impl Runtime {
                 self.tick_conditions_with(schedule, inputs, probes, known);
                 Order::Nothing
             }
-            State::PreTransit => {
-                self.start_current_with(schedule, inputs.conductor, probes, known)
-            }
+            State::PreTransit => self.start_current_with(schedule, inputs.conductor, probes, known),
         }
     }
 
@@ -1031,11 +1028,7 @@ impl Runtime {
 
     /// Like [`Self::probes_wanted`], also returning registered addon conditions where
     /// `known` is `true`.
-    pub fn probes_wanted_with(
-        &self,
-        schedule: &Schedule,
-        known: Known,
-    ) -> Vec<(usize, usize)> {
+    pub fn probes_wanted_with(&self, schedule: &Schedule, known: Known) -> Vec<(usize, usize)> {
         if self.paused || self.state != State::PostTransit || self.cooldown > 0 {
             return Vec::new();
         }
@@ -1070,11 +1063,7 @@ impl Runtime {
 
     /// Like [`Self::start_wanted`], allowing registered addon conditions where `known`
     /// is `true`.
-    pub fn start_wanted_with(
-        &self,
-        schedule: &Schedule,
-        known: Known,
-    ) -> bool {
+    pub fn start_wanted_with(&self, schedule: &Schedule, known: Known) -> bool {
         !self.paused
             && self.state == State::PreTransit
             && self.cooldown <= 0
@@ -1375,11 +1364,7 @@ pub fn stay_duration(schedule: &Schedule, index: usize) -> i32 {
 
 /// Like [`stay_duration`], counting entries with registered addon conditions where
 /// `known` is `true` as runnable (their columns are not delays, so they are skipped).
-pub fn stay_duration_with(
-    schedule: &Schedule,
-    index: usize,
-    known: Known,
-) -> i32 {
+pub fn stay_duration_with(schedule: &Schedule, index: usize, known: Known) -> i32 {
     let mut index = index;
     if index >= schedule.entries.len() {
         if !schedule.cyclic {
@@ -1417,11 +1402,7 @@ pub fn stayed(schedule: &Schedule, runtime: &Runtime) -> Option<i32> {
 
 /// Like [`stayed`], counting entries with registered addon conditions where `known` is
 /// `true` as runnable.
-pub fn stayed_with(
-    schedule: &Schedule,
-    runtime: &Runtime,
-    known: Known,
-) -> Option<i32> {
+pub fn stayed_with(schedule: &Schedule, runtime: &Runtime, known: Known) -> Option<i32> {
     if runtime.state != State::PostTransit {
         return None;
     }
@@ -2551,7 +2532,13 @@ mod tests {
             progress: vec![(1, 7), (0, 9)],
             ..Runtime::default()
         };
-        r.tick_with(&s, false, idle(0), &pending, Known::conditions(&|id: &str| id == "mymod:ready"));
+        r.tick_with(
+            &s,
+            false,
+            idle(0),
+            &pending,
+            Known::conditions(&|id: &str| id == "mymod:ready"),
+        );
         assert!(r.paused);
         assert_eq!(r.progress, vec![(1, 7), (0, 9)]);
         // Paused: nothing is asked and a tick changes nothing, whatever the glue measured.
@@ -2685,7 +2672,13 @@ mod tests {
         };
         let pending = addon_probes(&[((0, 0), WAIT_PENDING)]);
         for _ in 0..3 {
-            r.tick_with(&s, false, idle(0), &pending, Known::conditions(&|_: &str| true));
+            r.tick_with(
+                &s,
+                false,
+                idle(0),
+                &pending,
+                Known::conditions(&|_: &str| true),
+            );
         }
         assert_eq!(r.progress, vec![(0, i32::MAX)]);
         assert!(!r.paused);
@@ -2769,7 +2762,10 @@ mod tests {
         };
         let run = |probes: &Probes, driven, known| {
             let mut r = Runtime::for_schedule(&s, false);
-            assert_eq!(r.start_wanted_with(&s, known), (known.instruction)("m:go").is_some());
+            assert_eq!(
+                r.start_wanted_with(&s, known),
+                (known.instruction)("m:go").is_some()
+            );
             let order = r.tick_with(&s, false, conductor(driven), probes, known);
             (order, r)
         };
@@ -2874,7 +2870,11 @@ mod tests {
             from.may_become(to, removed, |p| (p.id.clone(), p.data.clone()), edits)
         };
         let from = schedule(part("m:go", &[1]), part("m:when", &[1]));
-        assert!(may(&from, &schedule(part("m:go", &[2]), part("m:when", &[3])), &[]));
+        assert!(may(
+            &from,
+            &schedule(part("m:go", &[2]), part("m:when", &[3])),
+            &[]
+        ));
         assert!(may(&from, &Schedule::default(), &[]), "taken off unlisted");
         assert!(may(&Schedule::default(), &from, &[]), "made anew");
         assert!(may(&from, &Schedule::default(), &[part("m:go", &[1])]));
@@ -2894,8 +2894,16 @@ mod tests {
             &[]
         ));
         let other = schedule(part("m:go", &[1]), part("m:other", &[1]));
-        assert!(may(&other, &schedule(part("m:go", &[2]), part("m:other", &[1])), &[]));
-        assert!(!may(&other, &schedule(part("m:go", &[1]), part("m:other", &[2])), &[]));
+        assert!(may(
+            &other,
+            &schedule(part("m:go", &[2]), part("m:other", &[1])),
+            &[]
+        ));
+        assert!(!may(
+            &other,
+            &schedule(part("m:go", &[1]), part("m:other", &[2])),
+            &[]
+        ));
         assert!(!may(&other, &Schedule::default(), &[]));
     }
 }
