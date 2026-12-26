@@ -938,7 +938,8 @@ fn collides(
         // Players are left out of the server's pass, and the client skips its own spectating one.
         spectator: false,
         no_physics: e.no_physics(host) == Some(true),
-        hanging: e.is_hanging(host) == Ok(Some(true)),
+        hanging: e.is_hanging(host) == Ok(Some(true))
+            || crate::glue::items::blueprint::is_blueprint(host, e),
         minecart: kind.is_some_and(|k| kinds.minecarts.contains(&k)),
         fixture: kind.is_some() && kind == kinds.seat,
         projectile: projectile(e, kind),

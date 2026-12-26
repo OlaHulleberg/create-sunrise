@@ -189,7 +189,11 @@ API, and remove it once the API has it and the port uses it.
   the floor (with the blocks under that overlap removed, it falls). The passenger point is the type's too, a block
   and 2/16 up whatever the style. The port's own checks (in-wall, standing on and pushing packages, the blocks it is
   in, placing) use the style's box.
-  Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). sunrise-org/sunrise#4681.
+  Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). A Crafting
+  Blueprint has the same need: its box is one to three blocks wide and a sixteenth thick
+  ([`BlueprintEntity.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintEntity.java#L144)), so it is declared as a small box and the port
+  finds the plate for clicks, projectiles and deployers itself; another mod's pick, or F3+B, meets only the small box.
+  sunrise-org/sunrise#4681.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
   but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
@@ -229,7 +233,17 @@ API, and remove it once the API has it and the port uses it.
   vanish as the player looks away from its corner. Create's contraption entity has a box as large as its structure
   (`AbstractContraptionEntity.setPos`, `ContraptionEntityRenderer.shouldRender`). As long as that
   chunk is away the port keeps the client's own copy of the stand-in at the camera, where another mod reading its position
-  on the client finds it. The server's isn't touched. sunrise-org/sunrise#8627.
+  on the client finds it. The server's isn't touched. A Crafting Blueprint's plate would vanish in the same way, so its
+  client copy is always kept before the camera (F3+B shows its box there). sunrise-org/sunrise#8627.
+- **A client's list of general entities**: `LevelRef::visit_all_entities` answers only on the server and
+  `visit_entities_in` leaves general entities out on a client (Dev `814d486`). So the port sends each level's list of
+  Crafting Blueprints to its clients, to find the one under the crosshair. sunrise-org/sunrise#8326.
+- **`/summon` and `/data` for a mod's general entities**: `/summon create:crafting_blueprint` says "Unable to summon
+  entity", as it does for `create:package` and `create:potato_projectile`; `/data get entity` and
+  `execute if data entity` say "No entity was found" for one that `/kill`, `/tp`, `/tag`, `/damage` and `execute as`
+  do find (Dev `814d486`). What would do: `/data` reading and writing the entity's saved data (its attachments), and
+  `/summon` making one from it. Create uses: a registered `EntityType` with `addAdditionalSaveData`
+  ([`BlueprintEntity.java:105`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintEntity.java#L105)). sunrise-org/sunrise#8646.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
@@ -545,6 +559,14 @@ API, and remove it once the API has it and the port uses it.
 
 ## Client
 
+- **The recipe viewer's "+" on a mod's own menu**: the builtin JEI shows none there and never asks the menu's
+  `menu_transfer` part, though `transfer_recipe_id` reaches it (Dev `814d486`). So a Crafting Blueprint takes a known
+  recipe from a viewer that calls that, not from the builtin one. Create uses: a JEI transfer handler
+  ([`BlueprintTransferHandler.java:48`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/compat/jei/BlueprintTransferHandler.java#L48)). sunrise-org/sunrise#8647.
+- **Matching a crafting grid on a client** (`RecipeManager.getRecipeFor`): only the server can. A blueprint's overlay
+  asks it when another section is looked at and every ten ticks, so what it shows comes a round trip late. Create uses:
+  `BlueprintOverlayRenderer.rebuild` on the client
+  ([`BlueprintOverlayRenderer.java:263`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintOverlayRenderer.java#L263)). sunrise-org/sunrise#8648.
 - **Keeping an item out of the creative search**: the search lists every mod item that is in no tab's search list, after
   all others, and `build_creative_mode_tab_contents` never sees them: the search tab's own two lists don't hold them,
   and one put only in a tab's `Parent` list, in the hotbar's or in the inventory tab's still comes up (tried on Dev

@@ -59,6 +59,11 @@ impl Access {
             return None;
         };
         let parsed = Identifier::parse(&id.to_string_lossy()).ok()?;
+        // Printed from its sides and shown items alone, so anyone may; the game's registry does
+        // not name a mod's own entities.
+        if parsed.as_str() == create_engine::blueprint::ENTITY {
+            return Some(parsed);
+        }
         let kind = registered(&parsed)?;
         // Vanilla 26.3 EntityTypes.OP_ONLY_CUSTOM_DATA. For other namespaces the SDK lacks
         // the type's custom-data permission (sunrise-org/sunrise#6234).
@@ -1444,6 +1449,7 @@ mod tests {
             (":falling_block", Access::Ordinary, false),
             ("falling_block", Access::GameMaster, true),
             ("other:cart", Access::Ordinary, false),
+            ("create:crafting_blueprint", Access::Ordinary, true),
             ("unknown", Access::GameMaster, false),
         ] {
             let mut nbt = entity(id, vec![]);

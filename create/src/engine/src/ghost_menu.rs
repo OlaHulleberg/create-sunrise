@@ -1,5 +1,5 @@
 //! `GhostItemMenu`, `HeldItemGhostItemMenu`, `AbstractFilterMenu`, `FilterMenu` and
-//! `AttributeFilterMenu`'s, `LinkedControllerMenu`'s and `ScheduleMenu`'s clicks, over `AbstractContainerMenu.doClick` for the player's slots.
+//! `AttributeFilterMenu`'s, `LinkedControllerMenu`'s, `ScheduleMenu`'s and `BlueprintMenu`'s clicks, over `AbstractContainerMenu.doClick` for the player's slots.
 //!
 //! Slots are numbered as Create's menus number them: the player's 36 first (`addPlayerSlots`:
 //! the three rows, then the hotbar), then the ghost slots.
@@ -30,6 +30,8 @@ pub enum Kind {
     LinkedController,
     /// `ScheduleMenu`.
     Schedule,
+    /// `BlueprintMenu`, which is of no held stack.
+    Blueprint,
 }
 
 impl Kind {
@@ -40,12 +42,16 @@ impl Kind {
             Kind::AttributeFilter => 2,
             Kind::LinkedController => crate::controller::SLOTS,
             Kind::Schedule => 2,
+            Kind::Blueprint => crate::blueprint::SLOTS,
         }
     }
 
     /// `allowRepeats`: the same item may fill several ghost slots.
     fn repeats(self) -> bool {
-        matches!(self, Kind::LinkedController | Kind::Schedule)
+        matches!(
+            self,
+            Kind::LinkedController | Kind::Schedule | Kind::Blueprint
+        )
     }
 
     /// `AttributeFilterMenu`'s selected attributes' slot (index 37), which nothing changes.
@@ -213,14 +219,14 @@ impl<S: Stack> Menu<S> {
             carried: None,
             selected,
             creative: false,
-            holder: Some(selected),
+            holder: (kind != Kind::Blueprint).then_some(selected),
             drag: Drag::default(),
         }
     }
 
-    /// `HeldItemGhostItemMenu.stillValid`: the selected slot still holds the stack.
+    /// `HeldItemGhostItemMenu.stillValid`: the selected slot still holds the stack, if it is of one.
     pub fn still_valid(&self) -> bool {
-        self.holder == Some(self.selected)
+        self.kind == Kind::Blueprint || self.holder == Some(self.selected)
     }
 
     fn at(index: usize) -> At {
@@ -256,7 +262,9 @@ impl<S: Stack> Menu<S> {
 
     /// `HeldItemGhostItemMenu.isInSlot`: the hotbar slot holding the stack the menu is of.
     fn held_slot(&self, index: usize) -> bool {
-        index >= 27 && keeps_held(inventory_index(index), self.selected)
+        self.kind != Kind::Blueprint
+            && index >= 27
+            && keeps_held(inventory_index(index), self.selected)
     }
 
     /// `AbstractContainerMenu.clicked` with the menus' overrides: what the player's click on
@@ -424,7 +432,7 @@ impl<S: Stack> Menu<S> {
         let insert = self.get(Self::at(index)).cloned();
         match self.kind {
             Kind::AttributeFilter => self.ghost[0] = insert.map(|s| s.with_count(1)),
-            Kind::Filter | Kind::LinkedController | Kind::Schedule => {
+            Kind::Filter | Kind::LinkedController | Kind::Schedule | Kind::Blueprint => {
                 let Some(insert) = insert else { return };
                 let repeats = self.kind.repeats();
                 for g in self.ghost.iter_mut() {
@@ -852,6 +860,28 @@ mod tests {
         assert_eq!(m.carried, Some(dirt(10)));
         m.clear();
         assert!(m.ghost.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_blueprint_s_menu_is_of_no_held_stack() {
+        let mut inventory = vec![None; 36];
+        inventory[0] = Some(dirt(10));
+        let mut m = Menu::new(Kind::Blueprint, Vec::new(), inventory, 0);
+        assert_eq!(m.ghost.len(), 11);
+        for _ in 0..2 {
+            m.click(27, 0, Click::QuickMove);
+        }
+        assert_eq!(m.ghost[..3], [Some(dirt(1)), Some(dirt(1)), None]);
+        // The selected slot is as any other, and the menu stays when it is emptied.
+        m.click(27, 0, Click::Pickup);
+        assert_eq!(
+            (m.carried.clone(), m.inventory[0].clone()),
+            (Some(dirt(10)), None)
+        );
+        assert!(m.still_valid());
+        m.click(36 + 9, 0, Click::Pickup);
+        assert_eq!(m.ghost[9], Some(dirt(1)));
+        assert_eq!(m.carried, Some(dirt(10)));
     }
 
     #[test]

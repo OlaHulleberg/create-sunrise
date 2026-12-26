@@ -522,6 +522,7 @@ impl Hooks for Create {
         glue::equipment::grip_pick(host, event);
         glue::trains::curve_pick::pick_outlines(host, event);
         glue::trains::curve_pick::pick(host, event);
+        glue::items::blueprint::pick(host, event);
     }
 
     fn section_visibility(
@@ -749,6 +750,14 @@ impl Hooks for Create {
         SUBSYSTEMS
             .iter()
             .find_map(|s| s.entity_interact(reborrow(&mut host), event))
+    }
+
+    fn entity_interact_specific(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityInteractSpecificEvent<'_>,
+    ) -> Flow {
+        glue::items::blueprint::interact_at(host, event)
     }
 
     fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {

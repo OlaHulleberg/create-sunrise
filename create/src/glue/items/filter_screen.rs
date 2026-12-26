@@ -750,7 +750,8 @@ pub(crate) fn screen_key_pressed(
     event: &mut ScreenKeyPressedPreEvent<'_>,
 ) -> Flow {
     if (ours(event.screen.menu).is_none()
-        && event.screen.menu != Some(super::controller_screen::CONTROLLER_MENU))
+        && event.screen.menu != Some(super::controller_screen::CONTROLLER_MENU)
+        && event.screen.menu != Some(super::blueprint::screen::MENU))
         || !matches!(event.key, "key.keyboard.escape" | "key.keyboard.e")
     {
         return Flow::Continue;

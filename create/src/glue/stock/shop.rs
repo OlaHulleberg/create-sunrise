@@ -21,6 +21,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::{Key, body, keeper, network_at, network_stock, with};
 use crate::glue::names::Named as _;
+use crate::glue::overlay::{self, Lit};
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, ClientHost, Compound, Hand, Host,
@@ -1859,65 +1860,13 @@ fn client_bake(host: &dyn ClientHost, list: &List) -> (Counted, Counted) {
 // ---------------------------------------------------------------------------------------------
 // The overlay
 
-/// A slot of `BlueprintOverlayRenderer.renderOverlay` with its stack (`HOTSLOT_ACTIVE` when
-/// `lit`, else `HOTSLOT`), `count` in place of the stack's own.
-pub(crate) fn overlay_slot(
-    draw: &mut dyn crate::platform::DrawContext,
-    [x, y]: [f32; 2],
-    lit: bool,
-    stack: Option<&ItemStack>,
-    count: Option<&str>,
-) {
-    let v = if lit { 46.0 } else { 68.0 };
-    draw.sprite(
-        "create:gui/widgets",
-        [0.0, v, 22.0, 22.0],
-        [x, y, 22.0, 22.0],
-        None,
-    );
-    if let Some(s) = stack {
-        draw.gui_draw_item_with(s, [x + 3.0, y + 3.0], count);
-    }
-}
-
-/// `count` of `stack` in the stacks an overlay shows, each with whether the player `has` them.
-pub(crate) fn required(stack: &ItemStack, count: i32, has: bool) -> Vec<(ItemStack, bool)> {
-    let count = u32::try_from(count).unwrap_or(0);
-    (0..count.div_ceil(64))
-        .filter_map(|i| {
-            let n = (count - i * 64).min(64);
-            Some((crate::glue::packages::body::with_count(stack, n)?, has))
-        })
-        .collect()
-}
-
-/// `BlueprintOverlayRenderer.renderOverlay` of what something takes and makes nothing.
-pub(crate) fn requirements(
-    draw: &mut dyn crate::platform::DrawContext,
-    items: &[(ItemStack, bool)],
-) {
-    let size = draw.size();
-    let mut x = ((size[0] - 21.0 * items.len() as f32) / 2.0).floor();
-    for (stack, has) in items {
-        let count = (!has).then(|| format!("\u{a7}6{}", stack.count()));
-        overlay_slot(
-            draw,
-            [x, size[1] - 100.0],
-            *has,
-            Some(stack),
-            count.as_deref(),
-        );
-        x += 21.0;
-    }
-}
-
 /// `TableClothOverlayRenderer.tick` and `BlueprintOverlayRenderer.displayClothShop` /
 /// `renderOverlay`: looking at a shop (not with a clipboard, not at its price tag), the HUD
 /// shows the price (lit while it is set and stock is left beyond the purchases on the list in
 /// hand), an arrow (red while the shop is unusable) and what one purchase gives, over the
 /// trade backdrop, with the list's purchases of it.
 pub(super) fn render_overlay(host: &dyn ClientHost, draw: &mut dyn crate::platform::DrawContext) {
-    if host.mod_screen().is_some() || host.screen_title().is_some() {
+    if overlay::hidden(host) {
         return;
     }
     let target = host.crosshair_target();
@@ -1983,59 +1932,36 @@ pub(super) fn render_overlay(host: &dyn ClientHost, draw: &mut dyn crate::platfo
         .and_then(|p| body::with_count(p, cloth.price_count));
     let invalid = price.is_none() || stock_level == 0;
     let size = draw.size();
-    let w = 21.0 * (1 + shop.order.len()) as f32 + 30.0;
-    let mut x = ((size[0] - w) / 2.0).floor();
-    let y = size[1] - 100.0;
-    // `TooltipRenderUtil.renderTooltipBackground` in 0x55000000.
-    draw.fill([x - 2.0, y + 1.0, w + 4.0, 19.0], 0x5500_0000);
-    let mid = (size[0] / 2.0).floor();
-    draw.sprite(
-        "create:gui/widgets",
-        [128.0, 98.0, 96.0, 46.0],
-        [mid - 48.0, y - 19.0, 96.0, 46.0],
-        None,
-    );
+    let results: Vec<Option<ItemStack>> = shop
+        .order
+        .iter()
+        .map(|(k, n)| body::with_count(&k.0, *n))
+        .collect();
+    let place = overlay::place(size, 1, Some(results.len()));
+    let mid = trade_backdrop(draw, size, &place);
     if purchases > 0
         && let Some(list_item) = body::new_stack(host, "create:shopping_list", 1)
     {
-        draw.item_stack(&list_item, [mid + 20.0, y - 20.0], 16.0);
+        draw.item_stack(&list_item, [mid + 20.0, place.y - 20.0], 16.0);
         draw.text(
             &format!("x{purchases}"),
-            [mid + 36.0, y - 16.0],
+            [mid + 36.0, place.y - 16.0],
             0xFFEE_EEEE,
             true,
         );
     }
-    // The price.
-    let affordable = price.is_some() && stock_level > purchases;
-    overlay_slot(draw, [x, y], affordable, price.as_ref(), None);
-    x += 21.0 + 5.0;
-    // The arrow.
-    if invalid {
-        draw.sprite(
-            "create:gui/widgets",
-            [52.0, 51.0, 20.0, 15.0],
-            [x, y + 4.0, 20.0, 15.0],
-            None,
-        );
-    } else {
-        draw.sprite(
-            "create:gui/widgets",
-            [24.0, 51.0, 20.0, 12.0],
-            [x, y + 4.0, 20.0, 12.0],
-            None,
-        );
-    }
-    x += 25.0;
-    // What it gives.
-    let mut results = Vec::new();
-    for (k, n) in &shop.order {
-        let lit = !invalid && stock_level > purchases;
-        let stack = body::with_count(&k.0, *n);
-        overlay_slot(draw, [x, y], lit, stack.as_ref(), None);
-        results.push(stack);
-        x += 21.0;
-    }
+    let lit = !invalid && stock_level > purchases;
+    let price = overlay::Slot {
+        has: price.is_some() && stock_level > purchases,
+        stack: price,
+        count: None,
+    };
+    let output = overlay::Output {
+        results: &results,
+        lit: if lit { Lit::Active } else { Lit::Dark },
+        bad: invalid,
+    };
+    overlay::render(draw, &[price], Some(&output));
     // Each result's tooltip in turn, 40 GUI ticks each, at the screen's corner. As Create's:
     // the turn counts only results with more than their name, but is matched against every
     // result's index.
@@ -2134,54 +2060,56 @@ fn checkout_overlay(
         .filter(|(i, _)| *i < 36)
         .map(|(_, s)| s)
         .collect();
+    let slots: Vec<overlay::Slot> = cost
+        .iter()
+        .map(|(s, n)| {
+            // `canAfford`: the same item and components, enough of it in the inventory.
+            let have: i32 = inventory
+                .iter()
+                .filter(|i| i.is_stackable_with(s))
+                .map(|i| i.count() as i32)
+                .sum();
+            let has = have >= *n;
+            overlay::Slot {
+                stack: body::with_count(s, (*n).max(1) as u32),
+                has,
+                count: (!has).then(|| format!("\u{a7}6{n}")),
+            }
+        })
+        .collect();
+    let results: Vec<Option<ItemStack>> = order
+        .iter()
+        .map(|(s, n)| body::with_count(s, (*n).max(1) as u32))
+        .collect();
     let size = draw.size();
-    let w = 21.0 * (cost.len() + order.len()) as f32 + 30.0;
-    let mut x = ((size[0] - w) / 2.0).floor();
-    let y = size[1] - 100.0;
-    draw.fill([x - 2.0, y + 1.0, w + 4.0, 19.0], 0x5500_0000);
+    let place = overlay::place(size, slots.len(), Some(results.len()));
+    trade_backdrop(draw, size, &place);
+    let invalid = cost.is_empty();
+    let output = overlay::Output {
+        results: &results,
+        lit: if invalid { Lit::Dark } else { Lit::Active },
+        bad: invalid,
+    };
+    overlay::render(draw, &slots, Some(&output));
+}
+
+/// `TooltipRenderUtil.renderTooltipBackground` in 0x55000000 and `TRADE_OVERLAY`, under a shop's
+/// overlay; the middle of the screen.
+fn trade_backdrop(
+    draw: &mut dyn crate::platform::DrawContext,
+    size: [f32; 2],
+    at: &overlay::Place,
+) -> f32 {
+    let rect = [at.x - 2.0, at.y + 1.0, at.width + 4.0, 19.0];
+    draw.fill(rect, 0x5500_0000);
     let mid = (size[0] / 2.0).floor();
     draw.sprite(
         "create:gui/widgets",
         [128.0, 98.0, 96.0, 46.0],
-        [mid - 48.0, y - 19.0, 96.0, 46.0],
+        [mid - 48.0, at.y - 19.0, 96.0, 46.0],
         None,
     );
-    for (s, n) in &cost {
-        // `canAfford`: the same item and components, enough of it in the inventory.
-        let have: i32 = inventory
-            .iter()
-            .filter(|i| i.is_stackable_with(s))
-            .map(|i| i.count() as i32)
-            .sum();
-        let afford = have >= *n;
-        let count = (!afford).then(|| format!("\u{a7}6{n}"));
-        let stack = body::with_count(s, (*n).max(1) as u32);
-        overlay_slot(draw, [x, y], afford, stack.as_ref(), count.as_deref());
-        x += 21.0;
-    }
-    x += 5.0;
-    let invalid = cost.is_empty();
-    if invalid {
-        draw.sprite(
-            "create:gui/widgets",
-            [52.0, 51.0, 20.0, 15.0],
-            [x, y + 4.0, 20.0, 15.0],
-            None,
-        );
-    } else {
-        draw.sprite(
-            "create:gui/widgets",
-            [24.0, 51.0, 20.0, 12.0],
-            [x, y + 4.0, 20.0, 12.0],
-            None,
-        );
-    }
-    x += 25.0;
-    for (s, n) in &order {
-        let stack = body::with_count(s, (*n).max(1) as u32);
-        overlay_slot(draw, [x, y], !invalid, stack.as_ref(), None);
-        x += 21.0;
-    }
+    mid
 }
 
 /// A cloth at `pos` that is a shop of the ticker at `ticker`.
