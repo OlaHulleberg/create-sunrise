@@ -244,7 +244,7 @@ impl Subsystem for Redstone {
     /// `AnalogLeverBlockEntity.addToGoggleTooltip`: its signal strength.
     fn goggle_tooltip(
         &self,
-        _host: &dyn crate::platform::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         pos: [i32; 3],
         block: create_engine::Block,
         lines: &mut Vec<Vec<(String, u32)>>,
@@ -252,10 +252,12 @@ impl Subsystem for Redstone {
         if block == create_engine::Block::AnalogLever
             && let Some(state) = client::lever_state(pos)
         {
-            lines.push(create_engine::gauge::goggles(
-                0,
-                vec![(format!("Analog Strength: {state}/15"), 0xFFFFFF)],
-            ));
+            let strength = super::lang::translated_with(
+                host,
+                "create.tooltip.analogStrength",
+                &[&state.to_string()],
+            );
+            lines.push(create_engine::gauge::goggles(0, vec![(strength, 0xFFFFFF)]));
         }
     }
 

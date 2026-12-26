@@ -13,12 +13,15 @@ use super::gui::{
     Reader, click_sound, icon_button, inside, millis, put_f32, put_i32, put_pos, put_str, tooltip,
     tr, wide_button, word_wrap,
 };
+use crate::glue::display::contact_screen::door_tooltip;
 use crate::glue::interaction::block_name;
+use crate::glue::items::gadget_gui;
 use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
 };
 use create_engine::network::Place;
+use create_engine::scroll_input::ScrollInput;
 use std::cell::RefCell;
 
 /// Server to client: the station's view; client to server: what was done on the screen.
@@ -729,6 +732,13 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
     let (x, y) = corner(size, view.assembling);
     let (sheet, bg) = background(view.assembling);
     draw.sprite(sheet, bg, [x, y, bg[2], bg[3]], None);
+    super::station_draw::draw_beside_screen(
+        host,
+        draw,
+        view.pos,
+        view.assembling,
+        [x + bg[2] + 4.0, y + bg[3] + 4.0],
+    );
     let blink = (millis() / 300).is_multiple_of(2);
     let mut tips: Vec<String> = Vec::new();
     // The confirm button (`AbstractStationScreen`; the assembly screen's closes it).
@@ -757,7 +767,9 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
             &mut tips,
         );
     }
-    if !tips.is_empty() {
+    if !view.assembling && inside([x + 35.0, y + 102.0, 53.0, 16.0], mouse) {
+        let _ = draw.gui_tooltip(&door_tooltip(host, view.doors), mouse);
+    } else if !tips.is_empty() {
         tooltip(draw, &tips, mouse);
     }
 }
@@ -924,22 +936,6 @@ fn draw_station(
         &[],
     );
     draw.text(&doors, [x + 39.0, y + 108.0], 0xFFFF_FFFF, true);
-    // `SelectionScrollInput`'s tooltip: its title and options, the chosen one marked.
-    if inside([x + 35.0, y + 102.0, 53.0, 16.0], mouse) {
-        tips.push(tr(host, "create.contraption.door_control", &[]));
-        for (i, m) in super::doors::MODES.iter().enumerate() {
-            let mark = if i == usize::from(view.doors) {
-                "-> "
-            } else {
-                "> "
-            };
-            tips.push(format!(
-                "{mark}{}",
-                tr(host, &format!("create.contraption.door_control.{m}"), &[])
-            ));
-        }
-        tips.push(tr(host, "create.gui.scrollInput.scrollToSelect", &[]));
-    }
     let Some(t) = &view.train else {
         let header = tr(host, "create.station.idle", &[]);
         let w = draw.text_width(&header);
@@ -1251,23 +1247,25 @@ pub fn screen_mouse_scrolled(
         if !inside([x + 35.0, y + 102.0, 53.0, 16.0], mouse) {
             return None;
         }
-        let n = super::doors::MODES.len() as i32;
-        let step = if event.scroll[1] > 0.0 { -1 } else { 1 };
-        let next = (i32::from(o.view.doors) + step).clamp(0, n - 1) as u8;
-        if next == o.view.doors {
-            return Some(None);
-        }
-        o.view.doors = next;
-        Some(Some(Edit::Doors {
-            pos: o.view.pos,
-            mode: next,
+        let next = gadget_gui::scroll(
+            host,
+            ScrollInput::options(super::doors::MODES.len()),
+            i32::from(o.view.doors),
+            event.scroll[1],
+            event.modifiers & 1 != 0,
+        );
+        Some(next.map(|next| {
+            o.view.doors = next as u8;
+            Edit::Doors {
+                pos: o.view.pos,
+                mode: o.view.doors,
+            }
         }))
     });
     match edit {
         None => Flow::Continue,
         Some(e) => {
             if let Some(e) = e {
-                click_sound(host);
                 LATER.with_borrow_mut(|l| l.0.push(e));
             }
             Flow::Cancel

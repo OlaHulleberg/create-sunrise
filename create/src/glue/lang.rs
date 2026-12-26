@@ -2,6 +2,8 @@
 //! message the port adds has no key there; it is set with `ClientHost::set_translations`.
 
 use crate::platform::{ClientHost, Text};
+use create_engine::language::{Language, NumberFormat, fill};
+use create_engine::tank::Fluid;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A ride refused because a dedicated server would kick the rider.
@@ -99,6 +101,38 @@ pub(crate) fn install(host: &dyn ClientHost) {
 
 pub(crate) fn needs_flight() -> Text {
     Text::translate(NEEDS_FLIGHT, Vec::new())
+}
+
+/// The language a client shows.
+pub(crate) struct Shown<'a>(pub(crate) &'a dyn ClientHost);
+
+impl Language for Shown<'_> {
+    fn text(&self, key: &str) -> String {
+        translated(self.0, &format!("create.{key}"))
+    }
+
+    fn number(&self, v: f64) -> String {
+        let language = self.0.client_session().client_language();
+        NumberFormat::of(language.as_deref().unwrap_or("en_us")).format(v)
+    }
+
+    /// A potion's name is its bottle's (`PotionFluidType.getDescriptionId`).
+    fn fluid(&self, fluid: Fluid) -> String {
+        match fluid {
+            Fluid::Potion(p) => translated(self.0, &p.name_key()),
+            f => self.0.fluid_name(f.id()),
+        }
+    }
+}
+
+/// The text of `key`; the key itself without one, as the game shows it.
+pub(crate) fn translated(host: &dyn ClientHost, key: &str) -> String {
+    host.translate(key).unwrap_or_else(|| key.to_owned())
+}
+
+/// [`translated`] with its arguments put in.
+pub(crate) fn translated_with(host: &dyn ClientHost, key: &str, args: &[&str]) -> String {
+    fill(translated(host, key), args)
 }
 
 #[cfg(test)]

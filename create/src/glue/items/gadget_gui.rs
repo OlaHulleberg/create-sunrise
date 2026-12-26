@@ -5,6 +5,7 @@
 
 use crate::platform::text::TextStyle;
 use crate::platform::{ClientHost, DrawContext, SoundPlay, Text};
+use create_engine::scroll_input::ScrollInput;
 
 /// `create:textures/gui/widgets.png`, `icons.png` (`AllIcons`, 16 pixel cells) and
 /// `curiosities.png` (`WAND_OF_SYMMETRY`, `TERRAINZAPPER`).
@@ -135,7 +136,7 @@ pub(crate) fn selection_tooltip(
 }
 
 /// `ScrollInput.updateTooltip`: the title, "Scroll to Modify", "Shift to Scroll Faster".
-pub(super) fn scroll_tooltip(host: &dyn ClientHost, title: String) -> Vec<Text> {
+pub(crate) fn scroll_tooltip(host: &dyn ClientHost, title: String) -> Vec<Text> {
     vec![
         styled(title, HEADER, false),
         styled(
@@ -151,30 +152,22 @@ pub(super) fn scroll_tooltip(host: &dyn ClientHost, title: String) -> Vec<Text> 
     ]
 }
 
-/// `ScrollInput.mouseScrolled`: one step (five with shift, then snapped down to a multiple of
-/// five), up the wheel being `+1` (`inverted` for a selection), kept in `min..max` (exclusive);
-/// the new state, if it moved, with `SCROLL_VALUE` played at its pitch.
-pub(super) fn scroll(
+/// `ScrollInput.mouseScrolled`: the state after the wheel's notch, if it moved, with `SCROLL_VALUE`
+/// played at its pitch.
+pub(crate) fn scroll(
     host: &dyn ClientHost,
+    input: ScrollInput,
     state: i32,
-    range: (i32, i32),
     wheel: f64,
-    inverted: bool,
     shift: bool,
 ) -> Option<i32> {
-    let (min, max) = range;
-    let dir = if (wheel > 0.0) != inverted { 1 } else { -1 };
-    let mut next = state + dir * if shift { 5 } else { 1 };
-    if shift {
-        next -= next % 5;
-    }
-    next = next.min(max - 1).max(min);
-    if next == state {
-        return None;
-    }
-    let pitch = 1.5 + 0.1 * (next - min) as f32 / (max - min).max(1) as f32;
-    host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
+    let next = input.scrolled(state, wheel > 0.0, shift)?;
+    scroll_sound(host, input.pitch(next));
     Some(next)
+}
+
+pub(crate) fn scroll_sound(host: &dyn ClientHost, pitch: f32) {
+    host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
 }
 
 /// A button's press (`AbstractWidget.playDownSound`).

@@ -20,6 +20,7 @@ use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, put_
 use crate::api::trains::schedule::{self as addon, Editor, InputKind, KNOWN, PartKind};
 use crate::glue::addon_calls::{Id, Role};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
+use crate::glue::items::gadget_gui::{scroll_sound, scroll_tooltip, selection_tooltip};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::net;
@@ -37,6 +38,7 @@ use create_engine::schedule::{
     self, Condition, Entry, Instruction, KnownStation, Op, Part, RawKind, Schedule, Stack,
     TimeUnit, suggested_stations, viable_stations,
 };
+use create_engine::scroll_input::ScrollInput;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
@@ -920,6 +922,13 @@ fn shown_part(width: &dyn Fn(&str) -> f32, text: &TextEdit, room: f32) -> std::o
     start..end.unwrap_or(cursor)
 }
 
+/// The editor's tooltip, and where it is shown unless that's at the pointer.
+#[derive(Default)]
+struct EditorTip {
+    lines: Vec<Text>,
+    at: Option<[f32; 2]>,
+}
+
 struct Open {
     schedule: Schedule,
     stations: Vec<KnownStation>,
@@ -933,7 +942,7 @@ struct Open {
     size: [f32; 2],
     /// The tooltips the background pass found, drawn after the slots.
     tips: Vec<String>,
-    editor_tips: Vec<Text>,
+    editor_tips: EditorTip,
 }
 
 thread_local! {
@@ -970,7 +979,7 @@ pub(crate) fn open_screen(
             editing: None,
             size: [0.0, 0.0],
             tips: Vec::new(),
-            editor_tips: Vec::new(),
+            editor_tips: EditorTip::default(),
         })
     });
     let layout = crate::platform::MenuScreenLayout {
@@ -1444,7 +1453,7 @@ fn screen_draw(
         place_slots(host, o.editing.as_ref().map(|e| slots_of(&e.field)));
         let mut tips = Vec::new();
         draw_schedule(host, draw, o, mouse, &mut tips);
-        let mut editor_tips = Vec::new();
+        let mut editor_tips = EditorTip::default();
         if o.editing.is_some() {
             draw_editor(host, draw, o, mouse, &mut editor_tips);
         }
@@ -1468,8 +1477,8 @@ pub fn screen_render_post(_host: &dyn ClientHost, event: &mut ScreenRenderPostEv
         let editor_tips = std::mem::take(&mut o.editor_tips);
         let tips = std::mem::take(&mut o.tips);
         if let Some(ed) = &o.editing {
-            if !editor_tips.is_empty() {
-                let _ = draw.gui_tooltip(&editor_tips, mouse);
+            if !editor_tips.lines.is_empty() {
+                let _ = draw.gui_tooltip(&editor_tips.lines, editor_tips.at.unwrap_or(mouse));
             }
             draw_offered(draw, ed, corner(o.size));
         } else if !tips.is_empty() {
@@ -2376,12 +2385,7 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) -> Option<[usize; 3]> {
 #[derive(Clone, Copy)]
 enum Input {
     Text,
-    /// A number in `min..max` stepped by `step`, shown with a suffix.
-    Number {
-        min: i32,
-        max: i32,
-        step: i32,
-    },
+    Number(ScrollInput),
     /// One of the options (lang keys).
     Select(&'static [&'static str]),
     /// A number typed in (`addIntegerTextInput`).
@@ -2391,11 +2395,17 @@ enum Input {
 impl Input {
     fn of(input: &addon::Input) -> Input {
         match input.kind {
-            InputKind::Number { min, max, step, .. } => Input::Number {
+            InputKind::Number {
                 min,
-                max: max.saturating_add(1),
+                max,
                 step,
-            },
+                shift_step,
+                ..
+            } => Input::Number(
+                ScrollInput::new(min, max.saturating_add(1))
+                    .with_shift_step(shift_step)
+                    .with_steps(step, shift_step),
+            ),
             InputKind::Select(options) => Input::Select(options),
             InputKind::Text => Input::Text,
             InputKind::Integer => Input::Digits,
@@ -2470,21 +2480,13 @@ fn inputs(f: &Field) -> Vec<(f32, f32, Input)> {
         Field::Instruction(Instruction::Throttle(_)) => vec![(
             0.0,
             50.0,
-            Input::Number {
-                min: 5,
-                max: 101,
-                step: 5,
-            },
+            Input::Number(ScrollInput::new(5, 101).with_steps(5, 25)),
         )],
         Field::Condition(Condition::Delay { .. } | Condition::Idle { .. }) => vec![
             (
                 0.0,
                 31.0,
-                Input::Number {
-                    min: 0,
-                    max: 121,
-                    step: 1,
-                },
+                Input::Number(ScrollInput::new(0, 121).with_shift_step(15)),
             ),
             (36.0, 85.0, Input::Select(&UNITS)),
         ],
@@ -2492,33 +2494,17 @@ fn inputs(f: &Field) -> Vec<(f32, f32, Input)> {
             (
                 0.0,
                 16.0,
-                Input::Number {
-                    min: 0,
-                    max: 24,
-                    step: 1,
-                },
+                Input::Number(ScrollInput::new(0, 24).with_shift_step(6)),
             ),
             (
                 18.0,
                 16.0,
-                Input::Number {
-                    min: 0,
-                    max: 60,
-                    step: 1,
-                },
+                Input::Number(ScrollInput::new(0, 60).with_shift_step(15)),
             ),
             (52.0, 62.0, Input::Select(&ROTATION_KEYS)),
         ],
         Field::Condition(Condition::PlayerCount { .. }) => vec![
-            (
-                0.0,
-                31.0,
-                Input::Number {
-                    min: 0,
-                    max: 21,
-                    step: 1,
-                },
-            ),
+            (0.0, 31.0, Input::Number(ScrollInput::new(0, 21))),
             (36.0, 85.0, Input::Select(&PLAYER_COUNT)),
         ],
         Field::Condition(Condition::Powered)
@@ -2763,7 +2749,7 @@ fn draw_editor(
     draw: &mut dyn DrawContext,
     o: &Open,
     mouse: [f32; 2],
-    tips: &mut Vec<Text>,
+    tips: &mut EditorTip,
 ) {
     let Some(ed) = &o.editing else {
         return;
@@ -2786,10 +2772,12 @@ fn draw_editor(
     let name = tr(host, &type_key(kind, &ids[type_index(&ed.field)]), &[]);
     draw.text(&name, [left + 59.0, top + 69.0], 0xFFFF_FFFF, true);
     if inside(at(TYPE_INPUT, left, top), mouse) {
-        tips.push(Text::translate(
-            format!("create.schedule.{kind}_type"),
-            Vec::new(),
-        ));
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| tr(host, &type_key(kind, id), &[]))
+            .collect();
+        let title = tr(host, &format!("create.schedule.{kind}_type"), &[]);
+        tips.lines = selection_tooltip(host, title, &names, type_index(&ed.field));
     }
     // Its ghost slots, or its icon (`getSummary`, else `getSecondLineIcon`).
     let n = slots_of(&ed.field);
@@ -2820,9 +2808,10 @@ fn draw_editor(
             && over_slot([left + 54.0, top + 88.0], mouse)
         {
             let base = "create.schedule.instruction.address_filter_edit_box";
-            tips.push(Text::translate(base, Vec::new()));
+            tips.lines.push(Text::translate(base, Vec::new()));
             for k in 1..=3 {
-                tips.push(Text::translate(format!("{base}_{k}"), Vec::new()));
+                tips.lines
+                    .push(Text::translate(format!("{base}_{k}"), Vec::new()));
             }
         }
     }
@@ -2867,7 +2856,7 @@ fn draw_editor(
                 draw_box(draw, ed, label_at, w - 9.0);
                 // Over the icon (`getSecondLineTooltip`).
                 if ed.field.addon().is_some() {
-                    addon_tip(host, &ed.field, k, r, mouse, tips);
+                    addon_tip(host, &ed.field, k, r, mouse, &mut tips.lines);
                 } else if inside([left + 54.0, top + 88.0, 18.0, 18.0], mouse) {
                     let base = match ed.field {
                         Field::Instruction(Instruction::Rename(_)) => {
@@ -2878,16 +2867,16 @@ fn draw_editor(
                         }
                         _ => "create.schedule.instruction.filter_edit_box",
                     };
-                    tips.push(Text::translate(base, Vec::new()));
+                    tips.lines.push(Text::translate(base, Vec::new()));
                     for n in 1..=3 {
                         let line = tr(host, &format!("{base}_{n}"), &[]);
                         if !line.starts_with("create.") {
-                            tips.push(Text::literal(line));
+                            tips.lines.push(Text::literal(line));
                         }
                     }
                 }
             }
-            Input::Number { .. } => {
+            Input::Number(_) => {
                 let v = value(&ed.field, k);
                 let addon = ed.field.addon_input(k);
                 let text = match ed.field {
@@ -2899,30 +2888,42 @@ fn draw_editor(
                     _ => v.to_string(),
                 };
                 draw.text(&text, label_at, 0xFFFF_FFFF, true);
-                if addon.is_some() {
-                    addon_tip(host, &ed.field, k, r, mouse, tips);
-                } else if inside(r, mouse) {
+                if inside(r, mouse) {
                     let key = match ed.field {
+                        _ if let Some(input) = addon => input.title,
                         Field::Instruction(Instruction::Throttle(_)) => {
-                            "create.schedule.instruction.throttle_edit_box"
+                            Some("create.schedule.instruction.throttle_edit_box")
                         }
                         Field::Condition(Condition::TimeOfDay { .. }) if k == 0 => {
-                            "create.generic.daytime.hour"
+                            Some("create.generic.daytime.hour")
                         }
                         Field::Condition(Condition::TimeOfDay { .. }) => {
-                            "create.generic.daytime.minute"
+                            Some("create.generic.daytime.minute")
                         }
                         Field::Condition(Condition::PlayerCount { .. }) => {
-                            "create.schedule.condition.player_count.players"
+                            Some("create.schedule.condition.player_count.players")
                         }
-                        _ => "create.generic.duration",
+                        _ => Some("create.generic.duration"),
                     };
-                    tips.push(Text::translate(key, Vec::new()));
+                    if let Some(key) = key {
+                        tips.lines = scroll_tooltip(host, tr(host, key, &[]));
+                    }
+                    // `lockedTooltipX`, `lockedTooltipY`.
+                    if matches!(
+                        ed.field,
+                        Field::Condition(
+                            Condition::Delay { .. }
+                                | Condition::Idle { .. }
+                                | Condition::TimeOfDay { .. }
+                        )
+                    ) {
+                        tips.at = Some([r[0] - 15.0, r[1] + 35.0]);
+                    }
                 }
             }
             Input::Digits => {
                 draw_box(draw, ed, label_at, w - 9.0);
-                addon_tip(host, &ed.field, k, r, mouse, tips);
+                addon_tip(host, &ed.field, k, r, mouse, &mut tips.lines);
             }
             Input::Select(options) => {
                 let v = value(&ed.field, k).clamp(0, options.len() as i32 - 1) as usize;
@@ -2933,10 +2934,9 @@ fn draw_editor(
                     tr(host, options[v], &[])
                 };
                 draw.text(&label, label_at, 0xFFFF_FFFF, true);
-                addon_tip(host, &ed.field, k, r, mouse, tips);
                 if inside(r, mouse) {
                     let key = match ed.field {
-                        _ if ed.field.addon().is_some() => None,
+                        _ if let Some(input) = ed.field.addon_input(k) => input.title,
                         Field::Condition(Condition::TimeOfDay { .. }) => {
                             Some("create.schedule.condition.time_of_day.rotation")
                         }
@@ -2956,12 +2956,9 @@ fn draw_editor(
                         _ => Some("create.generic.timeUnit"),
                     };
                     if let Some(key) = key {
-                        tips.push(Text::literal(tr(host, key, &[String::new()]).trim_end()));
-                    }
-                    // `forOptions`: each option, the chosen one marked.
-                    for (i, opt) in options.iter().enumerate() {
-                        let mark = if i == v { "-> " } else { "> " };
-                        tips.push(Text::literal(format!("{mark}{}", tr(host, opt, &[]))));
+                        let title = tr(host, key, &[String::new()]);
+                        let names: Vec<String> = options.iter().map(|o| tr(host, o, &[])).collect();
+                        tips.lines = selection_tooltip(host, title.trim_end().into(), &names, v);
                     }
                 }
             }
@@ -3079,47 +3076,38 @@ fn text_width(host: &dyn ClientHost, s: &str) -> f32 {
     host.text_width(&Text::literal(s)) as f32
 }
 
-/// A step of the editor's input under `mouse`; true when one took it.
-fn step_editor(host: &dyn ClientHost, o: &mut Open, mouse: [f32; 2], up: bool) -> bool {
+/// A step of the editor's input under `mouse`; the pitch of its sound when one moved.
+fn step_editor(
+    host: &dyn ClientHost,
+    o: &mut Open,
+    mouse: [f32; 2],
+    up: bool,
+    shift: bool,
+) -> Option<f32> {
     let (left, top) = corner(o.size);
-    let Some(ed) = o.editing.as_mut() else {
-        return false;
-    };
+    let ed = o.editing.as_mut()?;
     if inside(at(TYPE_INPUT, left, top), mouse) {
-        let n = types(&ed.field).1.len();
-        let i = type_index(&ed.field);
-        let next = if up {
-            i.saturating_sub(1)
-        } else {
-            (i + 1).min(n - 1)
-        };
-        if next != i {
-            ed.field = with_type(&ed.field, next);
-            ed.fill_box(&o.schedule, &o.stations);
-            place_slots(host, Some(slots_of(&ed.field)));
-        }
-        return true;
+        let input = ScrollInput::options(types(&ed.field).1.len());
+        let next = input.scrolled(type_index(&ed.field) as i32, up, shift)?;
+        ed.field = with_type(&ed.field, next as usize);
+        ed.fill_box(&o.schedule, &o.stations);
+        place_slots(host, Some(slots_of(&ed.field)));
+        return Some(input.pitch(next));
     }
     for (k, (x, w, input)) in inputs(&ed.field).into_iter().enumerate() {
         if !inside(at(input_rect(x, w), left, top), mouse) {
             continue;
         }
-        match input {
-            Input::Text | Input::Digits => return false,
-            Input::Number { min, max, step } => {
-                let v = value(&ed.field, k);
-                let v = v.saturating_add(if up { step } else { -step });
-                set_value(&mut ed.field, k, v.clamp(min, (max - 1).max(min)));
-            }
-            Input::Select(options) => {
-                let v = value(&ed.field, k);
-                let v = if up { v - 1 } else { v + 1 };
-                set_value(&mut ed.field, k, v.clamp(0, options.len() as i32 - 1));
-            }
-        }
-        return true;
+        let input = match input {
+            Input::Text | Input::Digits => return None,
+            Input::Number(input) => input,
+            Input::Select(options) => ScrollInput::options(options.len()),
+        };
+        let next = input.scrolled(value(&ed.field, k), up, shift)?;
+        set_value(&mut ed.field, k, next);
+        return Some(input.pitch(next));
     }
-    false
+    None
 }
 
 pub fn screen_mouse_scrolled(
@@ -3135,9 +3123,7 @@ pub fn screen_mouse_scrolled(
         return Flow::Cancel;
     }
     let stepped = OPEN.with_borrow_mut(|o| {
-        let Some(o) = o.as_mut() else {
-            return false;
-        };
+        let o = o.as_mut()?;
         if offered_row(host, o, mouse).is_some()
             && let Some(ed) = o.editing.as_mut()
         {
@@ -3147,10 +3133,10 @@ pub fn screen_mouse_scrolled(
             } else {
                 (ed.offer.first + 1).min(last)
             };
-            return false;
+            return None;
         }
         if o.editing.is_some() {
-            return step_editor(host, o, mouse, up);
+            return step_editor(host, o, mouse, up, event.modifiers & 1 != 0);
         }
         // Shift scrolls the columns of the card under the cursor.
         if host.modifiers().shift() {
@@ -3183,7 +3169,7 @@ pub fn screen_mouse_scrolled(
                 } else if !up && target != last {
                     o.chase_column(i, target + 1.0);
                 }
-                return false;
+                return None;
             }
         }
         // `mouseScrolled`: the list scrolls 12 a notch, within its length.
@@ -3197,10 +3183,10 @@ pub fn screen_mouse_scrolled(
         } else {
             0.0
         };
-        false
+        None
     });
-    if stepped {
-        click_sound(host);
+    if let Some(pitch) = stepped {
+        scroll_sound(host, pitch);
     }
     Flow::Cancel
 }
@@ -3277,9 +3263,6 @@ pub fn screen_mouse_pressed(
                 if !typed_before {
                     ed.offer_again();
                 }
-            }
-            if !ed.typing && step_editor(host, o, mouse, false) {
-                click_sound(host);
             }
             return;
         }
@@ -3964,7 +3947,7 @@ mod tests {
             editing: None,
             size: [0.0; 2],
             tips: Vec::new(),
-            editor_tips: Vec::new(),
+            editor_tips: EditorTip::default(),
         }
     }
 
@@ -4258,9 +4241,11 @@ mod tests {
         crate::platform::dispatch_screen_char_typed_pre(s, &view, c, 0, &mut None, &mut false);
     }
     fn wheel(s: &mut TestServer, mouse: [f32; 2]) {
+        wheel_with(s, mouse, -1.0, 0);
+    }
+    fn wheel_with(s: &mut TestServer, mouse: [f32; 2], by: f64, mods: u32) {
         let view = view(mouse);
-        let scroll = [0.0, -1.0];
-        crate::platform::dispatch_screen_mouse_scrolled_pre(s, &view, scroll, 0, &mut false);
+        crate::platform::dispatch_screen_mouse_scrolled_pre(s, &view, [0.0, by], mods, &mut false);
     }
     fn click(s: &mut TestServer, mouse: [f32; 2]) -> bool {
         let mut cancelled = false;
@@ -4535,9 +4520,12 @@ mod tests {
                 assert_eq!(type_index(&f), own);
                 let data = |f: &Field| data_of(f.addon().unwrap().1);
                 assert_eq!(data(&f), defaults());
+                let limit = ScrollInput::new(5, 101)
+                    .with_shift_step(25)
+                    .with_steps(5, 25);
                 let line: Vec<_> = inputs(&f)
                     .iter()
-                    .map(|(x, w, i)| (*x, *w, matches!(i, Input::Number { max: 101, .. })))
+                    .map(|(x, w, i)| (*x, *w, matches!(i, Input::Number(n) if *n == limit)))
                     .collect();
                 assert_eq!(
                     line,
@@ -4772,14 +4760,71 @@ mod tests {
             let r = input_rect(40.0, 40.0);
             let (left, top) = corner(o.size);
             for up in [true, false] {
-                assert!(step_editor(
-                    &host,
-                    &mut o,
-                    [left + r[0] + 1.0, top + r[1] + 1.0],
-                    up
-                ));
+                let at = [left + r[0] + 1.0, top + r[1] + 1.0];
+                assert_eq!(step_editor(&host, &mut o, at, up, false), None);
                 assert_eq!(value(&o.editing.as_ref().unwrap().field, 1), max);
             }
+        });
+    }
+
+    /// `ScrollInput.mouseScrolled` with Shift: to the next multiple of the input's shift step.
+    #[test]
+    fn shift_steps_an_input_to_the_next_multiple() {
+        use crate::api::trains::schedule::{Editor, Input as In, PartKind as Of, register_editor};
+        use crate::glue::trains::saved::compound_to_bytes;
+        use crate::glue::trains::test_server::isolated_assembly;
+        let test =
+            "glue::trains::schedule_screen::tests::shift_steps_an_input_to_the_next_multiple";
+        isolated_assembly(test, || {
+            let editor = Editor::new()
+                .with_input(In::number("By", 0, 40, 0, 100).with_shift_step(20))
+                .with_input(In::number("Even", 40, 40, 0, 100).with_step(2));
+            register_editor(Of::Condition, "test:speed", editor).unwrap();
+            let data = Compound::from([("By".into(), Tag::Int(7)), ("Even".into(), Tag::Int(6))]);
+            let addon = Condition::Addon(Part::new("test:speed", compound_to_bytes(&data)));
+            let (delay, hour, minute, players) = (
+                Condition::Delay {
+                    value: 7,
+                    unit: TimeUnit::Seconds,
+                },
+                [0, 0],
+                [1, 1],
+                Condition::PlayerCount {
+                    count: 3,
+                    exact: false,
+                },
+            );
+            let time = Condition::TimeOfDay {
+                hour: 8,
+                minute: 7,
+                rotation: 0,
+            };
+            let (mut s, world) = TestServer::with_create(&[], &[]);
+            crate::glue::world::with_test_world(world, || {
+                for (condition, [k, input], up, shown) in [
+                    (delay.clone(), [0, 0], true, 15),
+                    (delay, [0, 0], false, 0),
+                    (time.clone(), hour, true, 12),
+                    (time, minute, true, 15),
+                    (players, [0, 0], true, 5),
+                    (addon.clone(), [0, 0], true, 20),
+                    (addon, [1, 1], true, 10),
+                ] {
+                    let mut o = opened(cargo(Stack::new()));
+                    o.size = [0.0; 2];
+                    open_editor(&mut o, FIRST);
+                    let field = Field::Condition(condition.clone());
+                    let (x, w, _) = inputs(&field).swap_remove(input);
+                    o.editing.as_mut().unwrap().field = field;
+                    OPEN.with_borrow_mut(|open| *open = Some(o));
+                    let mouse = middle(input_rect(x, w));
+                    wheel_with(&mut s, mouse, if up { 1.0 } else { -1.0 }, 1);
+                    let now = OPEN.with_borrow(|o| {
+                        value(&o.as_ref().unwrap().editing.as_ref().unwrap().field, k)
+                    });
+                    assert_eq!(now, shown, "{condition:?} {input}");
+                }
+            });
         });
     }
 

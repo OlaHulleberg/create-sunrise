@@ -156,7 +156,8 @@ were registered, under the name `<namespace>.schedule.condition.<path>` or
 `<namespace>.schedule.instruction.<path>`, as in Create.
 
 - `Input::number(key, x, width, min, max)` scrolls through whole numbers, both ends included, and
-  keeps an int. `with_step` and `with_suffix` set how far it goes at once and the text after it.
+  keeps an int. `with_step` and `with_suffix` set how far it goes at once and the text after it. With Shift it
+  goes five times as far, or as `with_shift_step` says, to a multiple of that.
 - `Input::select(key, x, width, options)` scrolls through options and keeps the index, an int.
 - `Input::text(key, x, width)` and `Input::integer(key, x, width)` are a text box, one to an editor,
   and keep a string of up to `MAX_TEXT` (256) UTF-16 units; `integer` takes a whole number only and

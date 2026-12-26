@@ -4,10 +4,12 @@
 //! comes in the block entity's data (`data`), sent by the server as the cannon's ticks change it;
 //! its buttons are menu buttons (`ConfigureSchematicannonPacket`).
 
+use crate::glue::items::gadget_gui::{scroll, selection_tooltip};
 use crate::platform::{
     ClientHost, DrawContext, ItemStack, MenuScreenLayout, Text, text::TextStyle,
 };
 use create_engine::schematicannon::{Cannon, Configure, SHOTS_PER_GUNPOWDER, State, Status};
+use create_engine::scroll_input::ScrollInput;
 use std::cell::Cell;
 
 const TEX: &str = "create:gui/schematics_2";
@@ -643,13 +645,15 @@ pub(super) fn click_table(
 }
 
 /// The wheel over the list chooses the schematic (`SelectionScrollInput`).
-pub(super) fn scroll_table(host: &dyn ClientHost, up: bool) {
+pub(super) fn scroll_table(host: &dyn ClientHost, wheel: f64, shift: bool) {
     let n = super::body::table_files(&host.instance_dir()).len();
     if n == 0 {
         return;
     }
-    let i = CHOSEN.get().min(n - 1);
-    CHOSEN.set(if up { (i + n - 1) % n } else { (i + 1) % n });
+    let i = CHOSEN.get().min(n - 1) as i32;
+    if let Some(next) = scroll(host, ScrollInput::options(n), i, wheel, shift) {
+        CHOSEN.set(next as usize);
+    }
 }
 
 /// The list's tooltip: its title and the schematics, the chosen one marked.
@@ -661,24 +665,13 @@ pub(super) fn tooltip_table(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec
     if files.is_empty() {
         return;
     }
-    lines.push((
-        Text::translate("create.gui.schematicTable.availableSchematics", vec![]),
-        0xFF53_91E1,
-    ));
+    let title = host
+        .translate("create.gui.schematicTable.availableSchematics")
+        .unwrap_or_default();
+    let names: Vec<String> = files.iter().map(ToString::to_string).collect();
     let chosen = CHOSEN.get().min(files.len() - 1);
-    for (i, f) in files.iter().enumerate() {
-        lines.push(if i == chosen {
-            (Text::literal(format!("-> {}", f)), 0xFFFF_FFFF)
-        } else {
-            (Text::literal(format!("> {}", f)), 0xFFAA_AAAA)
-        });
-    }
-    let mut italic = TextStyle::default();
-    italic.italic = Some(true);
-    lines.push((
-        Text::translate("create.gui.scrollInput.scrollToSelect", vec![]).with_style(italic),
-        0xFF55_5555,
-    ));
+    let tip = selection_tooltip(host, title, &names, chosen);
+    lines.extend(tip.into_iter().map(|l| (l, u32::MAX)));
 }
 
 #[cfg(test)]

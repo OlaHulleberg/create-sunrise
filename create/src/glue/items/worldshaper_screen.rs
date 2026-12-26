@@ -19,6 +19,7 @@ use crate::platform::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, Text,
 };
+use create_engine::scroll_input::ScrollInput;
 use create_engine::worldshaper::{self as ws, Brush, Pattern, Placement, Tool};
 use std::cell::RefCell;
 
@@ -497,7 +498,8 @@ pub(super) fn screen_mouse_scrolled(
         match hovered(o, x, y, mouse) {
             Some(Widget::Brush) => {
                 let state = BRUSHES.iter().position(|b| *b == o.brush).unwrap_or(0) as i32;
-                if let Some(next) = gui::scroll(host, state, (0, 5), wheel, true, shift) {
+                if let Some(next) = gui::scroll(host, ScrollInput::options(5), state, wheel, shift)
+                {
                     o.brush = BRUSHES[next as usize];
                     o.brush_changed();
                 }
@@ -505,9 +507,8 @@ pub(super) fn screen_mouse_scrolled(
             Some(Widget::Param(i)) => {
                 // `withRange(getMin, getMax + 1)`.
                 let (lo, hi) = o.brush.bounds(i);
-                if let Some(next) =
-                    gui::scroll(host, o.params[i], (lo, hi + 1), wheel, false, shift)
-                {
+                let input = ScrollInput::new(lo, hi + 1);
+                if let Some(next) = gui::scroll(host, input, o.params[i], wheel, shift) {
                     o.params[i] = next;
                 }
             }

@@ -23,6 +23,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::block_use;
+use create_engine::scroll_input::ScrollInput;
 use create_engine::sequencer::{self as seq, Instruction, Kind, Speed};
 use std::cell::RefCell;
 
@@ -609,8 +610,8 @@ pub fn screen_mouse_scrolled(
             // The selection inputs are inverted: the wheel down moves on.
             0 => {
                 let state = Kind::ALL.iter().position(|k| *k == i.kind)? as i32;
-                let next = seq::scroll(state, !up, false, (0, Kind::ALL.len() as i32), 1, false);
-                (next != state).then(|| {
+                let next = ScrollInput::options(Kind::ALL.len()).scrolled(state, up, shift);
+                next.map(|next| {
                     seq::set_kind(&mut open.list, row, Kind::ALL[next as usize]);
                     (next, Kind::ALL.len() as i32)
                 })
@@ -626,8 +627,8 @@ pub fn screen_mouse_scrolled(
             }
             _ => {
                 let state = Speed::ALL.iter().position(|s| *s == i.speed)? as i32;
-                let next = seq::scroll(state, !up, false, (0, Speed::ALL.len() as i32), 1, false);
-                (next != state).then(|| {
+                let next = ScrollInput::options(Speed::ALL.len()).scrolled(state, up, shift);
+                next.map(|next| {
                     open.list[row].speed = Speed::ALL[next as usize];
                     (next, Speed::ALL.len() as i32)
                 })

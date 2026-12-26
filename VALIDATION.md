@@ -9,6 +9,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Goggle texts, stress of addon blocks, the station beside its screen, Shift in screens (#887, #1028, #918, #1119, #1497), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`4e9f8b0a`) beside this branch, single player and a server with a joined client;
+the display board with two clients. The addon is a small one with a press and a steam engine that act as Create's.
+
+| Goggles, the game in German | main | This branch |
+|---|---|---|
+| Tank, item drain, speedometer, stressometer, motor, press, lever, boiler, steam engine, whistle, hose pulley | English, `1,000mB` | German, `1.000mB` |
+| Basin | Title and items German, "Water", `1,000mB` | All German |
+| Deployer, mechanical arm | Own lines German, stress lines English | All German |
+| Chute, brass tunnel, stock ticker with payments, frogport over a full barrel | German | German |
+| Four diamonds more in the basin while looking | x5, then x9 | x5, then x9 |
+
+| | main | This branch |
+|---|---|---|
+| Tooltip of the addon's press and engine | Only the name | The stress lines of Create's, with and without goggles |
+| Station screen at GUI scales 1, 2 and 3 | Nothing beside it | The station with its flag: down, in assembly mode up |
+
+| Wheel with Shift held | main | This branch |
+|---|---|---|
+| Schedule: delay 7, hour 8, players 3 | 8, 9, 4 | 15, 12, 5 |
+| Schedule: tooltips | The title only | Title, options, "Scroll to ..." and "Shift to Scroll Faster" |
+| Sequenced gearshift's instruction, schematic table, attribute filter | One on | Five on, or the last |
+| Factory gauge's promises, from 30s | 1m, no Shift hint | 5m, with the hint |
+| A placed schematic's mirror and rotation, the display link's source | One on (the link: past the end to the first), no list | The last, with the options |
+| Symmetry wand, worldshaper | As in Create | The same |
+
+A cleared line of a display board is blank on main already (#1444), and here: cleared by hand, by a display link whose depot was
+emptied, by breaking a board of the top row, after a reload and after a server restart, on both clients.
+
+Each new test was seen failing with its fix taken out. The picture of the station has no test; it was only looked at.
+
+Not played: goggles on a hose pulley in an endless source (a test covers its text), languages other than English and German, windows other than
+1280 x 720, the elevator contact's input. On main the inputs below the schedule's were played in single player only.
+
 ## The symmetry wand's costs, sliding doors beside a signal, targets chosen before placing (#940, #945, #917), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, main (`83cf5b75`) beside this branch, items counted on the server and on the client.

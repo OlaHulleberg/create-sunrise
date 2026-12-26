@@ -3,7 +3,6 @@
 //! put in its language. Create reads them from what each block entity syncs.
 
 use crate::Block;
-use crate::gauge::number;
 use crate::parts::is_kinetic;
 
 const WHITE: u32 = 0xFF_FFFF;
@@ -28,6 +27,10 @@ pub enum Piece {
     Key(String, Vec<Piece>),
     /// The description name of an item, as the glue names stacks.
     Item(String),
+    /// The name of a fluid, by its key ([`crate::tank::Fluid::key`]).
+    Fluid(String),
+    /// A number (`CreateLang.number`).
+    Number(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +58,7 @@ pub type Stack = (String, u32);
 pub enum Facts {
     Basin {
         items: Vec<Stack>,
-        /// Each tank's fluid, by name, and millibuckets.
+        /// Each tank's fluid, by its key, and millibuckets.
         fluids: Vec<(String, u32)>,
     },
     Deployer {
@@ -161,8 +164,9 @@ pub fn hover(facts: Facts) -> Hover {
                 Entry::Line(
                     1,
                     vec![
-                        (Piece::Text(format!("{fluid} ")), GRAY),
-                        (Piece::Text(number(f64::from(n))), BLUE),
+                        (Piece::Fluid(fluid), GRAY),
+                        (Piece::Text(" ".into()), GRAY),
+                        (Piece::Number(n), BLUE),
                         (key("generic.unit.millibuckets"), BLUE),
                     ],
                 )
@@ -288,6 +292,8 @@ impl Reader<'_> {
                 let args = (0..n).map(|_| self.piece(false)).collect::<Option<_>>()?;
                 Piece::Key(key, args)
             }
+            3 => Piece::Fluid(self.text()?),
+            4 => Piece::Number(self.u32()?),
             _ => return None,
         })
     }
@@ -332,6 +338,14 @@ fn put_piece(out: &mut Vec<u8>, piece: &Piece) {
             put_text(out, k);
             out.push(args.len() as u8);
             args.iter().for_each(|a| put_piece(out, a));
+        }
+        Piece::Fluid(t) => {
+            out.push(3);
+            put_text(out, t);
+        }
+        Piece::Number(n) => {
+            out.push(4);
+            out.extend(n.to_le_bytes());
         }
     }
 }
@@ -410,6 +424,8 @@ mod tests {
             match p {
                 Piece::Text(t) => t.clone(),
                 Piece::Item(i) => format!("<{i}>"),
+                Piece::Fluid(f) => format!("<{f}>"),
+                Piece::Number(n) => format!("#{n}"),
                 Piece::Key(k, args) if args.is_empty() => k.clone(),
                 Piece::Key(k, args) => {
                     let args: Vec<_> = args.iter().map(piece).collect();
@@ -433,14 +449,14 @@ mod tests {
     fn a_basin_lists_its_items_then_its_fluids_and_nothing_when_empty() {
         let told = hover(Facts::Basin {
             items: vec![stack("minecraft:stone", 5)],
-            fluids: vec![("Water".into(), 1500)],
+            fluids: vec![("minecraft:water".into(), 1500)],
         });
         assert_eq!(
             show(&told.goggles),
             [
                 "0:create.gui.goggles.basin_contents",
                 "1:<minecraft:stone> x5",
-                "1:Water 1,500create.generic.unit.millibuckets",
+                "1:<minecraft:water> #1500create.generic.unit.millibuckets",
             ]
         );
         let empty = hover(Facts::Basin {
@@ -560,10 +576,19 @@ mod tests {
             speed: 8.0,
             overflow: true,
         });
-        for target in [Target::Block([-1, 64, 7]), Target::Train(9)] {
+        let basin = hover(Facts::Basin {
+            items: Vec::new(),
+            fluids: vec![("minecraft:lava".into(), 1500)],
+        });
+        let answers = [
+            (Target::Block([-1, 64, 7]), told),
+            (Target::Block([0; 3]), basin),
+            (Target::Train(9), Hover::default()),
+        ];
+        for (target, told) in answers {
             assert_eq!(Target::decode(&target.encode()), Some(target));
             let data = told.encode(target);
-            assert_eq!(Hover::decode(&data), Some((target, told.clone())));
+            assert_eq!(Hover::decode(&data), Some((target, told)));
             for cut in 0..data.len() {
                 assert_eq!(Hover::decode(&data[..cut]), None);
             }
