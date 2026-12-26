@@ -7,7 +7,7 @@ use super::signals::Occupancy;
 use super::train::{ACCELERATION, SHORT_OF_SIGNAL, Train, TrainOnTrack};
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, NodeKey, Place, SignalType, side_of};
-use crate::schedule::{Order, Probes, Schedule};
+use crate::schedule::{Known, Order, Probes, Schedule};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// `Train.Penalties`.
@@ -743,15 +743,20 @@ impl TrainOnTrack {
             && self.train.nav.as_ref().is_some_and(near)
     }
 
-    /// Whether the stations of its package instruction must be found before this tick.
-    pub fn packages_wanted(&self, cond_known: impl Fn(&str) -> bool) -> bool {
+    /// Whether what its instruction does must be found out before this tick: only when the tick acts
+    /// on the answer, or it may look for its way again on the way.
+    pub fn start_wanted(&self, known: Known) -> bool {
         self.schedule.as_ref().is_some_and(|s| {
             let on_the_way = || {
                 self.may_reroute()
                     && (s.entries.get(self.runtime.current))
-                        .is_some_and(|e| e.instruction.packages() && e.runnable_with(&cond_known))
+                        .is_some_and(|e| e.instruction.asked() && e.runnable_with(known))
             };
-            self.runtime.packages_wanted_with(s, &cond_known) || on_the_way()
+            if self.train.nav.is_some() {
+                return on_the_way();
+            }
+            let ticks = self.train.bound && !self.train.crashed;
+            ticks && self.runtime.start_wanted_with(s, known)
         })
     }
 }
@@ -775,7 +780,7 @@ impl Railway {
         i: usize,
         before: Option<(f64, i32)>,
         probes: &Probes,
-        cond_known: impl Fn(&str) -> bool,
+        known: Known,
     ) {
         let t = &mut self.trains[i];
         let (Some((was, waited)), Some(nav)) = (before, &t.train.nav) else {
@@ -789,13 +794,13 @@ impl Railway {
         let Some(schedule) = t.schedule.take() else {
             return;
         };
-        let packages =
-            (schedule.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.packages());
-        let order = if packages && probes.packages.is_none() {
+        let asked =
+            (schedule.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.asked());
+        let order = if asked && probes.packages.is_none() && probes.start.is_none() {
             Order::Nothing
         } else {
             let conductor = t.has_conductor(true) || t.has_conductor(false);
-            (t.runtime).start_current_with(&schedule, conductor, probes, cond_known)
+            (t.runtime).start_current_with(&schedule, conductor, probes, known)
         };
         t.schedule = Some(schedule);
         let targets = match &order {
@@ -805,7 +810,7 @@ impl Railway {
                 self.trains[i].train.set_throttle(*p);
                 return;
             }
-            Order::NoConductor | Order::NoPackageTarget(_) => {
+            Order::NoConductor | Order::NoPackageTarget(_) | Order::NoWay => {
                 self.tell_unanswered(i, &order);
                 return;
             }
@@ -834,21 +839,21 @@ impl Railway {
     /// `enterAssemblyMode`: the station at `pos` is no destination now. Trains on their way to it
     /// go on to another one of their schedule's ahead, or have their trip cancelled
     /// (`startCurrentInstruction`, `startNavigation`).
-    pub fn closes(&mut self, pos: Place, cond_known: impl Fn(&str) -> bool) {
+    pub fn closes(&mut self, pos: Place, known: Known) {
         for i in 0..self.trains.len() {
             let t = &mut self.trains[i];
             if t.train.nav.as_ref().is_none_or(|n| n.station != pos) {
                 continue;
             }
             let conductor = t.has_conductor(true) || t.has_conductor(false);
-            // What packages there are is measured before a tick only ([`Probes`]): such a trip is
+            // What such an instruction does is measured before a tick only ([`Probes`]): such a trip is
             // looked for again in the next one.
-            let packages = |s: &Schedule| {
-                (s.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.packages())
+            let asked = |s: &Schedule| {
+                (s.entries.get(t.runtime.current)).is_some_and(|e| e.instruction.asked())
             };
             let order = match &t.schedule {
-                Some(s) if !t.runtime.paused && !packages(s) => {
-                    (t.runtime).start_current_with(s, conductor, &t.probes, &cond_known)
+                Some(s) if !t.runtime.paused && !asked(s) => {
+                    (t.runtime).start_current_with(s, conductor, &t.probes, known)
                 }
                 _ => Order::Nothing,
             };
@@ -1271,7 +1276,7 @@ mod tests {
         assert!(r.navigate(a, &[front]));
         r.trains[a].runtime.started();
         r.assembling.insert(at([80, 64, 1]), [1, 0, 0]);
-        r.closes(at([80, 64, 1]), |_| false);
+        r.closes(at([80, 64, 1]), Known::NONE);
         (r, a)
     }
 
@@ -1310,7 +1315,7 @@ mod tests {
             r.trains[a].runtime.started();
             let closing = r.net.stations[front].0;
             r.assembling.insert(closing, [1, 0, 0]);
-            r.closes(closing, |_| false);
+            r.closes(closing, Known::NONE);
             let t = &r.trains[a];
             assert!(t.train.nav.is_none());
             assert_eq!((t.runtime.current, t.runtime.state), (0, State::PreTransit));

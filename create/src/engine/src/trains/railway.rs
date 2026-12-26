@@ -9,7 +9,7 @@ use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
 use super::train::{Run, TrainOnTrack};
 use crate::network::{Network, Place, SignalType, dot};
-use crate::schedule::{Inputs, KnownStation, Order, Schedule, station_matches};
+use crate::schedule::{Inputs, Known, KnownStation, Order, Schedule, station_matches};
 use crate::track::TrackShape;
 use crate::track_curves::Curves;
 use std::collections::HashMap;
@@ -370,7 +370,7 @@ impl Railway {
         let status = &mut self.trains[i].train.status;
         match order {
             Order::Navigate(filter) if !matched => status.failed_navigation_no_target(filter),
-            Order::Navigate(_) | Order::NavigateTo(_) => status.failed_navigation(),
+            Order::Navigate(_) | Order::NavigateTo(_) | Order::NoWay => status.failed_navigation(),
             Order::NoConductor => status.missing_conductor(),
             Order::NoPackageTarget(address) => status.failed_package_no_target(address),
             Order::Nothing | Order::Throttle(_) => {}
@@ -471,15 +471,15 @@ impl Railway {
     /// controls are held drive by hand, the others coast to a stop; then the signals' states.
     /// Nothing is done without trains unless a signal changed.
     pub fn tick(&mut self, events: &mut Vec<Event>) {
-        self.tick_with_conditions(events, |_| false);
+        self.tick_with(events, Known::NONE);
     }
 
-    /// Like [`Self::tick`], allowing registered addon schedule wait conditions where
-    /// `cond_known(id)` is `true`.
-    pub fn tick_with_conditions(
+    /// Like [`Self::tick`], with the schedule conditions and instructions of other mods that are
+    /// `known`.
+    pub fn tick_with(
         &mut self,
         events: &mut Vec<Event>,
-        cond_known: impl Fn(&str) -> bool,
+        known: Known,
     ) {
         events.clear();
         if self.trains.is_empty() && !self.signals_dirty && !self.observers_active {
@@ -535,14 +535,17 @@ impl Railway {
                 t.train.nav.is_some(),
                 inputs,
                 &probes,
-                &cond_known,
+                known,
             );
             t.probes = probes;
             if let Order::Throttle(p) = order {
                 // `ChangeThrottleInstruction`: `train.throttle`.
                 t.train.set_throttle(p);
             }
-            if matches!(order, Order::NoConductor | Order::NoPackageTarget(_)) {
+            if matches!(
+                order,
+                Order::NoConductor | Order::NoPackageTarget(_) | Order::NoWay
+            ) {
                 self.tell_unanswered(i, &order);
             }
             if let Order::Navigate(filter) = &order {
@@ -633,7 +636,7 @@ impl Railway {
                     accelerating: was != t.train.running_speed(),
                 });
             }
-            self.reroute(i, to_go, &probes, &cond_known);
+            self.reroute(i, to_go, &probes, known);
         }
         self.queue_turns(&turns);
         self.collide();
@@ -715,6 +718,78 @@ mod tests {
         assert_eq!(visits[0], at([11, 64, 40]));
         assert_eq!(visits[1], at([-30, 64, 1]));
         assert_eq!(visits[2], at([11, 64, 40]));
+    }
+
+    /// Another mod's instruction, asked before each tick it is due in, sends the train to the
+    /// station it names, waits there on its conditions, and goes on.
+    #[test]
+    fn a_scheduled_train_goes_where_another_mod_s_instruction_sends_it() {
+        use crate::schedule::{Entry, Instruction, Part, Probes, Start};
+        let mut r = l_shape();
+        let (west, south) = (at([-30, 64, 1]), at([11, 64, 40]));
+        for (station, name) in [(west, "West"), (south, "South")] {
+            r.add_station(station);
+            r.stations.insert(station, name.into());
+        }
+        r.ensure(std::iter::once((0, &l_curves())));
+        let i = assemble(&mut r, &[[-30, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[i].train.at_station = Some(west);
+        let go = Entry {
+            instruction: Instruction::Addon(Part::new("m:go", Vec::new())),
+            conditions: vec![vec![Condition::Delay {
+                value: 2,
+                unit: TimeUnit::Seconds,
+            }]],
+        };
+        r.trains[i].schedule = Some(Schedule {
+            entries: vec![go],
+            ..Schedule::default()
+        });
+        let known = Known {
+            instruction: &|id: &str| (id == "m:go").then_some(true),
+            ..Known::NONE
+        };
+        let (mut events, mut visits, mut asked) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..3000 {
+            r.trains[i].probes = Probes::default();
+            if r.trains[i].start_wanted(known) {
+                asked += 1;
+                let south_next = r.trains[i].train.at_station != Some(south)
+                    && visits.last() != Some(&south);
+                r.trains[i].probes.start = Some(if south_next {
+                    Start::Named("Sou*".into())
+                } else {
+                    Start::To(vec![west])
+                });
+            }
+            r.tick_with(&mut events, known);
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                visits.push(r.trains[i].train.at_station.unwrap());
+            }
+        }
+        assert!(visits.len() >= 3, "{visits:?}");
+        assert_eq!(visits[..3], [south, west, south]);
+        assert!(asked >= visits.len() && asked < 200, "{asked}");
+        assert!(!r.trains[i].runtime.paused);
+
+        // Asked only when the answer is acted on: not on its way while it isn't to look for it
+        // again, nor off the track or crashed.
+        let t = &mut r.trains[i];
+        t.runtime = crate::schedule::Runtime::for_schedule(t.schedule.as_ref().unwrap(), false);
+        let nav = t.train.nav.take();
+        assert!(t.start_wanted(known));
+        t.train.bound = false;
+        assert!(!t.start_wanted(known));
+        t.train.bound = true;
+        t.train.crashed = true;
+        assert!(!t.start_wanted(known));
+        t.train.crashed = false;
+        t.train.nav = nav;
+        if let Some(nav) = &mut t.train.nav {
+            nav.distance = 50.0;
+            nav.cross = false;
+            assert!(!t.start_wanted(known));
+        }
     }
 
     #[test]

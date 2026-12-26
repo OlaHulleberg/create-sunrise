@@ -1162,10 +1162,8 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         if w.ensure_railway() || !w.railway.trains.is_empty() {
             railway_data::mark_unsaved();
         }
-        w.railway.tick_with_conditions(
-            &mut events,
-            crate::api::trains::schedule::condition_registered,
-        );
+        w.railway
+            .tick_with(&mut events, crate::api::trains::schedule::KNOWN);
         // A station's comparators read `trainPresent`.
         for p in w.railway.present_changes() {
             check_analog(w, p);
@@ -1351,6 +1349,61 @@ fn station_ticking(lv: &ServerLevel<'_>, s: Place) -> bool {
     })
 }
 
+/// What a train's schedule reads of the world this tick.
+struct Wanted {
+    id: u32,
+    key: crate::api::trains::TrainKey,
+    cars: usize,
+    entry: usize,
+    station: Option<Place>,
+    station_name: String,
+    conditions: Vec<((usize, usize), create_engine::schedule::Condition, u32)>,
+    start: Option<create_engine::schedule::Instruction>,
+    on_the_way: bool,
+}
+
+/// Asks the mod whose instruction `part` is what it does now.
+fn ask_start(
+    want: &Wanted,
+    part: &create_engine::schedule::Part,
+    day_time: i64,
+) -> Option<create_engine::schedule::Start> {
+    use crate::api::trains::schedule::{Start, StartContext, instruction_fn};
+    use create_engine::schedule::Start as Does;
+    let callback = instruction_fn(&part.id)?;
+    let stations = crate::api::trains::stations().unwrap_or_default();
+    let station = want
+        .station
+        .and_then(|s| crate::api::trains::station(s, &want.station_name));
+    let data = super::saved::compound_from_bytes(&part.data);
+    let ctx = StartContext {
+        train_id: want.id,
+        key: want.key,
+        entry: want.entry,
+        station: station.as_ref(),
+        stations: &stations,
+        day_time,
+        on_the_way: want.on_the_way,
+    };
+    // Asked while the railway is held, as conditions are.
+    let ask = || Role::Instruction.call(&*part.id, "start", || callback(&ctx, &data));
+    Some(match with_world(|_| ask()).flatten()? {
+        Start::Next => Does::Next,
+        Start::Retry => Does::Retry,
+        Start::Travel(filter) => Does::Named(filter),
+        Start::TravelTo(to) => Does::To(
+            // A level without a station has none to go to, whatever its name.
+            (to.iter())
+                .filter(|s| stations.iter().any(|known| known.dimension == s.dimension))
+                .filter_map(|s| {
+                    let dim = crate::glue::world::level_index(&s.dimension)?;
+                    Some(Place { dim, pos: s.pos })
+                })
+                .collect(),
+        ),
+    })
+}
+
 /// What the schedules' conditions about to be looked at read of the world (`Probes`): the
 /// items or fluid the train carries matching a threshold's item, whether a link network is
 /// powered (`hasAnyLoadedPower`), whether the station's chunk is unloaded, what a registered
@@ -1360,29 +1413,19 @@ fn probe_schedules(
     lv: &mut ServerLevel<'_>,
     day_time: i64,
 ) -> Vec<(u32, create_engine::schedule::Probes)> {
-    use crate::api::trains::schedule::condition_registered;
+    use crate::api::trains::schedule::KNOWN;
     use create_engine::schedule::{Condition, Probes};
     let dim = lv.dim;
     // What each train wants measured: its conditions (with the ticks an addon condition has
-    // waited before this look) and whether it carries packages wanted.
-    struct Wanted {
-        id: u32,
-        key: crate::api::trains::TrainKey,
-        cars: usize,
-        entry: usize,
-        station: Option<Place>,
-        station_name: String,
-        conditions: Vec<((usize, usize), Condition, u32)>,
-        packages: Option<create_engine::schedule::Instruction>,
-    }
+    // waited before this look) and the instruction it comes to, if that is asked first.
     let wanted: Vec<Wanted> = with_world(|w| {
         let r = &w.railway;
         r.homed_in(dim)
             .filter_map(|t| {
                 let s = t.schedule.as_ref()?;
-                let at = t.runtime.probes_wanted_with(s, condition_registered);
-                let packages = t.packages_wanted(condition_registered);
-                if at.is_empty() && !packages {
+                let at = t.runtime.probes_wanted_with(s, KNOWN);
+                let start = t.start_wanted(KNOWN);
+                if at.is_empty() && !start {
                     return None;
                 }
                 let entry = s.entries.get(t.runtime.current)?;
@@ -1408,7 +1451,8 @@ fn probe_schedules(
                         .and_then(|p| r.stations.get(&p).cloned())
                         .unwrap_or_default(),
                     conditions,
-                    packages: packages.then(|| entry.instruction.clone()),
+                    start: start.then(|| entry.instruction.clone()),
+                    on_the_way: t.train.nav.is_some(),
                 })
             })
             .collect()
@@ -1424,7 +1468,7 @@ fn probe_schedules(
             ..
         } = want;
         let mut p = Probes::default();
-        let needs_items = want.packages.is_some()
+        let needs_items = want.start.as_ref().is_some_and(|i| i.packages())
             || conditions
                 .iter()
                 .any(|(_, c, _)| matches!(c, Condition::ItemThreshold { .. }));
@@ -1525,7 +1569,9 @@ fn probe_schedules(
             };
             p.measures.push((at, v));
         }
-        if let Some(instruction) = &want.packages {
+        if let Some(create_engine::schedule::Instruction::Addon(part)) = &want.start {
+            p.start = ask_start(&want, part, day_time);
+        } else if let Some(instruction) = &want.start {
             // The stations whose postboxes (`GlobalPackagePort`) take the packages aboard, or
             // hold packages to fetch; the first package aboard decides what a delivery with none
             // does.
@@ -2440,6 +2486,158 @@ mod tests {
                     watched::SEEN.with_borrow_mut(Vec::clear);
                     assert!(probe_schedules(&mut s.level(), 0).is_empty());
                     assert!(watched::seen().is_empty());
+                });
+            },
+        );
+    }
+
+    /// `ScheduleInstruction.start` of a registered addon instruction: it is asked with the train,
+    /// its key, the entry, the station it stands at, every station, the day time and its own
+    /// `Data`; what it answers is what the tick does. One that isn't registered is asked nothing.
+    #[test]
+    fn a_registered_schedule_instruction_is_asked_with_its_train_and_stations() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::probe_schedules;
+        use crate::api::trains::schedule::{Start, StartContext, register_instruction};
+        use crate::api::trains::{Station, TrainKey};
+        use crate::glue::world::{with_test_world, with_world};
+        use crate::platform::{Compound, Tag};
+        use create_engine::network::Place;
+        use create_engine::schedule::{Entry, Instruction, Part, Schedule, Start as Does, State};
+        use std::cell::{Cell, RefCell};
+        type Seen = (
+            u32,
+            TrainKey,
+            usize,
+            Option<Station>,
+            Vec<Station>,
+            i64,
+            bool,
+        );
+        thread_local! {
+            static SEEN: RefCell<Vec<(Seen, Compound, bool)>> = const { RefCell::new(Vec::new()) };
+            static ANSWER: Cell<u8> = const { Cell::new(0) };
+        }
+        fn go(ctx: &StartContext<'_>, data: &Compound) -> Start {
+            let read = crate::api::trains::stations().is_some();
+            let seen = (
+                ctx.train_id,
+                ctx.key,
+                ctx.entry,
+                ctx.station.cloned(),
+                ctx.stations.to_vec(),
+                ctx.day_time,
+                ctx.on_the_way,
+            );
+            SEEN.with_borrow_mut(|s| s.push((seen, data.clone(), read)));
+            let unknown = Station {
+                dimension: "test:nowhere".into(),
+                ..ctx.stations[0].clone()
+            };
+            match ANSWER.get() {
+                0 => Start::Next,
+                1 => Start::Retry,
+                2 => Start::Travel("B*".into()),
+                3 => Start::TravelTo(vec![unknown, ctx.stations[1].clone()]),
+                _ => panic!("the addon's own mistake"),
+            }
+        }
+        isolated_assembly(
+            "glue::trains::railway::tests::a_registered_schedule_instruction_is_asked_with_its_train_and_stations",
+            || {
+                register_instruction("probe_test:go", true, go).unwrap();
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let place = |pos| Place { dim: 0, pos };
+                    let (a, b) = (place([0, 64, 1]), place([8, 64, 1]));
+                    let data = Compound::from([("Line".into(), Tag::Int(7))]);
+                    let entry = |part: &str| Entry {
+                        instruction: Instruction::Addon(Part::new(
+                            part,
+                            crate::glue::trains::saved::compound_to_bytes(&data),
+                        )),
+                        conditions: Vec::new(),
+                    };
+                    let key = with_world(|w| {
+                        for (station, name) in [(a, "Alpha"), (b, "Beta")] {
+                            w.railway.add_station(station);
+                            w.railway.stations.insert(station, name.into());
+                        }
+                        w.ensure_railway();
+                        let t = &mut w.railway.trains[0];
+                        t.train.at_station = Some(a);
+                        t.schedule = Some(Schedule {
+                            entries: vec![entry("probe_test:gone"), entry("probe_test:go")],
+                            ..Schedule::default()
+                        });
+                        t.runtime.current = 1;
+                        t.key
+                    })
+                    .unwrap();
+                    crate::glue::trains::mark_railway_loaded();
+                    let all = crate::api::trains::stations().unwrap();
+                    assert_eq!(all.len(), 2);
+                    assert_eq!(
+                        crate::api::trains::schedule::entries(id)
+                            .unwrap()
+                            .iter()
+                            .map(|e| e.instruction.available)
+                            .collect::<Vec<_>>(),
+                        [false, true]
+                    );
+                    let mut ask = |answer| {
+                        ANSWER.set(answer);
+                        let probes = probe_schedules(&mut s.level(), 13_000);
+                        probes.into_iter().next().map(|(_, p)| p.start)
+                    };
+                    assert_eq!(ask(0), Some(Some(Does::Next)));
+                    let (seen, told, read) = SEEN.take().pop().unwrap();
+                    let alpha = crate::api::trains::station(a, "Alpha");
+                    assert_eq!((seen.0, seen.1.as_u128(), seen.2), (id, key, 1));
+                    assert!(alpha.is_some());
+                    assert_eq!(
+                        (seen.3, seen.4, seen.5, seen.6),
+                        (alpha, all, 13_000, false)
+                    );
+                    assert_eq!(told, data);
+                    assert!(!read, "the railway is held while it is asked");
+                    assert_eq!(ask(1), Some(Some(Does::Retry)));
+                    assert_eq!(ask(2), Some(Some(Does::Named("B*".into()))));
+                    // A station of a level that isn't there is none.
+                    let there = crate::api::trains::stations().unwrap()[1].pos;
+                    assert_eq!(ask(3), Some(Some(Does::To(vec![place(there)]))));
+
+                    // Asked only when it is due.
+                    SEEN.take();
+                    let with = |change: fn(&mut create_engine::schedule::Runtime)| {
+                        with_world(|w| {
+                            let r = &mut w.railway.trains[0].runtime;
+                            *r = create_engine::schedule::Runtime {
+                                current: 1,
+                                ..Default::default()
+                            };
+                            change(r);
+                        });
+                    };
+                    with(|r| r.paused = true);
+                    assert_eq!(ask(0), None);
+                    with(|r| r.cooldown = 3);
+                    assert_eq!(ask(0), None);
+                    with(|r| r.state = State::InTransit);
+                    assert_eq!(ask(0), None);
+                    with(|r| r.current = 0);
+                    assert_eq!(ask(0), None, "not registered");
+                    assert!(SEEN.take().is_empty());
+
+                    // It panics: it is dropped, so its train pauses as at an unknown one.
+                    with(|_| ());
+                    assert_eq!(ask(9), Some(None));
+                    assert_eq!(ask(0), None);
+                    assert_eq!(SEEN.take().len(), 1);
+                    let entries = crate::api::trains::schedule::entries(id).unwrap();
+                    assert!(!entries[1].instruction.available);
                 });
             },
         );

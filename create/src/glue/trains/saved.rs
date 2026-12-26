@@ -2593,8 +2593,8 @@ mod tests {
         assert!(loaded.entries[1].conditions.is_empty());
         assert!(loaded.entries[0].runnable());
         assert!(loaded.entries[1].runnable());
-        assert!(!loaded.entries[0].shows_conditions());
-        assert!(!loaded.entries[1].shows_conditions());
+        assert!(!loaded.entries[0].shows_conditions(create_engine::schedule::Known::NONE));
+        assert!(!loaded.entries[1].shows_conditions(create_engine::schedule::Known::NONE));
 
         let saved = schedule_to_nbt(&loaded);
         let Tag::List(entries) = saved.get(&"Entries".into()).unwrap() else {
