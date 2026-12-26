@@ -177,6 +177,22 @@ with a joined client, logged each tick: a red one, a yellow one and two red ones
 station and a signal placed and broken 80 blocks away, 36 times, changed no light. A train of three carriages passed two signals and a cross
 signal to its station on the server; each turned red once. Not played: a closed ring of cross signals.
 
+## Addon API: a kinetic part's speed level (branch `feat/api-kinetic-speed-level`), in game on Dev `814d486`
+
+What `IRotate.getMinimumRequiredSpeedLevel`, `isSpeedRequirementFulfilled` and the particle radii are for an addon's block. Played on main
+`010d1207` with a throwaway addon (not committed) whose block takes its level and radii from its state, on creative motors, in single
+player and on a dedicated server with a joined client:
+
+- **Medium**: 16 RPM was too slow, and the goggles showed Create's "Speed Requirement" warning; 30 RPM was enough and showed none.
+  -29 RPM was too slow. Create's own mixer answered the same through the same call.
+- **Fast** needed 100 RPM, and **slow** was fulfilled at 1 RPM.
+- **`mediumSpeed` set to 16** in the server's config while running: 16 RPM was enough and the client's warning went; at 30 again it was
+  back. After a server restart with 16 still set, the answer and the client's goggles followed it.
+- **Speed particles** as the block was placed by hand with goggles on: close around it by default, two blocks out with radii 2.0 and 2.5.
+
+In single player also: a block at rest is too slow without a warning, unless it needs no speed; radii of NaN and 1e9 drew nothing nearby
+and broke nothing. Not played: an overstressed network, and reopening a single player world (the restart was on the server).
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not

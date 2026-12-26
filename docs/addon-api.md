@@ -101,6 +101,7 @@ call is made re-entrantly from inside one of Create's own callbacks (`try_with_w
 | `speed(host, level, pos)` | `Option<f32>` | `KineticBlockEntity.getSpeed` — signed RPM along the block's axis; `0.0` while overstressed or `/tick freeze` is active |
 | `theoretical_speed(level, pos)` | `Option<f32>` | `KineticBlockEntity.getTheoreticalSpeed` — speed the network drives the block at, ignoring overstress and `/tick freeze` |
 | `face_speed(host, level, pos, face)` | `Option<f32>` | `RotationPropagator.getAxisModifier` — speed of the shaft end on `face` (with gearbox/gearshift/clutch/sequencer ratio); `None` on faces without a shaft end; `0.0` while frozen |
+| `speed_requirement_fulfilled(host, level, pos)` | `Option<bool>` | `KineticBlockEntity.isSpeedRequirementFulfilled` — whether it turns as fast as its speed level asks, by the server's `mediumSpeed` and `fastSpeed`; `true` for a block that asks none (from the release after `6.0.11-0.2.12`) |
 | `stress(level, pos)` | `Option<Stress>` | `KineticNetwork.calculateStress` / `calculateCapacity` / `isOverStressed` — `{ applied, capacity, overstressed }` |
 
 ```rust
@@ -143,6 +144,9 @@ Start from a shape builder and chain modifiers:
   Faces(...))`, `.with_chain(Chain::new(along, positive, negative).with_modifier(m))`, `.generating(rpm, capacity_per_rpm)`,
   `.with_impact(impact_per_rpm)`, `.with_propagation(channel, [x, y, z], ratio)` (a part it drives at an offset; see
   [extra propagation](addon-propagation.md))
+- From the release after `6.0.11-0.2.12`: `.with_minimum_speed(SpeedLevel::Medium)`, the speed level it needs
+  (`getMinimumRequiredSpeedLevel`), and `.with_indicator_radii(initial, target)`, how wide its rotation indicators
+  circle (`getParticleInitialRadius`, `getParticleTargetRadius`; `0.75` and `0.65` unless set)
 - Query: `.has_shaft(face)`
 - Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
   `±FIGURE_LIMIT` (`1_000_000.0`).
@@ -244,10 +248,12 @@ Available since #817.
 Once a block is registered with `register_part` (on both sides):
 
 - **Goggles:** Create's goggle overlay shows stress impact (`impact * |theoretical_speed|`), generator capacity
-  (`capacity * |Gen|`, `0` while stopped), and the overstressed warning (with or without goggles).
+  (`capacity * |Gen|`, `0` while stopped), and the overstressed warning (with or without goggles). A part turning slower
+  than its `minimum_speed` warns that it isn't fast enough. Create doesn't stop it: your machine asks
+  `speed_requirement_fulfilled` before it works, as Create's mixer does.
 - **Overstress effects:** smoke puffs on overstress, cloud puffs on recovery, and flash timing (`KineticEffectHandler`).
 - **Rotation indicator sparks:** goggles-only sparks when a player places the block or when a driving generator changes
-  speed level (`KineticBlock` default radii `0.75` / `0.65`).
+  speed level (`KineticBlock` default radii `0.75` / `0.65`, or the part's `with_indicator_radii`).
 
 ### Syncing update tags (`synced_keys`)
 
