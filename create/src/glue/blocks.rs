@@ -571,6 +571,58 @@ fn use_door(
     Some(InteractionResult::Success)
 }
 
+/// Whether either half of the door at `pos` has a signal.
+fn door_signal(lv: &ServerLevel<'_>, pos: [i32; 3], door: &Door) -> bool {
+    lv.has_neighbor_signal(pos) || lv.has_neighbor_signal(door.other_half(pos))
+}
+
+/// The door at `pos`'s partner: its state, if it is of the same block, and whether it has a
+/// signal.
+fn partner_of(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    block: Block,
+    door: &Door,
+) -> (Option<Door>, bool) {
+    let at = door.partner(pos);
+    let partner = door_at(lv, at).filter(|p| p.0 == block).map(|p| p.1);
+    let signal = partner.is_some_and(|p| door_signal(lv, at, &p));
+    (partner, signal)
+}
+
+/// `SlidingDoorBlockEntity.tick`'s `deferUpdate`: a door that came to stand here, placed or put
+/// down by a structure, does as redstone says, as `neighborChanged` does. `powered` stays the
+/// door's own signal, which the template goes by.
+fn door_placed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let Some((block, door, _)) = door_at(lv, pos).filter(|d| !d.1.upper) else {
+        return;
+    };
+    let own = door_signal(lv, pos, &door);
+    let (partner, partners) = partner_of(lv, pos, block, &door);
+    let open = door.is_powered(own, partner.as_ref(), partners);
+    if own != door.powered {
+        let powered = if own { "true" } else { "false" };
+        for at in [pos, door.other_half(pos)] {
+            let state = door_at(lv, at).map(|d| d.2);
+            let next = state.and_then(|s| with_props(&*lv.host, s, &[("powered", powered)]));
+            if let Some(next) = next {
+                lv.set_state(at, next, UPDATE_CLIENTS);
+            }
+        }
+    }
+    if open == door.powered || open == door.open {
+        return;
+    }
+    set_door_open(lv, pos, &door, open);
+    let pitch = door_pitch(lv);
+    let sound = if open {
+        "minecraft:block.iron_door.open"
+    } else {
+        "minecraft:block.iron_door.close"
+    };
+    play(lv, sound, pos, 1.0, pitch);
+}
+
 /// Sliding doors after the level's tick: a door that opened is hidden (`visible` false, as
 /// Create sets it with `open`) and takes the other door of a double door with it, and its panel
 /// slides; once a closed door's panel has slid shut it shows again, with an iron door's
@@ -578,10 +630,15 @@ fn use_door(
 fn tick_doors(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let idle = |w: &mut create_engine::world::CreateWorld| {
-        w.dims[dim].door_changes.is_empty() && w.dims[dim].doors.is_empty()
+        let d = &w.dims[dim];
+        d.door_changes.is_empty() && d.doors_placed.is_empty() && d.doors.is_empty()
     };
     if with_world(idle) != Some(false) {
         return;
+    }
+    let placed = with_world(|w| std::mem::take(&mut w.dims[dim].doors_placed)).unwrap_or_default();
+    for pos in placed {
+        door_placed(lv, pos);
     }
     // A double door's other door changes in this pass too.
     for _ in 0..4 {
@@ -590,29 +647,31 @@ fn tick_doors(lv: &mut ServerLevel<'_>) {
         if changes.is_empty() {
             break;
         }
-        for (pos, was_open) in changes {
+        for change in changes {
+            let pos = change.pos;
             let Some((block, door, state)) = door_at(lv, pos) else {
                 continue;
             };
+            let (partner, signal) = partner_of(lv, pos, block, &door);
+            if door.stays_open(&change, partner.as_ref(), signal) {
+                set_door_open(lv, pos, &door, true);
+                continue;
+            }
             if door.open
                 && door.visible
                 && let Some(next) = with_props(&*lv.host, state, &[("visible", "false")])
             {
                 lv.set_state(pos, next, UPDATE_CLIENTS);
             }
-            let partner = door.partner(pos);
-            if let Some((b, other, _)) = door_at(lv, partner)
-                && b == block
-                && door.is_double(&other)
-            {
-                set_door_open(lv, partner, &other, door.open);
+            if let Some(other) = partner.filter(|p| door.is_double(p)) {
+                set_door_open(lv, door.partner(pos), &other, door.open);
             }
             if !door.upper {
                 with_world(|w| {
                     w.dims[dim]
                         .doors
                         .entry(pos)
-                        .or_insert_with(|| Slide::at_rest(was_open));
+                        .or_insert_with(|| Slide::at_rest(change.was_open));
                 });
             }
         }
@@ -1236,5 +1295,133 @@ mod toolbox_button_tests {
                 None
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod door_tests {
+    use super::*;
+    use crate::glue::states::tests::every_state;
+    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+    use crate::glue::world::{note_level, with_test_world};
+    use crate::platform::BlockUpdateFlags;
+
+    const DOOR: &str = "create:brass_door";
+    const LEFT: [i32; 3] = [4, 64, 4];
+    /// East of it: a door facing north is hinged left there, right here, for a double door.
+    const RIGHT: [i32; 3] = [5, 64, 4];
+
+    fn name(half: &str, hinge: &str, open: bool, powered: bool, visible: bool) -> String {
+        format!(
+            "{DOOR}[facing=north,half={half},hinge={hinge},open={open},powered={powered},visible={visible}]"
+        )
+    }
+
+    fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
+        isolated_assembly(&format!("glue::blocks::door_tests::{test}"), || {
+            const BOTH: &[&str] = &["false", "true"];
+            let props: &[(&str, &[&str])] = &[
+                ("facing", &["north"]),
+                ("half", &["lower", "upper"]),
+                ("hinge", &["left", "right"]),
+                ("open", BOTH),
+                ("powered", BOTH),
+                ("visible", BOTH),
+            ];
+            let (mut s, world) = TestServer::with_create(&every_state(DOOR, props, &[]), &[]);
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                run(&mut s);
+            });
+        });
+    }
+
+    /// Both halves at `pos` become `open` and `powered`, as the game writes them.
+    fn write(s: &mut TestServer, pos: [i32; 3], hinge: &str, open: bool, powered: bool) {
+        for (up, half) in [(0, "lower"), (1, "upper")] {
+            let at = [pos[0], pos[1] + up, pos[2]];
+            let was = s.blocks.get(&at).copied().unwrap_or_else(|| s.state(AIR));
+            let visible = !states_text(s, was).contains("visible=false");
+            let name = name(half, hinge, open, powered, visible);
+            s.place(at, &name);
+            let [was, is] = [was, s.state(&name)].map(states::id_or_none);
+            crate::glue::block_changed(0, at, was, is, BlockUpdateFlags::NEIGHBORS);
+        }
+    }
+
+    fn states_text(s: &TestServer, state: BlockState) -> String {
+        (s as &dyn crate::platform::Host)
+            .block_state_string(state)
+            .unwrap()
+    }
+
+    fn door(s: &TestServer, pos: [i32; 3]) -> [bool; 3] {
+        let [lower, upper] = [0, 1].map(|up| {
+            let text = states_text(s, s.blocks[&[pos[0], pos[1] + up, pos[2]]]);
+            ["open", "powered", "visible"].map(|p| text.contains(&format!("{p}=true")))
+        });
+        assert_eq!(lower, upper);
+        lower
+    }
+
+    /// `SlidingDoorBlockEntity.tick`'s `deferUpdate`, for a door placed and one put down by a
+    /// structure with the signal it had there.
+    #[test]
+    fn a_door_that_comes_to_stand_does_as_the_signal_there_says() {
+        in_world(
+            "a_door_that_comes_to_stand_does_as_the_signal_there_says",
+            |s| {
+                for (signal, was, now) in [
+                    (true, [false, false], [true, true, false]),
+                    (false, [true, true], [false, false, true]),
+                    (false, [false, false], [false, false, true]),
+                    (true, [true, true], [true, true, false]),
+                    // Opened by hand: it stays so.
+                    (false, [true, false], [true, false, false]),
+                ] {
+                    for up in [0, 1] {
+                        s.place([4, 64 + up, 4], AIR);
+                    }
+                    s.signals.clear();
+                    if signal {
+                        s.signals.insert([4, 65, 4]);
+                    }
+                    write(s, LEFT, "left", was[0], was[1]);
+                    tick_doors(&mut s.level());
+                    let [open, powered, _] = door(s, LEFT);
+                    assert_eq!([open, powered], [now[0], now[1]], "{signal} {was:?}");
+                    for _ in 0..20 {
+                        tick_doors(&mut s.level());
+                    }
+                    assert_eq!(door(s, LEFT), now, "{signal} {was:?}");
+                }
+            },
+        );
+    }
+
+    /// `isDoorPowered`: a double door stands open while either of its doors has a signal.
+    #[test]
+    fn a_double_door_closes_with_its_last_signal() {
+        in_world("a_double_door_closes_with_its_last_signal", |s| {
+            write(s, LEFT, "left", false, false);
+            write(s, RIGHT, "right", false, false);
+            tick_doors(&mut s.level());
+            let signal = |s: &mut TestServer, pos, hinge, on: bool| {
+                match on {
+                    true => drop(s.signals.insert(pos)),
+                    false => drop(s.signals.remove(&pos)),
+                }
+                // The template's own answer to the change.
+                write(s, pos, hinge, on, on);
+                for _ in 0..20 {
+                    tick_doors(&mut s.level());
+                }
+                [LEFT, RIGHT].map(|p| door(s, p)[0])
+            };
+            assert_eq!(signal(s, LEFT, "left", true), [true; 2]);
+            assert_eq!(signal(s, RIGHT, "right", true), [true; 2]);
+            assert_eq!(signal(s, LEFT, "left", false), [true; 2], "one is left");
+            assert_eq!(signal(s, RIGHT, "right", false), [false; 2]);
+        });
     }
 }

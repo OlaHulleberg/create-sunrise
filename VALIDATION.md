@@ -9,6 +9,70 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The symmetry wand's costs, sliding doors beside a signal, targets chosen before placing (#940, #945, #917), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`83cf5b75`) beside this branch, items counted on the server and on the client.
+Single player and a server with a joined client; the targets with two clients.
+
+| Symmetry wand, one block placed | main | This branch |
+|---|---|---|
+| Farmland or dirt path, dirt in the inventory | Costs a second farmland or path | Costs a dirt |
+| The same without dirt | Costs a second farmland or path | No image, nothing taken |
+| Two crossing wands, stone | 3 blocks, 3 paid | 4 blocks, 4 paid (creative: 3, as in Create) |
+| The same with 3 stones | 3 blocks | 3 blocks, 3 paid |
+| Oak stairs, a chicken where the image as placed would stand | Image in it | No image, one paid |
+| Oak stairs, a chicken only where the turned image stands | No image | Image, two paid |
+| The only other shulker box holds diamonds, or the toolbox has data | Taken, what is in it lost | No image, the box stays |
+| One stone; glass where the image goes | One paid, no image | The same |
+
+Unchanged on both, each block paid once for itself and once for its image: slab, chest, barrel, copycats, pipe, gearbox, shaft, leaves,
+torch, snow, candle, sea pickle, turtle egg, petals, sapling, scaffolding, glow lichen, track, a block into water, from the off
+hand and over grass. Doors, beds and sunflowers get no image and cost one, as in Create (half of one can't stand). A cart assembler put on
+a rail gets none either: `CartAssemblerBlockItem.tryPlaceAssembler` tells nobody. Breaking a block of planks
+with one wand drops two, with two crossing ones three, in creative none, as in Create. White dust now flies from the mirror to each image (`SymmetryEffectPacket`).
+
+| Sliding door | main | This branch |
+|---|---|---|
+| Each of the five placed beside a lit lever, beside a block of redstone (at either half), on one, on a block a lever powers | Stands open with its block drawn, then vanishes | Stands shut, then slides open |
+| Iron and oak doors in the same places | Open | Open |
+| Signal later on and off; opened and shut by hand | Right | Right |
+| Double door, both halves powered, then one signal off | Both shut | Both stay open until the last one goes |
+| Second half placed beside a signal | Not run | Both open |
+| `/setblock` beside a signal | Shut | Opens |
+| Carried beside a signal by a piston | Opens | Opens |
+
+The hinge beside a signal was compared with an iron door's in 96 scenes (four directions, both sides of the block, blocks, slabs and
+doors on either side): no difference.
+
+| Chosen, then ... | main: next block placed / what the client shows | This branch, both |
+|---|---|---|
+| Arm point or ejector target, dimension left and back | Old target / nothing (ejector: old) | None |
+| The same, item put away, moved to another slot, swapped, or the player died | Old target / old target | None |
+| The same, rejoined | None / none | None |
+| Arm point, its depot broken and put back | Old point / old point | None |
+| Frogport's chain or postbox's station, dimension left and back | Old target / nothing | None |
+| The same on a server, rejoined | Old target / nothing | None |
+| The same, conveyor or station broken and put back | Old target / old target | None |
+| The same, item put away or swapped, or the player died | Kept | Kept, as in Create |
+| First of two chain conveyors, dimension left and back | Joined to the second, 2 chains (single player) | Asks for a second one |
+| The same, the first broken and put back | Not measured | Asks for a second one |
+
+A second player who chose the same block kept their target through all of it, but for the one that was broken.
+
+Each new test was seen failing with its fix taken out. That a joining client is sent its toolbox slots again had a test already
+(`a_client_that_started_over_is_sent_its_equipped_slots_again`); it fails with the fix of that time taken out.
+
+A review played it again in survival, single player and a server with one and two clients: walls and floors with every wand, eight
+spread wands (973 blocks, all paid), pulses of 1 to 10 ticks, 35 doors of an old world, targets through menus, 300 blocks and
+`/reload`. A train chosen to relocate is dropped by the Nether (main still moves it). It found two faults, now gone (played in single
+player): an emptied shulker box, toolbox or bee nest no longer paid for an image, and beside a signal a sliding door at the top of
+the world was placed as half a door, or into two layers of snow.
+
+As one of a double door's two signals goes, a lamp behind an observer on that half blinks twice, on main once (sunrise-org/sunrise#8631).
+
+Not played: a protection's refusal of an image and a cart assembler placed by another mod (tests cover both), an addon's sliding door, a
+folding door on an elevator beside a signal, real lag.
+
 ## Repeated schematics (the review of #1509), in game on Dev `814d486`
 
 Survival, 20 health, no effects, two throwaway addons at once (not committed); creative only to build and for the creative print. Single player ran #1509 as merged and one

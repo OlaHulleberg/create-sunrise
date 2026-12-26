@@ -52,7 +52,7 @@ const DATA: &str = "CreateToolboxData";
 /// The toolbox item's custom data key for its contents (`TOOLBOX_INVENTORY`).
 const ITEM_KEY: &str = "create:toolbox_inventory";
 /// The toolbox's id on its item (`TOOLBOX_UUID`); the block entity saves it as `UniqueId`.
-const UUID_KEY: &str = "create:toolbox_uuid";
+pub(crate) const UUID_KEY: &str = "create:toolbox_uuid";
 const COMPARTMENTS: usize = 8;
 const MOD: &str = "create";
 pub(crate) const KEY: &str = "toolbelt";

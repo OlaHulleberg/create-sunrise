@@ -534,6 +534,12 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) named: Vec<(EntityRef, Option<crate::platform::Text>)>,
     /// Where an entity stands in the way of a block.
     pub(in crate::glue) in_the_way: HashSet<[i32; 3]>,
+    /// As `in_the_way`, for one block alone.
+    pub(in crate::glue) in_the_way_of: Vec<([i32; 3], BlockState)>,
+    /// Where a listener refuses a player's placement.
+    pub(in crate::glue) protected: HashSet<[i32; 3]>,
+    /// The placements the listeners were asked about.
+    pub(in crate::glue) asked_to_place: Vec<([i32; 3], BlockState)>,
     /// The players a test made spectators.
     pub(in crate::glue) spectators: Vec<EntityRef>,
     /// The blocks a test put in a block tag; every other tag is the SDK fake's, with no block.
@@ -725,6 +731,9 @@ impl TestServer {
             hurt_by: [None; 2],
             named: Vec::new(),
             in_the_way: HashSet::new(),
+            in_the_way_of: Vec::new(),
+            protected: HashSet::new(),
+            asked_to_place: Vec::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
             item_tags: HashMap::new(),
@@ -2827,10 +2836,16 @@ impl BlockStatesBackend for TestServer {
         Some(text != AIR && !self.hollow.contains(&state))
     }
 
-    /// Only air and water can be built over in the fake level.
+    /// Every state but air and the hollow ones is a full cube.
+    fn block_state_collision_is_full_block(&self, state: BlockState) -> Option<bool> {
+        self.block_state_is_redstone_conductor(state)
+    }
+
+    /// Only air, water and snow can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         let text = self.block_state_string(state)?;
-        Some(text == AIR || text.starts_with("minecraft:water"))
+        let name = states::split(&text).0;
+        Some(crate::glue::is_air(name) || matches!(name, "minecraft:water" | "minecraft:snow"))
     }
 
     /// A state a test gave a destroy speed breaks at it; every other as stone does.
@@ -2997,6 +3012,14 @@ impl BlockEntitiesHost for TestServer {
 pub(in crate::glue) struct LevelView<'a>(pub(in crate::glue) &'a TestServer);
 
 impl LevelHost for LevelView<'_> {
+    fn min_y(&self) -> i32 {
+        MIN_Y
+    }
+
+    fn height(&self) -> i32 {
+        HEIGHT
+    }
+
     fn tags(&self) -> &dyn Tags {
         self.0
     }
@@ -4158,11 +4181,13 @@ impl LevelCollisionBackend for TestServer {
         &self,
         _: LevelRef,
         pos: [i32; 3],
-        _: BlockState,
+        state: BlockState,
     ) -> Result<bool, LevelReadError> {
         match self.me {
             Some(_) => Err(LevelReadError::Unavailable),
-            None => Ok(!self.in_the_way.contains(&pos)),
+            None => {
+                Ok(!self.in_the_way.contains(&pos) && !self.in_the_way_of.contains(&(pos, state)))
+            }
         }
     }
 
@@ -4821,6 +4846,17 @@ impl crate::platform::prelude::PlayerInteractionBackendMut for TestServer {
         let (mut exp, mut cancelled) = (None, false);
         crate::platform::dispatch_break_block(self, pos, state, &mut exp, &mut cancelled);
         Some(cancelled || self.refuse.contains(&pos))
+    }
+
+    fn player_place_canceled(
+        &mut self,
+        _: PlayerRef,
+        pos: [i32; 3],
+        _: crate::platform::BlockFace,
+        state: BlockState,
+    ) -> Option<bool> {
+        self.asked_to_place.push((pos, state));
+        Some(self.protected.contains(&pos))
     }
 }
 

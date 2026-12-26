@@ -33,7 +33,7 @@ pub(crate) mod sequenced;
 mod spinning;
 mod sword;
 mod symmetry;
-pub(crate) use symmetry::obstructed;
+pub(crate) use symmetry::{obstructed, placing_image};
 mod symmetry_screen;
 mod tooltip;
 mod worldshaper;
@@ -578,7 +578,7 @@ impl Subsystem for Items {
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-        symmetry::server_message(channel, data)
+        symmetry::server_message(host, channel, data)
             || filter_screen::server_message(host, channel, data)
     }
 

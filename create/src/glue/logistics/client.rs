@@ -141,6 +141,7 @@ pub fn reset_arms() {
         c.ejectors.clear();
     });
     SELECTED.with_borrow_mut(Vec::clear);
+    ejector_target_message(&[]);
 }
 
 thread_local! {
@@ -2301,9 +2302,18 @@ fn depot_items(
 
 #[cfg(test)]
 mod tests {
-    use super::decompose;
+    use super::{EJECTOR_SEL, decompose, ejector_target_message, reset_arms};
 
     /// A belt and a depot there is no more room for stay as they are known.
+    #[test]
+    fn a_client_that_starts_over_forgets_the_ejector_s_target() {
+        let target: Vec<u8> = [4i32, 64, 4].iter().flat_map(|v| v.to_le_bytes()).collect();
+        ejector_target_message(&target);
+        assert_eq!(EJECTOR_SEL.get(), Some([4, 64, 4]));
+        reset_arms();
+        assert_eq!(EJECTOR_SEL.get(), None);
+    }
+
     #[test]
     fn what_is_refused_for_room_keeps_what_it_had() {
         use super::{CLIENT, ClientBelt, ClientDepot, belt, belts_from_server, depots_from_server};

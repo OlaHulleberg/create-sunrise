@@ -48,6 +48,7 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
 use super::{nearby, net, persist, stock};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
@@ -100,9 +101,17 @@ struct Shown {
     drawn: Vec<(Drawn, Option<ItemStack>)>,
 }
 
+/// A postbox a player placed, and the station it joins.
+struct PostboxPlaced {
+    dim: usize,
+    pos: [i32; 3],
+    player: PlayerRef,
+    station: [i32; 3],
+}
+
 thread_local! {
     /// Postboxes players placed, joined to their chosen station at the next tick.
-    static POSTBOX_PLACED: RefCell<Vec<(usize, [i32; 3], PlayerRef)>> = const { RefCell::new(Vec::new()) };
+    static POSTBOX_PLACED: RefCell<Vec<PostboxPlaced>> = const { RefCell::new(Vec::new()) };
     /// Each level's package logistics, by level index, made when first needed.
     static PACKAGES: RefCell<Option<Vec<Pk>>> = const { RefCell::new(None) };
     /// Blocks of ours placed or removed, handled at the level's tick.
@@ -266,8 +275,8 @@ static HAPPY: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::Onc
 
 /// A postbox used on the station at `station` by `player` (`onUse`): chosen for the next
 /// postbox placed.
-pub(crate) fn choose_station(player: PlayerRef, dim: usize, station: [i32; 3]) {
-    station_ports::choose(player, dim, station);
+pub(crate) fn choose_station(lv: &mut ServerLevel<'_>, player: PlayerRef, station: [i32; 3]) {
+    frog_target::choose(lv, player, frog_target::Chosen::Station(station));
 }
 
 /// The stations a train's package instruction may go to (`station_ports::package_stations`).
@@ -622,22 +631,13 @@ impl Subsystem for Packages {
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         level_tick(lv);
+        frog_target::forget_gone(lv);
+        forget_first_chains(lv);
         let dim = lv.dim;
-        let placed: Vec<([i32; 3], PlayerRef)> = POSTBOX_PLACED.with_borrow_mut(|p| {
-            let (mine, rest): (Vec<_>, Vec<_>) =
-                std::mem::take(p).into_iter().partition(|x| x.0 == dim);
-            *p = rest;
-            mine.into_iter().map(|x| (x.1, x.2)).collect()
-        });
-        for (pos, player) in placed {
-            // The client's choice ends (as a frogport's).
-            net::send_to_player(lv.host, player, frog_target::CHANNEL, &[]);
-            if !station_ports::placed(lv, player, pos) {
-                let _ = player.action_bar(
-                    lv.host,
-                    Text::translate("create.gui.package_port.not_targeting_anything", Vec::new()),
-                );
-            }
+        let placed: Vec<PostboxPlaced> =
+            POSTBOX_PLACED.with_borrow_mut(|p| p.extract_if(.., |p| p.dim == dim).collect());
+        for p in placed {
+            station_ports::placed(lv, p.player, p.pos, p.station);
         }
         station_ports::level_tick(lv);
     }
@@ -954,12 +954,22 @@ impl Subsystem for Packages {
                 .into_iter()
                 .find(|p| p.entity() == placer)
             && let Some(dimension) = player.dimension(&*host).map(|d| d.to_string())
-            && let Some(mut lv) = ServerLevel::new(host, &dimension)
+            && let Some(dim) = level_index(&dimension)
         {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
+            let Some(frog_target::Chosen::Station(station)) = frog_target::take(host, player)
+            else {
+                frog_target::nothing_chosen(host, player);
+                return Flow::Continue;
+            };
             // The port is known at the level's next tick (`block_moved`): joined then.
-            POSTBOX_PLACED.with_borrow_mut(|p| p.push((lv.dim, pos, player)));
-            let _ = &mut lv;
+            let placed = PostboxPlaced {
+                dim,
+                pos,
+                player,
+                station,
+            };
+            POSTBOX_PLACED.with_borrow_mut(|p| p.push(placed));
             return Flow::Continue;
         }
         let frog = block == Some(Block::PackageFrogport);
@@ -2469,11 +2479,23 @@ fn set_frogport(dim: usize, pos: [i32; 3], words: &[&str], here: [f64; 3]) -> St
     })
 }
 
-/// `ChainConveyorConnectionHandler`: the first conveyor clicked with chains, by player.
-type FirstChain = HashMap<u128, (usize, [i32; 3])>;
-
 thread_local! {
-    static FIRST_CHAIN: RefCell<FirstChain> = RefCell::new(HashMap::new());
+    /// `ChainConveyorConnectionHandler`: the first conveyor each player clicked with chains.
+    static FIRST_CHAIN: PerClient<[i32; 3]> = PerClient::default();
+}
+
+/// `ChainConveyorConnectionHandler.clientTick`: a first conveyor that is gone is no choice.
+fn forget_first_chains(lv: &mut ServerLevel<'_>) {
+    for player in lv.players() {
+        let first = FIRST_CHAIN.with(|f| f.get(player));
+        let gone = first.is_some_and(|p| {
+            lv.block_state(p).is_some() && block_of(lv.block(p)) != Some(Block::ChainConveyor)
+        });
+        if gone {
+            FIRST_CHAIN.with(|f| f.remove(player.uuid()));
+            chain_status(lv, player, "create.chain_conveyor.selection_cleared", false);
+        }
+    }
 }
 
 fn chain_status(lv: &mut ServerLevel<'_>, player: PlayerRef, key: &str, red: bool) {
@@ -2530,7 +2552,6 @@ fn take_chains(
 /// outside creative. Sneaking clears the choice.
 fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     let dim = lv.dim;
-    let uuid = player.uuid();
     let count = with(dim, |pk| {
         pk.chains
             .conveyors
@@ -2546,14 +2567,11 @@ fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         );
         return;
     }
-    let first = FIRST_CHAIN.with_borrow(|f| f.get(&uuid).copied());
-    let Some((first_dim, first)) = first.filter(|f| f.0 == dim) else {
-        FIRST_CHAIN.with_borrow_mut(|f| f.insert(uuid, (dim, pos)));
+    let Some(first) = FIRST_CHAIN.with(|f| f.remove(player.uuid())) else {
+        FIRST_CHAIN.with(|f| f.set(player, pos));
         chain_status(lv, player, "create.chain_conveyor.select_second", false);
         return;
     };
-    let _ = first_dim;
-    FIRST_CHAIN.with_borrow_mut(|f| f.remove(&uuid));
     if super::items::sneaking(&*lv.host, player) {
         chain_status(lv, player, "create.chain_conveyor.selection_cleared", false);
         return;

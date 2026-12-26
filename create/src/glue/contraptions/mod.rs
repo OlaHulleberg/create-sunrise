@@ -626,6 +626,14 @@ impl Subsystem for Contraptions {
         superglue::entity_place(host, event)
     }
 
+    fn image_place(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::glue::subsystem::Placed,
+    ) -> Flow {
+        superglue::entity_place(host, event)
+    }
+
     fn register_commands(
         &self,
         _host: &mut dyn ServerHost,

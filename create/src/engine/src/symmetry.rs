@@ -206,11 +206,7 @@ impl Wand {
     /// (its block stays as placed); none when disabled or `pos` is over `MAX_RANGE` from the
     /// mirror (`distanceTo(atLowerCornerOf(pos))`).
     pub fn copies(&self, pos: [i32; 3]) -> Vec<Copy> {
-        if !self.is_enabled() {
-            return Vec::new();
-        }
-        let d = [0, 1, 2].map(|i| self.position[i] - f64::from(pos[i]));
-        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > MAX_RANGE {
+        if !self.is_enabled() || !self.reaches(pos) {
             return Vec::new();
         }
         let mut out: Vec<Copy> = Vec::new();
@@ -222,6 +218,12 @@ impl Wand {
         }
         out.retain(|c| c.pos != pos);
         out
+    }
+
+    /// Whether `pos` is within `MAX_RANGE` of the mirror.
+    pub fn reaches(&self, pos: [i32; 3]) -> bool {
+        let d = [0, 1, 2].map(|i| self.position[i] - f64::from(pos[i]));
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= MAX_RANGE
     }
 
     /// `useOn` without sneaking, in the main hand: the mirror moves to the block before the
@@ -255,10 +257,14 @@ impl Wand {
     }
 }
 
-/// `BlockHelper.findAndRemoveInInventory`: how many of its item a player holding `held` pays for a
-/// block of this state; none when it can't be paid. A player short of the full amount pays what
-/// they have, a double slab in pairs.
-pub fn payment(name: &str, props: &BTreeMap<String, String>, held: u32) -> u32 {
+/// `BlockHelper.getRequiredItem` where it isn't the block's own item.
+pub fn required_item(name: &str) -> Option<&'static str> {
+    matches!(name, "minecraft:farmland" | "minecraft:dirt_path").then_some("minecraft:dirt")
+}
+
+/// `BlockHelper.findAndRemoveInInventory`: how many of its item a block of this state costs.
+/// Create places it too when the player has only some of them; here they need all.
+pub fn cost(name: &str, props: &BTreeMap<String, String>) -> u32 {
     let count = |key: &str| props.get(key).and_then(|v| v.parse().ok()).unwrap_or(1);
     let double = props.get("type").is_some_and(|t| t == "double");
     let mut amount: u32 = if double { 2 } else { 1 };
@@ -273,8 +279,39 @@ pub fn payment(name: &str, props: &BTreeMap<String, String>, held: u32) -> u32 {
             .count() as u32;
         amount = (amount + grown).saturating_sub(1);
     }
-    let taken = held.min(amount);
-    if double { taken - taken % 2 } else { taken }
+    amount
+}
+
+/// The components a stack keeps things in: Create pays with such a stack and what is in it is
+/// lost, here it pays for no mirrored block.
+pub const CONTENTS: [&str; 6] = [
+    "minecraft:bees",
+    "minecraft:block_entity_data",
+    "minecraft:bundle_contents",
+    "minecraft:container",
+    "minecraft:container_loot",
+    "minecraft:custom_data",
+];
+
+/// `SymmetryHandler.drawEffect` from the mirror's block to one placed or broken: where white dust
+/// falls, and where the two end rod particles rise.
+pub fn effect(from: [i32; 3], to: [i32; 3]) -> (Vec<[f64; 3]>, [[f64; 3]; 2]) {
+    const DENSITY: f64 = 0.8f32 as f64;
+    let start = from.map(|v| f64::from(v) + 0.5);
+    let diff = [0, 1, 2].map(|i| f64::from(to[i]) - f64::from(from[i]));
+    let length = diff.iter().map(|v| v * v).sum::<f64>().sqrt();
+    // `Vec3.normalize`: nothing for a length under 1e-4.
+    let step = diff.map(|v| {
+        if length < 1.0e-4 {
+            0.0
+        } else {
+            v / length * DENSITY
+        }
+    });
+    // `(int)` of 0 / 0 is 0.
+    let steps = (length / step.iter().map(|v| v * v).sum::<f64>().sqrt()) as i32;
+    let at = |i: i32| [0, 1, 2].map(|k| start[k] + step[k] * f64::from(i));
+    ((3..steps - 1).map(at).collect(), [at(2), at(steps)])
 }
 
 /// `Entity.getDirection` along z (north or south) from a yaw in degrees.
@@ -398,18 +435,36 @@ mod tests {
     #[test]
     fn a_mirrored_block_costs_what_it_is_made_of() {
         let stone = props(&[]);
-        assert_eq!(payment("minecraft:stone", &stone, 20), 1);
-        assert_eq!(payment("minecraft:stone", &stone, 0), 0);
+        assert_eq!(cost("minecraft:stone", &stone), 1);
         let slab = props(&[("type", "double"), ("waterlogged", "false")]);
-        assert_eq!(payment("minecraft:oak_slab", &slab, 20), 2);
-        assert_eq!(payment("minecraft:oak_slab", &slab, 1), 0);
+        assert_eq!(cost("minecraft:oak_slab", &slab), 2);
         let slab = props(&[("type", "top"), ("waterlogged", "false")]);
-        assert_eq!(payment("minecraft:oak_slab", &slab, 20), 1);
+        assert_eq!(cost("minecraft:oak_slab", &slab), 1);
         let candles = props(&[("candles", "3"), ("lit", "false")]);
-        assert_eq!(payment("minecraft:candle", &candles, 20), 3);
-        assert_eq!(payment("minecraft:candle", &candles, 2), 2);
+        assert_eq!(cost("minecraft:candle", &candles), 3);
         let vine = props(&[("north", "true"), ("east", "true"), ("up", "false")]);
-        assert_eq!(payment("minecraft:vine", &vine, 20), 2);
+        assert_eq!(cost("minecraft:vine", &vine), 2);
+        // `getRequiredItem`.
+        assert_eq!(required_item("minecraft:farmland"), Some("minecraft:dirt"));
+        assert_eq!(required_item("minecraft:dirt_path"), Some("minecraft:dirt"));
+        assert_eq!(required_item("minecraft:dirt"), None);
+    }
+
+    #[test]
+    fn dust_runs_from_the_mirror_to_a_mirrored_block() {
+        // 8 blocks east: `0.8f` is a little more than 0.8, so nine steps, dust at the 3rd to the
+        // 7th.
+        let (dust, rods) = effect([0, 64, 0], [8, 64, 0]);
+        assert_eq!(dust.len(), 5);
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
+        assert!(near(dust[0], [2.9, 64.5, 0.5]), "{dust:?}");
+        assert!(
+            near(rods[0], [2.1, 64.5, 0.5]) && near(rods[1], [7.7, 64.5, 0.5]),
+            "{rods:?}"
+        );
+        // The mirror's own block.
+        let (dust, rods) = effect([0, 64, 0], [0, 64, 0]);
+        assert!(dust.is_empty() && rods == [[0.5, 64.5, 0.5]; 2]);
     }
 
     #[test]
