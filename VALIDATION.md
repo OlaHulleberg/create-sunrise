@@ -9,6 +9,27 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: settings picked from a list (branch `feat/api-setting-options`), in game on Dev `814d486`
+
+`create::api::settings::ScrollValueSpec::options` is Create's setting with named options and icons (`ScrollOptionBehaviour`). Played on
+main `e5537a3` with a throwaway addon (not committed): a block with three options that starts on the second, one with five under Create's
+own `RotationMode` clipboard key, one with a single option that only a wrench shows, and a kinetic part whose direction is picked. A
+mechanical bearing stood beside them.
+
+- **Single player.** The box shows the picked option's icon and the board the icon and name under the cursor, as the bearing's do.
+  Wheeling to either end stops there, letting go without moving changes nothing, and each change runs the callback once. The part turns its
+  shaft the other way at once.
+- **Clipboard.** The fifth option pasted onto the bearing gives its last mode, and that pasted back gives the third. A block with another key
+  isn't touched.
+- **Saved data that fits no option**: 99 shows the last option, a pick from there goes on from it; -7 and a text count as the first.
+- **Refused**: no options, an icon off the sheet, a range that isn't one value for each option.
+- **Saved and reopened**: the part had its pick.
+- **Dedicated server, one joined client.** Picks, icons, the part and the clipboard the same. All picks and the shaft's speed were there after a
+  restart.
+- **Unit tests** cover the refusals, the board and the icons. Six deliberate breaks each fail one.
+
+Not played: picks with a real mouse moved over the board (the wheel was used), two clients at one block, a printed schematic.
+
 ## Looks: moving structures, pipes, belts, packages, heads (#921, #925, #1155, #1163), in game on Dev `814d486`
 
 Screenshots of main and this branch from the same places, day and night. S: survival, 20 health, no damage resistance,

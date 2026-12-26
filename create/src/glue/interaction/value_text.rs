@@ -278,7 +278,8 @@ fn world_number(
 }
 
 /// Draws the value text of the addon block looked at, on its active value box on the face looked
-/// at (`ScrollValueRenderer` with `ValueBox.TextValueBox`).
+/// at (`ScrollValueRenderer` with `ValueBox.TextValueBox`), or the icon of the option picked
+/// (`IconValueBox`).
 pub(super) fn addon_values(
     host: &dyn ClientHost,
     event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
@@ -293,9 +294,13 @@ pub(super) fn addon_values(
     let Some(value) = super::board::seen(pos) else {
         return;
     };
-    let text = box_.entry.format(box_.entry.spec.clamp(value));
     let Some(frame) = super::hud::BoxFrame::of(host, pos, side, box_.slot, box_.scale) else {
         return;
     };
+    if let Some(cell) = box_.entry.icon(value) {
+        super::hud::option_icon(host, event, &frame, cell);
+        return;
+    }
+    let text = box_.entry.format(box_.entry.spec.clamp(value));
     world_number(event, &frame, &styled(text));
 }

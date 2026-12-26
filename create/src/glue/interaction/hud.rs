@@ -867,10 +867,7 @@ pub(super) fn value_box_outline(
         if let (Some(cell), Some(slot)) = (cell, slot)
             && let Some(f) = BoxFrame::of(host, pos, side, slot, 0.5)
         {
-            // `fontScale` (-1/64), then `scale(32)`, `translate(-0.5, -0.5, 5 / 32)`.
-            let s = -1.0 / 64.0 * 32.0;
-            let at = |x: f64, y: f64| f.world([s * (x - 0.5), s * (y - 0.5), s * 5.0 / 32.0]);
-            quads.push(icon_quad(at, *cell));
+            quads.push(option_quad(&f, *cell));
         }
         if !quads.is_empty() {
             let _ = event.draw.pipeline_quads(icons, &quads);
@@ -879,6 +876,30 @@ pub(super) fn value_box_outline(
         && !quads.is_empty()
     {
         let _ = event.draw.pipeline_quads(icons, &quads);
+    }
+}
+
+/// `IconValueBox.renderContents`: an option's icon on its value box.
+fn option_quad(f: &BoxFrame, cell: [f32; 2]) -> crate::platform::PipelineQuad {
+    // `fontScale` (-1/64), then `scale(32)`, `translate(-0.5, -0.5, 5 / 32)`.
+    let s = -1.0 / 64.0 * 32.0;
+    let at = |x: f64, y: f64| f.world([s * (x - 0.5), s * (y - 0.5), s * 5.0 / 32.0]);
+    icon_quad(at, cell)
+}
+
+/// Draws the icon at `cell` as the option picked in an addon block's value box.
+pub(super) fn option_icon(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+    frame: &BoxFrame,
+    cell: [f32; 2],
+) {
+    if let Some(icons) =
+        crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons)
+    {
+        let _ = event
+            .draw
+            .pipeline_quads(icons, &[option_quad(frame, cell)]);
     }
 }
 

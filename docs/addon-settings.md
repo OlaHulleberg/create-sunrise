@@ -11,12 +11,13 @@ the value in the block entity's data.
 | `register_scroll_value(r, block, &kind, spec)` | Registers or replaces the setting of `block`, whose block entity type is `kind`; `Result<(), SettingsError>` | `ScrollValueBehaviour` registration |
 | `ScrollValueSpec::new(label, min, max, default, step)` | Range, default, step and label; chain `.with_milestone`, `.with_requires_wrench`, `.with_placement`, `.with_formatter`, `.with_active`, `.with_on_change`, `.with_on_short_interact`, `.with_clipboard_key` | `ScrollValueBehaviour` constructor, `createBoard`, `onlyActiveWhen`, `onlyVisibleWithWrench`, `formatValue`, `whenScrollValueChanged`, `onShortInteract`, `getClipboardKey` |
 | `ScrollValueSpec::kinetic(label, min, max, default)` | A signed speed setting, as the creative motor's; the same `.with_…` methods | `KineticScrollValueBehaviour`, `between` |
+| `ScrollValueSpec::options(label, clipboard_key, options)` | A pick from a list of `SettingOption::new(name, column, row)`, on a board of icons; the same `.with_…` methods | `ScrollOptionBehaviour`, `INamedIconOptions` |
 | `spec.value_in(&data)` | The setting's value in a block entity's data, for a kinetic part's `PartFn` | `ScrollValueBehaviour.getValue` |
 | `ValueBoxPlacement::centred()` | Create's centred side box: `.with_south_offset`, `.with_scale`, `.with_side_active`, `.with_shift` | `CenteredSideValueBoxTransform`, `ValueBoxTransform.Sided` |
 | `get_value(host, level, pos)` / `set_value(host, level, pos, value)` | Read the clamped value (`None` without a registered block entity) / write a clamped, snapped value; `Result<i32, SettingsError>` | `ScrollValueBehaviour.getValue`, `setValue` |
 | `spec_of(block)` | The registered spec, if any | — |
 | `DATA_KEY` (`"ScrollValue"`), `MAX_BOARD_COLUMNS` (`256`) | Saved data key and largest board span (Create's widest board, the creative motor's) | `ScrollValueBehaviour` NBT key, `KineticScrollValueBehaviour` board |
-| `SettingsError` | `InvalidId`, `ReservedNamespace`, `ActsAsCreate`, `ConflictingRole`, `InvalidRange`, `InvalidStep`, `InvalidDefault`, `InvalidMilestone`, `InvalidPlacement`, `BoardTooLarge`, `NotRegistered`, `Unavailable` | — |
+| `SettingsError` | `InvalidId`, `ReservedNamespace`, `ActsAsCreate`, `ConflictingRole`, `InvalidRange`, `InvalidStep`, `InvalidDefault`, `InvalidMilestone`, `InvalidPlacement`, `BoardTooLarge`, `InvalidOptions`, `NotRegistered`, `Unavailable` | — |
 
 ## Registration
 
@@ -109,6 +110,35 @@ let rpm = speed().value_in(query.data) as f32;
 - **Data written past Create** (`/data merge`, another mod) doesn't run the change callback: the part keeps its figures
   until something calls `refresh` for it.
 
+## A pick from a list
+
+From the release after `6.0.11-0.2.11`, `ScrollValueSpec::options` is Create's setting with named options
+(`ScrollOptionBehaviour`), as a mechanical bearing's movement mode or a brass tunnel's distribution:
+
+```rust
+use create::api::settings::{ScrollValueSpec, SettingOption};
+
+let spec = ScrollValueSpec::options(
+    "Loader Mode",
+    "LoaderMode",
+    vec![
+        SettingOption::new("Always load", 3, 1),
+        SettingOption::new("Load when powered", 4, 5),
+    ],
+);
+```
+
+- The value is the option's index in the list. It is `0` before one is picked; set `spec.default` for another.
+- `SettingOption::new` takes the option's name, shown as given, and the column and row of its icon on Create's icon sheet
+  (`AllIcons`, 16 by 16 icons). An icon of the addon's own can't be used.
+- The board shows the options' marks with the icon and the name of the one under the cursor, and the value box the icon of
+  the one picked. `with_formatter` and `with_milestone` change nothing.
+- The clipboard key is the simple name of the options' enum in Java. Settings with the same key paste onto each other
+  by index, so a key of Create's (`"RotationMode"`) shares with Create's blocks. A pasted index past the last option
+  picks the last one.
+- An empty list is refused with `InvalidRange`, and an icon off the sheet, or a changed range or step, with
+  `InvalidOptions`.
+
 ## Value box, board and callbacks
 
 The value box is drawn, hovered and right-clicked through Create's value-box interaction (`ValueSettingsInputHandler`,
@@ -183,7 +213,7 @@ A schematic keeps the setting: a printed block has the `ScrollValue` it was save
 `SmartBlockEntity.writeSafe` does for Create's own blocks. Nothing else in the block entity's data is printed unless the
 block is tagged `create:safe_nbt`. `on_change` doesn't run for a print.
 
-Also not exposed: option boards and icons boards (`ScrollOptionBehaviour`), custom rows or row labels, dynamic
+Also not exposed: an option's icon from an addon's own sheet (a subclass of `AllIcons`), custom rows or row labels, dynamic
 milestone intervals, custom `ValueBox` contents such as item icons, arbitrary `ValueBoxTransform` geometry beyond a
 centred side box with an offset, shift, scale and side predicate, translation keys for the label, client-side change or
 short-click callbacks, custom feedback sounds, multiple settings on one block, and `ValueSettingsBoard`/screen
