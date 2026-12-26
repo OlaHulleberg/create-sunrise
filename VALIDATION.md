@@ -32,6 +32,11 @@ Main is `2f585502` unless named; the build played was made on it, before #1507. 
   sealed room: 42 coupled rounds and 22 with one structure), and 5 where the game had crashed with "entity pass is lifted"
   (sunrise-org/sunrise#8305, on main too).
 
+A second agent played it as well, single player and server: 64 items each at 16, 64, 128 and 256 rpm over a chute, hopper, belt and nothing, 32 of 32 crushed and
+counted (main, single player: 6 of 16 let some or all through, a belt too); two pairs of wheels stacked; items beside the wheels, in cobweb and in a berry bush
+move as on main; one structure on two carts with seats, a chest and a drill; five coupled carts and an End portal. A pair pushed back into the portal within
+three seconds stays in it until it is pushed out.
+
 Not played: a real unload of one half of a pair (4 blocks apart they always go together), a package in the wheels, other mods' wheels.
 
 ## Repeated schematics (the review of #1509), in game on Dev `814d486`

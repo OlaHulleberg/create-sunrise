@@ -57,12 +57,12 @@ API, and remove it once the API has it and the port uses it.
   slow one to 0.25, 0.05, 0.25 at y 224.4927, the item stood at 224.1327 a tick later, the full 0.36 it was falling at (seen on
   Dev `814d486`; the same call slows a mob or a player). `CrushingWheelControllerBlock.entityInside` holds items this way, so the
   port scales the next move itself in `entity_move`. The multiplier taking effect on every kind the call accepts, or a
-  refusal for the ones it can't slow, would do.
+  refusal for the ones it can't slow, would do. sunrise-org/sunrise#8632
 - **Two entities through a portal whose other side isn't loaded**: two minecarts that went in half a
   second apart were both held back until the level behind the portal had loaded there, and came out on the same spot in the same
   tick. They push each other apart and the rear one can go back in; it does so without Create too (Dev `814d486`). The
   port starts the cooldown of two carts that were coupled again each tick for three seconds; plain carts still do it. Letting each
-  one in as many ticks after the other as they went in would do.
+  one in as many ticks after the other as they went in would do. sunrise-org/sunrise#8633
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from
