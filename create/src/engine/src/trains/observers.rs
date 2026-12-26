@@ -1,5 +1,6 @@
 //! Track observers (`TrackObserver`, `TrackObserverBlockEntity`).
 
+use super::points::Passed;
 use super::railway::Railway;
 use super::train::TrainOnTrack;
 use crate::network::Place;
@@ -71,16 +72,47 @@ impl Railway {
             if !t.train.bound || !which(t) {
                 continue;
             }
-            // Create's own observers: an addon's edge point lights nothing.
+            // Create's own observers, and addon edge points (`Railway::passed`).
             let over: Vec<Place> = self
                 .net
                 .observers
                 .iter()
-                .filter(|o| self.observers.contains_key(&o.owner))
+                .filter(|o| {
+                    self.observers.contains_key(&o.owner) || self.points.contains_key(&o.owner)
+                })
                 .filter(|o| self.net.covers(&t.train.points, o.at))
                 .map(|o| o.owner)
                 .collect();
             self.occupied.insert(t.id, over);
+        }
+    }
+
+    /// `tickOccupiedObservers`: each train keeps the observers and addon edge points it stands
+    /// over alive, but for one off the track or crashed (`graph` null).
+    pub(super) fn keep_observers_alive(&mut self) {
+        let trains = &self.trains;
+        self.occupied.retain(|id, _| {
+            trains
+                .iter()
+                .any(|t| t.id == *id && t.train.bound && !t.train.crashed)
+        });
+        for (id, over) in &self.occupied {
+            for p in over {
+                if let Some(o) = self.observers.get_mut(p) {
+                    if !o.filtered {
+                        o.activated = OBSERVER_KEEP_ALIVE;
+                        o.train = Some(*id);
+                    }
+                } else if self.points.contains_key(p)
+                    && let Some(t) = self.trains.iter().find(|t| t.id == *id)
+                {
+                    let passed = Passed {
+                        activated: OBSERVER_KEEP_ALIVE,
+                        key: t.key,
+                    };
+                    self.passed.insert(*p, passed);
+                }
+            }
         }
     }
 
@@ -91,7 +123,11 @@ impl Railway {
             o.tick();
             active |= o.activated > 0;
         }
-        active
+        self.passed.retain(|_, p| {
+            p.activated -= 1;
+            p.activated > 0
+        });
+        active || !self.passed.is_empty()
     }
 }
 

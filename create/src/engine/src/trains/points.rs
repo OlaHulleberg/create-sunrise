@@ -19,6 +19,14 @@ pub struct EdgePoint {
     pub held: bool,
 }
 
+/// The train an addon edge point last saw, and how long it still knows it (`TrackObserver`'s
+/// `currentTrain` and `activated`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Passed {
+    pub activated: i32,
+    pub key: u128,
+}
+
 impl Railway {
     /// The addon edge point at `pos` (of the registered `block`) placed, loaded or changed, with
     /// its pick (`None`: the track beside it, as a track observer with none) and its cost. A new
@@ -57,6 +65,7 @@ impl Railway {
                     },
                 );
                 self.set_target(pos, target);
+                self.passed.remove(&pos);
                 // Off the graph until it is built again.
                 self.net.set_point_penalty(pos, None);
                 self.dirty = true;
@@ -87,6 +96,7 @@ impl Railway {
         if point {
             self.targets.remove(&pos);
             self.turned.remove(&pos);
+            self.passed.remove(&pos);
             self.net.set_point_penalty(pos, None);
             self.dirty = true;
         }
@@ -98,6 +108,20 @@ impl Railway {
     /// and neither moved nor removed since.
     pub fn point_bound(&self, pos: Place) -> bool {
         self.points.contains_key(&pos) && self.net.has_point(pos)
+    }
+
+    /// The key of the train over the bound addon edge point at `pos`
+    /// (`TrackObserver.getCurrentTrain`), kept 3 ticks after its last wheel left or the train
+    /// went, as a track observer stays lit.
+    pub fn train_over(&self, pos: Place) -> Option<u128> {
+        let passed = self.passed.get(&pos).filter(|_| self.point_bound(pos))?;
+        Some(passed.key)
+    }
+
+    /// A saved railway came in, its graph built: the trains standing over addon edge points are
+    /// known before the first tick, as Create's come back with them (`TrackObserver.read`).
+    pub fn points_loaded(&mut self) {
+        self.keep_observers_alive();
     }
 
     /// The addon edge points in the order they bind: those that stood on the graph as last built
@@ -192,6 +216,99 @@ mod tests {
         found_with(r, from, way, target, &HashMap::new())
             .expect("a route")
             .cost
+    }
+
+    /// An addon point knows the train over it for as long as a track observer beside it is lit.
+    #[test]
+    fn a_point_knows_the_train_over_it() {
+        let mut r = straight(200);
+        let (point, observer) = (at([60, 64, -1]), at([61, 64, 1]));
+        r.set_point(point, BLOCK, None, cost(0, false));
+        r.add_observer(observer, false);
+        r.add_station(at([120, 64, 1]));
+        r.ensure(none());
+        assert!(r.point_bound(point));
+        let a = assemble(&mut r, &[[14, 64, 0], [10, 64, 0]], EAST);
+        let key = r.trains[a].key;
+        let station = r.station_index(at([120, 64, 1])).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let run = |r: &mut Railway| {
+            let mut over = Vec::new();
+            for tick in 0..2000 {
+                r.tick(&mut Vec::new());
+                if let Some(t) = r.train_over(point) {
+                    assert_eq!(t, key);
+                    over.push(tick);
+                }
+                if r.observers.get(&observer).is_some_and(|o| o.lit) {
+                    assert!(!over.is_empty());
+                }
+                if r.trains[a].train.nav.is_none() {
+                    break;
+                }
+            }
+            over
+        };
+        let over = run(&mut r);
+        let (first, last) = (over[0], *over.last().unwrap());
+        assert!(first > 0 && last > first);
+        assert_eq!(over.len(), last - first + 1, "without a gap");
+        assert!(r.train_over(point).is_none());
+        // Standing on one: it knows it, until the point or the train goes.
+        // Between its two bogeys, 4 apart: its first wheel may be short of a block's middle.
+        let x = r.trains[a].train.points[0].at(&r.net.graph)[0].floor() as i32 - 2;
+        let under = at([x, 64, -1]);
+        r.set_point(under, BLOCK, None, cost(0, false));
+        r.ensure(none());
+        r.tick(&mut Vec::new());
+        assert_eq!(r.train_over(under), Some(key));
+        r.remove_point(under);
+        assert!(r.train_over(under).is_none());
+        r.set_point(under, BLOCK, None, cost(0, false));
+        r.ensure(none());
+        r.tick(&mut Vec::new());
+        assert!(r.train_over(under).is_some());
+        // Its train taken apart, it stays known as long as when it drives off.
+        let id = r.trains[a].id;
+        r.remove_train(id);
+        let left = (0..10).take_while(|_| {
+            r.tick(&mut Vec::new());
+            r.train_over(under) == Some(key)
+        });
+        assert_eq!(left.count(), 3);
+        assert!(r.train_over(under).is_none() && r.passed.is_empty());
+    }
+
+    /// Saved with a train standing over it, a point knows it before the railway's first tick.
+    #[test]
+    fn a_loaded_point_knows_the_train_standing_over_it() {
+        let mut r = straight(40);
+        let point = at([12, 64, -1]);
+        r.set_point(point, BLOCK, None, cost(0, false));
+        r.ensure(none());
+        let a = assemble(&mut r, &[[14, 64, 0], [10, 64, 0]], EAST);
+        r.dirty = true;
+        r.ensure(none());
+        assert!(r.train_over(point).is_none());
+        // A crashed one is on no track.
+        r.trains[a].train.crashed = true;
+        r.points_loaded();
+        assert!(r.train_over(point).is_none());
+        r.trains[a].train.crashed = false;
+        r.dirty = true;
+        r.ensure(none());
+        r.points_loaded();
+        assert_eq!(r.train_over(point), Some(r.trains[a].key));
+        // Each tick finds it and keeps it, with no track observer on the railway.
+        r.passed.clear();
+        for _ in 0..10 {
+            r.tick(&mut Vec::new());
+            assert_eq!(r.train_over(point), Some(r.trains[a].key));
+        }
+        // Its track gone, it is no bound point.
+        r.remove(at([12, 64, 0]));
+        r.ensure(none());
+        assert!(r.train_over(point).is_none());
     }
 
     fn observer_of(r: &Railway, pos: Place) -> usize {

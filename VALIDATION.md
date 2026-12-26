@@ -218,6 +218,20 @@ the heat of 6 of its 9 burners (single player); it waits for all its chunks now 
 taken off while a pump ran, a train there and back, a schematicannon with a file of Java's keys, straight and turned, and a world of 0.2.12
 opened here and again there with its lava. Not played: the sound by ear, the advancement for a pipe organ.
 
+## Addon API: the train over an edge point (branch `feat/api-point-trains`), in game on Dev `814d486`
+
+What `TrackObserver.getCurrentTrain` is for an addon's edge point. Played on main `400b49b0` with a throwaway addon (not committed) whose
+anchor takes a powered state while a train is over it, on a line of 320 tracks with a scheduled train, in single player and on a dedicated
+server with a joined client:
+
+- **Passing**: anchors named the train for 6 or 7 ticks as it passed either way. Create's own track observer was lit for 6 beside them.
+- **Standing**: known for as long as the train stood at its station, and at once after the world was reopened or the server restarted.
+- **Taken apart** over the anchor: its key stayed 3 ticks more, though `trains()` no longer listed it.
+
+In single player also: the anchor broken and put back under the standing train knew it again. On the server also: the track taken from
+under a passing train gave `None` at once, and binding again followed the track; with nobody near and no chunk loaded there, the anchors
+went on naming the train. A client was never answered. Not played: a crash over an anchor, portals, and an anchor on a curve.
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not

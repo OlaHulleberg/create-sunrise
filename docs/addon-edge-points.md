@@ -15,6 +15,7 @@ points.
 | `PointSpec::new(penalty, directional)` | The cost (`u32`) and whether only one way pays | `Train.Penalties` |
 | `refresh(host, level, pos)` | Asks the callback again; `Result<(), RefreshError>` | |
 | `bound(level, pos)` | Whether the point stands on the track; `Option<bool>` | `TrackTargetingBehaviour.getEdgePoint` |
+| `train_over(level, pos)` | The train over the point; `Option<TrainKey>` | `TrackObserver.getCurrentTrain` |
 | `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `InvalidBlock` | |
 | `RefreshError` | `Unavailable`, `NotRegistered`, `InvalidTarget` | |
 
@@ -100,6 +101,24 @@ before the overworld's first tick, from inside Create's callbacks) or the block 
 reports the graph as last built (Create builds it at the railway's next tick after a change, with or without trains,
 and in `refresh`); `None` while the railway can't be read.
 
+## The train over it
+
+From the release after `6.0.11-0.2.12`, `train_over` gives the key of the train over a bound point
+(`create::api::trains::TrainKey`), as Create's track observer knows it: from when its first wheels reach the point until
+3 ticks after its last left it, and for as long as it stands there. A train that crashes over it, or is taken apart
+there, is known for those 3 ticks too, though `trains()` no longer lists the latter. The railway runs on in unloaded
+chunks, and a train standing there as the world is saved is known at once when it opens again. Nothing calls the addon
+when a train comes: ask on the server each tick, as `TrackObserverBlockEntity.tick` asks its observer, and set the
+block's state when the answer changes:
+
+```rust
+let powered = points::train_over(level, pos).is_some();
+```
+
+It is `None` with no train there, for a block that is no bound point, on a client, and while the railway can't be read
+(`bound` answers `None` then). To follow only some trains, look the key up in `create::api::trains::trains()`. Create's
+observer filters by cargo; that isn't offered here.
+
 ## Save, reload and unload
 
 As Create's edge points, a point stays on the graph, with its pick and cost, while its chunk is unloaded. The railway
@@ -114,5 +133,5 @@ once.
 - No targeting item for addon blocks: the addon writes the pick keys itself (curve picks included); nothing hands it
   the curve segment a player pointed at.
 - Only a route cost: Create's other edge point behaviours (switches routing trains, buffers stopping them, coupling,
-  signals) are not exposed, nor the train passing over the point.
+  signals) are not exposed.
 - No travelling-train re-check of costs (#935): a new cost waits for the next route search.
