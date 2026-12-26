@@ -938,7 +938,8 @@ pub mod schedule {
         /// In `create:` or `minecraft:`, which addons can't register parts in.
         ReservedNamespace { id: String },
         /// An [`Editor`] with an input the schedule's editor can't show: no key, no width or
-        /// wider than [`MAX_INPUT`], no values or options to choose from, or a second text box.
+        /// wider than [`MAX_INPUT`], no values or options to choose from, another's key, or a
+        /// second text box.
         InvalidInputs { id: String },
     }
 
@@ -1253,7 +1254,9 @@ pub mod schedule {
     pub fn register_editor(kind: PartKind, id: &str, editor: Editor) -> Result<(), RegisterError> {
         addon_id(id)?;
         let boxes = editor.inputs.iter().filter(|i| i.typed()).count();
-        if boxes > 1 || !editor.inputs.iter().all(Input::shows) {
+        let mut keys = std::collections::HashSet::new();
+        let shown = |i: &Input| i.shows() && keys.insert(i.key);
+        if boxes > 1 || !editor.inputs.iter().all(shown) {
             return Err(RegisterError::InvalidInputs { id: id.to_owned() });
         }
         let mut list = EDITORS.write().unwrap_or_else(|e| e.into_inner());
@@ -2301,6 +2304,11 @@ mod tests {
             try_with(&[Input::text("A", 0, 50), Input::integer("B", 50, 50)]),
             refused,
             "one text box at most"
+        );
+        assert_eq!(
+            try_with(&[Input::text("A", 0, 50), Input::number("A", 50, 50, 0, 9)]),
+            refused,
+            "one input to a key"
         );
         assert!(editor(PartKind::Condition, id).is_none());
         for reserved in ["create:rename", "minecraft:x", "nonsense"] {

@@ -9,6 +9,22 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The schedule editor for addon conditions (the review of #1496), in game on Dev `814d486`
+
+Survival, 20 health, two throwaway addons (not committed) with seven conditions. "Before" is #1496 as merged.
+
+- **The server's check** of 2,000 different conditions, the second edit (57 KB, release build, unit test only): 2.6 s before, 27 ms now.
+- **Taking a condition off** where the server has no editor for it, or a narrower one: by the trash button and by making it one of
+  Create's, refused before, taken now. One added and removed again in the same screen no longer refuses the rest. A schedule that
+  still holds a refused value is refused as before. On a server with one joined client.
+- **A saved `Seconds:50L`** showed 5 and was saved as 5; now 50 (single player).
+- **Both modes**: two addons in one entry, changed, copied, moved and removed, beside a condition and an instruction with no
+  editor; a schedule cut because of a shulker box of books beside an addon's condition, every page still there; the whole-number
+  box; a train that runs the schedule, over a reload.
+- **Create's own** nine conditions and five instructions save the same data as on main, letter for letter (single player).
+
+Not played: GUI scale 4, two clients at once, the big message in a game.
+
 ## What an addon's block changes as its structure stops (the review of #1491), in game on Dev `814d486`
 
 Survival, a throwaway addon (not committed) whose block changes itself and a neighbour. "Before" is #1491 as merged.

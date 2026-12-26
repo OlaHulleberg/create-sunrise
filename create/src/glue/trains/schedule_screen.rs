@@ -38,7 +38,7 @@ use create_engine::schedule::{
     suggested_stations, viable_stations,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Client to server: the schedule written, the edited part's ghost stacks, and the question what
 /// they are now; server to client: the answer.
@@ -482,8 +482,9 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         schedule.set_items(u.place, &stacks);
     }
     let current = schedule_of(&stack).unwrap_or_default();
+    let edits = Edits::of(&current);
     if !current.may_become(&schedule, &removed, super::saved::part_read, |p| {
-        may_edit(&current, p)
+        edits.may_leave(p)
     }) {
         let line = Text::translate(crate::glue::lang::SCHEDULE_NOT_CHANGED, Vec::new());
         let _ = player.tell(host, line);
@@ -580,28 +581,59 @@ fn edited(p: &Part) -> Option<(&'static Editor, &Part)> {
     .map(|e| (e, p))
 }
 
-/// Whether a client's editor can have left condition `p` in a schedule that was `current`: one of
-/// its own as it was, or `{Id, Data}` alone, where each input's value is one it writes, and all
-/// else is as in the editor's defaults or in one of the schedule's conditions of that id.
-fn may_edit(current: &Schedule, p: &Part) -> bool {
-    use super::saved::part_read;
-    let Some((editor, _)) = edited(p) else {
-        return false;
-    };
-    let held = || {
+/// What a client's editors can make of the conditions of one schedule.
+#[derive(Default)]
+struct Edits(HashMap<String, Held>);
+
+/// A schedule's conditions of one id: what each reads, and their data without what an input can
+/// write anyway, each once, so that a check of many conditions looks at few.
+#[derive(Default)]
+struct Held {
+    read: HashSet<Vec<u8>>,
+    bases: HashMap<Vec<u8>, Compound>,
+}
+
+impl Edits {
+    fn of(current: &Schedule) -> Self {
+        let mut edits = Self::default();
         let conditions = current.entries.iter().flat_map(|e| e.conditions.iter());
-        let parts = conditions.flatten().filter_map(Condition::addon);
-        parts.filter(|h| h.raw_kind == RawKind::Part && h.id == p.id)
-    };
-    let read = part_read(p);
-    if held().any(|h| part_read(h) == read) {
-        return true;
+        for h in conditions.flatten().filter_map(Condition::addon) {
+            let Some((editor, _)) = edited(h) else {
+                continue;
+            };
+            let held = edits.0.entry(h.id.clone()).or_default();
+            held.read.insert(super::saved::part_read(h));
+            let mut base = data_of(h);
+            for input in &editor.inputs {
+                let key = input.key.into();
+                if base.get(&key).is_some_and(|v| input.writes(v)) {
+                    base.remove(&key);
+                }
+            }
+            let bytes = super::saved::compound_to_bytes(&base);
+            let read = super::saved::part_read(&Part::new("", bytes));
+            held.bases.entry(read).or_insert(base);
+        }
+        edits
     }
-    let data = data_of(p);
-    if read != part_read(&Part::new(p.id.as_str(), p.data.clone())) {
-        return false;
-    }
-    let from = |base: &Compound| {
+
+    /// Whether an editor can have left condition `p`: one of the schedule's own as it was, or
+    /// `{Id, Data}` alone, where each input's value is one it writes, and all else is as in the
+    /// editor's defaults or in one of the schedule's conditions of that id.
+    fn may_leave(&self, p: &Part) -> bool {
+        use super::saved::part_read;
+        let Some((editor, _)) = edited(p) else {
+            return false;
+        };
+        let held = self.0.get(&p.id);
+        let read = part_read(p);
+        if held.is_some_and(|h| h.read.contains(&read)) {
+            return true;
+        }
+        if read != part_read(&Part::new(p.id.as_str(), p.data.clone())) {
+            return false;
+        }
+        let data = data_of(p);
         let kept = |c: &Compound| {
             let mut c = c.clone();
             for input in &editor.inputs {
@@ -609,13 +641,17 @@ fn may_edit(current: &Schedule, p: &Part) -> bool {
             }
             c
         };
-        let written = |input: &addon::Input| {
-            let value = data.get(&input.key.into());
-            value.is_none_or(|v| base.get(&input.key.into()) == Some(v) || input.writes(v))
+        let rest = kept(&data);
+        let from = |base: &Compound| {
+            let written = |input: &addon::Input| {
+                let value = data.get(&input.key.into());
+                value.is_none_or(|v| base.get(&input.key.into()) == Some(v) || input.writes(v))
+            };
+            rest == kept(base) && editor.inputs.iter().all(written)
         };
-        kept(&data) == kept(base) && editor.inputs.iter().all(written)
-    };
-    from(&editor.defaults) || held().any(|h| from(&data_of(h)))
+        let mut bases = held.into_iter().flat_map(|h| h.bases.values());
+        from(&editor.defaults) || bases.any(from)
+    }
 }
 
 /// Whether the player can't change any of `e`'s parts but only take them off.
@@ -2267,6 +2303,12 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) -> Option<[usize; 3]> {
         }
         (Target::Condition { entry, col, row }, Field::Condition(c)) => {
             let groups = &mut s.entries[entry].conditions;
+            // Changed it stays the same condition; put away or made another's it is taken off.
+            if let Some(was) = groups[col][row].addon()
+                && !(confirmed && c.addon().is_some_and(|p| p.id == was.id))
+            {
+                o.removed.push(was.clone());
+            }
             if confirmed {
                 groups[col][row] = c;
                 return Some([entry, col, row]);
@@ -2452,10 +2494,7 @@ fn inputs(f: &Field) -> Vec<(f32, f32, Input)> {
 fn value(f: &Field, k: usize) -> i32 {
     if let (Some((_, p)), Some(input)) = (f.addon(), f.addon_input(k)) {
         // `ModularGuiLine.loadValues`: `getInt`, then `setState`.
-        let v = match data_of(p).get(&input.key.into()) {
-            Some(Tag::Int(v)) => *v,
-            _ => 0,
-        };
+        let v = data_of(p).get(&input.key.into()).map_or(0, get_int);
         return match input.kind {
             InputKind::Number { min, max, .. } => v.clamp(min, max),
             InputKind::Select(options) => v.clamp(0, options.len() as i32 - 1),
@@ -2490,6 +2529,19 @@ fn value(f: &Field, k: usize) -> i32 {
         ) => *threshold,
         (Field::Condition(Condition::ItemThreshold { stacks, .. }), 2) => i32::from(*stacks),
         (Field::Condition(Condition::RedstoneLink { inverted, .. }), 0) => i32::from(*inverted),
+        _ => 0,
+    }
+}
+
+/// `CompoundTag.getInt` of any tag: the whole number of a numeric one.
+fn get_int(tag: &Tag) -> i32 {
+    match tag {
+        Tag::Byte(v) => i32::from(*v),
+        Tag::Short(v) => i32::from(*v),
+        Tag::Int(v) => *v,
+        Tag::Long(v) => *v as i32,
+        Tag::Float(v) => f32::from_bits(*v).floor() as i32,
+        Tag::Double(v) => f64::from_bits(*v).floor() as i32,
         _ => 0,
     }
 }
@@ -3017,8 +3069,8 @@ fn step_editor(host: &dyn ClientHost, o: &mut Open, mouse: [f32; 2], up: bool) -
             Input::Text | Input::Digits => return false,
             Input::Number { min, max, step } => {
                 let v = value(&ed.field, k);
-                let v = if up { v + step } else { v - step };
-                set_value(&mut ed.field, k, v.clamp(min, max - 1));
+                let v = v.saturating_add(if up { step } else { -step });
+                set_value(&mut ed.field, k, v.clamp(min, (max - 1).max(min)));
             }
             Input::Select(options) => {
                 let v = value(&ed.field, k);
@@ -4609,6 +4661,122 @@ mod tests {
             assert!(!send(&[changed(8)]));
             assert!(send(&[changed(7)]));
             assert!(send(&[]), "taken off");
+
+            // One made and taken off again on the client was never here, whatever it held.
+            let gone = part("test:limit", &[("Speed", int(5000))]);
+            let kept = with(&[limit(&[])]);
+            client_message(s, player, &encode(0, &kept, &[gone], None));
+            assert_eq!(held_schedule(s, player), kept);
+
+            // The editor is a condition's: an instruction of that id is not the client's to make.
+            let mut other = kept.clone();
+            other.entries[0].instruction = Instruction::Addon(limit(&[]));
+            client_message(s, player, &encode(0, &other, &[], None));
+            assert_eq!(held_schedule(s, player), kept);
+        });
+    }
+
+    /// A condition put away or made another's in its editor is one the player took off, for a
+    /// server without the editor too; a number of any type shows as Java's `getInt` reads it, and
+    /// an input scrolls no further than it goes.
+    #[test]
+    fn an_edited_condition_is_taken_off_read_and_scrolled_as_in_java() {
+        use crate::api::trains::schedule::{Editor, Input as In, PartKind as Of, register_editor};
+        use crate::glue::trains::saved::{compound_to_bytes, part_read};
+        use crate::glue::trains::test_server::isolated_assembly;
+        let test = "glue::trains::schedule_screen::tests::an_edited_condition_is_taken_off_read_and_scrolled_as_in_java";
+        isolated_assembly(test, || {
+            let max = i32::MAX;
+            let editor = Editor::new()
+                .with_input(In::number("Speed", 0, 40, 0, 100))
+                .with_input(In::number("Most", 40, 40, max, max).with_step(max));
+            register_editor(Of::Condition, "test:speed", editor).unwrap();
+            let part = |v: Tag| {
+                let data = Compound::from([("Speed".into(), v)]);
+                Part::new("test:speed", compound_to_bytes(&data))
+            };
+            let was = part(Tag::Int(40));
+            let ends = [
+                (Some(Condition::Powered), true),
+                (None, true),
+                (Some(Condition::Addon(part(Tag::Int(50)))), false),
+                (Some(Condition::Addon(was.clone())), false),
+            ];
+            for (to, off) in ends {
+                let mut o = opened(cargo(Stack::new()));
+                open_editor(&mut o, FIRST);
+                o.schedule.entries[0].conditions[0][0] = Condition::Addon(was.clone());
+                let before = o.schedule.clone();
+                let stacks: Option<&[Stack]> = to.is_some().then_some(&[]);
+                let field = to.clone().unwrap_or(Condition::Addon(was.clone()));
+                o.editing.as_mut().unwrap().field = Field::Condition(field);
+                close_editor(&mut o, stacks);
+                assert_eq!(o.removed.len(), usize::from(off), "{to:?}");
+                let taken = before.may_become(&o.schedule, &o.removed, part_read, |_| false);
+                assert_eq!(taken, off, "without an editor: {to:?}");
+            }
+
+            for (v, shown) in [
+                (Tag::Byte(7), 7),
+                (Tag::Long(50), 50),
+                (Tag::Double(12.9f64.to_bits()), 12),
+                (Tag::String("9".into()), 0),
+            ] {
+                let f = Field::Condition(Condition::Addon(part(v)));
+                assert_eq!(value(&f, 0), shown);
+            }
+
+            let host = crate::platform::testing::FakeHost::new();
+            let mut o = opened(cargo(Stack::new()));
+            open_editor(&mut o, FIRST);
+            o.editing.as_mut().unwrap().field = Field::Condition(Condition::Addon(was));
+            let r = input_rect(40.0, 40.0);
+            let (left, top) = corner(o.size);
+            for up in [true, false] {
+                assert!(step_editor(
+                    &host,
+                    &mut o,
+                    [left + r[0] + 1.0, top + r[1] + 1.0],
+                    up
+                ));
+                assert_eq!(value(&o.editing.as_ref().unwrap().field, 1), max);
+            }
+        });
+    }
+
+    /// The check of a schedule looks at each of its conditions once: what an editor made of them is
+    /// one base, however many there are. A value no input writes stays one of its own.
+    #[test]
+    fn many_conditions_are_checked_against_few() {
+        use crate::api::trains::schedule::{Editor, Input as In, PartKind as Of, register_editor};
+        use crate::glue::trains::saved::compound_to_bytes;
+        use crate::glue::trains::test_server::isolated_assembly;
+        let test = "glue::trains::schedule_screen::tests::many_conditions_are_checked_against_few";
+        isolated_assembly(test, || {
+            let editor = Editor::new().with_input(In::number("Speed", 0, 40, 0, 1000));
+            register_editor(Of::Condition, "test:speed", editor).unwrap();
+            let part = |v: i32, own: i32| {
+                let data = [("Speed".into(), Tag::Int(v)), ("Own".into(), Tag::Int(own))];
+                Part::new("test:speed", compound_to_bytes(&Compound::from(data)))
+            };
+            let parts = (0..500)
+                .map(|v| part(v, 7))
+                .chain([part(-5, 7), part(3, 8)]);
+            let current = Schedule {
+                entries: vec![Entry::station(
+                    "A",
+                    vec![parts.map(Condition::Addon).collect()],
+                )],
+                ..Schedule::default()
+            };
+            let edits = Edits::of(&current);
+            assert_eq!(edits.0["test:speed"].bases.len(), 3);
+            for own in [7, 8] {
+                assert!(edits.may_leave(&part(700, own)));
+            }
+            assert!(edits.may_leave(&part(-5, 7)));
+            assert!(!edits.may_leave(&part(-5, 8)) && !edits.may_leave(&part(-6, 7)));
+            assert!(!edits.may_leave(&part(700, 9)));
         });
     }
 

@@ -542,7 +542,8 @@ impl Schedule {
     /// Whether a client may have made `edited` of this schedule: every unknown part it holds is one
     /// of these, still an instruction or still a condition, none twice, and all that are gone are in
     /// `removed`, those the player took off. `read` is what a part says, whatever its bytes. The
-    /// conditions that `edits` takes are the client's to make, change and take off.
+    /// conditions that `edits` takes are the client's to make, change and take off. One in `removed`
+    /// that was never here was made and taken off again on the client.
     pub fn may_become<T: Eq + std::hash::Hash>(
         &self,
         edited: &Schedule,
@@ -558,6 +559,8 @@ impl Schedule {
         for (kind, p) in self.kinds_of_parts().filter(|&(k, p)| !edits(k, p)) {
             left.entry(key(p)).or_default()[kind] += 1;
         }
+        let held: std::collections::HashSet<_> =
+            self.kinds_of_parts().map(|(_, p)| key(p)).collect();
         let mut take = |p: &Part, kinds: &[usize]| {
             let Some(n) = left.get_mut(&key(p)) else {
                 return false;
@@ -571,7 +574,8 @@ impl Schedule {
         edited
             .kinds_of_parts()
             .all(|(kind, p)| edits(kind, p) || take(p, &[kind]))
-            && (removed.iter()).all(|p| take(p, &[0, 1]) || edits(CONDITION, p))
+            && (removed.iter())
+                .all(|p| take(p, &[0, 1]) || edits(CONDITION, p) || !held.contains(&key(p)))
             && left.values().all(|n| *n == [0, 0])
     }
 
