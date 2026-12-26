@@ -705,6 +705,11 @@ impl Field {
         self.addon()?.0.inputs.get(k)
     }
 
+    /// The title over scroll input `k` of another mod's editor.
+    fn addon_title(&self, k: usize) -> Option<&'static str> {
+        Some(self.addon_input(k)?.title.unwrap_or(UNTITLED))
+    }
+
     /// Another mod's text box.
     fn addon_box(&self) -> Option<&'static addon::Input> {
         let inputs = &self.addon()?.0.inputs;
@@ -921,6 +926,9 @@ fn shown_part(width: &dyn Fn(&str) -> f32, text: &TextEdit, room: f32) -> std::o
         .find(|&b| wide(start, b) <= room);
     start..end.unwrap_or(cursor)
 }
+
+/// The title of an input that names none (`ScrollInput.title`).
+const UNTITLED: &str = "create.gui.scrollInput.defaultTitle";
 
 /// The editor's tooltip, and where it is shown unless that's at the pointer.
 #[derive(Default)]
@@ -2890,7 +2898,7 @@ fn draw_editor(
                 draw.text(&text, label_at, 0xFFFF_FFFF, true);
                 if inside(r, mouse) {
                     let key = match ed.field {
-                        _ if let Some(input) = addon => input.title,
+                        _ if let Some(title) = ed.field.addon_title(k) => Some(title),
                         Field::Instruction(Instruction::Throttle(_)) => {
                             Some("create.schedule.instruction.throttle_edit_box")
                         }
@@ -2936,7 +2944,7 @@ fn draw_editor(
                 draw.text(&label, label_at, 0xFFFF_FFFF, true);
                 if inside(r, mouse) {
                     let key = match ed.field {
-                        _ if let Some(input) = ed.field.addon_input(k) => input.title,
+                        _ if let Some(title) = ed.field.addon_title(k) => Some(title),
                         Field::Condition(Condition::TimeOfDay { .. }) => {
                             Some("create.schedule.condition.time_of_day.rotation")
                         }
@@ -4493,7 +4501,11 @@ mod tests {
                 let defaults =
                     || Compound::from([("Speed".into(), int(40)), ("Kept".into(), Tag::Long(5))]);
                 let editor = Editor::new()
-                    .with_input(In::number("Speed", 0, 40, 5, 100).with_step(5))
+                    .with_input(
+                        In::number("Speed", 0, 40, 5, 100)
+                            .with_step(5)
+                            .with_title("Limit"),
+                    )
                     .with_input(In::select("Mode", 40, 40, MODES))
                     .with_input(In::integer("Count", 80, 41))
                     .with_defaults(defaults());
@@ -4530,6 +4542,10 @@ mod tests {
                 assert_eq!(
                     line,
                     [(0.0, 40.0, true), (40.0, 40.0, false), (80.0, 41.0, false)]
+                );
+                assert_eq!(
+                    [0, 1].map(|k| f.addon_title(k)),
+                    [Some("Limit"), Some(UNTITLED)]
                 );
                 assert_eq!((value(&f, 0), value(&f, 1)), (40, 0));
                 assert_eq!(box_text(&f), "");

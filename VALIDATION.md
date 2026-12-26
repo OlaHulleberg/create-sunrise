@@ -16,7 +16,7 @@ the display board with two clients. The addon is a small one with a press and a 
 
 | Goggles, the game in German | main | This branch |
 |---|---|---|
-| Tank, item drain, speedometer, stressometer, motor, press, lever, boiler, steam engine, whistle, hose pulley | English, `1,000mB` | German, `1.000mB` |
+| Tank, item drain, speedometer, stressometer, motor, press, lever, boiler, steam engine, whistle | English, `1,000mB` | German, `1.000mB` |
 | Basin | Title and items German, "Water", `1,000mB` | All German |
 | Deployer, mechanical arm | Own lines German, stress lines English | All German |
 | Chute, brass tunnel, stock ticker with payments, frogport over a full barrel | German | German |
@@ -41,8 +41,12 @@ emptied, by breaking a board of the top row, after a reload and after a server r
 
 Each new test was seen failing with its fix taken out. The picture of the station has no test; it was only looked at.
 
-Not played: goggles on a hose pulley in an endless source (a test covers its text), languages other than English and German, windows other than
-1280 x 720, the elevator contact's input. On main the inputs below the schedule's were played in single player only.
+Played by a second agent as well, with goggle texts also in French, Hebrew, Arabic, Hindi and Swedish, the station at GUI scale 4 and in windows of
+1920 x 1080 and 700 x 500, and the elevator contact's input. A hose pulley in an endless source shows "Bottomless Supply" (single player). An addon's
+schedule list without a title shows "Choose an Option:" and its choices (server).
+
+Not played: an addon's number input without a title, two trains at a station, other mods' resource packs, a real touchpad. On main the inputs below
+the schedule's were first played in single player only.
 
 ## The symmetry wand's costs, sliding doors beside a signal, targets chosen before placing (#940, #945, #917), in game on Dev `814d486`
 
