@@ -11,6 +11,7 @@ use super::{
     Timer, add, block_of, dir, flag, girders, player_dimension, sneaking, stack_of, use_one, with,
     with_props,
 };
+use crate::glue::interaction::helpers::place_in_world;
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -715,11 +716,7 @@ fn use_cloth(
     else {
         return Some(InteractionResult::Success);
     };
-    if !lv.put(at, state) || !use_one(&mut *lv.host, player, click.hand) {
-        return None;
-    }
-    lv.block_sound("minecraft:block.wool.place", at, 1.0, 0.8);
-    Some(InteractionResult::Success)
+    Some(place_in_world(&mut lv, player, click, at, state))
 }
 
 /// `TableClothBlock.PlacementHelper.getOffset`: the free side of the cloth at `pos` nearest the
@@ -847,11 +844,8 @@ pub(in crate::glue) fn use_sail(
             .item_block(item)
             .and_then(|b| lv.host.block_state_default(b))
             .and_then(|s| with_props(&*lv.host, s, &[("facing", facing_name)]));
-        if let (Some(at), Some(state)) = (free, state)
-            && lv.put(at, state)
-            && use_one(&mut *lv.host, player, click.hand)
-        {
-            lv.place_sound(at);
+        if let (Some(at), Some(state)) = (free, state) {
+            return Some(place_in_world(&mut lv, player, click, at, state));
         }
         return Some(InteractionResult::Success);
     }

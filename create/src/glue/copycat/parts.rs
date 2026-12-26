@@ -68,41 +68,32 @@ fn helper(
     state: BlockState,
     shape: Shape,
 ) -> Option<InteractionResult> {
-    let Some(at) = target(lv, click.pos, click.hit.point, shape) else {
+    let Some(at) = target(lv, player, click.pos, click.hit.point, shape) else {
         // A panel takes the click with no place; a step lets it go on.
         return matches!(shape, Shape::Panel(_)).then_some(InteractionResult::Success);
     };
-    let water = lv
-        .block_state(at)
-        .and_then(|s| lv.host.block_state_string(s))
-        .is_some_and(|t| t.starts_with("minecraft:water"));
-    let base = lv.host.block_state_default(state.block())?;
-    let mut next = base;
+    let mut next = lv.host.block_state_default(state.block())?;
     let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
-    let mut props: Vec<(&str, String)> = vec![("waterlogged", water.to_string())];
     for k in ["facing", "half"] {
-        if let Ok(Some(v)) = state.property(&facts, k) {
-            props.push((k, v.to_owned()));
-        }
-    }
-    for (k, v) in &props {
-        if let Some(n) = with_prop(&*lv.host, next, k, v) {
+        if let Ok(Some(v)) = state.property(&facts, k)
+            && let Some(n) = with_prop(&*lv.host, next, k, v)
+        {
             next = n;
         }
     }
-    if !lv.set_state(at, next, crate::glue::server::update_all()) {
-        return None;
-    }
-    if !use_one(&mut *lv.host, player, click.hand) {
-        return None;
-    }
-    lv.place_sound(at);
-    Some(InteractionResult::Success)
+    let helpers = crate::glue::interaction::helpers::place_in_world;
+    Some(helpers(lv, player, click, at, next))
 }
 
 /// The copycat helpers' `getOffset`: where a copycat item clicked at `point` on the copycat at
 /// `pos` (`shape`) goes.
-fn target(lv: &ServerLevel<'_>, pos: [i32; 3], point: [f64; 3], shape: Shape) -> Option<[i32; 3]> {
+fn target(
+    lv: &ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    point: [f64; 3],
+    shape: Shape,
+) -> Option<[i32; 3]> {
     let hit = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5);
     let step_axis = |f: Dir| match f {
         Dir::North | Dir::South => create_engine::kinetics::Axis::X,
@@ -122,7 +113,10 @@ fn target(lv: &ServerLevel<'_>, pos: [i32; 3], point: [f64; 3], shape: Shape) ->
                         if step_axis(f) == axis)
                 })
             };
-            create_engine::place::pole_helper(pos, axis, hit, pole, |p| lv.free(p))
+            {
+                let range = crate::glue::interaction::helpers::assist_range(lv, player);
+                create_engine::place::pole_helper(pos, axis, hit, range, pole, |p| lv.free(p))
+            }
         }
     }
 }
@@ -131,6 +125,7 @@ fn target(lv: &ServerLevel<'_>, pos: [i32; 3], point: [f64; 3], shape: Shape) ->
 /// and what it takes of the clicked one (its facing, a step's half too), for its ghost.
 pub(crate) fn helper_target(
     lv: &ServerLevel<'_>,
+    player: PlayerRef,
     pos: [i32; 3],
     point: [f64; 3],
     item: &str,
@@ -148,7 +143,7 @@ pub(crate) fn helper_target(
     };
     let props = props.into_iter().map(|(k, v)| (k, v.to_owned())).collect();
     (item == own)
-        .then(|| target(lv, pos, point, shape))
+        .then(|| target(lv, player, pos, point, shape))
         .flatten()
         .map(|at| (at, props))
 }

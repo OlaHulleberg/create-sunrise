@@ -4,14 +4,12 @@
 //! down as the player looks (`PlacementHelper`, within `placementAssistRange`, 4 more with an
 //! extendo grip in hand).
 
-use super::super::server::{ServerLevel, update_all};
+use super::super::server::ServerLevel;
 use super::super::states;
-use super::{add, block_of, dir_named, prop, use_one, with_props};
-use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedEquipment as _;
+use super::{add, block_of, dir_named, prop, with_props};
 use crate::platform::{
-    BlockClick, BlockState, CanSurviveEvent, CellVisibility, ClientHost, Hand,
-    HostBlockStates as _, InteractionResult, PlayerRef, Registrar, SectionCell, SectionVisibility,
+    BlockClick, BlockState, CanSurviveEvent, CellVisibility, ClientHost, HostBlockStates as _,
+    InteractionResult, PlayerRef, Registrar, SectionCell, SectionVisibility,
     SectionVisibilityInput, SupportType, UseItemOnEvent,
 };
 use create_engine::kinetics::Dir;
@@ -178,17 +176,6 @@ fn holds(lv: &ServerLevel<'_>, pos: [i32; 3], state: BlockState, facing: Dir) ->
     })
 }
 
-/// Whether the player holds an extendo grip (`singleRangeAttributeModifier`).
-pub(super) fn gripping(lv: &ServerLevel<'_>, player: PlayerRef) -> bool {
-    let host = &*lv.host;
-    host.living(player.entity()).is_some_and(|l| {
-        [Hand::Main, Hand::Off].into_iter().any(|h| {
-            l.hand_item(host, h)
-                .is_some_and(|s| s.item().name(host) == "create:extendo_grip")
-        })
-    })
-}
-
 /// `MetalLadderBlock.PlacementHelper.getOffset` and `placeInWorld`: past the ladders above (the
 /// player looking up) or below the clicked one, the held ladder with the clicked one's facing.
 fn extend(
@@ -199,23 +186,10 @@ fn extend(
     base: BlockState,
 ) -> Option<InteractionResult> {
     let (at, facing) = target(lv, player, click.pos, state)?;
-    let water = lv
-        .block_state(at)
-        .and_then(|s| lv.state_name(s))
-        .is_some_and(|n| n == "minecraft:water");
-    let next = with_props(
-        &*lv.host,
-        base,
-        &[
-            ("facing", super::super::kinetics::dir_name(facing)),
-            ("waterlogged", if water { "true" } else { "false" }),
-        ],
-    )?;
-    if !lv.set_state(at, next, update_all()) || !use_one(&mut *lv.host, player, click.hand) {
-        return None;
-    }
-    lv.place_sound(at);
-    Some(InteractionResult::Success)
+    let facing = [("facing", super::super::kinetics::dir_name(facing))];
+    let next = with_props(&*lv.host, base, &facing)?;
+    let place_in_world = crate::glue::interaction::helpers::place_in_world;
+    Some(place_in_world(lv, player, click, at, next))
 }
 
 /// `MetalLadderBlock.PlacementHelper.getOffset`: where a ladder goes past the line from the
@@ -228,10 +202,7 @@ fn target(
 ) -> Option<([i32; 3], Dir)> {
     let pitch = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[1]);
     let dir = if pitch < 0.0 { Dir::Up } else { Dir::Down };
-    let mut range = create_engine::place::PLACEMENT_ASSIST_RANGE;
-    if gripping(lv, player) {
-        range += 4;
-    }
+    let range = crate::glue::interaction::helpers::assist_range(lv, player);
     // `attachedLadders`: any ladder (`LadderBlock`) in a line from the clicked one.
     let mut ladders = 0;
     let mut at = add(pos, dir);

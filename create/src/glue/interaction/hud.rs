@@ -60,7 +60,9 @@ pub(super) fn value_tip(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
                 Some(CrosshairTarget::Block { pos, .. }) => Some(([pos.x, pos.y, pos.z], lines)),
                 _ => None,
             },
-            None => board::hovered_box(host).map(|(pos, tip)| tinted(pos, tip)),
+            None => board::hovered_box(host)
+                .or_else(|| edge_tip(host))
+                .map(|(pos, tip)| tinted(pos, tip)),
         }
     };
     let Some((pos, lines)) = hovered else {
@@ -88,6 +90,21 @@ pub(super) fn value_tip(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
         draw.text(text, [(width / 2.0 - w / 2.0).floor(), y], a | rgb, true);
         y += 12.0;
     }
+}
+
+/// The tip of a crafter's edge (`EdgeInteractionRenderer.tick`).
+fn edge_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)> {
+    let edge = crate::glue::processing::edge_looked_at(host)?;
+    let (key, english) = if edge.joined {
+        ("click_to_separate", "Click to separate Inventories")
+    } else {
+        ("click_to_merge", "Click to merge Inventories")
+    };
+    let line = |key, english| translated(host, &format!("create.logistics.crafter.{key}"), english);
+    Some((
+        edge.pos,
+        vec![line("connected", "Connected Crafters"), line(key, english)],
+    ))
 }
 
 std::thread_local! {
@@ -816,6 +833,11 @@ fn frames(host: &dyn ClientHost) -> Vec<(BoxFrame, [f32; 2])> {
     let mut out = Vec::new();
     if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host)
         && let Some(f) = BoxFrame::of(host, pos, side, slot, scale)
+    {
+        out.push((f, VALUE_BOX_HOVER_6PX));
+    }
+    if let Some(e) = crate::glue::processing::edge_looked_at(host)
+        && let Some(f) = BoxFrame::of(host, e.pos, e.face, e.slot, 0.5)
     {
         out.push((f, VALUE_BOX_HOVER_6PX));
     }

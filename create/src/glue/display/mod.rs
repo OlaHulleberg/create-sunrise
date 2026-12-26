@@ -39,7 +39,7 @@ mod summary;
 use super::items::filters;
 use super::persist;
 use super::redstone::{block_at, info};
-use super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
+use super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
@@ -2455,16 +2455,8 @@ fn board_placement(
     point: [f64; 3],
 ) -> Option<([i32; 3], BlockState)> {
     let at = board_target(lv, pos, point, facing)?;
-    let water = lv
-        .block_state(at)
-        .and_then(|s| lv.host.block_state_string(s))
-        .is_some_and(|t| t.starts_with("minecraft:water"));
     let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
-    let props = [
-        ("up", "false"),
-        ("down", "false"),
-        ("waterlogged", if water { "true" } else { "false" }),
-    ];
+    let props = [("up", "false"), ("down", "false")];
     let state = lv
         .block_state(pos)
         .and_then(states::as_create)
@@ -2495,13 +2487,7 @@ fn place_board(
     let Some((at, state)) = board_placement(lv, pos, facing, click.hit.point) else {
         return InteractionResult::Pass;
     };
-    if !lv.set_state(at, state, update_all())
-        || !crate::glue::items::use_one(&mut *lv.host, player, click.hand)
-    {
-        return InteractionResult::Pass;
-    }
-    lv.place_sound(at);
-    InteractionResult::Success
+    crate::glue::interaction::helpers::place_in_world(lv, player, click, at, state)
 }
 
 /// `FlapDisplayBlock.PlacementHelper.getOffset`: the free side nearest the hit `point` of the

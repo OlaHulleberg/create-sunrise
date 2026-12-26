@@ -26,6 +26,7 @@ pub fn load(dim: usize, data: &Compound) {
         w.load_crushers(dim, crushers.into_iter());
         w.load_burners(dim, burners.into_iter());
         let d = &mut w.dims[dim];
+        d.crafter_regroup.extend(inputs.iter().map(|(p, _)| *p));
         d.crafter_inputs.extend(inputs);
         d.crafter_covers.extend(covers);
         d.basin_fluids.extend(basins);
@@ -580,6 +581,7 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
                     d.crafter_inputs.remove(&pos);
                 }
             }
+            d.crafter_regroup.push(pos);
             if matches!(tag.get(&COVER.into()), Some(Tag::Byte(b)) if *b != 0) {
                 d.crafter_covers.insert(pos);
             } else {

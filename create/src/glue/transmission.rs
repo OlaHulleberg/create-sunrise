@@ -16,7 +16,7 @@
 //! (`CasingConnectivity`), see `API_GAPS.md`.
 
 use super::items::sneaking;
-use super::server::{ServerLevel, update_all};
+use super::server::ServerLevel;
 use super::states;
 use super::world::with_world;
 use crate::glue::names::Named as _;
@@ -46,7 +46,7 @@ pub fn register(r: &mut dyn Registrar) {
     r.item_part(large, CogItem(true));
 }
 
-fn axis_name(a: Axis) -> &'static str {
+pub(crate) fn axis_name(a: Axis) -> &'static str {
     match a {
         Axis::X => "x",
         Axis::Y => "y",
@@ -293,17 +293,20 @@ fn cog_target(
 /// Where a shaft or cog item clicked at `point` on the shaft along `axis` at `pos` goes.
 fn pole_target(
     lv: &ServerLevel<'_>,
+    player: PlayerRef,
     pos: [i32; 3],
     point: [f64; 3],
     axis: Axis,
 ) -> Option<[i32; 3]> {
     let dim = lv.dim;
     let hit = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5);
+    let range = super::interaction::helpers::assist_range(lv, player);
     with_world(|w| {
         place::pole_helper(
             pos,
             axis,
             hit,
+            range,
             // `PoleHelper.attachedPoles` through the helper's own predicate: any
             // `AbstractSimpleShaftBlock` (shafts and cogs, another mod's acting as one too) or
             // powered shaft along the axis.
@@ -331,6 +334,7 @@ fn pole_target(
 /// (the offset's transform, for its ghost).
 pub(crate) fn helper_target(
     lv: &ServerLevel<'_>,
+    player: PlayerRef,
     pos: [i32; 3],
     point: [f64; 3],
     item: ItemKey,
@@ -357,7 +361,7 @@ pub(crate) fn helper_target(
         // shaft acting as Create's places as one does (`ShaftBlock.useItemOn` is inherited).
         Block::Shaft | Block::PoweredShaft if states::aliased(state).is_none() => {
             let along = info.axis?;
-            pole_target(lv, pos, point, along).map(|at| (at, axis(along)))
+            pole_target(lv, player, pos, point, along).map(|at| (at, axis(along)))
         }
         _ => None,
     }
@@ -373,7 +377,7 @@ fn pole(
     axis: Axis,
 ) -> Option<InteractionResult> {
     let placed = simple_shaft_item(&*lv.host, item)?;
-    let at = pole_target(lv, click.pos, click.hit.point, axis)?;
+    let at = pole_target(lv, player, click.pos, click.hit.point, axis)?;
     Some(place_helped(lv, player, click, placed, at, axis))
 }
 
@@ -391,8 +395,7 @@ pub(crate) fn simple_shaft_item(
 }
 
 /// `PlacementOffset.placeInWorld`: the held block, `placed` (its default state and the Create
-/// block it is), at `at` on `axis` (waterlogged in water), its place sound, one used up outside
-/// creative.
+/// block it is), at `at` on `axis`.
 fn place_helped(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -405,33 +408,16 @@ fn place_helped(
     let dim = lv.dim;
     let powered = block == Block::Shaft
         && with_world(|w| goes_powered(placed, at, axis, |p| w.engine_at(dim, p))).unwrap_or(false);
-    let water = lv
-        .block_state(at)
-        .and_then(|s| lv.host.block_state_string(s))
-        .is_some_and(|t| t.starts_with("minecraft:water"));
-    let props = [
-        ("axis", axis_name(axis)),
-        ("waterlogged", if water { "true" } else { "false" }),
-    ];
-    let facts = lv.host.block_states();
+    let axis = axis_name(axis);
     let state = if powered {
-        state_of(&*lv.host, Block::PoweredShaft, &props)
+        state_of(&*lv.host, Block::PoweredShaft, &[("axis", axis)])
     } else {
-        props
-            .iter()
-            .try_fold(placed, |s, (k, v)| s.with(&facts, k, v).ok())
+        placed.with(&lv.host.block_states(), "axis", axis).ok()
     };
     let Some(state) = state else {
         return InteractionResult::Pass;
     };
-    if !lv.set_state(at, state, update_all()) {
-        return InteractionResult::Pass;
-    }
-    if !super::items::use_one(&mut *lv.host, player, click.hand) {
-        return InteractionResult::Pass;
-    }
-    lv.place_sound(at);
-    InteractionResult::Success
+    super::interaction::helpers::place_in_world(lv, player, click, at, state)
 }
 
 /// `EncasableBlock.tryEncase`: a casing on a shaft or cog makes it the encased one of that

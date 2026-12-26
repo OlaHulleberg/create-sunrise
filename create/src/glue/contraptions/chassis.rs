@@ -15,6 +15,7 @@ use create_engine::contraption::{self, CHASSIS_RANGE, Chassis, Found, Joint};
 use create_engine::kinetics::Dir;
 use create_engine::movement_checks;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 type Pos = [i32; 3];
 
@@ -66,17 +67,27 @@ fn joint_at(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<Option<Joint>>
     if !level.is_loaded(host, pos) {
         return None;
     }
-    Some(
-        level
-            .block_state(host, pos)
-            .and_then(|s| state_name_props(host, s))
-            .and_then(|(name, props)| joint_of(&name, &props)),
-    )
+    Some(level.block_state(host, pos).and_then(|s| joint(host, s)))
+}
+
+fn joint(host: &dyn Host, state: BlockState) -> Option<Joint> {
+    let (name, props) = state_name_props(host, state)?;
+    joint_of(&name, &props)
 }
 
 /// `ChassisBlockEntity.collectChassisGroup`, in a level of either side.
 pub fn chassis_group(host: &dyn Host, level: LevelRef, pos: Pos) -> Vec<Pos> {
-    contraption::chassis_group(pos, |p| joint_at(host, level, p))
+    // A group is thousands of cells of a few states: each state's text is read once.
+    let read = RefCell::new(HashMap::new());
+    contraption::chassis_group(pos, |p| {
+        if !level.is_loaded(host, p) {
+            return None;
+        }
+        Some(level.block_state(host, p).and_then(|s| {
+            let mut read = read.borrow_mut();
+            *read.entry(s).or_insert_with(|| joint(host, s))
+        }))
+    })
 }
 
 pub(crate) fn range_at(dim: usize, p: Pos) -> i32 {
@@ -141,6 +152,8 @@ fn range_of(data: &Compound) -> i32 {
 thread_local! {
     static DISPLAY: RefCell<Display> = RefCell::default();
     static SELECTED: RefCell<Selected> = RefCell::default();
+    /// The chassis looked at, and the ranges its value boxes show (`boxes_of`), as of this tick.
+    static BOXES: RefCell<Option<(Pos, HashMap<Pos, i32>)>> = const { RefCell::new(None) };
 }
 
 /// The chassis of the level this client shows.
@@ -215,6 +228,7 @@ pub(super) fn client_tick(host: &dyn ClientHost) {
     let open = crate::glue::interaction::board_open();
     SELECTED.with_borrow_mut(|s| s.tick(open));
     let wrench = crate::glue::interaction::wrench_in_hand(host);
+    BOXES.take();
     if !wrench && DISPLAY.with_borrow(Display::is_empty) {
         return;
     }
@@ -231,11 +245,15 @@ pub(super) fn client_tick(host: &dyn ClientHost) {
         chassis: aimed.filter(|p| world.present(*p)),
     };
     DISPLAY.with_borrow_mut(|d| d.tick(&world, look));
+    if let Some(pos) = look.chassis.filter(|_| wrench) {
+        BOXES.set(Some((pos, boxes_of(&world, pos, look.ctrl))));
+    }
 }
 
 pub(super) fn client_reset() {
     DISPLAY.take();
     SELECTED.take();
+    BOXES.take();
 }
 
 /// `ChassisScrollValueBehaviour.newSettingHovered`: an open board's pick shows as the chassis'
@@ -255,19 +273,26 @@ pub(crate) fn setting_hovered(host: &dyn ClientHost, pos: Pos, value: i32) {
 
 /// `ScrollValueRenderer.tick` on a chassis with the wrench in hand: the chassis whose value boxes
 /// show, the whole group with Ctrl held, and the range each shows.
-pub(crate) fn boxes(host: &dyn ClientHost, pos: Pos) -> Vec<(Pos, i32)> {
-    let Some(world) = Shown::new(host) else {
-        return Vec::new();
-    };
-    if !world.present(pos) || !crate::glue::interaction::wrench_in_hand(host) {
-        return Vec::new();
-    }
-    let shown = if crate::glue::keys::ctrl(host) {
-        world.group(pos)
-    } else {
-        vec![pos]
-    };
+fn boxes_of(world: &Shown<'_>, pos: Pos, ctrl: bool) -> HashMap<Pos, i32> {
+    let shown = if ctrl { world.group(pos) } else { vec![pos] };
     shown.into_iter().map(|p| (p, world.range(p))).collect()
+}
+
+/// Draws with the value boxes on `side` of the chassis at `pos`, as the tick found them; not those
+/// between two of the group.
+pub(crate) fn with_boxes(pos: Pos, side: Dir, draw: impl FnMut((Pos, i32))) {
+    BOXES.with_borrow(|b| {
+        if let Some((_, shown)) = b.as_ref().filter(|(at, _)| *at == pos) {
+            seen(shown, side).for_each(draw);
+        }
+    });
+}
+
+fn seen(shown: &HashMap<Pos, i32>, side: Dir) -> impl Iterator<Item = (Pos, i32)> {
+    let o = side.offset();
+    let covered = move |p: Pos| shown.contains_key(&[0, 1, 2].map(|i| p[i] + o[i]));
+    let all = shown.iter().map(|(p, range)| (*p, *range));
+    all.filter(move |(p, _)| !covered(*p))
 }
 
 /// `lineWidth(1 / 16f)`.
@@ -329,6 +354,19 @@ mod tests {
             Some(Tag::Int(r)) => Some(*r),
             _ => None,
         })
+    }
+
+    #[test]
+    fn numbers_between_two_chassis_are_not_drawn() {
+        let group = HashMap::from(ROW.map(|p| (p, p[0])));
+        let on = |side| {
+            let mut v: Vec<_> = seen(&group, side).map(|(_, range)| range).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(on(Dir::East), [2]);
+        assert_eq!(on(Dir::West), [0]);
+        assert_eq!(on(Dir::Up), [0, 1, 2]);
     }
 
     #[test]

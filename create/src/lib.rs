@@ -683,12 +683,15 @@ impl Hooks for Create {
     }
 
     /// The controller between two crushing wheels is air in Create: nothing is drawn round it.
+    /// A chain looked at is outlined in place of the block (`hideVanillaBlockSelection`).
     fn block_highlight(
         &self,
         _host: &dyn ClientHost,
         event: &mut crate::platform::BlockHighlightEvent,
     ) -> Flow {
-        if glue::processing::crusher_client::is_controller(event.state) {
+        if glue::processing::crusher_client::is_controller(event.state)
+            || glue::packages::frog_target::hides_highlight()
+        {
             return Flow::Cancel;
         }
         Flow::Continue

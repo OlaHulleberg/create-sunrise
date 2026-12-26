@@ -7,45 +7,19 @@
 use super::curve_pick::look;
 use super::tracks::{self, Join, Second};
 use crate::glue::names::Named as _;
-use crate::glue::outline::cluster_faces;
-use crate::glue::pipelines::{self, Textured};
+use crate::glue::outline::{self, Shown, cluster_faces};
+use crate::glue::pipelines::Textured;
+use crate::glue::stock::shop;
 use crate::glue::{items, keys, packages};
 use crate::platform::{
     BlockState, ClientHost, CrosshairTarget, DrawContext, Hand, HostBlockStates as _, ItemKey,
-    ItemStack, LevelRef, PipelineQuad, PlayerRef, SubmitCustomGeometryEvent, Tag, Text,
-    text::TextStyle,
+    ItemStack, LevelRef, PlayerRef, SubmitCustomGeometryEvent, Tag, Text, text::TextStyle,
 };
 use create_engine::outline::cluster;
 use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{End, Failure};
 use create_engine::track_preview::{self as rules, Line};
 use std::cell::RefCell;
-
-/// An outline as catnip's `Outliner` keeps one: shown again each tick, fading once it is not.
-struct Shown<T> {
-    what: T,
-    age: u32,
-}
-
-impl<T> Shown<T> {
-    fn new(what: T) -> Option<Self> {
-        Some(Shown { what, age: 0 })
-    }
-
-    /// `OutlineEntry.tick` and `isAlive`.
-    fn tick(entry: &mut Option<Self>) {
-        if let Some(e) = entry {
-            e.age += 1;
-            if e.age > rules::FADE_TICKS + 1 {
-                *entry = None;
-            }
-        }
-    }
-
-    fn alpha(&self, partial: f32) -> Option<f32> {
-        rules::fade(self.age as f32 - 2.0 + partial)
-    }
-}
 
 /// `hintPos`, `hintAngle` and the pick the hints were worked out for, and the ground that would
 /// do and that wouldn't.
@@ -249,20 +223,13 @@ fn colored(color: &str) -> TextStyle {
 
 /// `displayTrackRequirements`, for a join that can be laid or that the player can't pay for.
 fn cost(host: &dyn ClientHost, aim: &Aim, join: &Join) -> Vec<(ItemStack, bool)> {
-    let of = |stack: &ItemStack, count: i32, has: bool| {
-        let count = u32::try_from(count).unwrap_or(0);
-        (0..count.div_ceil(64))
-            .filter_map(|i| {
-                let stack = packages::body::with_count(stack, (count - i * 64).min(64))?;
-                Some((stack, has))
-            })
-            .collect::<Vec<_>>()
-    };
     let id = aim.stack.item().name(host);
     let track = packages::body::new_stack(host, &id, 1);
-    let mut out = track.map_or_else(Vec::new, |t| of(&t, join.tracks, join.has_tracks));
+    let mut out = track.map_or_else(Vec::new, |t| {
+        shop::required(&t, join.tracks, join.has_tracks)
+    });
     if let Some(p) = items::held(host, aim.player, Hand::Off) {
-        out.extend(of(&p, join.pavement, join.has_pavement));
+        out.extend(shop::required(&p, join.pavement, join.has_pavement));
     }
     out
 }
@@ -292,16 +259,12 @@ fn hints(host: &dyn ClientHost, aim: &Aim, extended: bool) -> Option<Shown<Hints
     Shown::new(hints)
 }
 
-fn argb(rgb: u32, alpha: f32) -> u32 {
-    ((alpha * 255.0) as u32) << 24 | rgb
-}
-
 /// What the outliner draws, paler as it fades: the hinted ground, then the lines over it.
 pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     let partial = event.view.partial_tick;
     PREVIEW.with_borrow(|p| {
         draw_hints(host, event, p, partial);
-        draw_lines(host, event, p, partial);
+        outline::thick_lines(host, event, [&p.runs, &p.curve]);
     });
 }
 
@@ -331,52 +294,13 @@ fn draw_hints(
     }
 }
 
-/// `LineOutline.render`: thinner too as they fade.
-fn draw_lines(
-    host: &dyn ClientHost,
-    event: &mut SubmitCustomGeometryEvent<'_>,
-    p: &Preview,
-    partial: f32,
-) {
-    let quads: Vec<PipelineQuad> = [&p.runs, &p.curve]
-        .into_iter()
-        .flatten()
-        .filter_map(|e| Some((&e.what, e.alpha(partial)?)))
-        .flat_map(|((lines, color), alpha)| {
-            let color = argb(*color, alpha);
-            lines
-                .iter()
-                .flat_map(move |l| rules::cuboid(l, l.width * alpha))
-                .map(move |q| PipelineQuad::new(q, [[0.0; 2]; 4], color))
-        })
-        .collect();
-    if !quads.is_empty()
-        && let Some(pipeline) = pipelines::solid(host)
-    {
-        let _ = event.draw.pipeline_quads(pipeline, &quads);
-    }
-}
-
 /// `BlueprintOverlayRenderer.renderOverlay` of the join's cost, and `TrackPlacementOverlay`.
 pub fn render_gui_post(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
     if host.mod_screen().is_some() || host.screen_title().is_some() {
         return;
     }
     let size = draw.size();
-    PREVIEW.with_borrow(|p| {
-        let mut x = ((size[0] - 21.0 * p.cost.len() as f32) / 2.0).floor();
-        for (stack, has) in &p.cost {
-            let count = (!has).then(|| format!("\u{a7}6{}", stack.count()));
-            crate::glue::stock::shop::overlay_slot(
-                draw,
-                [x, size[1] - 100.0],
-                *has,
-                Some(stack),
-                count.as_deref(),
-            );
-            x += 21.0;
-        }
-    });
+    PREVIEW.with_borrow(|p| shop::requirements(draw, &p.cost));
     let alpha = PREVIEW.with_borrow(|p| {
         (p.curved && p.highlight == 0)
             .then(|| rules::tip_alpha(p.warmup))
@@ -399,7 +323,12 @@ pub fn render_gui_post(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
     );
     let x = ((size[0] - draw.text_width_styled(&tip)) / 2.0).floor();
     let _ = draw.draw_gui(&mut |canvas| {
-        canvas.text(&tip, [x, size[1] - 61.0], argb(0x4A_DB4A, alpha), false)?;
+        canvas.text(
+            &tip,
+            [x, size[1] - 61.0],
+            outline::argb(0x4A_DB4A, alpha),
+            false,
+        )?;
         Ok(())
     });
 }

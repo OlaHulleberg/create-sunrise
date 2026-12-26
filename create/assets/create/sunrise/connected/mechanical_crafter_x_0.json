@@ -1,0 +1,32 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:mechanical_crafter",
+      "state": {
+        "facing": [
+          "east"
+        ]
+      }
+    },
+    {
+      "block": "create:mechanical_crafter",
+      "state": {
+        "facing": [
+          "west"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/brass_casing"
+  ],
+  "faces": [
+    "east",
+    "west"
+  ],
+  "connect": "block",
+  "sheet": "create:block/brass_casing_connected",
+  "table": "omni",
+  "connect_group": true
+}

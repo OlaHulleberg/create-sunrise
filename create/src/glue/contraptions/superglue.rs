@@ -79,7 +79,7 @@ pub(super) fn forget() {
 /// Each player of the level holding the glue or the schematic and quill is told of their first
 /// corner and the areas their client tracks, every half second (and at once when they change,
 /// `send_glue`).
-pub(super) fn tick(lv: &mut ServerLevel<'_>) {
+pub(in crate::glue) fn tick(lv: &mut ServerLevel<'_>) {
     settle(lv);
     forget_put_away(lv);
     if lv.game_time() % 10 != 0 {
@@ -220,9 +220,9 @@ fn off_hand(
     {
         return OffHand::Nothing;
     }
-    // A placement helper's block (`getPlacedAgainst() == IPlacementHelper.ID`): the port's put
-    // theirs down themselves, and only then the level holds the block already.
-    if level.block_state(host, pos) == Some(state) {
+    // `getPlacedAgainst() == IPlacementHelper.ID`; and blocks the port puts down itself, which the
+    // level holds already.
+    if crate::glue::interaction::helpers::placing() || level.block_state(host, pos) == Some(state) {
         return OffHand::Nothing;
     }
     let entity = player.entity();

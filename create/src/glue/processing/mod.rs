@@ -67,6 +67,7 @@ pub use containers::TOOLBOX_TYPE;
 // A deployer riding a contraption (`DeployerMovementBehaviour`) acts and is carried as one in
 // the world does.
 pub(crate) use crafter::crafter_handler_insert;
+pub(crate) use crafter::edge_looked_at;
 pub(crate) use deployer::acting_for;
 pub(crate) use deployer::activate as activate_deployer;
 #[cfg(test)]
@@ -1215,6 +1216,7 @@ impl Subsystem for Tools {
         press::tick_presses(lv);
         deployer::send_deployer_changes(lv);
         crafter::show_crafters(lv);
+        crafter::join_casings(lv);
         fan::end_tick(lv);
     }
 }
@@ -1501,8 +1503,7 @@ pub(super) fn clicked(
     }
     // `DeployerBlock.useItemOn`: its placement helper first.
     if block == Block::Deployer
-        && let Some(f) = info.facing
-        && deployer::place_beside(lv, pos, f, click, player)
+        && crate::glue::interaction::helpers::click(lv, player, click).is_some()
     {
         return Some((block, true));
     }

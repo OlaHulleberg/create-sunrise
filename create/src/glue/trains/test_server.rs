@@ -540,6 +540,10 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) protected: HashSet<[i32; 3]>,
     /// The placements the listeners were asked about.
     pub(in crate::glue) asked_to_place: Vec<([i32; 3], BlockState)>,
+    /// The connection groups published.
+    pub(in crate::glue) groups: HashMap<[i32; 3], u64>,
+    /// The statistics counted for players, in order: the key and by how much.
+    pub(in crate::glue) stats: Vec<(String, i32)>,
     /// The players a test made spectators.
     pub(in crate::glue) spectators: Vec<EntityRef>,
     /// The blocks a test put in a block tag; every other tag is the SDK fake's, with no block.
@@ -734,6 +738,8 @@ impl TestServer {
             in_the_way_of: Vec::new(),
             protected: HashSet::new(),
             asked_to_place: Vec::new(),
+            groups: HashMap::new(),
+            stats: Vec::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
             item_tags: HashMap::new(),
@@ -2582,6 +2588,17 @@ impl PlayerProgressBackendMut for TestServer {
         self.criteria.push((player.uuid(), trigger.to_string()));
         Ok(())
     }
+
+    fn player_award_stat(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::StatType,
+        key: &str,
+        amount: i32,
+    ) -> bool {
+        self.stats.push((key.to_owned(), amount));
+        true
+    }
 }
 
 /// A fake level has no clients to show a break to; its sounds are recorded by id.
@@ -4071,10 +4088,14 @@ impl LevelBlocksBackendMut for TestServer {
     fn level_set_connection_group(
         &mut self,
         _: LevelRef,
-        _: [i32; 3],
-        _: Option<u64>,
+        pos: [i32; 3],
+        group: Option<u64>,
     ) -> Result<bool, crate::platform::LevelWriteError> {
-        Ok(true)
+        let old = match group {
+            Some(g) => self.groups.insert(pos, g),
+            None => self.groups.remove(&pos),
+        };
+        Ok(old != group)
     }
 
     fn level_set_block(
@@ -4816,6 +4837,20 @@ impl PlayerModesBackend for TestServer {
     }
 }
 
+/// The block that what goes at `pos` on `face` is put against.
+fn placed_on(pos: [i32; 3], face: crate::platform::BlockFace) -> Option<[i32; 3]> {
+    let back = match face {
+        crate::platform::BlockFace::Down => [0, 1, 0],
+        crate::platform::BlockFace::Up => [0, -1, 0],
+        crate::platform::BlockFace::North => [0, 0, 1],
+        crate::platform::BlockFace::South => [0, 0, -1],
+        crate::platform::BlockFace::West => [1, 0, 0],
+        crate::platform::BlockFace::East => [-1, 0, 0],
+        _ => return None,
+    };
+    Some([0, 1, 2].map(|i| pos[i] + back[i]))
+}
+
 impl crate::platform::prelude::PlayerInteractionBackend for TestServer {
     /// An adventure player's item goes on the blocks `places_on` has.
     fn player_may_use_item_at(
@@ -4825,16 +4860,7 @@ impl crate::platform::prelude::PlayerInteractionBackend for TestServer {
         face: crate::platform::BlockFace,
         _: &ItemStack,
     ) -> Option<bool> {
-        let back = match face {
-            crate::platform::BlockFace::Down => [0, 1, 0],
-            crate::platform::BlockFace::Up => [0, -1, 0],
-            crate::platform::BlockFace::North => [0, 0, 1],
-            crate::platform::BlockFace::South => [0, 0, -1],
-            crate::platform::BlockFace::West => [1, 0, 0],
-            crate::platform::BlockFace::East => [-1, 0, 0],
-            _ => return None,
-        };
-        let on = [0, 1, 2].map(|i| pos[i] + back[i]);
+        let on = placed_on(pos, face)?;
         Some(PlayerModesBackend::player_may_build(self, player)? || self.places_on.contains(&on))
     }
 }
@@ -4857,6 +4883,40 @@ impl crate::platform::prelude::PlayerInteractionBackendMut for TestServer {
     ) -> Option<bool> {
         self.asked_to_place.push((pos, state));
         Some(self.protected.contains(&pos))
+    }
+
+    /// The `entity_place` listeners say, then `protected`.
+    fn player_place_block(
+        &mut self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+        face: crate::platform::BlockFace,
+        _: bool,
+    ) -> Result<(), crate::platform::PlayerWorldRefusal> {
+        use crate::platform::PlayerWorldRefusal::{Canceled, OutOfWorld, Unchanged};
+        let against = placed_on(pos, face)
+            .and_then(|on| self.level_block_state(level, on))
+            .unwrap_or(state);
+        let mut cancelled = self.protected.contains(&pos);
+        crate::platform::dispatch_entity_place(
+            self,
+            Some(player.entity()),
+            crate::platform::BlockPos::new(pos[0], pos[1], pos[2]),
+            state,
+            against,
+            crate::platform::Placement::Single,
+            &mut cancelled,
+        );
+        if cancelled {
+            return Err(Canceled);
+        }
+        match self.level_set_block(level, pos, state, crate::glue::server::update_all()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Unchanged),
+            Err(_) => Err(OutOfWorld { pos }),
+        }
     }
 }
 

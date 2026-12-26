@@ -16,7 +16,9 @@ use super::super::server::ServerLevel;
 use super::{chain, with};
 use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
-use crate::platform::{ClientHost, PlayerRef, ServerHost, Text};
+use crate::glue::outline::Lines;
+use crate::platform::{ClientHost, PlayerRef, ServerHost, Text, WorldDepth, WorldLine};
+use create_engine::outline::shape_edges;
 use create_engine::port::Target;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,6 +26,9 @@ use std::collections::HashMap;
 /// Client to server: a point chosen (conveyor, chain position, connection or none, the exact
 /// point); server to client: the choice ended.
 pub(super) const CHANNEL: &str = "create:frogport_target";
+
+/// `ChainPointSelected`'s `lineWidth(1 / 5f)`.
+const CHOSEN_WIDTH: f64 = 1.0 / 5.0;
 
 /// `packagePortRange` (Create's default).
 const RANGE: f64 = 5.0;
@@ -86,6 +91,10 @@ thread_local! {
 struct Client {
     conveyors: HashMap<[i32; 3], (bool, Vec<[i32; 3]>)>,
     hovered: Option<Point>,
+    /// The edges of what is under the crosshair (`selectedShape`), in the world.
+    shape: Vec<[[f64; 3]; 2]>,
+    /// A wrench in either hand: the point isn't marked.
+    wrench: bool,
     chosen: Option<Point>,
     /// This tick's selection (`tick`): the point, the block a frogport would go on (if it can
     /// go there), and whether it may reach the point.
@@ -355,6 +364,20 @@ impl Obb {
         clip(lo, hi, self.counter(from), self.counter(to)).map(|r| self.transform(r))
     }
 
+    /// `drawOutline`: the box's edges.
+    fn edges(&self) -> Vec<[[f64; 3]; 2]> {
+        let p = self.pivot;
+        let r = OBB_RADIUS;
+        let [lo, hi] = [
+            [p[0] - r, p[1] - r, p[2]],
+            [p[0] + r, p[1] + r, p[2] + self.length],
+        ];
+        shape_edges(&[[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]])
+            .into_iter()
+            .map(|e| e.map(|v| self.transform(v)))
+            .collect()
+    }
+
     /// `getChainPosition`: a whole number of blocks along, within its margins.
     fn chain_position(&self, hit: [f64; 3]) -> f32 {
         let c = self.connection.map(f64::from);
@@ -390,6 +413,13 @@ fn wheel_position(hit: [f64; 3]) -> f32 {
     let angle = (d[0].atan2(d[1]).to_degrees() + 360.0 + 180.0).rem_euclid(360.0);
     ((angle / 45.0).round() * 45.0) as f32
 }
+
+/// `AllShapes.CHAIN_CONVEYOR_INTERACTION`, in sixteenths; the block's own shape can't be wider
+/// than it.
+const INTERACTION: [[f64; 6]; 2] = [
+    [-10.0, 2.0, 0.0, 26.0, 14.0, 16.0],
+    [0.0, 2.0, -10.0, 16.0, 14.0, 26.0],
+];
 
 /// `ChainConveyorBB.getVec`.
 fn wheel_vec(position: f32) -> [f64; 3] {
@@ -433,6 +463,8 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                 == Some(create_engine::Block::ChainConveyor)
         });
         c.hovered = None;
+        c.shape.clear();
+        c.wrench = wrench;
     });
     selection_tick(host, player);
     if !holding {
@@ -453,7 +485,11 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         yaw.cos() * pitch.cos(),
     ];
 
-    let range = 5.5;
+    let range = host
+        .living(player.entity())
+        .and_then(|l| l.attribute_value(&*host, "minecraft:block_interaction_range"))
+        .unwrap_or(4.5)
+        + 1.0;
     let to = [0, 1, 2].map(|i| eye[i] + look[i] * range);
     let mut best = match host.crosshair_target() {
         Some(crate::platform::CrosshairTarget::Block { hit, .. }) => {
@@ -473,14 +509,14 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         let from_l = [0, 1, 2].map(|i| eye[i] - base[i]);
         let to_l = [0, 1, 2].map(|i| to[i] - base[i]);
         let (lo, hi) = wheel_box();
-        let mut consider = |hit: [f64; 3], point: Point| {
+        let mut consider = |hit: [f64; 3], point: Point, chain: Option<Obb>| {
             let w = [0, 1, 2].map(|i| hit[i] + base[i]);
             let d: f64 = (0..3).map(|i| (w[i] - eye[i]).powi(2)).sum();
             if d > best {
                 return;
             }
             best = d;
-            found = Some(point);
+            found = Some((point, chain));
         };
         if !dismantling && let Some(hit) = clip(lo, hi, from_l, to_l) {
             let p = wheel_position(hit);
@@ -493,6 +529,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                     connection: None,
                     at: [0, 1, 2].map(|i| v[i] + base[i]),
                 },
+                None,
             );
         }
         for k in connections {
@@ -509,11 +546,31 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                         connection: Some(k),
                         at: [0, 1, 2].map(|i| v[i] + base[i]),
                     },
+                    Some(obb),
                 );
             }
         }
     }
-    CLIENT.with_borrow_mut(|c| c.hovered = found);
+    let shape = found.as_ref().map(|(_, chain)| match chain {
+        Some(obb) => obb.edges(),
+        None => shape_edges(&INTERACTION.map(|b| b.map(|v| v / 16.0))),
+    });
+    CLIENT.with_borrow_mut(|c| {
+        c.hovered = found.map(|(p, _)| p);
+        if let (Some(p), Some(shape)) = (c.hovered, shape) {
+            let base = p.conveyor.map(f64::from);
+            let edges = shape
+                .into_iter()
+                .map(|e| e.map(|v| [0, 1, 2].map(|i| v[i] + base[i])));
+            c.shape = edges.collect();
+        }
+    });
+}
+
+/// Whether the game's outline of the block under the crosshair gives way to that of the chain or
+/// wheel (`hideVanillaBlockSelection`).
+pub(crate) fn hides_highlight() -> bool {
+    CLIENT.with_borrow(|c| c.hovered.is_some())
 }
 
 /// The chain point under the crosshair (`selectedLift`, `selectedChainPosition`,
@@ -562,7 +619,8 @@ pub(super) fn server_message(channel: &str) -> bool {
     true
 }
 
-/// The point under the crosshair (white) and the chosen one (green), as small boxes.
+/// The chain or wheel under the crosshair outlined (`drawCustomBlockSelection`), the point on it
+/// (white) and the chosen one (green), as small cubes.
 pub(super) fn prepare_render_buffers(
     host: &dyn ClientHost,
     event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
@@ -576,22 +634,22 @@ pub(super) fn prepare_render_buffers(
         Some(id) if postbox => id.starts_with("create:") && id.ends_with("_postbox"),
         id => id == Some("create:package_frogport"),
     };
-    let (hovered, chosen, selection) = CLIENT.with_borrow(|c| (c.hovered, c.chosen, c.selection));
-    let mut lines = Vec::new();
-    let point = |lines: &mut Vec<_>, at: [f64; 3], color: u32| {
-        let r = 1.0 / 12.0;
-        crate::glue::logistics::client::box_lines(
-            lines,
-            at.map(|v| v - r),
-            at.map(|v| v + r),
-            color,
-        );
-    };
+    let (hovered, chosen, selection) = CLIENT.with_borrow(|c| {
+        let marked = c.hovered.filter(|_| !c.wrench);
+        (marked, c.chosen, c.selection)
+    });
+    let mut points = Lines::default();
+    let mut lines: Vec<WorldLine> = CLIENT.with_borrow(|c| {
+        let edges = c.shape.iter();
+        edges
+            .map(|[a, b]| WorldLine::new(*a, *b, 0x6600_0000, 2.0, WorldDepth::Tested))
+            .collect()
+    });
     // `ChainPointSelected` (green, or red where it can't be reached from the block looked at)
     // and `TargetedFrogPos`: the block's floor, an eighth in from each side.
     if let Some((at, block, ok)) = selection {
         let color = if ok { 0xFF9E_DE73 } else { 0xFFFF_7171 };
-        point(&mut lines, at, color);
+        points.point(at, CHOSEN_WIDTH, color);
         if let Some(b) = block {
             let b = b.map(f64::from);
             crate::glue::logistics::client::box_lines(
@@ -602,11 +660,12 @@ pub(super) fn prepare_render_buffers(
             );
         }
     } else if holding && let Some(p) = chosen {
-        point(&mut lines, p.at, 0xFF9E_DE73);
+        points.point(p.at, CHOSEN_WIDTH, 0x9E_DE73);
     }
-    if holding && let Some(p) = hovered {
-        point(&mut lines, p.at, 0xFFFF_FFFF);
+    if let Some(p) = hovered {
+        points.point(p.at, 1.0 / 6.0, 0xFF_FFFF);
     }
+    points.prepare(event);
     crate::glue::subsystem::prepare_lines(event, &lines);
 }
 
