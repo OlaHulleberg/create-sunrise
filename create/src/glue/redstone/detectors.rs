@@ -160,6 +160,7 @@ fn observed_block(block: Option<Block>) -> bool {
         Some(
             Block::Belt
                 | Block::Depot
+                | Block::TrackStation
                 | Block::WeightedEjector
                 | Block::AndesiteFunnel
                 | Block::BrassFunnel
@@ -346,7 +347,7 @@ fn seen_at(
         }
         // `DepotBehaviour.applyToAllItems`: the held stack once within .45 of the centre (a
         // stack still sliding in is looked at again each tick).
-        Some(Block::Depot | Block::WeightedEjector) => {
+        Some(Block::Depot | Block::TrackStation | Block::WeightedEjector) => {
             let held = with_world(|w| w.dims[dim].depots.get(&target).copied().flatten()).flatten();
             let item = slot_stack(lv, target, 0).map(|s| item_id(lv, &s));
             let near = held.is_none_or(|h| 0.5 - h.position <= CENTRE_REACH);

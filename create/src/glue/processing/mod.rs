@@ -58,6 +58,7 @@ pub(crate) mod recipe_forms;
 pub mod recipes;
 pub(crate) mod saw;
 pub(crate) mod sequenced_api;
+mod special_crafting;
 mod spoutput;
 pub(crate) mod stacks;
 pub(crate) mod toolbelt;

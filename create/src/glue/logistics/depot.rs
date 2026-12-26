@@ -18,6 +18,18 @@ pub fn depot_is_empty(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     (0..depot::SLOTS).all(|i| lv.slot_free(pos, i))
 }
 
+/// Whether `item` (`items::key_of`) goes on the depot at `pos`, empty or not: a station's takes only
+/// schedules (`DepotBehaviour.onlyAccepts` in `StationBlockEntity.addBehaviours`).
+pub(super) fn accepts(dim: usize, pos: [i32; 3], item: &str) -> bool {
+    items::base(item) == "create:schedule" || !is_station(dim, pos)
+}
+
+/// Whether the depot at `pos` is a station's.
+fn is_station(dim: usize, pos: [i32; 3]) -> bool {
+    let place = create_engine::network::Place { dim, pos };
+    with_world(|w| w.railway.stations.contains_key(&place)) == Some(true)
+}
+
 /// The stacks of the depot at `pos`, by slot: (slot, item named with its components
 /// (`items::key_of`, so clients draw a potion's colour and a package's box), count).
 pub fn depot_items(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<(u8, String, u8)> {
@@ -391,8 +403,13 @@ pub fn send_changed_depots(lv: &mut ServerLevel<'_>) {
     }
     // Ejectors are drawn every frame; a depot's kept drawing is redrawn.
     for &pos in &changed {
-        if super::info_at(lv, pos).is_some_and(|(b, _)| b == create_engine::Block::Depot) {
-            show_contents(lv, pos);
+        match super::info_at(lv, pos) {
+            Some((Block::Depot, _)) => show_contents(lv, pos),
+            Some((Block::TrackStation, _)) => {
+                show_contents(lv, pos);
+                crate::glue::trains::conductor::slot_changed(lv, pos);
+            }
+            _ => {}
         }
     }
 }
@@ -405,6 +422,11 @@ pub(super) fn save_depots(lv: &mut ServerLevel<'_>) {
         w.dims[dim]
             .depots
             .keys()
+            // A station still to get the schedule an older version kept for it is saved as it was.
+            .filter(|&&pos| {
+                !w.railway
+                    .schedule_waits(create_engine::network::Place { dim, pos })
+            })
             .filter_map(|&p| w.saved_depot(dim, p).map(|s| (p, s)))
             .collect::<Vec<_>>()
     })

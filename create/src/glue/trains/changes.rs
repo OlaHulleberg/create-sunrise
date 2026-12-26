@@ -530,7 +530,7 @@ pub(super) fn world_saved(lv: &mut ServerLevel<'_>, flushed: bool) {
         dim.and_then(|d| with_world(|w| w.dims[d].on_disk.all_written(id))) == Some(true)
     };
     let forget = LEDGER.with_borrow_mut(|l| l.saved(flushed, written));
-    let mut any = false;
+    let mut any = with_world(|w| w.railway.slots_saved(flushed)) == Some(true);
     for (id, thing) in forget.off {
         any |= strip(id, thing);
     }
@@ -1013,8 +1013,14 @@ fn put_off_again(lv: &mut ServerLevel<'_>) {
             }
             Off::Schedule(s) => {
                 let [x, y, z] = w.pos;
-                if schedule_near(lv, w.pos) || assembly::station_takes(dim, [x, y - 1, z], &s) {
+                let station = [x, y - 1, z];
+                if schedule_near(lv, w.pos) || station_has(lv, station, &s) {
                     resolved(w.change, Thing::Schedule);
+                } else if assembly::station_takes(lv, station, &s) {
+                    // On disk once a save wrote the station.
+                    if let Some(id) = w.change {
+                        LEDGER.with_borrow_mut(|l| l.out(id, Thing::Schedule));
+                    }
                 } else {
                     let item = conductor::drop_schedule(lv, w.pos, &s);
                     if let Some(id) = w.change {
@@ -1029,23 +1035,11 @@ fn put_off_again(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// The station at `pos` of level `dim` took `schedule` as its auto-schedule: the file, which
-/// holds both, forgets a train's schedule let off there that it is (its progress aside).
-pub(super) fn station_took(dim: usize, pos: [i32; 3], schedule: &Schedule) {
-    let ids: Vec<i64> = ALL.with_borrow(|l| {
-        l.iter()
-            .filter(|c| c.dim == dim)
-            .filter(|c| matches!(&c.what, What::GaveBack(g) if g.station == pos))
-            .map(|c| c.id)
-            .collect()
-    });
-    let out = |id: &i64| {
-        LEDGER.with_borrow(|l| l.is_out(*id, Thing::Schedule))
-            && schedule_kept(*id).is_some_and(|kept| same_schedule(&kept, schedule))
-    };
-    if let Some(id) = ids.into_iter().find(out) {
-        resolved(Some(id), Thing::Schedule);
-    }
+/// Whether the station at `pos` holds `schedule`, its progress aside.
+fn station_has(lv: &ServerLevel<'_>, pos: [i32; 3], schedule: &Schedule) -> bool {
+    crate::glue::logistics::items::slot(lv, pos, 0)
+        .and_then(|stack| super::schedule_screen::schedule_of(&stack))
+        .is_some_and(|held| same_schedule(&held, schedule))
 }
 
 /// Whether a schedule lies around `pos`.
@@ -1070,9 +1064,10 @@ mod tests {
     use super::super::riding::tests::uuid_ints;
     use super::super::test_server::{AIR, TestServer, VILLAGER, isolated_assembly};
     use super::*;
+    use crate::glue::logistics::items;
     use crate::glue::world::{note_level, with_test_world};
     use crate::glue::{entity_data, persist};
-    use crate::platform::{Holder, dispatch_chunk_load};
+    use crate::platform::{Holder, ItemStack, dispatch_chunk_load};
     use create_engine::trains::Railway;
 
     /// The carriage stands over the edge of these.
@@ -1764,6 +1759,13 @@ mod tests {
         WAITING.with_borrow(Vec::len)
     }
 
+    fn one_stop() -> Vec<create_engine::schedule::Entry> {
+        vec![create_engine::schedule::Entry {
+            instruction: create_engine::schedule::Instruction::Destination("Alpha".to_owned()),
+            conditions: Vec::new(),
+        }]
+    }
+
     /// A train with a villager on a seat and a schedule, taken apart beside nobody: the villager
     /// gets off and the schedule drops, into the level.
     fn let_off(s: &mut TestServer, uuid: u128) {
@@ -1775,7 +1777,7 @@ mod tests {
         assert!(assemble(&mut s.level(), STATION));
         let id = with_world(|w| w.railway.trains[0].id).unwrap();
         let schedule = create_engine::schedule::Schedule {
-            entries: Vec::new(),
+            entries: one_stop(),
             cyclic: true,
             saved_progress: 0,
         };
@@ -1810,7 +1812,6 @@ mod tests {
                 let expected = if save.is_none() { 2 } else { 0 };
                 assert_eq!(waiting(), expected, "save: {save:?}");
                 assert_eq!(schedules_waiting(), expected / 2, "save: {save:?}");
-                with_world(|w| w.railway.auto_schedules.clear());
                 railway_data::mark_unsaved();
                 railway_data::flush(&mut s.level());
                 forget();
@@ -1867,31 +1868,51 @@ mod tests {
         });
     }
 
-    /// The schedule dropped as the train was taken apart lands on the station, which takes it:
-    /// a file written after that holds it once.
+    /// The station has its slot, which holds `stack`.
+    fn station_holds(s: &mut TestServer, stack: Option<ItemStack>) {
+        s.whole_transactions = true;
+        s.container(STATION, SIGN, create_engine::depot::SLOTS);
+        assert!(items::set_slot(&mut s.level(), STATION, 0, stack));
+    }
+
+    fn held(s: &mut TestServer) -> Option<ItemStack> {
+        items::slot(&s.level(), STATION, 0)
+    }
+
+    /// The schedule dropped as the train was taken apart lands on the station, which takes it.
+    /// The railway's file has it until a save wrote the station: after a crash it is there once,
+    /// whether or not the station's chunk was written with it.
     #[test]
-    fn a_schedule_the_station_took_is_not_put_back_too() {
-        run("a_schedule_the_station_took_is_not_put_back_too", |s| {
-            let_off(s, 99);
-            // With another progress than the train had.
-            let schedule = create_engine::schedule::Schedule {
-                entries: Vec::new(),
-                cyclic: true,
-                saved_progress: 1,
-            };
-            assert!(assembly::station_takes(0, STATION, &schedule));
-            railway_data::flush(&mut s.level());
-            let after = shot(s);
-            dies(s, &after, &[]);
-            let place = create_engine::network::Place {
-                dim: 0,
-                pos: STATION,
-            };
-            let held = with_world(|w| w.railway.auto_schedules.contains_key(&place));
-            assert_eq!(held, Some(true));
-            assert_eq!(schedules_waiting(), 0);
-            assert_eq!(waiting(), 1, "the villager");
-        });
+    fn a_schedule_the_station_took_is_there_once_after_a_crash() {
+        run(
+            "a_schedule_the_station_took_is_there_once_after_a_crash",
+            |s| {
+                for written in [false, true] {
+                    station_holds(s, None);
+                    let_off(s, 99);
+                    // With another progress than the train had.
+                    let schedule = create_engine::schedule::Schedule {
+                        entries: one_stop(),
+                        cyclic: true,
+                        saved_progress: 1,
+                    };
+                    assert!(assembly::station_takes(&mut s.level(), STATION, &schedule));
+                    let on_disk = held(s).filter(|_| written);
+                    assert_eq!(on_disk.is_some(), written);
+                    railway_data::flush(&mut s.level());
+                    let after = shot(s);
+                    dies(s, &after, &[]);
+                    station_holds(s, on_disk);
+                    assert_eq!(schedules_waiting(), 1);
+                    for _ in 0..GRACE_TICKS {
+                        put_off_again(&mut s.level());
+                    }
+                    assert_eq!(held(s).map(|s| s.count()), Some(1), "written: {written}");
+                    assert!(s.dropped.is_empty(), "written: {written}");
+                    forget();
+                }
+            },
+        );
     }
 
     /// Once the file lets a change go, its columns stop naming it: those loaded as they are
@@ -1950,7 +1971,7 @@ mod tests {
                 with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
                 assert!(assemble(&mut s.level(), STATION));
                 let schedule = create_engine::schedule::Schedule {
-                    entries: Vec::new(),
+                    entries: one_stop(),
                     cyclic: true,
                     saved_progress: 0,
                 };
@@ -1982,7 +2003,7 @@ mod tests {
                 pos: STATION,
             };
             let schedule = create_engine::schedule::Schedule {
-                entries: Vec::new(),
+                entries: one_stop(),
                 cyclic: true,
                 saved_progress: 0,
             };
@@ -1990,8 +2011,13 @@ mod tests {
                 with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
                 assert!(assemble(&mut s.level(), STATION));
                 with_world(|w| w.railway.trains[0].schedule = Some(schedule.clone()));
+                station_holds(s, None);
                 if had_one {
-                    with_world(|w| w.railway.auto_schedules.insert(place, schedule.clone()));
+                    let other = create_engine::schedule::Schedule {
+                        cyclic: false,
+                        ..schedule.clone()
+                    };
+                    assert!(assembly::station_takes(&mut s.level(), STATION, &other));
                 }
                 let player = s.level().host.player(7);
                 assert!(disassemble(&mut s.level(), STATION, player));
@@ -2003,8 +2029,7 @@ mod tests {
                 }
                 let dropped = s.dropped.len();
                 assert_eq!(dropped, usize::from(had_one), "had one: {had_one}");
-                let held = || with_world(|w| w.railway.auto_schedules.contains_key(&place));
-                assert_eq!(held(), Some(true));
+                assert_eq!(held(s).map(|s| s.count()), Some(1));
                 // A save that may still be writing, then the game dies again.
                 saves(s);
                 railway_data::flush(&mut s.level());
@@ -2012,14 +2037,143 @@ mod tests {
                 let after = shot(s);
                 dies(s, &after, &[]);
                 // The item dropped beside it is in the entities that save wrote.
-                assert_eq!(held(), Some(true), "had one: {had_one}");
+                assert_eq!(held(s).map(|s| s.count()), Some(1), "had one: {had_one}");
                 assert_eq!(schedules_waiting(), 0, "had one: {had_one}");
-                with_world(|w| w.railway.auto_schedules.clear());
                 railway_data::mark_unsaved();
                 railway_data::flush(&mut s.level());
                 forget();
             }
         });
+    }
+
+    /// A schedule an older version kept in the railway's file goes into its station's slot once: not
+    /// again once it was taken out, nor after a crash that has it in both.
+    #[test]
+    fn an_older_version_s_schedule_goes_into_the_slot_once() {
+        run("an_older_version_s_schedule_goes_into_the_slot_once", |s| {
+            let place = create_engine::network::Place {
+                dim: 0,
+                pos: STATION,
+            };
+            let schedule = create_engine::schedule::Schedule {
+                entries: one_stop(),
+                cyclic: true,
+                saved_progress: 0,
+            };
+            station_holds(s, None);
+            with_world(|w| {
+                w.dims[0].depots.insert(STATION, None);
+                w.railway.auto_schedules.insert(place, schedule.clone());
+            });
+            let tick = |s: &mut TestServer| super::super::conductor::tick(&mut s.level());
+            let kept = || with_world(|w| w.railway.auto_schedules.len()).unwrap();
+            tick(s);
+            assert_eq!(held(s).map(|s| s.count()), Some(1));
+            assert_eq!(kept(), 1, "not on disk yet");
+            station_holds(s, None);
+            tick(s);
+            assert!(held(s).is_none(), "taken out, and not put in again");
+            with_world(|w| w.railway.slots_saved(false));
+            assert_eq!(kept(), 1, "that save may not be written yet");
+            with_world(|w| w.railway.slots_saved(false));
+            assert_eq!(kept(), 0);
+            // The file still has it as the game comes back with the slot written.
+            with_world(|w| {
+                w.railway.auto_schedules.insert(place, schedule.clone());
+                let empty = create_engine::depot::SavedDepot {
+                    held: None,
+                    incoming: Vec::new(),
+                };
+                w.restore_depot(0, STATION, empty);
+            });
+            tick(s);
+            assert_eq!(kept(), 0);
+            assert!(held(s).is_none() && s.dropped.is_empty());
+        });
+    }
+
+    /// `/setblock` over a station: the game keeps the slots' items, and has dropped them itself
+    /// where a player breaks it.
+    #[test]
+    fn a_station_a_command_replaces_drops_its_schedules() {
+        run("a_station_a_command_replaces_drops_its_schedules", |s| {
+            use crate::platform::BlockUpdateFlags as Flags;
+            let skips = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+            s.place(STATION, "create:track_station");
+            let was = s.level().block(STATION);
+            for (flags, drops) in [
+                (skips, 1),
+                (skips | Flags::SUPPRESS_DROPS, 0),
+                (Flags::NEIGHBORS, 0),
+            ] {
+                station_holds(s, None);
+                let schedule = create_engine::schedule::Schedule {
+                    entries: one_stop(),
+                    cyclic: true,
+                    saved_progress: 0,
+                };
+                assert!(assembly::station_takes(&mut s.level(), STATION, &schedule));
+                super::super::conductor::slot_changed(&s.level(), STATION);
+                station_holds(s, None);
+                crate::glue::block_changed(0, STATION, was, 0, flags);
+                let dropped = with_world(|w| std::mem::take(&mut w.dims[0].depot_drops)).unwrap();
+                assert_eq!(dropped.len(), drops, "{flags:?}");
+                assert!(dropped.iter().all(|(p, _, n)| (*p, *n) == (STATION, 1)));
+                super::super::conductor::forget();
+                crate::glue::block_changed(0, STATION, 0, was, Flags::NEIGHBORS);
+            }
+        });
+    }
+
+    /// `applyAutoSchedule` replaces the schedule of the train standing there. One a player gave it
+    /// drops at the station; another station's was only a copy.
+    #[test]
+    fn a_station_s_schedule_replaces_the_train_s_and_loses_none() {
+        run(
+            "a_station_s_schedule_replaces_the_train_s_and_loses_none",
+            |s| {
+                let place = create_engine::network::Place {
+                    dim: 0,
+                    pos: STATION,
+                };
+                let schedule = |cyclic| create_engine::schedule::Schedule {
+                    entries: one_stop(),
+                    cyclic,
+                    saved_progress: 0,
+                };
+                with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+                assert!(assemble(&mut s.level(), STATION));
+                let runs = || {
+                    with_world(|w| {
+                        let t = &w.railway.trains[0];
+                        (t.schedule.as_ref().map(|s| s.cyclic), t.runtime.auto)
+                    })
+                    .unwrap()
+                };
+                for by_hand in [true, false] {
+                    let id = with_world(|w| w.railway.trains[0].id).unwrap();
+                    assert!(super::super::conductor::set_schedule(
+                        id,
+                        schedule(false),
+                        !by_hand
+                    ));
+                    s.dropped.clear();
+                    station_holds(s, None);
+                    with_world(|w| w.dims[0].depots.insert(STATION, None));
+                    super::super::conductor::slot_changed(&s.level(), STATION);
+                    assert!(assembly::station_takes(
+                        &mut s.level(),
+                        STATION,
+                        &schedule(true)
+                    ));
+                    super::super::conductor::slot_changed(&s.level(), STATION);
+                    super::super::conductor::tick(&mut s.level());
+                    assert_eq!(runs(), (Some(true), true), "by hand: {by_hand}");
+                    assert_eq!(held(s).map(|s| s.count()), Some(1), "it keeps its own");
+                    assert_eq!(s.dropped.len(), usize::from(by_hand));
+                }
+            },
+        );
     }
 
     /// The level's turn, through the mod's hooks, brings its columns up to what the file says.
@@ -2052,7 +2206,6 @@ mod tests {
         let after = shot(s);
         dies(s, &after, &[]);
         let all = (waiting() - schedules_waiting(), schedules_waiting());
-        with_world(|w| w.railway.auto_schedules.clear());
         railway_data::mark_unsaved();
         railway_data::flush(&mut s.level());
         forget();
@@ -2214,7 +2367,6 @@ mod tests {
                 let ids: Vec<i64> = ALL.with_borrow(|l| l.iter().map(|c| c.id).collect());
                 let kept = ids.into_iter().filter(|id| schedule_kept(*id).is_some());
                 assert_eq!(kept.count(), left, "{count} held");
-                with_world(|w| w.railway.auto_schedules.clear());
                 forget();
             }
         });

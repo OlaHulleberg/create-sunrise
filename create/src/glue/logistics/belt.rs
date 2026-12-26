@@ -638,7 +638,7 @@ pub fn handle_insertion(
         let item = &item;
         // DepotBehaviour.tryInsertingFromSide: only into an empty depot (an ejector's only
         // while charged, `canAcceptItems`).
-        if !empty || !ejector_accepts(dim, next) {
+        if !empty || !ejector_accepts(dim, next) || !super::depot::accepts(dim, next, &item.item) {
             return Some(item.count);
         }
         // `DepotBehaviour.insert` (`stackTooLarge`): one full stack, the rest given back.

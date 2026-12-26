@@ -63,6 +63,7 @@ mod slicer;
 pub(crate) mod tunnel;
 
 pub use arms::Arms;
+pub(crate) use arms::take_transported;
 // What the processing machines hand their results to beside them: a belt or depot taking a stack
 // from a side, and the two facts every stack placed on one needs.
 #[cfg(test)]
@@ -102,8 +103,9 @@ pub struct Logistics;
 
 /// The blocks whose stacks are their block entity's slots, with the slot count (a brass
 /// tunnel's: the stack it hands out).
-const CONTAINERS: [(Block, usize); 6] = [
+const CONTAINERS: [(Block, usize); 7] = [
     (Block::Depot, create_engine::depot::SLOTS),
+    (Block::TrackStation, create_engine::depot::SLOTS),
     (Block::WeightedEjector, create_engine::depot::SLOTS),
     (Block::ItemVault, create_engine::vault::SLOTS),
     (Block::Chute, 1),
@@ -130,7 +132,10 @@ fn register_container(
     let all: Vec<usize> = (0..slots).collect();
     // The game's own handler (hoppers below a chute) reads these; Create's rules are
     // `handlers`', asked first.
-    let inputs = if matches!(block, Block::Depot | Block::WeightedEjector) {
+    let inputs = if matches!(
+        block,
+        Block::Depot | Block::TrackStation | Block::WeightedEjector
+    ) {
         vec![0]
     } else if block == Block::BrassTunnel {
         // Only through its handler (`BrassTunnelItemHandler`, `handlers`).
@@ -1241,7 +1246,7 @@ impl BlockPart for LogisticsBlock {
 /// asleep under it (or under its vault) look into it again; arms using it as a point, and an
 /// ejector it is, look again; so do smart observers and threshold switches looking at it; a
 /// chute given a stack lets it fall from the top; a depot's held stack arrives or leaves.
-fn contents_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+pub(super) fn contents_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
     let Some((block, _)) = info_at(lv, pos) else {
         return;
     };
@@ -1261,7 +1266,9 @@ fn contents_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
                 });
             }
         }
-        Block::Depot | Block::WeightedEjector => depot::depot_contents_changed(lv, pos),
+        Block::Depot | Block::TrackStation | Block::WeightedEjector => {
+            depot::depot_contents_changed(lv, pos)
+        }
         Block::BrassTunnel => tunnel::slot_changed(lv, pos),
         _ => {}
     }
@@ -1288,7 +1295,7 @@ pub(crate) fn item_landed(
     let (spot, block) = match (kind(lv, own), kind(lv, pos)) {
         (Some(b @ Block::Belt), _) => (own, b),
         (_, Some(b @ Block::Belt)) => (pos, b),
-        (_, Some(b @ Block::Depot)) => (pos, b),
+        (_, Some(Block::Depot | Block::TrackStation)) => (pos, Block::Depot),
         // EjectorBlock.updateEntityAfterFallOn: an item stack lands as on a depot.
         (_, Some(Block::WeightedEjector)) => (pos, Block::Depot),
         (_, Some(b @ (Block::Chute | Block::SmartChute))) => (pos, b),
@@ -1345,6 +1352,9 @@ pub(crate) fn item_landed(
                 return;
             }
             let id = items::id_of(&*lv.host, &s);
+            if !depot::accepts(dim, spot, &id) {
+                return;
+            }
             let max = u32::from(items::stack_limit(&*lv.host, &id));
             let count = s.count().min(max);
             let Some(put) = items::with_count(&s, count) else {

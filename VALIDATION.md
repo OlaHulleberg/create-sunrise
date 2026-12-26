@@ -9,6 +9,55 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Copied filters and schedules, the station's slot, legacy items, small screen features (#880, #1069, #895, #1190), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`ea38005f`) beside this branch, single player and a server with a joined client;
+items counted on the server and on the client. A "-" was not run on main. In single player only: the old world of main, the creative
+search and tab, the reload with a schedule given by hand, and all of main.
+
+| Copying (#880) | main | This branch |
+|---|---|---|
+| One written and two blank filters, attribute filters, package filters, schedules or clipboards, 2x2 | Nothing | Three written, name kept |
+| Crafting table, three written and 24 blank, shift click | Nothing | 27 written, the blank ones left over stay |
+| Two written ones, or two kinds | Nothing | Nothing, as in Create |
+| Crafter block; mechanical crafters | Nothing; the two items come back out | Two written |
+| Toolbox and a dye, each of these | Nothing | Dyed, with its contents, name and id |
+| Basin with a mixer or press; recipe book | Nothing; not listed | The same, as in Create |
+
+| Station's slot (#1069) | main | This branch |
+|---|---|---|
+| Hopper, funnel, chute, arm in; hopper and arm out | Nothing | Schedules only, name kept, a stone stays outside |
+| Three named schedules dropped on it | One without its name comes back | All three |
+| Train standing there; train arriving | Takes it | Takes it, the station keeps its own |
+| A train a player gave a schedule by hand | - | Takes the station's, the player's drops at the station |
+| Schedule in the slot, then the train is assembled | - | The new train takes it |
+| Empty hand on it | - | Gives the stack back; a second click opens the screen |
+| Broken by hand, `/setblock` over it | - | Drops them, once |
+| Saved, closed, opened; saved, `kill -9`, opened | - | There once |
+| Arm: station clicked with the arm in hand, then placed | - | "Take items from", then "Deposit items to"; it fills the slot |
+| Arm beside it after a reload | - | Goes on |
+| Opened, also after `kill -9`, with a train standing at a filled slot | - | Applied again, as in Create; one given by hand drops at the station, once |
+| Piston; glued to a platform a mechanical piston moves | Stays where it is | Stays where it is, with its schedule, as in Create |
+| World of main with schedules in two stations | - | In their slots, once, also after `kill -9` and once taken out |
+
+| The rest (#895, #1190) | main | This branch |
+|---|---|---|
+| Half-made item's next step, egg in a burner, water on a lit burner, light of five blocks and the elevator contact (10 while `powering`), cart assembler's message | There | There |
+| Schematic table | No buttons | Folder opens the folder the table lists; a file put there is listed |
+| Schematicannon's options | Names only | What each does, with Shift |
+| Chromatic compound | An item | Shadow steel in the void, refined radiance over a beacon or after ten lights, also from a depot; both float |
+| Scaffolding on a column that ends at height 319 | Nothing | "The height limit for building is 319" |
+| Creative tab: backtanks | Empty | Full; the search has both |
+| Creative search | Old dyed sails and the like listed | The same: the mod API can't take them out (`API_GAPS.md`) |
+
+`/give` gives an old dyed sail, and picking a placed one gives the white sail, as in Create.
+Each new test was seen failing with its fix taken out. The dropped items' motion and particles were only looked at.
+
+Not played: two players at one station, another mod's ores for the crushed ones in the tab, a world saved by a version whose blocks gave no light,
+a station in the Nether.
+
+The folder was checked with a stand-in for the desktop's file manager, as the test machine has none.
+
 ## An addon's items on moving structures (the review of #1518), in game on Dev `814d486`
 
 Survival, 20 health, no effects, creative only to build; a throwaway addon with linked chests (not committed). Items were counted.

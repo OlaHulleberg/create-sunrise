@@ -2,6 +2,7 @@
   "template": "minecraft:stick",
   "rarity": "uncommon",
   "components": {
+    "minecraft:enchantment_glint_override": true,
     "!minecraft:cooking_fuel": {}
   }
 }

@@ -472,6 +472,15 @@ impl Subsystem for Kinetics {
         if WRITTEN_NOW.with_borrow(|m| m.get(&(dim, pos)).is_some_and(|(first, _)| *first == old)) {
             forget_written(dim, pos);
         }
+        if !taken
+            && super::keeps_contents(old, new, flags)
+            && !flags.contains(crate::platform::BlockUpdateFlags::INVISIBLE)
+            && !flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS)
+            && with_world(|w| w.table.get(old).map(|(b, _)| b)).flatten()
+                == Some(Block::TrackStation)
+        {
+            super::trains::conductor::slot_cleared(dim, pos);
+        }
         let watched = with_world(|w| {
             if !taken {
                 let known_shape = flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE);

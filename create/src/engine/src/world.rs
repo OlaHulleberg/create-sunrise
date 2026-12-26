@@ -1599,7 +1599,7 @@ impl BlockEntityTicks {
             | Block::GlassFluidPipe
             | Block::EncasedFluidPipe
             | Block::SmartFluidPipe => EntityTurn::Pipe(p),
-            Block::Depot => EntityTurn::Depot(p),
+            Block::Depot | Block::TrackStation => EntityTurn::Depot(p),
             // The ejector is the depot behaviour it extends (`addBehaviours`), ticked with its
             // block entity.
             Block::WeightedEjector => EntityTurn::Ejector(p),
@@ -2292,7 +2292,7 @@ impl CreateWorld {
                 .entry(pos)
                 .or_insert_with(|| crate::block_entity::SmartBlockEntity::new(60));
         }
-        if block == Block::Depot && !d.depots.contains_key(&pos) {
+        if matches!(block, Block::Depot | Block::TrackStation) && !d.depots.contains_key(&pos) {
             // Placed or loaded: clients draw what its block entity holds.
             d.depots.insert(pos, None);
             d.depot_changes.push(pos);
@@ -3083,7 +3083,7 @@ impl CreateWorld {
         d.crafter_covers.remove(&pos);
         self.forget_filters(dim, pos);
         let station = crate::network::Place { dim, pos };
-        self.railway.auto_schedules.remove(&station);
+        self.railway.schedule_was_moved(station);
     }
 
     /// The filter of the one slot of the block at `pos` is gone, and doesn't drop.
@@ -5081,6 +5081,8 @@ impl CreateWorld {
     /// `DepotBehaviour.read`, after block_loaded and before the first depot tick.
     pub fn restore_depot(&mut self, dim: usize, pos: [i32; 3], saved: crate::depot::SavedDepot) {
         self.depot_put(dim, pos, saved.held);
+        self.railway
+            .schedule_was_moved(crate::network::Place { dim, pos });
         let d = &mut self.dims[dim];
         if !d.depots.contains_key(&pos) {
             return;
