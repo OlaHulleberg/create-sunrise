@@ -8,7 +8,7 @@
 //! A general entity has one box for all its type, so the row's is a small one inside the plate and
 //! the plate is met here: by the crosshair (`pick`), by projectiles and by other plates. The game
 //! leaves out an entity whose box is off screen or, for a small one, a few blocks away; the client
-//! keeps its own copy at the camera and draws the plate where it hangs. See `API_GAPS.md`.
+//! keeps its own copy before the camera and draws the plate where it hangs. See `API_GAPS.md`.
 
 pub(crate) mod click;
 pub(crate) mod overlay;
@@ -222,36 +222,56 @@ fn listed() -> Option<AttachmentKey<Listed>> {
     LISTED.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-thread_local! {
-    /// The server's: what its levels' clients were last told.
-    static TOLD: RefCell<Vec<(LevelRef, HashSet<u32>)>> = const { RefCell::new(Vec::new()) };
+/// A level's blueprints as its clients know them.
+struct Told {
+    level: LevelRef,
+    ids: HashSet<u32>,
+    /// Some are new since.
+    changed: bool,
 }
 
-/// Tells the clients of `level` of `e` if they were not; those gone since are left out then.
-fn list(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
-    let known = TOLD.with_borrow(|t| {
-        t.iter()
-            .any(|(l, ids)| *l == level && ids.contains(&e.id()))
+thread_local! {
+    static TOLD: RefCell<Vec<Told>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The clients of `level` are told of `e` at the end of the tick, if they were not.
+fn list(level: LevelRef, id: u32) {
+    TOLD.with_borrow_mut(|t| {
+        let at = t.iter().position(|t| t.level == level);
+        let at = at.unwrap_or_else(|| {
+            t.push(Told {
+                level,
+                ids: HashSet::new(),
+                changed: false,
+            });
+            t.len() - 1
+        });
+        t[at].changed |= t[at].ids.insert(id);
     });
-    if known {
-        return;
-    }
-    let Some(key) = listed() else {
+}
+
+/// Sends a level's list once for all that are new in it; those gone since are left out then.
+pub(super) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
+    let ids = TOLD.with_borrow_mut(|t| {
+        let told = t.iter_mut().find(|t| t.level == level && t.changed)?;
+        told.changed = false;
+        Some(std::mem::take(&mut told.ids))
+    });
+    let (Some(mut ids), Some(key)) = (ids, listed()) else {
         return;
     };
-    let old = TOLD.with_borrow_mut(|t| {
-        let at = t.iter().position(|(l, _)| *l == level)?;
-        Some(t.swap_remove(at).1)
-    });
-    let mut ids = old.unwrap_or_default();
     ids.retain(|id| host.entity(*id).is_some_and(|e| is_blueprint(&*host, e)));
-    ids.insert(e.id());
     let mut sent: Listed = ids.iter().copied().collect();
     sent.sort_unstable();
-    if key.set(&mut *host, Holder::Level, sent).is_ok()
-        && key.sync_data(&mut *host, Holder::Level).is_ok()
-    {
-        TOLD.with_borrow_mut(|t| t.push((level, ids)));
+    let told = key.set(&mut *host, Holder::Level, sent).is_ok()
+        && key.sync_data(&mut *host, Holder::Level).is_ok();
+    // Not told, they are new again as they next tick.
+    if told {
+        TOLD.with_borrow_mut(|t| {
+            if let Some(t) = t.iter_mut().find(|t| t.level == level) {
+                t.ids = ids;
+            }
+        });
     }
 }
 
@@ -487,22 +507,17 @@ fn hangs(host: &dyn Host, level: LevelRef, plate: &Plate) -> bool {
     })
 }
 
-/// Whether `plate` has another hanging entity in it, but for the blueprint `own`.
-fn taken(
+/// Whether `plate` is over a blueprint other than `own`.
+fn on_another(
     host: &mut dyn ServerHost,
     level: LevelRef,
     plate: &Plate,
     own: Option<EntityRef>,
 ) -> bool {
     let b = plate.bounds();
-    let others = near(host, level, &b);
-    if others
+    near(host, level, &b)
         .iter()
         .any(|(e, s)| Some(*e) != own && overlaps(&b, &s.plate.bounds()))
-    {
-        return true;
-    }
-    hanging_in(&*host, level, &b)
 }
 
 /// Whether one of the game's own hanging entities is in the box `b`.
@@ -641,10 +656,10 @@ fn tick(host: &mut dyn ServerHost, e: EntityRef) {
             return;
         }
     }
-    list(host, level, e);
+    list(level, e.id());
     let now = level.game_time(&*host).unwrap_or(0);
     if (now + i64::from(e.id())) % i64::from(bp::CHECK_TICKS) == 0
-        && (!hangs(&*host, level, &sheet.plate) || taken(host, level, &sheet.plate, Some(e)))
+        && (!hangs(&*host, level, &sheet.plate) || on_another(host, level, &sheet.plate, Some(e)))
     {
         fall(host, e, None);
     }
@@ -689,7 +704,9 @@ impl ItemPart for BlueprintItem {
                 let level = player.level(&*host)?;
                 let toward = toward(&*host, player)?;
                 let placed = Plate::placed(pos, facing, toward, |p| {
-                    hangs(&*host, level, p) && !taken(host, level, p, None)
+                    hangs(&*host, level, p)
+                        && !hanging_in(&*host, level, &p.bounds())
+                        && !on_another(host, level, p, None)
                 });
                 let Some(plate) = placed else {
                     return Some(InteractionResult::Consume);
@@ -882,17 +899,18 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     overlay::client_tick(host);
 }
 
-/// Before a frame: the client's copies go to the camera, whose view always has them.
+/// Before a frame: the client's copies go before the camera, whose view always has them.
 pub(super) fn render_frame(host: &mut dyn ClientHost) {
     if SEEN.with_borrow(HashMap::is_empty) {
         return;
     }
-    let Some(camera) = host.camera().map(|c| c.position) else {
+    let Some(camera) = host.camera() else {
         return;
     };
+    let at = bp::in_view(camera.position, camera.yaw, camera.pitch);
     let all: Vec<EntityRef> = SEEN.with_borrow(|s| s.values().map(|s| s.entity).collect());
     for e in all {
-        let _ = e.interpolate_to(host, camera, None);
+        let _ = e.interpolate_to(host, at, None);
     }
 }
 
@@ -920,7 +938,7 @@ pub(crate) fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
     let to = [0, 1, 2].map(|i| origin[i] + look[i] * range);
     let ours = |e: EntityRef| SEEN.with_borrow(|s| s.contains_key(&e.id()));
     if matches!(&*event.result, Some(CrosshairTarget::Entity { entity, .. }) if ours(*entity)) {
-        // The row's own box, wherever the client keeps it.
+        // The row's own box, met as the look turns quickly.
         *event.result = event.block_candidate;
     }
     let limit = match &*event.result {
@@ -1132,6 +1150,23 @@ mod tests {
 
     fn key(id: &str) -> Tag {
         Tag::String(id.into())
+    }
+
+    #[test]
+    fn a_levels_clients_are_told_once_of_all_that_came_in_a_tick() {
+        let level = FakeHost::new().level.level();
+        let changed = || {
+            TOLD.with_borrow_mut(|t| {
+                let told = t.iter_mut().find(|t| t.level == level).unwrap();
+                (std::mem::take(&mut told.changed), told.ids.len())
+            })
+        };
+        (0..1000).for_each(|id| list(level, id));
+        assert_eq!(changed(), (true, 1000));
+        (0..1000).for_each(|id| list(level, id));
+        assert_eq!(changed(), (false, 1000));
+        list(level, 1000);
+        assert_eq!(changed(), (true, 1001));
     }
 
     /// A blueprint of four with a recipe in its last section.

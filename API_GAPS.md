@@ -234,7 +234,7 @@ API, and remove it once the API has it and the port uses it.
   (`AbstractContraptionEntity.setPos`, `ContraptionEntityRenderer.shouldRender`). As long as that
   chunk is away the port keeps the client's own copy of the stand-in at the camera, where another mod reading its position
   on the client finds it. The server's isn't touched. A Crafting Blueprint's plate would vanish in the same way, so its
-  client copy is always kept at the camera (F3+B shows its box there). sunrise-org/sunrise#8627.
+  client copy is always kept before the camera (F3+B shows its box there). sunrise-org/sunrise#8627.
 - **A client's list of general entities**: `LevelRef::visit_all_entities` answers only on the server and
   `visit_entities_in` leaves general entities out on a client (Dev `814d486`). So the port sends each level's list of
   Crafting Blueprints to its clients, to find the one under the crosshair. sunrise-org/sunrise#8326.

@@ -583,6 +583,7 @@ impl Subsystem for Items {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        blueprint::level_tick(&mut *lv.host, lv.level);
         symmetry::settle(lv);
         if crate::glue::world::running() {
             filters::drop_gone(lv);

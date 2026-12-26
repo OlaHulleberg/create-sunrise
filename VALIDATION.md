@@ -31,6 +31,10 @@ Items were counted, on the server on both sides.
 | Printed from a schematic turned and mirrored | - | recipes kept; one item a plate |
 | Overlay at GUI scales 1 to 4 and auto; with F1 | - | centred; hidden |
 | Overlay of a track join, a chain, a shop and a shopping list | the chain's stays with F1 (the others not looked at) | the same pictures as main's; hidden with F1 (looked at for a chain, a track join and a blueprint) |
+| A cow under the crosshair, a blueprint 18 blocks off (single player) | seen 40 of 40, milked 10 of 10 (no blueprint) | seen 37 of 40, milked 10 of 10; before the review's fix 1 of 40 and 0 of 10 |
+| A piston's structure driven through one; a painting hung beside one | - | stays; before the review's fix it fell. The painting overlaps it: the game picks its size and doesn't know the plate |
+| 1,000 blueprints loaded at once (server), P99 tick | 68 and 92 ms with item frames | 61 and 72 ms; 428 and 396 ms before the review's fix |
+| Killed (`kill -9`) up to 5.5 s after hanging, taking down and crafting | - | the sum of items was right each time |
 | A world saved by main with the item in the inventory and a chest | - | the same items, and they can be hung |
 
 `fmt`, `clippy -D warnings` and all tests pass: 2,127 + 9 doctests in `create/`, 2,328 + 1 in the engine, 80 in
@@ -38,7 +42,8 @@ Items were counted, on the server on both sides.
 with its rule broken.
 
 Not played: a recipe viewer's "+" (the builtin one shows none on a mod's menu; the call behind it was made by a
-throwaway probe, and it filled cake, chest, stairs, torch and others), more than two players.
+throwaway probe, and it filled cake, chest, stairs, torch and others), more than two players, a train carrying or
+passing a blueprint.
 
 ## `/create` commands, crumbs of an opened package (#897, #1492), in game on Dev `814d486`
 

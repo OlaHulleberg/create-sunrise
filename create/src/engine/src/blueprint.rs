@@ -4,6 +4,8 @@
 
 use crate::collider::Aabb;
 use crate::kinetics::{Axis, Dir};
+use crate::mounted::y_rot;
+use crate::place::clockwise;
 
 pub const ENTITY: &str = "create:crafting_blueprint";
 
@@ -32,27 +34,6 @@ pub struct Plate {
 
 fn vertical(d: Dir) -> bool {
     d.axis() == Axis::Y
-}
-
-/// `Direction.getClockWise`, seen from above.
-fn clockwise(d: Dir) -> Dir {
-    match d {
-        Dir::North => Dir::East,
-        Dir::East => Dir::South,
-        Dir::South => Dir::West,
-        Dir::West => Dir::North,
-        d => d,
-    }
-}
-
-/// `Direction.toYRot`.
-fn y_rot(d: Dir) -> f32 {
-    match d {
-        Dir::West => 90.0,
-        Dir::North => 180.0,
-        Dir::East => 270.0,
-        _ => 0.0,
-    }
 }
 
 impl Plate {
@@ -197,6 +178,14 @@ pub fn clip(b: &Aabb, from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
         leave = leave.min(a.max(c));
     }
     (enter <= leave).then(|| [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * enter))
+}
+
+/// Where a client keeps its copies of the plates: before a camera at `eye`, near enough the middle
+/// for a spyglass, and beside the look's line, on which their box would be met before anything else.
+pub fn in_view(eye: [f64; 3], yaw: f32, pitch: f32) -> [f64; 3] {
+    let look = crate::place::look_angle(yaw, pitch);
+    let right = crate::place::look_angle(yaw + 90.0, 0.0);
+    [0, 1, 2].map(|i| eye[i] + look[i] * 2.0 + right[i] * 0.15)
 }
 
 /// What moved a plate that is no longer where it hung.
@@ -513,6 +502,29 @@ mod tests {
             Moved::Put([0, 5, 0])
         );
         assert_eq!(moved(&p, [2.2, 3.4, 4.9]), Moved::Put([2, 3, 4]));
+    }
+
+    #[test]
+    fn a_clients_copy_is_in_view_and_never_on_the_look() {
+        let eye = [1.5, 70.0, -3.5];
+        for yaw in (0..360).step_by(15) {
+            for pitch in (-90..=90).step_by(15) {
+                let (yaw, pitch) = (yaw as f32, pitch as f32);
+                let look = crate::place::look_angle(yaw, pitch);
+                let at = in_view(eye, yaw, pitch);
+                // The row's box, a sixteenth.
+                let [x, y, z] = at;
+                let b = [x - 0.032, y, z - 0.032, x + 0.032, y + 0.0625, z + 0.032];
+                let far = [0, 1, 2].map(|i| eye[i] + look[i] * 6.0);
+                assert_eq!(clip(&b, eye, far), None, "{yaw} {pitch}");
+                let ahead: f64 = (0..3).map(|i| (at[i] - eye[i]) * look[i]).sum();
+                let off: f64 = (0..3).map(|i| (at[i] - eye[i]).powi(2)).sum();
+                assert!(
+                    ahead / off.sqrt() > 5f64.to_radians().cos(),
+                    "{yaw} {pitch}"
+                );
+            }
+        }
     }
 
     #[test]
