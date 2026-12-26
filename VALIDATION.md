@@ -314,6 +314,23 @@ panics on a given value and one whose text does.
 
 Not played: switches on moving structures and in schematics with such a value.
 
+## A display link's outline round a whole board or nixie row (branch `fix/display-target-outline`), in game on Dev `814d486`
+
+Create outlines the whole target of the display link in hand (`DisplayTarget.getMultiblockBounds`); the port outlined
+the one block clicked.
+
+Single player, a display link selected on:
+
+- Boards three wide and two high facing each way, from a lower and an upper board: the whole board is outlined. A lone
+  board by itself; made two wide while selected it keeps the box it had, as Create does, and a new selection takes both.
+- Nixie tubes: rows of three on the floor along x and along z, and red ones up a wall: the whole row.
+- A sign and a stone: their own shape, as before.
+
+Dedicated server with a separate client: boards of two facings and a row of tubes, a board again after going 1000 blocks
+away, and with the item still in hand after a server restart and a rejoin: outlined whole each time.
+
+Not played: main beside it, and boards or tubes on a contraption.
+
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 
 An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon

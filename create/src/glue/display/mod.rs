@@ -3729,6 +3729,85 @@ mod tests {
         }
     }
 
+    /// `getMultiblockBounds`: a link item outlines the whole nixie row or display board its target
+    /// is in, any other block by its own shape.
+    #[test]
+    fn a_link_item_outlines_the_whole_row_or_board() {
+        use super::client::{server_message, target_bounds};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use create_engine::display::{CHANNEL, Shown, encode};
+
+        const TUBE: &str = "create:nixie_tube[double_face=floor,facing=north,waterlogged=false]";
+        const TURNED: &str = "create:nixie_tube[double_face=floor,facing=east,waterlogged=false]";
+        const UPPER: &str =
+            "create:display_board[down=true,facing=north,up=false,waterlogged=false]";
+        const LOWER: &str =
+            "create:display_board[down=false,facing=north,up=true,waterlogged=false]";
+        isolated_assembly(
+            "glue::display::tests::a_link_item_outlines_the_whole_row_or_board",
+            || {
+                let (mut s, _world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        (TUBE, 0),
+                        (TURNED, 1),
+                        (UPPER, 0),
+                        (LOWER, 1),
+                        ("mymod:other", 0),
+                    ],
+                    |r| {
+                        r.block_key("create:nixie_tube");
+                        r.block_key("create:display_board");
+                        r.block_key("mymod:other");
+                    },
+                );
+                let shape = |s: &TestServer, pos| crate::glue::outline::block_bounds(s, pos);
+                for z in 0..3 {
+                    s.place([0, 64, z], TUBE);
+                }
+                s.place([0, 64, 3], TURNED);
+                s.place([5, 64, 0], "mymod:other");
+                // Of another facing, or no target of Create's.
+                for pos in [[0, 64, 3], [5, 64, 0]] {
+                    let own = shape(&s, pos);
+                    assert!(own.is_some());
+                    assert_eq!(target_bounds(&s, pos), own);
+                }
+                let (from, to) = (
+                    shape(&s, [0, 64, 0]).unwrap(),
+                    shape(&s, [0, 64, 2]).unwrap(),
+                );
+                for z in 0..3 {
+                    let whole = target_bounds(&s, [0, 64, z]);
+                    assert_eq!(whole, Some((from.0, to.1)), "{z}");
+                }
+
+                for x in 0..3 {
+                    s.place([x, 71, 8], UPPER);
+                    s.place([x, 70, 8], LOWER);
+                }
+                let at = [1, 70, 8];
+                assert_eq!(target_bounds(&s, at), shape(&s, at), "not told of yet");
+                let told = [Shown::Board {
+                    pos: [2, 71, 8],
+                    x_size: 3,
+                    y_size: 2,
+                    lines: Vec::new(),
+                    colour: Vec::new(),
+                    glowing: Vec::new(),
+                }];
+                assert!(server_message(&mut s, CHANNEL, &encode(&told)));
+                let (low, high) = (
+                    shape(&s, [0, 70, 8]).unwrap(),
+                    shape(&s, [2, 71, 8]).unwrap(),
+                );
+                for pos in [[0, 71, 8], [1, 71, 8], [2, 71, 8], at, [2, 70, 8]] {
+                    assert_eq!(target_bounds(&s, pos), Some((low.0, high.1)), "{pos:?}");
+                }
+            },
+        );
+    }
+
     #[test]
     fn addon_display_source_and_target_exchange_lines() {
         use super::*;
