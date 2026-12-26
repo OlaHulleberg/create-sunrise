@@ -89,7 +89,7 @@ pub(super) fn in_rideable_tag(host: &dyn Host, stack: &ItemStack) -> bool {
 }
 
 /// Whether `stack` is in the item tag `tag`.
-pub(super) fn in_item_tag(host: &dyn Host, stack: &ItemStack, tag: &str) -> bool {
+pub(crate) fn in_item_tag(host: &dyn Host, stack: &ItemStack, tag: &str) -> bool {
     let Ok(tag) = Identifier::parse(tag) else {
         return false;
     };

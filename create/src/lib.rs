@@ -652,6 +652,10 @@ impl Hooks for Create {
     }
 
     fn right_click_block(&self, mut host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
+        // `EventPriority.HIGH`.
+        if glue::items::wrench_click(&mut host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         until_cancel(|s| s.right_click_block(reborrow(&mut host), event))
     }
 

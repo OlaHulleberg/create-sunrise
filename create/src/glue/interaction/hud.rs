@@ -264,7 +264,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
     let (pos, state) = aimed(host)?;
     let (pos, state) = proxied(host, pos, state);
     // A value box looked at (its outline highlighted, not passive) hides the overlay.
-    if board::hovered_box(host).is_some() {
+    if board::hovered_box(host).is_some() || !frames(host).is_empty() {
         return None;
     }
     let goggles = super::super::goggles::is_wearing_goggles(host, player);
@@ -786,56 +786,58 @@ pub(super) fn prepare_render_buffers(
         crate::glue::subsystem::prepare_lines(event, &panel);
         return;
     }
-    let icons = crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons);
-    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host) {
-        let frame = BoxFrame::of(host, pos, side, slot, scale);
-        match (icons, frame) {
-            (Some(_), Some(_)) => {}
-            _ => {
-                let n = side.offset();
-                let axis = (0..3).find(|i| n[*i] != 0).unwrap_or(1);
-                let (u, v) = match axis {
-                    0 => (1, 2),
-                    1 => (0, 2),
-                    _ => (0, 1),
-                };
-                let centre: [f64; 3] =
-                    [0, 1, 2].map(|i| f64::from(pos[i]) + slot[i] + f64::from(n[i]) * 0.002);
-                let half = f64::from(scale) / 2.0;
-                let corner = |a: f64, b: f64| {
-                    let mut c = centre;
-                    c[u] += a * half;
-                    c[v] += b * half;
-                    c
-                };
-                let square = [
-                    corner(-1.0, -1.0),
-                    corner(1.0, -1.0),
-                    corner(1.0, 1.0),
-                    corner(-1.0, 1.0),
-                ];
-                let lines: Vec<WorldLine> = (0..4)
-                    .map(|i| {
-                        WorldLine::new(
-                            square[i],
-                            square[(i + 1) % 4],
-                            0xFFFF_FFFF,
-                            2.0,
-                            WorldDepth::Tested,
-                        )
-                    })
-                    .collect();
-                crate::glue::subsystem::prepare_lines(event, &lines);
-            }
-        }
+    if crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons).is_some() {
+        return;
     }
+    let lines: Vec<WorldLine> = frames(host)
+        .iter()
+        .flat_map(|(f, _)| {
+            let corner = |i: usize| {
+                let (x, y) = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)][i % 4];
+                f.world([x, y, -0.004])
+            };
+            [0, 1, 2, 3].map(|i| {
+                WorldLine::new(
+                    corner(i),
+                    corner(i + 1),
+                    0xFFFF_FFFF,
+                    2.0,
+                    WorldDepth::Tested,
+                )
+            })
+        })
+        .collect();
+    crate::glue::subsystem::prepare_lines(event, &lines);
 }
 
-/// `ValueBox.render` of the highlighted box (`passive(false)`): Create's `VALUE_BOX_HOVER_4PX`
-/// frame round the box (the icon atlas through the glue's world pipeline; its white lines
-/// without are `prepare_render_buffers`'), and an option box's icon
-/// (`IconValueBox.renderContents`) on the face looked at. A number's box is the block entity's
-/// to draw (`value_text`).
+/// The value boxes looked at that are not passive, and their frames' icons: a scroll value's
+/// (`wideOutline`), a filter slot's (`ItemValueBox.getOutline`), and a link's frequency slot's.
+fn frames(host: &dyn ClientHost) -> Vec<(BoxFrame, [f32; 2])> {
+    let mut out = Vec::new();
+    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host)
+        && let Some(f) = BoxFrame::of(host, pos, side, slot, scale)
+    {
+        out.push((f, VALUE_BOX_HOVER_6PX));
+    }
+    let icon = |filled| {
+        if filled {
+            VALUE_BOX_HOVER_6PX
+        } else {
+            VALUE_BOX_HOVER_4PX
+        }
+    };
+    if let Some(l) = super::filter_slots::looked_at(host) {
+        out.push((BoxFrame::posed(l.pos, &l.pose), icon(l.filled)));
+    }
+    if let Some(l) = crate::glue::redstone::client::looked_at(host) {
+        out.push((BoxFrame::posed(l.pos, &l.pose), icon(l.filled)));
+    }
+    out
+}
+
+/// `ValueBox.render` of the box looked at (`passive(false)`): the frame round it, and an option
+/// box's icon (`IconValueBox.renderContents`). A number is its block entity's to draw
+/// (`value_text`).
 pub(super) fn value_box_outline(
     host: &dyn ClientHost,
     event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
@@ -845,13 +847,12 @@ pub(super) fn value_box_outline(
     }
     let icons = crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons);
     let mut quads = Vec::new();
-    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host)
-        && let Some(f) = BoxFrame::of(host, pos, side, slot, scale)
-        && icons.is_some()
-    {
-        // `scale(-2.01, -2.01, 2.01)`, `translate(-8 / 16, -8 / 16, -0.5 / 16)`.
-        let at = |x: f64, y: f64| f.world([-2.01 * (x - 0.5), -2.01 * (y - 0.5), -2.01 / 32.0]);
-        quads.push(icon_quad(at, VALUE_BOX_HOVER_4PX));
+    if icons.is_some() {
+        for (f, icon) in frames(host) {
+            // `scale(-2.01, -2.01, 2.01)`, `translate(-8 / 16, -8 / 16, -0.5 / 16)`.
+            let at = |x: f64, y: f64| f.world([-2.01 * (x - 0.5), -2.01 * (y - 0.5), -2.01 / 32.0]);
+            quads.push(icon_quad(at, icon));
+        }
     }
     // The option's icon on the box of the face looked at (`ScrollValueRenderer` draws the box
     // of the face looked at, hovered or not).
@@ -898,7 +899,8 @@ pub(super) fn value_box_outline(
     }
 }
 
-/// `AllIcons.VALUE_BOX_HOVER_4PX`'s cell in the icon atlas.
+/// `AllIcons.VALUE_BOX_HOVER_6PX`'s and `VALUE_BOX_HOVER_4PX`'s cells in the icon atlas.
+const VALUE_BOX_HOVER_6PX: [f32; 2] = [32.0, 128.0];
 const VALUE_BOX_HOVER_4PX: [f32; 2] = [48.0, 128.0];
 
 /// `AllIcons.render`: the icon at `cell` on the unit square `at` maps, white, full bright.
@@ -912,16 +914,28 @@ fn icon_quad(at: impl Fn(f64, f64) -> [f64; 3], cell: [f32; 2]) -> crate::platfo
     )
 }
 
-/// A value box's frame (`ValueBoxTransform.Sided.transform`): the box's centre, turned
-/// `yaw` about y and `pitch` about x, at the transform's scale (Create's boxes use 0.5).
+/// A value box's frame (`ValueBoxTransform.transform`): the box's centre, turned `yaw` about y,
+/// `pitch` about x and then `roll` about z, at the transform's scale (Create's boxes use 0.5).
 pub(super) struct BoxFrame {
     centre: [f64; 3],
     yaw: f64,
     pitch: f64,
+    roll: f64,
     scale: f64,
 }
 
 impl BoxFrame {
+    fn posed(pos: [i32; 3], pose: &create_engine::filter_box::Pose) -> BoxFrame {
+        let [yaw, pitch, roll] = pose.turn.map(f64::from);
+        BoxFrame {
+            centre: [0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(pose.at[i])),
+            yaw,
+            pitch,
+            roll,
+            scale: f64::from(pose.scale),
+        }
+    }
+
     pub(super) fn of(
         host: &dyn ClientHost,
         pos: [i32; 3],
@@ -968,6 +982,7 @@ impl BoxFrame {
             centre: [0, 1, 2].map(|i| f64::from(pos[i]) + slot[i]),
             yaw: yaw + 180.0,
             pitch,
+            roll: 0.0,
             scale: f64::from(scale),
         })
     }
@@ -975,6 +990,8 @@ impl BoxFrame {
     /// A point of the box's own space (before the transform's scale) in the world.
     pub(super) fn world(&self, local: [f64; 3]) -> [f64; 3] {
         let [x, y, z] = local.map(|v| v * self.scale);
+        let (sr, cr) = self.roll.to_radians().sin_cos();
+        let (x, y) = (x * cr - y * sr, x * sr + y * cr);
         let (sp, cp) = self.pitch.to_radians().sin_cos();
         let (y1, z1) = (y * cp - z * sp, y * sp + z * cp);
         let (sy, cy) = self.yaw.to_radians().sin_cos();
@@ -1034,6 +1051,8 @@ pub(super) mod tests {
         except(
             block_entities,
             block_states,
+            entity_position,
+            entity_sight,
             entity_stance,
             keys,
             level_blocks,
@@ -1196,6 +1215,9 @@ pub(super) mod tests {
         }
     }
     impl LivingBackend for TestClient {
+        fn living_attribute_value(&self, living: LivingRef, id: &str) -> Option<f64> {
+            self.server.living_attribute_value(living, id)
+        }
         fn living_equipment(
             &self,
             living: LivingRef,
@@ -1227,6 +1249,21 @@ pub(super) mod tests {
                 read(ItemStackView::from_stack(stack));
             }
             Some(())
+        }
+    }
+    impl EntityPositionBackend for TestClient {
+        fn entity_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
+            self.server.entity_position(entity)
+        }
+
+        fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
+            self.server.entity_rotation(entity)
+        }
+    }
+    /// A client has no view vector of a player's.
+    impl EntitySightBackend for TestClient {
+        fn entity_eye_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
+            self.server.entity_eye_position(entity)
         }
     }
     impl EntityStanceBackend for TestClient {

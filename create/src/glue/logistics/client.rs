@@ -1988,9 +1988,6 @@ fn draw_filter(
 ) {
     // A brass tunnel's side filters (`tunnel::SIDE_FILTERS`), one per side.
     if block == Block::BrassTunnel {
-        let (Some(axis), Some(shape)) = (info.axis, info.tunnel) else {
-            return;
-        };
         let Some(Tag::List(ids)) = nbt.get(&super::tunnel::SIDE_FILTERS.into()) else {
             return;
         };
@@ -1998,10 +1995,7 @@ fn draw_filter(
             let Some(Tag::String(id)) = ids.get(side as usize) else {
                 continue;
             };
-            let id = id.to_string_lossy();
-            if let Some(slot) = create_engine::tunnel::filter_slot(axis, shape, side) {
-                draw_filter_stack(draw, host, &id, side, slot, 0.0);
-            }
+            draw_filter_stack(draw, host, &id.to_string_lossy(), block, info, &[side]);
         }
         return;
     }
@@ -2012,78 +2006,43 @@ fn draw_filter(
     if id.is_empty() {
         return;
     }
-    for side in [Dir::South, Dir::West, Dir::North, Dir::East, Dir::Up] {
-        let (slot, tilt) = match block {
-            Block::SmartChute => (create_engine::chute::filter_slot(side), 0.0),
-            _ => {
-                let Some(facing) = info.facing else {
-                    return;
-                };
-                let slot = create_engine::funnel::filter_slot(facing, info.belt_funnel, side);
-                let horizontal = facing.axis() != Axis::Y;
-                let tilted = horizontal
-                    && info.belt_funnel.is_none_or(|s| {
-                        matches!(
-                            s,
-                            create_engine::funnel::BeltShape::Pulling
-                                | create_engine::funnel::BeltShape::Pushing
-                        )
-                    });
-                (slot, if tilted { -22.5 } else { 0.0 })
-            }
-        };
-        let Some(slot) = slot else {
-            continue;
-        };
-        draw_filter_stack(draw, host, &id, side, slot, tilt);
-    }
+    draw_filter_stack(draw, host, &id, block, info, &Dir::ALL);
 }
 
-/// One filter slot's item `id`, at `slot` on side `side` of the block, tilted back `tilt`
-/// degrees (`FilteringRenderer`).
+/// The item `id` in the filter slots of `block` on `sides` (`FilteringRenderer`).
 fn draw_filter_stack(
     draw: &mut dyn BlockEntityDrawContext,
     host: &dyn ClientHost,
     id: &str,
-    side: Dir,
-    slot: [f64; 3],
-    tilt: f32,
+    block: Block,
+    info: &create_engine::parts::StateInfo,
+    sides: &[Dir],
 ) {
-    if id.is_empty() {
-        return;
-    }
-    let Some(stack) = stack_of(host, id, 1) else {
+    let Some(stack) = stack_of(host, id, 1).filter(|_| !id.is_empty()) else {
         return;
     };
-    draw_side_item(draw, host, &stack, side, slot, tilt, 0.5);
+    for side in sides {
+        if let Some(pose) = create_engine::filter_box::on_side(block, info, *side) {
+            draw_posed_item(draw, host, &stack, &pose);
+        }
+    }
 }
 
-/// The item `stack` in the value box of scale `scale` at `slot` on side `side` of the block, tilted
-/// back `tilt` degrees (`FilteringRenderer`, `ValueBoxTransform.Sided`).
-pub(in crate::glue) fn draw_side_item(
+/// The item `stack` in the value box `pose` (`ValueBoxTransform.transform`).
+pub(in crate::glue) fn draw_posed_item(
     draw: &mut dyn BlockEntityDrawContext,
     host: &dyn ClientHost,
     stack: &crate::platform::ItemStack,
-    side: Dir,
-    slot: [f64; 3],
-    tilt: f32,
-    scale: f32,
+    pose: &create_engine::filter_box::Pose,
 ) {
     let id = super::items::id_of(host, stack);
     lit_outside(draw);
-    // `Sided.rotate`: the side's horizontal angle plus 180°, then 90° up for the top, down for the
-    // bottom.
-    let y_rot = create_engine::decor::horizontal_angle(side) + 180.0;
-    let x_rot = match side {
-        Dir::Up => 90.0,
-        Dir::Down => 270.0,
-        _ => 0.0,
-    };
     draw.push();
-    draw.translate(slot.map(|v| v as f32));
-    draw.rotate_about(UP, y_rot, [0.0; 3]);
-    draw.rotate_about([1.0, 0.0, 0.0], x_rot + tilt, [0.0; 3]);
-    draw.scale([scale; 3]);
+    draw.translate(pose.at);
+    draw.rotate_about(UP, pose.turn[0], [0.0; 3]);
+    draw.rotate_about([1.0, 0.0, 0.0], pose.turn[1], [0.0; 3]);
+    draw.rotate_about([0.0, 0.0, 1.0], pose.turn[2], [0.0; 3]);
+    draw.scale([pose.scale; 3]);
     draw_boxed_item(draw, stack, &id, block_item(host, &id));
     draw.pop();
 }

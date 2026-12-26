@@ -35,9 +35,11 @@ pub(super) fn interaction_key(
     if postbox_on_station(host, name(Hand::Main).as_deref()) {
         return Flow::Continue;
     }
-    if name(event.hand).as_deref().is_some_and(|id| {
-        matches!(id, "minecraft:iron_chain" | "create:package_frogport")
-            || crate::glue::items::is_wrench_id(id)
+    if items::held(&*host, player, event.hand).is_some_and(|s| {
+        matches!(
+            s.item().name(&*host).as_str(),
+            "minecraft:iron_chain" | "create:package_frogport"
+        ) || items::is_tagged(&*host, &s)
     }) {
         return Flow::Continue;
     }

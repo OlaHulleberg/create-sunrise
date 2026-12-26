@@ -105,5 +105,5 @@ drawn or clicked, and `test` answers `None`. What it holds stays saved, and a fi
 - **Not beside a scroll value, a kinetic part or a Redstone Link**, though a Java block entity may have all of them.
 - **The box sits as a centred side box does**, with the same offset, scale, shift and side predicate as a settings
   widget; another turn or a place of its own (`ValueBoxTransform`) isn't exposed.
-- **The count isn't written on the box**, nor its outline drawn, as on the port's own filter slots. The hover tip and
+- **The count isn't written on the box**, as on the port's own filter slots. The hover tip and
   the board show it.

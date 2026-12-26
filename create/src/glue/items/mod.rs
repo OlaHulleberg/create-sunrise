@@ -39,7 +39,17 @@ mod tooltip;
 mod worldshaper;
 mod worldshaper_screen;
 pub(crate) mod wrench;
-pub(crate) use wrench::{is_wrench_id, is_wrench_opt, is_wrench_stack};
+#[cfg(test)]
+mod wrench_tests;
+pub(crate) use wrench::{is_tagged, is_wrench_id, is_wrench_opt, is_wrench_stack};
+
+/// A right click no block or item hears first: another mod's wrench on Create's block.
+pub(crate) fn wrench_click(
+    host: &mut crate::platform::HostSide<'_>,
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
+) -> Flow {
+    wrench::tagged_click(host, event)
+}
 
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;

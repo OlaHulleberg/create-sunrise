@@ -4,6 +4,7 @@
 
 use crate::Block;
 use crate::decor::{CRATE_SLOT, horizontal_angle};
+use crate::funnel::BeltShape;
 use crate::kinetics::{Axis, Dir};
 use crate::parts::StateInfo;
 
@@ -42,41 +43,98 @@ pub fn button_axis(facing: Dir) -> [f32; 3] {
 
 /// Every slot of `block` in state `s` that shows its filter.
 pub fn poses(block: Block, s: &StateInfo) -> impl Iterator<Item = Pose> {
-    let on_top = |at: [f64; 3], y: f32| Pose {
+    let sided = matches!(block, Block::ContentObserver | Block::StockpileSwitch);
+    let shown = match (shows(block), sided) {
+        (false, _) => &[][..],
+        (true, true) => &Dir::ALL[..],
+        (true, false) => &[Dir::Up][..],
+    };
+    shown
+        .iter()
+        .filter_map(move |side| on_side(block, s, *side))
+}
+
+/// The slot of `block` in state `s` a player looking at its `side` sees
+/// (`ValueBoxTransform.shouldRender`, `transform`); None where it has none. The basin's, saw's
+/// and deployer's are the glue's.
+pub fn on_side(block: Block, s: &StateInfo, side: Dir) -> Option<Pose> {
+    let pose = |at: [f64; 3], y: f32, x: f32| Pose {
         at: at.map(|v| v as f32),
-        turn: [y, 90.0, 0.0],
+        turn: [y, x, 0.0],
         scale: 0.5,
     };
-    let mut out = [None; 6];
-    match (block, s.facing) {
-        (Block::CreativeCrate, _) => out[0] = Some(on_top(CRATE_SLOT, 0.0)),
-        (Block::TrackObserver, _) => out[0] = Some(on_top([0.5, 15.5 / 16.0, 0.5], 0.0)),
-        (Block::MechanicalRoller, Some(f)) => {
+    match block {
+        Block::CreativeCrate => Some(pose(CRATE_SLOT, 0.0, 90.0)),
+        Block::TrackObserver => Some(pose([0.5, 15.5 / 16.0, 0.5], 0.0, 90.0)),
+        Block::MechanicalRoller => {
+            let f = s.facing?;
             let (at, _) = crate::actors::roller_slot(f, true);
-            out[0] = Some(on_top(at, horizontal_angle(f) + 180.0));
+            Some(pose(at, horizontal_angle(f) + 180.0, 90.0))
         }
-        (Block::ContraptionControls, Some(f)) => {
+        Block::ContraptionControls => {
+            let f = s.facing?;
             let (at, _) = crate::actors::controls_slot(f);
-            out[0] = Some(Pose {
-                at: at.map(|v| v as f32),
-                turn: [horizontal_angle(f) + 180.0, 67.5, 0.0],
+            Some(Pose {
                 scale: 0.508,
-            });
+                ..pose(at, horizontal_angle(f) + 180.0, 67.5)
+            })
         }
-        (Block::ContentObserver | Block::StockpileSwitch, Some(f)) => {
-            let Some(target) = s.target else {
-                return out.into_iter().flatten();
-            };
-            let at_bottom = block == Block::StockpileSwitch;
-            for (side, pose) in Dir::ALL.into_iter().zip(&mut out) {
-                if crate::observe::filter_side(target, f, side, at_bottom) {
-                    *pose = Some(detector_slot(f, side));
-                }
+        Block::ContentObserver | Block::StockpileSwitch => {
+            let (f, target) = (s.facing?, s.target?);
+            crate::observe::filter_side(target, f, side, block == Block::StockpileSwitch)
+                .then(|| detector_slot(f, side))
+        }
+        Block::BrassFunnel | Block::BrassBeltFunnel => {
+            let f = s.facing?;
+            let at = crate::funnel::filter_slot(f, s.belt_funnel, side)?;
+            if s.belt_funnel == Some(BeltShape::Extended) {
+                return Some(pose(at, horizontal_angle(f), 90.0));
             }
+            let tilted = f.axis() != Axis::Y && s.belt_funnel != Some(BeltShape::Retracted);
+            let tilt = if tilted { -22.5 } else { 0.0 };
+            Some(pose(at, horizontal_angle(side) + 180.0, tilt))
         }
-        _ => {}
+        Block::SmartChute => {
+            let at = crate::chute::filter_slot(side)?;
+            Some(pose(at, horizontal_angle(side) + 180.0, 0.0))
+        }
+        Block::BrassTunnel => {
+            let at = crate::tunnel::filter_slot(s.axis?, s.tunnel?, side)?;
+            Some(pose(at, horizontal_angle(side) + 180.0, 0.0))
+        }
+        Block::SmartFluidPipe => {
+            let (at, y, x) = crate::fluids::smart_pipe_filter_slot(s.face?, s.facing?);
+            Some(Pose {
+                scale: crate::fluids::SMART_PIPE_SLOT_SCALE,
+                ..pose(at, y, x)
+            })
+        }
+        Block::ItemHatch => {
+            let f = s.facing?;
+            let at = crate::board::sided_offset([0.5, 5.15 / 16.0, 9.5 / 16.0], f);
+            Some(Pose {
+                scale: 0.5 * 0.965,
+                ..pose(at, horizontal_angle(f), -45.0)
+            })
+        }
+        _ => None,
     }
-    out.into_iter().flatten()
+}
+
+/// `FilteringBehaviour.getLabel` of `block`'s slot: its key under `create.` and its English.
+pub fn label(block: Block) -> (&'static str, &'static str) {
+    match block {
+        Block::Basin | Block::MechanicalSaw => ("logistics.recipe_filter", "Recipe Filter"),
+        Block::SmartFluidPipe => ("logistics.fluid_filter", "Fluid Filter"),
+        Block::ContraptionControls => ("contraptions.contoller.target", "Targeted Component"),
+        Block::MechanicalRoller => (
+            "contraptions.mechanical_roller.pave_material",
+            "Paving Material",
+        ),
+        Block::CreativeCrate => ("logistics.creative_crate.supply", "Infinite Supply"),
+        Block::TrackObserver => ("logistics.train_observer.cargo_filter", "Cargo Filter"),
+        _ => ("logistics.filter", "Filter"),
+    }
 }
 
 /// `FilteredDetectorFilterSlot.rotate`: `ValueBoxTransform.Sided`'s turn, and on top turned
@@ -157,6 +215,42 @@ mod tests {
         assert_eq!(top.turn, [180.0, 90.0, 450.0]);
         // The threshold switch has one at its bottom too.
         assert_eq!(poses(Block::StockpileSwitch, &east).count(), 3);
+    }
+
+    /// Each slot is where a click on it is taken.
+    #[test]
+    fn a_slot_looked_at_is_where_its_click_lands() {
+        use crate::steam::Face as F;
+        for f in [Dir::North, Dir::South, Dir::West, Dir::East] {
+            let s = detector(F::Wall, f);
+            let at = |b, s: &StateInfo, side| {
+                let p = on_side(b, s, side).unwrap();
+                (p.at.map(f64::from), p.turn)
+            };
+            let (hatch, turn) = at(Block::ItemHatch, &s, Dir::Up);
+            let hit = [hatch[0], hatch[1] - 0.125, hatch[2]];
+            assert!(crate::decor::hatch_filter_hit(f, hit));
+            assert_eq!(turn, [horizontal_angle(f), -45.0, 0.0]);
+            for face in [F::Floor, F::Wall, F::Ceiling] {
+                let pipe = StateInfo {
+                    face: Some(face),
+                    ..s
+                };
+                let (slot, _) = at(Block::SmartFluidPipe, &pipe, Dir::Up);
+                assert!(crate::fluids::smart_pipe_filter_hit(face, f, slot));
+            }
+            // A funnel's own side only, tipped back; reaching over a belt it lies on top.
+            assert_eq!(at(Block::BrassFunnel, &s, f).1[1], -22.5);
+            assert!(on_side(Block::BrassFunnel, &s, f.opposite()).is_none());
+            let over = StateInfo {
+                belt_funnel: Some(BeltShape::Extended),
+                ..s
+            };
+            let (_, turn) = at(Block::BrassBeltFunnel, &over, Dir::Up);
+            assert_eq!(turn, [horizontal_angle(f), 90.0, 0.0]);
+        }
+        assert!(on_side(Block::Shaft, &detector(F::Wall, Dir::East), Dir::Up).is_none());
+        assert_eq!(label(Block::SmartFluidPipe).1, "Fluid Filter");
     }
 
     #[test]

@@ -236,6 +236,15 @@ impl Subsystem for Display {
         contact_screen::tick(host);
         clipboard::tick(host);
         link_screen::tick(host);
+        link_item::client_tick(host);
+    }
+
+    fn prepare_render_buffers(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+    ) {
+        link_item::prepare_render_buffers(event);
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
@@ -330,6 +339,7 @@ impl Subsystem for Display {
 
     fn client_reset(&self) {
         client::reset();
+        link_item::client_forget();
         bulb::forget();
         clipboard::reset();
         contact_screen::reset();

@@ -454,7 +454,7 @@ pub(in crate::glue) struct TestServer {
     /// Where a player respawns; none while the chunks there load.
     pub(in crate::glue) respawn: Option<[f64; 3]>,
     /// The yaw and pitch of the entities a test gave one.
-    pub(super) rotations: Vec<(EntityRef, [f32; 2])>,
+    pub(in crate::glue) rotations: Vec<(EntityRef, [f32; 2])>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
@@ -3062,6 +3062,7 @@ impl ItemsHost for TestServer {
         match self.item_key_id(item)? {
             SAND_PAPER => Some(8),
             "create:potato_cannon" => Some(100),
+            "create:super_glue" => Some(99),
             _ => None,
         }
     }
@@ -4135,7 +4136,7 @@ impl LevelBlocksBackendMut for TestServer {
     }
 }
 
-/// The fake level's shapes: a full cube, none for air's or a `hollow` state's collision.
+/// The fake level's shapes: a full cube, none for air or a `hollow` state's collision.
 impl LevelCollisionBackend for TestServer {
     fn level_clip(
         &self,
@@ -4209,7 +4210,8 @@ impl LevelCollisionBackend for TestServer {
         visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
     ) -> Option<ControlFlow<()>> {
         let air = Some(state) == self.block_state_id(AIR);
-        if kind == BlockShapeKind::Collision && (air || self.hollow.contains(&state)) {
+        let hollow = kind == BlockShapeKind::Collision && self.hollow.contains(&state);
+        if air || hollow {
             return Some(ControlFlow::Continue(()));
         }
         Some(visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]))
@@ -4635,7 +4637,11 @@ impl LivingBackend for TestServer {
     }
 
     fn living_attribute_value(&self, _: crate::platform::LivingRef, id: &str) -> Option<f64> {
-        (id == "minecraft:step_height").then_some(0.6)
+        match id {
+            "minecraft:step_height" => Some(0.6),
+            "minecraft:block_interaction_range" => Some(4.5),
+            _ => None,
+        }
     }
 
     fn living_hand_item(

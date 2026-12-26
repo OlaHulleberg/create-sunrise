@@ -30,6 +30,7 @@ pub(crate) mod value_text;
 pub(crate) mod values;
 
 pub(crate) use board::is_open as board_open;
+pub(crate) use filter_slots::{CLICK_TO_REPLACE, CLICK_TO_SET};
 pub(crate) use hover::begin_tick;
 #[cfg(test)]
 pub(in crate::glue) use hud::tests::TestClient;

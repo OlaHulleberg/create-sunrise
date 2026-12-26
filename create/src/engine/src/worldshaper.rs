@@ -754,7 +754,12 @@ pub fn clip(
 }
 
 /// The ray's entry into a box within `0..=1` of its length, and the face it enters through.
-fn ray_box(from: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<(f64, Dir)> {
+pub(crate) fn ray_box(
+    from: [f64; 3],
+    d: [f64; 3],
+    lo: [f64; 3],
+    hi: [f64; 3],
+) -> Option<(f64, Dir)> {
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
     let mut face = None;
     for i in 0..3 {
