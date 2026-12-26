@@ -137,6 +137,7 @@ pub(crate) mod rejoin;
 pub(crate) mod ropes;
 mod seated_view;
 pub mod seats;
+pub(crate) mod stand_in;
 mod stickers;
 pub(crate) mod superglue;
 

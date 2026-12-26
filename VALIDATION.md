@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures away from their anchor, elevator doors and frame cost (#1040, #956, #1059, #1488, #1494), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, main (`d2bcde49`, for the first table `045b4b97`) beside this branch.
+
+| Structure away from its anchor's chunk | main | This branch |
+|---|---|---|
+| Gantry ridden 120 blocks, single player, render distance 4 | The platform vanishes under the rider | Drawn all the way |
+| Gantry passing a watcher 130 blocks off, render distance 3 | Nothing is drawn | Drawn as it passes |
+| Piston of 64 poles ridden on a server, view distance 2 | Drawn in what was seen; the ride is uneven | Drawn, the ride is even |
+| Rejoined or reopened far out, the gantry still going, single player and server | Not run | Drawn, the rider on it |
+| Barrel, lever and contraption controls clicked far out, at night | Not run | Barrel opens with its gold, lever turns, the drill goes off |
+| Stopped, or its shaft taken away, far out | Not run | Lands whole, nothing is left drawn |
+| Its stand-in killed by command far out | Not run | Another takes over; drawn and ridden on |
+| A drill's head and the controls' panel; the light at night | Not run | Drawn; as dark as what is around |
+
+A server with view distance 2 and the piston's own chunk not ticking: the piston and its rider go on to the end, also after a
+restart (Create's stands still there). A bearing's, pulley's and elevator's stand-in stays in its anchor's column, as Create's
+entity does, so a 60 block arm at render distance 3 isn't there for a rider at its end, as in Create.
+
+| Elevator's sliding door, single player and server | main | This branch |
+|---|---|---|
+| Shut by hand once the elevator rests | Stays shut | Stays shut |
+| Shut by hand as the elevator arrives | Opens again | Stays shut |
+| Shut, then the world reopened | Opens again | Stays shut |
+| Next floor and back | Opens | Opens |
+
+- **Jumping on an elevator going down at 64 RPM** counts a fall of 6.0 blocks (1.25 up, 4.75 down) and costs 2 or 3 health on both
+  sides; going up counts none, a piston going down 0.5 to 3.1. Create lets a player's fall count in the same way
+  (`ContraptionCollider.collideEntities` skips the server's player; `ClientMotionPacket.handle`), so it is kept. A fall of 12
+  onto the elevator hurts.
+- **A click with a pig in front of the barrel** doesn't open it, with the pig behind it does, on both.
+- **Two bearings that took a door from the same spot**, both with a harvester: main draws the second one's open door shut.
+- **Frame cost**: a bearing of 846 blocks with a harvester, timed inside one run (300 frames each, best of six): 1.74 ms with each
+  block's resting parts looked up each frame, 1.27 ms with them looked up once. The block's name, asking every subsystem and
+  looking for a burner cost nothing measurable, so they stay. Other programs were running.
+
+- **A train's door** shut by hand at a station stays shut, as the elevator's now does (single player, this branch).
+- **An elevator halted between floors** by stopping its rotation opens its doors, on both.
+
+The six new tests and two extended ones were seen failing with the fixes taken out. After the last rebase all checks passed again (mod 2046
+tests, engine 2263, `create-data` 80, `create-fuzz` 173), and the gantry with a rejoin and the elevator's doors on the server,
+and the two bearings in single player (the second door drawn open), were played once more.
+
+A review played it again in survival, single player and a server with two clients: the gantry through `kill -9` of the server
+and all the way back, pistons, elevator doors called away, held and halted, eight gantries at once, looking away and back,
+the Nether, death, `/reload` and F3+T. It found one cost, now gone: a structure away from its anchor was copied every tick
+(0.15 ms for 5000 blocks). A world of main with a door shut by hand opens it once after the update.
+
+Not played: a moving structure's sounds far out, two players at one elevator door, jumping on a train going downhill, a display board's text far out, an addon's door on an elevator (a test covers it).
+
 ## Super glue in the off hand, tagged wrenches, and Create's outlines and hints (branch `fix/wrench-and-glue`, #890, #920, #1183, #955, #891), in game on Dev `814d486`
 
 Glue in the off hand joins each block put down to the one clicked (`SuperGlueHandler`), and the glue shows Create's hints,
@@ -59,6 +109,10 @@ A review played it again, in survival but for the frame times, and found three t
 | 2610 small areas of glue near, glue in hand | 61 to 70 ms a frame (main 11) | 10 to 13 ms |
 
 It also placed about 65 kinds of block, wrenched 178 kinds and turned a 3x3x9 vault with 33,210 items; nothing was lost.
+
+After merging `024a3bce` it was played once more in survival, single player and a server with a joined client (much set up by command): a comparator on
+a lamp row follows each click of either wrench, glue in the off hand down to the last block, both wrenches on links, two
+vaults (5,654 and 8,844 items) turned ten times with a belt, a hopper and an arm at work, ten minutes of building. All right.
 
 The branch was rebased onto `7108530e` after most of this; the glue, wrench and vault rows and the outlines were
 played again after it, some in one mode only. Not played: choosing a frogport's target with a tagged wrench, belts at a vault as it turns,

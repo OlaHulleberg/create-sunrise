@@ -494,6 +494,28 @@ pub fn seat_of(host: &mut dyn ClientHost, stand: u32) -> Option<(u32, Source)> {
     })
 }
 
+/// The stand-ins this client has of the structures that go along a line from their anchor, by the
+/// structures' keys.
+pub(super) fn stand_ins(host: &mut dyn ClientHost) -> Vec<(EntityRef, [i32; 3])> {
+    let Some((_, _, carriers, ..)) = keys() else {
+        return Vec::new();
+    };
+    let carriers = carriers
+        .get_existing(&mut *host, Holder::Level, |v| v.map(|c| c.0.clone()))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let of_anchor = carriers
+        .into_iter()
+        .filter_map(|(id, source)| match source {
+            Source::Anchor(key, 0) => Some((id, key)),
+            _ => None,
+        });
+    of_anchor
+        .filter_map(|(id, key)| Some((host.entity(id)?, key)))
+        .collect()
+}
+
 /// Whether `stand`, as this client has it, is a seat on a train's carriage.
 pub fn on_carriage_seat(host: &mut dyn ClientHost, stand: u32) -> bool {
     matches!(seat_of(host, stand), Some((_, Source::Carriage(..))))

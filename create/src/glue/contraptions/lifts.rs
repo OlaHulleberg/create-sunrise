@@ -21,6 +21,7 @@
 use super::super::persist;
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states;
+use super::super::trains::doors::Asked;
 use super::super::world::with_world;
 use super::colliders::{self, Owner};
 use super::{
@@ -60,6 +61,8 @@ thread_local! {
     /// Elevators that moved since they were put together (`firstMovement` is over).
     static ELEVATOR_MOVED: RefCell<std::collections::HashSet<(usize, [i32; 3])>> =
         RefCell::new(std::collections::HashSet::new());
+    /// What the sliding doors of each elevator were last asked to be.
+    static DOORS: RefCell<HashMap<(usize, [i32; 3]), Asked>> = RefCell::new(HashMap::new());
     /// What running rope pulleys, elevators and clocks carry besides their blocks
     /// (`Contraption.actors`, glue, controls; storage is kept apart), by dimension and pulley or
     /// bearing; only those whose structure has any.
@@ -84,6 +87,8 @@ thread_local! {
 const ROPE_FAMILY: &str = "rope_family";
 /// The key in a running clock's saved structure for what its minute hand carries.
 const MINUTE: &str = "minute";
+/// The key in a running elevator's saved structure for what its doors were last asked to be.
+const DOORS_ASKED: &str = "doors";
 
 /// The key in an elevator pulley's data under which its column's floors are, for its
 /// contraption controls (`ElevatorContraption.namesList`): each floor's height, short and long
@@ -93,6 +98,7 @@ pub const FLOORS: &str = "Floors";
 pub(super) fn forget() {
     super::ropes::forget();
     ELEVATOR_MOVED.with_borrow_mut(std::collections::HashSet::clear);
+    DOORS.with_borrow_mut(HashMap::clear);
     PULLEY_CARRIED.with_borrow_mut(HashMap::clear);
     MINUTE_CARRIED.with_borrow_mut(HashMap::clear);
     CLOCK_SHOWN.with_borrow_mut(HashMap::clear);
@@ -432,6 +438,7 @@ pub(super) fn land_removed(
     let place = |o| add(origin, o);
     actors::release_extras(lv, &mut minute, place, |p| landed.contains(&p));
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    DOORS.with_borrow_mut(|m| m.remove(&(dim, pos)));
     CLOCK_SHOWN.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     FLOORS_SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
@@ -1651,10 +1658,13 @@ fn broadcast_floor(
 }
 
 /// `SlidingDoorMovementBehaviour.tickOpen` for an elevator's sliding doors: they open while
-/// it has arrived at a floor (`ec.arrived`) on the sides the door control of the contact it is
+/// it has arrived at a floor (`ec.arrived`) or stands still on the sides the door control of the contact it is
 /// called to lets open (`getElevatorDoorControl`, `shouldOpenAt`: none without a contact there),
 /// and close as it leaves, the door in the world each faces out toward opening and closing with
-/// it. Not before the elevator first moved (`firstMovement`).
+/// it. None opens before the elevator first moved (`firstMovement`). A door is moved only as that
+/// answer changes (`shouldUpdate`), so one a player opened or closed stays until the elevator
+/// leaves or arrives. An elevator's controls turn no door off (`ElevatorContraption
+/// .disableActorOnStart`).
 fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some(e) = with_world(|w| w.dims[dim].lifts.elevators.get(&pos).cloned()).flatten() else {
@@ -1666,9 +1676,10 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         }
         m.contains(&(dim, pos))
     });
-    let arrived = e.arrived && moved;
+    let stalled = PULLEY_CARRIED.with_borrow(|m| m.get(&(dim, pos)).is_some_and(|c| c.stalled));
+    let can_open = e.arrived || !stalled && e.prev.abs() < 1.0 / 128.0;
     // `getCurrentTargetY` and the contact there (`contactAt`); its `DoorControlBehaviour`.
-    let control = arrived
+    let control = can_open
         .then(|| {
             let (contact, door) = with_world(|w| {
                 let l = &w.dims[dim].lifts;
@@ -1713,6 +1724,7 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let center = [0, 1, 2].map(|i| (f64::from(lo[i]) + f64::from(hi[i])) / 2.0);
     let mut changed = Vec::new();
     let mut sound = None;
+    let mut answered = false;
     for (i, o, props, name) in &doors {
         let prop = |k: &str| {
             props
@@ -1739,6 +1751,12 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             continue;
         };
         let open = control.is_some_and(|m| create_engine::lifts::door_control_matches(m, out));
+        if open && !moved
+            || !DOORS.with_borrow_mut(|m| m.entry((dim, pos)).or_default().ask(*o, open))
+        {
+            continue;
+        }
+        answered = true;
         if prop("open") == Some(if open { "true" } else { "false" }) {
             continue;
         }
@@ -1786,6 +1804,9 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             sound = Some(here);
         }
     }
+    if answered {
+        mark_unsaved(lv, pos);
+    }
     if changed.is_empty() {
         return;
     }
@@ -1810,7 +1831,6 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         );
     }
     show_elevator(lv, pos);
-    mark_unsaved(lv, pos);
 }
 
 /// `ElevatorPulleyBlockEntity.assemble`: the structure under the free blocks below the pulley,
@@ -1983,6 +2003,7 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // `AbstractContraptionEntity.disassemble` sounds where the structure's anchor lands.
     super::contraption_sound(lv, origin, false);
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    DOORS.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     let mut carried = stop_carried(lv, pos, &mut e.blocks);
     let held = Held::Elevator(e);
@@ -2460,11 +2481,7 @@ pub(super) fn lift_to_nbt(
     };
     let mut c = Compound::new();
     c.insert("pos".into(), Tag::IntArray(pos.to_vec()));
-    // An elevator that moved since it assembled (`MovementContext.firstMovement` false, saved as
-    // `FirstMovement`): its doors open at floors again after a load.
-    if ELEVATOR_MOVED.with_borrow(|m| m.contains(&key)) {
-        c.insert("moved".into(), Tag::Byte(1));
-    }
+    doors_to_nbt(&mut c, key);
     // What its storage blocks hold (`MountedStorageManager`), and its glue, controls and the
     // kinds they turned off.
     if let Some(t) = actors::storage_to_nbt(lv, pos) {
@@ -2494,6 +2511,18 @@ pub(super) fn lift_to_nbt(
     }
     lift_numbers(&mut c, held, target);
     c
+}
+
+/// What the doors of the elevator at `key` go by.
+fn doors_to_nbt(c: &mut Compound, key: (usize, [i32; 3])) {
+    // An elevator that moved since it assembled (`MovementContext.firstMovement` false, saved as
+    // `FirstMovement`): its doors open at floors again after a load.
+    if ELEVATOR_MOVED.with_borrow(|m| m.contains(&key)) {
+        c.insert("moved".into(), Tag::Byte(1));
+    }
+    if let Some(doors) = DOORS.with_borrow(|m| m.get(&key).map(Asked::to_nbt)) {
+        c.insert(DOORS_ASKED.into(), doors);
+    }
 }
 
 /// What rides the pulley, elevator or clock at `pos` besides its storage.
@@ -2593,6 +2622,7 @@ pub(super) fn live_lift(dim: usize, pos: [i32; 3], c: &mut Compound) {
     .flatten();
     if let Some((held, target)) = running {
         lift_numbers(c, &held, target);
+        doors_to_nbt(c, (dim, pos));
     }
     PULLEY_CARRIED.with_borrow(|m| {
         if let Some(carried) = m.get(&(dim, pos)) {
@@ -2764,6 +2794,9 @@ pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
     actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
     if c.contains_key(&"moved".into()) {
         ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));
+    }
+    if let Some(doors) = Asked::from_nbt(c.get(&DOORS_ASKED.into())) {
+        DOORS.with_borrow_mut(|m| m.insert((dim, pos), doors));
     }
     if let Held::Pulley(x) = &mut held {
         x.limit = super::saved_limit(c);
@@ -3360,6 +3393,7 @@ mod tests {
                         with_world(|w| {
                             let e = w.dims[0].lifts.elevators.get_mut(&pulley).unwrap();
                             e.arrived = arrived;
+                            e.prev = if arrived { 0.0 } else { 0.25 };
                         });
                         elevator_doors(&mut s.level(), pulley);
                         let e = with_world(|w| w.dims[0].lifts.elevators[&pulley].clone());
@@ -3381,6 +3415,91 @@ mod tests {
                     assert_eq!(s.level().block_state(front), Some(open));
                     assert_eq!(doors(&mut s, false), [shut, plain]);
                     assert_eq!(s.level().block_state(front), Some(closed));
+                });
+            },
+        );
+    }
+
+    /// #1494: a door moves only as what it is asked changes, over a save too.
+    #[test]
+    fn an_elevators_door_stays_as_a_player_left_it_until_it_leaves() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        const CONTACT: &str =
+            "create:elevator_contact[calling=false,facing=west,powered=false,powering=false]";
+        const SHUT: &str = "create:brass_door[facing=west,half=lower,hinge=left,open=false,powered=false,visible=true]";
+        const AJAR: &str = "create:brass_door[facing=west,half=lower,hinge=left,open=true,powered=false,visible=true]";
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevators_door_stays_as_a_player_left_it_until_it_leaves",
+            || {
+                let states = [(CONTACT, 0), (SHUT, 0), (AJAR, 1)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |_| {});
+                let [shut, ajar] = [SHUT, AJAR].map(|name| super::super::num(s.state(name)));
+                with_test_world(world, || {
+                    let (pulley, contact) = ([15, 80, 0], [16, 70, 0]);
+                    let state = s.state(CONTACT);
+                    assert!(s.level().set_state(contact, state, update_all()));
+                    let column = create_engine::elevator::column_of(contact, Dir::West);
+                    let e = create_engine::elevator::Elevator::new(
+                        80,
+                        [15, 76, 0],
+                        3,
+                        20,
+                        column,
+                        0,
+                        vec![([0; 3], ajar)],
+                    );
+                    with_world(|w| {
+                        let l = &mut w.dims[0].lifts;
+                        l.columns.entry(column).or_default().target = Some(70);
+                        l.elevators.insert(pulley, e);
+                    });
+                    let door = |s: &mut TestServer, arrived, by_hand: Option<u32>| {
+                        with_world(|w| {
+                            let e = w.dims[0].lifts.elevators.get_mut(&pulley).unwrap();
+                            e.arrived = arrived;
+                            e.prev = if arrived { 0.0 } else { 0.25 };
+                            if let Some(id) = by_hand {
+                                e.blocks[0].1 = id;
+                            }
+                        });
+                        elevator_doors(&mut s.level(), pulley);
+                        with_world(|w| w.dims[0].lifts.elevators[&pulley].blocks[0].1).unwrap()
+                    };
+                    assert_eq!(
+                        door(&mut s, true, None),
+                        ajar,
+                        "it stays before it first moved"
+                    );
+                    assert_eq!(door(&mut s, false, None), shut);
+                    assert_eq!(door(&mut s, false, Some(ajar)), ajar, "opened on the way");
+                    assert_eq!(door(&mut s, true, Some(shut)), ajar);
+                    assert_eq!(door(&mut s, true, Some(shut)), shut, "shut at the floor");
+
+                    let saved = {
+                        let e = with_world(|w| w.dims[0].lifts.elevators[&pulley].clone()).unwrap();
+                        lift_to_nbt(&s.level(), pulley, &Held::Elevator(e), Some(70))
+                    };
+                    forget();
+                    with_world(|w| w.dims[0].lifts.elevators.remove(&pulley));
+                    let (_, held, _) = read_saved(&s.level(), &saved).unwrap();
+                    let Held::Elevator(e) = held else {
+                        unreachable!()
+                    };
+                    with_world(|w| w.dims[0].lifts.elevators.insert(pulley, e));
+                    assert_eq!(door(&mut s, true, None), shut, "still so after a save");
+                    assert_eq!(door(&mut s, false, None), shut);
+                    assert_eq!(door(&mut s, true, None), ajar);
+
+                    // Without rotation it stands still between floors.
+                    door(&mut s, false, None);
+                    with_world(|w| {
+                        w.dims[0].lifts.elevators.get_mut(&pulley).unwrap().prev = 0.0;
+                    });
+                    elevator_doors(&mut s.level(), pulley);
+                    let now = with_world(|w| w.dims[0].lifts.elevators[&pulley].blocks[0].1);
+                    assert_eq!(now, Some(ajar), "standing still");
                 });
             },
         );

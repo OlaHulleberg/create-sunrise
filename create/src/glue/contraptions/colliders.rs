@@ -41,9 +41,8 @@ pub const GANTRY: &str = "create:gantry_contraption";
 pub const CARRIAGE: &str = "create:carriage_contraption";
 
 /// The stand-ins' kinds, each with its tracking range in chunks and its update interval
-/// (`AllEntityTypes.contraption`). A gantry's is every tick and not Create's 40: a client too far from
-/// the shaft it started on to draw it stands on it by its entity alone.
-const KINDS: [(&str, i32, i32); 3] = [(STATIONARY, 20, 40), (GANTRY, 10, 1), (CARRIAGE, 15, 3)];
+/// (`AllEntityTypes.contraption`).
+const KINDS: [(&str, i32, i32); 3] = [(STATIONARY, 20, 40), (GANTRY, 10, 40), (CARRIAGE, 15, 3)];
 
 /// Whether an entity type is one of a structure's stand-ins.
 pub(super) fn is_structure(kind: &str) -> bool {
@@ -336,6 +335,13 @@ impl Subsystem for Colliders {
         contacts::register(r);
         super::moving_seats::register(r);
         super::footing::register(r);
+        super::stand_in::register(r);
+    }
+
+    fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
+        for kind in [STATIONARY, GANTRY] {
+            renderers.register(kind.to_owned(), Arc::new(super::stand_in::Renderer));
+        }
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
@@ -436,6 +442,7 @@ impl Subsystem for Colliders {
                 })
                 .collect()
         });
+        super::bearings::tell_away(lv);
         contacts::publish_carriers(lv, sources(dim));
         contacts::server_pass(lv, &placing);
         super::footing::tick(lv, &placing);
@@ -626,7 +633,8 @@ fn place_anchored(lv: &mut ServerLevel<'_>) {
             }
         }
         for (p, m) in &d.pistons {
-            if let Some(f) = facings.get(p) {
+            // `ControlledContraptionEntity.tickContraption`: it stays without its piston's column.
+            if let Some(f) = facings.get(p).copied().or(m.facing) {
                 let pose = Pose::translated(along(m.anchor, f.offset(), f64::from(m.offset)));
                 put(Owner::Anchor(*p, 0), STATIONARY, pose, &m.blocks);
             }
@@ -905,10 +913,46 @@ pub(super) fn placing_for_test(carrier: EntityRef) -> Placing {
 mod tests {
     use super::*;
 
+    /// `ControlledContraptionEntity.tickContraption` leaves a structure whose controller's column
+    /// isn't loaded where it is.
+    #[test]
+    fn a_piston_structure_stays_without_its_pistons_column() {
+        use crate::glue::trains::test_server::{BARREL, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::colliders::tests::a_piston_structure_stays_without_its_pistons_column",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(BARREL, 0)], &[]);
+                with_test_world(world, || {
+                    let state = super::super::num(s.state(BARREL));
+                    let moving = create_engine::world::Moving {
+                        anchor: [1, 70, 0],
+                        blocks: vec![([0, 0, 0], state)],
+                        offset: 40.0,
+                        range: 64,
+                        carried: Default::default(),
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    let piston = [0, 70, 0];
+                    with_world(|w| w.dims[0].pistons.insert(piston, moving));
+                    s.unloaded.insert([0, 0]);
+                    s.structure_stands = true;
+                    Colliders.level_tick(&mut s.level());
+                    let at = pose(0, Owner::Anchor(piston, 0)).map(|p| p.centre);
+                    assert_eq!(at, Some([41.5, 70.5, 0.5]));
+                });
+            },
+        );
+    }
+
     #[test]
     fn clients_hear_of_a_stand_ins_turn_at_its_update_interval_and_of_its_last_one() {
         let turn = |tick: i64| [0.0, tick.min(100) as f32, 0.0, 1.0];
-        for (kind, heard) in [(CARRIAGE, 34), (STATIONARY, 3), (GANTRY, 100)] {
+        for (kind, heard) in [(CARRIAGE, 34), (STATIONARY, 3), (GANTRY, 3)] {
             let (mut told, mut times) = ((turn(0), 0), 0);
             for now in 1..=200 {
                 if turn_due(kind, told, turn(now), now) {

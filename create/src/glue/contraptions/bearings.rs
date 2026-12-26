@@ -1642,6 +1642,41 @@ pub(super) fn show_gantries_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
+/// The pistons' and gantries' stand-ins tell of their structures to those who don't have their
+/// anchors in view.
+pub(super) fn tell_away(lv: &mut ServerLevel<'_>) {
+    use super::stand_in;
+    let dim = lv.dim;
+    let Some((pistons, gantries)) = with_world(|w| {
+        let d = &w.dims[dim];
+        let gantries = d.gantries.iter().map(gantry_anchor);
+        (
+            d.pistons.keys().copied().collect::<Vec<_>>(),
+            gantries.collect::<Vec<_>>(),
+        )
+    }) else {
+        return;
+    };
+    for pos in pistons {
+        if let Some(entity) = colliders::carrier(dim, Owner::Anchor(pos, 0)) {
+            stand_in::sync(lv, pos.into(), entity, |lv| show_piston(lv, pos));
+        }
+    }
+    for anchor in gantries {
+        if let Some(entity) = colliders::carrier(dim, Owner::Gantry(anchor.key)) {
+            stand_in::sync(lv, anchor, entity, |lv| {
+                let g = with_world(|w| {
+                    let mut all = w.dims[lv.dim].gantries.iter();
+                    all.find(|g| g.key() == anchor.key).cloned()
+                });
+                if let Some(g) = g.flatten() {
+                    show_gantry(lv, &g);
+                }
+            });
+        }
+    }
+}
+
 /// A moving gantry to its clients, gliding along the shaft line from its offset at its speed.
 fn show_gantry(lv: &mut ServerLevel<'_>, g: &create_engine::gantry::Moving) {
     let reach = g.reach(
@@ -2209,7 +2244,8 @@ fn show_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(m) = with_world(|w| w.dims[dim].pistons.get(&pos).cloned()).flatten() else {
         return;
     };
-    let Some(facing) = super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing) else {
+    let facing = super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing);
+    let Some(facing) = facing.or(m.facing) else {
         return;
     };
     show_moving_piston(lv, pos, &m, facing);
@@ -2222,7 +2258,8 @@ fn show_moving_piston(
     m: &create_engine::world::Moving,
     facing: Dir,
 ) {
-    let per_tick = if m.carried.stalled || m.waiting {
+    // Nothing moves it without its column.
+    let per_tick = if m.carried.stalled || m.waiting || !lv.is_loaded(pos) {
         0.0
     } else {
         m.step(speed(lv.dim, pos), facing)

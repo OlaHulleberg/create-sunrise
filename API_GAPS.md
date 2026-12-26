@@ -212,6 +212,12 @@ API, and remove it once the API has it and the port uses it.
   20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
   `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
   ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). sunrise-org/sunrise#8327.
+- **A general entity's culling box** (`EntityRenderer.shouldRender`): the client leaves out a general entity whose
+  small box is off screen, so a structure drawn by its stand-in (`structure_told`, when its anchor's chunk isn't there) would
+  vanish as the player looks away from its corner. Create's contraption entity has a box as large as its structure
+  (`AbstractContraptionEntity.setPos`, `ContraptionEntityRenderer.shouldRender`). As long as that
+  chunk is away the port keeps the client's own copy of the stand-in at the camera, where another mod reading its position
+  on the client finds it. The server's isn't touched. sunrise-org/sunrise#8627.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
