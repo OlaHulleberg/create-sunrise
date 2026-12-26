@@ -58,7 +58,7 @@ pub(crate) fn progress(custom: &crate::platform::Compound) -> f32 {
 }
 
 /// `Color.mixColors`: each channel of `a` moved `w` of the way to `b`'s.
-fn mix(a: u32, b: u32, w: f32) -> u32 {
+pub(super) fn mix(a: u32, b: u32, w: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
         ((x + (y - x) * w).round() as u32 & 0xFF) << shift

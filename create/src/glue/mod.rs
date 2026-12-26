@@ -12,6 +12,7 @@ mod commands;
 pub mod contraptions;
 pub mod copycat;
 pub mod cracks;
+pub mod creative;
 mod data_dir;
 pub mod debug_info;
 pub mod decor;

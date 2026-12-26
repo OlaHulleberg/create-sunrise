@@ -59,7 +59,9 @@ pub(in crate::glue) fn provide(
         dim,
     };
     match block {
-        Block::Depot | Block::WeightedEjector => Some(Box::new(DepotItems(at))),
+        Block::Depot | Block::TrackStation | Block::WeightedEjector => {
+            Some(Box::new(DepotItems(at)))
+        }
         Block::Belt => {
             // `BeltBlockEntity.registerCapabilities`: none where the belt cannot transport
             // (`canTransportObjects`: not sideways or vertical).
@@ -193,6 +195,12 @@ fn put(
 struct DepotItems(At);
 
 impl DepotItems {
+    /// `acceptedItems.test`.
+    fn accepts(&self, host: &dyn crate::platform::Host, resource: &ItemResource) -> bool {
+        let id = super::items::id_of(host, resource.as_stack());
+        super::depot::accepts(self.0.dim, self.0.pos, &id)
+    }
+
     /// `insertItem` on an ejector (`DepotBehaviour.insert` with merging): onto an empty one
     /// into the held slot, arriving from above (`handler_motion`); onto a held stack into
     /// `incoming`.
@@ -303,8 +311,9 @@ impl ResourceHandler<ItemResource> for DepotItems {
         .flatten();
         ejector.unwrap_or_else(|| held_limit(&*host, self.0.entity(&*host, self.0.pos), 0))
     }
-    fn is_valid(&self, _host: &mut dyn ServerHost, index: usize, _: &ItemResource) -> bool {
-        index == 0
+    /// `isItemValid`: the main slot, for what the depot takes.
+    fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &ItemResource) -> bool {
+        index == 0 && self.accepts(&*host, resource)
     }
     fn insert_at(
         &self,
@@ -322,6 +331,9 @@ impl ResourceHandler<ItemResource> for DepotItems {
         };
         if with_world(|w| w.dims[self.0.dim].ejectors.contains_key(&self.0.pos)) == Some(true) {
             return self.merge(host, tx, e, resource, amount);
+        }
+        if !self.accepts(&*host, resource) {
+            return Ok(0);
         }
         if !(0..create_engine::depot::SLOTS as u32).all(|i| stacks::is_free(&*host, e, i)) {
             return Ok(0);
@@ -344,8 +356,13 @@ impl ResourceHandler<ItemResource> for DepotItems {
         let e = self.0.entity(&*host, self.0.pos);
         let n = take(host, tx, e, index, resource, amount)?;
         // `extractItem`: a held stack taken whole is no longer held.
-        if n > 0 && index == 0 && read(&*host, e, 0).is_none() {
-            hold_journaled(host, tx, self.0.dim, self.0.pos, None)?;
+        if n > 0 && index == 0 {
+            if read(&*host, e, 0).is_none() {
+                hold_journaled(host, tx, self.0.dim, self.0.pos, None)?;
+            } else if super::depot::is_station(self.0.dim, self.0.pos) {
+                // The game tells of no part taken, and the port has to know what is left.
+                with_world(|w| w.depot_changed(self.0.dim, self.0.pos));
+            }
         }
         Ok(n)
     }
@@ -1258,6 +1275,75 @@ mod depot_tests {
                 assert_eq!(w.dims[0].depot_drops, [(DEPOT, IRON.to_owned(), 2)]);
             });
         });
+    }
+
+    /// `onlyAccepts(AllItems.SCHEDULE::isIn)`.
+    #[test]
+    fn a_station_takes_only_schedules() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::handlers::depot_tests::a_station_takes_only_schedules",
+            || {
+                let (mut s, _) = TestServer::with_create(&[], &["create:schedule", IRON]);
+                with_test_world(world(), || {
+                    let level = s.level().level;
+                    let at = DepotItems(At {
+                        level,
+                        dim: 0,
+                        pos: DEPOT,
+                    });
+                    for station in [false, true] {
+                        if station {
+                            let place = create_engine::network::Place { dim: 0, pos: DEPOT };
+                            with_world(|w| w.railway.stations.insert(place, "Alpha".into()));
+                        }
+                        for (id, taken) in [("create:schedule", true), (IRON, !station)] {
+                            let resource = ItemResource::of(&s.stack(id, 1));
+                            assert_eq!(at.is_valid(&mut s, 0, &resource), taken, "{id}");
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_part_taken_out_of_a_station_is_noticed() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::handlers::depot_tests::a_part_taken_out_of_a_station_is_noticed",
+            || {
+                let (mut s, _) =
+                    TestServer::with_create(&[("create:track_station", 0)], &["create:schedule"]);
+                with_test_world(world(), || {
+                    s.whole_transactions = true;
+                    s.container(DEPOT, "create:track_station", create_engine::depot::SLOTS);
+                    let stack = s.stack("create:schedule", 5);
+                    assert!(super::super::items::set_slot(
+                        &mut s.level(),
+                        DEPOT,
+                        0,
+                        Some(stack)
+                    ));
+                    let level = s.level().level;
+                    let place = create_engine::network::Place { dim: 0, pos: DEPOT };
+                    with_world(|w| w.railway.stations.insert(place, "Alpha".into()));
+                    let at = DepotItems(At {
+                        level,
+                        dim: 0,
+                        pos: DEPOT,
+                    });
+                    told();
+                    let one = ItemResource::of(&s.stack("create:schedule", 1));
+                    let host: &mut dyn ServerHost = &mut s;
+                    let taken = host.transaction(|host, tx| at.extract_at(host, tx, 0, &one, 1));
+                    assert_eq!(taken.ok(), Some(1));
+                    assert_eq!(told(), 1);
+                });
+            },
+        );
     }
 
     #[test]

@@ -469,9 +469,7 @@ pub fn animated(
         | Block::BrassBeltFunnel
         | Block::AndesiteTunnel
         | Block::BrassTunnel => flapping(pos),
-        Block::Depot => {
-            CLIENT.with_borrow(|c| c.sliding.contains(&pos) || c.upright_depots.contains(&pos))
-        }
+        Block::Depot => depot_moves(pos),
         // A turning belt scrolls its texture every frame.
         Block::Belt => CLIENT.with_borrow(|c| {
             speeds_of(entity.nbt())[0] != 0.0
@@ -1640,24 +1638,19 @@ fn upright_copies(
     }
 }
 
-/// `DepotRenderer.renderItemsOf` for one flat item lying in the middle of a block's top, turned
-/// by `angle`.
-pub(in crate::glue) fn draw_resting_item(
+/// The schedules on the station at `pos`, as a depot's stack.
+pub(in crate::glue) fn draw_station(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
-    id: &str,
-    angle: i32,
+    host: &dyn ClientHost,
+    pos: [i32; 3],
 ) {
-    draw.push();
-    draw.translate([0.5, 15.0 / 16.0, 0.5]);
-    draw.rotate_about(UP, angle as f32, [0.0; 3]);
-    for m in depot::stack_poses(1, false, false, &mut depot::JavaRandom::new(0)) {
-        draw.push();
-        pose(draw, m);
-        item(draw, host, id);
-        draw.pop();
-    }
-    draw.pop();
+    let t = draw.partial();
+    draw_depot(draw, host, pos, t, None);
+}
+
+/// Whether the stack on the depot or station at `pos` slides in or faces the camera.
+pub(in crate::glue) fn depot_moves(pos: [i32; 3]) -> bool {
+    CLIENT.with_borrow(|c| c.sliding.contains(&pos) || c.upright_depots.contains(&pos))
 }
 
 /// Draws a depot's stacks as Create's `DepotRenderer` does: the held stack at its offset, turned

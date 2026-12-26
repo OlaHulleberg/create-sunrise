@@ -104,6 +104,14 @@ impl Hooks for Create {
         glue::kinetics::add_blocks(event);
     }
 
+    fn build_creative_mode_tab_contents(
+        &self,
+        host: HostSide,
+        event: &mut crate::platform::BuildCreativeModeTabContentsEvent<'_>,
+    ) {
+        glue::creative::build(host, event);
+    }
+
     fn standalone_models(&self, _cx: &RegistrationContext, event: &mut StandaloneModelsEvent<'_>) {
         let mut models = Vec::new();
         for s in SUBSYSTEMS {

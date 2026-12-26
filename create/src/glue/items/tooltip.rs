@@ -137,6 +137,25 @@ pub(crate) fn cut_colored(
         .collect()
 }
 
+/// `TooltipHelper.holdShift`: "Hold [Shift] for Summary", the key lit while `held`.
+pub(crate) fn hold_shift(host: &dyn ClientHost, held: bool) -> (Text, u32) {
+    hold(host, "holdForDescription", "keyShift", held)
+}
+
+fn hold(host: &dyn ClientHost, key: &str, name: &str, held: bool) -> (Text, u32) {
+    let tr = |k| {
+        let k = format!("create.tooltip.{k}");
+        host.translate(&k).unwrap_or_default()
+    };
+    let text = tr(key);
+    let (before, after) = text.split_once("%1$s").unwrap_or((&text, ""));
+    line(vec![
+        styled(before, "dark_gray"),
+        styled(tr(name), if held { "white" } else { "gray" }),
+        styled(after, "dark_gray"),
+    ])
+}
+
 /// `ItemDescription.create` and `getCurrentLines` for the key held now.
 fn description(host: &dyn ClientHost, key: &str) -> Option<Vec<(Text, u32)>> {
     let tr = |k: String| host.translate(&k);
@@ -168,28 +187,14 @@ fn description(host: &dyn ClientHost, key: &str) -> Option<Vec<(Text, u32)>> {
     }
     let has_description = !on_shift.is_empty();
     let has_controls = !on_ctrl.is_empty();
-    let hold = |k: &str, key_name: &str, held: bool| {
-        let text = tr(format!("create.tooltip.{k}")).unwrap_or_default();
-        let (before, after) = text.split_once("%1$s").unwrap_or((&text, ""));
-        let name = tr(format!("create.tooltip.{key_name}")).unwrap_or_default();
-        line(vec![
-            styled(before, "dark_gray"),
-            styled(name, if held { "white" } else { "gray" }),
-            styled(after, "dark_gray"),
-        ])
-    };
     let modifiers = host.modifiers();
     let (shift, ctrl) = (modifiers.shift(), !modifiers.shift() && modifiers.control());
     let mut out = Vec::new();
     if has_description {
-        out.push(hold(
-            "holdForDescription",
-            "keyShift",
-            shift && has_description,
-        ));
+        out.push(hold_shift(host, shift));
     }
     if has_controls {
-        out.push(hold("holdForControls", "keyCtrl", ctrl && has_controls));
+        out.push(hold(host, "holdForControls", "keyCtrl", ctrl));
     }
     // Shift shows the description (or nothing more without one), Ctrl the controls.
     if shift && has_description {

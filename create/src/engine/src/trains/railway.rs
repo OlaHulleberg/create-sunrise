@@ -47,9 +47,14 @@ pub struct Railway {
     /// The name of the train last taken apart at a station (`lastDisassembledTrainName`),
     /// given to the next one assembled there.
     pub prev_train_names: HashMap<Place, String>,
-    /// The schedule a station holds (`getAutoSchedule`), given to each train arriving there;
-    /// those of stations taken away, for the glue to drop.
+    /// The schedules older versions kept here for stations (`getAutoSchedule`), until each is in
+    /// its station's slot on disk ([`Self::schedule_moved`]).
     pub auto_schedules: HashMap<Place, Schedule>,
+    /// Those of `auto_schedules` that are in their station's slot, and whether a save that may
+    /// still be writing ended since.
+    pub moved_schedules: HashMap<Place, bool>,
+    /// Schedules to drop at a station: one it held as it was taken away, or one its own took the
+    /// place of on a train.
     pub dropped_schedules: Vec<(Place, Schedule)>,
     /// Stations taken away, for the glue to drop their map markers.
     pub removed_stations: Vec<Place>,
@@ -137,7 +142,8 @@ impl Railway {
         self.net.set_point_penalty(pos, None);
         self.assembling.remove(&pos);
         self.prev_train_names.remove(&pos);
-        if let Some(s) = self.auto_schedules.remove(&pos) {
+        let moved = self.moved_schedules.remove(&pos).is_some();
+        if let Some(s) = self.auto_schedules.remove(&pos).filter(|_| !moved) {
             self.dropped_schedules.push((pos, s));
         }
         if self.stations.contains_key(&pos) {
@@ -154,6 +160,37 @@ impl Railway {
         {
             self.dirty = true;
         }
+    }
+
+    /// The schedule an older version kept for the station at `pos` is in its slot now. It stays
+    /// here until the slot is on disk.
+    pub fn schedule_moved(&mut self, pos: Place) {
+        self.moved_schedules.insert(pos, false);
+    }
+
+    /// The station at `pos` was loaded with a slot of its own: what it holds is all it has.
+    pub fn schedule_was_moved(&mut self, pos: Place) {
+        self.moved_schedules.remove(&pos);
+        self.auto_schedules.remove(&pos);
+    }
+
+    /// A world save ended, `flushed` to the disk or maybe still being written: the schedules its
+    /// stations' slots have on disk go from here. Whether any did.
+    pub fn slots_saved(&mut self, flushed: bool) -> bool {
+        let before = self.auto_schedules.len();
+        self.moved_schedules.retain(|pos, saved| {
+            if flushed || std::mem::replace(saved, true) {
+                self.auto_schedules.remove(pos);
+                return false;
+            }
+            true
+        });
+        self.auto_schedules.len() < before
+    }
+
+    /// Whether the schedule kept here for the station at `pos` is still to go into its slot.
+    pub fn schedule_waits(&self, pos: Place) -> bool {
+        self.auto_schedules.contains_key(&pos) && !self.moved_schedules.contains_key(&pos)
     }
 
     /// `Train.invalid`: train `id` goes. The next tick runs even with no train left, so that the

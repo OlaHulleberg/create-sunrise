@@ -2783,7 +2783,7 @@ fn cannon_screen(
                     lines.extend(name.into_iter().map(|line| (line, 0xFFFF_FFFF)));
                     return;
                 }
-                screens::tooltip_cannon(&data, frame.at, lines);
+                screens::tooltip_cannon(host, &data, frame.at, lines);
             }),
     )
 }

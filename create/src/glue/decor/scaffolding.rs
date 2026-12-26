@@ -10,9 +10,12 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::block_of;
 use crate::platform::{
-    BlockFace, CanSurviveEvent, Flow, LevelWriteHost, Registrar, SupportType, TickBlockEvent,
+    BlockFace, CanSurviveEvent, Flow, HostSide, InteractionResult, ItemPart, LevelWriteHost,
+    Registrar, SupportType, Text, TickBlockEvent, UseOnEvent, text::TextStyle,
 };
 use create_engine::Block;
+use create_engine::decor;
+use create_engine::kinetics::Dir;
 
 pub(super) const BLOCKS: [Block; 3] = [
     Block::AndesiteScaffolding,
@@ -23,6 +26,8 @@ pub(super) const BLOCKS: [Block; 3] = [
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in BLOCKS {
         states::block_part(r, block, Scaffolding);
+        let item = r.item_key(&format!("create:{}", block.name()));
+        r.item_part(item, ScaffoldingItem(block));
     }
 }
 
@@ -42,6 +47,46 @@ impl crate::platform::BlockPart for Scaffolding {
         _event: &mut CanSurviveEvent,
     ) -> Option<bool> {
         Some(true)
+    }
+}
+
+struct ScaffoldingItem(Block);
+
+#[crate::platform::sunrise_part]
+impl ItemPart for ScaffoldingItem {
+    /// `MetalScaffoldingBlockItem.updatePlacementContext`: the game places it as the template's,
+    /// and says nothing of a column that ends at the build limit.
+    fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(host) = host else {
+            return None;
+        };
+        let player = crate::glue::player_of(&*host, event.player)?;
+        let dimension = super::player_dimension(&*host, player)?;
+        let lv = ServerLevel::new(host, &dimension)?;
+        let [x, y, z] = event.pos;
+        let same = |y| {
+            lv.block_state([x, y, z])
+                .is_some_and(|s| s.block() == states::key(self.0))
+        };
+        let (lowest, height) = lv.level.height(&*lv.host)?;
+        let top = lowest + height;
+        let too_high = same(y)
+            && decor::scaffolding_too_high(
+                y,
+                top,
+                Dir::from_offset(event.face)?,
+                super::sneaking(&*lv.host, player),
+                event.hit.inside,
+                same,
+            );
+        if too_high {
+            let mut red = TextStyle::default();
+            red.color = Some("red".to_owned());
+            let limit = Text::literal((top - 1).to_string());
+            let line = Text::translate("build.tooHigh", vec![limit]).with_style(red);
+            let _ = player.action_bar(lv.host, line);
+        }
+        None
     }
 }
 

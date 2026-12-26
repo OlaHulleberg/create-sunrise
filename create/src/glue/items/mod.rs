@@ -26,6 +26,7 @@ pub(crate) mod filter_screen;
 pub(crate) mod gadget_gui;
 // The filter slots' helpers, for the subsystems whose blocks hold one.
 pub(crate) mod filters;
+mod legacy;
 mod nugget;
 // The potato cannon: a subsystem of its own (its projectiles' flight and hits).
 pub(crate) mod potato;
@@ -36,7 +37,7 @@ mod sword;
 mod symmetry;
 pub(crate) use symmetry::{obstructed, placing_image};
 mod symmetry_screen;
-mod tooltip;
+pub(crate) mod tooltip;
 mod worldshaper;
 mod worldshaper_screen;
 pub(crate) mod wrench;
@@ -475,6 +476,7 @@ impl Subsystem for Items {
             let key = r.item_key(id);
             r.item_part(key, sequenced::Transitional);
         }
+        legacy::register(r);
     }
 
     /// `SymmetryHandler.onBlockPlaced`.

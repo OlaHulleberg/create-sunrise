@@ -833,7 +833,11 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
         let tells = matches!(
             info_at(lv, above),
             Some((
-                Block::Depot | Block::WeightedEjector | Block::ItemVault | Block::Chute,
+                Block::Depot
+                    | Block::TrackStation
+                    | Block::WeightedEjector
+                    | Block::ItemVault
+                    | Block::Chute,
                 _
             )) | Some((Block::SmartChute, _))
         );

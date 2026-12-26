@@ -313,11 +313,18 @@ fn compile(create: &Path, repo: &Path) {
             Some("ShadowSteelItem" | "RefinedRadianceItem" | "ChromaticCompoundItem")
         ) {
             // `rarity(UNCOMMON)` ingredients; their item entities' floating and light-driven
-            // changes are the native mod's (not yet).
-            let doc = json!({
+            // changes are the native mod's. A compound stacks to 16 (`getMaxStackSize`), and
+            // radiance always glints (`isFoil`).
+            let mut doc = json!({
                 "template": "minecraft:stick",
                 "rarity": "uncommon"
             });
+            if name == "chromatic_compound" {
+                doc["max_stack_size"] = json!(16);
+            }
+            if name == "refined_radiance" {
+                doc["components"] = json!({ "minecraft:enchantment_glint_override": true });
+            }
             write(&decl_dir.join(format!("item/{name}.json")), &pretty(&doc));
             items.push(name.clone());
         } else if name == "experience_nugget" {

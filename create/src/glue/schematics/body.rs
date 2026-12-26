@@ -26,6 +26,11 @@ fn folder(instance: &Path, create: bool) -> io::Result<DataDir> {
     DataDir::open(instance, create)?.subdir(Leaf::new("schematics")?, create)
 }
 
+/// The folder this client's table lists ([`table_files`]), made if it isn't there, for its file manager.
+pub(super) fn table_folder(instance: &Path) -> io::Result<std::path::PathBuf> {
+    folder(instance, true).map(|dir| dir.path().to_owned())
+}
+
 fn file_leaf(file: &str) -> io::Result<Leaf<'_>> {
     existing_leaf(file).and_then(|_| Leaf::new(file))
 }
@@ -531,6 +536,15 @@ mod tests {
         dir.write_new(target.file, b"old").unwrap();
         assert!(matches!(read_bounded(&dir, target.file), Ok(bytes) if bytes == b"old"));
         assert_eq!(dir.regular_files(sch::valid_file).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_folder_the_table_opens_is_the_one_it_lists() {
+        let instance = TempDir::new("create-schematic-folder");
+        assert!(table_files(instance.path()).is_empty());
+        let opened = table_folder(instance.path()).unwrap();
+        std::fs::write(opened.join("house.nbt"), b"house").unwrap();
+        assert_eq!(table_files(instance.path()), ["house.nbt"]);
     }
 
     #[test]
