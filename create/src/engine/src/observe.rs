@@ -410,9 +410,8 @@ impl Switch {
             self.state = true;
         }
         let update = was != self.state;
-        let normed = (self.level - self.min) as f32 / (self.max - self.min) as f32;
         let display = if self.level > 0 {
-            (1.0 + normed * 4.0) as i32
+            (1.0 + self.share() * 4.0) as i32
         } else {
             0
         };
@@ -421,6 +420,18 @@ impl Switch {
             update,
             schedule: update,
         }
+    }
+
+    /// How far the level stands from the min to the max; not a number while they are the same.
+    /// Another mod's range may be all of an int's, which Create's own arithmetic overflows on.
+    fn share(&self) -> f32 {
+        let above_min = |v: i32| (i64::from(v) - i64::from(self.min)) as f32;
+        above_min(self.level) / above_min(self.max)
+    }
+
+    /// `FillLevelDisplaySource.getProgress`: what a display link on the switch shows.
+    pub fn progress(&self) -> f32 {
+        self.share().max(0.0)
     }
 
     /// `updatePowerAfterDelay`: the signal follows `inverted != redstoneState`; whether it
@@ -1148,6 +1159,36 @@ mod tests {
         assert_eq!(s.len(), 1);
         d.column_unloaded(0, 0);
         assert!(d.is_empty());
+    }
+
+    /// `updateCurrentLevel` of a `ThresholdSwitchObservable`: its own value, whatever its range.
+    #[test]
+    fn a_switch_shows_where_a_value_of_its_own_stands() {
+        const MOST: i32 = i32::MAX;
+        for ((min, level, max), held, display, progress) in [
+            ((0, 40, 100), 40, 2, 0.4),
+            ((0, 400, 100), 100, 5, 1.0),
+            ((0, -1, 100), 0, 0, 0.0),
+            ((0, 0, 0), 0, 0, 0.0),
+            ((7, 7, 7), 7, 0, 0.0),
+            ((0, MOST / 2 + 1, MOST), MOST / 2 + 1, 3, 0.5),
+            ((i32::MIN, 1, MOST), 1, 3, 0.5),
+            ((-100, -50, 100), -50, 0, 0.25),
+        ] {
+            let seen = Seen {
+                custom: Some((min, level, max)),
+                ..Seen::default()
+            };
+            let mut s = Switch::default();
+            let u = s.update_level(fill_level(Some("minecraft:dirt"), &seen));
+            assert_eq!(
+                (s.level, u.display, s.progress()),
+                (held, Some(display), progress),
+                "{min} {level} {max}"
+            );
+        }
+        // Nothing to read.
+        assert_eq!(Switch::default().progress(), 0.0);
     }
 
     #[test]

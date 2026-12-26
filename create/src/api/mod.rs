@@ -37,6 +37,7 @@ pub mod schematics;
 pub mod sequenced;
 pub mod settings;
 pub mod spouting;
+pub mod threshold;
 pub mod trains;
 pub mod wrench;
 
