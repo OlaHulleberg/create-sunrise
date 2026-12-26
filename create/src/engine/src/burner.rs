@@ -273,7 +273,6 @@ mod tests {
         assert_eq!(splashed([0, 64, 0], [1, 0, 0])[0], [1, 64, 0]);
     }
 
-    /// `BlazeBurnerMovementBehaviour`: a head at 0 looks north, and a conductor looks ahead.
     #[test]
     fn a_burner_s_sounds_vary_as_create_s() {
         assert_eq!(fuelled(0.0, 0.0).1..fuelled(1.0, 1.0).1, 0.125..0.25);
@@ -287,6 +286,7 @@ mod tests {
         assert_eq!(extinguished(0.5, 0.5).1, 0.5);
     }
 
+    /// `BlazeBurnerMovementBehaviour`: a head at 0 looks north, and a conductor looks ahead.
     #[test]
     fn a_riding_head_looks_ahead_or_at_the_player() {
         let same = |a: f32, b: f32| shortest_angle(a, b).abs() < 1.0e-3;
