@@ -9,6 +9,24 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: schedule conditions that read a train's cargo (branch `feat/api-condition-carriages-2`), in game on Dev `814d486`
+
+`ConditionContext::blocks`, `items` and `fluids` read what the train's carriages carry, for a condition such as "wait until the
+batteries are charged". Played on main `a40f370` with a throwaway addon (not committed): a block that charges as it rides
+(`set_block_data`), a block whose items its mod keeps (`register_mounted_items`, which asks `create::api::trains` for them), and a
+condition that waits for the energy and logs all it reads. A train of two carriages with a villager as its conductor.
+
+- **Single player.** Each tick's energy is read from both carriages (2 more a tick). A chest's 9 coal, a vault's 40 iron, the mod's own 100
+  diamonds and a tank's 2,000 mB are counted, a dispenser's arrows aren't. `create::api::trains` answers the mod's items, and `None` to the
+  condition itself. The train left Beta in the tick the energy reached the 1,500 it waited for, and Alpha at once.
+- **Saved and reopened** in the middle of the wait: it went on from the energy and the ticks it had.
+- **Cost.** One look at the items and fluids took about 30 µs.
+- **Dedicated server, one joined client.** The same reads; a tank left empty isn't listed. Restarted 40 ticks into the wait, the server went on
+  at the next tick with the energy that belongs to it (464 at tick 60), with nobody joined, and the train left at 1,500.
+- **Unit tests** cover another train's cargo, a block with no block entity and one it doesn't carry. Five deliberate breaks each fail one.
+
+Not played: a train across a portal, cargo changed by a portable interface while the condition waits, two clients at once.
+
 ## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
 
 `SeatMovementBehaviour.visitNewPosition`: a seat that moves into a block that occludes, or into a lower slab, puts its rider off on
