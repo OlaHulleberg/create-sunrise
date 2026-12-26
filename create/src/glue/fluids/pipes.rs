@@ -776,6 +776,49 @@ pub(in crate::glue) mod tests {
         assert!(with_world(|w| w.dims[0].boilers.contains_key(&TANK_AT)) == Some(true));
     }
 
+    /// `create::api::boiler::boiler`, as `BoilerData`'s public parts read.
+    #[test]
+    fn any_block_of_a_tank_reads_its_boiler() {
+        use crate::api::boiler::boiler;
+        isolated_assembly(
+            "glue::fluids::pipes::tests::any_block_of_a_tank_reads_its_boiler",
+            || {
+                let (mut s, world) = boiler_rig();
+                with_test_world(world, || {
+                    build_boiler(&mut s);
+                    let at = TANK_AT;
+                    let level = s.level().level;
+                    crate::glue::world::note_level(level, 0);
+                    let b = boiler(level, at).unwrap();
+                    assert_eq!((b.controller, b.size), (at, 1));
+                    assert_eq!((b.engines, b.whistles), (1, 0));
+                    assert!(b.is_active() && !b.is_passive());
+                    assert_eq!((b.level(), b.engine_efficiency()), (0, 0.0));
+                    // A second block on it is of the same tank.
+                    let top = [at[0], at[1] + 1, at[2]];
+                    let tank = s.state(TANK);
+                    assert!(s.level().set_state(top, tank, update_all()));
+                    super::tick_boilers(&mut s.level());
+                    let (low, high) = (boiler(level, at).unwrap(), boiler(level, top).unwrap());
+                    assert_eq!((high.controller, high.size, high.engines), (at, 2, 1));
+                    assert_eq!(low, high);
+                    // Its engine isn't a tank, nor is the air above.
+                    assert_eq!(boiler(level, [at[0], at[1], at[2] + 1]), None);
+                    assert_eq!(boiler(level, [at[0], at[1] + 2, at[2]]), None);
+                    with_world(|w| {
+                        let data = &mut w.dims[0].boilers.get_mut(&at).unwrap().data;
+                        (data.active_heat, data.water_supply) = (3, 25.5);
+                    });
+                    let b = boiler(level, at).unwrap();
+                    assert_eq!((b.active_heat, b.water_supply), (3, 25.5));
+                    // Create's callbacks run inside its world: no answer there, and no panic.
+                    let inside = with_world(|_| boiler(level, at));
+                    assert_eq!(inside, Some(None));
+                });
+            },
+        );
+    }
+
     #[test]
     fn taking_a_lit_heater_cools_both_stock_and_addon_boilers() {
         isolated_assembly(
