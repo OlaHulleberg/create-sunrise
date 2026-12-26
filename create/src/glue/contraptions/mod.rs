@@ -103,6 +103,7 @@ pub(crate) mod addon;
 pub(super) mod bearings;
 pub mod colliders;
 pub mod contacts;
+use crate::glue::config;
 use crate::glue::names::Named as _;
 pub(crate) use bearings::{Exception, LAST_EXCEPTION, exception, set_exception};
 
@@ -390,6 +391,10 @@ impl Subsystem for Contraptions {
                 crate::platform::Tag::Int(i32::from(o)),
             );
         }
+        // One with no range kept is at Create's default. Said outright: put down again it would start
+        // at half of a changed `maxChassisRange`.
+        let default = create_engine::contraption::CHASSIS_RANGE;
+        let range = range.or(create_engine::contraption::is_chassis(b).then_some(default));
         if let Some(r) = range {
             out.insert(CARRIED_RANGE.into(), crate::platform::Tag::Int(r));
         }
@@ -413,13 +418,14 @@ impl Subsystem for Contraptions {
             _ => None,
         };
         let (option, range) = (int(CARRIED_OPTION), int(CARRIED_RANGE));
+        let most = config::rules().max_chassis_range;
         with_world(|w| {
             let d = &mut w.dims[dim];
             if let Some(o) = option {
                 d.scroll_options.insert(pos, o.clamp(0, 255) as u8);
             }
             if let Some(r) = range {
-                d.chassis_range.insert(pos, r.clamp(1, 16));
+                d.chassis_range.insert(pos, r.clamp(1, most));
                 d.chassis_told.push(pos);
             }
         });
@@ -1492,11 +1498,13 @@ impl Landing for Cells<'_, '_> {
             }
             _ => None,
         };
+        let drops = !config::rules().no_drop_when_contraption_replace_blocks;
         let gone = if self.lv.create_block(p).is_none() {
-            self.lv.destroy_block(p, true)
+            self.lv.destroy_block(p, drops)
         } else {
             let old = self.lv.block(p);
-            let gone = crate::glue::kinetics::write_now(self.lv, p, |lv| lv.destroy_block(p, true));
+            let gone =
+                crate::glue::kinetics::write_now(self.lv, p, |lv| lv.destroy_block(p, drops));
             if gone {
                 crate::glue::broken_for_landing(self.lv, p, old);
             }
@@ -1961,7 +1969,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         glued: actors::glued_at(lv.dim, p),
         sticker,
         necessary: movement_checks::necessary(&name, &props, &facts),
-        movable: movement_checks::allowed(class, &props, &facts),
+        movable: movement_checks::allowed(class, &props, &facts, &config::rules()),
         push_only: facts.push_reaction == Some(PushReaction::PushOnly),
         chassis,
         attached: movement_checks::attached(class, &props)

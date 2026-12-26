@@ -172,7 +172,6 @@ impl Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::place::PLACEMENT_ASSIST_RANGE;
     use std::collections::HashMap;
 
     const AT: Pos = [0, 0, 0];
@@ -189,7 +188,7 @@ mod tests {
             Scene {
                 alike: HashMap::new(),
                 solid: Vec::new(),
-                range: PLACEMENT_ASSIST_RANGE,
+                range: 12,
                 cog_fits: true,
             }
         }

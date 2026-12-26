@@ -13,6 +13,7 @@
 //! `ContraptionControlsMovingInteraction`). Actors tick only while their contraption moves: a
 //! stopped contraption has none.
 
+use crate::config::Server;
 use crate::kinetics::Dir;
 
 /// The movement behaviours ported.
@@ -171,9 +172,6 @@ impl RollingMode {
         RollingMode::ALL.into_iter().find(|m| m.name() == v)
     }
 }
-
-/// `CKinetics.rollerFillDepth`'s default.
-pub const ROLLER_FILL_DEPTH: i32 = 12;
 
 /// What a roller finds where it would pave (`tryFill`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,6 +485,10 @@ pub fn throw_boost(motion: [f64; 3]) -> [f64; 3] {
 
 /// What an actor reads of the world.
 pub trait Probe {
+    /// `rollerFillDepth`
+    fn fill_depth(&self) -> i32 {
+        12
+    }
     /// `isRedstoneConductor` of the block at `pos`: entities in such a block are not reached.
     fn conductor(&self, pos: [i32; 3]) -> bool {
         let _ = pos;
@@ -877,7 +879,7 @@ impl Actor {
     }
 
     /// `triggerPaver`: in tunnel mode the visited block alone; filling, layer by layer down to
-    /// `ROLLER_FILL_DEPTH` (the wide fill spreading a diamond of radius `(depth + 1) / 2`) until
+    /// `rollerFillDepth` (the wide fill spreading a diamond of radius `(depth + 1) / 2`) until
     /// one is placed or all are blocked; each place takes an item from the storage. A placed
     /// block holds it 2 ticks (a falling block lets it fill on).
     fn pave(
@@ -896,7 +898,7 @@ impl Actor {
         let mut result = Pave::Pass;
         let mut y = 0;
         while result == Pave::Pass {
-            if y > ROLLER_FILL_DEPTH {
+            if y > probe.fill_depth() {
                 break;
             }
             let mut layer: Vec<[i32; 3]> = Vec::new();
@@ -1349,26 +1351,23 @@ pub struct Reached {
     pub leaves: bool,
 }
 
-/// `kinetics.harvestPartiallyGrown` and `harvesterReplants` (Create's defaults).
-pub const HARVEST_PARTIAL: bool = false;
-pub const REPLANTS: bool = true;
-
 /// `isValidCrop`.
-pub fn valid_crop(r: &Reached) -> bool {
+pub fn valid_crop(r: &Reached, rules: &Server) -> bool {
+    let (partial, replants) = (rules.harvest_partially_grown, rules.harvester_replants);
     if let Plant::Crop { max_age } = r.plant {
         let age = r.age.map_or(0, |a| a.0);
-        if HARVEST_PARTIAL {
-            return age != 0 || !REPLANTS;
+        if partial {
+            return age != 0 || !replants;
         }
         return age == max_age;
     }
     if (r.no_collision || r.plant == Plant::Cocoa)
         && let Some((age, max)) = r.age
     {
-        if r.plant == Plant::SweetBerryBush && age <= 1 && REPLANTS {
+        if r.plant == Plant::SweetBerryBush && age <= 1 && replants {
             return false;
         }
-        return !(age == 0 && REPLANTS || !HARVEST_PARTIAL && max != age);
+        return !(age == 0 && replants || !partial && max != age);
     }
     false
 }
@@ -1407,9 +1406,10 @@ pub enum Cut {
     Gone,
 }
 
-/// `cutCrop` (replanting).
-pub fn cut(r: &Reached) -> Cut {
+/// `cutCrop`, `replants` being `harvesterReplants`.
+pub fn cut(r: &Reached, replants: bool) -> Cut {
     match r.plant {
+        _ if !replants => Cut::Gone,
         Plant::Crop { .. } => Cut::Age(0),
         Plant::SweetBerryBush => Cut::Age(1),
         Plant::SugarCane | Plant::GrowingPlant => Cut::Gone,
@@ -1421,16 +1421,20 @@ pub fn cut(r: &Reached) -> Cut {
 /// What a harvester does at a block (`visitNewPosition`): None when it leaves it; else whether
 /// the block's own item comes out of the drops once (the replanted seed), and the tool and
 /// effect chance it breaks with (shears at .45 for leaves).
-pub fn harvest(r: &Reached, non_harvestable: bool) -> Option<(bool, bool, f32)> {
+pub fn harvest(r: &Reached, non_harvestable: bool, rules: &Server) -> Option<(bool, bool, f32)> {
     if non_harvestable {
         return None;
     }
-    let crop = valid_crop(r);
+    let crop = valid_crop(r, rules);
     if !crop && !valid_other(r) {
         return None;
     }
     let shears = r.leaves;
-    Some((REPLANTS && crop, shears, if shears { 0.45 } else { 1.0 }))
+    Some((
+        rules.harvester_replants && crop,
+        shears,
+        if shears { 0.45 } else { 1.0 },
+    ))
 }
 
 /// A block as the plough's `canBreak` reads it.
@@ -1946,48 +1950,76 @@ mod tests {
             no_collision: true,
             leaves: false,
         };
-        assert_eq!(harvest(&wheat(7), false), Some((true, false, 1.0)));
-        assert_eq!(cut(&wheat(7)), Cut::Age(0));
-        assert_eq!(harvest(&wheat(3), false), None);
-        assert_eq!(harvest(&wheat(7), true), None, "create:non_harvestable");
+        assert_eq!(
+            harvest(&wheat(7), false, &crate::config::Server::default()),
+            Some((true, false, 1.0))
+        );
+        assert_eq!(cut(&wheat(7), true), Cut::Age(0));
+        assert_eq!(
+            harvest(&wheat(3), false, &crate::config::Server::default()),
+            None
+        );
+        assert_eq!(
+            harvest(&wheat(7), true, &crate::config::Server::default()),
+            None,
+            "create:non_harvestable"
+        );
         let berries = |age| Reached {
             plant: Plant::SweetBerryBush,
             age: Some((age, 3)),
             no_collision: true,
             leaves: false,
         };
-        assert_eq!(harvest(&berries(1), false), None);
-        assert_eq!(harvest(&berries(3), false), Some((true, false, 1.0)));
-        assert_eq!(cut(&berries(3)), Cut::Age(1));
+        assert_eq!(
+            harvest(&berries(1), false, &crate::config::Server::default()),
+            None
+        );
+        assert_eq!(
+            harvest(&berries(3), false, &crate::config::Server::default()),
+            Some((true, false, 1.0))
+        );
+        assert_eq!(cut(&berries(3), true), Cut::Age(1));
         let cane = Reached {
             plant: Plant::SugarCane,
             age: Some((0, 15)),
             no_collision: true,
             leaves: false,
         };
-        assert_eq!(harvest(&cane, false), Some((false, false, 1.0)));
-        assert_eq!(cut(&cane), Cut::Gone);
+        assert_eq!(
+            harvest(&cane, false, &crate::config::Server::default()),
+            Some((false, false, 1.0))
+        );
+        assert_eq!(cut(&cane, true), Cut::Gone);
         let leaves = Reached {
             plant: Plant::Other,
             age: None,
             no_collision: false,
             leaves: true,
         };
-        assert_eq!(harvest(&leaves, false), Some((false, true, 0.45)));
+        assert_eq!(
+            harvest(&leaves, false, &crate::config::Server::default()),
+            Some((false, true, 0.45))
+        );
         let grass = Reached {
             plant: Plant::Bush,
             age: None,
             no_collision: true,
             leaves: false,
         };
-        assert_eq!(harvest(&grass, false), Some((false, false, 1.0)));
+        assert_eq!(
+            harvest(&grass, false, &crate::config::Server::default()),
+            Some((false, false, 1.0))
+        );
         let stone = Reached {
             plant: Plant::Other,
             age: None,
             no_collision: false,
             leaves: false,
         };
-        assert_eq!(harvest(&stone, false), None);
+        assert_eq!(
+            harvest(&stone, false, &crate::config::Server::default()),
+            None
+        );
         assert_eq!(planted_by("minecraft:wheat"), Some("minecraft:wheat_seeds"));
     }
 

@@ -8,6 +8,7 @@
 
 use super::colliders::Source;
 use super::contacts;
+use crate::glue::config;
 use crate::glue::trains;
 use crate::platform::text::TextStyle;
 use crate::platform::{
@@ -40,7 +41,8 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     });
     RIDE.set(ride);
     let carriage = matches!(ride, Some((_, _, Source::Carriage(..))));
-    ZOOM.with_borrow_mut(|z| z.tick(on.map(|stand| (stand, carriage))));
+    let zoom = config::client().mounted_zoom_multiplier;
+    ZOOM.with_borrow_mut(|z| z.tick(on.map(|stand| (stand, carriage)), zoom));
 }
 
 fn facing(host: &mut dyn ClientHost, ride: Ride, partial: f32) -> Option<Facing> {
@@ -59,7 +61,8 @@ fn facing(host: &mut dyn ClientHost, ride: Ride, partial: f32) -> Option<Facing>
 
 /// A frame is about to be drawn at `partial` into the frames after the last tick.
 pub(super) fn frame(host: &mut dyn ClientHost, partial: f32) {
-    let Some(ride) = RIDE.get() else {
+    let turning = config::client().rotate_when_seated;
+    let Some(ride) = RIDE.get().filter(|_| turning) else {
         return VIEW.with_borrow_mut(SeatedView::left);
     };
     if vehicle(&*host) != Some(ride.0) {

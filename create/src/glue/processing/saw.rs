@@ -589,10 +589,7 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
             return true;
         }
         let list: Vec<&Recipe> = r
-            .cutting
-            .matching(item)
-            .into_iter()
-            .map(|i| r.cutting.get(i))
+            .cuts(item)
             .filter(|x| passes(host, filter.as_ref(), x))
             .collect();
         let recipe = list.get(saw.index).copied();
@@ -715,10 +712,7 @@ fn cuts(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &Stack) -> Vec<Recipe> {
                 time: step.time,
             }];
         }
-        r.cutting
-            .matching(item)
-            .into_iter()
-            .map(|i| r.cutting.get(i))
+        r.cuts(item)
             .filter(|x| passes(host, filter.as_ref(), x))
             .cloned()
             .collect()

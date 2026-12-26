@@ -10,6 +10,7 @@ use super::super::states;
 use super::addon_filters;
 use super::addon_settings;
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::stock::gauge_client as gauge;
 use crate::platform::{
@@ -360,14 +361,17 @@ pub(super) fn interaction_key(
     Flow::Cancel
 }
 
-/// The linear chassis' range board.
-const CHASSIS: Board = board::chassis("Range of Sticky Sides", 16);
-/// The radial chassis' radius board.
-const RADIAL_CHASSIS: Board = board::chassis("Radius when Sticky", 16);
+/// The titles of the linear chassis' range board and of the radial chassis' radius board.
+const CHASSIS: &str = "Range of Sticky Sides";
+const RADIAL_CHASSIS: &str = "Radius when Sticky";
+
+fn is_chassis(b: Board) -> bool {
+    b.title == CHASSIS || b.title == RADIAL_CHASSIS
+}
 
 /// A board's pick for the block's setting `v` (`getValueSettings`): a motor's speed, an option.
 fn board_pick(b: Board, v: i32) -> Settings {
-    if b == CHASSIS || b == RADIAL_CHASSIS {
+    if is_chassis(b) {
         board::chassis_settings(v)
     } else if b.icons || b == board::EJECTOR || b == board::TABLE_CLOTH {
         Settings { row: 0, value: v }
@@ -429,6 +433,7 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
     let (block, facing) =
         super::super::client_table(host, |t| t.get(state).map(|(b, i)| (b, i.facing))).flatten()?;
     let seen = seen(pos);
+    let chassis = |title| board::chassis(title, config::told().max_chassis_range);
     let (b, names) = match block {
         B::CreativeMotor => (board::MOTOR, &[][..]),
         B::RotationSpeedController => (board::CONTROLLER, &[][..]),
@@ -437,8 +442,8 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
         B::WeightedEjector => (board::EJECTOR, &[][..]),
         // `ChassisScrollValueBehaviour.createBoard` (`contraptions.chassis.range`, a radial
         // chassis' `radius`), ranges 1 to `maxChassisRange`.
-        B::LinearChassis | B::SecondaryLinearChassis => (CHASSIS, &[][..]),
-        B::RadialChassis => (RADIAL_CHASSIS, &[][..]),
+        B::LinearChassis | B::SecondaryLinearChassis => (chassis(CHASSIS), &[][..]),
+        B::RadialChassis => (chassis(RADIAL_CHASSIS), &[][..]),
         b if crate::glue::stock::shop::is_cloth(b) => (board::TABLE_CLOTH, &[][..]),
         // `FilteringBehaviour.createBoard`, up to the filter's stack size.
         B::BrassFunnel | B::BrassBeltFunnel | B::SmartChute => {
@@ -677,7 +682,7 @@ pub(crate) fn is_open() -> bool {
 fn tell_hovered(host: &dyn ClientHost) {
     let hovered = BOARD.with_borrow_mut(|b| {
         let open = b.as_mut()?;
-        let chassis = open.board == CHASSIS || open.board == RADIAL_CHASSIS;
+        let chassis = is_chassis(open.board);
         if !chassis || !(open.known || open.moved) || open.hovered == Some(open.pick) {
             return None;
         }
@@ -815,7 +820,7 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
                 .to_owned()
         } else if b == board::EJECTOR {
             board::ejector_text(s)
-        } else if b == CHASSIS || b == RADIAL_CHASSIS {
+        } else if is_chassis(b) {
             board::chassis_text(s)
         } else if b == board::FACTORY {
             board::factory_text(s)

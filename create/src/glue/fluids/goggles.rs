@@ -4,6 +4,7 @@
 //! `BOILER`).
 
 use super::{BOILER, TANK, tank_in};
+use crate::glue::config;
 use crate::glue::lang::Shown;
 use crate::platform::{ClientHost, Compound, Tag};
 use create_engine::Block;
@@ -92,13 +93,16 @@ pub(super) fn tooltip(
             let Some((c, m)) = tank_controller(host, pos) else {
                 return;
             };
-            if let Some(b) = boiler_at(host, c).and_then(|b| b.tooltip(m.blocks(), &Shown(host))) {
+            let rules = config::told();
+            if let Some(b) =
+                boiler_at(host, c).and_then(|b| b.tooltip(m.blocks(), &rules.stress, &Shown(host)))
+            {
                 lines.extend(b);
                 return;
             }
             lines.extend(create_engine::tank::tooltip(
                 m.tank,
-                m.capacity(),
+                m.capacity(create_engine::tank::block_capacity(&rules)),
                 &Shown(host),
             ));
         }
@@ -165,7 +169,13 @@ fn engine_lines(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Vec<Vec<(String,
             .unwrap_or_default(),
         ..Default::default()
     };
-    let part = create_engine::parts::parts(Block::PoweredShaft, &shaft_info, &settings);
+    let rules = config::told();
+    if rules.disable_stress {
+        return None;
+    }
+    let stress = &rules.stress;
+    let part =
+        create_engine::parts::parts_with(Block::PoweredShaft, &shaft_info, &settings, stress);
     let capacity = part.map_or(0.0, |p| p.capacity);
     let (speed, _) = super::super::kinetics::shown_theory(host, level, shaft);
     let generated = data

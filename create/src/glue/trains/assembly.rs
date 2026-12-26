@@ -10,6 +10,7 @@ use super::super::world::with_world;
 use super::changes::{self, Landing};
 use super::railway::{railway_ready, send_train_clear, send_trains};
 use super::structure::{found_carrying, turned_state};
+use crate::glue::config;
 use crate::glue::contraptions::{Exception, exception};
 use crate::glue::logistics::{self, items};
 use crate::glue::names::Named as _;
@@ -25,8 +26,7 @@ use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 use create_engine::track::TrackShape;
 use create_engine::trains::{
-    AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Status, Structure,
-    Train, TrainOnTrack, layout_spaced,
+    AssemblyError, BogeySize, Layout, Status, Structure, Train, TrainOnTrack, layout_spaced,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -553,7 +553,8 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
     let (target, shape, _) = station_track(dim, pos)?;
     let mut run = Vec::new();
     let mut bogeys = Vec::new();
-    for i in 0..MAX_ASSEMBLY_LENGTH - 1 {
+    let rules = config::rules();
+    for i in 0..rules.max_assembly_length - 1 {
         let p = [
             target[0] + direction[0] * (i + 1),
             target[1],
@@ -565,7 +566,7 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
             break;
         }
         run.push(p);
-        if bogeys.len() < MAX_BOGEY_COUNT
+        if bogeys.len() < rules.max_bogey_count as usize
             && let Some(kind) = bogey_at(lv, p)
         {
             bogeys.push(Bogey {

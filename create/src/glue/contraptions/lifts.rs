@@ -28,6 +28,7 @@ use super::{
     Names, actors, add, clicker, create_info, dir_name, draw, found, in_click_level, state_of_text,
     state_with, take_blocks,
 };
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
@@ -200,7 +201,10 @@ fn rope_waterlogged(
 /// How much of its own rope and magnet hangs under the pulley at `pos` (`assemble`'s scan,
 /// [`create_engine::pulley::rope_length`]): another pulley's ends it.
 fn rope_length(lv: &ServerLevel<'_>, pos: [i32; 3], parts: &super::ropes::Parts) -> i32 {
-    create_engine::pulley::rope_length(|i| rope_waterlogged(lv, below(pos, i), parts).is_some())
+    let most = config::rules().max_rope_length;
+    create_engine::pulley::rope_length(most, |i| {
+        rope_waterlogged(lv, below(pos, i), parts).is_some()
+    })
 }
 
 /// How much of its own rope and magnet hangs under the still rope pulley at `pos` (none where
@@ -755,6 +759,7 @@ pub(super) fn clock_hands_set(lv: &mut ServerLevel<'_>, pos: [i32; 3], index: u8
 fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) {
     let dim = lv.dim;
     let mut hands = match create_engine::clock::gather_loaded(
+        &config::rules(),
         pos,
         facing,
         |p| super::reach(lv, p),
@@ -992,7 +997,8 @@ fn gather_under(
 ) -> Result<Vec<([i32; 3], u32)>, create_engine::contraption::Refused> {
     let brittle = super::brittle_at(lv, anchor);
     let reach = |p| super::reach(lv, p);
-    create_engine::pulley::gather_loaded(anchor, offset, brittle, reach, |p| found(lv, p))
+    let rules = config::rules();
+    create_engine::pulley::gather_loaded(&rules, anchor, offset, brittle, reach, |p| found(lv, p))
 }
 
 /// `PulleyBlockEntity.assemble`: the rope and magnet under the pulley set its offset; the
@@ -1008,7 +1014,8 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     };
     let offset = rope_length(lv, pos, &parts);
-    let range = pulley::extension_range(pos[1], lv.build_range().0);
+    let most = config::rules().max_rope_length;
+    let range = pulley::extension_range(most, pos[1], lv.build_range().0);
     if (offset >= range && rpm > 0.0) || (offset <= 0 && rpm < 0.0) {
         return;
     }
@@ -1838,7 +1845,7 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// contacts become elevator contacts (`gatherAll`) and it is called to the floor it is at.
 fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     use create_engine::elevator::{self, Elevator};
-    use create_engine::pulley::{self, MAX_ROPE_LENGTH};
+    use create_engine::pulley;
     let dim = lv.dim;
     if !matches!(create_info(lv.block(pos)), Some((Block::ElevatorPulley, _))) {
         return;
@@ -1851,7 +1858,9 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     super::set_exception(lv, pos, None);
     let mut i = 1;
     let free = |p| lv.replaceable(p) || !lv.blocked(p);
-    while i <= MAX_ROPE_LENGTH && free(below(pos, i)) {
+    let rope = config::rules().max_rope_length;
+    let lowest = pulley::extension_range(rope, pos[1], lv.build_range().0) + 1;
+    while i <= rope.min(lowest) && free(below(pos, i)) {
         i += 1;
     }
     let offset = i - 1;
@@ -1938,8 +1947,10 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     crate::glue::advancements::assembled(lv, pos, &blocks);
     let (min_y, height) = lv.build_range();
-    let range = pulley::extension_range(pos[1], min_y);
-    let e = Elevator::new(pos[1], anchor, offset, range, column, contact_y, blocks);
+    let range = pulley::extension_range(rope, pos[1], min_y);
+    let e = Elevator::new(
+        pos[1], anchor, offset, range, column, contact_y, blocks, rope,
+    );
     let target = e.floor_now(pos[1]);
     // `ElevatorColumn.gatherAll`: redstone contacts in the column facing it join it.
     for y in min_y..min_y.saturating_add(height) {
@@ -2668,11 +2679,13 @@ fn saved_blocks(
     )
 }
 
+/// The tallest level's height: no rope of a save is longer, whatever `maxRopeLength` was.
+const LONGEST_ROPE: i32 = 4096;
+
 /// One structure `chunk_save` wrote, read without publishing anything: its position, what it
 /// holds and its column's floor call. None for an entry that is damaged (a missing or ragged
 /// array, a direction or hand arrangement that is none, a rope range out of bounds).
 fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved> {
-    use create_engine::pulley::MAX_ROPE_LENGTH;
     let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
         return None;
     };
@@ -2691,7 +2704,7 @@ fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved>
     let pos = [x, y, z];
     let at = |i: usize| n.get(i).copied();
     let f = crate::glue::f32_from_int_bits;
-    let ropes = |i: usize| Some(at(i)?.clamp(0, MAX_ROPE_LENGTH));
+    let ropes = |i: usize| Some(at(i)?.clamp(0, LONGEST_ROPE));
     let mut call = None;
     let held = match kind {
         0 => Held::Clock(create_engine::lifts::RunningClock {
@@ -3321,6 +3334,7 @@ mod tests {
                         column,
                         0,
                         vec![([0; 3], 1)],
+                        384,
                     );
                     with_world(|w| w.dims[0].lifts.elevators.insert(pulley, e));
                     persist::clear();
@@ -3382,6 +3396,7 @@ mod tests {
                         column,
                         0,
                         blocks,
+                        384,
                     );
                     e.arrived = true;
                     with_world(|w| {
@@ -3449,6 +3464,7 @@ mod tests {
                         column,
                         0,
                         vec![([0; 3], ajar)],
+                        384,
                     );
                     with_world(|w| {
                         let l = &mut w.dims[0].lifts;
@@ -3534,6 +3550,7 @@ mod tests {
                         column,
                         0,
                         vec![([0; 3], super::super::num(stone))],
+                        384,
                     );
                     with_world(|w| w.dims[0].lifts.elevators.insert(pulley, e));
                     elevator_clicked(&mut s.level(), pulley);

@@ -49,6 +49,7 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
 use super::{nearby, net, persist, stock};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
@@ -136,7 +137,11 @@ pub fn with<R>(dim: usize, f: impl FnOnce(&mut Pk) -> R) -> R {
     PACKAGES.with_borrow_mut(|p| {
         let levels = p.get_or_insert_with(Vec::new);
         if levels.len() <= dim {
-            levels.resize_with(dim + 1, Pk::default);
+            levels.resize_with(dim + 1, || {
+                let mut pk = Pk::default();
+                pk.chains.capacity = config::rules().chain_conveyor_capacity;
+                pk
+            });
         }
         f(&mut levels[dim])
     })
@@ -1166,7 +1171,10 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         }
     }
     let mut out = Vec::new();
-    with(dim, |pk| pk.tick(&mut out));
+    with(dim, |pk| {
+        pk.chains.capacity = config::rules().chain_conveyor_capacity;
+        pk.tick(&mut out)
+    });
     for o in out {
         match o {
             Out::Recheck(pos) => {
@@ -1492,7 +1500,10 @@ fn slots_of<'a, K>(
                     key: key(s),
                     count: s.count(),
                     max: body::stack_limit(&*lv.host, s),
-                    bulky: !create_engine::toolbox::fits_inside_container_items(&id),
+                    bulky: !create_engine::toolbox::fits_inside_container_items(
+                        &id,
+                        &config::rules(),
+                    ),
                     package: package::is_package(&id),
                 }
             })
@@ -2544,9 +2555,11 @@ fn chain_connected(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
             conveyor.map_or_else(Vec::new, |c| c.connections.clone())
         })
     });
+    let rules = config::rules();
     let full = with(dim, |pk| {
         let conveyor = pk.chains.conveyors.get(&first);
-        conveyor.is_some_and(|c| c.connections.len() >= chain::MAX_CONNECTIONS)
+        conveyor
+            .is_some_and(|c| c.connections.len() >= rules.max_chain_conveyor_connections as usize)
     });
     let held = chain_preview::chains_of(&*lv.host, player);
     let join = create_engine::chain_preview::joining(
@@ -2554,6 +2567,7 @@ fn chain_connected(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         connections.as_deref(),
         stands(&lv, first) && !full,
         held,
+        &rules,
     );
     if join.refused.is_some() {
         return;
@@ -2570,7 +2584,9 @@ fn chain_connected(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     }
 }
 
-const MAX_CHAIN_LENGTH: f64 = chain::MAX_LENGTH;
+pub(super) fn max_chain_length() -> f64 {
+    f64::from(config::rules().max_chain_conveyor_length)
+}
 
 /// `ChainConveyorConnectionHandler`'s connection (the chain item's, after its checks; the
 /// command's, with none) or its removal.
@@ -2624,9 +2640,9 @@ fn chain_message(
     let ints = data.first_chunk::<24>()?;
     let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
     let (pos, k) = ([v(0), v(1), v(2)], [v(3), v(4), v(5)]);
-    let dimension = net::configurable(host, player, pos, MAX_CHAIN_LENGTH + 16.0)?;
+    let dimension = net::configurable(host, player, pos, max_chain_length() + 16.0)?;
     let length: f64 = k.iter().map(|&d| f64::from(d).powi(2)).sum();
-    (length < (MAX_CHAIN_LENGTH + 1.0).powi(2)).then_some((dimension, pos, k))
+    (length < (max_chain_length() + 1.0).powi(2)).then_some((dimension, pos, k))
 }
 
 /// `ChainConveyorConnectionPacket` with `connect` false: a chain taken off with a wrench, its
@@ -3336,7 +3352,7 @@ pub(crate) fn printed_chains(saved: &Tag, turn: create_engine::printed::Turn) ->
         Some(Tag::Compound(c)) => ints(c.get(&CONNECTIONS.into())),
         _ => Vec::new(),
     };
-    let kept = chain::printed(connections.as_chunks::<3>().0).into_iter();
+    let kept = chain::printed(connections.as_chunks::<3>().0, &config::rules()).into_iter();
     let kept = kept.flat_map(|c| turn.offset(c)).collect();
     Tag::List(vec![Tag::compound([(CONNECTIONS, Tag::IntArray(kept))])])
 }

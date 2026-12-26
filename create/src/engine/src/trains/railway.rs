@@ -1,13 +1,15 @@
 //! The railway (`GlobalRailwayManager`): the track, stations and signals the world has, the graph built
 //! from them, its trains and the tick that runs them.
 
+use super::assembly::AssemblyLength;
 use super::collision::Crash;
 use super::motion::Event;
 use super::navigation::Nav;
 use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
 use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
-use super::train::{Run, TrainOnTrack};
+use super::train::{Pace, Run, TrainOnTrack};
+use crate::config::Server;
 use crate::network::{Network, Place, SignalType, dot};
 use crate::schedule::{Inputs, Known, KnownStation, Order, Schedule, station_matches};
 use crate::track::TrackShape;
@@ -23,6 +25,9 @@ pub const DEFAULT_STATION_NAME: &str = "Track Station";
 /// change).
 #[derive(Debug, Default)]
 pub struct Railway {
+    /// The server's settings, given to each train as they tick.
+    pub pace: Pace,
+    pub(super) assembly_length: AssemblyLength,
     pub tracks: HashMap<Place, TrackShape>,
     /// Each portal track and the track in the other level it is bound to (the block entity's
     /// `boundLocation`).
@@ -105,6 +110,11 @@ pub struct Railway {
 }
 
 impl Railway {
+    pub fn configure(&mut self, rules: &Server) {
+        self.pace = rules.into();
+        self.assembly_length = AssemblyLength(rules.max_assembly_length);
+    }
+
     pub fn set_track(&mut self, pos: Place, shape: TrackShape) {
         if self.tracks.insert(pos, shape) != Some(shape) {
             self.dirty = true;
@@ -548,6 +558,9 @@ impl Railway {
                     }
                 }
             }
+        }
+        for t in &mut self.trains {
+            t.train.pace = self.pace;
         }
         self.occupancy.fill(&self.net, &self.trains);
         let turns = self.turns();

@@ -5,6 +5,7 @@
 use super::super::kinetics::{self, axis_vector, dir_name, speeds_of};
 use super::super::states;
 use super::{HOSE, saved, shown_tank};
+use crate::glue::config;
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
     ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
@@ -352,7 +353,7 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
         event.pos,
         (m.width, m.height),
         forced,
-        create_engine::tank::fill_state(&m),
+        create_engine::tank::fill_state(&m, create_engine::tank::block_capacity(&config::told())),
         event.draw.animation_time(),
     );
     if draw_tank_fluid(&mut *event.draw, &m, level) && settled {

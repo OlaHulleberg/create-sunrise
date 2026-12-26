@@ -45,6 +45,7 @@ use super::subsystem::Subsystem;
 use super::world::with_world;
 use super::{nearby, net};
 use crate::glue::addon_calls::{Id, Role};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
@@ -1599,7 +1600,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             let speed = with_world(|w| w.speed(dim, controller))
                 .flatten()
                 .unwrap_or(0.0);
-            if speed.abs() < create_engine::gauge::MEDIUM_SPEED {
+            if speed.abs() < config::rules().medium_speed {
                 return;
             }
             // A board shows plain text (`FlapDisplaySection.refresh`: `getString()`).
@@ -2333,7 +2334,7 @@ fn predict_board(
     })?;
     host.block_entity(level, controller)?;
     let running = super::kinetics::shown_speeds(&*host, level, controller)[0].abs()
-        >= create_engine::gauge::MEDIUM_SPEED;
+        >= config::told().medium_speed;
     let named = click.stack.is_some_and(|s| {
         filters::plain_name(filters::component(&*host, s, "minecraft:custom_name")).is_some()
     });
@@ -2377,7 +2378,7 @@ pub(super) fn use_board(
     .flatten()?;
     let running = with_world(|w| w.speed(dim, controller))
         .flatten()
-        .is_some_and(|s| s.abs() >= create_engine::gauge::MEDIUM_SPEED);
+        .is_some_and(|s| s.abs() >= config::rules().medium_speed);
     let stack = click.stack;
     let item = stack.map(|s| s.item().name(&*lv.host));
     let named = stack.is_some_and(|s| {

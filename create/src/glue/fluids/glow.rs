@@ -1,6 +1,7 @@
 //! The light of what a tank holds, through its windows (`FluidTankBlock.getLightEmission`): each of
 //! its blocks keeps its own (`FluidTankBlockEntity.setLuminosity`), which both sides read.
 
+use crate::glue::config;
 use crate::glue::server::ServerLevel;
 use crate::platform::{Compound, Host, HostFluidStates as _, LightEmissionEvent, Tag};
 use create_engine::tank::{self, Fluid, Multi};
@@ -30,8 +31,9 @@ pub(super) fn update(lv: &mut ServerLevel<'_>, controller: [i32; 3], m: &Multi, 
     if light == 0 && !formed && shown(lv, controller) == 0 {
         return;
     }
+    let a_block = tank::block_capacity(&config::rules());
     for y in 0..i32::from(m.height) {
-        let want = tank::luminosity(m, light, y as u8);
+        let want = tank::luminosity(m, a_block, light, y as u8);
         if !formed && shown(lv, at(0, y, 0)) == want {
             continue;
         }

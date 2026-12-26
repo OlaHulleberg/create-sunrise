@@ -5,6 +5,7 @@
 
 use super::super::states;
 use super::railway::{Changed, decode_state_names};
+use crate::glue::config;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
@@ -216,7 +217,13 @@ impl ClientTrain {
     /// its own wheel spacing.
     fn course(&self, bogeys: &[Option<Pose>]) -> Option<Course> {
         let spacings: Vec<f64> = self.kinds.iter().map(|k| k.spacing).collect();
-        Course::spaced(self.way.as_ref()?, self.heading, bogeys, &spacings)
+        Course::spaced(
+            self.way.as_ref()?,
+            self.heading,
+            bogeys,
+            &spacings,
+            (&*config::told()).into(),
+        )
     }
 
     /// Told of the track ahead, the train goes on along it from where it is.

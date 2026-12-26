@@ -2,14 +2,23 @@
 //! `CarriageContraption.assemble`).
 
 use super::carriage::{Bogey, CarriageShape, WHEEL_SPACING};
-use super::train::Train;
+use super::train::{Pace, Train};
 use crate::bezier::Vec3;
+use crate::config::Server;
 use crate::network::Network;
 
-/// `maxAssemblyLength` and `maxBogeyCount`.
-pub const MAX_ASSEMBLY_LENGTH: i32 = 128;
+/// The highest `maxBogeyCount` can be set to.
+pub const MOST_BOGEYS: usize = 200;
 
-pub const MAX_BOGEY_COUNT: usize = 20;
+/// `maxAssemblyLength`: how long a station's track may be, and how far off a train looks for others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AssemblyLength(pub i32);
+
+impl Default for AssemblyLength {
+    fn default() -> AssemblyLength {
+        AssemblyLength(Server::default().max_assembly_length)
+    }
+}
 
 /// Why a station can't assemble a train (`AssemblyException`), by Create's message key
 /// (`create.train_assembly.<key>`) and its arguments.
@@ -197,6 +206,7 @@ impl Train {
             points.push(net.locate(dim, at, back)?);
         }
         let mut t = Train {
+            pace: Pace::default(),
             points,
             bogeys: bogeys.to_vec(),
             carriages: layout.carriages.clone(),

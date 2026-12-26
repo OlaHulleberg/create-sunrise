@@ -19,8 +19,6 @@ use std::rc::Rc;
 
 /// `BigItemStack.INF`: a creative crate's count.
 pub const INF: i32 = 1_000_000_000;
-/// `CLogistics.factoryGaugeTimer`'s default: ticks between a gauge's requests.
-pub const GAUGE_INTERVAL: u32 = 100;
 /// `TickBasedCache` lifetimes of `LogisticsManager.SUMMARIES` and `ACCURATE_SUMMARIES`.
 pub const SUMMARY_TICKS: u64 = 20;
 pub const ACCURATE_TICKS: u64 = 1;

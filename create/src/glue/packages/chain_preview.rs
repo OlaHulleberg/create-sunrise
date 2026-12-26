@@ -2,7 +2,8 @@
 //! the first one clicked, shows each tick what a click on the second would do, with why not or
 //! what it costs, and asks the server for the join, which looks again.
 
-use super::{CHAINS, chain, net};
+use super::{CHAINS, net};
+use crate::glue::config;
 use crate::glue::items::{self, creative, sneaking};
 use crate::glue::names::Named as _;
 use crate::glue::outline::{Shown, Thick, thick_lines};
@@ -96,6 +97,7 @@ fn join(host: &dyn ClientHost, player: PlayerRef, first: Pos, pos: Pos) -> Joini
         connections(host, pos).as_deref(),
         is_conveyor(host, first),
         chains_of(host, player),
+        &config::told(),
     )
 }
 
@@ -109,7 +111,8 @@ fn send(host: &mut dyn ClientHost, pos: Pos, to: Pos) {
 
 /// `onItemUsedOnBlock` on the client: a conveyor clicked with chains by a player who may build.
 pub(super) fn clicked(host: &mut dyn ClientHost, player: PlayerRef, pos: Pos) {
-    let full = connections(host, pos).is_some_and(|c| c.len() >= chain::MAX_CONNECTIONS);
+    let full = connections(host, pos)
+        .is_some_and(|c| c.len() >= config::told().max_chain_conveyor_connections as usize);
     if full {
         let key = "create.chain_conveyor.cannot_add_more_connections";
         say(host, key, Some("red"));

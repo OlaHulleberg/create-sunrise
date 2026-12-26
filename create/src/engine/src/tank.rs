@@ -4,6 +4,7 @@
 //! buckets in and out for creative players (Create 6 leaves survival to spouts and drains), drawn
 //! as a box of the fluid at its level over the whole tank.
 
+use crate::config::Server;
 use crate::language::Language;
 use crate::potion::Contents;
 use std::collections::hash_map::Entry;
@@ -629,12 +630,20 @@ impl Codes {
 }
 /// `FluidType.BUCKET_VOLUME`.
 pub const BUCKET: u32 = 1000;
-/// `getCapacityMultiplier`: 8 buckets a block (`fluidTankCapacity`).
-pub const CAPACITY: u32 = 8 * BUCKET;
 /// `FluidTankBlockEntity.MAX_SIZE`: the widest tank.
 pub const MAX_WIDTH: i32 = 3;
-/// `getMaxHeight` (`fluidTankMaxHeight`): the tallest tank.
-pub const MAX_HEIGHT: i32 = 32;
+/// The tallest tank there is, whatever `fluidTankMaxHeight` says.
+pub const MAX_HEIGHT: i32 = u8::MAX as i32;
+
+/// `getCapacityMultiplier`: what a block of a tank holds, `fluidTankCapacity` buckets.
+pub fn block_capacity(rules: &Server) -> u32 {
+    (rules.fluid_tank_capacity as u32).saturating_mul(BUCKET)
+}
+
+/// `getMaxHeight`: how tall a tank forms.
+pub fn max_height(rules: &Server) -> i32 {
+    rules.fluid_tank_max_height.min(MAX_HEIGHT)
+}
 
 /// A tank's contents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -770,8 +779,9 @@ impl Multi {
     pub fn blocks(&self) -> i32 {
         i32::from(self.width) * i32::from(self.width) * i32::from(self.height)
     }
-    pub fn capacity(&self) -> u32 {
-        self.blocks() as u32 * CAPACITY
+    /// `a_block` is [`block_capacity`].
+    pub fn capacity(&self, a_block: u32) -> u32 {
+        (self.blocks() as u32).saturating_mul(a_block)
     }
 }
 
@@ -782,11 +792,12 @@ impl Multi {
 /// up to one cell's capacity per survivor, controller first, and discard the excess. A
 /// blocked controller never receives its mounted storage (`Contraption.addBlocksToWorld`).
 pub fn restore_mounted(
+    a_block: u32,
     tank: Multi,
     controller: [i32; 3],
     cells: Vec<[i32; 3]>,
 ) -> Vec<([i32; 3], Option<Multi>)> {
-    restore_mounted_with_remainder(tank, controller, cells).parts
+    restore_mounted_with_remainder(a_block, tank, controller, cells).parts
 }
 
 /// The restored cells of a carried tank and the fluid not assigned to them.
@@ -797,6 +808,7 @@ pub struct MountedSplit {
 
 /// As [`restore_mounted`], but also returns the fluid not assigned to the restored cells.
 pub fn restore_mounted_with_remainder(
+    a_block: u32,
     tank: Multi,
     controller: [i32; 3],
     cells: Vec<[i32; 3]>,
@@ -829,20 +841,21 @@ pub fn restore_mounted_with_remainder(
         };
     }
     let mut remaining = tank.tank;
-    let parts = split_cells(&mut remaining, tank.window, cells)
+    let parts = split_cells(a_block, &mut remaining, tank.window, cells)
         .map(|(pos, part)| (pos, Some(part)))
         .collect();
     MountedSplit { parts, remaining }
 }
 
 fn split_cells<'a>(
+    a_block: u32,
     remaining: &'a mut Tank,
     window: bool,
     cells: impl IntoIterator<Item = [i32; 3]> + 'a,
 ) -> impl Iterator<Item = ([i32; 3], Multi)> + 'a {
     cells.into_iter().map(move |pos| {
         let part = remaining
-            .drain_amount(CAPACITY)
+            .drain_amount(a_block)
             .map_or(Tank::default(), |(fluid, amount)| Tank {
                 fluid: Some(fluid),
                 amount,
@@ -899,8 +912,12 @@ impl SavedTank {
 /// Every tank of a dimension (`ConnectivityHandler` over `FluidTankBlockEntity`s): each loaded
 /// tank block and its controller, each controller's tank. Placement forms immediately;
 /// removeController requests reconnection on the member's next tick.
-#[derive(Default)]
 pub struct Tanks {
+    /// What a block holds ([`block_capacity`]) and how tall a tank forms ([`max_height`]).
+    pub a_block: u32,
+    pub max_height: i32,
+    /// No tank here is taller: one may be from before `max_height` was lowered.
+    tallest: i32,
     pub types: HashMap<[i32; 3], usize>,
     /// Each loaded tank block and its controller (itself for a controller).
     pub parts: HashMap<[i32; 3], Part>,
@@ -939,7 +956,31 @@ pub fn blocks(origin: [i32; 3], width: u8, height: u8) -> impl Iterator<Item = [
     (0..h).flat_map(move |y| (0..w).flat_map(move |x| (0..w).map(move |z| add(origin, x, y, z))))
 }
 
+impl Default for Tanks {
+    fn default() -> Tanks {
+        let rules = Server::default();
+        Tanks {
+            a_block: block_capacity(&rules),
+            max_height: max_height(&rules),
+            tallest: max_height(&rules),
+            types: HashMap::new(),
+            parts: HashMap::new(),
+            multis: HashMap::new(),
+            touched: Vec::new(),
+            cleared: Vec::new(),
+            creative: false,
+            arriving: HashMap::new(),
+        }
+    }
+}
+
 impl Tanks {
+    pub fn configure(&mut self, rules: &Server) {
+        self.a_block = block_capacity(rules);
+        self.max_height = max_height(rules);
+        self.tallest = self.tallest.max(self.max_height);
+    }
+
     /// Restore read's per-member fields after the column's blocks are registered.
     pub fn restore(&mut self, p: [i32; 3], saved: SavedTank) {
         self.load(p, saved.multi);
@@ -969,7 +1010,9 @@ impl Tanks {
     }
 
     /// A saved tank `m` stands at `controller`: its loaded blocks rejoin it.
-    fn load_multi(&mut self, controller: [i32; 3], m: Multi) {
+    fn load_multi(&mut self, controller: [i32; 3], mut m: Multi) {
+        m.tank.truncate(m.capacity(self.a_block));
+        self.tallest = self.tallest.max(i32::from(m.height));
         self.insert_part(controller, controller);
         self.multis.insert(controller, m);
         for q in blocks(controller, m.width, m.height) {
@@ -1043,9 +1086,10 @@ impl Tanks {
             self.load_multi(p, m);
             return;
         }
-        // The controller of a loaded tank holding `p`: at most 2 west and north, 31 down. A
+        // The controller of a loaded tank holding `p`: at most 2 west and north, and
+        // as far down as a tank here is tall. A
         // column's blocks load in no particular order, so the blocks between may come later.
-        for dy in 0..MAX_HEIGHT {
+        for dy in 0..self.tallest {
             for dx in 0..MAX_WIDTH {
                 for dz in 0..MAX_WIDTH {
                     let c = add(p, -dx, -dy, -dz);
@@ -1191,7 +1235,12 @@ impl Tanks {
             self.load_multi(controller, tank);
             return;
         }
-        for (p, multi) in split_cells(&mut remaining, tank.window, refused.iter().copied()) {
+        for (p, multi) in split_cells(
+            self.a_block,
+            &mut remaining,
+            tank.window,
+            refused.iter().copied(),
+        ) {
             self.load(p, Some(multi));
             if let Some(part) = self.parts.get_mut(&p) {
                 part.window = tank.window;
@@ -1326,7 +1375,7 @@ impl Tanks {
             return best_amount;
         }
         self.split(be, cache);
-        let capacity = best_amount as u32 * CAPACITY;
+        let capacity = (best_amount as u32).saturating_mul(self.a_block);
         if let Some(m) = self.multis.get_mut(&be) {
             m.tank.truncate(capacity);
         }
@@ -1358,7 +1407,7 @@ impl Tanks {
         let fluid = own.tank.fluid;
         let w = i32::from(width);
         let (mut amount, mut height) = (0, 0u8);
-        'search: for y in 0..MAX_HEIGHT {
+        'search: for y in 0..self.max_height {
             for x in 0..w {
                 for z in 0..w {
                     let pos = add(origin, x, y, z);
@@ -1373,7 +1422,7 @@ impl Tanks {
                         break 'search;
                     };
                     if other.width > width
-                        || (other.width == width && i32::from(other.height) == MAX_HEIGHT)
+                        || (other.width == width && i32::from(other.height) >= self.max_height)
                     {
                         break 'search;
                     }
@@ -1465,12 +1514,12 @@ impl Tanks {
         let mut share = m.tank;
         // A creative tank's blocks each keep its fluid (`setContainedFluid`).
         if !self.creative && !removed {
-            share.amount = share.amount.saturating_sub(CAPACITY);
+            share.amount = share.amount.saturating_sub(self.a_block);
             if share.amount == 0 {
                 share.fluid = None;
             }
             if let Some(own) = self.multis.get_mut(&c) {
-                own.tank.truncate(CAPACITY);
+                own.tank.truncate(self.a_block);
             }
         }
         for pos in blocks(c, m.width, m.height) {
@@ -1487,8 +1536,8 @@ impl Tanks {
             } else if let Some(f) = share.fluid
                 && pos != c
             {
-                let split = share.amount.min(CAPACITY);
-                tank.fill_amount(f, split, CAPACITY);
+                let split = share.amount.min(self.a_block);
+                tank.fill_amount(f, split, self.a_block);
                 share.drain_amount(split);
             }
             self.insert_part(pos, pos);
@@ -1515,16 +1564,16 @@ impl Tanks {
 }
 
 /// `FluidTankBlockEntity.getFillState`.
-pub fn fill_state(m: &Multi) -> f32 {
-    m.tank.amount as f32 / m.capacity() as f32
+pub fn fill_state(m: &Multi, a_block: u32) -> f32 {
+    m.tank.amount as f32 / m.capacity(a_block) as f32
 }
 
 /// `FluidTankBlockEntity.onFluidStackChanged`: the light of a tank's block `row` rows up, of a fluid
 /// that gives `light`. What is below its level shines, the rest faintly; none without windows
 /// (`FluidTankBlock.getLightEmission`).
-pub fn luminosity(m: &Multi, light: u8, row: u8) -> u8 {
+pub fn luminosity(m: &Multi, a_block: u32, light: u8, row: u8) -> u8 {
     let bright = (f32::from(light) / 1.2) as u8;
-    let level = (fill_state(m) * f32::from(m.height) + 1.0) as i32;
+    let level = (fill_state(m, a_block) * f32::from(m.height) + 1.0) as i32;
     match bright {
         _ if !m.window => 0,
         0 => 0,
@@ -1616,12 +1665,12 @@ mod tests {
             height: 3,
             ..Multi::default()
         };
-        let rows = |m: &Multi| [0, 1, 2].map(|row| luminosity(m, 15, row));
+        let rows = |m: &Multi| [0, 1, 2].map(|row| luminosity(m, 8000, 15, row));
         m.tank.amount = 1000;
         assert_eq!(rows(&m), [12, 1, 1]);
-        m.tank.amount = m.capacity();
+        m.tank.amount = m.capacity(8000);
         assert_eq!(rows(&m), [12, 12, 12]);
-        assert_eq!(luminosity(&m, 0, 0), 0);
+        assert_eq!(luminosity(&m, 8000, 0, 0), 0);
         m.window = false;
         assert_eq!(rows(&m), [0, 0, 0]);
     }
@@ -1650,14 +1699,14 @@ mod tests {
             },
         };
         assert_eq!(
-            restore_mounted(full, bottom, vec![bottom, middle, top]),
+            restore_mounted(8000, full, bottom, vec![bottom, middle, top]),
             vec![(bottom, Some(full)), (middle, None), (top, None)]
         );
         assert_eq!(
-            restore_mounted(full, bottom, vec![bottom, middle]),
+            restore_mounted(8000, full, bottom, vec![bottom, middle]),
             vec![(bottom, Some(cell)), (middle, Some(cell))]
         );
-        assert!(restore_mounted(full, bottom, vec![middle, top]).is_empty());
+        assert!(restore_mounted(8000, full, bottom, vec![middle, top]).is_empty());
         let partly_filled = Multi {
             tank: Tank {
                 amount: 9_000,
@@ -1673,7 +1722,7 @@ mod tests {
             ..cell
         };
         assert_eq!(
-            restore_mounted(partly_filled, bottom, vec![bottom, top]),
+            restore_mounted(8000, partly_filled, bottom, vec![bottom, top]),
             vec![(bottom, Some(cell)), (top, Some(rest))]
         );
     }
@@ -1685,17 +1734,17 @@ mod tests {
             width: 3,
             height: 32,
             window: false,
-            tank: water(CAPACITY * 288),
+            tank: water(8000 * 288),
         };
         let cells: Vec<_> = blocks(corner, 3, 32).collect();
         assert_eq!(cells.len(), 288);
-        let parts = restore_mounted(full, corner, cells.clone());
+        let parts = restore_mounted(8000, full, corner, cells.clone());
         assert_eq!(parts.len(), 288);
         for (part, pos) in parts.iter().zip(&cells) {
             assert_eq!(part.0, *pos);
             assert_eq!(part.1, (*pos == corner).then_some(full));
         }
-        let split = restore_mounted_with_remainder(full, corner, cells);
+        let split = restore_mounted_with_remainder(8000, full, corner, cells);
         assert_eq!(split.remaining, Tank::default());
     }
 
@@ -1706,23 +1755,23 @@ mod tests {
             width: 2,
             height: 2,
             window: false,
-            tank: water(CAPACITY * 8),
+            tank: water(8000 * 8),
         };
         let mut cells: Vec<_> = blocks(corner, 2, 2).collect();
         let missing = cells.pop().unwrap();
         cells.push(corner);
         assert_eq!(cells.len(), 8);
         assert!(!cells.contains(&missing));
-        let parts = restore_mounted(full, corner, cells.clone());
+        let parts = restore_mounted(8000, full, corner, cells.clone());
         assert_eq!(parts.len(), 8);
         let cell = Multi {
             width: 1,
             height: 1,
             window: false,
-            tank: water(CAPACITY),
+            tank: water(8000),
         };
         assert!(parts.iter().all(|part| part.1 == Some(cell)));
-        let split = restore_mounted_with_remainder(full, corner, cells);
+        let split = restore_mounted_with_remainder(8000, full, corner, cells);
         assert_eq!(split.remaining.amount, 0);
     }
 
@@ -1733,17 +1782,17 @@ mod tests {
             width: 3,
             height: 32,
             window: false,
-            tank: water(CAPACITY * 288 + 5),
+            tank: water(8000 * 288 + 5),
         };
         let mut cells: Vec<_> = blocks(corner, 3, 32).collect();
         cells.pop();
-        let split = restore_mounted_with_remainder(full, corner, cells);
+        let split = restore_mounted_with_remainder(8000, full, corner, cells);
         assert_eq!(split.parts.len(), 287);
         assert!(split.parts.iter().all(|part| {
             part.1
-                .is_some_and(|m| m.tank == water(CAPACITY) && m.width == 1)
+                .is_some_and(|m| m.tank == water(8000) && m.width == 1)
         }));
-        assert_eq!(split.remaining, water(CAPACITY + 5));
+        assert_eq!(split.remaining, water(8000 + 5));
     }
 
     fn tick_all(t: &mut Tanks) {
@@ -1776,7 +1825,7 @@ mod tests {
         let (controller, tank) = loaded.get(upper).unwrap();
         assert_eq!(controller, lower);
         assert_eq!(tank.height, 2);
-        assert_eq!(tank.capacity(), 16000);
+        assert_eq!(tank.capacity(8000), 16000);
     }
 
     #[test]
@@ -1794,7 +1843,7 @@ mod tests {
         assert_eq!(size(&t, [0, 5, 0]), ([0, 5, 0], 1, 1));
         tick_all(&mut t);
         assert_eq!(size(&t, [0, 5, 0]), ([0, 5, 0], 2, 2));
-        assert_eq!(t.get([0, 5, 0]).unwrap().1.capacity(), 64000);
+        assert_eq!(t.get([0, 5, 0]).unwrap().1.capacity(8000), 64000);
     }
 
     #[test]
@@ -1823,7 +1872,7 @@ mod tests {
         t.remove([0, 4, 0]);
         tick_all(&mut t);
         assert_eq!(size(&t, [0, 5, 0]), ([0, 5, 0], 2, 2));
-        assert_eq!(t.get([0, 5, 0]).unwrap().1.capacity(), 64000);
+        assert_eq!(t.get([0, 5, 0]).unwrap().1.capacity(8000), 64000);
         for p in [[0, 4, 1], [1, 4, 0], [1, 4, 1]] {
             assert_eq!(size(&t, p), (p, 1, 1));
             assert_eq!(t.block_shape(p).unwrap().shape, Shape::Window);
@@ -1878,7 +1927,7 @@ mod tests {
                 height,
                 ..Multi::default()
             };
-            m.tank.fill_amount(fluid, amount, m.capacity());
+            m.tank.fill_amount(fluid, amount, m.capacity(8000));
             m
         };
         let standing = |fluid| {
@@ -2027,9 +2076,9 @@ mod tests {
             assert_eq!(Fluid::of_key(bad), None, "{bad}");
         }
         let mut t = Tank::default();
-        assert_eq!(t.fill_amount(oil, 500, CAPACITY), 500);
-        assert_eq!(t.fill_amount(Fluid::Water, 500, CAPACITY), 0);
-        assert_eq!(t.fill_amount(oil, 500, CAPACITY), 500);
+        assert_eq!(t.fill_amount(oil, 500, 8000), 500);
+        assert_eq!(t.fill_amount(Fluid::Water, 500, 8000), 0);
+        assert_eq!(t.fill_amount(oil, 500, 8000), 500);
         assert_eq!(t.drain_amount(2000), Some((oil, 1000)));
         // Saved and sent by its key, beside the named fluids' old numbers.
         let mut codes = Codes::default();
@@ -2254,14 +2303,11 @@ mod tests {
     fn buckets_go_in_and_out_whole() {
         let mut t = Tank::default();
         for _ in 0..8 {
-            assert!(t.fill(Fluid::Water, CAPACITY));
+            assert!(t.fill(Fluid::Water, 8000));
         }
-        assert!(!t.fill(Fluid::Water, CAPACITY), "eight buckets fill it");
-        assert!(
-            t.fill(Fluid::Water, 2 * CAPACITY),
-            "a bigger tank takes more"
-        );
-        assert!(!water(1000).fill(Fluid::Lava, CAPACITY));
+        assert!(!t.fill(Fluid::Water, 8000), "eight buckets fill it");
+        assert!(t.fill(Fluid::Water, 2 * 8000), "a bigger tank takes more");
+        assert!(!water(1000).fill(Fluid::Lava, 8000));
         assert_eq!(t.drain(), Some(Fluid::Water));
         assert_eq!(t.amount, 8000);
         let mut one = Tank {
@@ -2272,17 +2318,17 @@ mod tests {
         assert_eq!(one, Tank::default());
         assert_eq!(one.drain(), None);
         let mut most = water(7000);
-        assert_eq!(most.fill_amount(Fluid::Water, 5000, CAPACITY), 1000);
-        assert_eq!(most.fill_amount(Fluid::Water, 5000, CAPACITY), 0);
+        assert_eq!(most.fill_amount(Fluid::Water, 5000, 8000), 1000);
+        assert_eq!(most.fill_amount(Fluid::Water, 5000, 8000), 0);
     }
 
     #[test]
     fn the_fluid_rises_from_the_tank_floor() {
         let half = Multi {
-            tank: water(CAPACITY / 2),
+            tank: water(8000 / 2),
             ..Multi::default()
         };
-        let (min, max) = fluid_box(&half, fill_state(&half)).unwrap();
+        let (min, max) = fluid_box(&half, fill_state(&half, 8000)).unwrap();
         assert_eq!(min[1], 0.3125);
         // Half of the 7/16 between the caps and the puddle.
         assert!((max[1] - (0.3125 + 0.4375 / 2.0)).abs() < 1e-6);
@@ -2293,9 +2339,9 @@ mod tests {
             width: 2,
             height: 3,
             window: true,
-            tank: water(6 * CAPACITY),
+            tank: water(6 * 8000),
         };
-        let (min, max) = fluid_box(&big, fill_state(&big)).unwrap();
+        let (min, max) = fluid_box(&big, fill_state(&big, 8000)).unwrap();
         assert!((max[0] - (2.0 - 1.0 / 16.0 - 1.0 / 128.0)).abs() < 1e-6);
         assert!((max[1] - (0.3125 + 2.4375 / 2.0)).abs() < 1e-6);
         assert_eq!(min[1], 0.3125);
@@ -2304,7 +2350,7 @@ mod tests {
             ..big
         };
         assert_eq!(
-            fluid_box(&boiler, fill_state(&boiler)),
+            fluid_box(&boiler, fill_state(&boiler, 8000)),
             None,
             "no windows, no fluid drawn"
         );
@@ -2321,7 +2367,7 @@ mod tests {
         let mut t = placed(&[[1, 0, 1], [0, 0, 1], [1, 0, 0], [0, 0, 0]]);
         assert_eq!(t.multis.len(), 1);
         assert_eq!(size(&t, [1, 0, 1]), ([0, 0, 0], 2, 1));
-        assert_eq!(t.multis[&[0, 0, 0]].capacity(), 32_000);
+        assert_eq!(t.multis[&[0, 0, 0]].capacity(8000), 32_000);
         let shape = |t: &Tanks, p| t.block_shape(p).unwrap().shape;
         assert_eq!(shape(&t, [0, 0, 0]), Shape::WindowNw);
         assert_eq!(shape(&t, [0, 0, 1]), Shape::WindowSw);
@@ -2348,7 +2394,7 @@ mod tests {
         assert!(s([0, 0, 0]).bottom && !s([0, 0, 0]).top);
         assert!(!s([0, 1, 0]).bottom && !s([0, 1, 0]).top);
         assert!(s([0, 2, 0]).top && s([0, 2, 0]).shape == Shape::Window);
-        let column: Vec<[i32; 3]> = (0..=MAX_HEIGHT).map(|y| [0, y, 0]).collect();
+        let column: Vec<[i32; 3]> = (0..=32).map(|y| [0, y, 0]).collect();
         let t = placed(&column);
         assert_eq!(size(&t, [0, 31, 0]), ([0, 0, 0], 1, 32));
         assert_eq!(size(&t, [0, 32, 0]), ([0, 32, 0], 1, 1), "33 high is two");

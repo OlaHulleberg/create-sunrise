@@ -702,7 +702,7 @@ fn reloaded_ejector(e: &create_engine::ejector::Ejector) -> create_engine::eject
         launcher: ejector::Launcher::new(e.launcher.h, e.launcher.v),
         ..Default::default()
     };
-    r.launcher.clamp(ejector::MAX_DISTANCE);
+    r.launcher.clamp(super::rules().max_ejector_distance);
     r.state = ejector::State::from_index(e.state.index().min(2));
     let lid = e.lid.value.clamp(0.0, 1.0);
     r.lid.value = lid;

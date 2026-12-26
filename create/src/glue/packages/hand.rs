@@ -5,7 +5,7 @@
 use super::super::items;
 use super::super::net;
 use super::super::server::ServerLevel;
-use super::{FRAME, MAX_CHAIN_LENGTH, SHOWN, block_of, with};
+use super::{FRAME, SHOWN, block_of, max_chain_length, with};
 use crate::glue::names::Named as _;
 use crate::platform::{
     ClientHost, CrosshairTarget, Flow, Hand, InteractionKey, InteractionKeyMappingTriggeredEvent,
@@ -177,7 +177,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     else {
         return;
     };
-    let Some(dimension) = net::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, max_chain_length() + 16.0) else {
         return;
     };
     let dim = {

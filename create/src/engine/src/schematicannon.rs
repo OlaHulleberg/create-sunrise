@@ -8,6 +8,7 @@
 //! ticks it sleeps through are the ones where Create only counts its cooldown down (`settle`).
 
 use crate::bezier::Vec3;
+use crate::config::Server;
 use crate::glue::Glue;
 use crate::pos::checked_add;
 use crate::schematic::{
@@ -19,10 +20,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
 
-/// `CSchematics.schematicannonDelay`: ticks between shots.
-pub const DELAY: u32 = 10;
-/// `CSchematics.schematicannonShotsPerGunpowder`.
-pub const SHOTS_PER_GUNPOWDER: i32 = 400;
 /// `SchematicannonBlockEntity.MAX_ANCHOR_DISTANCE`.
 pub const MAX_ANCHOR_DISTANCE: f64 = 256.0;
 /// Skips a tick may go through (`skipsLeft`).
@@ -1007,8 +1004,9 @@ impl Loaded {
         rel: [i32; 3],
         target: [i32; 3],
         entry: &Entry,
+        longest: i32,
     ) -> (u32, Option<[i32; 3]>, Vec<u8>) {
-        launch(&self.printer, &self.entries, rel, target, entry)
+        launch(&self.printer, &self.entries, rel, target, entry, longest)
     }
 }
 
@@ -1023,6 +1021,7 @@ pub fn launch(
     rel: [i32; 3],
     target: [i32; 3],
     entry: &Entry,
+    longest: i32,
 ) -> (u32, Option<[i32; 3]>, Vec<u8>) {
     match entry.belt {
         Some(b) if !b.is_last() => (b.shaft, None, Vec::new()),
@@ -1032,7 +1031,7 @@ pub fn launch(
             let mut piece = b;
             let mut length = 1;
             let mut casings = vec![printer.casings.get(&at).copied().unwrap_or(0)];
-            while length < crate::belt_connector::MAX_LENGTH
+            while length < longest
                 && let Some(next) = piece.next(at, forward)
             {
                 let Some(e) = printer.at(next).and_then(|i| entries[i as usize].belt) else {
@@ -1298,6 +1297,34 @@ pub struct Cannon {
     printing_paper: bool,
     /// The fewest of each item not found since this tick began: nothing is put in meanwhile.
     refused: BTreeMap<String, u32>,
+    pub rules: Rules,
+}
+
+/// What a cannon takes from the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// `schematicannonDelay`: the ticks between two shots.
+    pub delay: u32,
+    /// `schematicannonShotsPerGunpowder`.
+    pub shots: i32,
+    /// `maxBeltLength`.
+    pub longest_belt: i32,
+}
+
+impl From<&Server> for Rules {
+    fn from(s: &Server) -> Self {
+        Self {
+            delay: s.schematicannon_delay as u32,
+            shots: s.schematicannon_shots_per_gunpowder,
+            longest_belt: s.max_belt_length,
+        }
+    }
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self::from(&Server::default())
+    }
 }
 
 /// `MaterialChecklist`: the items the print still needs, and what the inventories beside the
@@ -1528,7 +1555,7 @@ impl Cannon {
             {
                 at(now + 1);
             } else {
-                at(now + u64::from(DELAY) + 1);
+                at(now + u64::from(self.rules.delay) + 1);
             }
         }
         if self.loaded.is_none() && self.has_blueprint && !self.init_failed {
@@ -1547,8 +1574,8 @@ impl Cannon {
         if self.creative || (unread && self.has_blueprint && self.state != State::Stopped) {
             return;
         }
-        if self.fuel > SHOTS_PER_GUNPOWDER {
-            self.fuel = SHOTS_PER_GUNPOWDER;
+        if self.fuel > self.rules.shots {
+            self.fuel = self.rules.shots;
             return;
         }
         if self.fuel > 0 {
@@ -1557,7 +1584,7 @@ impl Cannon {
         if !w.own_gunpowder() && !w.external_gunpowder() {
             return;
         }
-        self.fuel += SHOTS_PER_GUNPOWDER;
+        self.fuel += self.rules.shots;
         if self.status == Status::NoGunpowder {
             if self.blocks_placed > 0 && !self.only_play {
                 self.state = State::Running;
@@ -1933,7 +1960,7 @@ impl Cannon {
     ) -> bool {
         let shot = |pos: [i32; 3], entry: &Entry| {
             let rel = [0, 1, 2].map(|i| pos[i].wrapping_sub(l.printer.anchor[i]));
-            let (state, belt_to, _) = l.launch(rel, pos, entry);
+            let (state, belt_to, _) = l.launch(rel, pos, entry, self.rules.longest_belt);
             (state, belt_to)
         };
         let (state, belt_to) = shot(target, entry);
@@ -1993,7 +2020,7 @@ impl Cannon {
             return self.pass();
         }
         if !placed {
-            let (state, belt_to, _) = l.launch(rel, target, entry);
+            let (state, belt_to, _) = l.launch(rel, target, entry, self.rules.longest_belt);
             let shaft = belt_to.map_or(state, |_| entry.state);
             return !self.stays(now, w, target, &[entry.state, shaft]) && self.pass();
         }
@@ -2120,7 +2147,7 @@ impl Cannon {
                 land_at: now + u64::from(total) + 1,
             });
             w.fired(now);
-            self.cooldown = DELAY;
+            self.cooldown = self.rules.delay;
             self.fuel -= 1;
             self.missing = None;
             return false;
@@ -2128,7 +2155,7 @@ impl Cannon {
         if !entry.air {
             self.blocks_placed += 1;
         }
-        let (state, belt_to, casings) = l.launch(rel, target, entry);
+        let (state, belt_to, casings) = l.launch(rel, target, entry, self.rules.longest_belt);
         let (stack, data) = if belt_to.is_none() {
             (
                 own.first_stack()
@@ -2160,7 +2187,7 @@ impl Cannon {
             land_at: now + u64::from(total) + 1,
         });
         w.fired(now);
-        self.cooldown = DELAY;
+        self.cooldown = self.rules.delay;
         self.fuel -= 1;
         self.missing = None;
         false
@@ -2574,7 +2601,7 @@ mod tests {
             belt_entry(1, east, BeltPart::Middle),
             belt_entry(2, east, BeltPart::End),
         ];
-        let launched = launch(&p, &entries, [2, 0, 0], [12, 64, 5], &entries[2]);
+        let launched = launch(&p, &entries, [2, 0, 0], [12, 64, 5], &entries[2], 20);
         assert_eq!(launched, (2, Some([10, 64, 5]), vec![0, 0, 0]));
     }
 
@@ -2587,7 +2614,7 @@ mod tests {
             belt_entry(0, [-1, 0, 0], BeltPart::Middle),
             belt_entry(1, [1, 0, 0], BeltPart::End),
         ];
-        let (state, to, casings) = launch(&p, &entries, [1, 0, 0], [12, 64, 5], &entries[1]);
+        let (state, to, casings) = launch(&p, &entries, [1, 0, 0], [12, 64, 5], &entries[1], 20);
         assert_eq!(state, 1);
         assert_eq!(casings.len(), 20);
         assert_eq!(to, Some([12 - 19, 64, 5]));
@@ -3187,14 +3214,14 @@ mod tests {
             (c.state, c.status, c.blocks_to_place),
             (State::Paused, Status::Ready, 3)
         );
-        assert_eq!((c.fuel, f.gunpowder), (SHOTS_PER_GUNPOWDER, 0));
+        assert_eq!((c.fuel, f.gunpowder), (400, 0));
         assert_eq!(c.next_wake(1), None, "a ready cannon sleeps");
         // Play: a shot every delay + 1 ticks (the cooldown counts 10 ticks down first).
         c.configure(5, Configure::Play);
         let ticks = run(&mut c, &mut f, 5, 100);
         assert_eq!(f.fired, vec![5, 16, 27]);
         assert_eq!((c.state, c.status), (State::Stopped, Status::Finished));
-        assert_eq!(c.fuel, SHOTS_PER_GUNPOWDER - 3);
+        assert_eq!(c.fuel, 400 - 3);
         assert_eq!(f.items["item5"], 61);
         assert_eq!((f.blueprint.clone(), f.output), (Blueprint::Empty, 1));
         // Each block lands max(10, 4 * sqrt(distance)) + 1 ticks after it was fired.
@@ -3922,7 +3949,7 @@ mod tests {
         assert_eq!((c.state, c.status), (State::Paused, Status::MissingBlock));
         assert_eq!(missing(&c), Some("item5"));
         assert_eq!(c.target(), Some([12, 0, 0]));
-        assert_eq!(c.next_wake(40), Some(40 + u64::from(DELAY) + 1));
+        assert_eq!(c.next_wake(40), Some(40 + 10 + 1));
         // Items again: printed on the next try.
         f.items.insert("item5".into(), 1);
         run(&mut c, &mut f, 41, 80);
@@ -3953,10 +3980,7 @@ mod tests {
         // One from an inventory beside it: ready again (not running, nothing was placed yet).
         f.external = 1;
         run(&mut c, &mut f, 2, 30);
-        assert_eq!(
-            (c.status, c.fuel, f.external),
-            (Status::Ready, SHOTS_PER_GUNPOWDER, 0)
-        );
+        assert_eq!((c.status, c.fuel, f.external), (Status::Ready, 400, 0));
         // The last shot of a gunpowder: the next is burnt the tick after.
         c.fuel = 1;
         f.gunpowder = 1;
@@ -3965,11 +3989,11 @@ mod tests {
         assert_eq!((c.fuel, f.gunpowder), (0, 1));
         assert_eq!(c.next_wake(31), Some(32));
         c.tick(32, &mut f);
-        assert_eq!((c.fuel, f.gunpowder), (SHOTS_PER_GUNPOWDER, 0));
+        assert_eq!((c.fuel, f.gunpowder), (400, 0));
         // Fuel above a gunpowder's worth is cut back (`refillFuelIfPossible`).
-        c.fuel = SHOTS_PER_GUNPOWDER + 50;
+        c.fuel = 400 + 50;
         c.tick(33, &mut f);
-        assert_eq!(c.fuel, SHOTS_PER_GUNPOWDER);
+        assert_eq!(c.fuel, 400);
     }
 
     #[test]

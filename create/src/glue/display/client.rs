@@ -4,6 +4,7 @@
 //! through its block entity's draw context, a board's as world text in its alpha
 //! (`submit_boards`).
 
+use crate::glue::config;
 use crate::glue::kept::Kept;
 use crate::glue::pipelines::{Pose, Textured};
 use crate::glue::redstone::pose;
@@ -200,7 +201,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
 /// Whether the board at `pos` has flaps turning on a running board: drawn again every frame
 /// (`FlapDisplayRenderer` turns them by the render time), its last frame kept once they settle.
 pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
-    speed_of(entity.nbt()).abs() >= create_engine::gauge::MEDIUM_SPEED
+    speed_of(entity.nbt()).abs() >= config::told().medium_speed
         && DISPLAYS.with_borrow(|d| d.active.contains(&pos))
 }
 
@@ -221,7 +222,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
             let mut next = |n: i32| (rng.next_float() * n.max(1) as f32) as i32;
             let out = d.boards.get_mut(&pos).map(|b| {
                 let speed = b.speed;
-                b.running = speed.abs() >= create_engine::gauge::MEDIUM_SPEED;
+                b.running = speed.abs() >= config::told().medium_speed;
                 if !b.running {
                     // Spinning flaps stop where they are and start again with the board.
                     return (0, false, (b.x_size, b.y_size), b.facing);

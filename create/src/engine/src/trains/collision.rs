@@ -1,7 +1,6 @@
 //! Trains meeting (`Train.collideWithOtherTrains`, `Train.findCollidingTrain`, `VecHelper`), and what
 //! a carriage's run-over does to the entity (`ContraptionCollider.handleDamageFromTrain`).
 
-use super::assembly::MAX_ASSEMBLY_LENGTH;
 use super::geometry::{distance, length, sub, unit};
 use super::railway::Railway;
 use crate::bezier::Vec3;
@@ -133,7 +132,7 @@ impl Railway {
                 }
                 let (start2, end2) = o.carriage_ends(g, k);
                 let near = distance(start2, start).min(distance(end2, start));
-                if near > f64::from(MAX_ASSEMBLY_LENGTH) {
+                if near > f64::from(self.assembly_length.0) {
                     continue 'trains;
                 }
                 // The gap from the carriage before, then the carriage itself.

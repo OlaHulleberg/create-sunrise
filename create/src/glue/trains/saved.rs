@@ -1164,6 +1164,7 @@ pub fn trains_from_nbt(
                 id: 0,
                 key,
                 train: Train {
+                    pace: Default::default(),
                     points: Vec::new(),
                     bogeys: bogeys_from_nbt(host, b, c),
                     carriages,
@@ -1800,6 +1801,7 @@ mod tests {
             id: 1,
             key: 1,
             train: Train {
+                pace: Default::default(),
                 points: Vec::new(),
                 bogeys: vec![Bogey::SMALL],
                 carriages: vec![CarriageShape {

@@ -2,6 +2,7 @@
 //! cog type, generated speed and stress, decoded once per state when a world opens.
 
 use crate::Block;
+use crate::config::Stress;
 use crate::kinetics::{Axis, Chain, Couple, Dir, Gantry, Part, convert_to_direction};
 
 /// What the kinetic rules read of one block state, decoded from its property strings once.
@@ -193,11 +194,22 @@ impl Default for Settings {
 /// `HandCrankBlock.getRotationSpeed`.
 pub const CRANK_RPM: f32 = 32.0;
 
-/// The kinetic entity of a block state.
+/// [`parts_with`] at Create's own stress values, for what a block's shape says of it.
 pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
+    static DEFAULT: std::sync::LazyLock<Stress> = std::sync::LazyLock::new(Stress::default);
+    parts_with(block, s, settings, &DEFAULT)
+}
+
+/// The kinetic entity of a block state, with the stress the server's settings give it.
+pub fn parts_with(
+    block: Block,
+    s: &StateInfo,
+    settings: &Settings,
+    stress: &Stress,
+) -> Option<Part> {
     let with_stress = |p: Part| Part {
-        impact: block.impact(),
-        capacity: block.capacity(),
+        impact: stress.impact(block),
+        capacity: stress.capacity(block),
         ..p
     };
     let one = |p: Part| Some(with_stress(p));
@@ -206,8 +218,8 @@ pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
         // PoweredShaftBlock (AbstractShaftBlock): a shaft its engine turns
         // (`PoweredShaftBlockEntity.getGeneratedSpeed`, `calculateAddedStressCapacity`).
         Block::PoweredShaft => s.axis.map(|a| Part {
-            generated: settings.steam.generated_speed(),
-            capacity: settings.steam.capacity(),
+            generated: settings.steam.generated_speed(stress),
+            capacity: settings.steam.capacity(stress),
             ..with_stress(Part::shaft(a))
         }),
         Block::Cogwheel => s.axis.and_then(|a| one(Part::cog(a, false))),
@@ -309,8 +321,8 @@ pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
         b if crate::dye::is_valve_handle(b) => s.facing.map(|f| Part {
             initialization: crate::kinetics::GeneratorInitialization::Placement,
             generated: convert_to_direction(f32::from(settings.crank) * CRANK_RPM, f),
-            impact: Block::CopperValveHandle.impact(),
-            capacity: Block::CopperValveHandle.capacity(),
+            impact: stress.impact(Block::CopperValveHandle),
+            capacity: stress.capacity(Block::CopperValveHandle),
             context: crate::kinetics::SequenceContextSource::Owned,
             ..Part::half(f.opposite())
         }),

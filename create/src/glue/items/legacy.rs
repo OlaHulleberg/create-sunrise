@@ -4,6 +4,7 @@ use super::super::owned::OwnedStack as _;
 use super::super::server::ServerLevel;
 use super::super::world;
 use super::{custom, set_custom};
+use crate::glue::config;
 use crate::platform::{
     BlockKey, BlockMetadata as _, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext,
     EntityRef, HostBlockStates as _, ItemBarEvent, ItemPart, ItemStack, LevelRef,
@@ -121,7 +122,8 @@ struct Compound;
 #[crate::platform::sunrise_part]
 impl ItemPart for Compound {
     fn item_bar(&self, _host: &dyn ClientHost, event: &mut ItemBarEvent<'_>) {
-        if let Some(full) = legacy::bar(light(event.stack)) {
+        let lights = config::told().light_source_count_for_refined_radiance;
+        if let Some(full) = legacy::bar(light(event.stack), lights) {
             let color = super::sequenced::mix(0x413C69, 0xFFFFFF, full);
             *event.bar = Some(((13.0 * full).round() as i32, color));
         }
@@ -143,7 +145,9 @@ fn compound_tick(event: &mut OnEntityItemUpdateEvent<'_>) -> Option<()> {
     let host = event.subject.host();
     let light = light(&d.stack);
     let [sparks, looks] = random(host, d.level);
-    if sparks < legacy::gather_chance(light) {
+    let rules = config::rules();
+    let lights = rules.light_source_count_for_refined_radiance;
+    if sparks < legacy::gather_chance(light, lights) {
         let from = around(host, d.level, d.at, 3.0);
         let way: [f64; 3] = std::array::from_fn(|i| d.at[i] - from[i]);
         let length = way.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
@@ -151,10 +155,14 @@ fn compound_tick(event: &mut OnEntityItemUpdateEvent<'_>) -> Option<()> {
         particle(host, d.level, keys.end_rod, from, motion);
     }
     let (lowest, _) = d.level.height(&*host)?;
-    if legacy::in_the_void(d.at[1], d.motion[1], lowest) {
+    let void = legacy::in_the_void(d.at[1], d.motion[1], lowest);
+    if void && rules.enable_shadow_steel_recipe {
         return become_of(event, &d, legacy::SHADOW_STEEL);
     }
-    if light >= legacy::LIGHTS {
+    if !rules.enable_refined_radiance_recipe {
+        return Some(());
+    }
+    if light >= lights {
         let made = super::super::logistics::items::stack_of(&*host, legacy::REFINED_RADIANCE, 1)?;
         let rest = d.stack.shrink(1);
         let entity = d

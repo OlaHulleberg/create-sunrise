@@ -51,9 +51,6 @@ pub fn dismount_at(pos: [i32; 3]) -> [f64; 3] {
     ]
 }
 
-/// `SeatBlock.canBePickedUp` for an entity of `kind` that is living: not a shulker nor a player
-/// (`seatHostileMobs` is on by default, so hostile mobs sit too). Create's `IGNORE_SEAT` tag
-/// (`#c:capturing_not_supported`) has no reader here.
 /// `SeatBlock.fallOn`: `super.fallOn(.., fallDistance * 0.5F)`, the damage of a fall of half
 /// `distance` blocks, from `damage`, the game's for the whole of it
 /// (`LivingEntity.calculateFallDamage`: `ceil((distance - safeFallDistance) * multiplier)`).
@@ -71,6 +68,8 @@ pub fn fall_damage(distance: f64, damage: f32) -> f32 {
     (distance * 0.5 - safe).ceil().max(0.0) as f32
 }
 
+/// `SeatBlock.canBePickedUp` for an entity of `kind` that is living: not a shulker nor a player.
+/// Create's `IGNORE_SEAT` tag (`#c:capturing_not_supported`) has no reader here.
 pub fn can_sit(kind: &str) -> bool {
     !matches!(kind, "minecraft:shulker" | "minecraft:player")
 }

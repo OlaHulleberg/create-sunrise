@@ -39,7 +39,9 @@ pub struct JavaFacts {
 }
 
 /// `BuilderTransformers` helpers that set a stress impact (BuilderTransformers.java).
-const TRANSFORMER_IMPACTS: [(&str, f64); 3] = [
+const TRANSFORMER_IMPACTS: [(&str, f64); 5] = [
+    ("BuilderTransformers.encasedCogwheel(", 0.0),
+    ("BuilderTransformers.encasedLargeCogwheel(", 0.0),
     ("BuilderTransformers.cuckooClock(", 1.0),
     ("BuilderTransformers.mechanicalPiston(", 4.0),
     ("BuilderTransformers.backtank(", 4.0),

@@ -18,6 +18,7 @@ use super::super::kinetics::dir_name;
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::draw::Anchor;
+use crate::glue::config;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Tag,
 };
@@ -27,7 +28,7 @@ use create_engine::burner::RidingHead;
 use create_engine::elevator::ControlsAnim;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
-use create_engine::psi::{self, ANIMATION, TIMEOUT};
+use create_engine::psi::{self, ANIMATION};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -444,12 +445,13 @@ fn client_timer(timer: i32, elapsed: i64) -> i32 {
 }
 
 /// `connectionAnimation`'s value at `timer` (`tick`).
-fn timer_progress(timer: i32) -> f32 {
+fn timer_progress(timer: i32, timeout: i32) -> f32 {
     let a = ANIMATION as f32;
-    if (ANIMATION..=TIMEOUT + ANIMATION).contains(&timer) {
+    let held = timeout.saturating_add(ANIMATION);
+    if (ANIMATION..=held).contains(&timer) {
         1.0
-    } else if timer >= TIMEOUT + ANIMATION {
-        1.0 - (timer - TIMEOUT - ANIMATION) as f32 / a
+    } else if timer >= held {
+        1.0 - (timer - held) as f32 / a
     } else {
         timer as f32 / a
     }
@@ -627,9 +629,10 @@ impl PlacedActors {
                 let (now, before, distance) =
                     interface_timer(event.entity.nbt(), draw.game_time()).unwrap_or((0, 0, 0.0));
                 // `getExtensionDistance`: the animation's value squared, times half the reach.
-                let p = timer_progress(before)
-                    + (timer_progress(now) - timer_progress(before)) * draw.partial();
-                let lit = (ANIMATION..=TIMEOUT + ANIMATION).contains(&now);
+                let timeout = config::told().psi_timeout;
+                let [now_at, was_at] = [now, before].map(|t| timer_progress(t, timeout));
+                let p = was_at + (now_at - was_at) * draw.partial();
+                let lit = (ANIMATION..=timeout.saturating_add(ANIMATION)).contains(&now);
                 let reach = p * p * distance / 2.0;
                 draw_interface(&mut Drawing(draw), fluid, facing, lit, reach);
             }
@@ -1538,10 +1541,10 @@ mod tests {
 
     #[test]
     fn an_interface_is_out_while_connected_and_draws_back_over_four_ticks() {
-        assert_eq!(timer_progress(14), 1.0);
-        assert_eq!(timer_progress(TIMEOUT + ANIMATION), 1.0);
-        assert_eq!(timer_progress(2), 0.5);
-        assert_eq!(timer_progress(0), 0.0);
+        assert_eq!(timer_progress(14, 60), 1.0);
+        assert_eq!(timer_progress(60 + ANIMATION, 60), 1.0);
+        assert_eq!(timer_progress(2, 60), 0.5);
+        assert_eq!(timer_progress(0, 60), 0.0);
     }
 
     #[test]

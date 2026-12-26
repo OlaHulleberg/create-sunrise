@@ -206,7 +206,9 @@ fn use_tank(
                     return false;
                 };
                 let mut t = m.tank;
-                if t.fill_amount(e.fluid, e.amount, m.capacity()) != e.amount {
+                if t.fill_amount(e.fluid, e.amount, m.capacity(w.dims[dim].tanks.a_block))
+                    != e.amount
+                {
                     return false;
                 }
                 w.set_tank(dim, pos, t);

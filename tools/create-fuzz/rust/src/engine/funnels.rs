@@ -8,7 +8,7 @@ use super::*;
 use crate::transport::Stack;
 use create_engine::{
     Block, belt, depot,
-    funnel::{EXTRACTION_COOLDOWN, Mode, belt_mode},
+    funnel::{Mode, belt_mode},
     kinetics::Dir,
 };
 
@@ -154,7 +154,7 @@ impl Run {
             _ => None,
         };
         let at = match next {
-            Some(Turn::Moved) => now + u64::from(EXTRACTION_COOLDOWN) + 1,
+            Some(Turn::Moved) => now + super::rules().default_extraction_timer as u64 + 1,
             Some(_) => now + 1,
             None if belt_funnel => now + 1,
             None => u64::MAX,

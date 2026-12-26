@@ -14,6 +14,7 @@
 use super::detectors::{max_stack, slot_stack};
 use super::info;
 use super::parts::dim_of;
+use crate::glue::config;
 use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::glue::subsystem::Subsystem;
@@ -95,15 +96,13 @@ fn typed(dim: usize, pos: [i32; 3], block: Block, info: &StateInfo) -> Option<Ty
     try_with_world(|w| {
         let d = &w.dims[dim];
         match block {
-            Block::FluidTank => Typed::Level(
-                d.tanks
-                    .get(pos)
-                    .map_or(0, |(_, m)| cmp::fluid_tank(m.tank.amount, m.capacity())),
-            ),
+            Block::FluidTank => Typed::Level(d.tanks.get(pos).map_or(0, |(_, m)| {
+                cmp::fluid_tank(m.tank.amount, m.capacity(d.tanks.a_block))
+            })),
             // A creative tank reads full of its fluid, or empty.
             Block::CreativeFluidTank => {
                 let full = d.plumbing.creative_fluid(pos).flatten().is_some();
-                let cap = create_engine::tank::CAPACITY;
+                let cap = d.tanks.a_block;
                 Typed::Level(cmp::fluid_tank(if full { cap } else { 0 }, cap))
             }
             Block::Spout => Typed::Level(cmp::smart_tank(
@@ -114,9 +113,11 @@ fn typed(dim: usize, pos: [i32; 3], block: Block, info: &StateInfo) -> Option<Ty
                 d.drains.get(&pos).and_then(|s| s.fluid).map_or(0, |f| f.1),
                 create_engine::drain::CAPACITY,
             )),
-            Block::CopperBacktank | Block::NetheriteBacktank => {
-                Typed::Level(d.backtanks.get(&pos).map_or(0, |t| t.comparator()))
-            }
+            Block::CopperBacktank | Block::NetheriteBacktank => Typed::Level(
+                d.backtanks
+                    .get(&pos)
+                    .map_or(0, |t| t.comparator(&config::rules())),
+            ),
             Block::Speedometer | Block::Stressometer => Typed::Level(
                 d.gauges
                     .get(&pos)
@@ -400,6 +401,7 @@ mod tests {
         TrainOnTrack::new(
             1,
             Train {
+                pace: Default::default(),
                 points: Vec::new(),
                 bogeys: vec![Bogey::SMALL],
                 carriages: vec![CarriageShape {

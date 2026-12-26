@@ -4,7 +4,7 @@
 (`LinkBehaviour`, `IRedstoneLinkable`, `RedstoneLinkNetworkHandler`).
 
 Participants join the same per-level networks as Create's `create:redstone_link` blocks and Linked Controllers.
-Transmitters and receivers interoperate across mods within 256 blocks (`RANGE`). Their frequency slots can be
+Transmitters and receivers interoperate across mods within the range the settings give (`linkRange`, 256 blocks unless changed). Their frequency slots can be
 tuned by right-clicking, rendered on the block and copied via Create's clipboard. Links leave the network when
 their chunk unloads and keep their settings across saves. Linked Controllers can bind to addon links here;
 Java's `LinkedControllerItem` binds only to Create's own Redstone Link.

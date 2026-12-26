@@ -7,6 +7,7 @@
 use super::super::kept::Kept;
 use super::super::{nearby, states};
 use super::items::stack_of;
+use crate::glue::config;
 use crate::glue::kinetics;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -271,7 +272,8 @@ fn arc_for(sel: [i32; 3], pos: [i32; 3]) -> Option<((bool, [i32; 3]), Dir, eject
     let valid_pos = [sel[0] - valid_x, sel[1] - diff[1], sel[2] - valid_z];
     // `getValidTargetDirection(validPos)`.
     let (dx, dz) = (sel[0] - valid_pos[0], sel[2] - valid_pos[2]);
-    if (dx, dz) == (0, 0) || dx.abs() > ejector::MAX_DISTANCE || dz.abs() > ejector::MAX_DISTANCE {
+    let most = config::told().max_ejector_distance;
+    if (dx, dz) == (0, 0) || dx.abs() > most || dz.abs() > most {
         return None;
     }
     let d = match (dx, dz) {

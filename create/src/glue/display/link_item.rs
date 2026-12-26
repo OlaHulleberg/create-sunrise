@@ -7,6 +7,7 @@
 use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::outline::{Lines, block_bounds};
 use crate::platform::{
@@ -19,12 +20,10 @@ use create_engine::pos::closer_than;
 use std::cell::{Cell, RefCell};
 
 const DATA: &str = "create:click_to_link_data";
-/// `AllConfigs.server().logistics.displayLinkRange`.
-const RANGE: i32 = 64;
 
 /// Whether a link can be placed that shows on the block `target` from it.
 pub(super) fn reaches(target: [i32; 3]) -> bool {
-    closer_than(target, [0; 3], RANGE)
+    closer_than(target, [0; 3], config::rules().display_link_range)
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -175,7 +174,8 @@ impl ItemPart for LinkItem {
                     None => Some(InteractionResult::Success),
                     Some((target, _)) => {
                         let placed = placed_pos(event);
-                        (!closer_than(target, placed, RANGE)).then_some(InteractionResult::Fail)
+                        let range = config::told().display_link_range;
+                        (!closer_than(target, placed, range)).then_some(InteractionResult::Fail)
                     }
                 }
             }
@@ -244,7 +244,8 @@ fn server_use_on(
         return Some(InteractionResult::SuccessServer);
     };
     let placed = placed_pos(event);
-    if !closer_than(target, placed, RANGE) || target_dim != dimension {
+    let range = config::rules().display_link_range;
+    if !closer_than(target, placed, range) || target_dim != dimension {
         too_far(host, player);
         return Some(InteractionResult::Fail);
     }

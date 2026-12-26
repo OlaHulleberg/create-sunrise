@@ -402,6 +402,10 @@ API, and remove it once the API has it and the port uses it.
 
 ## Blocks and world
 
+- **A container's slots by a server's setting**: a block entity's slot count is given as its type is registered, once for
+  the game, and a server's config is read as each world opens. Create's `vaultCapacity` (20 stacks a vault block, 1 to
+  2048) makes each `ItemVaultBlockEntity`'s `ItemStackHandler` that long. The port's vaults hold 20 and the setting isn't
+  offered. A slot count the block entity can set, or a server may set as a world opens, would do. sunrise-org/sunrise#8656.
 - **`BlockPart::update_shape` inside a mod's own write**: the host asks the neighbours of a block that a player, a command
   or the game writes inside that `setBlock`, but those of a block the mod writes only after the mod's pass, with the
   `block_changed` notices; what the mod does next in that pass, and the block entities' walk, see the neighbours' old

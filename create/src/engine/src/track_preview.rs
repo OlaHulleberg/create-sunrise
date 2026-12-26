@@ -174,7 +174,7 @@ pub fn tip_alpha(warmup: u32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::track::{End, MAX_PLACEMENT_LENGTH, Request, TrackShape, try_connect};
+    use crate::track::{End, Request, TrackShape, try_connect};
 
     fn join(a: ([i32; 3], TrackShape), b: ([i32; 3], TrackShape), maximise: bool) -> Placement {
         let look = [0.0, 0.0, -1.0];
@@ -184,7 +184,7 @@ mod tests {
             Request {
                 original_present: true,
                 second_tilted: false,
-                max_length: MAX_PLACEMENT_LENGTH,
+                max_length: 32,
                 maximise_turn: maximise,
                 preview: true,
             },

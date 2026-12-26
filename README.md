@@ -53,6 +53,7 @@ Every subsystem of Create is ported to the mod API. Highlights:
   Crafting Blueprint.
 - **Schematics.** Schematic tools, the schematic table and schematicannon.
 - **Advancements.** Create's advancement tree, awarded where Create awards them.
+- **Settings.** Create's rules and a player's own choices, in Create's own files ([docs/settings.md](docs/settings.md)).
 - **Commands.** `/create`, or `/c`: find, reach or remove trains, clone and glue areas, couple carts, and more.
 
 Some things need API that the game doesn't have yet, so they are left out for now. Examples: a thrown
@@ -181,6 +182,7 @@ docs/                   Architecture and README media
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how the mod is put together, and how to add to it.
+- [docs/settings.md](docs/settings.md): Create's settings: the files, who they count for, and which are left out.
 - [docs/addon-api.md](docs/addon-api.md): how other mods use `create::api`; the plan for what comes next is on #814.
 - [API_GAPS.md](API_GAPS.md): what the port still needs from Sunrise's mod API.
 - [VALIDATION.md](VALIDATION.md): what was checked, on which build, and what was not.

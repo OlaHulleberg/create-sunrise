@@ -3,31 +3,49 @@
 //! `PortableStorageInterfaceMovement`): an interface riding a contraption stops the contraption
 //! at a stationary interface facing it; while they are connected the stationary one is the
 //! contraption's storage to whatever reaches it (funnels, chutes...), each transfer holding the
-//! connection for `TIMEOUT` ticks more; once none came for that long the contraption goes on.
+//! connection for `psiTimeout` ticks more; once none came for that long the contraption goes on.
 //! A stationary interface ticks only while connected, connecting or letting go.
 
+use crate::config::Server;
 use crate::kinetics::Dir;
 use crate::mounted_fluids::Interface;
 
 /// `PortableStorageInterfaceBlockEntity.ANIMATION`.
 pub const ANIMATION: i32 = 4;
-/// `getTransferTimeout`: `CLogistics.psiTimeout`'s default.
-pub const TIMEOUT: i32 = 60;
 /// `getActiveAreaOffset`: how far ahead of its block's centre a moving interface looks.
 pub const REACH: f64 = 1.85;
 
 /// A stationary interface (`transferTimer`, `distance`, `powered`, `connectedEntity`,
 /// `keepAlive`); the contraption by its key.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stationary {
     pub timer: i32,
     pub distance: f32,
     pub powered: bool,
     pub connected: Option<[i32; 3]>,
     pub keep_alive: i32,
+    /// `getTransferTimeout` (`psiTimeout`).
+    pub timeout: i32,
+}
+
+impl Default for Stationary {
+    fn default() -> Self {
+        Self::new(&Server::default())
+    }
 }
 
 impl Stationary {
+    pub fn new(rules: &Server) -> Self {
+        Self {
+            timer: 0,
+            distance: 0.0,
+            powered: false,
+            connected: None,
+            keep_alive: 0,
+            timeout: rules.psi_timeout,
+        }
+    }
+
     /// `startTransferringTo`.
     pub fn start_transferring_to(&mut self, contraption: [i32; 3], distance: f32) {
         if self.connected == Some(contraption) {
@@ -46,7 +64,7 @@ impl Stationary {
 
     /// `isConnected`.
     pub fn is_connected(&self) -> bool {
-        self.timer >= ANIMATION && self.timer <= TIMEOUT + ANIMATION
+        self.timer >= ANIMATION && self.timer <= self.timeout.saturating_add(ANIMATION)
     }
 
     /// `canTransfer`: the contraption it is connected to, while connected (none: nothing).
@@ -56,7 +74,7 @@ impl Stationary {
 
     /// `onContentTransferred`.
     pub fn on_content_transferred(&mut self) {
-        self.timer = TIMEOUT + ANIMATION;
+        self.timer = self.timeout.saturating_add(ANIMATION);
     }
 
     /// `neighbourChanged` with the block's signal now: true when contraptions near it should
@@ -82,7 +100,7 @@ impl Stationary {
                 return;
             }
         }
-        self.timer = self.timer.min(ANIMATION * 2 + TIMEOUT);
+        self.timer = self.timer.min(self.timeout.saturating_add(ANIMATION * 2));
         let can_decrement = self.timer > ANIMATION || self.timer > 0 && self.keep_alive == 0;
         if can_decrement {
             self.timer -= 1;
@@ -229,7 +247,7 @@ mod tests {
         let mut s = Stationary::default();
         s.start_transferring_to([0; 3], 1.85);
         assert_eq!(s.timer, 14);
-        assert!(!s.is_connected() || s.timer <= TIMEOUT + ANIMATION);
+        assert!(!s.is_connected() || s.timer <= 60 + ANIMATION);
         // Kept alive, it runs down to ANIMATION and holds there.
         for _ in 0..20 {
             s.keep_alive = 2;
@@ -237,7 +255,7 @@ mod tests {
         }
         assert_eq!(s.timer, ANIMATION);
         assert_eq!(s.can_transfer(), Some([0; 3]));
-        // A transfer holds the connection TIMEOUT ticks more.
+        // A transfer holds the connection 60 ticks more.
         s.on_content_transferred();
         assert_eq!(s.timer, 64);
         let mut ticks = 0;
@@ -246,7 +264,7 @@ mod tests {
             s.tick();
             ticks += 1;
         }
-        assert_eq!(ticks, TIMEOUT);
+        assert_eq!(ticks, 60);
         // Not kept alive (the last keep-alive already counted down once): it lets go on the next
         // tick and draws back.
         assert_eq!(s.keep_alive, 1);
@@ -329,7 +347,7 @@ mod tests {
         assert_eq!(stall_x, 2.125);
         // The transfer holds it until the timer has run the 60 ticks down to ANIMATION.
         let (from, released) = (transferred_at.unwrap(), released_at.unwrap());
-        assert_eq!(released - from, TIMEOUT as usize);
+        assert_eq!(released - from, 60);
         assert_eq!(world.0[&[4, 0, 0]].1.connected, None, "let go once it left");
     }
 }

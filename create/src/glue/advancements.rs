@@ -14,6 +14,7 @@ use super::persist;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::{level_index, try_with_world};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
@@ -236,7 +237,7 @@ pub(crate) fn crushing(lv: &mut ServerLevel<'_>, wheel: [i32; 3], side: Dir) {
         [0, 1, 2].map(|i| wheel[i] + other[i])
     };
     award_placer(lv, first, "crushing_wheel");
-    if lv.speed(first).abs() > create_engine::kinetics::MAX_SPEED - 1.0 {
+    if lv.speed(first).abs() > config::rules().max_rotation_speed as f32 - 1.0 {
         award_placer(lv, first, "crusher_maxed_0000");
     }
 }

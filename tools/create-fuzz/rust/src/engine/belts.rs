@@ -7,6 +7,9 @@ use create_engine::{
 };
 
 impl bc::Ground for Run {
+    fn longest(&self) -> i32 {
+        super::rules().max_belt_length
+    }
     fn loaded(&self, _: Pos) -> bool {
         true
     }
@@ -271,7 +274,7 @@ impl Run {
             }
             return true;
         }
-        if length == bc::MAX_LENGTH {
+        if length == super::rules().max_belt_length {
             return true;
         }
         if !seg.hovering_end(hit) {
@@ -433,7 +436,7 @@ impl Run {
                 return true;
             };
             let other_length = self.w.dims[0].belts[&oc].chain.len() as i32;
-            if other_length + length > bc::MAX_LENGTH {
+            if other_length + length > super::rules().max_belt_length {
                 return true;
             }
             // `BeltSlicer.java:290-306`: per segment of the other belt in chain order,

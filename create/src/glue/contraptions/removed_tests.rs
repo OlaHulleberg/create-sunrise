@@ -114,7 +114,8 @@ fn moving(s: &mut TestServer, anchor: &str, pos: [i32; 3]) -> [i32; 3] {
                 let column = create_engine::elevator::column_of([x + 1, 0, z], Dir::West);
                 let blocks = vec![([0, 0, 0], stone)];
                 let anchor = [x, y - 3, z];
-                let e = create_engine::elevator::Elevator::new(y, anchor, 2, 9, column, 0, blocks);
+                let e =
+                    create_engine::elevator::Elevator::new(y, anchor, 2, 9, column, 0, blocks, 384);
                 d.lifts.elevators.insert(pos, e);
                 [x, y - 3, z]
             }

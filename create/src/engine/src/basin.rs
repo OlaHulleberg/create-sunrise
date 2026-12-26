@@ -5,7 +5,6 @@
 
 use crate::fan::Heat;
 use crate::fluid_handler::fill_variety;
-use crate::gauge::MEDIUM_SPEED;
 use crate::processing::{Output, Rng, Slot, insert_stacked};
 use crate::tank::{Fluid, Ingredient};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -648,10 +647,10 @@ impl Mixer {
     }
 
     /// One server tick at `speed` (rpm, signed); `time` the recipe's processing duration.
-    pub fn tick(&mut self, speed: f32, time: i32) -> MixStep {
+    pub fn tick(&mut self, speed: f32, time: i32, medium_speed: f32) -> MixStep {
         // `isSpeedRequirementFulfilled` (`MechanicalMixerBlock`'s medium speed): too slow, the
         // head goes back up as when still.
-        let fulfilled = speed.abs() >= MEDIUM_SPEED;
+        let fulfilled = speed.abs() >= medium_speed;
         if self.running_ticks >= 40 {
             self.running = false;
             self.running_ticks = 0;
@@ -1156,7 +1155,7 @@ mod tests {
         m.start(0);
         let mut applied_at = None;
         for t in 0..200 {
-            match m.tick(64.0, 0) {
+            match m.tick(64.0, 0, 30.0) {
                 MixStep::Apply => applied_at = Some(t),
                 MixStep::Done => {
                     // 64 rpm: log2(8) × 15 + 1 = 46 ticks at the bottom, after the tick a fresh
@@ -1176,7 +1175,7 @@ mod tests {
     fn run_cycle(m: &mut Mixer) -> i32 {
         let mut applied_at = None;
         for t in 0..200 {
-            match m.tick(64.0, 0) {
+            match m.tick(64.0, 0, 30.0) {
                 MixStep::Apply => applied_at = Some(t),
                 MixStep::Done => return applied_at.expect("done before applying"),
                 MixStep::None => {}
@@ -1199,7 +1198,7 @@ mod tests {
     /// Ticks `m` at 64 rpm to the tick it applies its recipe on.
     fn run_to_apply(m: &mut Mixer) {
         for _ in 0..200 {
-            if m.tick(64.0, 0) == MixStep::Apply {
+            if m.tick(64.0, 0, 30.0) == MixStep::Apply {
                 return;
             }
         }
@@ -1214,7 +1213,7 @@ mod tests {
         assert!(m.continue_with_previous_recipe(true, true));
         assert_eq!(m.running_ticks, 20);
         // Still at the bottom: a new countdown, then the next apply, with no trip up between.
-        assert_eq!(m.tick(64.0, 0), MixStep::None);
+        assert_eq!(m.tick(64.0, 0, 30.0), MixStep::None);
         assert_eq!((m.running_ticks, m.running), (20, true));
         run_to_apply(&mut m);
     }
@@ -1228,9 +1227,9 @@ mod tests {
         assert_eq!(m.running_ticks, 22);
         // Back up in 18 more ticks, then done.
         for _ in 0..18 {
-            assert_eq!(m.tick(64.0, 0), MixStep::None);
+            assert_eq!(m.tick(64.0, 0, 30.0), MixStep::None);
         }
-        assert_eq!(m.tick(64.0, 0), MixStep::Done);
+        assert_eq!(m.tick(64.0, 0, 30.0), MixStep::Done);
     }
 
     /// `wasEmpty = basin.canContinueProcessing()`: results that waited at the spout before the
@@ -1244,7 +1243,7 @@ mod tests {
         assert_eq!(m.running_ticks, 22);
         // It comes back up and ends the cycle (the glue then looks at the basin again).
         let mut ticks = 0;
-        while m.tick(64.0, 0) != MixStep::Done {
+        while m.tick(64.0, 0, 30.0) != MixStep::Done {
             ticks += 1;
             assert!(ticks < 40, "the cycle never ended");
         }
@@ -1258,15 +1257,15 @@ mod tests {
     fn a_mixer_below_medium_speed_never_mixes() {
         let mut slow = Mixer::default();
         slow.start(0);
-        assert_eq!(slow.tick(16.0, 0), MixStep::None);
-        assert_eq!(slow.tick(16.0, 0), MixStep::Done);
+        assert_eq!(slow.tick(16.0, 0, 30.0), MixStep::None);
+        assert_eq!(slow.tick(16.0, 0, 30.0), MixStep::Done);
         assert!(!slow.running);
 
         let mut medium = Mixer::default();
         medium.start(0);
         let mut applied_at = None;
         for t in 0..200 {
-            if medium.tick(32.0, 0) == MixStep::Apply {
+            if medium.tick(32.0, 0, 30.0) == MixStep::Apply {
                 applied_at = Some(t);
                 break;
             }
@@ -1279,11 +1278,11 @@ mod tests {
         let mut m = Mixer::default();
         m.start(0);
         while m.processing_ticks != 30 {
-            assert_eq!(m.tick(64.0, 0), MixStep::None);
+            assert_eq!(m.tick(64.0, 0, 30.0), MixStep::None);
         }
         // Stopped: the head goes back up without applying.
         loop {
-            match m.tick(0.0, 0) {
+            match m.tick(0.0, 0, 30.0) {
                 MixStep::Done => break,
                 step => assert_eq!(step, MixStep::None),
             }
@@ -1515,11 +1514,11 @@ mod admits_tests {
         let mut m = Mixer::default();
         m.start(0);
         for _ in 0..10 {
-            m.tick(64.0, 0);
+            m.tick(64.0, 0, 30.0);
         }
         assert!(m.running && m.running_ticks == 10);
         m.basin_removed();
-        assert_eq!(m.tick(64.0, 0), MixStep::Done);
+        assert_eq!(m.tick(64.0, 0, 30.0), MixStep::Done);
         assert!(!m.running);
         assert_eq!(m.running_ticks, 0);
     }
@@ -1529,7 +1528,7 @@ mod admits_tests {
         let mut m = Mixer::default();
         m.basin_removed();
         assert_eq!(m, Mixer::default());
-        assert_eq!(m.tick(64.0, 0), MixStep::None);
+        assert_eq!(m.tick(64.0, 0, 30.0), MixStep::None);
     }
 
     #[test]

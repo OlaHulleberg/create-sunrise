@@ -267,7 +267,11 @@ impl Host for Run {
             return create_engine::spout::fill(&mut s.clone(), fluid, n);
         }
         self.w.tank(0, p).map_or(0, |(_, m)| {
-            m.tank.clone().fill_amount(fluid, n, m.capacity())
+            m.tank.clone().fill_amount(
+                fluid,
+                n,
+                m.capacity(create_engine::tank::block_capacity(super::rules())),
+            )
         })
     }
     fn identity(&self, face: Face) -> Pos {

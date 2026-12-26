@@ -23,7 +23,7 @@ use crate::platform::{
 use create_engine::filter_box::Pose;
 use create_engine::kinetics::Dir;
 use create_engine::link::{
-    Key, Link, RANGE, decode, fake_slots_at, hit_slot_at, slot_offset, slot_pose_at, slot_x_rot,
+    Key, Link, decode, fake_slots_at, hit_slot_at, slot_offset, slot_pose_at, slot_x_rot,
     slot_y_rot,
 };
 use std::cell::RefCell;
@@ -409,8 +409,9 @@ impl std::fmt::Display for RegisterLinkError {
 
 impl std::error::Error for RegisterLinkError {}
 
-/// Maximum range in blocks between a transmitter and a receiver (`linkRange`, `256`).
-pub const LINK_RANGE: i32 = RANGE;
+/// Maximum range in blocks between a transmitter and a receiver, where the server's `linkRange` is
+/// Create's default.
+pub const LINK_RANGE: i32 = 256;
 
 const FREQUENCY_FIRST: &str = "FrequencyFirst";
 const FREQUENCY_LAST: &str = "FrequencyLast";

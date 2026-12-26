@@ -30,6 +30,7 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
@@ -545,9 +546,13 @@ impl Subsystem for Equipment {
             age_hitters();
         }
         let dim = lv.dim;
+        let rules = config::rules();
         for (pos, speed) in with_world(|w| w.filling_backtanks(dim)).unwrap_or_default() {
             let filled = with_world(|w| {
-                let f = w.dims[dim].backtanks.get_mut(&pos)?.tick(speed, false);
+                let f = w.dims[dim]
+                    .backtanks
+                    .get_mut(&pos)?
+                    .tick(speed, false, &rules);
                 if f.is_some() {
                     w.backtank_changed(dim, pos);
                 }
@@ -765,7 +770,8 @@ impl ItemPart for BacktankBar {
         _host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::ItemBarEvent<'_>,
     ) {
-        let width = eq::air_bar_width(stack_air(event.stack), capacity(event.stack));
+        let max = eq::max_air(capacity(event.stack), &config::told());
+        let width = eq::air_bar_width(stack_air(event.stack), max);
         *event.bar = Some((width, BAR_COLOR));
     }
 }
@@ -889,7 +895,7 @@ fn set_stack_air(stack: &mut ItemStack, air: i32) -> Result<(), StackError> {
 /// The backtank `stack` as Create's tab hands it out (`BacktankUtil.maxAirWithoutEnchants`).
 pub fn full_tank(stack: &ItemStack) -> ItemStack {
     let mut full = stack.clone();
-    let _ = set_stack_air(&mut full, eq::max_air(0));
+    let _ = set_stack_air(&mut full, eq::max_air(0, &config::in_force()));
     full
 }
 
@@ -969,7 +975,11 @@ fn is_fire_resistant(host: &dyn crate::platform::Host, stack: &ItemStack) -> boo
 }
 
 /// The worn tanks (`BacktankUtil`'s supplier: every armour slot holding a backtank).
-fn worn_tanks(host: &dyn crate::platform::Host, living: LivingRef) -> Vec<Tank> {
+fn worn_tanks(
+    host: &dyn crate::platform::Host,
+    living: LivingRef,
+    rules: &create_engine::config::Server,
+) -> Vec<Tank> {
     ARMOR
         .iter()
         .enumerate()
@@ -978,7 +988,7 @@ fn worn_tanks(host: &dyn crate::platform::Host, living: LivingRef) -> Vec<Tank> 
             Tank::worn(slot, is_pressurized_air_source(host, &stack), || {
                 (
                     stack_air(&stack),
-                    capacity(&stack),
+                    eq::max_air(capacity(&stack), rules),
                     is_fire_resistant(host, &stack),
                 )
             })
@@ -1066,7 +1076,7 @@ fn breathe(host: &mut dyn ServerHost, player: PlayerRef, fire_resistant: bool) -
     let Some(living) = host.living(player.entity()) else {
         return false;
     };
-    let tanks = worn_tanks(&*host, living);
+    let tanks = worn_tanks(&*host, living, &config::rules());
     if tanks.is_empty() {
         return false;
     }
@@ -1144,7 +1154,8 @@ fn debit_air(
             let Some(before) = stack.original().project() else {
                 return;
             };
-            let (after, triggered) = eq::consume_air(stack_air(&before), capacity(&before), amount);
+            let max = eq::max_air(capacity(&before), &config::rules());
+            let (after, triggered) = eq::consume_air(stack_air(&before), max, amount);
             if stack.apply_components(&air_patch(&before, after)).is_ok() {
                 warnings = Some(triggered);
             }
@@ -1220,12 +1231,20 @@ pub(crate) fn debit_backtank(
         return Ok(Some(Vec::new()));
     }
     let living = host.living(player.entity()).ok_or(())?;
-    let tanks = worn_tanks(host, living);
+    let rules = config::rules();
+    let tanks = worn_tanks(host, living, &rules);
     let available = eq::with_air(&tanks);
     let Some(first) = available.first() else {
         return Ok(None);
     };
-    debit_air(host, tx, player, first.slot, eq::absorb_cost(uses_per_tank)).map(Some)
+    debit_air(
+        host,
+        tx,
+        player,
+        first.slot,
+        eq::absorb_cost(uses_per_tank, &rules),
+    )
+    .map(Some)
 }
 
 /// The gear in each hand.
@@ -1390,7 +1409,7 @@ fn wear_extendo(host: &mut dyn ServerHost, player: PlayerRef) {
     if !main && off != Gear::ExtendoGrip {
         return;
     }
-    if !absorb(host, player, eq::MAX_EXTENDO_GRIP_ACTIONS) {
+    if !absorb(host, player, config::rules().max_extendo_grip_actions) {
         // `hurtAndBreak(1)` (Unbreaking applies; none in creative).
         let slot = if main {
             EquipmentSlot::MainHand
@@ -1476,11 +1495,17 @@ impl BacktankCogs {
 }
 
 /// `BacktankUtil.isBarVisible` / `getBarWidth` for an air-using tool held by the local player:
-/// the worn backtanks' air as a bar while there is any.
-pub(crate) fn backtank_bar(host: &dyn crate::platform::ClientHost) -> Option<(i32, u32)> {
+/// the worn backtanks' air as a bar while there is any. None for a tool that uses none.
+pub(crate) fn backtank_bar(
+    host: &dyn crate::platform::ClientHost,
+    uses_per_tank: i32,
+) -> Option<(i32, u32)> {
+    if uses_per_tank == 0 {
+        return None;
+    }
     let player = host.local_player()?;
     let living = host.living(player.entity())?;
-    eq::bar_width(&worn_tanks(host, living)).map(|width| (width, BAR_COLOR))
+    eq::bar_width(&worn_tanks(host, living, &config::told())).map(|width| (width, BAR_COLOR))
 }
 
 /// `ExtendoGripItemRenderer` for one pose its node names: the grip, its scissor arms folded to

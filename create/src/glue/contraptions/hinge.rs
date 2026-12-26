@@ -672,6 +672,7 @@ pub(crate) fn assemble(
 fn gather(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> Result<(), AssemblyRefused> {
     let dim = lv.dim;
     let gathered = contraption::gather_bearing_loaded(
+        &crate::glue::config::rules(),
         pos,
         facing,
         0,

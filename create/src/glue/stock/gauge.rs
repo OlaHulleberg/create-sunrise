@@ -36,6 +36,7 @@ use super::{
     Key, Net, body, broadcast, item_of, mark_dirty, network_stock, next_int, packager_stock,
     perform, restocked, sources, with,
 };
+use crate::glue::config;
 use crate::glue::interaction::values::may_use_value_box;
 use crate::glue::names::Named as _;
 use crate::platform::{
@@ -332,7 +333,8 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
             step = GaugeStep::Idle;
         } else {
             with(dim, |n| {
-                n.timers.insert(pp, now + u64::from(st::GAUGE_INTERVAL))
+                n.timers
+                    .insert(pp, now + config::rules().factory_gauge_timer as u64)
             });
         }
     }
@@ -1006,7 +1008,8 @@ pub(super) fn set_amount(lv: &mut ServerLevel<'_>, pp: PanelPos, row: i32, value
         g.count = count;
         g.up_to = up_to;
         // `resetTimerSlightly`.
-        n.timers.insert(pp, now + u64::from(st::GAUGE_INTERVAL) / 2);
+        n.timers
+            .insert(pp, now + config::rules().factory_gauge_timer as u64 / 2);
         schedule(n, pp, now);
         n.redraw.push(pp.0);
         n.unsaved.push(chunk_of(pp.0));

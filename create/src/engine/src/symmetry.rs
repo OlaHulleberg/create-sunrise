@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 pub const WAND: &str = "create:wand_of_symmetry";
 pub const MIRROR_KEY: &str = "create:symmetry_wand";
 pub const ENABLE_KEY: &str = "create:symmetry_wand_enable";
-/// `CEquipment.maxSymmetryWandRange`'s default.
-pub const MAX_RANGE: f64 = 50.0;
 /// `useOn`'s `addCooldown(this, 5)`.
 pub const COOLDOWN: u32 = 5;
 
@@ -203,10 +201,10 @@ impl Wand {
 
     /// `SymmetryWandItem.apply` / `remove`'s set (`process(Map)`): the copies of a block
     /// placed or broken at `pos`, the later of two at one position kept, `pos` itself left out
-    /// (its block stays as placed); none when disabled or `pos` is over `MAX_RANGE` from the
+    /// (its block stays as placed); none when disabled or `pos` is over `range` from the
     /// mirror (`distanceTo(atLowerCornerOf(pos))`).
-    pub fn copies(&self, pos: [i32; 3]) -> Vec<Copy> {
-        if !self.is_enabled() || !self.reaches(pos) {
+    pub fn copies(&self, pos: [i32; 3], range: i32) -> Vec<Copy> {
+        if !self.is_enabled() || !self.reaches(pos, range) {
             return Vec::new();
         }
         let mut out: Vec<Copy> = Vec::new();
@@ -220,10 +218,10 @@ impl Wand {
         out
     }
 
-    /// Whether `pos` is within `MAX_RANGE` of the mirror.
-    pub fn reaches(&self, pos: [i32; 3]) -> bool {
+    /// Whether `pos` is within `range` of the mirror.
+    pub fn reaches(&self, pos: [i32; 3], range: i32) -> bool {
         let d = [0, 1, 2].map(|i| self.position[i] - f64::from(pos[i]));
-        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= MAX_RANGE
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= f64::from(range)
     }
 
     /// `useOn` without sneaking, in the main hand: the mirror moves to the block before the
@@ -346,40 +344,44 @@ mod tests {
         // XY: across z through the mirror's block.
         let w = wand(Kind::Plane, 0, [800.0, 64.0, 800.0]);
         assert_eq!(
-            w.copies([802, 64, 803]),
+            w.copies([802, 64, 803], 50),
             vec![Copy {
                 pos: [802, 64, 797],
                 turns: vec![Turn::Z]
             }]
         );
         // On the plane: nothing else to place.
-        assert!(w.copies([805, 70, 800]).is_empty());
+        assert!(w.copies([805, 70, 800], 50).is_empty());
         // YZ: across x.
         let w = wand(Kind::Plane, 1, [800.0, 64.0, 800.0]);
-        assert_eq!(w.copies([803, 64, 801])[0].pos, [797, 64, 801]);
+        assert_eq!(w.copies([803, 64, 801], 50)[0].pos, [797, 64, 801]);
         // Disabled, empty or too far: nothing.
         let mut off = w;
         off.used();
-        assert!(off.copies([803, 64, 801]).is_empty());
-        assert!(wand(Kind::Empty, 0, [0.0; 3]).copies([1, 0, 0]).is_empty());
-        assert!(w.copies([851, 64, 800]).is_empty());
-        assert_eq!(w.copies([850, 64, 800]).len(), 1);
+        assert!(off.copies([803, 64, 801], 50).is_empty());
+        assert!(
+            wand(Kind::Empty, 0, [0.0; 3])
+                .copies([1, 0, 0], 50)
+                .is_empty()
+        );
+        assert!(w.copies([851, 64, 800], 50).is_empty());
+        assert_eq!(w.copies([850, 64, 800], 50).len(), 1);
     }
 
     #[test]
     fn crosses_and_triple_planes_copy_to_every_quarter() {
         let w = wand(Kind::CrossPlane, 0, [800.0, 64.0, 800.0]);
-        let mut at: Vec<[i32; 3]> = w.copies([802, 65, 801]).iter().map(|c| c.pos).collect();
+        let mut at: Vec<[i32; 3]> = w.copies([802, 65, 801], 50).iter().map(|c| c.pos).collect();
         at.sort();
         assert_eq!(at, vec![[798, 65, 799], [798, 65, 801], [802, 65, 799]]);
         // Diagonal: across the two diagonals.
         let w = wand(Kind::CrossPlane, 1, [800.0, 64.0, 800.0]);
-        let mut at: Vec<[i32; 3]> = w.copies([802, 64, 801]).iter().map(|c| c.pos).collect();
+        let mut at: Vec<[i32; 3]> = w.copies([802, 64, 801], 50).iter().map(|c| c.pos).collect();
         at.sort();
         assert_eq!(at, vec![[798, 64, 799], [799, 64, 798], [801, 64, 802]]);
         // Triple: all eight octants but its own.
         let w = wand(Kind::TriplePlane, 0, [800.0, 64.0, 800.0]);
-        let c = w.copies([802, 64, 801]);
+        let c = w.copies([802, 64, 801], 50);
         assert_eq!(c.len(), 7);
         let mut at: Vec<[i32; 3]> = c.iter().map(|c| c.pos).collect();
         at.sort();
@@ -397,7 +399,7 @@ mod tests {
         );
         // Truncation toward zero of a fractional mirror.
         let w = wand(Kind::Plane, 1, [800.5, 64.0, 800.0]);
-        assert_eq!(w.copies([802, 64, 800])[0].pos, [800, 64, 800]);
+        assert_eq!(w.copies([802, 64, 800], 50)[0].pos, [800, 64, 800]);
     }
 
     #[test]

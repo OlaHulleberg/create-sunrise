@@ -12,6 +12,7 @@
 //! `SoundRef::move_to` when the mean changes, without restarting it.
 
 use super::super::kinetics;
+use crate::glue::config;
 use crate::platform::{
     BlockEntityDataReceivedEvent, BlockEntityPart, BlockPart, ClientHost, HostSide,
     OnChunkUnloadedEvent, Registrar, SoundPlay, SoundRef, SoundSource, Tag,
@@ -26,8 +27,6 @@ use std::collections::{HashMap, HashSet};
 const RANGE: i32 = 16;
 const UPDATE_INTERVAL: u64 = 5;
 const VOLUME_ARG_MAX: f32 = 15.0;
-/// `CClient.ambientVolumeCap`'s default.
-const VOLUME_CAP: f32 = 0.1;
 
 /// `AmbienceGroup`: the kinetic groups whose sounds loop (`SoundScapes.kinetic`, `cogwheel`),
 /// and the crushing wheels' and millstones' repeated grinding.
@@ -152,9 +151,9 @@ pub(super) fn client_reset() {
 }
 
 /// `SoundScape.getVolume`: louder the more blocks (up to the cap) and nearer the camera.
-fn volume(count: usize, distance: f64) -> f32 {
+fn volume(count: usize, distance: f64, cap: f32) -> f32 {
     let near = (2.0 - 2.0 * (distance / f64::from(RANGE))) as f32;
-    (count as f32 / (VOLUME_ARG_MAX * 10.0)).clamp(0.025, VOLUME_CAP) * near
+    (count as f32 / (VOLUME_ARG_MAX * 10.0)).max(0.025).min(cap) * near
 }
 
 /// `SoundScapes.tick` with the blocks' `tickAudio` of this tick: the groups heard now play,
@@ -169,7 +168,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     };
     let (near, crushers) = CLIENT.with_borrow(|c| {
         // `KineticBlockEntity.getSpeed` is 0 while frozen.
-        if kinetics::client_frozen() {
+        if kinetics::client_frozen() || !config::client().enable_ambient_sounds {
             return (Vec::new(), Vec::new());
         }
         (
@@ -249,6 +248,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                 keep
             });
         }
+        let cap = config::client().ambient_volume_cap;
         for (key, (pitch, blocks)) in heard {
             let n = blocks.len() as f64;
             let mean =
@@ -258,7 +258,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                 .sum::<f64>()
                 .sqrt();
             let group = key.0;
-            let heard_volume = volume(blocks.len(), distance);
+            let heard_volume = volume(blocks.len(), distance, cap);
             let fresh = !c.scapes.contains_key(&key);
             let scape = c.scapes.entry(key).or_insert(Scape {
                 sound: None,

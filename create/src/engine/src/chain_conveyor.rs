@@ -8,12 +8,11 @@
 //! connection or conveyor changes (Create's tables gossip every tick to reach the same
 //! shortest routes), and addresses are matched only where a package reaches a junction or port.
 
+use crate::config::Server;
 use crate::ejector::rotate_y;
 use crate::package::match_address;
 use std::collections::{HashMap, VecDeque};
 
-/// `chainConveyorCapacity`.
-pub const CAPACITY: usize = 20;
 /// The way a conveyor turns at `speed` (`onSpeedChanged`): it keeps `previous` while stopped.
 pub fn reversed(speed: f32, previous: bool) -> bool {
     if speed == 0.0 { previous } else { speed < 0.0 }
@@ -262,17 +261,13 @@ pub fn destroy_particles(connection: [i32; 3]) -> usize {
     (l.sqrt() * 8.0).round() as usize
 }
 
-/// `maxChainConveyorLength` and `maxChainConveyorConnections` (Create's defaults).
-pub const MAX_LENGTH: f64 = 32.0;
-pub const MAX_CONNECTIONS: usize = 4;
-
 /// Why no player can lay a chain that goes `diff` from its conveyor
 /// (`ChainConveyorConnectionHandler.validateAndConnect`), by the key of what it says.
-pub fn refused(diff: [i32; 3]) -> Option<&'static str> {
+pub fn refused(diff: [i32; 3], rules: &Server) -> Option<&'static str> {
     let diff = diff.map(f64::from);
     let d2: f64 = diff.iter().map(|v| v * v).sum();
     let horizontal = (diff[0] * diff[0] + diff[2] * diff[2]).sqrt() - 1.5;
-    if d2 >= MAX_LENGTH * MAX_LENGTH {
+    if d2 >= f64::from(rules.max_chain_conveyor_length).powi(2) {
         Some("create.chain_conveyor.too_far")
     } else if d2 < 2.5 * 2.5 {
         Some("create.chain_conveyor.too_close")
@@ -286,10 +281,13 @@ pub fn refused(diff: [i32; 3]) -> Option<&'static str> {
 }
 
 /// The `connections` of a conveyor in a print: those a player could lay, each once.
-pub fn printed(connections: &[[i32; 3]]) -> Vec<[i32; 3]> {
+pub fn printed(connections: &[[i32; 3]], rules: &Server) -> Vec<[i32; 3]> {
     let mut kept: Vec<[i32; 3]> = Vec::new();
     for c in connections {
-        if kept.len() < MAX_CONNECTIONS && refused(*c).is_none() && !kept.contains(c) {
+        if kept.len() < rules.max_chain_conveyor_connections as usize
+            && refused(*c, rules).is_none()
+            && !kept.contains(c)
+        {
             kept.push(*c);
         }
     }
@@ -315,13 +313,13 @@ impl<P> Conveyor<P> {
     }
 
     /// `canAcceptMorePackages`: looping packages and travelling entries.
-    pub fn can_accept_more(&self) -> bool {
-        self.looping.len() + self.travelling.len() < CAPACITY
+    pub fn can_accept_more(&self, capacity: i32) -> bool {
+        self.looping.len() + self.travelling.len() < capacity as usize
     }
 
     /// `canAcceptMorePackagesFromOtherConveyor`.
-    pub fn can_accept_from_other(&self) -> bool {
-        self.looping.len() < CAPACITY
+    pub fn can_accept_from_other(&self, capacity: i32) -> bool {
+        self.looping.len() < capacity as usize
     }
 
     pub fn is_empty(&self) -> bool {
@@ -358,6 +356,8 @@ pub struct Chains<P> {
     next_id: u32,
     /// Conveyors whose packages or connections changed since `take_changed` (clients redraw them).
     changed: Vec<[i32; 3]>,
+    /// `chainConveyorCapacity`.
+    pub capacity: i32,
 }
 
 impl<P> Default for Chains<P> {
@@ -368,6 +368,7 @@ impl<P> Default for Chains<P> {
             routes_dirty: false,
             next_id: 0,
             changed: Vec::new(),
+            capacity: Server::default().chain_conveyor_capacity,
         }
     }
 }
@@ -747,11 +748,11 @@ impl<P: Clone> Chains<P> {
             return false;
         }
         match connection {
-            None => c.can_accept_more(),
+            None => c.can_accept_more(self.capacity),
             Some(k) => self
                 .conveyors
                 .get(&offset(conveyor, k))
-                .is_some_and(Conveyor::can_accept_more),
+                .is_some_and(|c| c.can_accept_more(self.capacity)),
         }
     }
 
@@ -798,7 +799,7 @@ impl<P: Clone> Chains<P> {
         let room = self
             .conveyors
             .get(&offset(conveyor, connection.unwrap_or_default()))
-            .is_some_and(Conveyor::can_accept_more);
+            .is_some_and(|c| c.can_accept_more(self.capacity));
         if !room {
             return Err(parcel);
         }
@@ -960,7 +961,7 @@ impl<P: Clone> Chains<P> {
                     k,
                     self.conveyors
                         .get(&offset(pos, k))
-                        .is_none_or(Conveyor::can_accept_from_other),
+                        .is_none_or(|c| c.can_accept_from_other(self.capacity)),
                 )
             })
             .collect();
@@ -1410,7 +1411,7 @@ mod tests {
         ch.hang([0, 0, 0], None, 45.0, parcel("b")).unwrap();
         assert_eq!(ch.conveyors[&[0, 0, 0]].travelling[0].1[0].position, 1.5);
         assert_eq!(ch.conveyors[&[0, 0, 0]].looping[0].position, 45.0);
-        for _ in 0..CAPACITY {
+        for _ in 0..20 {
             ch.insert([4, 0, 0], 0.0, None, parcel("full")).unwrap();
         }
         // The chain's far conveyor is full; the wheel's own still has room.
@@ -1631,7 +1632,7 @@ mod tests {
     #[test]
     fn capacity_and_stopped_conveyors() {
         let mut ch = line();
-        for _ in 0..CAPACITY {
+        for _ in 0..20 {
             assert!(ch.can_accept([0, 0, 0], None));
             ch.insert([0, 0, 0], 0.0, None, parcel("x")).unwrap();
         }
@@ -1644,7 +1645,7 @@ mod tests {
         // A removed conveyor drops what it carried.
         let mut drops = Vec::new();
         ch.remove([0, 0, 0], &mut drops);
-        assert_eq!(drops.len(), CAPACITY);
+        assert_eq!(drops.len(), 20);
         assert!(ch.conveyors[&[4, 0, 0]].connections == vec![[4, 0, 0]]);
     }
 
@@ -1691,6 +1692,6 @@ mod tests {
         ];
         file.extend(good);
         file.push([7, 0, 0]);
-        assert_eq!(printed(&file), good);
+        assert_eq!(printed(&file, &crate::config::Server::default()), good);
     }
 }

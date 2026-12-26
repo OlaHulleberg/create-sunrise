@@ -13,6 +13,7 @@
 use super::super::equipment;
 use super::super::subsystem::Subsystem;
 use super::{creative, custom, held};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -34,8 +35,6 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 const CANNON: &str = "create:potato_cannon";
 const SHOT: &str = "create:potato_projectile";
-/// `CEquipment.maxPotatoCannonShots`: shots a full backtank pays for.
-const MAX_USES: i32 = potato::MAX_SHOTS;
 
 /// Load-resolved ammo keys for decoding the saved stack in the renderer, which has no Host.
 static AMMO_KEYS: OnceLock<HashMap<&'static str, ItemKey>> = OnceLock::new();
@@ -513,7 +512,9 @@ impl ItemPart for CannonPart {
     /// `isBarVisible` / `getBarWidth` (`BacktankUtil`): the worn backtanks' air while there is
     /// any, else the cannon's wear.
     fn item_bar(&self, host: &dyn ClientHost, event: &mut crate::platform::ItemBarEvent<'_>) {
-        if let Some(bar) = super::super::equipment::backtank_bar(host) {
+        if let Some(bar) =
+            super::super::equipment::backtank_bar(host, config::told().max_potato_cannon_shots)
+        {
             *event.bar = Some(bar);
         }
     }
@@ -646,7 +647,8 @@ fn pay(host: &mut dyn ServerHost, player: PlayerRef, paid: &Use<'_>) -> bool {
         {
             return Err(());
         }
-        let warnings = equipment::debit_backtank(host, tx, player, MAX_USES)?;
+        let warnings =
+            equipment::debit_backtank(host, tx, player, config::rules().max_potato_cannon_shots)?;
         let marker = |host: &mut dyn ServerHost, slot, expected: &ItemStack, value| {
             let place = ItemPlace::PlayerSlot {
                 player: player.uuid(),

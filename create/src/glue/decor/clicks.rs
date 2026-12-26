@@ -11,6 +11,7 @@ use super::{
     Timer, add, block_of, dir, flag, girders, player_dimension, sneaking, stack_of, use_one, with,
     with_props,
 };
+use crate::glue::config;
 use crate::glue::interaction::helpers::{kept, place_in_world};
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
@@ -496,7 +497,7 @@ fn use_hatch(
             continue;
         };
         let id = stack.item().name(&*host);
-        if !(create_engine::toolbox::fits_inside_container_items(&id)
+        if !(create_engine::toolbox::fits_inside_container_items(&id, &config::rules())
             || create_engine::package::is_package(&id))
             || !crate::glue::items::filters::passes(&*host, filter.as_ref(), stack)
         {

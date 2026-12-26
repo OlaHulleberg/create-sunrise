@@ -5,6 +5,7 @@
 //! and stress capacity set by its share of the boiler's level.
 
 use crate::Block;
+use crate::config::Stress;
 use crate::fan::Heat;
 use crate::kinetics::{Axis, Dir, convert_to_direction};
 use crate::language::Language;
@@ -211,7 +212,12 @@ impl Boiler {
     /// `BoilerData.addToGoggleTooltip` for a boiler of `size` blocks: its status, its
     /// size, water and heat bars, and what its engines give (or the water it lacks). None while
     /// it is no boiler.
-    pub fn tooltip(&self, size: i32, lang: &dyn Language) -> Option<Vec<crate::gauge::Line>> {
+    pub fn tooltip(
+        &self,
+        size: i32,
+        stress: &Stress,
+        lang: &dyn Language,
+    ) -> Option<Vec<crate::gauge::Line>> {
         use crate::gauge::goggles;
         if !self.is_active() {
             return None;
@@ -289,7 +295,7 @@ impl Boiler {
         let su = f64::from(self.engine_efficiency(size))
             * 16.0
             * f64::from(level.max(self.attached_engines))
-            * f64::from(crate::Block::SteamEngine.capacity());
+            * f64::from(stress.capacity(crate::Block::SteamEngine));
         let via = if self.attached_engines == 1 {
             lang.text("boiler.via_one_engine")
         } else {
@@ -553,14 +559,14 @@ impl Output {
         }
     }
 
-    /// `getCombinedCapacity`: the engine's capacity (`CStress`, 1024) times its efficiency.
-    fn combined_capacity(&self) -> f32 {
-        self.efficiency * crate::Block::SteamEngine.capacity()
+    /// `getCombinedCapacity`: the engine's capacity (`CStress`) times its efficiency.
+    fn combined_capacity(&self, stress: &Stress) -> f32 {
+        self.efficiency * stress.capacity(crate::Block::SteamEngine)
     }
 
     /// `getGeneratedSpeed`: 16 RPM per speed step, in its direction.
-    pub fn generated_speed(&self) -> f32 {
-        if self.combined_capacity() > 0.0 {
+    pub fn generated_speed(&self, stress: &Stress) -> f32 {
+        if self.combined_capacity(stress) > 0.0 {
             f32::from(self.direction) * 16.0 * self.speed_modifier() as f32
         } else {
             0.0
@@ -568,8 +574,8 @@ impl Output {
     }
 
     /// `calculateAddedStressCapacity`: SU per RPM, the capacity shared over the speed steps.
-    pub fn capacity(&self) -> f32 {
-        self.combined_capacity() / self.speed_modifier() as f32
+    pub fn capacity(&self, stress: &Stress) -> f32 {
+        self.combined_capacity(stress) / self.speed_modifier() as f32
     }
 }
 
@@ -582,7 +588,9 @@ mod tests {
             direction: 1,
             efficiency,
         };
-        (o.generated_speed(), o.capacity() * o.generated_speed())
+        let stress = &Stress::default();
+        let speed = o.generated_speed(stress);
+        (speed, o.capacity(stress) * speed)
     }
 
     #[test]
@@ -690,7 +698,7 @@ mod tests {
     fn a_boiler_s_goggle_text_is_the_language_s() {
         use crate::language::tests::Keys;
         let text = |b: &Boiler| -> Vec<String> {
-            let lines = b.tooltip(8, &Keys).unwrap();
+            let lines = b.tooltip(8, &Stress::default(), &Keys).unwrap();
             let line = |l: crate::gauge::Line| l.into_iter().map(|p| p.0).collect::<String>();
             lines.into_iter().map(|l| line(l).trim().into()).collect()
         };
@@ -757,7 +765,7 @@ mod tests {
             direction: -1,
             efficiency: 1.0,
         };
-        assert_eq!(back.generated_speed(), -64.0);
+        assert_eq!(back.generated_speed(&Stress::default()), -64.0);
         assert!(!Output::default().differs(&Output {
             direction: 1,
             efficiency: 0.000_001

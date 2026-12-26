@@ -7,6 +7,7 @@
 
 use super::{EMPTY_SCHEMATIC, QUILL, SCHEMATIC, TABLE_MENU, TURNS, block_of, body, quill};
 use crate::api::schematics::written_for;
+use crate::glue::config;
 use crate::glue::net;
 use crate::glue::packages;
 use crate::glue::server::ServerLevel;
@@ -62,7 +63,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let uuid = player.uuid();
     let ended = match message {
         Message::Begin { id, size, file } => return begin(host, player, (id, size, file)),
-        Message::Write { id, data } => UPLOADS.with_borrow_mut(|u| u.write(uuid, id, data)),
+        Message::Write { id, data } => {
+            UPLOADS.with_borrow_mut(|u| u.write(uuid, id, data, &config::rules()))
+        }
         Message::Finish { id } => UPLOADS.with_borrow_mut(|u| u.finish(uuid, id)),
     };
     if let Err((upload, fault)) = ended {
@@ -91,7 +94,7 @@ fn begin(host: &mut dyn ServerHost, player: PlayerRef, asked: (u32, u64, &str)) 
     let begun = UPLOADS.with_borrow_mut(|u| {
         let portable = |file: &str| body::Uploaded::new(&owner, file).is_ok();
         let who = (player.uuid(), owner.as_str());
-        u.begin(who, asked, portable, (lv.dim, pos))
+        u.begin(who, asked, portable, (lv.dim, pos), &config::rules())
     });
     match begun {
         Ok(()) | Err(Refusal::Busy | Refusal::Empty) => {}
@@ -102,7 +105,8 @@ fn begin(host: &mut dyn ServerHost, player: PlayerRef, asked: (u32, u64, &str)) 
             );
         }
         Err(Refusal::TooLarge) => {
-            for line in quill::too_large_lines(size) {
+            let most = config::rules().max_total_schematic_size;
+            for line in quill::too_large_lines(size, most) {
                 let _ = player.tell(&mut *lv.host, line);
             }
         }
@@ -116,7 +120,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
         return;
     }
     let now = super::now(lv);
-    for u in UPLOADS.with_borrow_mut(|u| u.time_out(now)) {
+    for u in UPLOADS.with_borrow_mut(|u| u.time_out(now, &config::rules())) {
         crate::create_log!(
             "[create] Schematic Upload timed out: {}/{}",
             u.owner,
@@ -223,12 +227,15 @@ pub(super) fn from_server(
     if let Err(refused) = table_ready(lv, pos) {
         return refused;
     }
-    match body::read_for_table(&lv.host.instance_dir(), file) {
+    let most = config::rules().max_total_schematic_size;
+    match body::read_for_table(&lv.host.instance_dir(), file, most) {
         Ok(bytes) => read(lv, file, &bytes)
             .ok_or_else(|| failed(file))
             .and_then(|bounds| finish(lv, player, pos, file, &bytes, bounds))
             .unwrap_or_else(|refused| refused),
-        Err(body::UploadError::TooLarge(size)) => quill::too_large_plain(size).into(),
+        Err(body::UploadError::TooLarge(size)) => {
+            quill::too_large_plain(size, config::rules().max_total_schematic_size).into()
+        }
         Err(body::UploadError::Io(e)) => vec![format!("no schematic {file} in schematics/: {e}")],
     }
 }
@@ -324,7 +331,9 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let Some((mut sender, table)) = SENDING.take() else {
         return;
     };
-    if !sender.tick(|message| net::send_to_server(host, CHANNEL, &message)) {
+    if !sender.tick(&config::told(), |message| {
+        net::send_to_server(host, CHANNEL, &message)
+    }) {
         SENDING.set(Some((sender, table)));
     }
 }
@@ -335,7 +344,8 @@ fn wrong_format() -> Text {
 
 /// `ClientSchematicLoader.startNewUpload`, with the size checked in single player too.
 fn start(host: &mut dyn ClientHost, file: String) -> Option<Sender> {
-    match body::read_for_table(&host.instance_dir(), &file) {
+    let most = config::told().max_total_schematic_size;
+    match body::read_for_table(&host.instance_dir(), &file, most) {
         Ok(bytes) if bytes.starts_with(&[0x1f, 0x8b]) => {
             let id = NEXT_ID.get();
             NEXT_ID.set(id.wrapping_add(1));
@@ -345,7 +355,8 @@ fn start(host: &mut dyn ClientHost, file: String) -> Option<Sender> {
             let _ = host.chat_line(wrong_format());
         }
         Err(body::UploadError::TooLarge(size)) => {
-            for line in quill::too_large_lines(size) {
+            let most = config::told().max_total_schematic_size;
+            for line in quill::too_large_lines(size, most) {
                 let _ = host.chat_line(line);
             }
         }

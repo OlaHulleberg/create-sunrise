@@ -1,8 +1,8 @@
 //! Create's three transport layers: pump graph pressure, connection flows, and
 //! `FluidNetwork` traversal. The host supplies world/capability operations only.
 use super::transport::{FluidTransportBehaviour, Source, UpdatePhase};
-use super::{Cell, Gate, PUMP_RANGE, openings, step};
-use crate::{kinetics::Dir, tank::Fluid};
+use super::{Cell, Gate, openings, step};
+use crate::{config::Server, kinetics::Dir, tank::Fluid};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub type Pos = [i32; 3];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,12 +107,26 @@ pub enum Change {
 
 /// Owned per dimension; each pipe owns its side interfaces and each inbound
 /// endpoint connection owns its network. No endpoint paths or pump clocks.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Transport {
     pub pipes: HashMap<Pos, FluidTransportBehaviour>,
     pub pumps: HashMap<Pos, Pump>,
     pub changed: Vec<Change>,
     scheduled: Vec<Change>,
+    /// `mechanicalPumpRange`.
+    pub range: i32,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            pipes: HashMap::new(),
+            pumps: HashMap::new(),
+            changed: Vec::new(),
+            scheduled: Vec::new(),
+            range: Server::default().mechanical_pump_range,
+        }
+    }
 }
 pub fn sides(cell: Cell) -> u8 {
     match cell {
@@ -201,7 +215,7 @@ impl Transport {
                     }
                     continue;
                 }
-                if distance >= PUMP_RANGE
+                if distance >= self.range
                     && !self
                         .pipes
                         .get(&next)
@@ -336,7 +350,7 @@ impl Transport {
                     .or_insert_with(|| (distance, HashMap::new()))
                     .1
                     .insert(d, pull);
-                if distance + 1 >= PUMP_RANGE {
+                if distance + 1 >= self.range {
                     targets.insert(face);
                     continue;
                 }

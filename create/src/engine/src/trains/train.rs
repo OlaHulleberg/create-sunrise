@@ -12,17 +12,51 @@ use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAI
 use super::signals::Occupancy;
 use super::status::Status;
 use crate::bezier::Vec3;
+use crate::config::Server;
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, NodeKey, Place, key_position, side_of};
 use crate::schedule::{Probes, Runtime, Schedule};
 
-/// `trainTopSpeed` (28 m/s), `trainTurningTopSpeed` (14 m/s) and `trainAcceleration` (3 m/s²)
-/// in blocks a tick.
-pub const TOP_SPEED: f64 = 28.0 / 20.0;
+/// How fast a server lets trains run (`CTrains.trainStats`), in blocks a tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// `trainTopSpeed`
+    pub top: f64,
+    /// `trainTurningTopSpeed`
+    pub turn: f64,
+    /// `trainAcceleration`
+    pub acceleration: f64,
+    /// `manualTrainSpeedModifier`: the share of the top speed it has driven by hand.
+    pub manual: f64,
+}
 
-pub const TURN_TOP_SPEED: f64 = 14.0 / 20.0;
+impl From<&Server> for Pace {
+    fn from(s: &Server) -> Pace {
+        Pace {
+            top: f64::from(s.train_top_speed) / 20.0,
+            turn: f64::from(s.train_turning_top_speed) / 20.0,
+            acceleration: f64::from(s.train_acceleration) / 400.0,
+            manual: f64::from(s.manual_train_speed_modifier),
+        }
+    }
+}
 
-pub const ACCELERATION: f64 = 3.0 / 400.0;
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace::from(&Server::default())
+    }
+}
+
+impl Pace {
+    /// How far a train at `speed` runs until it stands.
+    pub fn braking(&self, speed: f64) -> f64 {
+        if speed == 0.0 {
+            return 0.0;
+        }
+        speed * speed / (2.0 * self.acceleration)
+    }
+}
+
 /// How far before a signal it waits at a train stops.
 pub(super) const SHORT_OF_SIGNAL: f64 = 0.5;
 
@@ -66,6 +100,8 @@ pub struct Train {
     /// The share of its top speed it may take (`throttle`: set by a schedule, or by the HUD's
     /// wheel in 1/18 steps; 1 at first).
     pub throttle: f64,
+    /// The server's, as its last tick had it ([`Railway::pace`]).
+    pub pace: Pace,
     /// The signals (a block of each) whose sections it holds past a cross signal until it enters
     /// them (`reservedSignalBlocks`).
     pub reserved: Vec<Place>,
@@ -138,6 +174,7 @@ impl Train {
             }
         }
         let mut t = Train {
+            pace: Pace::default(),
             points,
             bogeys: vec![Bogey::SMALL; under.len()],
             carriages: (0..under.len())
@@ -612,9 +649,9 @@ impl Train {
                 return Run::Still;
             }
             self.speed = if self.speed > 0.0 {
-                (self.speed - ACCELERATION).max(0.0)
+                (self.speed - self.pace.acceleration).max(0.0)
             } else {
-                (self.speed + ACCELERATION).min(0.0)
+                (self.speed + self.pace.acceleration).min(0.0)
             };
             let (_, blocked, stress) =
                 self.travel(g, self.speed, &mut Control::Steer(steer), false);
@@ -628,7 +665,7 @@ impl Train {
             return Run::Moving;
         };
         let dir = if nav.behind { -1.0 } else { 1.0 };
-        let braking = self.speed * self.speed / (2.0 * ACCELERATION);
+        let braking = self.pace.braking(self.speed);
         let look_ahead = if self.at_station.is_some() { 4.5 } else { 0.0 };
         let seen = self.scout(net, occ, me, &nav);
         (nav.signal, nav.cross, nav.at_signal) = (seen.signal, seen.cross, seen.at_signal);
@@ -658,16 +695,16 @@ impl Train {
         if target - self.speed.abs() < 1.0 / 32.0 {
             self.speed = target.max(1.0 / 32.0) * dir;
         } else {
-            let max_approach = TOP_SPEED * (target / 10.0);
+            let max_approach = self.pace.top * (target / 10.0);
             if target < 10.0 && self.speed * dir > max_approach {
                 self.speed += (max_approach - self.speed.abs()) * 0.5 * dir;
             } else {
                 // `topSpeed *= train.throttle`, after the approach's full top speed.
-                let top = TOP_SPEED * self.throttle;
-                let turn_top = top.min(TURN_TOP_SPEED);
+                let top = self.pace.top * self.throttle;
+                let turn_top = top.min(self.pace.turn);
                 let mut target_speed = if target > braking { top * dir } else { 0.0 };
                 if let Some(curve) = seen.curve {
-                    let slowing = braking - turn_top * turn_top / (2.0 * ACCELERATION);
+                    let slowing = braking - self.pace.braking(turn_top);
                     let turn = if curve > slowing { top } else { turn_top } * dir;
                     if turn.abs() < target_speed.abs() {
                         target_speed = turn;
@@ -676,9 +713,9 @@ impl Train {
                 // `approachTargetSpeed`.
                 if (target_speed - self.speed).abs() >= 1.0e-5 {
                     self.speed = if self.speed < target_speed {
-                        (self.speed + ACCELERATION).min(target_speed)
+                        (self.speed + self.pace.acceleration).min(target_speed)
                     } else {
-                        (self.speed - ACCELERATION).max(target_speed)
+                        (self.speed - self.pace.acceleration).max(target_speed)
                     };
                 }
             }
@@ -1082,9 +1119,9 @@ mod tests {
         // Facing south now: the pose turned a quarter.
         let (_, heading) = t.carriage_pose(&r.net.graph, 0);
         assert!(heading[2] > 0.99, "{heading:?}");
-        assert!(top <= TOP_SPEED + 1e-9);
+        assert!(top <= Pace::default().top + 1e-9);
         assert!(
-            in_turn <= TURN_TOP_SPEED + ACCELERATION + 1e-9,
+            in_turn <= Pace::default().turn + Pace::default().acceleration + 1e-9,
             "slowed for the turn: {in_turn}"
         );
         // And back the other way: it backs out (its front still faces south).
@@ -1166,7 +1203,10 @@ mod tests {
             }
             assert!(ticks < 2000, "never arrived");
         }
-        assert!((top - TOP_SPEED).abs() < 1e-9, "reaches 28 m/s: {top}");
+        assert!(
+            (top - Pace::default().top).abs() < 1e-9,
+            "reaches 28 m/s: {top}"
+        );
         // 187 ticks (131 blocks) to reach top speed, as long to brake, the rest at 1.4 a tick.
         assert!((440..520).contains(&ticks), "{ticks}");
         let front = r.trains[i].train.points[0].at(&r.net.graph);
@@ -1215,7 +1255,7 @@ mod tests {
             r.ensure(std::iter::once((0, &Curves::default())));
             let i = assemble(&mut r, &[[9, 64, 0]], [1.0, 0.0, 0.0]);
             let trip = scheduled_trip(&mut r, i, to, percent);
-            let capped = TOP_SPEED * r.trains[i].train.throttle;
+            let capped = Pace::default().top * r.trains[i].train.throttle;
             let top = trip.iter().fold(0.0f64, |m, t| m.max(t.0));
             assert!((top - capped).abs() < 1e-9, "{percent}%: {top}");
             let front = r.trains[i].train.points[0].at(&r.net.graph);
@@ -1233,7 +1273,7 @@ mod tests {
         r.ensure(std::iter::once((0, &Curves::default())));
         let i = assemble(&mut r, &[[9, 64, 0]], [1.0, 0.0, 0.0]);
         let trip = scheduled_trip(&mut r, i, to, 20);
-        let capped = TOP_SPEED * r.trains[i].train.throttle;
+        let capped = Pace::default().top * r.trains[i].train.throttle;
         let near: Vec<f64> = trip
             .iter()
             .filter(|t| (6.0..9.0).contains(&t.1))
@@ -1256,7 +1296,7 @@ mod tests {
             r.ensure(std::iter::once((0, &curves)));
             let i = assemble(&mut r, &[[-230, 64, 0]], [1.0, 0.0, 0.0]);
             let trip = scheduled_trip(&mut r, i, to, percent);
-            let capped = TOP_SPEED * r.trains[i].train.throttle;
+            let capped = Pace::default().top * r.trains[i].train.throttle;
             let top = |turn| {
                 trip.iter()
                     .filter(|t| t.2 == turn)
@@ -1264,9 +1304,9 @@ mod tests {
             };
             assert!(top(false) <= capped + 1e-9, "{percent}%: {}", top(false));
             assert!(top(false) > 0.9 * capped.min(1.2), "{}", top(false));
-            let turning = capped.min(TURN_TOP_SPEED);
+            let turning = capped.min(Pace::default().turn);
             assert!(
-                (top(true) - turning).abs() <= ACCELERATION + 1e-9,
+                (top(true) - turning).abs() <= Pace::default().acceleration + 1e-9,
                 "{percent}%: {}",
                 top(true)
             );
@@ -1285,7 +1325,7 @@ mod tests {
             blocked |= events.iter().any(|e| e.run == Run::Blocked);
         }
         assert!(!blocked && !r.trains[i].train.derailed);
-        // Coasting loses `ACCELERATION` a tick: 25 ticks run 25 · 0.6 − 0.0075 · (1 + … + 25)
+        // Coasting loses `Pace::default().acceleration` a tick: 25 ticks run 25 · 0.6 − 0.0075 · (1 + … + 25)
         // = 12.5625 blocks, the link with no length in between. The front wheel started at 31.5
         // and the portal is at 41; the back wheel two blocks behind it.
         let t = &r.trains[i].train;

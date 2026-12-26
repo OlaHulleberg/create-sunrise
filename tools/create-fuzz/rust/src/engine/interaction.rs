@@ -436,7 +436,7 @@ impl Run {
                         p,
                         axis,
                         hit.map(|v| v - 0.5),
-                        place::PLACEMENT_ASSIST_RANGE,
+                        super::rules().placement_assist_range as usize,
                         |q| {
                             self.w.table.get(self.at(q)).is_some_and(|(b, i)| {
                                 matches!(b, Block::Shaft | Block::PoweredShaft)

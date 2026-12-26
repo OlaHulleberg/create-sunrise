@@ -3,6 +3,7 @@
 //! grid, the last crafts it and puts the result out.
 
 use super::{grid_stacks, stacks};
+use crate::glue::config;
 use crate::glue::logistics::{insert_into_from, random_angle, upright};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
@@ -544,7 +545,10 @@ fn crafter_recipe(
         .map(|p| p.map(|i| stacks[i].clone()))
         .collect();
     let items = cells.iter().flatten().count();
-    if let Some(m) = super::recipes::craft_match(lv, cells, (w, h)) {
+    let rules = config::rules();
+    if rules.allow_regular_crafting_in_crafter
+        && let Some(m) = super::recipes::craft_match(lv, cells, (w, h))
+    {
         let id = m.recipe.as_str();
         let (firework, ignored) = super::recipes::with(|r| {
             let firework = r.firework_rockets.iter().any(|f| f == id);
@@ -552,7 +556,7 @@ fn crafter_recipe(
         })
         .unwrap_or_default();
         let automatable = !ignored && create_engine::processing::can_be_automated(id);
-        let max = crafter::MAX_FIREWORK_INGREDIENTS;
+        let max = rules.max_firework_ingredients_in_crafter as usize;
         if crafter::crafting_allowed(automatable, firework, items, max) {
             return Some(m.output);
         }

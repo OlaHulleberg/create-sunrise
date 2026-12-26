@@ -5,6 +5,7 @@
 use super::{recipes, stacks};
 use crate::api::basin::{BasinRecipe, summary};
 use crate::glue::addon_calls::Role;
+use crate::glue::config;
 use crate::glue::items;
 use crate::glue::journal::StoreJournal;
 use crate::glue::logistics::{items as stack_names, names};
@@ -575,7 +576,7 @@ pub(crate) fn mixer_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     .unwrap_or(0);
     let basin_pos = [pos[0], pos[1] - 2, pos[2]];
     let was_processing = m.processing_ticks;
-    let step = m.tick(speed, time);
+    let step = m.tick(speed, time, config::rules().medium_speed);
     // `MechanicalMixerBlockEntity.tick`: the whirlpool's sound as the time is worked out.
     if was_processing < 0
         && m.processing_ticks > 0
@@ -708,7 +709,8 @@ fn update_mixer_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &mut basin::Mi
     // `getBasin`, `isSpeedRequirementFulfilled` (medium speed), `isRunning` and
     // `canContinueProcessing`.
     if !basin_at(lv, basin_pos)
-        || speed.abs() < create_engine::gauge::MEDIUM_SPEED
+        || speed == 0.0
+        || speed.abs() < config::rules().medium_speed
         || m.running
         || !super::spoutput::can_continue(lv, basin_pos)
     {
@@ -726,8 +728,10 @@ fn update_mixer_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &mut basin::Mi
     let candidates = with_context(lv, basin_pos, |cx| {
         recipes::with(|r| {
             let host = &*lv.host;
+            let rules = config::rules();
             basin::matching(&r.mixing, &slots, &tanks, cx)
                 .into_iter()
+                .filter(|&i| r.mixes(i, &rules))
                 .filter(|&i| {
                     super::filtering::basin_recipe_passes(host, filter.as_ref(), &r.mixing[i])
                 })
@@ -831,6 +835,9 @@ pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// take an item of the basin, its outputs too, as basin recipes, 9 first; looked up once per item.
 /// Each takes any mix of the items that fit it.
 fn compressible(lv: &ServerLevel<'_>, slots: &[Slot]) -> Vec<basin::Recipe> {
+    if !config::rules().allow_shaped_square_in_press {
+        return Vec::new();
+    }
     let mut items: Vec<&str> = slots.iter().flatten().map(|(i, _)| i.as_str()).collect();
     items.sort();
     items.dedup();
@@ -2105,6 +2112,8 @@ mod addon_basin_tests {
         basin_types: HashMap<String, Vec<basin::Recipe>>,
     ) {
         recipes::set_test_recipes(Recipes {
+            stonecutting: 0,
+            mixed_as: HashMap::new(),
             milling: Book::default(),
             pressing: Book::default(),
             crushing: Book::default(),
@@ -3100,7 +3109,7 @@ mod addon_basin_tests {
                         );
                         w.dims[0].kinetics.solve(&mut Vec::new());
                     });
-                    assert!(s.level().speed(MIXER_POS).abs() >= create_engine::gauge::MEDIUM_SPEED);
+                    assert!(s.level().speed(MIXER_POS).abs() >= 30.0);
                     install_recipes(
                         vec![basin::Recipe {
                             id: "mymod:mixing/rare".into(),

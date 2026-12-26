@@ -6,9 +6,6 @@
 use crate::mounted::{RailShape, normalize, project};
 use std::collections::HashMap;
 
-/// `kinetics.maxCartCouplingLength`.
-pub const MAX_LENGTH: i32 = 32;
-
 /// `MinecartController.CouplingData`: the cart that leads it (`main`), the one it pulls, its
 /// length and whether a contraption made it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,7 +119,7 @@ impl Couplings {
     }
 
     /// `CouplingHandler.tryToCoupleCarts` for carts `a` and `b` `distance` apart (`(int)`
-    /// rounded down): by a player (`contraption` false: closer than 2 counts as 2) or by an
+    /// rounded down), `most` (`maxCartCouplingLength`) at the most: by a player (`contraption` false: closer than 2 counts as 2) or by an
     /// assembler. `loaded` says whether a cart is loaded. On success `a` leads `b`, an existing
     /// chain turned around first where needed (`prepareForCoupling`).
     pub fn try_couple(
@@ -130,6 +127,7 @@ impl Couplings {
         a: u128,
         b: u128,
         distance: f64,
+        most: i32,
         contraption: bool,
         loaded: impl Fn(u128) -> bool,
     ) -> Result<(), Refused> {
@@ -144,7 +142,7 @@ impl Couplings {
             }
             distance = 2;
         }
-        if distance > MAX_LENGTH {
+        if distance > most {
             return Err(Refused::TooFar);
         }
         if !loaded(a) || !loaded(b) {
@@ -1018,30 +1016,36 @@ mod tests {
         let mut c = Couplings::default();
         let loaded = |_| true;
         assert_eq!(
-            c.try_couple(1, 2, 40.0, false, loaded),
+            c.try_couple(1, 2, 40.0, 32, false, loaded),
             Err(Refused::TooFar)
         );
         // Closer than 2: a player's coupling is 2 long, an assembler's refused.
-        assert_eq!(c.try_couple(1, 2, 1.0, true, loaded), Err(Refused::Silent));
-        assert_eq!(c.try_couple(1, 2, 1.5, false, loaded), Ok(()));
+        assert_eq!(
+            c.try_couple(1, 2, 1.0, 32, true, loaded),
+            Err(Refused::Silent)
+        );
+        assert_eq!(c.try_couple(1, 2, 1.5, 32, false, loaded), Ok(()));
         assert_eq!(c.get(1).leading.map(|l| l.length), Some(2.0));
         assert_eq!(c.get(2).coupled_cart(false), Some(1));
         // Twice: silently refused.
-        assert_eq!(c.try_couple(1, 2, 3.0, false, loaded), Err(Refused::Silent));
-        // 2 → 3, then 3 → 1 would close a loop.
-        assert_eq!(c.try_couple(2, 3, 3.0, false, loaded), Ok(()));
         assert_eq!(
-            c.try_couple(3, 1, 3.0, false, loaded),
+            c.try_couple(1, 2, 3.0, 32, false, loaded),
+            Err(Refused::Silent)
+        );
+        // 2 → 3, then 3 → 1 would close a loop.
+        assert_eq!(c.try_couple(2, 3, 3.0, 32, false, loaded), Ok(()));
+        assert_eq!(
+            c.try_couple(3, 1, 3.0, 32, false, loaded),
             Err(Refused::NoLoops)
         );
         // A cart in an unloaded chunk.
         assert_eq!(
-            c.try_couple(4, 5, 3.0, false, |id| id != 5),
+            c.try_couple(4, 5, 3.0, 32, false, |id| id != 5),
             Err(Refused::Unloaded)
         );
         // 2 is fully coupled.
         assert_eq!(
-            c.try_couple(2, 6, 3.0, false, loaded),
+            c.try_couple(2, 6, 3.0, 32, false, loaded),
             Err(Refused::TwoCouplingsMax)
         );
         assert_eq!(c.pairs(), vec![(1, 2, 2.0), (2, 3, 3.0)]);
@@ -1051,11 +1055,11 @@ mod tests {
     fn a_cart_is_not_coupled_to_itself() {
         let mut c = Couplings::default();
         let loaded = |_| true;
-        c.try_couple(1, 2, 3.0, false, loaded).unwrap();
+        c.try_couple(1, 2, 3.0, 32, false, loaded).unwrap();
         let before = c.clone();
         for cart in [1, 2, 3] {
             assert_eq!(
-                c.try_couple(cart, cart, 0.0, false, loaded),
+                c.try_couple(cart, cart, 0.0, 32, false, loaded),
                 Err(Refused::NoLoops)
             );
         }
@@ -1066,9 +1070,9 @@ mod tests {
     fn a_chain_turns_around_to_take_a_new_leader() {
         let mut c = Couplings::default();
         let loaded = |_| true;
-        c.try_couple(1, 2, 3.0, false, loaded).unwrap();
+        c.try_couple(1, 2, 3.0, 32, false, loaded).unwrap();
         // 1 already leads: coupling 1 → 9 turns 1 → 2 into 2 → 1 first.
-        c.try_couple(1, 9, 4.0, false, loaded).unwrap();
+        c.try_couple(1, 9, 4.0, 32, false, loaded).unwrap();
         assert_eq!(c.pairs(), vec![(1, 9, 4.0), (2, 1, 3.0)]);
         assert!(c.get(1).is_fully_coupled());
     }
@@ -1077,19 +1081,19 @@ mod tests {
     fn wrenches_and_deaths_break_couplings() {
         let mut c = Couplings::default();
         let loaded = |_| true;
-        c.try_couple(1, 2, 3.0, false, loaded).unwrap();
-        c.try_couple(2, 3, 3.0, true, loaded).unwrap();
+        c.try_couple(1, 2, 3.0, 32, false, loaded).unwrap();
+        c.try_couple(2, 3, 3.0, 32, true, loaded).unwrap();
         // The middle cart wrenched: both go, one item back (the other was a contraption's).
         assert_eq!(c.decouple(2), Some(1));
         assert!(c.is_empty());
         assert_eq!(c.decouple(2), None);
-        c.try_couple(1, 2, 3.0, false, loaded).unwrap();
-        c.try_couple(2, 3, 3.0, false, loaded).unwrap();
+        c.try_couple(1, 2, 3.0, 32, false, loaded).unwrap();
+        c.try_couple(2, 3, 3.0, 32, false, loaded).unwrap();
         assert_eq!(c.killed(2), vec![3, 1]);
         assert!(c.is_empty());
         // The end of a chain of three: one link goes, the middle one keeps the other.
-        c.try_couple(1, 2, 2.0, false, loaded).unwrap();
-        c.try_couple(2, 3, 2.0, false, loaded).unwrap();
+        c.try_couple(1, 2, 2.0, 32, false, loaded).unwrap();
+        c.try_couple(2, 3, 2.0, 32, false, loaded).unwrap();
         assert_eq!(c.killed(1), vec![2]);
         assert_eq!(c.pairs(), vec![(2, 3, 2.0)]);
         // Both ends broken in one tick: the first link goes with the first cart, and the

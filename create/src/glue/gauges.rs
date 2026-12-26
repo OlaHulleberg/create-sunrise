@@ -14,6 +14,7 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
+use crate::glue::config;
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockPart, ClientHost, Compound, ParticleOptions,
     Registrar, RegistrationContext, Tag,
@@ -120,6 +121,7 @@ impl Subsystem for Gauges {
         lines.extend(create_engine::gauge::tooltip(
             kind,
             &shown,
+            &config::told(),
             &super::lang::Shown(host),
         ));
     }
@@ -318,7 +320,7 @@ fn dust(host: &mut dyn ClientHost, block: Block, info: &StateInfo, pos: [i32; 3]
         return;
     }
     let color = match block {
-        Block::Speedometer => create_engine::gauge::speed_color(shown.speed),
+        Block::Speedometer => create_engine::gauge::speed_color(shown.speed, &config::told()),
         _ => create_engine::gauge::stress_color(shown.dial, 0),
     };
     let rgb = [16, 8, 0].map(|s| ((color >> s) & 0xFF) as f32 / 255.0);

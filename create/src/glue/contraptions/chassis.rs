@@ -106,7 +106,8 @@ pub fn set_range(
 ) -> i32 {
     let dim = lv.dim;
     let now = range_at(dim, pos);
-    let Some(range) = create_engine::board::chassis_value(pick, now, 16, ctrl) else {
+    let most = crate::glue::config::rules().max_chassis_range;
+    let Some(range) = create_engine::board::chassis_value(pick, now, most, ctrl) else {
         return now;
     };
     let set = if ctrl {
@@ -409,6 +410,35 @@ mod tests {
                 s.entity_data.insert(late, Compound::new());
                 tell_clients(&mut s.level());
                 assert_eq!(range_of(&s.entity_data[&late]), 2);
+            },
+        );
+    }
+
+    /// `Contraption.addBlocksToWorld` loads the saved `ScrollValue` over the new block entity's.
+    #[test]
+    fn a_chassis_at_the_default_keeps_its_range_on_a_contraption() {
+        with_row(
+            "a_chassis_at_the_default_keeps_its_range_on_a_contraption",
+            |s| {
+                let mut carried = Compound::new();
+                Contraptions.carry_out(&mut s.level(), ROW[0], Block::LinearChassis, &mut carried);
+                for most in [40, 8] {
+                    crate::glue::config::set_rules(create_engine::config::Server {
+                        max_chassis_range: most,
+                        ..Default::default()
+                    });
+                    // What `block_changed` gives the one put down.
+                    with_world(|w| w.set_chassis_range(0, &[ROW[1]], most / 2));
+                    let lv = &mut s.level();
+                    Contraptions.carry_in(
+                        lv,
+                        ROW[1],
+                        Block::LinearChassis,
+                        &carried,
+                        Transform::NONE,
+                    );
+                    assert_eq!(range_at(0, ROW[1]), CHASSIS_RANGE, "{most}");
+                }
             },
         );
     }

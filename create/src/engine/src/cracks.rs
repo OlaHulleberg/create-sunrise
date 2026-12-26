@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn the_longest_belt_fits_the_extra_positions_a_crack_keeps() {
-        let longest = crate::belt_connector::MAX_LENGTH;
+        let longest = 20;
         let parts = belt_chain([0, 0, 0], &chain(longest));
         assert_eq!(parts.len(), longest as usize);
         // `break_progress_positions` keeps 64 extras besides the mined part.

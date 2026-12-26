@@ -8,6 +8,7 @@ use super::super::server::{self, ServerLevel, update_all};
 use super::super::states;
 use super::super::world::with_world;
 use super::{custom, held, set_custom, set_held, sneaking, use_one};
+use crate::glue::config;
 use crate::platform::{
     BlockState, ClientHost, Hand, HostBlockStates, HostSide, InteractionResult, ItemPart,
     ItemStack, PlayerRef, ServerHost, SoundSource, Tag, UseOnEvent,
@@ -104,6 +105,10 @@ struct ClientGround<'h> {
 }
 
 impl bc::Ground for ClientGround<'_> {
+    fn longest(&self) -> i32 {
+        config::told().max_belt_length
+    }
+
     fn loaded(&self, pos: [i32; 3]) -> bool {
         self.level.is_loaded(self.host, pos)
     }
@@ -169,6 +174,10 @@ struct Ground<'l, 'a> {
 }
 
 impl bc::Ground for Ground<'_, '_> {
+    fn longest(&self) -> i32 {
+        config::rules().max_belt_length
+    }
+
     fn loaded(&self, pos: [i32; 3]) -> bool {
         self.lv.is_loaded(pos)
     }

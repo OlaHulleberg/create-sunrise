@@ -5,6 +5,7 @@
 //! compartment by its first stack, as Create's does (its other stacks are filled by hoppers and
 //! the screen's deposit button, not by clicks: a slot holds one stack, not a compartment's 256).
 
+use crate::config::Server;
 use crate::elevator::Lerped;
 
 /// `ToolboxInventory.STACKS_PER_COMPARTMENT`.
@@ -39,8 +40,6 @@ pub fn slot_position(slot: usize) -> Option<[f32; 2]> {
     Some([X[compartment], Y[compartment]])
 }
 
-/// `CEquipment.toolboxRange`: how far a player reaches toolboxes from (10 blocks).
-pub const RANGE: f64 = 10.0;
 /// `ToolboxHandler.validationTimer`: equipped slots are checked against their toolbox this often.
 pub const VALIDATION: u64 = 20;
 /// `RadialToolboxMenu`'s centre (unequip) and deposit choices.
@@ -50,16 +49,18 @@ pub const DEPOSIT: i32 = -7;
 /// `Item.canFitInsideContainerItems`: false for shulker boxes, toolboxes
 /// (`UncontainableBlockItem`), packages and minecart contraptions
 /// (`minecartContraptionInContainers`, off by default).
-pub fn fits_inside_container_items(item: &str) -> bool {
+pub fn fits_inside_container_items(item: &str, rules: &Server) -> bool {
+    let carts = rules.minecart_contraption_in_containers;
     !(item.ends_with("shulker_box")
         || item.starts_with("create:") && item.ends_with("_toolbox")
         || crate::package::is_package(item)
-        || matches!(
-            item,
-            "create:minecart_contraption"
-                | "create:furnace_minecart_contraption"
-                | "create:chest_minecart_contraption"
-        ))
+        || !carts
+            && matches!(
+                item,
+                "create:minecart_contraption"
+                    | "create:furnace_minecart_contraption"
+                    | "create:chest_minecart_contraption"
+            ))
 }
 
 /// `ToolboxHandler.distance`: the squared distance from a player at `at` to the toolbox at
@@ -73,9 +74,9 @@ pub fn distance(at: [f64; 3], pos: [i32; 3]) -> f64 {
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
 }
 
-/// `ToolboxHandler.withinRange`.
-pub fn in_range(at: [f64; 3], pos: [i32; 3]) -> bool {
-    distance(at, pos) < RANGE * RANGE
+/// `ToolboxHandler.withinRange`, `range` being `toolboxRange`.
+pub fn in_range(at: [f64; 3], pos: [i32; 3], range: i32) -> bool {
+    distance(at, pos) < f64::from(range) * f64::from(range)
 }
 
 /// `tickPlayers`: an equipped hotbar slot is kept at half its stack size (rounded up).
@@ -200,10 +201,16 @@ mod tests {
             "create:cardboard_package_10x8",
             "create:minecart_contraption",
         ] {
-            assert!(!fits_inside_container_items(item), "{item}");
+            assert!(
+                !fits_inside_container_items(item, &Server::default()),
+                "{item}"
+            );
         }
         for item in ["minecraft:stone", "create:wrench", "create:belt_connector"] {
-            assert!(fits_inside_container_items(item), "{item}");
+            assert!(
+                fits_inside_container_items(item, &Server::default()),
+                "{item}"
+            );
         }
     }
 
@@ -224,7 +231,8 @@ mod tests {
         assert_eq!(target_amount(64), 32);
         assert_eq!(target_amount(1), 1);
         assert_eq!(target_amount(16), 8);
-        assert!(in_range([0.5, 0.0, 9.0], [0, 0, 0]) && !in_range([0.5, 0.0, 10.6], [0, 0, 0]));
+        assert!(in_range([0.5, 0.0, 9.0], [0, 0, 0], 10));
+        assert!(!in_range([0.5, 0.0, 10.6], [0, 0, 0], 10));
     }
 
     #[test]

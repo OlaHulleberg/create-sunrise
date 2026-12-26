@@ -8,16 +8,14 @@ pub const REFINED_RADIANCE: &str = "create:refined_radiance";
 /// `AllDataComponents.CHROMATIC_COMPOUND_COLLECTING_LIGHT`.
 pub const LIGHT: &str = "create:chromatic_compound_collecting_light";
 
-/// `CRecipes.lightSourceCountForRefinedRadiance`.
-pub const LIGHTS: i32 = 10;
-
 /// How far a compound finds a light, and the share of the ticks in which it looks for one.
 pub const RANGE: f64 = 3.0;
 pub const LOOKS: f32 = 0.5;
 
-/// `getBarWidth`, `getBarColor`: how full the bar of a compound with `light` is; none without any.
-pub fn bar(light: i32) -> Option<f32> {
-    (light > 0).then(|| light as f32 / LIGHTS as f32)
+/// `getBarWidth`, `getBarColor`: how full the bar of a compound with `light` of `lights` is; none
+/// without any.
+pub fn bar(light: i32, lights: i32) -> Option<f32> {
+    (light > 0).then(|| (light as f32 / lights as f32).min(1.0))
 }
 
 /// Whether a compound at `y`, moving by `motion`, is far enough under a level that begins at
@@ -79,10 +77,10 @@ pub fn spark_chance(item: &str, count: u32, up: f64) -> f32 {
     (count as f32 - 10.0).clamp(least, 100.0) / 64.0
 }
 
-/// How likely a tick shows a spark flying into a compound with `light`
+/// How likely a tick shows a spark flying into a compound with `light` of `lights`
 /// (`random.nextInt(lights + 20) < light`).
-pub fn gather_chance(light: i32) -> f32 {
-    light as f32 / (LIGHTS + 20) as f32
+pub fn gather_chance(light: i32, lights: i32) -> f32 {
+    light as f32 / (lights as f32 + 20.0)
 }
 
 #[cfg(test)]
@@ -125,7 +123,8 @@ mod tests {
 
     #[test]
     fn a_bar_shows_only_once_there_is_light() {
-        assert_eq!(bar(0), None);
-        assert_eq!(bar(5), Some(0.5));
+        assert_eq!(bar(0, 10), None);
+        assert_eq!(bar(5, 10), Some(0.5));
+        assert_eq!(bar(5, 20), Some(0.25));
     }
 }

@@ -3,12 +3,10 @@
 //! poles and the structure in front off the world and slides them `speed / 512` blocks a tick,
 //! then puts them back where they stop.
 
+use crate::config::Server;
 use crate::contraption::{Carrier, Found, Reach, Refused, Steadies, search_loaded};
 use crate::kinetics::{Axis, Dir};
 use std::collections::HashSet;
-
-/// `maxAllowedPistonPoles` (`kinetics.maxPistonPoles`).
-pub const MAX_POLES: i32 = 64;
 
 /// A block as the piston's pole search reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +74,7 @@ fn add(a: [i32; 3], d: Dir, n: i32) -> [i32; 3] {
 /// its state is `EXTENDED`. `Err(NoPistonPoles)` without poles (`noPistonPoles`) and
 /// `Err(TooManyPistonPoles)` with too many.
 pub fn collect(
+    most: i32,
     pos: [i32; 3],
     facing: Dir,
     extended: bool,
@@ -106,7 +105,7 @@ pub fn collect(
                 }
                 _ => break,
             }
-            if front > MAX_POLES {
+            if front > most {
                 return Err(Refused::TooManyPistonPoles);
             }
         }
@@ -119,7 +118,7 @@ pub fn collect(
         end = add(end, facing.opposite(), 1);
         poles.push((end, false));
         back += 1;
-        if front + back > MAX_POLES {
+        if front + back > most {
             return Err(Refused::TooManyPistonPoles);
         }
     }
@@ -157,28 +156,31 @@ pub struct Breaks {
     pub resets: bool,
 }
 
-/// The first cell from `pos` along `dir` that holds no extension pole along it, within
-/// `maxAllowedPistonPoles`.
+/// The first cell from `pos` along `dir` that holds no extension pole along it, within `most`
+/// (`maxAllowedPistonPoles`).
 fn past_poles(
+    most: i32,
     pos: [i32; 3],
     dir: Dir,
     cell: &impl Fn([i32; 3]) -> PoleCell,
 ) -> Option<(i32, PoleCell)> {
-    (1..MAX_POLES)
+    (1..most)
         .map(|n| (n, cell(add(pos, dir, n))))
         .find(|(_, c)| c.extension_axis() != Some(dir.axis()))
 }
 
 /// `playerWillDestroy` of the piston, head or extension pole at `pos`: what else of its line
 /// breaks.
-pub fn breaks(pos: [i32; 3], cell: impl Fn([i32; 3]) -> PoleCell) -> Breaks {
+pub fn breaks(most: i32, pos: [i32; 3], cell: impl Fn([i32; 3]) -> PoleCell) -> Breaks {
     match cell(pos) {
         PoleCell::Piston(facing) => Breaks {
-            cells: piston_breaks(pos, facing, cell),
+            cells: piston_breaks(most, pos, facing, cell),
             ..Breaks::default()
         },
-        PoleCell::Head(facing) => head_breaks(pos, facing, &cell),
-        PoleCell::Pole(axis) | PoleCell::EncasedPole { axis, .. } => pole_breaks(pos, axis, &cell),
+        PoleCell::Head(facing) => head_breaks(most, pos, facing, &cell),
+        PoleCell::Pole(axis) | PoleCell::EncasedPole { axis, .. } => {
+            pole_breaks(most, pos, axis, &cell)
+        }
         PoleCell::Other => Breaks::default(),
     }
 }
@@ -187,15 +189,16 @@ pub fn breaks(pos: [i32; 3], cell: impl Fn([i32; 3]) -> PoleCell) -> Breaks {
 /// poles in front with its head, where there is one, and those behind. Also what breaks once a
 /// piston removed while it moved has put its structure back (`MechanicalPistonBlockEntity.disassemble`).
 pub fn piston_breaks(
+    most: i32,
     pos: [i32; 3],
     facing: Dir,
     cell: impl Fn([i32; 3]) -> PoleCell,
 ) -> Vec<[i32; 3]> {
-    let front = match past_poles(pos, facing, &cell) {
+    let front = match past_poles(most, pos, facing, &cell) {
         Some((n, PoleCell::Head(f))) if f == facing => n,
         _ => 0,
     };
-    let back = past_poles(pos, facing.opposite(), &cell).map_or(MAX_POLES, |(n, _)| n);
+    let back = past_poles(most, pos, facing.opposite(), &cell).map_or(most, |(n, _)| n);
     (1..=front)
         .map(|n| add(pos, facing, n))
         .chain((1..back).map(|n| add(pos, facing.opposite(), n)))
@@ -203,8 +206,13 @@ pub fn piston_breaks(
 }
 
 /// `MechanicalPistonHeadBlock.playerWillDestroy`: the poles back to its piston.
-fn head_breaks(pos: [i32; 3], facing: Dir, cell: &impl Fn([i32; 3]) -> PoleCell) -> Breaks {
-    match past_poles(pos, facing.opposite(), cell) {
+fn head_breaks(
+    most: i32,
+    pos: [i32; 3],
+    facing: Dir,
+    cell: &impl Fn([i32; 3]) -> PoleCell,
+) -> Breaks {
+    match past_poles(most, pos, facing.opposite(), cell) {
         Some((n, PoleCell::Piston(f))) if f == facing => Breaks {
             cells: (1..n).rev().map(|i| add(pos, facing, -i)).collect(),
             retracts: Some(add(pos, facing, -n)),
@@ -216,10 +224,15 @@ fn head_breaks(pos: [i32; 3], facing: Dir, cell: &impl Fn([i32; 3]) -> PoleCell)
 
 /// `PistonExtensionPoleBlock.playerWillDestroy`: between a piston and its head, all but the
 /// piston.
-fn pole_breaks(pos: [i32; 3], axis: Axis, cell: &impl Fn([i32; 3]) -> PoleCell) -> Breaks {
+fn pole_breaks(
+    most: i32,
+    pos: [i32; 3],
+    axis: Axis,
+    cell: &impl Fn([i32; 3]) -> PoleCell,
+) -> Breaks {
     let (mut base, mut head) = (None, None);
     for dir in Dir::ALL.into_iter().filter(|d| d.axis() == axis) {
-        match past_poles(pos, dir, cell) {
+        match past_poles(most, pos, dir, cell) {
             Some((n, PoleCell::Piston(f))) if f.axis() == axis => base = Some((n, dir, f)),
             Some((n, PoleCell::Head(f))) if f.axis() == axis => head = Some((n, f)),
             _ => {}
@@ -388,9 +401,6 @@ pub fn whole_offset(offset: f32) -> f32 {
     ((f64::from(offset * 16.0) + 0.5).floor() as i32 / 16) as f32
 }
 
-/// `kinetics.maxChassisRange`: how far ahead an extending piston pushes a line of blocks.
-pub const MAX_CHASSIS_RANGE: i32 = 16;
-
 /// What a right click on a mechanical piston does (`MechanicalPistonBlock.useItemOn`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Click {
@@ -449,6 +459,7 @@ pub fn gather_piston(
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
     gather_piston_loaded(
+        &Server::default(),
         start,
         facing,
         retracting,
@@ -461,7 +472,9 @@ pub fn gather_piston(
 
 /// [`gather_piston`] with `chunk` saying whether a cell's chunk is loaded, as
 /// `PistonContraption.addToInitialFrontier` asks before it reads a block.
+#[allow(clippy::too_many_arguments)]
 pub fn gather_piston_loaded(
+    rules: &Server,
     start: [i32; 3],
     facing: Dir,
     retracting: bool,
@@ -474,7 +487,7 @@ pub fn gather_piston_loaded(
     if retracting && !sticky {
         return Ok(Vec::new());
     }
-    for offset in 0..=MAX_CHASSIS_RANGE {
+    for offset in 0..=rules.max_chassis_range {
         if offset == 1 && retracting {
             break;
         }
@@ -511,7 +524,15 @@ pub fn gather_piston_loaded(
         pushes: true,
         steadies: Steadies::Nothing,
     };
-    search_loaded(frontier, carrier, |p| exclude.contains(&p), chunk, at).map(|(blocks, _)| blocks)
+    search_loaded(
+        rules,
+        frontier,
+        carrier,
+        |p| exclude.contains(&p),
+        chunk,
+        at,
+    )
+    .map(|(blocks, _)| blocks)
 }
 
 /// `MechanicalPistonBlockEntity.getMovementSpeed` on the server: blocks a tick, positive out,
@@ -676,12 +697,12 @@ mod tests {
                 PoleCell::Other
             }
         };
-        let c = collect([0, 0, 0], Dir::East, false, cell).unwrap();
+        let c = collect(64, [0, 0, 0], Dir::East, false, cell).unwrap();
         assert_eq!((c.anchor, c.range, c.progress), ([1, 0, 0], 3, 0));
         assert_eq!(c.poles[0], ([-1, 0, 0], true), "the head, in the piston");
         assert_eq!(c.poles.last(), Some(&([-4, 0, 0], false)));
         assert_eq!(
-            collect([0, 0, 0], Dir::East, false, |_| PoleCell::Other),
+            collect(64, [0, 0, 0], Dir::East, false, |_| PoleCell::Other),
             Err(Refused::NoPistonPoles)
         );
     }
@@ -697,7 +718,7 @@ mod tests {
             }
         };
         assert_eq!(
-            collect([0, 0, 0], Dir::East, false, cell),
+            collect(64, [0, 0, 0], Dir::East, false, cell),
             Err(Refused::TooManyPistonPoles)
         );
     }
@@ -782,11 +803,29 @@ mod tests {
             })
         };
         assert_eq!(
-            gather_piston_loaded([0, 1, 0], Dir::Up, true, true, &[], outside, stone),
+            gather_piston_loaded(
+                &Server::default(),
+                [0, 1, 0],
+                Dir::Up,
+                true,
+                true,
+                &[],
+                outside,
+                stone
+            ),
             Ok(vec![])
         );
         assert_eq!(
-            gather_piston_loaded([0, 1, 0], Dir::Up, false, true, &[], outside, stone),
+            gather_piston_loaded(
+                &Server::default(),
+                [0, 1, 0],
+                Dir::Up,
+                false,
+                true,
+                &[],
+                outside,
+                stone
+            ),
             Err(Refused::Unloaded([0, 1, 0]))
         );
     }
@@ -822,7 +861,7 @@ mod tests {
         // Retracted piston at origin facing east:
         // [-1, 0, 0] occupied X-axis encased pole, [-2, 0, 0] plain X-axis pole,
         // [-3, 0, 0] empty X-axis encased sleeve (stops scan), [-4, 0, 0] plain pole behind it.
-        let c = collect([0, 0, 0], Dir::East, false, |p| match p {
+        let c = collect(64, [0, 0, 0], Dir::East, false, |p| match p {
             [-1, 0, 0] => PoleCell::EncasedPole {
                 axis: Axis::X,
                 empty: false,
@@ -842,7 +881,7 @@ mod tests {
 
         // Misaligned occupied encased pole stops the scan.
         assert_eq!(
-            collect([0, 0, 0], Dir::East, false, |p| match p {
+            collect(64, [0, 0, 0], Dir::East, false, |p| match p {
                 [-1, 0, 0] => PoleCell::EncasedPole {
                     axis: Axis::Y,
                     empty: false,
@@ -857,7 +896,7 @@ mod tests {
     fn an_extended_piston_collects_an_occupied_encased_pole_in_front() {
         // Extended piston at origin facing east: an occupied X-axis encased sleeve at [1, 0, 0]
         // and its head at [2, 0, 0].
-        let c = collect([0, 0, 0], Dir::East, true, |p| match p {
+        let c = collect(64, [0, 0, 0], Dir::East, true, |p| match p {
             [1, 0, 0] => PoleCell::EncasedPole {
                 axis: Axis::X,
                 empty: false,
@@ -870,7 +909,7 @@ mod tests {
         assert_eq!(c.poles.len(), 3);
         // An empty sleeve in front stops the scan instead of counting as a pole.
         assert_eq!(
-            collect([0, 0, 0], Dir::East, true, |p| match p {
+            collect(64, [0, 0, 0], Dir::East, true, |p| match p {
                 [1, 0, 0] => PoleCell::EncasedPole {
                     axis: Axis::X,
                     empty: true,
@@ -928,19 +967,19 @@ mod tests {
             ("EpS", 1, &[], None),
         ];
         for (text, at, cells, retracts) in cases {
-            let got = breaks([at, 0, 0], line(text));
+            let got = breaks(64, [at, 0, 0], line(text));
             let want: Vec<_> = cells.iter().map(|x| [*x, 0, 0]).collect();
             assert_eq!(got.cells, want, "{text} at {at}");
             assert_eq!(got.retracts, retracts.map(|x| [x, 0, 0]), "{text} at {at}");
         }
-        assert!(breaks([1, 0, 0], line("EpH")).resets);
-        assert!(!breaks([2, 0, 0], line("EpH")).resets);
+        assert!(breaks(64, [1, 0, 0], line("EpH")).resets);
+        assert!(!breaks(64, [2, 0, 0], line("EpH")).resets);
         // It looks no further than `maxAllowedPistonPoles`.
         let endless = |p: [i32; 3]| match p[0] {
             0 => PoleCell::Piston(Dir::East),
             _ => PoleCell::Pole(Axis::X),
         };
-        assert_eq!(breaks([0; 3], endless).cells.len() as i32, MAX_POLES - 1);
+        assert_eq!(breaks(64, [0; 3], endless).cells.len() as i32, 64 - 1);
     }
 
     #[test]
@@ -952,11 +991,11 @@ mod tests {
             _ => PoleCell::Other,
         };
         assert_eq!(
-            breaks([0; 3], cell).cells,
+            breaks(64, [0; 3], cell).cells,
             [[0, -1, 0], [0, -2, 0], [0, 1, 0]]
         );
-        assert_eq!(breaks([0, -1, 0], cell).cells, [[0, -2, 0]]);
-        assert_eq!(breaks([0, -2, 0], cell).retracts, Some([0; 3]));
+        assert_eq!(breaks(64, [0, -1, 0], cell).cells, [[0, -2, 0]]);
+        assert_eq!(breaks(64, [0, -2, 0], cell).retracts, Some([0; 3]));
     }
 
     #[test]

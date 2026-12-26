@@ -15,6 +15,7 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::{chain, with};
 use crate::glue::clients::PerClient;
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::outline::Lines;
 use crate::platform::{ClientHost, PlayerRef, ServerHost, Text, WorldDepth, WorldLine};
@@ -29,9 +30,6 @@ pub(super) const CHANNEL: &str = "create:frogport_target";
 
 /// `ChainPointSelected`'s `lineWidth(1 / 5f)`.
 const CHOSEN_WIDTH: f64 = 1.0 / 5.0;
-
-/// `packagePortRange` (Create's default).
-const RANGE: f64 = 5.0;
 
 /// A chosen point: the conveyor, its position along the chain (or angle round the wheel), the
 /// chain (None: the wheel), and where it is.
@@ -123,7 +121,9 @@ fn validate(target: [f64; 3], pos: [i32; 3], postbox: bool) -> u8 {
     let diff = [0, 1, 2].map(|i| target[i] - source[i]);
     if diff[1] < 0.0 && !postbox {
         1
-    } else if (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt() > RANGE {
+    } else if (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt()
+        > f64::from(config::told().package_port_range)
+    {
         2
     } else {
         0
@@ -848,7 +848,9 @@ pub(super) fn placed(host: &mut dyn ServerHost, player: PlayerRef, dim: usize, p
         say(host, "create.package_port.cannot_reach_down");
         return;
     }
-    if (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt() > RANGE {
+    if (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt()
+        > f64::from(config::rules().package_port_range)
+    {
         say(host, "create.package_port.too_far");
         return;
     }

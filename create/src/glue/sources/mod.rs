@@ -13,6 +13,7 @@ pub mod waterwheels;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
+use crate::glue::config;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
     ClientHost, Compound, Flow, FluidPassageEvent, LevelHost, ParticleProviders, Registrar,
@@ -88,7 +89,8 @@ fn tell_generated(lv: &mut ServerLevel<'_>) {
             });
         // `updateGeneratedRotation`: a source that drives its network (`!hasSource`) and
         // changes speed level shows its indicators.
-        let level = create_engine::gauge::SpeedLevel::of;
+        let rules = config::rules();
+        let level = |speed| create_engine::gauge::SpeedLevel::of(speed, &rules);
         let driving = with_world(|w| w.dims[dim].kinetics.speed(pos))
             .flatten()
             .is_some_and(|s| s.abs() == generated.abs());

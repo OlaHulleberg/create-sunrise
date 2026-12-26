@@ -655,12 +655,9 @@ fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
     [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
 }
 
-/// `AllConfigs.server().equipment.placementAssistRange`: how far a shaft line is extended.
-pub const PLACEMENT_ASSIST_RANGE: usize = 12;
-
-/// How far a line is followed, further with an extendo grip in hand.
-pub fn assist_range(extendo_grip: bool) -> usize {
-    PLACEMENT_ASSIST_RANGE + if extendo_grip { 4 } else { 0 }
+/// How far a line is followed, `most` (`placementAssistRange`), further with an extendo grip in hand.
+pub fn assist_range(most: i32, extendo_grip: bool) -> usize {
+    most as usize + if extendo_grip { 4 } else { 0 }
 }
 
 /// `ShaftBlock.PlacementHelper` (a `PoleHelper`): a shaft or cog item on a shaft along `axis`

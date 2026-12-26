@@ -5,6 +5,7 @@
 use super::super::items::{self, Item};
 use super::board::{self, block_at};
 use super::hover;
+use crate::glue::config;
 use crate::glue::lang::{Shown, translated};
 use crate::platform::{ClientHost, CrosshairTarget, DrawContext};
 use create_engine::gauge;
@@ -111,20 +112,23 @@ std::thread_local! {
     static TIP: std::cell::Cell<Option<([i32; 3], i64)>> = const { std::cell::Cell::new(None) };
 }
 
+/// Vanilla's colours for a tooltip's box, the background at three quarters of its alpha
+/// (`COLOR_VANILLA_BACKGROUND`, `COLOR_VANILLA_BORDER`): it, the border's top and its bottom.
+const OVERLAY_COLOURS: [u32; 3] = [0xB410_0010, 0x5050_00FF, 0x5028_007F];
+
 /// The box behind a tooltip's text at `[x, y, w, h]` (`TooltipRenderUtil`), in `background` and
 /// vanilla's border colours, all at `fade` of their alpha.
-pub(crate) fn tooltip_box(
-    draw: &mut dyn DrawContext,
-    [x, y, w, h]: [f32; 4],
-    background: u32,
-    fade: f32,
-) {
+pub(crate) fn tooltip_box(draw: &mut dyn DrawContext, at: [f32; 4], background: u32, fade: f32) {
+    let [_, top, bottom] = OVERLAY_COLOURS;
+    coloured_box(draw, at, [background, top, bottom], fade);
+}
+
+fn coloured_box(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], colours: [u32; 3], fade: f32) {
     let alpha = |argb: u32| {
         let a = ((argb >> 24) as f32 * fade).round() as u32;
         (a << 24) | (argb & 0xFF_FFFF)
     };
-    let background = alpha(background);
-    let (top, bottom) = (alpha(0x5050_00FF), alpha(0x5028_007F));
+    let [background, top, bottom] = colours.map(alpha);
     draw.fill([x - 3.0, y - 4.0, w + 6.0, 1.0], background);
     draw.fill([x - 3.0, y + h + 3.0, w + 6.0, 1.0], background);
     draw.fill([x - 3.0, y - 3.0, w + 6.0, h + 6.0], background);
@@ -182,15 +186,23 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
         } else {
             0.0
         };
-    // At (width / 2 + overlayOffsetX 20, height / 2 + overlayOffsetY 0), kept on screen, sliding in
-    // from 8 px right while it fades.
-    let slide = (1.0 - fade).powi(3) * 8.0;
-    let pos_x = (width / 2.0 + 20.0).min(width - w - 20.0).floor() + slide;
-    let pos_y = (height / 2.0).min(height - h - 20.0).floor();
-    // RemovedGuiUtils.drawHoveringText at the point given: the box 12 right and 12 up of it, in
-    // vanilla's tooltip colours (the background at three quarters of its alpha).
-    let (x, y) = (pos_x + 12.0, pos_y - 12.0);
-    tooltip_box(draw, [x, y, w, h], 0xB410_0010, fade);
+    // Kept on screen, sliding in from 8 px further out while it fades.
+    let choices = config::client();
+    let offset = [choices.overlay_offset_x, choices.overlay_offset_y].map(|v| v as f32);
+    let slide = (1.0 - fade).powi(3) * (offset[0] + 0.5).signum() * 8.0;
+    let pos_x = (width / 2.0 + offset[0]).min(width - w - 20.0).floor() + slide;
+    let pos_y = (height / 2.0 + offset[1]).min(height - h - 20.0).floor();
+    // RemovedGuiUtils.drawHoveringText at the point given: the box 12 right and 12 up of it.
+    let (x, y) = (pos_x + 12.0, (pos_y - 12.0).max(4.0));
+    let colours = match choices.custom_colors_overlay {
+        true => [
+            choices.custom_background_overlay as u32,
+            choices.custom_border_top_overlay as u32,
+            choices.custom_border_bot_overlay as u32,
+        ],
+        false => OVERLAY_COLOURS,
+    };
+    coloured_box(draw, [x, y, w, h], colours, fade);
     // The block's custom icon or Create's goggles over the box's corner (z 450 over the tooltip's
     // 400).
     if let Some(icon) = icon.or_else(|| items::key(Item::Goggles)) {
@@ -271,7 +283,8 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         if block == create_engine::Block::PoweredShaft {
             return Some((Some(block), 0.0, 0.0));
         }
-        let part = create_engine::parts::parts(block, info, &Default::default());
+        let stress = &config::told().stress;
+        let part = create_engine::parts::parts_with(block, info, &Default::default(), stress);
         Some(part.map_or((Some(block), 0.0, 0.0), |p| {
             (Some(block), p.impact, p.capacity)
         }))
@@ -324,6 +337,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
     } else {
         None
     };
+    let rules = config::told();
     // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
     let (speed, overstressed) = if kinetic.is_some() {
         host.level(host.dimension()).map_or((0.0, false), |l| {
@@ -352,7 +366,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         if deployer {
             lines.extend(shown(&told.goggles));
         }
-        if impact != 0.0 {
+        if impact != 0.0 && !rules.disable_stress {
             lines.push(OverlayLine::Runs(if deployer {
                 Vec::new()
             } else {
@@ -362,7 +376,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             let stats = gauge::stress_impact(impact * speed.abs(), &Shown(host));
             lines.extend(stats.into_iter().map(OverlayLine::Runs));
         }
-        if capacity != 0.0 {
+        if capacity != 0.0 && !rules.disable_stress {
             // `GeneratingKineticBlockEntity.addToGoggleTooltip`: the capacity at the speed it
             // generates (`stressBase *= generated / speed`), none while its network is still.
             let generated = host
@@ -403,7 +417,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         // `KineticBlockEntity.addToTooltip` (shown with or without goggles): an overstressed
         // network's warning, after a blank line.
         let before = lines.len();
-        if overstressed {
+        if overstressed && config::client().enable_overstressed_tooltip {
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
@@ -418,7 +432,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
                 .map(OverlayLine::Runs),
             );
         } else if let Some(block) = block
-            && let Some(required) = create_engine::gauge::minimum_speed(block)
+            && let Some(required) = create_engine::gauge::minimum_speed(block, &rules)
         {
             // `notFastEnough`: turning (`getSpeed`), but slower than its speed level asks.
             let turning = host.level(host.dimension()).map_or(0.0, |l| {

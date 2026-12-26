@@ -1,7 +1,8 @@
 //! Joining two chain conveyors by hand (`ChainConveyorConnectionHandler`): whether the second
 //! can be joined to the first, and the lines that show it.
 
-use crate::chain_conveyor::{MAX_CONNECTIONS, chain_cost, refused};
+use crate::chain_conveyor::{chain_cost, refused};
+use crate::config::Server;
 use crate::track_preview::Line;
 
 type Pos = [i32; 3];
@@ -26,16 +27,17 @@ pub fn joining(
     connections: Option<&[Pos]>,
     first: bool,
     chains: Option<u32>,
+    rules: &Server,
 ) -> Joining {
     let no = |why| Joining {
         cost: None,
         refused: Some(why),
     };
-    if let Some(why) = refused(diff) {
+    if let Some(why) = refused(diff, rules) {
         return no(why);
     }
     if let Some(connections) = connections {
-        if connections.len() >= MAX_CONNECTIONS {
+        if connections.len() >= rules.max_chain_conveyor_connections as usize {
             return no("create.chain_conveyor.cannot_add_more_connections");
         }
         if connections.contains(&diff.map(|v| -v)) {
@@ -132,12 +134,26 @@ mod tests {
             ([10, 0, 0], Some(free), false, Some(0), "blocks_invalid"),
             ([10, 0, 0], Some(free), true, Some(3), "not_enough_chains"),
         ] {
-            let got = joining(diff, connections, first, chains);
+            let got = joining(
+                diff,
+                connections,
+                first,
+                chains,
+                &crate::config::Server::default(),
+            );
             assert_eq!(got.refused, Some(&*format!("create.chain_conveyor.{want}")));
             let cost = (want == "not_enough_chains").then_some(4);
             assert_eq!(got.cost, cost, "{want}");
         }
-        let joined = |chains| joining([10, 0, 0], Some(free), true, chains);
+        let joined = |chains| {
+            joining(
+                [10, 0, 0],
+                Some(free),
+                true,
+                chains,
+                &crate::config::Server::default(),
+            )
+        };
         let paid = Joining {
             cost: Some(4),
             refused: None,

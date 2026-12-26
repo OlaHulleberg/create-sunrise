@@ -9,34 +9,75 @@
 //! Idle costs nothing: a hose ticks only while it moves or a search runs; Create's counters of
 //! ticks (`revalidateIn`) are game times here, compared when the hose is used.
 
+use crate::config::{BottomlessFluids, Server};
 use crate::pos::{dist_sq, saturating_add as add};
 use crate::tank::{BUCKET, Fluid, Tank};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
 
-/// `hosePulleyRange`: how far from the hose's end blocks are drawn or filled.
-pub const RANGE: i32 = 128;
-/// `hosePulleyBlockThreshold`: a body this big is bottomless.
-pub const THRESHOLD: usize = 10_000;
 /// `FluidManipulationBehaviour.searchedPerTick`.
 pub const SEARCHED_PER_TICK: usize = 1024;
-/// `validationTimerMin`, and `validationTimer()`: `max(160, threshold / 1024 + 1)`.
-pub const VALIDATION_TIMER: i64 = {
-    let t = (THRESHOLD / SEARCHED_PER_TICK + 1) as i64;
-    if t > 160 { t } else { 160 }
-};
+/// `validationTimerMin`
+const VALIDATION_TIMER_MIN: i64 = 160;
 /// `HosePulleyBlockEntity.internalTank`'s capacity.
 pub const CAPACITY: u32 = 1500;
 /// The most that tank holds: `drainInternal` adds a drawn bucket past its capacity (`setFluid`).
 pub const MOST: u32 = 2 * BUCKET;
-/// `fillInfinite` (false): a bottomless body takes what is poured without growing.
-pub const FILL_INFINITE: bool = false;
-/// `fluidFillPlaceFluidSourceBlocks` (true).
-pub const PLACE_SOURCES: bool = true;
 
-/// `create:bottomless/allow` (`BottomlessFluidMode.ALLOW_BY_TAG`): water and lava.
-pub fn bottomless(fluid: Option<Fluid>) -> bool {
-    matches!(fluid, Some(Fluid::Water | Fluid::Lava))
+/// What a server's settings say of hoses (`CFluids`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rules {
+    /// `hosePulleyRange`: how far from the hose's end blocks are drawn or filled.
+    pub range: i32,
+    /// `hosePulleyBlockThreshold`: a body this big is bottomless; none for -1, no body is.
+    pub threshold: Option<usize>,
+    /// `fillInfinite`: a bottomless body grows too as it is poured into.
+    pub fill_infinite: bool,
+    /// `fluidFillPlaceFluidSourceBlocks`
+    pub place_sources: bool,
+    /// `bottomlessFluidMode`
+    pub mode: BottomlessFluids,
+}
+
+impl From<&Server> for Rules {
+    fn from(s: &Server) -> Rules {
+        Rules {
+            range: s.hose_pulley_range,
+            threshold: usize::try_from(s.hose_pulley_block_threshold).ok(),
+            fill_infinite: s.fill_infinite,
+            place_sources: s.fluid_fill_place_fluid_source_blocks,
+            mode: s.bottomless_fluid_mode,
+        }
+    }
+}
+
+impl Rules {
+    fn range_sq(&self) -> i128 {
+        i128::from(self.range) * i128::from(self.range)
+    }
+
+    /// `validationTimer()`
+    fn timer(&self) -> i64 {
+        let search = self.threshold.map_or(0, |t| t / SEARCHED_PER_TICK + 1);
+        (search as i64).max(VALIDATION_TIMER_MIN)
+    }
+
+    /// `visited.size() >= maxBlocks`, where any body is bottomless at all.
+    fn full(&self, blocks: usize) -> bool {
+        self.threshold.is_some_and(|t| blocks >= t)
+    }
+
+    /// `canDrainInfinitely`. `create:bottomless/allow` has water and lava, `bottomless/deny` none.
+    pub fn bottomless(&self, fluid: Option<Fluid>) -> bool {
+        let Some(fluid) = fluid.filter(|_| self.threshold.is_some()) else {
+            return false;
+        };
+        match self.mode {
+            BottomlessFluids::AllowAll | BottomlessFluids::DenyByTag => true,
+            BottomlessFluids::DenyAll => false,
+            BottomlessFluids::AllowByTag => matches!(fluid, Fluid::Water | Fluid::Lava),
+        }
+    }
 }
 
 /// What a block is to the hose.
@@ -68,6 +109,7 @@ impl Space {
 
 /// The world as the hose sees and changes it.
 pub trait Level {
+    fn rules(&self) -> Rules;
     fn loaded(&self, p: [i32; 3]) -> bool;
     fn space(&self, p: [i32; 3]) -> Space;
     /// `canBeReplaced`: the hose may go down through it.
@@ -149,11 +191,12 @@ fn search(
     mut found: impl FnMut([i32; 3], i32),
     downward: bool,
 ) -> Result<Option<Fluid>, NotLoaded> {
-    let range_sq = i128::from(RANGE) * i128::from(RANGE);
+    let rules = level.rules();
+    let range_sq = rules.range_sq();
     let mut i = 0;
     while i < SEARCHED_PER_TICK
         && !frontier.is_empty()
-        && (visited.len() <= THRESHOLD || !bottomless(fluid))
+        && (!rules.bottomless(fluid) || rules.threshold.is_some_and(|t| visited.len() <= t))
     {
         i += 1;
         let Some((at, distance)) = frontier.pop_front() else {
@@ -243,8 +286,8 @@ impl Drainer {
     }
 
     /// `reset`.
-    pub fn reset(&mut self, now: i64) {
-        self.revalidate_at = now + VALIDATION_TIMER;
+    pub fn reset(&mut self, now: i64, rules: &Rules) {
+        self.revalidate_at = now + rules.timer();
         self.frontier.clear();
         self.visited.clear();
         self.infinite = false;
@@ -257,7 +300,7 @@ impl Drainer {
         self.validation_visited.clear();
     }
 
-    fn soft_reset(&mut self, root: [i32; 3], now: i64) {
+    fn soft_reset(&mut self, root: [i32; 3], now: i64, rules: &Rules) {
         self.queue.clear();
         self.validation_set.clear();
         self.new_validation_set.clear();
@@ -265,12 +308,12 @@ impl Drainer {
         self.validation_visited.clear();
         self.visited.clear();
         self.infinite = false;
-        self.revalidate_at = now + VALIDATION_TIMER;
+        self.revalidate_at = now + rules.timer();
         self.frontier.push_back((root, 0));
     }
 
-    fn rebuild_context(&mut self, root: [i32; 3], now: i64) {
-        self.reset(now);
+    fn rebuild_context(&mut self, root: [i32; 3], now: i64, rules: &Rules) {
+        self.reset(now, rules);
         self.root = Some(root);
         if self.is_valid {
             self.frontier.push_back((root, 0));
@@ -311,6 +354,7 @@ impl Drainer {
     }
 
     fn continue_search(&mut self, level: &impl Level) {
+        let rules = level.rules();
         let root = self.root.unwrap_or_default();
         let (queue, validation) = (&mut self.queue, &mut self.validation_set);
         match search(
@@ -331,7 +375,8 @@ impl Drainer {
                 self.visited.clear();
             }
         }
-        if self.visited.len() >= THRESHOLD && bottomless(self.fluid) && !self.queue.is_empty() {
+        if rules.full(self.visited.len()) && rules.bottomless(self.fluid) && !self.queue.is_empty()
+        {
             self.infinite = true;
             let first = self.queue.peek().map(|e| e.pos).unwrap_or(root);
             self.frontier.clear();
@@ -346,6 +391,7 @@ impl Drainer {
     }
 
     fn continue_validation(&mut self, level: &impl Level, now: i64) {
+        let rules = level.rules();
         let root = self.root.unwrap_or_default();
         let set = &mut self.new_validation_set;
         if search(
@@ -363,22 +409,22 @@ impl Drainer {
         {
             self.validation_frontier.clear();
             self.validation_visited.clear();
-            self.revalidate_at = now + 2 * VALIDATION_TIMER;
+            self.revalidate_at = now + 2 * rules.timer();
             return;
         }
-        if self.validation_visited.len() >= THRESHOLD && bottomless(self.fluid) {
+        if rules.full(self.validation_visited.len()) && rules.bottomless(self.fluid) {
             if !self.infinite {
-                self.reset(now);
+                self.reset(now, &rules);
             }
             self.validation_frontier.clear();
-            self.revalidate_at = now + 2 * VALIDATION_TIMER;
+            self.revalidate_at = now + 2 * rules.timer();
             return;
         }
         if !self.validation_frontier.is_empty() {
             return;
         }
         if self.infinite {
-            self.reset(now);
+            self.reset(now, &rules);
             return;
         }
         self.validation_set = std::mem::take(&mut self.new_validation_set);
@@ -395,6 +441,7 @@ impl Drainer {
         simulate: bool,
         now: i64,
     ) -> bool {
+        let rules = level.rules();
         // `tick`'s `isValid`, read when it is used.
         if let Some(r) = self.root {
             self.is_valid = Self::check_valid(level, hose, r);
@@ -403,16 +450,16 @@ impl Drainer {
             return false;
         }
         if self.root != Some(root) {
-            self.rebuild_context(root, now);
+            self.rebuild_context(root, now, &rules);
             return false;
         }
         if self.counterpart_acted {
             self.counterpart_acted = false;
-            self.soft_reset(root, now);
+            self.soft_reset(root, now, &rules);
             return false;
         }
         if !self.queue.is_empty() && !self.is_valid {
-            self.rebuild_context(root, now);
+            self.rebuild_context(root, now, &rules);
             return false;
         }
         if self.validation_frontier.is_empty()
@@ -425,7 +472,7 @@ impl Drainer {
             self.validation_visited.clear();
             self.new_validation_set.clear();
             self.validation_frontier.push_back((root, 0));
-            self.revalidate_at = now + VALIDATION_TIMER;
+            self.revalidate_at = now + rules.timer();
         }
         if self.infinite {
             level.hose_worked(hose, self.fluid == Some(Fluid::Lava));
@@ -445,7 +492,7 @@ impl Drainer {
                     self.queue.pop();
                     if self.queue.is_empty() {
                         self.is_valid = Self::check_valid(level, hose, self.root.unwrap_or(root));
-                        self.reset(now);
+                        self.reset(now, &rules);
                     }
                     continue;
                 }
@@ -458,7 +505,7 @@ impl Drainer {
                 self.queue.pop();
                 if self.queue.is_empty() {
                     self.is_valid = Self::check_valid(level, hose, self.root.unwrap_or(root));
-                    self.reset(now);
+                    self.reset(now, &rules);
                 }
                 continue;
             }
@@ -473,9 +520,9 @@ impl Drainer {
             self.queue.pop();
             if self.queue.is_empty() {
                 self.is_valid = Self::check_valid(level, hose, self.root.unwrap_or(root));
-                self.reset(now);
+                self.reset(now, &rules);
             } else if !self.validation_set.contains(&top.pos) {
-                self.reset(now);
+                self.reset(now, &rules);
             }
             return true;
         }
@@ -483,7 +530,7 @@ impl Drainer {
             return false;
         }
         if self.is_valid {
-            self.rebuild_context(root, now);
+            self.rebuild_context(root, now, &rules);
         }
         false
     }
@@ -558,8 +605,8 @@ impl Filler {
     }
 
     /// `reset` (the root stays).
-    pub fn reset(&mut self, now: i64) {
-        self.revalidate_at = now + VALIDATION_TIMER;
+    pub fn reset(&mut self, now: i64, rules: &Rules) {
+        self.revalidate_at = now + rules.timer();
         self.visited.clear();
         self.infinite = false;
         self.queue.clear();
@@ -567,12 +614,12 @@ impl Filler {
         self.infinity_visited.clear();
     }
 
-    fn soft_reset(&mut self, root: [i32; 3], now: i64) {
+    fn soft_reset(&mut self, root: [i32; 3], now: i64, rules: &Rules) {
         self.visited.clear();
         self.queue.clear();
         self.queue.push(Entry::new(root, 0, root, false));
         self.infinite = false;
-        self.revalidate_at = now + VALIDATION_TIMER;
+        self.revalidate_at = now + rules.timer();
     }
 
     /// `tick`: the check for a bottomless body goes on while the root holds fluid.
@@ -586,6 +633,7 @@ impl Filler {
         let Some((fluid, _)) = level.space(root).fluid() else {
             return;
         };
+        let rules = level.rules();
         let mut found = Vec::new();
         if search(
             level,
@@ -600,24 +648,24 @@ impl Filler {
         {
             self.infinity_frontier.clear();
             self.infinity_visited.clear();
-            self.revalidate_at = now + 2 * VALIDATION_TIMER;
+            self.revalidate_at = now + 2 * rules.timer();
             return;
         }
         self.infinity_frontier.extend(found);
-        if self.infinity_visited.len() >= THRESHOLD && !FILL_INFINITE {
+        if rules.full(self.infinity_visited.len()) && !rules.fill_infinite {
             if !self.infinite {
-                self.reset(now);
+                self.reset(now, &rules);
                 self.infinite = true;
             }
             self.infinity_frontier.clear();
-            self.revalidate_at = now + 2 * VALIDATION_TIMER;
+            self.revalidate_at = now + 2 * rules.timer();
             return;
         }
         if !self.infinity_frontier.is_empty() {
             return;
         }
         if self.infinite {
-            self.reset(now);
+            self.reset(now, &rules);
             return;
         }
         self.infinity_visited.clear();
@@ -636,15 +684,16 @@ impl Filler {
         ultra_warm: bool,
         now: i64,
     ) -> bool {
+        let rules = level.rules();
         if self.root != Some(root) {
-            self.reset(now);
+            self.reset(now, &rules);
             self.root = Some(root);
             self.queue.push(Entry::new(root, 0, root, false));
             return false;
         }
         if self.counterpart_acted {
             self.counterpart_acted = false;
-            self.soft_reset(root, now);
+            self.soft_reset(root, now, &rules);
             return false;
         }
         if now >= self.revalidate_at {
@@ -652,12 +701,12 @@ impl Filler {
             self.infinity_frontier.clear();
             self.infinity_visited.clear();
             self.infinity_frontier.push_back((root, 0));
-            self.soft_reset(root, now);
+            self.soft_reset(root, now, &rules);
         }
         let evaporate = ultra_warm && fluid.water_tagged();
-        if (!FILL_INFINITE && self.infinite) || evaporate || !PLACE_SOURCES {
+        if (!rules.fill_infinite && self.infinite) || evaporate || !rules.place_sources {
             let same = level.space(root).fluid().map(|f| f.0) == Some(fluid);
-            if !same && !evaporate && PLACE_SOURCES {
+            if !same && !evaporate && rules.place_sources {
                 return false;
             }
             if simulate {
@@ -666,7 +715,7 @@ impl Filler {
             level.effect(root, fluid, false, evaporate);
             return true;
         }
-        let range_sq = i128::from(RANGE) * i128::from(RANGE);
+        let range_sq = rules.range_sq();
         let mut success = false;
         let mut i = 0;
         while !success && i < SEARCHED_PER_TICK {
@@ -681,9 +730,9 @@ impl Filler {
             if !simulate {
                 self.visited.insert(entry.pos);
             }
-            if self.visited.len() >= THRESHOLD {
+            if rules.full(self.visited.len()) {
                 self.infinite = true;
-                if !FILL_INFINITE {
+                if !rules.fill_infinite {
                     self.visited.clear();
                     self.queue.clear();
                     return false;
@@ -908,8 +957,8 @@ impl Hose {
                 self.moving = false;
             }
             if self.moving {
-                self.drainer.reset(now);
-                self.filler.reset(now);
+                self.drainer.reset(now, &level.rules());
+                self.filler.reset(now, &level.rules());
             }
         }
     }
@@ -950,8 +999,8 @@ impl Hose {
             return false;
         }
         self.moving = true;
-        self.drainer.reset(now);
-        self.filler.reset(now);
+        self.drainer.reset(now, &level.rules());
+        self.filler.reset(now, &level.rules());
         true
     }
 
@@ -1105,6 +1154,10 @@ mod tests {
     }
 
     impl Level for World {
+        fn rules(&self) -> Rules {
+            (&crate::config::Server::default()).into()
+        }
+
         fn loaded(&self, _: [i32; 3]) -> bool {
             true
         }

@@ -52,9 +52,6 @@ pub fn is_funnel(block: crate::Block) -> bool {
     )
 }
 
-/// `defaultExtractionTimer`.
-pub const EXTRACTION_COOLDOWN: u32 = 8;
-
 /// `FunnelBlockEntity.extractionCooldown`.
 pub fn cooldown(due: u64, now: u64) -> u32 {
     if due == u64::MAX || due <= now + 1 {

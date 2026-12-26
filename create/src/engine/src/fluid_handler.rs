@@ -265,14 +265,14 @@ impl CreateWorld {
                 if d.boilers.contains_key(&c) {
                     Reached::Boiler(c)
                 } else {
-                    Reached::Tank(c, m.tank, m.capacity())
+                    Reached::Tank(c, m.tank, m.capacity(d.tanks.a_block))
                 }
             }
             Block::CreativeFluidTank => {
                 let capacity = d
                     .creative_tanks
                     .get(pos)
-                    .map_or(crate::tank::CAPACITY, |(_, m)| m.capacity());
+                    .map_or(d.tanks.a_block, |(_, m)| m.capacity(d.tanks.a_block));
                 Reached::Creative(d.plumbing.creative_fluid(pos).flatten(), capacity)
             }
             Block::Basin => Reached::Basin(d.basin_fluids.get(&pos).copied().unwrap_or_default()),

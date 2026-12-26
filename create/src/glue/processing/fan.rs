@@ -14,6 +14,7 @@
 use super::{recipes, stacks};
 use crate::api::fan as addon;
 use crate::glue::addon_calls::Role;
+use crate::glue::config;
 use crate::glue::logistics::{items, random_angle, upright};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -660,7 +661,7 @@ fn tick_nozzle(lv: &mut ServerLevel<'_>, pos: [i32; 3], fan: (f32, Dir, Option<f
             }
         }
     }
-    n.update_range(Some(fan));
+    n.update_range(Some(fan), &config::rules());
     if !n.entities.is_empty() {
         let (range, pushing) = (n.range, n.pushing);
         let (lo, hi) = reach(range);
@@ -837,7 +838,12 @@ fn process_loose(
     if !fan::entity_can(&progress, kind, can) {
         return None;
     }
-    let done = fan::advance_entity(&mut progress, kind, stack.count());
+    let done = fan::advance_entity(
+        &mut progress,
+        kind,
+        stack.count(),
+        config::rules().fan_processing_time,
+    );
     let _ = key.set(lv.host, holder, progress);
     done.then(|| process(lv, kind, stack, rng)).flatten()
 }
@@ -1298,7 +1304,7 @@ fn fan_current(
 ) -> (Current, Handlers) {
     let dim = lv.dim;
     let at = |i: i32| super::step(pos, facing, i);
-    let max = flow_limit_from(lv, pos, facing, fan::reach(reach, speed));
+    let max = flow_limit_from(lv, pos, facing, fan::reach(reach, speed, &config::rules()));
     let flow = Some(crate::glue::interaction::values::direction(
         fan::flow_direction(speed, facing),
     ));
@@ -1442,7 +1448,13 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     };
     let host = &*lv.host;
     let can = held.fan.by == Some(kind) || can_process(lv, kind, &stack);
-    let done = fan::advance(&mut held.fan, kind, stack.count(), can);
+    let done = fan::advance(
+        &mut held.fan,
+        kind,
+        stack.count(),
+        can,
+        config::rules().fan_processing_time,
+    );
     if !done {
         with_world(|w| w.dims[dim].depots.insert(at, Some(held)));
         return false;
@@ -1546,12 +1558,13 @@ fn fan_on_belt(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     let lvr = &*lv;
     let host = &*lvr.host;
     let before = inv.clone();
+    let time = config::rules().fan_processing_time;
     let dirty = inv.apply_within(index + 0.5, 0.51, |it| {
         let Some(stack) = crate::glue::logistics::belt_stack(lvr, it) else {
             return belt::Process::Pass;
         };
         let can = it.fan.by == Some(kind) || can_process(lvr, kind, &stack);
-        if !fan::advance(&mut it.fan, kind, u32::from(it.count), can) {
+        if !fan::advance(&mut it.fan, kind, u32::from(it.count), can, time) {
             return belt::Process::Pass;
         }
         let Some(results) = process_for_belt(lvr, kind, &stack, &mut rng) else {
@@ -1684,7 +1697,7 @@ mod tests {
                     let restored = saved::saved_from_nbt(&saved::saved_to_nbt(snapshot));
                     let progress = restored.held.unwrap().fan;
                     assert_eq!(progress.by, Some(kind));
-                    assert_eq!(progress.time, fan::PROCESSING_TIME + 1);
+                    assert_eq!(progress.time, 150 + 1);
                     assert_eq!(
                         load_progress(&saved_progress(progress).unwrap()),
                         Some(progress)
@@ -2274,7 +2287,7 @@ mod tests {
                     let coal = server.stack("minecraft:coal", 3);
                     let mut d = loose(&mut server, 40, coal.clone());
                     // Each tick in the air counts down the item's own progress.
-                    for left in (1..=fan::PROCESSING_TIME).rev() {
+                    for left in (1..=150).rev() {
                         let next = apply_to_loose(
                             &mut server.level(),
                             fan_at,
@@ -2516,7 +2529,7 @@ mod tests {
                         fan.rebuild = false;
                         fan.current.segments = vec![(0, 3, Some(kind))];
                     });
-                    for _ in 0..fan::PROCESSING_TIME + 4 {
+                    for _ in 0..150 + 4 {
                         fan_on_depot(&mut server.level(), at, kind);
                     }
                     assert!(Role::FanType.dropped("test:bad"));
@@ -2834,7 +2847,7 @@ mod tests {
                         let mut rng = processing::Rng::new(3);
                         let motion = [0.0, 0.0, 0.1];
                         let mut result = None;
-                        for _ in 0..fan::PROCESSING_TIME + 4 {
+                        for _ in 0..150 + 4 {
                             result = apply_to_loose(
                                 &mut server.level(),
                                 FAN,

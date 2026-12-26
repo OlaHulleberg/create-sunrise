@@ -2,14 +2,10 @@
 //! `content/equipment/extendoGrip`): the backtank filled by its shaft (`BacktankBlockEntity.tick`),
 //! the air kept on the item (`BacktankUtil`), the diving helmet's breathing
 //! (`DivingHelmetItem.breatheUnderwater`), the diving boots' sinking (`DivingBootsItem`) and the
-//! extendo grip's reach (`ExtendoGripItem`), with `CEquipment`'s default numbers.
+//! extendo grip's reach (`ExtendoGripItem`).
 
-/// `CEquipment.airInBacktank`: air in a backtank without Capacity (seconds of breathing).
-pub const AIR_IN_BACKTANK: i32 = 900;
-/// `CEquipment.enchantedBacktankCapacity`: air added by each level of Capacity.
-pub const ENCHANTED_BACKTANK_CAPACITY: i32 = 300;
-/// `CEquipment.maxExtendoGripActions`: free extendo grip actions in one full copper backtank.
-pub const MAX_EXTENDO_GRIP_ACTIONS: i32 = 1000;
+use crate::config::Server;
+
 /// `Entity.getMaxAirSupply` of a player: what the helmet refills to.
 pub const MAX_AIR_SUPPLY: i32 = 300;
 /// `ExtendoGripItem.MAX_DAMAGE`.
@@ -21,13 +17,15 @@ pub const AIR_KEY: &str = "create:backtank_air";
 pub const CAPACITY: &str = "create:capacity";
 
 /// `BacktankUtil.maxAir(enchantLevel)`.
-pub fn max_air(capacity_level: i32) -> i32 {
-    AIR_IN_BACKTANK + ENCHANTED_BACKTANK_CAPACITY * capacity_level
+pub fn max_air(capacity_level: i32, rules: &Server) -> i32 {
+    (rules.enchanted_backtank_capacity)
+        .saturating_mul(capacity_level)
+        .saturating_add(rules.air_in_backtank)
 }
 
 /// `BacktankUtil.getAir`: the stored air, at most the stack's maximum.
-pub fn air(stored: i32, capacity_level: i32) -> i32 {
-    stored.min(max_air(capacity_level))
+pub fn air(stored: i32, max: i32) -> i32 {
+    stored.min(max)
 }
 
 /// `ComparatorUtil.fractionToRedstoneLevel`.
@@ -65,23 +63,23 @@ pub struct Filled {
 }
 
 impl Backtank {
-    pub fn max_air(&self) -> i32 {
-        max_air(self.capacity)
+    pub fn max_air(&self, rules: &Server) -> i32 {
+        max_air(self.capacity, rules)
     }
 
     /// `getComparatorOutput`.
-    pub fn comparator(&self) -> i32 {
-        fraction_to_redstone_level(f64::from(self.air as f32 / self.max_air() as f32))
+    pub fn comparator(&self, rules: &Server) -> i32 {
+        fraction_to_redstone_level(f64::from(self.air as f32 / self.max_air(rules) as f32))
     }
 
     /// Whether its tick does anything: turning, not waterlogged, and waiting or not full.
-    pub fn ticks(&self, speed: f32, waterlogged: bool) -> bool {
-        speed != 0.0 && !waterlogged && (self.timer > 0 || self.air != self.max_air())
+    pub fn ticks(&self, speed: f32, waterlogged: bool, rules: &Server) -> bool {
+        speed != 0.0 && !waterlogged && (self.timer > 0 || self.air != self.max_air(rules))
     }
 
     /// The server's `tick`: nothing without speed or when waterlogged; else the timer counts
     /// down, then air is added by the speed, up to the maximum, and the timer set again.
-    pub fn tick(&mut self, speed: f32, waterlogged: bool) -> Option<Filled> {
+    pub fn tick(&mut self, speed: f32, waterlogged: bool, rules: &Server) -> Option<Filled> {
         if speed == 0.0 || waterlogged {
             return None;
         }
@@ -89,14 +87,14 @@ impl Backtank {
             self.timer -= 1;
             return None;
         }
-        let max = self.max_air();
+        let max = self.max_air(rules);
         if self.air == max {
             return None;
         }
-        let before = self.comparator();
-        self.air = max.min(self.air + fill_increment(speed));
+        let before = self.comparator(rules);
+        self.air = max.min(self.air.saturating_add(fill_increment(speed)));
         let filled = Filled {
-            comparator_changed: self.comparator() != before,
+            comparator_changed: self.comparator(rules) != before,
             full: self.air == max,
         };
         self.timer = fill_delay(speed);
@@ -123,10 +121,9 @@ impl Warning {
 }
 
 /// `BacktankUtil.consumeAir`: the air left after taking `amount` from a tank holding `stored`
-/// with `capacity_level`, and the warnings crossed (a tenth of the maximum, then 1).
-pub fn consume_air(stored: i32, capacity_level: i32, amount: i32) -> (i32, Vec<Warning>) {
-    let max = max_air(capacity_level);
-    let before = air(stored, capacity_level);
+/// that holds `max`, and the warnings crossed (a tenth of the maximum, then 1).
+pub fn consume_air(stored: i32, max: i32, amount: i32) -> (i32, Vec<Warning>) {
+    let before = air(stored, max);
     let after = (before - amount).max(0);
     let mut warnings = Vec::new();
     for threshold in [max as f32 / 10.0, 1.0] {
@@ -143,9 +140,9 @@ pub fn consume_air(stored: i32, capacity_level: i32, amount: i32) -> (i32, Vec<W
     (after.min(max), warnings)
 }
 
-/// `BacktankUtil.canAbsorbDamage`'s cost for a tool with `uses_per_tank` free uses.
-pub fn absorb_cost(uses_per_tank: i32) -> i32 {
-    (AIR_IN_BACKTANK / uses_per_tank).max(1)
+/// `BacktankUtil.canAbsorbDamage`'s cost for a tool with `uses_per_tank` free uses, one at least.
+pub fn absorb_cost(uses_per_tank: i32, rules: &Server) -> i32 {
+    (rules.air_in_backtank / uses_per_tank.max(1)).max(1)
 }
 
 /// A worn tank as `BacktankUtil.getAllWithAir` sees it.
@@ -153,26 +150,21 @@ pub fn absorb_cost(uses_per_tank: i32) -> i32 {
 pub struct Tank {
     /// Its slot, for the glue.
     pub slot: usize,
-    /// Its stored air and Capacity level.
+    /// Its stored air and the most it holds (`BacktankUtil.maxAir`).
     pub stored: i32,
-    pub capacity: i32,
+    pub max: i32,
     /// `has(DataComponents.FIRE_RESISTANT)`: the netherite backtank.
     pub fire_resistant: bool,
 }
 
 impl Tank {
     pub fn air(&self) -> i32 {
-        air(self.stored, self.capacity)
-    }
-
-    /// `BacktankUtil.maxAir`.
-    pub fn max_air(&self) -> i32 {
-        max_air(self.capacity)
+        air(self.stored, self.max)
     }
 
     /// `BacktankItem.getBarWidth`: 13 steps of the air left.
     pub fn bar_width(&self) -> i32 {
-        air_bar_width(self.stored, self.capacity)
+        air_bar_width(self.stored, self.max)
     }
 
     /// A worn armour stack as `BacktankUtil`'s supplier takes it: only a stack whose item is
@@ -183,21 +175,20 @@ impl Tank {
         read: impl FnOnce() -> (i32, i32, bool),
     ) -> Option<Tank> {
         pressurized_air_source.then(|| {
-            let (stored, capacity, fire_resistant) = read();
+            let (stored, max, fire_resistant) = read();
             Tank {
                 slot,
                 stored,
-                capacity,
+                max,
                 fire_resistant,
             }
         })
     }
 }
 
-/// `BacktankItem.getBarWidth`: 13 steps of the air left for `stored` air and `capacity_level`.
-pub fn air_bar_width(stored: i32, capacity_level: i32) -> i32 {
-    let max = max_air(capacity_level);
-    let air = air(stored, capacity_level);
+/// `BacktankItem.getBarWidth`: 13 steps of the air left for `stored` air of `max`.
+pub fn air_bar_width(stored: i32, max: i32) -> i32 {
+    let air = air(stored, max);
     (13.0 * (air as f32 / max as f32).clamp(0.0, 1.0)).round() as i32
 }
 
@@ -466,9 +457,9 @@ mod tests {
         let mut b = Backtank::default();
         let mut ticks = 0;
         let mut levels = Vec::new();
-        while b.air < b.max_air() {
+        while b.air < b.max_air(&Server::default()) {
             ticks += 1;
-            if b.tick(speed, false).is_some() {
+            if b.tick(speed, false, &Server::default()).is_some() {
                 levels.push(b.air);
             }
             assert!(ticks < 100_000);
@@ -504,9 +495,9 @@ mod tests {
             capacity: 2,
             ..Backtank::default()
         };
-        assert_eq!(b.max_air(), 1500);
+        assert_eq!(b.max_air(&Server::default()), 1500);
         for _ in 0..400 {
-            b.tick(256.0, false);
+            b.tick(256.0, false, &Server::default());
         }
         assert_eq!(b.air, 1500);
     }
@@ -514,16 +505,20 @@ mod tests {
     #[test]
     fn a_backtank_waits_without_speed_or_in_water_and_stops_when_full() {
         let mut b = Backtank::default();
-        assert_eq!(b.tick(0.0, false), None);
-        assert_eq!(b.tick(256.0, true), None);
+        assert_eq!(b.tick(0.0, false, &Server::default()), None);
+        assert_eq!(b.tick(256.0, true, &Server::default()), None);
         assert_eq!(b.air, 0);
-        assert!(!b.ticks(0.0, false) && !b.ticks(32.0, true) && b.ticks(32.0, false));
-        b.air = 898;
-        let f = b.tick(256.0, false).unwrap();
-        assert_eq!((b.air, f.full, f.comparator_changed), (900, true, true));
-        assert_eq!(b.tick(256.0, false), None);
         assert!(
-            !b.ticks(256.0, false),
+            !b.ticks(0.0, false, &Server::default())
+                && !b.ticks(32.0, true, &Server::default())
+                && b.ticks(32.0, false, &Server::default())
+        );
+        b.air = 898;
+        let f = b.tick(256.0, false, &Server::default()).unwrap();
+        assert_eq!((b.air, f.full, f.comparator_changed), (900, true, true));
+        assert_eq!(b.tick(256.0, false, &Server::default()), None);
+        assert!(
+            !b.ticks(256.0, false, &Server::default()),
             "full and not waiting: nothing to do"
         );
     }
@@ -535,7 +530,7 @@ mod tests {
                 air,
                 ..Backtank::default()
             }
-            .comparator()
+            .comparator(&Server::default())
         };
         assert_eq!(at(0), 0);
         assert_eq!(at(1), 1);
@@ -551,11 +546,11 @@ mod tests {
             None
         );
         assert_eq!(
-            Tank::worn(2, true, || (900, 1, true)),
+            Tank::worn(2, true, || (900, 1200, true)),
             Some(Tank {
                 slot: 2,
                 stored: 900,
-                capacity: 1,
+                max: 1200,
                 fire_resistant: true,
             })
         );
@@ -563,10 +558,10 @@ mod tests {
 
     #[test]
     fn the_tool_bar_averages_each_tank_with_air() {
-        let tank = |stored, capacity| Tank {
+        let tank = |stored, level| Tank {
             slot: 0,
             stored,
-            capacity,
+            max: 900 + 300 * level,
             fire_resistant: false,
         };
         assert_eq!(bar_width(&[]), None);
@@ -585,7 +580,7 @@ mod tests {
         let tank = Tank {
             slot: 2,
             stored: 900,
-            capacity: 0,
+            max: 900,
             fire_resistant: false,
         };
         // Under water (can't breathe): one air every 20 ticks, and breathing is refilled.
@@ -595,7 +590,7 @@ mod tests {
             assert!(b.refill);
             if let Some(slot) = b.consume {
                 assert_eq!(slot, 2);
-                stored = consume_air(stored, 0, 1).0;
+                stored = consume_air(stored, 900, 1).0;
             }
         }
         assert_eq!(stored, 890);
@@ -612,13 +607,13 @@ mod tests {
             Breath::default()
         );
         // The tenth and the last air warn once each.
-        assert_eq!(consume_air(91, 0, 1), (90, vec![Warning::Low]));
-        assert_eq!(consume_air(90, 0, 1), (89, vec![]));
-        assert_eq!(consume_air(2, 0, 1), (1, vec![Warning::Depleted]));
-        assert_eq!(consume_air(1, 0, 1), (0, vec![]));
-        assert_eq!(consume_air(0, 0, 1), (0, vec![]));
+        assert_eq!(consume_air(91, 900, 1), (90, vec![Warning::Low]));
+        assert_eq!(consume_air(90, 900, 1), (89, vec![]));
+        assert_eq!(consume_air(2, 900, 1), (1, vec![Warning::Depleted]));
+        assert_eq!(consume_air(1, 900, 1), (0, vec![]));
+        assert_eq!(consume_air(0, 900, 1), (0, vec![]));
         // More stored than the maximum counts as the maximum.
-        assert_eq!(consume_air(5000, 0, 1).0, 899);
+        assert_eq!(consume_air(5000, 900, 1).0, 899);
     }
 
     #[test]
@@ -642,7 +637,7 @@ mod tests {
         let t = |slot, stored| Tank {
             slot,
             stored,
-            capacity: 0,
+            max: 900,
             fire_resistant: false,
         };
         let b = breathe(
@@ -660,7 +655,7 @@ mod tests {
         let copper = Tank {
             slot: 2,
             stored: 900,
-            capacity: 0,
+            max: 900,
             fire_resistant: false,
         };
         let netherite = Tank {
@@ -821,8 +816,8 @@ mod tests {
         assert_eq!(extendo_reach(false, true), (true, false));
         assert_eq!(extendo_reach(true, true), (false, true));
         // One full copper tank pays for 1000 actions: one air each.
-        assert_eq!(absorb_cost(MAX_EXTENDO_GRIP_ACTIONS), 1);
-        assert_eq!(absorb_cost(200), 4);
+        assert_eq!(absorb_cost(1000, &Server::default()), 1);
+        assert_eq!(absorb_cost(200, &Server::default()), 4);
     }
 
     #[test]

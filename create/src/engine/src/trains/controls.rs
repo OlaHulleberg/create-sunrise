@@ -2,12 +2,9 @@
 //! `manualTrainSpeedModifier`).
 
 use super::railway::{DEFAULT_STATION_NAME, Railway};
-use super::train::{ACCELERATION, TOP_SPEED, TURN_TOP_SPEED, Train};
+use super::train::Train;
 use crate::graph::Graph;
 use crate::network::Place;
-
-/// `manualTrainSpeedModifier`: a train driven by hand runs at 75% of a scheduled one's speed.
-pub const MANUAL_SPEED: f64 = 0.75;
 
 /// A player's hold on a train's controls (`CarriageContraptionEntity.control`): the throttle
 /// (the forward or back key, scaled by the train's throttle; 0 lets go), the steering at
@@ -27,11 +24,11 @@ impl Train {
     /// runs; it leaves the station.
     pub(super) fn drive(&mut self, g: &Graph, m: Manual) {
         let way = m.throttle.signum();
-        let mut top = TOP_SPEED * MANUAL_SPEED;
+        let mut top = self.pace.top * self.pace.manual;
         let capped = top * m.throttle.abs().min(1.0) * self.throttle;
         let (lead, trail) = (self.points[0], self.points[self.points.len() - 1]);
         if g.edges[lead.edge].turn.is_some() || g.edges[trail.edge].turn.is_some() {
-            top = TURN_TOP_SPEED;
+            top = self.pace.turn;
         }
         // `slow`: driven against the way the controls face.
         if m.inverted ^ (way < 0.0) {
@@ -43,7 +40,7 @@ impl Train {
             self.backwards = true;
         }
         self.at_station = None;
-        let rate = if countering { 2.0 } else { 1.0 } * ACCELERATION;
+        let rate = if countering { 2.0 } else { 1.0 } * self.pace.acceleration;
         if (target - self.speed).abs() >= 1.0e-5 {
             self.speed = if self.speed < target {
                 (self.speed + rate).min(target)
@@ -207,6 +204,7 @@ mod tests {
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, straight};
+    use crate::trains::train::Pace;
     use std::collections::HashMap;
 
     #[test]
@@ -237,7 +235,10 @@ mod tests {
                 r.tick(&mut events);
                 top = top.max(r.trains[a].train.speed);
             }
-            assert!(top <= TOP_SPEED * MANUAL_SPEED + 1e-9, "{top}");
+            assert!(
+                top <= Pace::default().top * Pace::default().manual + 1e-9,
+                "{top}"
+            );
             assert!(top > 0.4, "{top}");
             // Let go: it coasts to a stop.
             r.drive(
@@ -310,7 +311,7 @@ mod tests {
             r.control(id, 1 << FORWARD, false, &mut d);
             r.tick(&mut events);
         }
-        let top = TOP_SPEED * MANUAL_SPEED;
+        let top = Pace::default().top * Pace::default().manual;
         assert!((r.trains[a].train.speed - top / 2.0).abs() < 1e-9);
     }
 
@@ -354,17 +355,19 @@ mod tests {
             speeds.push(r.trains[a].train.speed);
         }
         assert!(
-            (speeds[9] - 10.0 * ACCELERATION).abs() < 1e-9,
+            (speeds[9] - 10.0 * Pace::default().acceleration).abs() < 1e-9,
             "{}",
             speeds[9]
         );
-        assert!((speeds[199] - TOP_SPEED * MANUAL_SPEED).abs() < 1e-9);
+        assert!((speeds[199] - Pace::default().top * Pace::default().manual).abs() < 1e-9);
         // Controls facing its back: W drives it backwards, braking twice as hard against its
         // motion first; S forward at a quarter of the speed.
-        let top = TOP_SPEED * MANUAL_SPEED;
+        let top = Pace::default().top * Pace::default().manual;
         r.control(id, w, true, &mut d);
         r.tick(&mut events);
-        assert!((r.trains[a].train.speed - (top - 2.0 * ACCELERATION)).abs() < 1e-9);
+        assert!(
+            (r.trains[a].train.speed - (top - 2.0 * Pace::default().acceleration)).abs() < 1e-9
+        );
         for _ in 0..200 {
             r.control(id, 1 << BACK, true, &mut d);
             r.tick(&mut events);

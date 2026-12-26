@@ -99,7 +99,9 @@ pub fn open(host: &dyn Host) -> bool {
         table.len(),
         table.first()
     );
-    WORLD.with_borrow_mut(|w| *w = Some(CreateWorld::new(table)));
+    let mut world = CreateWorld::new(table);
+    world.configure(super::config::rules());
+    WORLD.with_borrow_mut(|w| *w = Some(world));
     LEVELS.with_borrow_mut(|l| {
         l.clear();
         l.extend(

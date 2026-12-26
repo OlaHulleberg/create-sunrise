@@ -5,6 +5,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::pipes::{connect_pipe, pipe_sides_at, pipe_sides_of};
 use super::{HOSE, all, flag, info_at, offset, property, state_with, world_fluid};
+use crate::glue::config;
 use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
 use crate::glue::logistics::items;
@@ -349,6 +350,10 @@ fn put_hose(dim: usize, pos: [i32; 3], hose: create_engine::hose::Hose) {
 struct HoseLevel<'l, 'a>(&'l mut ServerLevel<'a>, Option<Vec<bool>>);
 
 impl create_engine::hose::Level for HoseLevel<'_, '_> {
+    fn rules(&self) -> create_engine::hose::Rules {
+        (&*config::rules()).into()
+    }
+
     fn hose_worked(&mut self, hose: [i32; 3], lava: bool) {
         if let Some(worked) = &mut self.1 {
             worked.push(lava);
@@ -627,7 +632,7 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
                 tank: Tank {
                     fluid: m.tank.fluid,
                     amount: if m.tank.fluid.is_some() {
-                        m.capacity()
+                        m.capacity(create_engine::tank::block_capacity(&config::rules()))
                     } else {
                         0
                     },

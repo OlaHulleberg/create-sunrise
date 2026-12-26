@@ -6,6 +6,7 @@
 
 use super::curve_pick::look;
 use super::tracks::{self, Join, Second};
+use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::outline::{self, Shown, cluster_faces};
 use crate::glue::overlay;
@@ -137,6 +138,7 @@ fn join(host: &dyn ClientHost, aim: &Aim, pos: [i32; 3], extended: bool) -> Opti
                     .is_some_and(|d| tracks::connected_of(&d).contains(&b))
             },
         },
+        config::told().max_track_placement_length,
     )
 }
 

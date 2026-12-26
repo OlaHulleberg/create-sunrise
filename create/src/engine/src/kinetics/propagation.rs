@@ -604,7 +604,7 @@ impl Kinetics {
             let figures = (state.stress, state.capacity, state.network_size);
             let overstressed = state.overstressed;
             let given = self.get_conveyed_speed(source, id);
-            if given.abs() > MAX_SPEED {
+            if given.abs() > self.rules.max_speed {
                 // `source` breaks as it attaches again, and what it turned stands.
                 self.let_go(id);
                 self.nodes[source as usize].state.update_speed = true;
@@ -777,8 +777,8 @@ impl Kinetics {
                 *next -= 1;
                 continue;
             }
-            if new.abs() > MAX_SPEED
-                || opposite.abs() > MAX_SPEED
+            if new.abs() > self.rules.max_speed
+                || opposite.abs() > self.rules.max_speed
                 || self.flicker_score_of(cur) > MAX_FLICKER_SCORE
                 || (new != 0.0 && other != 0.0 && new.signum() != other.signum())
             {

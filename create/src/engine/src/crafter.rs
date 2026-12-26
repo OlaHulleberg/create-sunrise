@@ -610,9 +610,6 @@ pub fn axis(facing: Dir) -> Axis {
     facing.axis()
 }
 
-/// `maxFireworkIngredientsInCrafter` at its default (`CRecipes`): the port reads no server config.
-pub const MAX_FIREWORK_INGREDIENTS: usize = 9;
-
 /// `CrafterUnpackingHandler.unpack`: how a package of `counts` (each stack's count) fills `slots`
 /// crafters in their group's order, one item each: crafter and stack, by index. The first stack a
 /// crafter `takes` (its place in the ordered recipe names it, and it has room) goes in. None when
@@ -670,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_crafter_skips_hand_only_recipes_and_fireworks_of_too_many_ingredients() {
-        let max = MAX_FIREWORK_INGREDIENTS;
+        let max = 9;
         assert!(crafting_allowed(true, false, 2, max));
         assert!(!crafting_allowed(false, false, 2, max));
         assert!(crafting_allowed(true, true, max, max));

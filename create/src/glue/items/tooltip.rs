@@ -5,6 +5,7 @@
 //! (`KineticStats`) at the end, numbers with goggles on.
 
 use super::super::goggles;
+use crate::glue::config;
 use crate::glue::lang::Shown;
 use crate::glue::names::Named as _;
 use crate::glue::packages::body;
@@ -18,12 +19,6 @@ const PRIMARY: &str = "#C9974C";
 const HIGHLIGHT: &str = "#F1DD79";
 /// `TooltipHelper.MAX_WIDTH_PER_LINE`.
 const MAX_WIDTH: i32 = 200;
-
-/// `CKinetics.mediumStressImpact`, `highStressImpact`, `mediumCapacity`, `highCapacity`.
-const MEDIUM_IMPACT: f32 = 4.0;
-const HIGH_IMPACT: f32 = 8.0;
-const MEDIUM_CAPACITY: f32 = 256.0;
-const HIGH_CAPACITY: f32 = 1024.0;
 
 fn color_style(color: &str) -> TextStyle {
     let mut style = TextStyle::default();
@@ -231,6 +226,10 @@ fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(
     if block.name().ends_with("valve_handle") {
         block = create_engine::Block::CopperValveHandle;
     }
+    let rules = config::told();
+    if rules.disable_stress {
+        return Vec::new();
+    }
     let goggles = host
         .local_player()
         .is_some_and(|p| goggles::is_wearing_goggles(host, p));
@@ -241,12 +240,12 @@ fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(
     // (level, absolute colour) of `IRotate.StressImpact`: LOW yellow, MEDIUM gold, HIGH red.
     const COLOURS: [&str; 3] = ["yellow", "gold", "red"];
     const NAMES: [&str; 3] = ["low", "medium", "high"];
-    let impact = block.impact();
+    let impact = rules.stress.impact(block);
     if impact > 0.0 {
         out.push(line(vec![styled(tr("tooltip.stressImpact"), "gray")]));
-        let level = if impact >= HIGH_IMPACT {
+        let level = if impact >= rules.high_stress_impact {
             2
-        } else if impact >= MEDIUM_IMPACT {
+        } else if impact >= rules.medium_stress_impact {
             1
         } else {
             0
@@ -258,12 +257,12 @@ fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(
         };
         out.push(line(vec![styled(bar(level + 1), COLOURS[level]), tail]));
     }
-    let capacity = block.capacity();
+    let capacity = rules.stress.capacity(block);
     if capacity > 0.0 {
         out.push(line(vec![styled(tr("tooltip.capacityProvided"), "gray")]));
-        let level = if capacity >= HIGH_CAPACITY {
+        let level = if capacity >= rules.high_capacity {
             2
-        } else if capacity >= MEDIUM_CAPACITY {
+        } else if capacity >= rules.medium_capacity {
             1
         } else {
             0
@@ -353,6 +352,9 @@ pub(super) fn item_tooltip(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'
             let _ = event.lines.push(text, color);
         }
     }
+    if !config::client().enable_tooltips {
+        return;
+    }
     if let Some(key) = description_key(host, item)
         && let Some(lines) = description(host, &format!("{key}.tooltip"))
     {
@@ -439,6 +441,24 @@ mod tests {
             };
             let [press, plain] = items.map(|item| kinetic_stats(&client, item).len());
             assert_eq!((press, plain), (2, 0));
+
+            // `mediumStressImpact`, the stress and `disableStress` as the server told them.
+            let mut client = client;
+            let mut told = |rules: &str| {
+                use crate::glue::subsystem::Subsystem as _;
+                config::Config.server_message(&mut client, "create:config", rules.as_bytes());
+                let lines = kinetic_stats(&client, items[0]);
+                lines.get(1).map(|(line, _)| line.children[0].clone())
+            };
+            let bar_of = |level: usize, colour| Some(styled(bar(level), colour));
+            assert_eq!(told(""), bar_of(3, "red"));
+            assert_eq!(
+                told("[kinetics.stats]\nhighStressImpact = 9.0"),
+                bar_of(2, "gold")
+            );
+            let impact = "[kinetics.stressValues.v2.impact]\nmechanical_press = 1.0";
+            assert_eq!(told(impact), bar_of(1, "yellow"));
+            assert_eq!(told("[kinetics]\ndisableStress = true"), None);
         });
     }
 
