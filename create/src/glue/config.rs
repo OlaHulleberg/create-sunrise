@@ -10,12 +10,17 @@ use crate::platform::{
     ClientHost, ConfigEvent, ConfigKind, ConfigSnapshot, ConfigSpec, HostSide, PlayerRef,
     Registrar, RegistrationContext, ServerHost, Text,
 };
+use crate::platform::{
+    FeatureError, PlacementModifier, PlacementModifierContext, PlacementModifierDecodeContext,
+    PlacementModifierType, RandomSource, Tag,
+};
 use create_engine::config::{
     Change, Client, Server, Settings, Trouble, read_changes, write_changes,
 };
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
 const CHANNEL: &str = "create:config";
@@ -35,6 +40,38 @@ thread_local! {
 }
 
 static CREATES: LazyLock<Arc<Server>> = LazyLock::new(Arc::default);
+
+/// `disableWorldGen`, for the threads that make chunks.
+static NO_WORLD_GEN: AtomicBool = AtomicBool::new(false);
+
+/// `ConfigPlacementFilter`: the step of Create's placed features that asks the setting.
+#[derive(Debug)]
+struct ConfigFilter;
+
+impl PlacementModifierType for ConfigFilter {
+    fn decode(
+        &self,
+        _: &dyn PlacementModifierDecodeContext,
+        _: &Tag,
+    ) -> Result<Arc<dyn PlacementModifier>, FeatureError> {
+        Ok(Arc::new(Self))
+    }
+}
+
+impl PlacementModifier for ConfigFilter {
+    fn modify(
+        &self,
+        _: &mut dyn PlacementModifierContext,
+        _: &mut dyn RandomSource,
+        origin: [i32; 3],
+        output: &mut dyn FnMut([i32; 3]) -> Result<(), FeatureError>,
+    ) -> Result<(), FeatureError> {
+        if NO_WORLD_GEN.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        output(origin)
+    }
+}
 
 /// The rules of the world this server runs.
 pub fn rules() -> Arc<Server> {
@@ -57,6 +94,7 @@ pub struct Config;
 
 impl Subsystem for Config {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        r.register_placement_modifier_type("config_filter", ConfigFilter);
         register::<Server>(r, ConfigKind::Server, |event, path, new| {
             SERVER_FILE.with_borrow_mut(|f| *f = Some(path));
             server_file(event, new);
@@ -116,6 +154,7 @@ fn server_file(event: ConfigEvent<'_>, new: Server) {
 
 /// `new` are the rules from now on, also of the world if one is open.
 pub(in crate::glue) fn set_rules(new: Server) {
+    NO_WORLD_GEN.store(new.disable_world_gen, Ordering::Relaxed);
     let new = Arc::new(new);
     RULES.with_borrow_mut(|r| *r = Some(new.clone()));
     world::with_world(|w| w.configure(new));
@@ -156,14 +195,14 @@ pub(in crate::glue) fn ask(host: &mut dyn ClientHost, changes: &[Change]) {
 }
 
 /// Saves `changes` of this client's own choices, which count at once.
-pub(in crate::glue) fn save_client(changes: &[Change]) -> Result<(), Text> {
+pub(in crate::glue) fn save_client(changes: &[Change]) -> Result<(), Box<Text>> {
     let Ok(new) = client().changed(changes) else {
         return Ok(());
     };
     let file = CLIENT_FILE.with_borrow(Option::clone);
     let new = write(file.as_deref(), &new, changes).map_err(|e| {
         log::error!("[create] the settings can't be saved: {e}");
-        not_saved(&e)
+        Box::new(not_saved(&e))
     })?;
     CHOICES.with_borrow_mut(|c| *c = Arc::new(new));
     Ok(())
@@ -274,6 +313,7 @@ mod tests {
                 assert_eq!(*rules(), Server::default());
                 set_rules(short_belts());
                 assert_eq!(*rules(), short_belts());
+                assert_eq!(*told(), short_belts(), "code both sides run asks this one");
                 assert_eq!(world::with_world(|w| w.config().max_belt_length), Some(7));
                 Config.player_joined(&mut s, player);
                 assert_eq!(heard(&mut s), [(PLAYER, short_belts())]);

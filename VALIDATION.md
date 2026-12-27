@@ -105,6 +105,47 @@ burner acting as Create's, and one whose renderer panics. All built and driven b
 
 Not played: a client that has no camera yet, a block whose render shape is `INVISIBLE`.
 
+## The settings' screen, bulk pressing and cutting, filter items by distance, no ore (#896, #1529), in game on Dev `814d486`
+
+Single player, and a server with a joined client; main beside this branch where the table says so. The screen was looked at in
+single player at GUI scales 1 to 4 and auto, 1280x720 and 1920x1080, in a creative world.
+
+| Tried | Seen |
+|---|---|
+| Ways in: main menu, pause menu, the game's mod list, `/create overlay` | The screen; the pause menu's button at each row, on both sides and with offsets lies on no other |
+| Search, sections, tooltips with long texts, colours, choices, wrong numbers, reset, Tab, Enter, Ctrl+A, Ctrl+F, Backspace | As they should; a wrong number or colour turns red and is not taken |
+| Escape with changes not saved | Asks: Save, Don't Save, Cancel. Don't Save leaves the file alone |
+| Opened from the pause menu in single player | The game stays paused |
+| The overlay dragged, then `/create overlay reset` | Its offsets saved, then 20 and 0 |
+| Server: an op with 20 health in survival sets `maxBeltLength` 9, the file with a comment and a key of its owner's | Only that line of the file differs; the server's log names who changed what |
+| Server: the op has a change open, the console takes the op away | The lock turns red, Save is off; the file is the same |
+
+| Rule, put to | Main and this branch at Create's values | Changed, single player and server |
+|---|---|---|
+| `bulkPressing`: 64 iron on a depot, after 4 s | 4 pressed on both | 64, and 64 in the client's inventory |
+| 64 of a recipe with a chance of a half | - | 64 results, 29 and 31 of the chance |
+| 40 become half-made (stack size 1) | - | 9 on the depot, 31 beside it, five times |
+| Two stacks, 40 and 25, on the ground | 5 pressed on main, 4 or 5 here | 40 and 25 |
+| 64 and 32 on a belt | 3 or 4 of the 32 on both | 64 and 32 |
+| `bulkCutting`: 64 logs on a saw, after 8 s | 10 cut on both | 64 |
+| A half-made item on the ground under a press, `bulkPressing` off | Main leaves it; here it is pressed on, as in Create (`tryProcessInWorld`) | - |
+| `filterItemRenderDistance` | Main shows filter items at any distance | None past 10 blocks; at 40 again from 35 off; at 3 none from 6 |
+| `disableWorldGen` | 2,928, 2,764 and 3,023 zinc ores in three areas of 36 chunks, seed 77: the same on main and here | 0 in new chunks; the old keep theirs, also with the world opened again; 0 in a new world from its first chunk. The same on a server |
+
+- The distance was also looked at on a smart chute and a redstone link: shown at 9 blocks, not at 14. A deployer's held item and a table cloth's price
+  item still show at 14. Hatch, creative crate, smart pipe, basin, saw and tunnel ask the same function and weren't looked at.
+- 400 brass funnels with a filter in view, 4 s each, main and this branch in turn: main 3.2 to 4.6 ms of CPU a frame, here 4.7 to 6.3, and in one
+  run 5.2 to 11.2 (`API_GAPS.md`, kept draws). The machine was busy with other work.
+- `disableWorldGen` switched on in the screen: only its line in the file differs.
+- Creeper, zombie and piglin hit by punching deployers: none turns on the deployer (`API_GAPS.md`), so `ignoreDeployerAttacks` stays out.
+- On the server with `bulkCutting`: a hopper's 20 logs and a belt's 64 come out as 20 and 64 stripped ones. An arm wasn't played.
+- Items were put down by command.
+- The last game ran the final code but for two assertions in tests. The checks ran on the final one: `check`, fmt, clippy, 2,145 mod, 2,365 engine, 80
+  create-data and 173 fuzz tests.
+
+Not played: two clients hearing a change made in the screen (it is the same message as a changed
+file's, which two clients heard); a forged message (a test sends them); the screen with a gamepad.
+
 ## Create's settings (#896), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a server with a joined client; main (`cea9da29`) beside this

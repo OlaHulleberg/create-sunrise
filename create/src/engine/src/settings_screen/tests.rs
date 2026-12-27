@@ -254,9 +254,11 @@ fn escape_asks_before_changes_are_lost() {
 #[test]
 fn reset_all_goes_over_the_whole_file() {
     let mut s = open(Part::Server, "trains");
-    let mut values = Server::default();
-    values.max_belt_length = 9;
-    values.max_bogey_count = 3;
+    let mut values = Server {
+        max_belt_length: 9,
+        max_bogey_count: 3,
+        ..Server::default()
+    };
     s.set_values(Part::Server, values.entries());
     s.press(Act::ResetAll, false);
     s.press(Act::Answer(Answer::Confirm), false);
@@ -335,6 +337,12 @@ fn nothing_overlaps_on_any_screen() {
                         a.listed || (y >= 0.0 && y + h <= size[1]),
                         "{a:?} at {size:?}"
                     );
+                    // The upper bound is written behind the number's field, before the reset button.
+                    if let Act::Number(i) = &a.act {
+                        let most = bounds(s.setting(*i).0).1.map_or(0.0, |t| width(&t));
+                        let reset = layout.rect(&Act::Reset(*i)).unwrap();
+                        assert!(x + w + most <= reset[0], "{a:?} at {size:?}");
+                    }
                     for b in &layout.widgets[n + 1..] {
                         let [bx, by, bw, bh] = b.rect;
                         let apart = x + w <= bx || bx + bw <= x || y + h <= by || by + bh <= y;

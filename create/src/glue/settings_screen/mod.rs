@@ -355,7 +355,7 @@ fn carry_out(host: &mut dyn ClientHost) {
                 match saved {
                     Ok(()) if leave => close(host, true),
                     Ok(()) => {}
-                    Err(why) => with(|s| s.notice = Some(why)),
+                    Err(why) => with(|s| s.notice = Some(*why)),
                 }
             }
         }

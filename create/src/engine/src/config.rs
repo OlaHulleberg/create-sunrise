@@ -237,6 +237,12 @@ table! {
             ];
         }
         "recipes" {
+            bulk_pressing: bool = false, ANY, "bulkPressing", [
+                "Allow the Mechanical Press to process entire stacks at a time.",
+            ];
+            bulk_cutting: bool = false, ANY, "bulkCutting", [
+                "Allow the Mechanical Saw to process entire stacks at a time.",
+            ];
             allow_brewing_in_mixer: bool = true, ANY, "allowBrewingInMixer", [
                 "Allow supported potions to be brewed by a Mechanical Mixer + Basin.",
             ];
@@ -536,6 +542,11 @@ table! {
                 "The acceleration of any assembled Train.",
             ];
         }
+        "worldgen" {
+            disable_world_gen: bool = false, ANY, "disableWorldGen", [
+                "Prevents all worldgen added by Create from taking effect",
+            ];
+        }
     }
     /// `CKinetics.stressValues`.
     stress: Stress,
@@ -554,7 +565,11 @@ table! {
             fan_particle_density: f32 = 0.5, between_f(0.0, 1.0), "fanParticleDensity", [
                 "Higher density means more spawned particles.",
             ];
-main_menu_config_button_row: i32 = 2, between(0, 4), "mainMenuConfigButtonRow", [
+            filter_item_render_distance: f32 = 10.0, from_f(1.0), "filterItemRenderDistance", [
+                "[in Blocks]",
+                "Maximum Distance to the player at which items in Blocks' filter slots will be displayed",
+            ];
+            main_menu_config_button_row: i32 = 2, between(0, 4), "mainMenuConfigButtonRow", [
                 "Choose the menu row that the Create config button appears on in the main menu",
                 "Set to 0 to disable the button altogether",
             ];
@@ -656,6 +671,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("equipment", &["Equipment and gadgets added by Create"]),
     ("trains", &["Create's builtin Railway systems"]),
     ("trains.trainStats", &["Standard Trains"]),
+    ("worldgen", &["Modify Create's impact on your terrain"]),
     (
         "client",
         &[

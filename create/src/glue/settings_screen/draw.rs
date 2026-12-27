@@ -847,6 +847,8 @@ fn chosen(draw: &mut dyn DrawContext, value: &Datum, [from, to]: [f32; 2], y: f3
     if let Datum::Text(name) = value {
         let name = cut(draw, &label(&name.to_lowercase()), to - from - 32.0);
         let wide = draw.text_width(&name);
+        // Behind it, over the edges of the two buttons: `BoxElement` of 48 by 6 and its border.
+        draw.fill([from + 20.0, y - 1.0, 52.0, 10.0], FLAT);
         gradient(
             draw,
             &name,

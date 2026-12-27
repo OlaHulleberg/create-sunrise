@@ -2010,6 +2010,7 @@ impl KineticEntity {
         }
         super::interaction::value_text::draw(host, event.pos, event.draw);
         if super::nearby::known(event.pos)
+            && !super::logistics::client::shows_slots(block, event.entity.nbt())
             && !systems
                 .iter()
                 .any(|s| s.animated(block, event.pos, event.entity))

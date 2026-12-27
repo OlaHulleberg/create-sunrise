@@ -7,8 +7,9 @@ use super::{recipes, stacks};
 use crate::glue::logistics::{items, random_angle, upright};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::glue::{nearby, net};
+use crate::glue::{config, nearby, net};
 use crate::platform::{HostBlockStates as _, PlayerRef, ServerHost};
+use create_engine::processing::Stack;
 use create_engine::{Block, belt, depot, press, processing, sequenced};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,6 +36,13 @@ fn over_handler(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
     )
 }
 
+/// `MechanicalPressBlockEntity.getRecipe`: whether a press takes `item` at `progress`, by a sequenced
+/// assembly's pressing step or a pressing recipe.
+fn takes(item: &str, progress: Option<&sequenced::Progress>) -> bool {
+    sequenced_for(item, progress, "create:pressing", None).is_some()
+        || recipes::with(|r| r.pressing.find_single(item).is_some()) == Some(true)
+}
+
 /// The item entities on the ground in the block under the press at `at`
 /// (`new AABB(below)`, `isAlive() && onGround()`), and whether each has a pressing recipe.
 fn grounded_below(lv: &ServerLevel<'_>, at: [i32; 3]) -> Vec<(super::stacks::Dropped, bool)> {
@@ -45,7 +53,8 @@ fn grounded_below(lv: &ServerLevel<'_>, at: [i32; 3]) -> Vec<(super::stacks::Dro
         .filter(|d| d.entity.on_ground(&*lv.host) == Some(true))
         .map(|d| {
             let item = stacks::id(&*lv.host, &d.stack);
-            let fits = recipes::with(|r| r.pressing.find_single(&item).is_some()) == Some(true);
+            let progress = stacks::sequenced_progress(&d.stack);
+            let fits = takes(&item, progress.as_ref());
             (d, fits)
         })
         .collect()
@@ -109,48 +118,89 @@ fn over_wool(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
     }
 }
 
-/// `PressingBehaviour.applyInWorld` with `MechanicalPressBlockEntity.tryProcessInWorld`, the
-/// head at its lowest: the first item on the ground under the press (not `bulkPressing`, off by
-/// default) is pressed; a single item becomes the recipe's results where it lies
-/// (`RecipeApplier.applyRecipeOn(entity)`), a stack of more gives one item's results as new
-/// items, moving a little, and shrinks by one.
-fn press_in_world(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
-    let Some((d, fits)) = grounded_below(lv, at).into_iter().next() else {
-        return;
-    };
-    SCAN.with_borrow_mut(|s| s.insert((lv.dim, at), 0));
-    if !fits {
-        return;
-    }
-    let item = stacks::id(&*lv.host, &d.stack);
-    let seed = lv.seed_at(at) ^ u64::from(d.id());
+/// `RecipeApplier.applyRecipeOn` with `MechanicalPressBlockEntity.getRecipe`: what `count` of the item
+/// named `name`, at `progress` of a sequenced assembly, are pressed into; None when no recipe takes it.
+fn pressed(
+    lv: &ServerLevel<'_>,
+    name: &str,
+    progress: Option<&sequenced::Progress>,
+    count: u8,
+    seed: u64,
+) -> Option<Vec<Stack>> {
+    let host = &*lv.host;
+    let item = items::base(name);
+    let sequenced = sequenced_for(item, progress, "create:pressing", None);
+    let left = stacks::remainder(host, name);
     let mut rng = processing::Rng::new(seed);
-    let Some(results) = recipes::with(|r| {
-        let id = r.pressing.find_single(&item)?;
-        Some(processing::roll(r.pressing.get(id), &mut rng))
-    })
-    .flatten() else {
-        return;
+    let all = |one: &mut dyn FnMut() -> Vec<Stack>| {
+        let limit = |i: &str| stacks::limit(host, i);
+        processing::apply_to_all(count, left.as_deref(), limit, one)
     };
-    tell_pressed(lv, at, press::Mode::World, vec![item.clone()]);
-    crate::glue::advancements::pressed(lv, at, results.first().map(|(i, n)| (&**i, *n)));
-    if d.stack.count() == 1 {
-        let mut out = results.into_iter();
-        let first = out
-            .next()
-            .and_then(|(i, n)| stacks::stack(&*lv.host, &i, u32::from(n)));
-        for (i, n) in out {
-            lv.spawn_moving(d.at, &i, u32::from(n), d.velocity);
+    recipes::with(|r| match &sequenced {
+        Some((a, _)) => Some(all(&mut || {
+            let made = a.advance(progress, || rng.next_float());
+            made.stack().into_iter().collect()
+        })),
+        None => {
+            let recipe = r.pressing.get(r.pressing.find_single(item)?);
+            Some(all(&mut || processing::roll_stacks(recipe, &mut rng)))
         }
-        lv.set_dropped(&d, first, d.velocity);
-    } else {
-        for (i, n) in results {
-            let m = [0, 1, 2].map(|_| (f64::from(rng.next_float()) - 0.5) * 0.05 * 2.0);
-            lv.spawn_moving(d.at, &i, u32::from(n), m);
-        }
-        let rest = d.stack.clone().shrink(1);
-        lv.set_dropped(&d, rest, d.velocity);
+    })
+    .flatten()
+}
+
+/// `made` by the names slots and dropped items go by, a half-made item's progress in its name.
+fn named(lv: &ServerLevel<'_>, made: Vec<Stack>) -> Vec<(String, u8)> {
+    let name = |s: &Stack| stacks::whole_name(&*lv.host, &s.item, s.progress.as_ref()).into_owned();
+    made.iter().map(|s| (name(s), s.count)).collect()
+}
+
+/// `PressingBehaviour.applyInWorld` with `MechanicalPressBlockEntity.tryProcessInWorld`, the
+/// head at its lowest: the first item on the ground under the press, or with `bulkPressing` each of
+/// them, is pressed; a single one or a whole stack becomes the recipe's results where it lies
+/// (`RecipeApplier.applyRecipeOn(entity)`), else one of the stack gives its results as new items,
+/// moving a little.
+fn press_in_world(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
+    let bulk = config::rules().bulk_pressing;
+    let mut under = grounded_below(lv, at);
+    if under.is_empty() {
+        return;
     }
+    SCAN.with_borrow_mut(|s| s.insert((lv.dim, at), 0));
+    under.truncate(if bulk { under.len() } else { 1 });
+    let mut crumbs = Vec::new();
+    for (d, _) in under {
+        let (name, progress) = stacks::name_of(&*lv.host, &d.stack);
+        let count = d.stack.count().min(255) as u8;
+        let whole = bulk || count == 1;
+        let n = if whole { count } else { 1 };
+        let seed = lv.seed_at(at) ^ u64::from(d.id());
+        let Some(made) = pressed(lv, &name, progress.as_ref(), n, seed) else {
+            continue;
+        };
+        let results = named(lv, made);
+        crumbs.push(items::base(&name).to_owned());
+        crate::glue::advancements::pressed(lv, at, results.first().map(|(i, n)| (&**i, *n)));
+        if whole {
+            let mut out = results.into_iter();
+            let first = out
+                .next()
+                .and_then(|(i, n)| stacks::stack(&*lv.host, &i, u32::from(n)));
+            for (i, n) in out {
+                lv.spawn_moving(d.at, &i, u32::from(n), d.velocity);
+            }
+            lv.set_dropped(&d, first, d.velocity);
+        } else {
+            let mut rng = processing::Rng::new(!seed);
+            for (i, n) in results {
+                let m = [0, 1, 2].map(|_| (f64::from(rng.next_float()) - 0.5) * 0.05 * 2.0);
+                lv.spawn_moving(d.at, &i, u32::from(n), m);
+            }
+            let rest = d.stack.clone().shrink(1);
+            lv.set_dropped(&d, rest, d.velocity);
+        }
+    }
+    tell_pressed(lv, at, press::Mode::World, crumbs);
 }
 
 /// Idle presses looking at the ground under them, then the presses whose cycle changed told to
@@ -218,6 +268,10 @@ pub(crate) fn depot_turn(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         Step::Process => {
             tell_pressed(lv, above, press::Mode::Belt, vec![item.clone()]);
             held = match &sequenced {
+                _ if count > 1 && config::rules().bulk_pressing => {
+                    held.fan.clear();
+                    all_on_depot(lv, depot, &stack, count, held).unwrap_or(held)
+                }
                 Some((a, progress, _)) => {
                     held.fan.clear();
                     sequenced_step_on_depot(lv, depot, count, held, a, progress.as_ref())
@@ -393,12 +447,28 @@ pub fn press_on_depot(
     results_on_depot(lv, depot, count, held, results).unwrap_or(held)
 }
 
+/// `BeltPressingCallbacks.whenItemHeld` with `bulkPressing`: the depot's whole `stack` becomes what
+/// each of it is pressed into, the first of it held.
+fn all_on_depot(
+    lv: &mut ServerLevel<'_>,
+    depot: [i32; 3],
+    stack: &crate::platform::ItemStack,
+    count: u8,
+    held: depot::Held,
+) -> Option<depot::Held> {
+    let (name, progress) = stacks::name_of(&*lv.host, stack);
+    let made = pressed(lv, &name, progress.as_ref(), count, lv.seed_at(depot))?;
+    let results = named(lv, made);
+    // As for one item: nothing of the stack is left.
+    results_on_depot(lv, depot, 1, held, results)
+}
+
 /// `BeltPressingCallbacks` for a stack on the belt segment at `at` under the press two above
 /// (`BeltProcessingBehaviour` of `PressingBehaviour`): None without a press there. An item
 /// arriving (`onItemReceived`; the belt asked `isBlocked` before) passes one standing still, is
 /// held while the press runs, and starts it when a recipe takes it (a sequenced assembly's
 /// pressing step first); held (`whenItemHeld`), at the head's lowest point one of it becomes the
-/// recipe's rolled results, at rest where they lie (locked, a random angle).
+/// recipe's rolled results, at rest where they lie (locked, a random angle); with `bulkPressing`, all of it.
 pub fn press_on_belt(
     lv: &mut ServerLevel<'_>,
     at: [i32; 3],
@@ -442,7 +512,19 @@ pub fn press_on_belt(
     if p.ticks != CYCLE / 2 {
         return Some(Process::Hold);
     }
+    let bulk = config::rules().bulk_pressing;
     let mut outputs = match &sequenced {
+        _ if bulk => {
+            let seed = lv.seed_at(at);
+            let made = pressed(lv, &item.item, item.progress.as_ref(), item.count, seed)?;
+            item.fan.clear();
+            let on_belt = |s: Stack| {
+                let mut out = item.processing_copy();
+                (out.item, out.count, out.progress) = (s.item, s.count, s.progress);
+                out
+            };
+            made.into_iter().map(on_belt).collect()
+        }
         Some((a, _)) => {
             item.fan.clear();
             sequenced_on_belt(lv, at, item, a)
@@ -477,8 +559,9 @@ pub fn press_on_belt(
     let pressed = create_engine::arm::item_id(&item.item).to_owned();
     tell_pressed(lv, above, Mode::Belt, vec![pressed]);
     crate::glue::advancements::pressed(lv, above, outputs.first().map(|o| (&*o.item, o.count)));
+    let left = item.left_after_one().filter(|_| !bulk);
     Some(Process::Convert {
-        held: item.left_after_one().into_iter().collect(),
+        held: left.into_iter().collect(),
         outputs,
     })
 }

@@ -3,21 +3,13 @@ use super::*;
 /// The values of Create's the port has no rule for, or none that a setting could change.
 const LEFT_OUT: &[(&str, &str)] = &[
     (
-        "bulkPressing",
-        "the port's press takes one item of a stack at a time",
-    ),
-    (
-        "bulkCutting",
-        "the port's saw takes one item of a stack at a time",
-    ),
-    (
         "allowCastingBySpout",
         "Tinkers' Construct's casting: that mod isn't on Sunrise",
     ),
     ("displayLogStrippingRecipes", "a page of JEI"),
     (
         "ignoreDeployerAttacks",
-        "mobs turn on a deployer's stand-in as on any player; the port doesn't choose which",
+        "no mob can turn on a deployer: the game takes no fake player as a target",
     ),
     (
         "stabiliseStableContraptions",
@@ -37,15 +29,7 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "the port's trains take no fuel",
     ),
     ("poweredTrainAcceleration", "the port's trains take no fuel"),
-    (
-        "disableWorldGen",
-        "ores are data of the game's own kinds, which reads no setting",
-    ),
     ("explainRenderErrors", "Flywheel's drawing errors"),
-    (
-        "filterItemRenderDistance",
-        "the port draws a slot's item as far as its block's other parts",
-    ),
     (
         "ignoreFabulousWarning",
         "the port draws the same at each graphics setting and warns of none",
@@ -77,7 +61,9 @@ fn creates(file: &str) -> impl Iterator<Item = Vec<&'static str>> {
 
 fn as_in_create(file: &str, ours: Vec<Entry>) {
     let mut ours = ours.into_iter();
-    for row in creates(file) {
+    // Its common file has one value, which here is in the server's.
+    let common = creates(if file == "server" { "common" } else { "" });
+    for row in creates(file).chain(common) {
         let [section, name, kind, default, min, max] = row[..] else {
             panic!("{row:?}");
         };
