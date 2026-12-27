@@ -148,11 +148,15 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    A structure on a cart is in the game's file for entities, or as an item with a player, in a container or on the
    ground. All of these are written at other moments than the columns. So the same file has the carts too
    (`engine/src/cart_log.rs`, `contraptions/cart_log.rs`): the structure itself since the cart last took it, put it down or
-   became an item, and every place the game may have written the cart since. As a world opens after a crash, the places are
-   loaded with a ticket and looked at. A copy there counts, unless the number of its change is older than the file's; then it goes, and
-   a structure that is in none of the places is put down at its assembler. An item can be anywhere, so the
-   file notes each player and column it was seen in as they were written (`item_in`). A player's own data has it for certain; the
-   columns are looked into as the world opens, and the structure itself counts only while none of them has the item. A cart leaves the file one save after it was compared, or changed.
+   became an item, and every place the game may have written the cart since, noted as a save begins and as a column
+   stops ticking or leaves. What the cart holds is told anew at a save, as a player leaves, and once a column is
+   written beside an interface that held it. As a world opens after a crash, the places are loaded with a ticket, all
+   of them until the cart is compared, and looked at. One that doesn't come in 5 minutes, or whose level is gone,
+   counts as empty. A copy there counts, unless the number of its change is older than the file's; then it goes, and a
+   structure that is in none of the places is put down at its assembler. An item can be anywhere, so the file notes
+   each player and column it was seen in as they were written (`item_in`). A player's own data has it for certain; the
+   columns are looked into as the world opens, and the structure itself counts only while none of them has the item. A
+   cart leaves the file one save after it was compared, or changed.
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
    doesn't move its blocks again.

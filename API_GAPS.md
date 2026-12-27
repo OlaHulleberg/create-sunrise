@@ -73,8 +73,8 @@ API, and remove it once the API has it and the port uses it.
 - **Entities that come while a server prepares its levels**: `entities_load` isn't told of the chunks around the spawn and those
   `/forceload` holds when they load before the first tick, and nothing says whether a chunk's entities are there (seen on Dev
   `814d486`: a column loaded and ticking in the first tick, its neighbours told of, it never). The port looks for a cart by loading
-  the column it was written in with a ticket, and takes its entities as there after 5 seconds of ticking. The hook for those
-  chunks too, or a way to ask, would do. sunrise-org/sunrise#8667.
+  the column it was written in with a ticket. If that was loaded already, it takes its entities as there after 5 seconds
+  of ticking. The hook for those chunks too, or a way to ask, would do. sunrise-org/sunrise#8667.
 - **Slowing a dropped item**: `make_stuck_in_block` answers true for a dropped item, and its next move is not slowed: asked to
   slow one to 0.25, 0.05, 0.25 at y 224.4927, the item stood at 224.1327 a tick later, the full 0.36 it was falling at (seen on
   Dev `814d486`; the same call slows a mob or a player). `CrushingWheelControllerBlock.entityInside` holds items this way, so the

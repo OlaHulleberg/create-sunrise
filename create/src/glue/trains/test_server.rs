@@ -336,6 +336,8 @@ pub(in crate::glue) struct TestServer {
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(in crate::glue) unloaded: HashSet<[i32; 2]>,
+    /// The chunk tickets held, and of whom.
+    pub(in crate::glue) tickets: Vec<(crate::platform::TicketOwner, DimensionKey, [i32; 2])>,
     /// Whether columns still load: the last save of a server that stops loads none.
     pub(in crate::glue) loads: bool,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
@@ -657,6 +659,7 @@ impl TestServer {
             fill: None,
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
+            tickets: Vec::new(),
             loads: true,
             refuse: HashSet::new(),
             refuse_slots: HashSet::new(),
@@ -1796,6 +1799,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_entities,
         level_light,
         level_spawning,
+        level_tickets,
         level_ticking,
         living,
         minecarts,
@@ -3994,6 +3998,26 @@ impl LevelChunksBackendMut for TestServer {
         }
         self.unloaded.remove(&chunk);
         Ok(())
+    }
+}
+
+impl crate::platform::prelude::LevelTicketsBackendMut for TestServer {
+    fn chunk_set_mod_forced(
+        &mut self,
+        chunk: crate::platform::ChunkRef,
+        _: crate::platform::TicketController,
+        owner: crate::platform::TicketOwner,
+        on: bool,
+        _: bool,
+    ) -> bool {
+        let ticket = (owner, chunk.level().dimension(), chunk.pos());
+        let before = self.tickets.len();
+        self.tickets.retain(|t| *t != ticket);
+        let had = self.tickets.len() != before;
+        if on {
+            self.tickets.push(ticket);
+        }
+        had != on
     }
 }
 

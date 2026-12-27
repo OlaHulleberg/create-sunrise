@@ -122,6 +122,29 @@ impl<R> CartLog<R> {
         self.entries.iter().map(|(cart, on)| (*cart, on))
     }
 
+    /// The carts whose structure the log has, and the change it is there since.
+    pub fn carrying(&self) -> impl Iterator<Item = (u128, i64)> {
+        let on = self
+            .entries()
+            .filter(|(_, on)| on.carried.is_some() && !on.picked_up && !on.unread);
+        on.map(|(cart, on)| (cart, on.id))
+    }
+
+    /// Cart `cart` has `now` on it, there since change `id`: what it holds changes on the way.
+    pub fn carries(&mut self, cart: u128, id: i64, now: R)
+    where
+        R: PartialEq,
+    {
+        let on = self.entries.get_mut(&cart);
+        let on = on.filter(|on| on.id == id && !on.picked_up && on.carried.is_some());
+        if let Some(carried) = on.and_then(|on| on.carried.as_mut())
+            && *carried != now
+        {
+            *carried = now;
+            self.unfiled = true;
+        }
+    }
+
     /// Where the game may have written cart `cart`.
     pub fn places(&self, cart: u128) -> &[Place] {
         self.places.get(&cart).map_or(&[], Vec::as_slice)
@@ -408,6 +431,32 @@ mod tests {
             reopened(&log).compare(2, false, |_| true),
             Found::PutDown("full")
         );
+    }
+
+    #[test]
+    fn what_a_cart_holds_now_is_put_down_and_not_what_it_took() {
+        let mut log = CartLog::default();
+        log.changed(CART, took(5));
+        log.filed();
+        assert_eq!(log.carrying().collect::<Vec<_>>(), [(CART, 5)]);
+        log.carries(CART, 5, "barrel");
+        assert!(!log.is_unfiled(), "nothing changed");
+        log.carries(CART, 4, "older");
+        assert!(!log.is_unfiled());
+        log.carries(CART, 5, "empty barrel");
+        assert!(log.is_unfiled());
+        let mut next = reopened(&log);
+        assert_eq!(next.carrying().count(), 0, "not compared yet");
+        assert_eq!(
+            next.compare(CART, false, |_| true),
+            Found::PutDown("empty barrel")
+        );
+        log.changed(CART, picked_up(6));
+        log.carries(CART, 6, "barrel");
+        log.changed(CART, Entry::new(7, AT, None));
+        assert_eq!(log.carrying().count(), 0);
+        log.carries(CART, 7, "barrel");
+        assert_eq!(log.entry(CART).unwrap().carried, None);
     }
 
     #[test]

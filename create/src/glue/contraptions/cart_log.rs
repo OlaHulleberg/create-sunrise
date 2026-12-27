@@ -17,6 +17,10 @@ use std::sync::{Arc, OnceLock};
 /// After how many ticks in a column that ticks its entities have come.
 pub(crate) const COMES: u32 = 100;
 
+/// After how many ticks a column that doesn't come is taken to have nothing: it can't be loaded, or
+/// its level is gone.
+pub(crate) const GIVES_UP: u32 = 6000;
+
 /// The key in a structure's saved data of the change it is there since, on a cart or in an item.
 pub(crate) const CHANGE: &str = "Change";
 
@@ -32,13 +36,26 @@ const PLACES: &str = "places";
 const PLAYER: &str = "player";
 const BLOCKS: &str = "blocks";
 
+/// A place held loaded to be looked at.
+#[derive(Clone, Copy, Default)]
+struct Hold {
+    /// Its column wasn't loaded yet, so the game tells of its entities.
+    told: bool,
+    /// The ticks of its level since.
+    waited: u32,
+    /// Those in which its column ticked.
+    ticked: u32,
+}
+
 #[derive(Default)]
 struct State {
     log: CartLog<Compound>,
     /// The places looked at since the world opened, while carts are still to be compared.
     looked: BTreeSet<Place>,
-    /// The carts whose places are held loaded to be looked at, and for how many ticks they were.
-    held: BTreeMap<(u128, Place), u32>,
+    /// The places held loaded until their carts are compared.
+    held: BTreeMap<(u128, Place), Hold>,
+    /// The carts that are nowhere, whose structures wait for their assemblers to tick.
+    nowhere: BTreeSet<u128>,
     /// The items each player had as they were last given to the game to write.
     given: BTreeMap<u128, BTreeSet<i64>>,
     /// The columns the game wrote that weren't looked into for items since.
@@ -48,7 +65,7 @@ struct State {
 static TICKETS: OnceLock<TicketController> = OnceLock::new();
 
 /// The tickets a stopped server left are dropped: the log says again what to look at.
-pub(super) fn register(r: &mut dyn Registrar) {
+pub(crate) fn register(r: &mut dyn Registrar) {
     let validate: Arc<LoadingValidationCallback> = Arc::new(|_, _, tickets| {
         let held: Vec<_> = tickets.entity_tickets().keys().copied().collect();
         for cart in held {
@@ -116,6 +133,29 @@ pub(crate) fn set_down(item: i64, cart: u128, id: i64, carried: Compound) {
     with(|s| s.log.set_down(item, cart, id, carried));
 }
 
+/// The carts whose structure the log has, and the change it is there since.
+pub(crate) fn carrying() -> Vec<(u128, i64)> {
+    with(|s| s.log.carrying().collect())
+}
+
+/// The cart `cart` has `now` on it, there since change `id`.
+pub(crate) fn carries(cart: u128, id: i64, now: Compound) {
+    with(|s| s.log.carries(cart, id, now));
+}
+
+/// Whether a column at `c` of level `dim`, or beside it, was written since the level's last tick.
+pub(crate) fn written_near(dim: usize, c: [i32; 2]) -> bool {
+    let near = |w: &(usize, [i32; 2])| {
+        w.0 == dim && w.1[0].abs_diff(c[0]) <= 1 && w.1[1].abs_diff(c[1]) <= 1
+    };
+    with(|s| s.written.iter().any(near))
+}
+
+/// Whether the log has something on cart `cart`.
+pub(crate) fn has(cart: u128) -> bool {
+    with(|s| s.log.entry(cart).is_some())
+}
+
 /// The game wrote the cart `cart`, which has a structure, at `place`, or is about to.
 pub(crate) fn is_at(cart: u128, place: Place) {
     with(|s| s.log.is_at(cart, place));
@@ -133,21 +173,20 @@ pub(crate) fn unread() -> Vec<u128> {
     with(|s| s.log.unread().collect())
 }
 
-/// Holds the columns loaded whose entities are still to be looked at for a cart, and lets go of
-/// the others: a chunk loaded without that goes before its entities come.
+/// Holds the columns loaded that a cart still to be compared may be in, until it is: one looked at
+/// and let go of would take its cart with it before the last one came.
 pub(crate) fn hold_places(lv: &mut ServerLevel<'_>) {
     let (hold, let_go) = with(|s| {
         let mut hold = BTreeMap::new();
-        for cart in s.log.unread() {
+        for cart in s.log.unread().filter(|cart| !s.nowhere.contains(cart)) {
             let places = s.log.places(cart).iter();
             let places = places.filter(|p| matches!(p, Place::Entities(..)));
-            let places = places.filter(|p| !s.looked.contains(p));
             for place in places.chain(s.log.unchecked(cart)) {
                 let on = (cart, *place);
-                hold.insert(on, s.held.get(&on).copied().unwrap_or(0));
+                hold.insert(on, s.held.get(&on).copied());
             }
         }
-        let held = std::mem::replace(&mut s.held, hold.clone());
+        let held = std::mem::take(&mut s.held);
         let let_go: Vec<_> = held
             .into_keys()
             .filter(|on| !hold.contains_key(on))
@@ -157,23 +196,30 @@ pub(crate) fn hold_places(lv: &mut ServerLevel<'_>) {
     for (cart, place) in let_go {
         ticket(&mut *lv.host, cart, place, false);
     }
-    for ((cart, place), held) in hold {
-        ticket(&mut *lv.host, cart, place, true);
+    for ((cart, place), before) in hold {
         let (Place::Entities(dim, c) | Place::Blocks(dim, c)) = place else {
             continue;
         };
+        let mut held = before.unwrap_or_else(|| Hold {
+            told: !is_there(&*lv.host, dim, c),
+            ..Hold::default()
+        });
+        ticket(&mut *lv.host, cart, place, true);
         let at = [c[0] << 4, 0, c[1] << 4];
-        if dim != lv.dim || lv.level.entity_ticking(&*lv.host, at) != Some(true) {
-            continue;
-        }
+        let ticks = dim == lv.dim && lv.level.entity_ticking(&*lv.host, at) == Some(true);
+        let gone = || level_id(dim).is_none_or(|id| lv.host.level(&id).is_none());
+        held.waited += u32::from(dim == lv.dim || lv.dim == 0 && gone());
+        held.ticked += u32::from(ticks);
+        with(|s| s.held.insert((cart, place), held));
+        let given_up = held.waited == GIVES_UP;
         // The game doesn't tell of what came as the server prepared its levels.
-        if held == COMES {
+        if !held.told && ticks && held.ticked == COMES || given_up {
             looked_at(place);
         }
-        with(|s| s.held.insert((cart, place), held + 1));
-        if with(|s| s.log.unchecked(cart).contains(&place)) {
+        if (ticks || given_up) && with(|s| s.log.unchecked(cart).contains(&place)) {
             let wanted = wanted();
             let has = match place {
+                _ if !ticks => BTreeSet::new(),
                 Place::Blocks(..) => in_blocks(lv, c, &wanted),
                 _ if with(|s| s.looked.contains(&place)) => in_entities(lv, c, &wanted),
                 _ => continue,
@@ -181,6 +227,13 @@ pub(crate) fn hold_places(lv: &mut ServerLevel<'_>) {
             with(|s| s.log.checked(place, &has));
         }
     }
+}
+
+/// Whether column `c` of level `dim` is loaded.
+fn is_there(host: &dyn ServerHost, dim: usize, c: [i32; 2]) -> bool {
+    let level = level_id(dim).and_then(|id| host.level(&id));
+    let chunk = level.and_then(|level| level.chunk_ref(host, c));
+    chunk.is_some_and(|chunk| chunk.loaded(host))
 }
 
 fn ticket(host: &mut dyn ServerHost, cart: u128, place: Place, on: bool) {
@@ -240,9 +293,13 @@ pub(crate) fn compare(cart: u128, there: bool) -> Option<((usize, [i32; 3]), Com
         let found = s.log.compare(cart, there, |p| s.looked.contains(p));
         if s.log.unread().next().is_none() {
             s.looked.clear();
+            s.nowhere.clear();
         }
         match found {
-            Found::PutDown(carried) => Some((at, carried)),
+            Found::PutDown(carried) => {
+                s.nowhere.insert(cart);
+                Some((at, carried))
+            }
             Found::Wait | Found::Right => None,
         }
     })
@@ -325,7 +382,7 @@ pub(super) fn chunk_left_ticking(lv: &mut ServerLevel<'_>, c: [i32; 2]) {
 /// Column `c` of level `dim` is about to be written.
 pub(crate) fn column_written(dim: usize, c: [i32; 2]) {
     with(|s| {
-        if !s.log.items().is_empty() {
+        if s.log.carrying().next().is_some() || !s.log.items().is_empty() {
             s.written.insert((dim, c));
         }
     });
@@ -339,6 +396,9 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
         return;
     }
     let wanted = wanted();
+    if wanted.is_empty() {
+        return;
+    }
     for (_, c) in written {
         if lv.is_loaded([c[0] << 4, 0, c[1] << 4]) {
             seen(Place::Blocks(dim, c), &in_blocks(lv, c, &wanted));
