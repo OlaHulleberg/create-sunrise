@@ -134,6 +134,13 @@ mod tests {
         let mut late = ScrollValueSpec::options("Mode", "HatchMode", two());
         (late.min, late.default) = (1, 1);
         assert_eq!(refused(late), SettingsError::InvalidOptions);
+        let mut speed = ScrollValueSpec::options("Mode", "HatchMode", two());
+        speed.kinetic = true;
+        assert_eq!(refused(speed), SettingsError::InvalidOptions);
+        let mut renamed = spec.clone();
+        assert_eq!(renamed, spec);
+        renamed.options[0].name = "Drag".into();
+        assert_ne!(renamed, spec);
     }
 
     fn double(v: i32) -> String {

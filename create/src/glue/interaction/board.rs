@@ -145,7 +145,7 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
     if let Some(box_) =
         addon_settings::client_box_under(host, pos, hit.face, hit.point, holds_wrench(host, player))
     {
-        return Some((pos, vec![box_.entry.spec.label.clone(), hint()]));
+        return Some((pos, vec![box_.entry.title(host), hint()]));
     }
     if let Some(slot) = super::filter_slots::looked_at(host) {
         return Some((slot.pos, slot.tip));
@@ -811,7 +811,7 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
     let tip = board::release_to_confirm(&key);
     let text = |s: Settings| {
         if let Some(entry) = &addon {
-            entry.text(s)
+            entry.shown(host, s)
         } else if b.icons {
             names
                 .get(s.value.clamp(0, names.len() as i32 - 1) as usize)
@@ -835,7 +835,8 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
         }
     };
     // An addon board's title is its setting's label (`Registered::title`).
-    let title = addon.as_ref().map_or(b.title, |entry| entry.title());
+    let title = addon.as_ref().map(|entry| entry.title(host));
+    let title = title.as_deref().unwrap_or(b.title);
     let mut fattest = tw(draw, &tip).max(tw(draw, title));
     if b.icons {
         for value in 0..=b.max {
@@ -965,6 +966,32 @@ mod tests {
     use crate::platform::{BlockEntityTypeKey, BlockPos, BlockState, Compound, Tag};
     use std::sync::OnceLock;
 
+    /// The icons and texts drawn.
+    #[derive(Default)]
+    struct Drawn {
+        icons: Vec<[f32; 4]>,
+        texts: Vec<String>,
+    }
+
+    impl DrawContext for Drawn {
+        fn size(&self) -> [f32; 2] {
+            [427.0, 240.0]
+        }
+        fn fill(&mut self, _: [f32; 4], _: u32) {}
+        fn sprite(&mut self, name: &str, src: [f32; 4], _: [f32; 4], _: Option<u32>) -> bool {
+            if name == "create:gui/icons" {
+                self.icons.push(src);
+            }
+            true
+        }
+        fn text(&mut self, text: &str, _: [f32; 2], _: u32, _: bool) {
+            self.texts.push(text.to_owned());
+        }
+        fn text_width(&self, text: &str) -> f32 {
+            6.0 * text.len() as f32
+        }
+    }
+
     fn hash(v: i32) -> String {
         format!("#{v}")
     }
@@ -999,9 +1026,10 @@ mod tests {
                     .unwrap();
                     let options = vec![
                         addon_settings::SettingOption::new("Load", 3, 1),
-                        addon_settings::SettingOption::new("Hold", 4, 5),
+                        addon_settings::SettingOption::new("setprobe.lang.hold", 4, 5),
                     ];
-                    let mut spec = ScrollValueSpec::options("Mode", "LoadMode", options);
+                    let mut spec =
+                        ScrollValueSpec::options("setprobe.lang.mode", "LoadMode", options);
                     spec.default = 1;
                     addon_settings::register_scroll_value(r, OPTIONS, &kind, spec).unwrap();
                 }
@@ -1062,7 +1090,7 @@ mod tests {
                     // The board opens on the current value's column and formats with the addon
                     // formatter.
                     let open = board_of(&client, pos, false).unwrap();
-                    assert_eq!(open.addon.as_ref().unwrap().title(), "Gauge");
+                    assert_eq!(open.addon.as_ref().unwrap().title(&client), "Gauge");
                     assert_eq!((open.board.max, open.board.milestone), (10, 10));
                     assert_eq!(open.pick, Settings { row: 0, value: 6 });
                     let addon = open.addon.as_ref().unwrap();
@@ -1089,6 +1117,18 @@ mod tests {
                     assert_eq!(addon.text(Settings { row: 0, value: 0 }), "Load");
                     assert_eq!(addon.icon(1), Some([64.0, 80.0]));
                     assert_eq!(addon.icon(9), Some([64.0, 80.0]));
+                    // Drawn: the icon under the cursor, the label and the option's name, in the
+                    // client's language where they are keys of it.
+                    BOARD.with_borrow_mut(|b| *b = Some(OpenBoard { ticks: 9, ..open }));
+                    let mut drawn = Drawn::default();
+                    assert!(draw(&client, &mut drawn));
+                    BOARD.with_borrow_mut(|b| *b = None);
+                    assert_eq!(drawn.icons, [[64.0, 80.0, 16.0, 16.0]]);
+                    assert!(
+                        ["MODE", "HOLD"]
+                            .iter()
+                            .all(|t| drawn.texts.contains(&(*t).into()))
+                    );
                     // Off the box: no hover, no slot, no tip.
                     client.target = Some(CrosshairTarget::Block {
                         pos: BlockPos {

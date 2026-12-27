@@ -129,13 +129,26 @@ let spec = ScrollValueSpec::options(
 ```
 
 - The value is the option's index in the list. It is `0` before one is picked; set `spec.default` for another.
-- `SettingOption::new` takes the option's name, shown as given, and the column and row of its icon on Create's icon sheet
-  (`AllIcons`, 16 by 16 icons). An icon of the addon's own can't be used.
+- `SettingOption::new` takes the option's name, a translation key of the client's or the text itself, and the column and
+  row of its icon on Create's icon sheet (`AllIcons`, `create:textures/gui/icons.png`: 16 by 16 icons, counted from 0). An
+  icon of the addon's own can't be used. Those of Create's own options:
+
+  | Icons | Column, row |
+  |---|---|
+  | `I_REFRESH` (clockwise), `I_ROTATE_CCW` | `3, 1`; `4, 5` |
+  | `I_ROTATE_PLACE`, `I_ROTATE_PLACE_RETURNED`, `I_ROTATE_NEVER_PLACE` | `6, 1` to `8, 1` |
+  | `I_MOVE_PLACE`, `I_MOVE_PLACE_RETURNED`, `I_MOVE_NEVER_PLACE` | `9, 1` to `11, 1` |
+  | `I_CART_ROTATE`, `I_CART_ROTATE_PAUSED`, `I_CART_ROTATE_LOCKED` | `12, 1` to `14, 1` |
+  | `I_TUNNEL_SPLIT`, `_FORCED_SPLIT`, `_ROUND_ROBIN`, `_FORCED_ROUND_ROBIN`, `_PREFER_NEAREST`, `_RANDOMIZE`, `_SYNCHRONIZE` | `4, 3` to `10, 3` |
+  | `I_ARM_ROUND_ROBIN`, `I_ARM_FORCED_ROUND_ROBIN`, `I_ARM_PREFER_FIRST` | `4, 4` to `6, 4` |
+  | `I_HOUR_HAND_FIRST`, `I_MINUTE_HAND_FIRST`, `I_HOUR_HAND_FIRST_24` | `5, 5` to `7, 5` |
 - The board shows the options' marks with the icon and the name of the one under the cursor, and the value box the icon of
   the one picked. `with_formatter` and `with_milestone` change nothing.
 - The clipboard key is the simple name of the options' enum in Java. Settings with the same key paste onto each other
   by index, so a key of Create's (`"RotationMode"`) shares with Create's blocks. A pasted index past the last option
   picks the last one.
+- An option takes 10 GUI pixels of the board, as in Java: a screen 427 wide (1280 at GUI scale 3) shows about 40. More
+  can still be picked, off the screen. At most 257 are taken (`BoardTooLarge`).
 - An empty list is refused with `InvalidRange`, and an icon off the sheet, or a changed range or step, with
   `InvalidOptions`.
 
@@ -154,8 +167,8 @@ The value box is drawn, hovered and right-clicked through Create's value-box int
   inactive box takes no pick, short click or clipboard paste: nothing is written and no callback runs. Sneaking and
   holding a clipboard also bypass the value box, as for Create's blocks.
 - **Board:** holding use or right-clicking on the box opens Create's board with one `"Value"` row, columns `0` to
-  `(max - min) / step`, and a milestone every `milestone` columns. The title is the spec's `label` as given (it is not
-  translated). Picking a column maps it through `value_at_column`; choosing the current value changes nothing and
+  `(max - min) / step`, and a milestone every `milestone` columns. The title is the spec's `label`: a translation key
+  of the client's, or the text itself. Picking a column maps it through `value_at_column`; choosing the current value changes nothing and
   plays no sound, a change runs the change callback and plays Create's feedback sounds. The board starts on the value
   the server last sent (see [Client and server](#client-and-server)) and follows updates while the wheel has not moved
   the pick.
@@ -215,7 +228,7 @@ block is tagged `create:safe_nbt`. `on_change` doesn't run for a print.
 
 Also not exposed: an option's icon from an addon's own sheet (a subclass of `AllIcons`), custom rows or row labels, dynamic
 milestone intervals, custom `ValueBox` contents such as item icons, arbitrary `ValueBoxTransform` geometry beyond a
-centred side box with an offset, shift, scale and side predicate, translation keys for the label, client-side change or
+centred side box with an offset, shift, scale and side predicate, client-side change or
 short-click callbacks, custom feedback sounds, multiple settings on one block, and `ValueSettingsBoard`/screen
 extensions. The block's model, drops,
 saving its own other data and its block entity's sync handler are the addon's own.
