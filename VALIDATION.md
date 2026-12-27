@@ -81,7 +81,7 @@ Played in survival with 20 health, on main `e5537a3` and on this branch, in sing
 
 - **The wheel** was opened on a shaft, deployer, hopper, sequenced gearshift, log, gearbox, bearing and an extended piston, with GUI scales 1
   to 4. It turned each but the piston, whose head would be left behind. Not on stone, without a wrench, or in adventure.
-- **What a turn would break stays as it is**, and nothing of it dropped: belts, bogeys, tracks, vaults, crushing wheels, crafters, display boards,
+- **What a turn would break stays as it is**, and nothing of it dropped: belts, bogeys, vaults, crushing wheels, crafters, display boards,
   tunnels, nozzles, pistons that are out with bedrock or a chest before them and their heads, a pole on a piston's rod, a running bearing, a cog
   too near a large one, half a double chest, beds, joined shelves, portals, doors, ladders, torches, signs, levers, bells and placards. Alone, the pole and the cog turn.
 - **The modifier keys**: with Shift Modifier on G, one notch with G goes five steps in the worldshaper's screen and the attribute filter's
