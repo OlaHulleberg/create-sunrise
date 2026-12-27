@@ -106,9 +106,11 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   Create's drill, saw or portable storage interface needs it for its front: Create's own rule names
   only its own blocks. It answers yes or leaves the face to Create's rules; it can't make a face
   support again. A piston, a chassis, a sticker and slime take nothing by such a face; glue put on by hand and
-  what hangs on to the block still do. Register it on both sides, for super glue's outline.
+  what hangs on to the block still do. Register it on both sides, for the
+  outlines of super glue and of a chassis' range.
 - Attachment predicates get the state properties and direction **toward the support**.
-  They add faces to the existing rules, not permission to move an immovable block.
+  They add faces to the existing rules, not permission to move an immovable block. Register them on
+  both sides, for super glue's outline.
 - Seats use Create's moving passenger and landing rules: as in Create, a seat that moves into
   a solid block puts its rider off on top of that block, unless contraption controls turned the
   seats off. This does not install a

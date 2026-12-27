@@ -1987,6 +1987,27 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     })
 }
 
+/// What a client reads of [`found`] for its outlines: whether the block at `p` must move, is brittle,
+/// what it hangs on to and the faces that push nothing.
+pub(super) fn shown(host: &dyn Host, level: LevelRef, p: [i32; 3]) -> Option<Found> {
+    let state = level.block_state(host, p)?;
+    let (name, props) = name_props(host, num(state))?;
+    if is_passable_name(Some(&name)) {
+        return None;
+    }
+    let facts = facts(host, level, p, state, None);
+    let class = class_name(state, &name);
+    Some(Found {
+        state: num(state),
+        sail_facing: sail_facing(&name, &props),
+        necessary: movement_checks::necessary(&name, &props, &facts),
+        attached: movement_checks::attached(class, &props) | addon::attached(&name, &props),
+        unsupportive: unsupportive(state, &name, &props, || facts.tags.brittle),
+        brittle: movement_checks::brittle(class, &props, || facts.tags.brittle),
+        ..Found::default()
+    })
+}
+
 /// The name `BlockMovementChecks`' class rules read for the block of `state` named `name`.
 /// Another mod's harvester, plough or roller is an `AttachedActorBlock`, its whistle is a
 /// `WhistleBlock` and its rope pulley is a `RopePulleyBlock`, as upstream's subclasses are
@@ -3044,6 +3065,64 @@ mod tests {
                     assert_eq!(blocks, [([0, 0, 0], stone)]);
                     assert_eq!(lv.block_name(stone_at).as_deref(), Some(AIR));
                     assert_eq!(lv.block_name(barrel_at).as_deref(), Some(BARREL));
+                });
+            },
+        );
+    }
+
+    /// `Contraption.moveBlock` and a client's outlines read the same of a block of the world: what is
+    /// brittle, a carpet, what it hangs on to and the faces that push nothing.
+    #[test]
+    fn a_block_of_the_world_is_found_brittle_by_the_search_and_by_the_client() {
+        use crate::api::contraptions::{register_attachment, register_unsupportive};
+        use crate::glue::trains::test_server::{BARREL, STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::Direction;
+        const CARPET: &str = "minecraft:white_carpet";
+        const TORCH: &str = "minecraft:torch";
+        const PANEL: &str = "mymod:panel";
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_block_of_the_world_is_found_brittle_by_the_search_and_by_the_client",
+            || {
+                let states = [(CARPET, 0), (TORCH, 0), (PANEL, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    for name in [CARPET, TORCH, BARREL, PANEL] {
+                        r.block_key(name);
+                    }
+                    register_attachment(r, PANEL, |_, d| d == Direction::Down).unwrap();
+                    register_unsupportive(r, PANEL, |_, d| d == Direction::East).unwrap();
+                });
+                s.tag_block("create:brittle", BARREL);
+                let (up, down, all) = (Dir::Up.bit(), Dir::Down.bit(), 0x3F);
+                let blocks = [
+                    (STONE, false, false, 0, 0),
+                    (CARPET, true, true, down, up),
+                    (TORCH, true, false, down, all),
+                    (BARREL, true, false, 0, all),
+                    (PANEL, false, false, down, Dir::East.bit()),
+                ];
+                for (x, (name, ..)) in (0..).zip(blocks) {
+                    s.place([x, 64, 0], name);
+                }
+                with_test_world(world, || {
+                    let lv = s.level();
+                    for (x, (name, brittle, carpet, attached, unsupportive)) in (0..).zip(blocks) {
+                        let f = found(&lv, [x, 64, 0]).unwrap();
+                        assert_eq!((f.brittle, f.carpet), (brittle, carpet), "{name}");
+                        assert_eq!(
+                            (f.attached, f.unsupportive),
+                            (attached, unsupportive),
+                            "{name}"
+                        );
+                        let c = shown(&*lv.host, lv.level, [x, 64, 0]).unwrap();
+                        assert_eq!(c.brittle, brittle, "{name}");
+                        assert_eq!(
+                            (c.attached, c.unsupportive),
+                            (attached, unsupportive),
+                            "{name}"
+                        );
+                    }
                 });
             },
         );
