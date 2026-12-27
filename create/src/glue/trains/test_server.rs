@@ -3178,6 +3178,10 @@ impl BlockEntitiesHost for TestServer {
 /// itself ([`BlockStatesHost`]).
 pub(in crate::glue) struct LevelView<'a>(pub(in crate::glue) &'a TestServer);
 
+impl crate::platform::LevelRandomHost for LevelView<'_> {}
+
+impl crate::platform::HitHost for LevelView<'_> {}
+
 impl LevelHost for LevelView<'_> {
     fn min_y(&self) -> i32 {
         MIN_Y

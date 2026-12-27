@@ -397,9 +397,12 @@ fn hurt(mob: u32, by: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glue::trains::test_server::{Hunt, TestServer, isolated_assembly};
+    use crate::glue::trains::test_server::{Hunt, LevelView, TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
-    use crate::platform::{LivingRef, MobRef};
+    use crate::platform::__private::{DamageContainerBackend, DamageContainerRead};
+    use crate::platform::{
+        DamageContainer, DamageContainerView, HurtSource, LivingRef, MobRef, Reduction, Victim,
+    };
 
     const HIDER: u128 = 0xA11CE;
     const TALL: [f32; 3] = [0.6, 1.5, 1.27];
@@ -408,7 +411,10 @@ mod tests {
     fn run(test: &str, f: impl FnOnce(&mut TestServer, EntityRef)) {
         let test = format!("glue::cardboard::tests::{test}");
         isolated_assembly(&test, || {
-            let (mut s, world) = TestServer::with_create(&[], &rules::PIECES);
+            let (mut s, world) = TestServer::with_create(
+                &[],
+                &[&rules::PIECES[..], &["minecraft:leather_boots"]].concat(),
+            );
             with_test_world(world, || {
                 s.join(HIDER);
                 s.standing.push((HIDER, [5.0, 64.0, 0.0]));
@@ -471,6 +477,61 @@ mod tests {
         !cancel
     }
 
+    /// What a blow is worth, which nothing here asks.
+    struct Blow;
+
+    #[rustfmt::skip]
+    impl DamageContainerRead for Blow {
+        fn original(&self) -> f32 { 1.0 }
+        fn new_damage(&self) -> f32 { 1.0 }
+        fn blocked(&self) -> f32 { 0.0 }
+        fn shield_damage(&self) -> f32 { 0.0 }
+        fn post_attack_invulnerability_ticks(&self) -> i32 { 0 }
+        fn should_cause_side_effects(&self) -> bool { true }
+        fn inflicted(&self) -> f32 { 0.0 }
+        fn health_damage(&self) -> f32 { 0.0 }
+        fn reduction(&self, _: Reduction) -> f32 { 0.0 }
+    }
+
+    impl DamageContainerBackend for Blow {
+        fn set_new_damage(&mut self, _: f32) {}
+        fn set_post_attack_invulnerability_ticks(&mut self, _: i32) {}
+        fn add_reduction_modifier(
+            &mut self,
+            _: Reduction,
+            _: Option<&'static str>,
+            _: Box<dyn FnMut(DamageContainerView<'_>, f32) -> f32>,
+        ) {
+        }
+    }
+
+    /// The entity `by` hits `mob`.
+    fn hit(s: &TestServer, mob: EntityRef, by: u32) {
+        let source = HurtSource {
+            damage_type: "minecraft:player_attack",
+            causing: by as i32,
+            direct: by as i32,
+            direct_type: None,
+            position: None,
+        };
+        let victim = Victim {
+            position: [0.0; 3],
+            view: [0.0; 3],
+        };
+        let (mut blow, mut spared) = (Blow, false);
+        let call = crate::platform::__private::LivingIncomingDamageCall {
+            entity: mob.id() as i32,
+            kind: "minecraft:zombie",
+            source: &source,
+            victim: &victim,
+            weapon: None,
+            causing_weapon: None,
+            container: DamageContainer::new(&mut blow),
+            canceled: &mut spared,
+        };
+        crate::platform::dispatch_living_incoming_damage(&mut LevelView(s), call);
+    }
+
     #[test]
     fn only_who_crouches_in_the_whole_set_is_a_box() {
         run("only_who_crouches_in_the_whole_set_is_a_box", |s, hider| {
@@ -481,6 +542,9 @@ mod tests {
                 wear(s, &rest);
                 assert_eq!(size(s, hider, Pose::Crouching), TALL, "without {missing}");
             }
+            wear(s, &[0, 1, 2, 3]);
+            s.worn[3].2 = s.stack("minecraft:leather_boots", 1);
+            assert_eq!(size(s, hider, Pose::Crouching), TALL, "other boots");
             wear(s, &[0, 1, 2, 3]);
             for flying in [false, true] {
                 let may = crate::platform::__private::built::PlayerAbilities {
@@ -561,9 +625,9 @@ mod tests {
                         s.hunts.get_mut(&zombie).unwrap().avenging = false;
                         ticks(s, zombie, 48);
                     } else {
-                        hurt(zombie.id(), 1);
+                        hit(s, zombie, 1);
                         assert!(!turns_on(s, zombie, hider), "hurt by another");
-                        hurt(zombie.id(), hider.id());
+                        hit(s, zombie, hider.id());
                     }
                     assert!(turns_on(s, zombie, hider), "over: {over}");
                 }
@@ -610,6 +674,10 @@ mod tests {
             }
             assert!(!turns_on(s, wolf, hider));
             assert!(turns_on(s, zombie, hider));
+            // Whom it is angry at may hide no more.
+            bee.merge_nbt(s, angry_at(HIDER));
+            ticks(s, bee, 48);
+            assert_eq!(anger(s, bee), Some(Tag::Long(900)));
         });
     }
 
@@ -637,6 +705,12 @@ mod tests {
             let nether = &mut crate::glue::server::ServerLevel::new(s, "minecraft:the_nether");
             Cardboard.level_tick(nether.as_mut().unwrap());
             assert_eq!(LOST.with_borrow(HashMap::len), 1);
+            assert!(left(s).is_empty());
+
+            let left_behind = hunter(s, "minecraft:zombie", hider, Compound::new());
+            ticks(s, left_behind, 16);
+            assert_eq!(left(s), [left_behind.id()]);
+            s.everyone_leaves();
             assert!(left(s).is_empty());
         });
     }
