@@ -5096,6 +5096,78 @@ pub(super) fn riding_filter(
     })
 }
 
+/// The schematic in the filter slot of the deployer at offset `local` of contraption `key`.
+fn riding_schematic(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<ItemStack> {
+    let filter = riding_filter(lv, key, local)?;
+    let stack = filters::filter_stack(&*lv.host, &filter)?;
+    crate::glue::schematics::riding::prints(&*lv.host, &stack).then_some(stack)
+}
+
+/// Whether contraption `key` has everything for nothing (`hasUniversalCreativeCrate`): a creative
+/// crate that names no item.
+fn creative_supply(dim: usize, key: [i32; 3]) -> bool {
+    with_carried_storage(dim, key, |list| {
+        let mut crates = list.iter().filter(|(_, s)| s.endless());
+        crates.any(|(_, s)| s.iter().all(Option::is_none))
+    })
+    .unwrap_or(false)
+}
+
+/// `DeployerMovementBehaviour.activateAsSchematicPrinter` of deployer `a` of contraption `key`: the
+/// block `schematic` has at `pos`, for what it costs out of the contraption's storage. Whether it
+/// placed a rail or track (`placedTracks`).
+fn print(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    a: &Actor,
+    schematic: &ItemStack,
+    pos: [i32; 3],
+) -> bool {
+    use crate::glue::schematics::riding;
+    let dim = lv.dim;
+    let Some(piece) = riding::piece(lv, schematic, pos) else {
+        return false;
+    };
+    let mut taken = Vec::new();
+    if !creative_supply(dim, key) {
+        let there = reached_stacks(&mut *lv.host, dim, key);
+        let has = |held| {
+            let pays = riding::pays(&*lv.host, held);
+            there.iter().filter(|s| pays(s)).any(|one| {
+                let same = there.iter().filter(|s| same_stack(s, one));
+                same.map(ItemStack::count).sum::<u32>() >= held.count
+            })
+        };
+        if !piece.takes.iter().all(has) {
+            return false;
+        }
+        for held in &piece.takes {
+            let pays = riding::pays(&*lv.host, held);
+            match extract(&mut *lv.host, dim, key, held.count, true, |_, s| pays(s)) {
+                Some(stack) => taken.push(stack),
+                // Two of them asked for the same stack.
+                None => {
+                    for stack in taken {
+                        collect(lv, key, a, stack);
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+    if !riding::place(lv, pos, &piece) {
+        for stack in taken {
+            collect(lv, key, a, stack);
+        }
+        return false;
+    }
+    // What it took and what it placed reach the disk together, in whatever columns.
+    if let Some(anchor) = super::cabins::anchor(dim, key) {
+        super::log::touch(dim, [pos, anchor].into_iter().chain(piece.other));
+    }
+    piece.stack.is_some_and(|(item, _)| placed_track(lv, &item))
+}
+
 /// What the addon's actor at offset `local` of contraption `key` keeps.
 pub(super) fn actor_data(dim: usize, key: [i32; 3], local: [i32; 3]) -> Compound {
     with_held(dim, key, local, |d| d.kept.clone()).unwrap_or_default()
@@ -5315,8 +5387,8 @@ fn with_held<R>(
 /// A deployer riding contraption `key` (`DeployerMovementBehaviour`): at a block it reaches
 /// (`at`), or (None) at the block its fake player breaks, 20 ticks after its last punch
 /// (`tick`). At a block it reaches, an empty hand takes an item from the contraption's storage
-/// (`tryGrabbingItem`); a using deployer does nothing where `shouldActivate` says no; its fake
-/// player acts as a standing deployer's from where the deployer is now (`activate`), and then
+/// (`tryGrabbingItem`), unless a schematic in its filter slot has it [`print`]; a using deployer
+/// does nothing where `shouldActivate` says no; its fake player acts as a standing deployer's from where the deployer is now (`activate`), and then
 /// what it holds that its filter refuses, and what it ended with besides, goes into the storage
 /// or drops (`tryDisposeOfExcess`). Whether it stalls the contraption (its fake player breaks a
 /// block).
@@ -5343,8 +5415,10 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         put_back(d);
         return false;
     };
+    let schematic = riding_schematic(lv, key, a.local);
     if at.is_some()
         && d.held.is_none()
+        && schematic.is_none()
         && let Some(s) = take_one(lv, key, a.local)
     {
         crate::glue::processing::set_deployer_held(&*lv.host, &mut d, Some(&s));
@@ -5364,8 +5438,16 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
             (lo, hi, lv.block_state(pos), items)
         });
         d.look = create_engine::deployer::Look::riding(a.facing, &a.turns, CARRIER.get());
-        other =
-            crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
+        let printed = schematic.map(|s| print(lv, key, a, &s, pos));
+        if printed.is_none() {
+            other = crate::glue::processing::activate_deployer(
+                lv,
+                origin,
+                facing,
+                &mut d,
+                a.breaker_id,
+            );
+        }
         let make = |id: &str, n| crate::glue::processing::stacks::stack(&*lv.host, id, n);
         let filter = riding_filter(lv, key, a.local);
         let refused = crate::glue::processing::deployer_held_stack(&d, make)
@@ -5378,11 +5460,12 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         stall = d.breaking.is_some();
         // `checkForTrackPlacementAdvancement`: on a cart or a train, a rail or track it placed
         // (`placedTracks`) gives its placer `SELF_DEPLOYING`.
-        if ON_VEHICLE.get()
-            && let Some((item, n)) = &before
-            && d.held.as_ref().is_none_or(|(i, m)| i != item || m < n)
-            && placed_track(lv, item)
-        {
+        let placed = printed.unwrap_or_else(|| {
+            before.as_ref().is_some_and(|(item, n)| {
+                d.held.as_ref().is_none_or(|(i, m)| i != item || m < n) && placed_track(lv, item)
+            })
+        });
+        if ON_VEHICLE.get() && placed {
             let owner = with_held(dim, key, a.local, |data| {
                 crate::glue::advancements::carried_owner(data.engine.as_ref()?)
             })

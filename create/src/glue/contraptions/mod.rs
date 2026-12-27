@@ -75,7 +75,8 @@
 //! carriage started in, as its carriage is no block while it moves. A structure loaded moving waits for its network's first solve
 //! rather than stopping at the speed 0 it loads with.
 //!
-//! Deployers work while moving (`DeployerMovementBehaviour`), redstone contacts power the
+//! Deployers work while moving and print from a schematic in their filter slot
+//! (`DeployerMovementBehaviour`), redstone contacts power the
 //! contacts they pass (`ContactMovementBehaviour`), elevators open their sliding doors at floors
 //! on the sides the floor's contact's door control lets open (`SlidingDoorMovementBehaviour`,
 //! `DoorControlBehaviour`), and portable fluid interfaces reach a contraption's tanks.
@@ -2358,6 +2359,8 @@ mod glue_tests;
 mod hinge_tests;
 #[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod printing_tests;
 #[cfg(test)]
 mod removed_tests;
 #[cfg(test)]

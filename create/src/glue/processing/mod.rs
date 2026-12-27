@@ -77,6 +77,7 @@ pub(crate) use deployer::as_deployer;
 pub(crate) use deployer::attack_block as deployer_attacks;
 pub(crate) use deployer::held_stack as deployer_held_stack;
 pub(crate) use deployer::item_stack as deployer_item_stack;
+pub(crate) use deployer::may_place as deployer_may_place;
 pub(crate) use deployer::set_held_stack as set_deployer_held;
 pub(crate) use deployer::{hand_insert, handler_extract, handler_slots};
 pub(crate) use persist::{deployer_of as saved_deployer, deployers_from_nbt, deployers_to_nbt};

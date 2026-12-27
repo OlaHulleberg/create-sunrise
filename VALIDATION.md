@@ -9,6 +9,44 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main
+(`e250a3ca`) beside this branch. Scenes were built with commands; blocks and items were counted before, on the way and
+after.
+
+**Cabins (#882).** What a carried mechanical bearing holds rides along, stays level, and lands on the grid with every
+block and item; on main it stays behind in the air:
+
+- A ferris wheel with four cabins: a player and a mob in the seats, a player standing in one all the way round, a barrel
+  opened, a lever and a trapdoor clicked on the way, a saw at work in a cabin. A stone in a cabin seat's way puts its
+  rider off.
+- On a clockwork bearing, a minecart (level up a slope) and two wheels in reach of each other, one with a running
+  windmill in its cabin, which runs again after landing. On a train the cabin rides rigidly, as in Create, and so on a
+  gantry and a piston until `stabiliseStableContraptions` is set (changed with the world open). What a bearing in a
+  cabin holds is part of that cabin: one level, as in Create.
+- Saved and opened again, unloaded and met again, the server killed with -9 on the way, the wheel's bearing broken, the
+  cart killed or picked up with a wrench, and a cabin landing where blocks are in the way: nothing lost or doubled.
+- Tick time on the server, `tick sprint 1500` five times in two rounds: a wheel with 20 cabins 0.84 to 0.94 ms a tick,
+  the same wheel without them 0.82 to 1.23 ms, on main 0.86 to 1.14 ms. Twenty bearings of their own that each turn what
+  a cabin holds: 0.78 to 1.04 ms, on main 0.83 to 1.05 ms.
+
+**Windmills, assemblers and saws (#1240).** On a piston, bearing, minecart, gantry and train the windmill's 25 sails
+ride along and it runs again after landing; on main the sails stay behind and it stands. A piston's platform on a cart
+assembler doesn't start, and its goggles name the assembler; main tore the platform off it. A flipped and an unflipped
+saw turned by 90, 180 and 270 degrees come out as `SawBlock.rotate` says, on main too.
+
+**Printing (#1173).** A row of twelve blocks (a door, a double slab, a sign with text, a smart chute with a filter, a
+barrel that held items, a rail, a track and others; the belt in it is left out, as in Create) was printed on a piston,
+turned by 180 degrees, in the nether, on a gantry, a minecart and a train; main prints nothing. Paid from a barrel or a
+depot, or free with a creative crate on board. No items, too few planks, a schematic that isn't deployed and cells that
+are taken: what lacks its price or its place isn't printed and costs nothing. Killed with -9 on the way: every item is
+in the world or on board once.
+
+Not played: cabins on a rope pulley or an elevator, a protection mod refusing a printed block and a printed curve of
+track (both tested without the game), and storage of other mods on board. On minecarts and trains the storage and the
+printed block are saved apart, as with everything that rides them, so a crash between the two saves isn't covered there.
+
 ## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
 
 `SeatMovementBehaviour.visitNewPosition`: a seat that moves into a block that occludes, or into a lower slab, puts its rider off on

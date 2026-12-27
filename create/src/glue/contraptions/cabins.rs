@@ -153,6 +153,17 @@ pub(super) fn of(dim: usize, key: [i32; 3]) -> Option<Cabin> {
     with_world(|w| at(&w.dims[dim], key).cloned()).flatten()
 }
 
+/// Where the anchor stands that structure `key` is saved with, a cabin's its structure's; None on a
+/// cart or a train.
+pub(super) fn anchor(dim: usize, key: [i32; 3]) -> Option<[i32; 3]> {
+    let on = match cabin::is_key(key) {
+        true => of(dim, key)?.on.parent,
+        false => key,
+    };
+    let rides = trains::is_cart_key(on) || trains::carriage_of(on).is_some();
+    (!rides).then(|| create_engine::gantry::started(on).0)
+}
+
 fn mounts(dim: usize) -> Vec<([i32; 3], Mount)> {
     let all = with_world(|w| w.dims[dim].cabins.iter().map(|c| (c.key, c.on)).collect());
     all.unwrap_or_default()

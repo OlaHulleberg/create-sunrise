@@ -4008,6 +4008,15 @@ impl LevelBlocksBackend for TestServer {
 }
 
 impl LevelBlocksBackendMut for TestServer {
+    fn level_set_placed_by(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: Option<&ItemStack>,
+    ) -> Result<bool, crate::platform::LevelWriteError> {
+        Ok(true)
+    }
+
     fn level_dispense_default(
         &mut self,
         _: LevelRef,
