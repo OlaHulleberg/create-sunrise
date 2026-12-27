@@ -544,6 +544,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) abilities: Option<crate::platform::PlayerAbilities>,
     /// The mobs with a target selector, and what it does.
     pub(in crate::glue) hunts: HashMap<EntityRef, Hunt>,
+    /// How many messages the client tried to send.
+    pub(in crate::glue) asked_to_send: usize,
     /// The ticks each entity has lived.
     pub(in crate::glue) ticks: i32,
     /// The states that can't stand where they are asked about (`canSurvive`).
@@ -781,6 +783,7 @@ impl TestServer {
             worn: Vec::new(),
             abilities: None,
             hunts: HashMap::new(),
+            asked_to_send: 0,
             ticks: 0,
             falls: Vec::new(),
             held_shapes: Vec::new(),
@@ -3976,6 +3979,7 @@ impl crate::platform::prelude::PayloadsClientHost for TestServer {
         _: &crate::platform::PayloadId,
         _: crate::platform::PayloadBytes,
     ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
+        self.asked_to_send += 1;
         Err(crate::platform::PayloadSendError::Disconnected)
     }
 }
@@ -5006,7 +5010,11 @@ impl LivingBackend for TestServer {
         self.hunts.get(&living.entity())?.attacker
     }
 
+    /// The game's client answers none, for its own player either.
     fn living_player(&self, living: crate::platform::LivingRef) -> Option<PlayerRef> {
+        if self.me.is_some() {
+            return None;
+        }
         let (uuid, _) = self.standing(living.entity())?;
         self.fake.player(uuid)
     }

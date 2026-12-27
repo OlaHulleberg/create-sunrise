@@ -773,13 +773,17 @@ impl Hooks for Create {
         host: HostSide,
         event: &mut crate::platform::PlayerBreakSpeedEvent,
     ) -> Flow {
-        let host: &dyn crate::platform::Host = match &host {
-            HostSide::Server(host) => &**host,
-            HostSide::Client(host) => &**host,
+        let (host, player): (&dyn crate::platform::Host, _) = match &host {
+            HostSide::Server(host) => {
+                let entity = host.entity(event.player);
+                let player = entity.and_then(|e| host.living(e)?.player(&**host));
+                (&**host, player)
+            }
+            HostSide::Client(host) => {
+                let own = host.local_player();
+                (&**host, own.filter(|p| p.entity().id() == event.player))
+            }
         };
-        let player = host
-            .entity(event.player)
-            .and_then(|e| host.living(e)?.player(host));
         match player {
             Some(player) if glue::items::gadgets::mines_nothing(host, player) => Flow::Cancel,
             _ => Flow::Continue,

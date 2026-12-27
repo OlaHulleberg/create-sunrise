@@ -289,10 +289,13 @@ fn the_rotation_wheel_turns_nothing_in_use() {
 #[test]
 fn the_cannon_and_the_worldshaper_mine_nothing() {
     use crate::glue::deployer_clicks::FAKE;
-    use crate::platform::{HostSide, prelude::PlayerInteractionBackendMut as _};
+    const PLACARD: &str = "create:placard[face=floor,facing=north,powered=false]";
+    use crate::platform::{
+        ClientMiningPrediction, HostSide, prelude::PlayerInteractionBackendMut as _,
+    };
     run(
         "glue::items::wrench_tests::the_cannon_and_the_worldshaper_mine_nothing",
-        &[(LYING, 0), (STANDING, 1)],
+        &[(LYING, 0), (STANDING, 1), (PLACARD, 0)],
         &[
             "create:potato_cannon",
             "create:handheld_worldshaper",
@@ -312,22 +315,66 @@ fn the_cannon_and_the_worldshaper_mine_nothing() {
                 s.act(who, Some(&stack));
                 let player = crate::glue::player_of(&*s, who).unwrap();
                 assert_eq!(s.player_break_canceled(player, POS), Some(!mines), "{held}");
-                for mode in [GameMode::Survival, GameMode::Creative] {
+                for (mode, client) in [
+                    (GameMode::Survival, false),
+                    (GameMode::Survival, true),
+                    (GameMode::Creative, true),
+                ] {
                     s.set_game_mode(who, mode);
+                    s.me = client.then_some(who);
                     let (mut speed, mut cancelled) = (1.0, false);
-                    let id = player.entity().id();
-                    let side = HostSide::Server(s);
+                    let side = match client {
+                        true => HostSide::Client(s),
+                        false => HostSide::Server(s),
+                    };
+                    let (id, speed) = (player.entity().id(), &mut speed);
                     crate::platform::dispatch_player_break_speed(
                         side,
                         id,
                         POS,
                         mined,
                         1.0,
-                        &mut speed,
+                        speed,
                         &mut cancelled,
                     );
-                    assert_eq!(cancelled, !mines, "{held} {mode:?}");
+                    assert_eq!(cancelled, !mines, "{held} {mode:?} client: {client}");
                 }
+                // What would break at once isn't shown gone; the worldshaper still picks it.
+                for progress in [0.2, 1.0] {
+                    let dig = ClientMiningPrediction {
+                        pos: POS,
+                        face: [0, 1, 0],
+                        starting: true,
+                        progress,
+                    };
+                    let mut cancelled = false;
+                    crate::platform::dispatch_client_mining_predict(s, dig, &mut cancelled);
+                    let refused = !mines && progress == 1.0;
+                    assert_eq!(cancelled, refused, "{held} {progress}");
+                    let before = s.asked_to_send;
+                    super::gadgets::tick(s);
+                    let told = refused && held == "create:handheld_worldshaper";
+                    assert_eq!(s.asked_to_send - before, usize::from(told), "{held}");
+                }
+                s.me = None;
+            }
+
+            // A placard gives its item to a survival player's click, which it must hear.
+            clear(s, POS);
+            place(s, POS, PLACARD);
+            s.act(PLAYER, Some(&s.stack("create:potato_cannon", 1)));
+            s.me = Some(PLAYER);
+            for (mode, refused) in [(GameMode::Survival, false), (GameMode::Creative, true)] {
+                s.set_game_mode(PLAYER, mode);
+                let dig = ClientMiningPrediction {
+                    pos: POS,
+                    face: [0, 1, 0],
+                    starting: true,
+                    progress: 1.0,
+                };
+                let mut cancelled = false;
+                crate::platform::dispatch_client_mining_predict(s, dig, &mut cancelled);
+                assert_eq!(cancelled, refused, "{mode:?}");
             }
         },
     );
