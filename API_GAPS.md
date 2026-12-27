@@ -235,6 +235,7 @@ API, and remove it once the API has it and the port uses it.
   now goes by a message). Without that refusal the block is gone from the client's view for a moment. Create uses:
   ([`PotatoCannonItem.java:226`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoCannonItem.java#L226),
   [`ZapperItem.java:195`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/zapper/ZapperItem.java#L195)).
+  sunrise-org/sunrise#8778.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
   but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
