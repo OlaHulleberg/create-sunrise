@@ -162,6 +162,5 @@ moved `fluids` updates reach clients.
   API.
 - One block id has one of the two roles; a block cannot be both mounted storage and a portable
   fluid interface.
-- This API moves, saves and exposes carried fluids. It adds no fuel consumption to a running
-  train: deciding what burns and draining it while a train moves remains the addon's own
-  railway logic.
+- This API moves, saves and exposes carried fluids. A train burns them only where an addon
+  [registers a fuel](addon-train-fuel.md).

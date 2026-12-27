@@ -5,7 +5,7 @@
 //! world opens, a column on disk from before such a
 //! change is brought up to it before the mod reads the column, as if the game had written it then.
 
-use super::{num, state_of_text, state_text, unnum};
+use super::{cart_log, num, state_of_text, state_text, unnum};
 use crate::glue::entity_data;
 use crate::glue::kinetics::{network_key, saved_turning};
 use crate::glue::persist::{self, column_key};
@@ -51,6 +51,7 @@ const REST_DATA: &str = "rest";
 const TURNED: &str = "turned";
 const NAMES: &str = "names";
 const SHARED: &str = "shared";
+const CARTS: &str = "carts";
 
 /// A block as a change left it: its state and its block entity's data.
 #[derive(Clone)]
@@ -65,6 +66,7 @@ struct Touched {
     cells: BTreeSet<[i32; 3]>,
     columns: BTreeSet<Column>,
     names: BTreeSet<i64>,
+    of_cart: bool,
 }
 
 thread_local! {
@@ -98,6 +100,7 @@ fn with_log<R>(dim: usize, f: impl FnOnce(&mut Log<Block, Compound>) -> R) -> R 
 
 pub(crate) fn forget() {
     LOGS.with_borrow_mut(Vec::clear);
+    cart_log::forget();
     TOUCHED.with_borrow_mut(HashMap::clear);
     PUT_RIGHT.with_borrow_mut(HashMap::clear);
     STATE_TEXTS.with_borrow_mut(HashMap::clear);
@@ -132,17 +135,13 @@ pub(super) fn touch_removed(dim: usize, pos: [i32; 3], id: i64) {
     });
 }
 
-/// `cells` changed for a cart, whose own data another file has: the log has nothing of them.
-pub(crate) fn leave_to_cart(dim: usize, cells: impl IntoIterator<Item = [i32; 3]>) {
-    let cells: Vec<_> = cells.into_iter().collect();
-    TOUCHED.with_borrow_mut(|t| {
-        if let Some(t) = t.get_mut(&dim) {
-            for p in &cells {
-                t.cells.remove(p);
-            }
-        }
-    });
-    with_log(dim, |l| l.forget(cells));
+/// A cart just took a structure from level `lv` or put it down: the change that is, in the saved
+/// data and the log at once. The structure on the cart goes to the game's file for entities, which
+/// is written at another moment than the columns.
+pub(super) fn cart_change(lv: &mut ServerLevel<'_>) -> i64 {
+    touched(lv.dim, |t| t.of_cart = true);
+    persist::publish(lv);
+    published(lv).unwrap_or_else(super::kept::new_id)
 }
 
 /// Whether the log has what is at `pos`.
@@ -151,6 +150,15 @@ pub(crate) fn has(dim: usize, pos: [i32; 3]) -> bool {
     with_log(dim, |l| {
         l.columns()
             .any(|(c, left)| c == column(pos) && left.cells.contains_key(&pos))
+    })
+}
+
+/// What the log has of column `c` besides its blocks.
+#[cfg(test)]
+pub(crate) fn rest_of(dim: usize, c: Column) -> Option<Compound> {
+    with_log(dim, |l| {
+        let left = l.columns().find(|(at, _)| *at == c)?.1;
+        left.rest.as_ref().map(|r| r.1.clone())
     })
 }
 
@@ -167,7 +175,8 @@ pub(crate) fn train_changed(lv: &mut ServerLevel<'_>, id: i64) {
 /// Whether it went in.
 pub(crate) fn to_railway(data: &mut Compound) -> bool {
     let wanted = LOGS.with_borrow(|logs| {
-        !logs.iter().all(Log::is_empty) && (NEWER.get() || logs.iter().any(Log::is_unfiled))
+        let unfiled = || cart_log::is_unfiled() || logs.iter().any(Log::is_unfiled);
+        !is_empty(logs) && (NEWER.get() || unfiled())
     });
     if wanted {
         let log = LOGS.with_borrow(|logs| to_nbt(logs));
@@ -181,7 +190,7 @@ pub(crate) fn railway_written(with_log: bool) {
     EMBEDDED.set(with_log);
     NEWER.set(with_log);
     if with_log {
-        LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(Log::filed));
+        filed();
         // Its own file too: 0.2.8 knows only that one.
         file();
     } else {
@@ -213,12 +222,10 @@ fn rest(data: &Compound) -> Compound {
 }
 
 /// `lv` was published with no change of a structure's half done: what they did to it since the last
-/// time goes in the log as it is now.
-fn published(lv: &mut ServerLevel<'_>) {
+/// time goes in the log as it is now. The change that is.
+fn published(lv: &mut ServerLevel<'_>) -> Option<i64> {
     let dim = lv.dim;
-    let Some(t) = TOUCHED.with_borrow_mut(|t| t.remove(&dim)) else {
-        return;
-    };
+    let t = TOUCHED.with_borrow_mut(|t| t.remove(&dim))?;
     let cells: Vec<_> = t
         .cells
         .into_iter()
@@ -249,13 +256,17 @@ fn published(lv: &mut ServerLevel<'_>) {
         cells,
         rests,
         names: t.names,
+        of_cart: t.of_cart,
     };
-    with_log(dim, |l| l.changed(super::kept::new_id(), change));
+    let id = super::kept::new_id();
+    with_log(dim, |l| l.changed(id, change));
+    Some(id)
 }
 
 /// Column `chunk` of level `dim` is written now: the last change it has, for its data. The log
 /// is on disk before it where it has to be.
 pub(crate) fn written(dim: usize, chunk: Column) -> Option<impl FnOnce(&mut Compound)> {
+    cart_log::column_written(dim, chunk);
     let write = with_log(dim, |l| l.write(chunk))?;
     if write.log_first {
         file();
@@ -287,6 +298,7 @@ pub(super) fn chunk_load(dim: usize, chunk: Column, data: &Compound) {
 
 /// A world save begins: the file goes with the time it writes too.
 pub(crate) fn world_save_start(now: i64) {
+    cart_log::file_first();
     let times = WORLD_TIMES.get().save_starts(now);
     if WORLD_TIMES.replace(times) != times && (FILED.get() || NEWER.get()) {
         file();
@@ -296,11 +308,25 @@ pub(crate) fn world_save_start(now: i64) {
 /// A world save ended.
 pub(crate) fn world_saved(flushed: bool) {
     LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(|l| l.saved(flushed)));
+    let fewer_carts = cart_log::saved(flushed);
     remove_empty();
+    if FILED.get() && fewer_carts {
+        // One on disk that says a cart carries what became an item since would put it down again.
+        file();
+    }
+}
+
+fn is_empty(logs: &[Log<Block, Compound>]) -> bool {
+    cart_log::is_empty() && logs.iter().all(Log::is_empty)
+}
+
+fn filed() {
+    LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(Log::filed));
+    cart_log::filed();
 }
 
 fn remove_empty() {
-    if !LOGS.with_borrow(|logs| logs.iter().all(Log::is_empty)) {
+    if !LOGS.with_borrow(|logs| is_empty(logs)) {
         return;
     }
     if EMBEDDED.get() {
@@ -313,14 +339,14 @@ fn remove_empty() {
     }
 }
 
-fn file() {
+pub(super) fn file() {
     let data = LOGS.with_borrow(|logs| to_nbt(logs));
     let written =
         FOLDER.with_borrow(|f| f.as_ref().is_some_and(|f| world_data::put(f, FILE, data)));
     if written {
         FILED.set(true);
         NEWER.set(false);
-        LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(Log::filed));
+        filed();
     }
 }
 
@@ -339,6 +365,7 @@ fn to_nbt(logs: &[Log<Block, Compound>]) -> Compound {
         (SERIAL.into(), Tag::Long(super::kept::new_id())),
         (TIMES.into(), Tag::LongArray(WORLD_TIMES.get().0.to_vec())),
         (LEVELS.into(), Tag::List(levels.collect())),
+        (CARTS.into(), cart_log::to_nbt()),
     ])
 }
 
@@ -435,6 +462,14 @@ fn column_from_nbt(c: &Compound) -> Option<(Column, Left<Block, Compound>)> {
     Some((at, left))
 }
 
+/// The world opens with the log as it is now.
+#[cfg(test)]
+pub(crate) fn reopened() {
+    let data = LOGS.with_borrow(|logs| to_nbt(logs));
+    forget();
+    read_levels(&data);
+}
+
 /// The world opened, before any of its columns: what the last game left.
 pub(crate) fn world_opened(host: &dyn ServerHost) {
     let overworld = host.level("minecraft:overworld");
@@ -491,6 +526,7 @@ fn serial(data: &Compound) -> i64 {
 }
 
 fn read_levels(data: &Compound) {
+    cart_log::read_back(data.get(&CARTS.into()));
     let Some(Tag::List(levels)) = data.get(&LEVELS.into()) else {
         return;
     };

@@ -123,6 +123,91 @@ Worn cardboard was not drawn on anyone; it now has Create's textures, on the pla
 - **Unlike Create**: crouching while already crawling in a gap makes you the box; Create leaves you crawling.
 - **Unit tests** cover the rules; eight deliberate breaks each fail one.
 
+## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
+
+Three carts, each with 5 casings and a barrel with 33 of an item of its own; single player and a dedicated server with a joined client. Set up by
+commands; what the player does by hand in survival with 20 health and no effects. The engine killed (`kill -9`), the world opened again, every
+place visited, saved, and all casings and items counted in the world's files. This build is main `eeff9cf9` with the branch.
+
+**A random run**, seeds of its own. Each round takes 3 to 11 random steps and a kill 0 to 15 seconds after the last, about half of them again while
+the world opens or seconds after. The steps: put together, apart, to a rail 400 blocks off, to the Nether by command or portal and back, picked up,
+into a chest, shulker box, ender chest or hopper and out, thrown, dispensed, set down here or 400 blocks off, the cart or what it carries killed,
+chunks unloaded, a save flushed or not, the player leaving.
+
+| | Kills | Machines | Right | Gone | There twice | In part |
+| --- | --- | --- | --- | --- | --- | --- |
+| This build, single player | 25 | 45 | 42 | 1 | 1 | 1 |
+| This build, server | 23 | 45 | 44 | 1 | 0 | 0 |
+| Main `a3d9c637`, both, an earlier run | 41 | 84 | 71 | 10 | 3 | 0 |
+
+- Gone, both times: the item taken out of a chest after a save, then killed. Twice: the item in the player's hand at a save, then put in a hopper
+  over a chest, then killed. The game writes the player and the chest at other moments (sunrise-org/sunrise#8575).
+- In part: put down where the script had built a portal. The casing without room dropped as an item, as when any structure is put down, fell
+  through the portal and wasn't there at the end, after a second kill. Played again on its own, four times: 5 of 5 each time, one as an item in the Nether in three.
+- The run of main, and those of this branch before its review, never had a cart in the Nether: the command they used moves none on this build
+  (`execute in the_nether as @e[..] run tp @s`). `execute in the_nether run tp @e[..]` does, and was used here.
+
+| Scenes on this build, each in both modes | |
+| --- | --- |
+| Put together, ridden 600 blocks on powered rails by hand, got off, walked on 350 blocks until that column was written, killed | there once, on its cart |
+| The same with a save before the ride | there once |
+| Sent 600 blocks off by teleport, its column written, killed; opened at home, three saves, the far column visited; three ways | there once in 6 of 6 |
+| Sent to a column nothing loads, killed | there once |
+| Barrel emptied by its menu, killed: at once, after a save or after the player left; at home and in the Nether | the 33 once |
+| Barrel emptied by a storage interface into a chest, that column written, killed; at home and in the Nether | the 33 once |
+| In the Nether, its column written, killed | there once |
+| A vault with 33 gold in place of the barrel: killed at once, and 600 blocks off with its column written; set down after | both blocks and the 33 |
+| Two machines whose carts are coupled in survival: killed at once, 600 blocks off, one of them unloaded, in the Nether, after a save | each there once in 12 of 12 scenes |
+| 0.2.11's world opened here and one of this build in 0.2.11, after a clean quit: riding, as an item on the player and in a chest | all right |
+
+- **A place that can't be looked at.** The Nether's name in the log changed to a level there is none of (server; single player on a build
+  with debug lines): the ticket and the entry were let go after 296 and 301 seconds and the machine stood at its assembler. A column whose
+  entity file is gone is told of as empty within 5 seconds.
+- **A slow disk** (server, every read of the far region's entity file held up for 12 seconds): there once in 3 of 3, at home. Home's file still had
+  the empty cart, so home was right either way; that the log waits for the column is shown by a unit test only.
+- **After these scenes** the log was empty and no ticket of it was in the world's files. A ticket still held was never seen in a file; that they
+  are taken and let go of is shown by unit tests.
+- **Cost** (server, 500 carts with a block each, machine shared, so noisy): telling the log what they hold at a save took 1.9 ms.
+  Killed with all 500 in the log (25 kB): open in 5.6 s, the log empty 4 s later, all 500 carts with their machines.
+
+What can still go wrong:
+
+- **Once a save has written the cart it leaves the log**, and is as safe as any minecart: if it goes on to other columns and the game is killed before
+  the next save, it can be gone with its machine. Seen once, on a build with debug lines: saved, ridden off, its home written without it.
+  An interface that empties such a cart into a chest can leave the 33 in both, seen twice. By the code main does the same.
+- A coupling put on after the last save is gone after a kill; a saved one stays.
+
+Not played: a mod dimension, many carts that move.
+
+## Addon API: fuel of an addon's own for trains (branch `feat/api-train-fuel`), in game on Dev `814d486`
+
+`create::api::trains::fuel::register_fuel` is asked where `Train.burnFuel` finds no item that burns; `Train::fuel_ticks` is `fuelTicks`.
+Played on main `7755052` with a throwaway addon (not committed) whose fuel burns 100 mB for 60 ticks: from its own drum (a mounted tank of
+a storage kind of its own) first, then from Create's tanks. A two-carriage train ran between two stations 296 blocks apart on a schedule.
+
+- **Single player.** A stick in the barrel burnt first, then the drum's fluid, then the tank's. The train kept its speed over each change of
+  fuel (it sped up evenly past 28 blocks/s). Of 350 mB the drum gave 300 and landed with 50. Running backwards and with the acceleration
+  setting at 12 the same. Without fuel left it ran as any train does. At a station no fluid went.
+- **What clients see**: the lava in the tank's window sank from 1800 to 500 mB over a round trip.
+- **Saved and reopened** on the way: the ticks and the fluid left were kept.
+- **Dedicated server, one joined client.** The same, and after a restart the train ran on at 40 from the 800 mB left.
+- **Refused**: an id in `create:`, a malformed one.
+- **Unit tests** also cover a callback that panics, gives no ticks or doesn't get enough (nothing is taken), a train that doesn't burn after
+  all, two fuels, one registered again, and tanks of another kind. Eight deliberate breaks each fail one.
+
+### Played again for the review (branch `fix/train-fuel-api`)
+
+With two throwaway addons, one burning from its own drum and one lava from Create's tanks, in single player and on a server with a joined client:
+
+- **Survival, 20 health**: driving by hand on a stick, then one addon's fuel, then the other's (30 blocks/s, 21 without); a rider through a
+  portal four times, refuelled while the train was in both levels.
+- **Spectator**: a red signal, where a train burns on, alone and with a portable fluid interface filling the drum it burns from (6700 mB before
+  and after); `kill -9` on the way 16 times, ticks and fluid together each time; callbacks that panic, give 0, negative or `i32::MAX` ticks.
+- **With this branch's own error type**: by hand, the red signal and the refused id again.
+- **Cost**, 100 running trains without fuel, 8 full tanks each: 0.22 ms a tick for two fuels asked, 0.06 with none registered.
+
+Not played: two trains burning fluid at once, tanks in several carriages (unit test), an idle condition, creative tanks, a fluid with components.
+
 ## Trains burn fuel (branch `feat/train-fuel`), in game on Dev `814d486`
 
 A train that runs burns what its carriages carry, one item at a time, and has Create's powered top speed, turning speed and acceleration
