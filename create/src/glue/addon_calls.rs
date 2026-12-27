@@ -56,6 +56,7 @@ pub(crate) enum Role {
     SpoutBlock,
     SpoutEntity,
     SpoutItem,
+    TrainFuel,
     Unpacking,
     WearingPredicate,
 }
@@ -104,6 +105,7 @@ impl Role {
             Self::SpoutBlock => "spouting block",
             Self::SpoutEntity => "spouting block entity",
             Self::SpoutItem => "spout item filling",
+            Self::TrainFuel => "train fuel",
             Self::Unpacking => "package unpacking",
             Self::WearingPredicate => "goggles wearing predicate",
         }

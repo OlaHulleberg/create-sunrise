@@ -702,7 +702,7 @@ mod tests {
             id,
             key: u128::from(id),
             train: Train {
-                pace: Default::default(),
+                paces: Default::default(),
                 points: Vec::new(),
                 bogeys: Vec::new(),
                 carriages: Vec::new(),
@@ -723,6 +723,7 @@ mod tests {
                 waiting: false,
                 derailed: false,
                 crashed: false,
+                fuel: Default::default(),
                 backwards: false,
                 presence: Vec::new(),
             },

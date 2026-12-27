@@ -210,6 +210,10 @@ pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) ->
         // whether it crashed.
         c.insert("crashed".into(), Tag::Byte(i8::from(t.train.crashed)));
     }
+    // `Fuel`.
+    if t.train.fuel.left > 0 {
+        c.insert("fuel".into(), Tag::Int(t.train.fuel.left));
+    }
     if !t.name.is_empty() {
         c.insert("name".into(), Tag::String(t.name.as_str().into()));
     }
@@ -1164,7 +1168,7 @@ pub fn trains_from_nbt(
                 id: 0,
                 key,
                 train: Train {
-                    pace: Default::default(),
+                    paces: Default::default(),
                     points: Vec::new(),
                     bogeys: bogeys_from_nbt(host, b, c),
                     carriages,
@@ -1194,6 +1198,10 @@ pub fn trains_from_nbt(
                     // graphless. A derailed train saved without the key crashed, as every
                     // derailment did before stress derailments.
                     crashed: derailed && !matches!(c.get(&"crashed".into()), Some(Tag::Byte(0))),
+                    fuel: create_engine::trains::Fuel::of(match c.get(&"fuel".into()) {
+                        Some(Tag::Int(ticks)) => *ticks,
+                        _ => 0,
+                    }),
                     backwards: false,
                     presence,
                 },
@@ -1801,7 +1809,7 @@ mod tests {
             id: 1,
             key: 1,
             train: Train {
-                pace: Default::default(),
+                paces: Default::default(),
                 points: Vec::new(),
                 bogeys: vec![Bogey::SMALL],
                 carriages: vec![CarriageShape {
@@ -1826,6 +1834,7 @@ mod tests {
                 waiting: false,
                 derailed: false,
                 crashed: false,
+                fuel: Default::default(),
                 backwards: false,
                 presence: Vec::new(),
             },
@@ -1903,6 +1912,33 @@ mod tests {
                         assert_eq!(c.contains_key(&"owner".into()), owner.is_some());
                         let read = trains_from_nbt(&*lv.host, 0, &data);
                         assert_eq!(read[0].0.train.status.owner, owner);
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_keeps_the_fuel_it_burns_and_an_older_one_has_none() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_train_keeps_the_fuel_it_burns_and_an_older_one_has_none",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    for (left, saves) in [(1234, true), (0, false)] {
+                        let mut t = train([0, 0], None);
+                        t.train.fuel.left = left;
+                        let data = saved(&t, &*lv.host);
+                        let Some(Tag::List(list)) = data.get(&"trains".into()) else {
+                            panic!("no trains");
+                        };
+                        let Tag::Compound(c) = &list[0] else {
+                            panic!("not a train");
+                        };
+                        assert_eq!(c.contains_key(&"fuel".into()), saves);
+                        let read = trains_from_nbt(&*lv.host, 0, &data);
+                        assert_eq!(read[0].0.train.fuel.left, left);
                     }
                 });
             },

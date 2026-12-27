@@ -84,6 +84,7 @@ mod coupling_draw;
 pub mod curve_pick;
 pub(crate) mod doors;
 mod encoded;
+pub(crate) mod fuel;
 pub(crate) mod gui;
 mod horn;
 pub(crate) mod points;

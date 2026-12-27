@@ -401,7 +401,7 @@ mod tests {
         TrainOnTrack::new(
             1,
             Train {
-                pace: Default::default(),
+                paces: Default::default(),
                 points: Vec::new(),
                 bogeys: vec![Bogey::SMALL],
                 carriages: vec![CarriageShape {
@@ -426,6 +426,7 @@ mod tests {
                 waiting: false,
                 derailed: false,
                 crashed: false,
+                fuel: Default::default(),
                 backwards: false,
                 presence: Vec::new(),
             },

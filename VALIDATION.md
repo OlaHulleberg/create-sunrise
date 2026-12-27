@@ -65,6 +65,71 @@ What can still go wrong:
 
 Not played: a mod dimension, many carts that move.
 
+## Addon API: fuel of an addon's own for trains (branch `feat/api-train-fuel`), in game on Dev `814d486`
+
+`create::api::trains::fuel::register_fuel` is asked where `Train.burnFuel` finds no item that burns; `Train::fuel_ticks` is `fuelTicks`.
+Played on main `7755052` with a throwaway addon (not committed) whose fuel burns 100 mB for 60 ticks: from its own drum (a mounted tank of
+a storage kind of its own) first, then from Create's tanks. A two-carriage train ran between two stations 296 blocks apart on a schedule.
+
+- **Single player.** A stick in the barrel burnt first, then the drum's fluid, then the tank's. The train kept its speed over each change of
+  fuel (it sped up evenly past 28 blocks/s). Of 350 mB the drum gave 300 and landed with 50. Running backwards and with the acceleration
+  setting at 12 the same. Without fuel left it ran as any train does. At a station no fluid went.
+- **What clients see**: the lava in the tank's window sank from 1800 to 500 mB over a round trip.
+- **Saved and reopened** on the way: the ticks and the fluid left were kept.
+- **Dedicated server, one joined client.** The same, and after a restart the train ran on at 40 from the 800 mB left.
+- **Refused**: an id in `create:`, a malformed one.
+- **Unit tests** also cover a callback that panics, gives no ticks or doesn't get enough (nothing is taken), a train that doesn't burn after
+  all, two fuels, one registered again, and tanks of another kind. Eight deliberate breaks each fail one.
+
+### Played again for the review (branch `fix/train-fuel-api`)
+
+With two throwaway addons, one burning from its own drum and one lava from Create's tanks, in single player and on a server with a joined client:
+
+- **Survival, 20 health**: driving by hand on a stick, then one addon's fuel, then the other's (30 blocks/s, 21 without); a rider through a
+  portal four times, refuelled while the train was in both levels.
+- **Spectator**: a red signal, where a train burns on, alone and with a portable fluid interface filling the drum it burns from (6700 mB before
+  and after); `kill -9` on the way 16 times, ticks and fluid together each time; callbacks that panic, give 0, negative or `i32::MAX` ticks.
+- **With this branch's own error type**: by hand, the red signal and the refused id again.
+- **Cost**, 100 running trains without fuel, 8 full tanks each: 0.22 ms a tick for two fuels asked, 0.06 with none registered.
+
+Not played: two trains burning fluid at once, tanks in several carriages (unit test), an idle condition, creative tanks, a fluid with components.
+
+## Trains burn fuel (branch `feat/train-fuel`), in game on Dev `814d486`
+
+A train that runs burns what its carriages carry, one item at a time, and has Create's powered top speed, turning speed and acceleration
+meanwhile (`Train.burnFuel`; the settings `poweredTrainTopSpeed`, `poweredTrainTurningTopSpeed`, `poweredTrainAcceleration`). Played on
+main `a043ebc` with a throwaway addon (not committed) that logs a train's speed and cargo: a two-carriage train, 296 blocks between its
+two stations.
+
+- **Single player, on a schedule.** Sticks go one every 100 ticks, only while it runs. It speeds up by 3 blocks/s² past the 28 of a train
+  without fuel and, with the acceleration set to 12, holds 40 (28 without). Going back it burns the rear carriage's fuel first. Standing at a
+  station it burns none.
+- **What gives fuel.** A chest, a barrel, a creative crate (its stack never shrinks) and a block whose addon keeps the items do. Coal in a
+  dispenser or in an item vault isn't touched. A lava bucket leaves its bucket on the three in the chest.
+- **By hand.** Forward and jump held at a station burn a stick while the train stays. Driving off it reaches 30, three quarters of 40, and 21
+  once the sticks are gone.
+- **Settings** changed while a train ran took effect at once.
+- **Saved and reopened** with a train on its last coal: it ran on at 40.
+- **Dedicated server, one joined client** (on main `eeff9cf`). The same on a schedule. Driven by hand, the client's own view moved on steadily at 30
+  and never jumped back. After a restart the train ran on what was left of its coal and left the lava bucket beside it alone.
+- **Unit tests** cover the order of burning and speeding up, the last tick of fuel, braking, a train held by an actor, keys held with and
+  without jump, depots, vaults, saving and what clients are told. Twelve deliberate breaks each fail one.
+
+### Played again for the review (branch `fix/fuel-at-signals`)
+
+A train waiting at a red signal on its way burns on, as in `Navigation.tick`; before, it burnt none. At a station before a red signal it
+still burns none. In survival with 20 health, or looking on as a spectator:
+
+- **Single player and a server with a joined client**: a powered train through a curve (20, 14 without fuel) and through a portal and back,
+  driving by hand, standing, walking and sitting on a train at 40 blocks/s, `kill -9` on the way (32 times, fuel and cargo together each time).
+- **Single player**: a signal turning red 260, 100, 30, 6 and 1.5 blocks ahead.
+- **Server**: held by a drill in obsidian, two drivers, fuel ending in a curve, a client that joins while a powered train runs.
+- **The signal's rule** itself in both: at three signals it burnt all but one of the ticks it waited, at the station none of 121.
+- **Cost**, 100 running trains with 24 full barrels each and no fuel: 5.2 ms a tick, 2.6 before trains burnt fuel. The machine was busy.
+
+Not played: a toolbox with fuel, a display board's times with fuel, a world from before this, fuel whose burn time is set on the stack (not seen,
+the mod API tells it by item).
+
 ## Addon API: settings picked from a list (branch `feat/api-setting-options`), in game on Dev `814d486`
 
 `create::api::settings::ScrollValueSpec::options` is Create's setting with named options and icons (`ScrollOptionBehaviour`). Played on

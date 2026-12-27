@@ -10,8 +10,8 @@ use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
 use create_engine::trains::{
-    BogeySize, Clock, Course, Drawn, LocalRange, Motion, On, Part, Pose, Rolling, Stance, Way,
-    block_coord, derail_angle, derail_smoke, has_room,
+    BogeySize, Clock, Course, Drawn, LocalRange, Motion, On, Pace, Paces, Part, Pose, Rolling,
+    Stance, Way, block_coord, derail_angle, derail_smoke, has_room,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -48,6 +48,8 @@ struct ClientTrain {
     scheduled: bool,
     /// `Train.derailed`.
     off_track: bool,
+    /// It has fuel left (`fuelTicks`).
+    powered: bool,
     /// Which carriages an actor holds (`isStalled`).
     stalled: Vec<bool>,
 }
@@ -211,6 +213,7 @@ impl ClientTrain {
         self.shapes = m.shapes;
         self.scheduled = m.scheduled;
         self.off_track = m.off_track;
+        self.powered = m.powered;
     }
 
     /// Its course on the way it has, with its `bogeys` as its last message has them, each with
@@ -222,8 +225,13 @@ impl ClientTrain {
             self.heading,
             bogeys,
             &spacings,
-            (&*config::told()).into(),
+            self.pace(),
         )
+    }
+
+    /// How it runs, as the server's settings and its fuel have it (`Train.maxSpeed`).
+    fn pace(&self) -> Pace {
+        Paces::from(&*config::told()).of(self.powered)
     }
 
     /// Told of the track ahead, the train goes on along it from where it is.
@@ -346,6 +354,7 @@ pub fn trains_from_server(d: &[u8]) {
             course: None,
             scheduled: m.scheduled,
             off_track: m.off_track,
+            powered: m.powered,
             stalled: Vec::new(),
         });
         t.cars = cars;
@@ -670,6 +679,7 @@ pub(in crate::glue) mod tests {
         ClientTrain {
             scheduled: false,
             off_track: false,
+            powered: false,
             stalled: Vec::new(),
             cars: Vec::new(),
             heading: [1, 0],
@@ -718,6 +728,7 @@ pub(in crate::glue) mod tests {
             kinds: Vec::new(),
             scheduled: false,
             off_track: false,
+            powered: false,
         });
         trains().insert(id, t);
     }
@@ -896,6 +907,7 @@ pub(in crate::glue) mod tests {
             kinds: Vec::new(),
             scheduled: false,
             off_track: false,
+            powered: false,
         });
         t.wheels[1] = [-10.0, -30.0];
         // Ten ticks on, at a block a tick, and halfway to the last.
@@ -952,6 +964,7 @@ pub(in crate::glue) mod tests {
                 kinds: Vec::new(),
                 scheduled: false,
                 off_track,
+                powered: false,
             });
             t.step();
             trains().insert(id, t);
@@ -1002,6 +1015,7 @@ pub(in crate::glue) mod tests {
                 kinds: Vec::new(),
                 scheduled: false,
                 off_track: false,
+                powered: false,
             }
             .encode()
         };
@@ -1055,6 +1069,7 @@ pub(in crate::glue) mod tests {
                         kinds: Vec::new(),
                         scheduled: false,
                         off_track: false,
+                        powered: false,
                     }
                     .encode()
                 };
@@ -1192,6 +1207,7 @@ pub(in crate::glue) mod tests {
             kinds: Vec::new(),
             scheduled: false,
             off_track: false,
+            powered: false,
         };
         let mut t = ClientTrain {
             spacing: vec![4],
@@ -1209,7 +1225,17 @@ pub(in crate::glue) mod tests {
                 spacing: 4.0,
             }]
         );
-        t.take(motion.unseen());
+        t.take(motion.clone().unseen());
         assert_eq!(t.couplings(0.5).count(), 0);
+        // It runs at the pace the server says it has.
+        let Paces { plain, powered } = Paces::default();
+        assert!(t.pace() == plain && plain != powered);
+        t.take(Motion {
+            powered: true,
+            ..motion.clone()
+        });
+        assert_eq!(t.pace(), powered);
+        t.take(motion);
+        assert_eq!(t.pace(), plain);
     }
 }
