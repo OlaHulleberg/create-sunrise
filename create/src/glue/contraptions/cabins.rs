@@ -183,6 +183,12 @@ pub(super) fn stall(dim: usize, parent: [i32; 3]) -> bool {
     stalled == Some(true)
 }
 
+/// Whether a storage interface is connected to a cabin of structure `parent`.
+pub(crate) fn at_interface(dim: usize, parent: [i32; 3]) -> bool {
+    let mut on_it = mounts(dim).into_iter().filter(|c| c.1.parent == parent);
+    on_it.any(|(key, _)| actors::interface_holds(dim, key))
+}
+
 /// Where the structure `on` is mounted on stands this tick, and the cart carrying that.
 fn parent_pose(lv: &ServerLevel<'_>, on: Mount) -> Option<(Pose, Option<u32>)> {
     let (dim, now) = (lv.dim, lv.game_time());

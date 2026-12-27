@@ -4463,6 +4463,7 @@ mod carried_draw_tests {
                     axis: name,
                     angle: 73.0,
                     rate: 0.0,
+                    hand: None,
                 },
                 now: 0.0,
                 partial: 0.0,

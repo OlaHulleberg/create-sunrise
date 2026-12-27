@@ -239,3 +239,69 @@ fn a_cabin_whose_structure_is_gone_comes_down_where_it_is() {
         },
     );
 }
+
+/// `StabilizedBearingMovementBehaviour`: a saw at work in a cabin holds the wheel.
+#[test]
+fn a_cabin_whose_actors_stall_holds_what_it_rides_on() {
+    run("a_cabin_whose_actors_stall_holds_what_it_rides_on", |s| {
+        wheel(s);
+        set(s, MOTOR_AT, MOTOR_UP);
+        ticks(s, 3);
+        let stalled = || with_world(|w| w.dims[0].windmills[&BEARING].stalled);
+        for held in [true, false] {
+            with_world(|w| w.dims[0].cabins[0].carried.stalled = held);
+            ticks(s, 2);
+            assert_eq!(stalled(), Some(held));
+        }
+    });
+}
+
+/// A cart's cabin lands turned as the cart is, but not one under a bearing that stands upright.
+#[test]
+fn a_cart_s_cabin_lands_turned_if_its_bearing_lies_on_its_side() {
+    use super::cabins;
+    use create_engine::cabin::{Cabin, Mount};
+    run(
+        "a_cart_s_cabin_lands_turned_if_its_bearing_lies_on_its_side",
+        |s| {
+            let states = [STONE, SAIL].map(|b| super::num(s.state(b)));
+            for (facing, sail) in [(Dir::Up, [9, 70, 8]), (Dir::South, [8, 70, 7])] {
+                let on = Mount {
+                    parent: [i32::MIN + 2, 0, 1],
+                    hand: 0,
+                    front: [0; 3],
+                    facing,
+                };
+                let cabin = Cabin {
+                    key: create_engine::cabin::fresh_key(on, 0, |_| false),
+                    on,
+                    blocks: vec![([0; 3], states[0]), ([1, 0, 0], states[1])],
+                    carried: Default::default(),
+                };
+                with_world(|w| w.dims[0].cabins.push(cabin));
+                cabins::land_later(0, on.parent, 90, |_| [8, 70, 8]);
+                cabins::land_waiting(&mut s.level());
+                assert_eq!(cells(s, STONE), [[8, 70, 8]]);
+                assert_eq!(cells(s, SAIL), [sail], "{facing:?}");
+                for at in [[8, 70, 8], sail] {
+                    set(s, at, AIR);
+                }
+            }
+        },
+    );
+}
+
+/// `isPassengerOfSameVehicle` holds for a cabin's actors, but it rides no vehicle itself
+/// (`onMinecartContraption`).
+#[test]
+fn a_cabin_s_actors_leave_the_cart_alone_and_ride_none() {
+    use super::actors::{leaves_alone, on_minecart, on_vehicle, sparing};
+    let carrier = create_engine::deployer::Carrier::Controlled;
+    assert!(on_vehicle(&[5], carrier, || on_minecart() && leaves_alone(5)));
+    sparing(Some(5), || {
+        assert!(leaves_alone(5));
+        assert!(!on_minecart());
+    });
+    sparing(None, || assert!(!leaves_alone(5)));
+    assert!(!leaves_alone(5));
+}

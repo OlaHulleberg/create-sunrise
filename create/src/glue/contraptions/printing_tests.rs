@@ -140,6 +140,38 @@ fn a_riding_deployer_prints_nothing_from_nothing() {
     });
 }
 
+/// What stands in the row after a deployer with nothing but a creative crate that supplies `item`.
+fn beside_a_crate(s: &mut TestServer, item: Option<&str>) -> [bool; 2] {
+    starts(s, 0, |_| ());
+    ticks(s, 2);
+    let mut supply = actors::Stored::from(vec![item.map(|i| s.stack_of(i, 1))]);
+    supply.source = actors::RidesAs::Crate;
+    let put = actors::with_carried_storage(0, PISTON, |all| all.push(([0, 2, 0], supply)));
+    assert!(put.is_some());
+    ticks(s, 60);
+    printed(s)
+}
+
+#[test]
+fn a_riding_deployer_prints_for_nothing_beside_a_creative_crate() {
+    run(
+        "a_riding_deployer_prints_for_nothing_beside_a_creative_crate",
+        |s| assert_eq!(beside_a_crate(s, None), [true, true]),
+    );
+}
+
+/// `hasUniversalCreativeCrate`.
+#[test]
+fn a_creative_crate_that_names_an_item_pays_for_that_alone() {
+    run(
+        "a_creative_crate_that_names_an_item_pays_for_that_alone",
+        |s| {
+            let snow = Some("minecraft:snow");
+            assert_eq!(beside_a_crate(s, snow), [false, false]);
+        },
+    );
+}
+
 #[test]
 fn a_riding_deployer_prints_over_no_block_and_keeps_what_a_refused_one_costs() {
     run(

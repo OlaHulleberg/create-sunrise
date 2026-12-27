@@ -467,23 +467,25 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
 fn lend_to_interfaces(lv: &mut ServerLevel<'_>, riders: &[Arc<OnCart>]) {
     use crate::glue::contraptions::actors;
     for on in riders {
-        if on.storage.is_empty() && on.held.is_none() {
-            continue;
-        }
         let key = held_key(on.cart);
-        if !actors::interface_holds(lv.dim, key) {
+        let carries = !on.storage.is_empty() || on.held.is_some();
+        let lends = carries && actors::interface_holds(lv.dim, key);
+        // Its cabins carry what they do in the level, and need no lending.
+        if !lends && !(on.cabins.is_some() && cabins::at_interface(lv.dim, key)) {
             continue;
         }
         let known = CARTS.with_borrow(|c| c.known.get(&on.cart).copied());
         let Some((rider, pos)) = known.and_then(|k| Some((k.rider?, k.pos))) else {
             continue;
         };
-        actors::lend_storage(lv.dim, key, on.storage.clone());
-        actors::storage_from_nbt(lv, key, on.held.as_ref());
         CARTS.with_borrow_mut(|c| {
-            c.lent.push((lv.dim, on.cart, rider));
             c.at_interface.insert(on.cart, (lv.dim, chunk_of(pos)));
         });
+        if lends {
+            actors::lend_storage(lv.dim, key, on.storage.clone());
+            actors::storage_from_nbt(lv, key, on.held.as_ref());
+            CARTS.with_borrow_mut(|c| c.lent.push((lv.dim, on.cart, rider)));
+        }
     }
 }
 
@@ -7484,6 +7486,9 @@ mod tests {
                     let saved = payload(s, rider).unwrap().cabins.clone();
                     assert!(saved.is_some());
                     assert_eq!(saved, cabins::to_nbt(&s.level(), key));
+                    cabins::from_nbt(&s.level(), key, saved.as_ref());
+                    let riding = with_world(|w| w.dims[0].cabins.len());
+                    assert_eq!(riding, Some(1), "it rides already");
                     let mut got = None;
                     let taken = take_up(&mut s.level(), &nc, |_, stack| {
                         got = Some(stack);
@@ -7494,6 +7499,71 @@ mod tests {
                     assert_eq!(with_world(|w| w.dims[0].cabins.len()), Some(0));
                     let data = item_contraption(&got.unwrap()).unwrap();
                     assert!(get(&data, CABINS).is_none(), "and isn't in the item");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn what_a_cart_s_cabin_held_and_gave_is_in_the_log_as_a_file_is_written() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_cabin_held_and_gave_is_in_the_log_as_a_file_is_written",
+            || {
+                riding(BEARING_UP, |s, nc, rider| {
+                    use crate::glue::contraptions::actors;
+                    let cabin = with_world(|w| w.dims[0].cabins[0].key).unwrap();
+                    let holds = |s: &mut TestServer, n| {
+                        let stored = vec![([0; 3], vec![Some(s.stack(COAL, n))].into())];
+                        actors::set_carried_storage(0, cabin, stored);
+                        cabins::unsaved(0, cabin);
+                        cabins::publish(&mut s.level());
+                        cabins::to_nbt(&s.level(), held_key(nc.uuid))
+                    };
+                    let logged = || {
+                        let on = cart_log::entry(nc.uuid).unwrap().carried.unwrap();
+                        get(&on, CABINS).cloned()
+                    };
+                    follow_rider(&nc, rider, nc.pos);
+                    let first = holds(s, 9);
+                    assert_ne!(logged(), first);
+                    Carts.world_save_start(&mut s.level());
+                    assert_eq!(logged(), first);
+
+                    let mut connected = create_engine::psi::Stationary::default();
+                    connected.start_transferring_to(cabin, 1.0);
+                    connected.on_content_transferred();
+                    with_world(|w| w.dims[0].psis.insert([9, 64, 9], connected));
+                    let on = payload(s, rider).unwrap();
+                    lend_to_interfaces(&mut s.level(), &[on]);
+                    assert!(CARTS.with_borrow(|c| c.lent.is_empty()));
+                    let second = holds(s, 4);
+                    s.join(8);
+                    rider_logged_out(s, 8);
+                    assert_eq!(logged(), first, "the chest is not on disk yet");
+                    cart_log::column_written(0, [1, 1]);
+                    level_tick(&mut s.level());
+                    assert_eq!(logged(), second);
+                });
+            },
+        );
+    }
+
+    /// The game's file for entities has the cart from before, so the column alone isn't enough.
+    #[test]
+    fn what_a_cart_s_bearing_held_is_in_the_log_as_it_comes_down() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_bearing_held_is_in_the_log_as_it_comes_down",
+            || {
+                riding(BEARING_UP, |s, nc, rider| {
+                    use crate::glue::contraptions::log;
+                    let mut on = (*payload(s, rider).unwrap()).clone();
+                    on.storage.clear();
+                    let at = [40, 66, 0];
+                    put_back(&mut s.level(), rider, [40.5, nc.pos[1], 0.5], on);
+                    assert_ne!(s.blocks.get(&at), Some(&s.state(STONE)));
+                    cabins::land_waiting(&mut s.level());
+                    assert_eq!(s.blocks.get(&at), Some(&s.state(STONE)));
+                    assert!(log::has(0, at));
                 });
             },
         );

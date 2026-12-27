@@ -4980,6 +4980,11 @@ pub(super) fn sparing<R>(cart: Option<u32>, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Whether the actors ticking now leave entity `id` alone.
+pub(super) fn leaves_alone(id: u32) -> bool {
+    EXEMPT.with_borrow(|e| e.contains(&id))
+}
+
 /// Whether the actors ticking now ride a cart (`DeployerFakePlayer.onMinecartContraption`).
 pub(crate) fn on_minecart() -> bool {
     ON_VEHICLE.get() && EXEMPT.with_borrow(|e| !e.is_empty())
@@ -5015,7 +5020,7 @@ fn hit_entities(
     };
     for e in found {
         let host: &dyn crate::platform::Host = &*lv.host;
-        if lv.host.item_entity(e).is_some() || EXEMPT.with_borrow(|x| x.contains(&e.id())) {
+        if lv.host.item_entity(e).is_some() || leaves_alone(e.id()) {
             continue;
         }
         let kind = e.kind(host).map(|k| k.name(host)).unwrap_or_default();
