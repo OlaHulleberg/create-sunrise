@@ -32,6 +32,7 @@ mod bell;
 mod bells;
 mod brackets;
 mod carried;
+pub(crate) use carried::supply as carried_supply;
 pub(crate) mod clicks;
 pub(crate) use clicks::picked_clipboard;
 #[cfg(test)]

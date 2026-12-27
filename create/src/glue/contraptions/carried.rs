@@ -200,8 +200,11 @@ impl SnapshotJournal for ItemJournal {
         }
     }
 
-    fn on_root_commit(&self, _original: Option<Mounted>, host: &mut dyn ServerHost) {
+    fn on_root_commit(&self, original: Option<Mounted>, host: &mut dyn ServerHost) {
         mark_unsaved(self.source);
+        if let Some(((dim, key), was)) = self.source.key().zip(original) {
+            actors::depots_changed(dim, key, &was);
+        }
         if let Source::Cart { rider } = self.source
             && let Some(s) = ITEMS.with_borrow_mut(|p| p.remove(&rider))
         {

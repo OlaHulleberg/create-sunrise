@@ -643,13 +643,21 @@ pub(crate) fn cart_structure(
     Some(payload(host, rider)?.m.blocks.clone())
 }
 
-/// `f` on the storage blocks' items of the contraption `rider` carries.
+/// `f` on the items of the contraption `rider` carries: its storage blocks', then its depots'
+/// and creative crates'.
 pub(crate) fn with_cart_storage<R>(
     host: &mut dyn ServerHost,
     rider: EntityRef,
     f: impl FnOnce(&CarriedStorage) -> R,
 ) -> Option<R> {
-    Some(f(&payload(host, rider)?.storage))
+    let on = payload(host, rider)?;
+    let shared = crate::glue::contraptions::actors::saved_shared(&*host, on.held.as_ref());
+    if shared.is_empty() {
+        return Some(f(&on.storage));
+    }
+    let mut all = on.storage.clone();
+    all.extend(shared);
+    Some(f(&all))
 }
 
 /// The tanks of the contraption `rider` carries, controller by controller.
@@ -680,20 +688,26 @@ pub(crate) fn set_cart_tanks(
     rider: EntityRef,
     tanks: &[crate::glue::contraptions::actors::CarriedTank],
 ) {
+    change_cart_held(host, rider, |dim, key| {
+        crate::glue::contraptions::actors::set_carried_tanks(dim, key, tanks);
+    });
+}
+
+/// [`with_cart_held`] in the level `rider` is known in; None when it is in none.
+fn change_cart_held(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+    f: impl FnOnce(usize, [i32; 3]),
+) -> Option<()> {
     let dim = CARTS.with_borrow(|c| {
         c.known
             .values()
             .find(|known| known.rider == Some(rider))
             .map(|known| known.dim)
     });
-    let Some(dimension) = dim.and_then(super::super::world::level_id) else {
-        return;
-    };
-    if let Some(mut lv) = ServerLevel::new(host, &dimension) {
-        with_cart_held(&mut lv, rider, |lv, key| {
-            crate::glue::contraptions::actors::set_carried_tanks(lv.dim, key, tanks);
-        });
-    }
+    let dimension = dim.and_then(super::super::world::level_id)?;
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    with_cart_held(&mut lv, rider, |lv, key| f(lv.dim, key))
 }
 
 /// The key the contraption of `rider` is lent under to this tick's logistics
@@ -722,12 +736,18 @@ pub(crate) fn cart_rider(dim: usize, key: [i32; 3]) -> Option<EntityRef> {
     })
 }
 
-/// The storage blocks' items of the contraption `rider` carries, kept on it.
+/// The items [`with_cart_storage`] gives of the contraption `rider` carries, kept on it.
 pub(crate) fn set_cart_storage(
     host: &mut dyn ServerHost,
     rider: EntityRef,
     storage: CarriedStorage,
 ) -> bool {
+    if storage.iter().any(|(_, s)| s.shares_held()) {
+        let kept = change_cart_held(host, rider, |dim, key| {
+            crate::glue::contraptions::actors::set_carried_storage(dim, key, storage);
+        });
+        return kept.is_some();
+    }
     let Some(mut on) = payload(host, rider) else {
         return false;
     };
@@ -2634,7 +2654,11 @@ fn contraption_of(
                 let internal = matches!(get(b, "Internal"), Some(Tag::Byte(1)));
                 Some((
                     [*p.first()?, *p.get(1)?, *p.get(2)?],
-                    Stored { slots, internal },
+                    Stored {
+                        slots,
+                        internal,
+                        ..Stored::default()
+                    },
                 ))
             })
             .collect(),
@@ -3678,7 +3702,8 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
                 refuels.push((cart.entity, cart.fuel, fuel));
             }
         }
-        if *before == on {
+        // A creative crate's coal leaves `on` as it was.
+        if *before == on && refuels.is_empty() {
             live.push(before);
             continue;
         }
@@ -3733,10 +3758,12 @@ fn refuel(host: &mut dyn ServerHost, refuels: &[(EntityRef, i32, i32)]) -> bool 
 /// `powerFurnaceCartWithFuelFromStorage` for `cart`: a furnace cart on a rail with fuel left is
 /// sent on at full speed (its motion made a unit vector; the rail holds it to its top speed).
 /// Below 5 ticks of fuel it burns a coal or charcoal from the storage of contraption `on`
-/// (`getFuelItems`: its storage blocks but vaults, `fuel_blacklist`), 3600 ticks more. The coal
-/// is taken from `on` and the cart's new fuel returned for the caller to set once `on` is saved:
-/// a cart refused its fuel must not have burnt the coal, nor a refused save give fuel for it.
+/// (`getFuelItems`: its storage blocks but vaults, `fuel_blacklist`, then its depots and creative
+/// crates), 3600 ticks more. The coal is taken from `on` and the cart's new fuel returned for the
+/// caller to set once `on` is saved: a cart refused its fuel must not have burnt the coal, nor a
+/// refused save give fuel for it.
 fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Option<i32> {
+    use crate::glue::contraptions::{actors, mounted_items};
     if cart.kind != "minecraft:furnace_minecart" {
         return None;
     }
@@ -3749,6 +3776,11 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
         return None;
     }
     let host = &*lv.host;
+    let fuel = cart.fuel.saturating_add(3600);
+    let burns = |host: &dyn Host, stack: &ItemStack| {
+        let id = stack.item().name(host);
+        id == "minecraft:coal" || id == "minecraft:charcoal"
+    };
     let vault = |o: [i32; 3]| {
         on.m.blocks.iter().any(|(b, s)| {
             *b == o
@@ -3757,42 +3789,40 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
                 })
         })
     };
-    let fuel = |id: &str| id == "minecraft:coal" || id == "minecraft:charcoal";
     let own = on
         .storage
         .iter()
         .enumerate()
         .filter(|(_, (o, s))| s.exposed() && !vault(*o))
         .find_map(|(block, (_, slots))| {
-            let slot = slots.iter().position(|slot| {
-                slot.as_ref()
-                    .is_some_and(|stack| fuel(&stack.item().name(host)))
-            })?;
+            let slot = slots
+                .iter()
+                .position(|slot| slot.as_ref().is_some_and(|s| burns(host, s)))?;
             Some((block, slot))
         });
     if let Some((block, slot)) = own {
         let slot = &mut on.storage[block].1[slot];
         *slot = slot.take().and_then(|stack| stack.shrink(1));
-    } else {
-        // An addon's coal is not saved with `on`: it is taken only if the cart takes the fuel.
-        use crate::glue::contraptions::mounted_items;
-        let handlers = mounted_items::saved(on.held.as_ref());
-        let _ = lv.host.transaction(|host, _| {
-            mounted_items::extract_one(host, &handlers, |host, stack| {
-                fuel(&stack.item().name(&*host))
-            })
-            .filter(|_| {
-                refuel(
-                    host,
-                    &[(cart.entity, cart.fuel, cart.fuel.saturating_add(3600))],
-                )
-            })
+        return Some(fuel);
+    }
+    let shared = actors::saved_shared(host, on.held.as_ref());
+    let mut stacks = shared.iter().flat_map(|(_, s)| s.iter().flatten());
+    if stacks.any(|s| burns(host, s)) {
+        let key = held_key(on.cart);
+        actors::storage_from_nbt(lv, key, on.held.as_ref());
+        let coal = actors::extract(&mut *lv.host, lv.dim, key, 1, false, burns);
+        on.held = actors::held_to_nbt(lv, key);
+        return coal.map(|_| fuel);
+    }
+    // An addon's coal is not saved with `on`: it is taken only if the cart takes the fuel.
+    let handlers = mounted_items::saved(on.held.as_ref());
+    let _ = lv.host.transaction(|host, _| {
+        mounted_items::extract_one(host, &handlers, |host, stack| burns(host, stack))
+            .filter(|_| refuel(host, &[(cart.entity, cart.fuel, fuel)]))
             .map(|_| ())
             .ok_or(())
-        });
-        return None;
-    }
-    Some(cart.fuel.saturating_add(3600))
+    });
+    None
 }
 
 fn can_add_motion(nc: &Cart, stalled: bool) -> bool {
@@ -6206,6 +6236,91 @@ mod tests {
                     };
                     assert_eq!(fuel_furnace(&mut lv, &lit, &mut on), None);
                     assert_eq!(on.storage[0].1[1].as_ref().map(ItemStack::count), Some(1));
+                    // A depot's coal burns too, once the storage blocks have none.
+                    on.held = Some(
+                        crate::glue::contraptions::actors::saved_depot_crate_and_tank(
+                            &*lv.host,
+                            &ItemStack::new(coal, 2).unwrap(),
+                        ),
+                    );
+                    for fuel in [Some(3600), Some(3600), Some(3600), None] {
+                        assert_eq!(fuel_furnace(&mut lv, &furnace, &mut on), fuel);
+                    }
+                    assert_eq!(on.storage[0].1[1], None);
+                });
+            },
+        );
+    }
+
+    /// A depot's coal first, then an addon's, which is taken only with the fuel set.
+    #[test]
+    fn a_furnace_cart_burns_a_depots_coal_before_an_addons() {
+        use crate::glue::contraptions::mounted_items::tests as chest;
+        chest::with_chest(
+            "glue::trains::carts::tests::a_furnace_cart_burns_a_depots_coal_before_an_addons",
+            |s| {
+                let nc = Cart {
+                    kind: "minecraft:furnace_minecart".to_owned(),
+                    ..cart(s, 0)
+                };
+                let (key, coal) = (held_key(nc.uuid), s.stack(COAL, 1));
+                chest::take_with_depot(s, key, &coal, false);
+                chest::fill([Some(s.stack(COAL, 3)), None]);
+                let mut on = OnCart {
+                    cart: nc.uuid,
+                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
+                    link: None,
+                    storage: Vec::new(),
+                    glue: Vec::new(),
+                    held: crate::glue::contraptions::actors::held_to_nbt(&s.level(), key),
+                    carried: Default::default(),
+                    stall: None,
+                };
+                for (cart_fuel, answer, left, fuel) in [
+                    (Some(0), Some(3600), 3, Some(0)),
+                    (None, None, 3, None),
+                    (Some(0), None, 2, Some(3600)),
+                ] {
+                    s.furnace_fuel = cart_fuel;
+                    assert_eq!(fuel_furnace(&mut s.level(), &nc, &mut on), answer);
+                    assert_eq!((chest::counts(1)[0], s.furnace_fuel), (left, fuel));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_creative_crates_coal_fuels_its_furnace_cart() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_creative_crates_coal_fuels_its_furnace_cart",
+            || {
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = Cart {
+                    kind: "minecraft:furnace_minecart".to_owned(),
+                    ..cart(&s, 0)
+                };
+                s.furnace_fuel = Some(0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], STONE);
+                let held = crate::glue::contraptions::actors::saved_crate(&s, COAL);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.unwrap();
+                    follow_cart(&nc);
+                    CARTS.with_borrow_mut(|c| {
+                        c.known.get_mut(&nc.uuid).unwrap().rider = Some(rider)
+                    });
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    on.held = Some(held);
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    s.place(ASSEMBLER_POS, AIR);
+                    let here = HashMap::from([(nc.uuid, nc.clone())]);
+                    // Nothing else of it changes by the later ticks.
+                    for n in 1..=3 {
+                        tick_mounted(&mut s.level(), &here);
+                        assert_eq!(s.fuelled, vec![(nc.entity, 3600); n]);
+                    }
                 });
             },
         );
@@ -6888,6 +7003,73 @@ mod tests {
                     assert_eq!(left, [Some(3), Some(1), Some(6)]);
                     let tanks = cart_tanks(&mut s, rider).unwrap();
                     assert_eq!(tanks[0].mounted().tank.amount, 300);
+                });
+            },
+        );
+    }
+
+    /// A depot's stack and a creative crate's supply on a cart, whose own storage they aren't
+    /// saved with, are reached all the same, lent or not.
+    #[test]
+    fn a_fixed_interface_reaches_a_carts_depot_and_creative_crate() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_fixed_interface_reaches_a_carts_depot_and_creative_crate",
+            || {
+                use crate::glue::contraptions::{actors, interface};
+                use crate::glue::trains::test_server::PORTABLE_STORAGE_INTERFACE;
+                use crate::platform::ItemResource;
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], STONE);
+                let pos = [9, 64, 9];
+                s.place(pos, PORTABLE_STORAGE_INTERFACE);
+                let five = s.stack("minecraft:diamond", 5);
+                let saved = actors::saved_depot_crate_and_tank(&s, &five);
+                let [diamond, stone] =
+                    [five, s.stack("minecraft:stone", 1)].map(|stack| ItemResource::of(&stack));
+                let key = held_key(nc.uuid);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    let barrel: actors::Stored = vec![None].into();
+                    on.storage = vec![([0, 2, 0], barrel)];
+                    on.held = Some(saved);
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    let mut connected = create_engine::psi::Stationary::default();
+                    connected.start_transferring_to(key, 1.0);
+                    with_world(|w| w.dims[0].psis.insert(pos, connected));
+                    let level = s.level().level;
+                    let mut left = 5;
+                    for lent in [false, true] {
+                        if lent {
+                            let on = payload(&mut s, rider).unwrap();
+                            lend_to_interfaces(&mut s.level(), &[on]);
+                        }
+                        let at = interface::At { level, dim: 0, pos };
+                        let x = at.connected(&s, Block::PortableStorageInterface).unwrap();
+                        for keep in [false, true] {
+                            let _ = s.transaction(|host, tx| {
+                                // The barrel's slot, the depot's, the crate's two.
+                                assert_eq!(x.extract(host, tx, 1, &diamond, 3).unwrap(), 3);
+                                assert_eq!(x.insert(host, tx, 1, &diamond, 1).unwrap(), 1);
+                                assert_eq!(x.extract(host, tx, 2, &stone, 64).unwrap(), 64);
+                                assert_eq!(x.insert(host, tx, 3, &diamond, 9).unwrap(), 9);
+                                if keep { Ok(()) } else { Err(()) }
+                            });
+                            left -= 2 * u32::from(keep);
+                            let items = interface::items(level, 0, pos);
+                            let now = [0, 1, 2, 3].map(|i| items.amount(&mut s, i));
+                            assert_eq!(now, [0, left, 64, 0], "lent {lent}, kept {keep}");
+                        }
+                        if lent {
+                            Carts.write_entities(&mut s.level());
+                        }
+                        let on = payload(&mut s, rider).unwrap();
+                        assert_eq!(on.storage.len(), 1, "the barrel's alone");
+                    }
                 });
             },
         );

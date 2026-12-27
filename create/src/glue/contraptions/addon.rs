@@ -25,6 +25,7 @@ pub(crate) struct Entry {
     pub always_on: bool,
     /// Its items stay the addon's own while it rides ([`super::mounted_items`]).
     pub items: Option<MountedItemsFn>,
+    pub no_fallback: bool,
 }
 
 /// How a block draws itself on a moving structure, and whether its block entity's renderer does too.
@@ -484,6 +485,7 @@ mod tests {
             let own = actors::Stored {
                 slots: own,
                 internal: true,
+                ..Default::default()
             };
             let chest = vec![diamonds(&s, 5), None].into();
             with_test_world(world, || {
@@ -548,6 +550,7 @@ mod tests {
             let own = actors::Stored {
                 slots: own,
                 internal: true,
+                ..Default::default()
             };
             let state = s.state(THROWER);
             with_test_world(world, || {

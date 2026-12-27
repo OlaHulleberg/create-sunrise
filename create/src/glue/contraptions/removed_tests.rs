@@ -323,6 +323,7 @@ fn hold(s: &TestServer, key: [i32; 3], n: usize) {
     let stored = Stored {
         slots,
         internal: false,
+        ..Stored::default()
     };
     actors::set_carried_storage(0, key, vec![([0, 1, 0], stored)]);
 }
@@ -679,7 +680,14 @@ fn hold_at(s: &TestServer, key: [i32; 3], offsets: &[[i32; 3]], n: usize) {
     let full = |o: &[i32; 3]| {
         let slots = ITEMS[..n].iter().map(|i| Some(s.stack_of(i, 1))).collect();
         let internal = false;
-        (*o, Stored { slots, internal })
+        (
+            *o,
+            Stored {
+                slots,
+                internal,
+                ..Stored::default()
+            },
+        )
     };
     actors::set_carried_storage(0, key, offsets.iter().map(full).collect());
 }

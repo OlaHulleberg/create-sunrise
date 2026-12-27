@@ -94,12 +94,23 @@ fn locate(storage: &Mounted, mut index: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// A slot of the shared inventory: what it holds, and whether it takes items
-/// (a carried toolbox's don't).
-fn slot(storage: &Mounted, index: usize) -> Option<(Option<ItemStack>, bool)> {
+/// A slot of the shared inventory.
+struct Slot {
+    held: Option<ItemStack>,
+    /// Whether it takes items (a carried toolbox's don't).
+    takes: bool,
+    /// A creative crate's (`CreativeCrateMountedStorage`): no move changes it.
+    endless: bool,
+}
+
+fn slot(storage: &Mounted, index: usize) -> Option<Slot> {
     let (b, s) = locate(storage, index)?;
     let stored = &storage[b].1;
-    Some((stored[s].clone(), actors::takes_any(stored)))
+    Some(Slot {
+        held: stored[s].clone(),
+        takes: actors::takes_any(stored),
+        endless: stored.endless(),
+    })
 }
 
 fn max_stack(host: &dyn Host, stack: &ItemStack) -> u32 {
@@ -163,7 +174,7 @@ impl Shared {
         None
     }
 
-    fn slot(self, host: &mut dyn ServerHost, index: usize) -> Option<(Option<ItemStack>, bool)> {
+    fn slot(self, host: &mut dyn ServerHost, index: usize) -> Option<Slot> {
         carried::with_items(host, self.source, |s| slot(s, index)).flatten()
     }
 
@@ -176,13 +187,21 @@ impl Shared {
         resource: &ItemResource,
         amount: u32,
     ) -> Moved {
-        let Some((held, true)) = self.slot(host, index) else {
+        let Some(Slot {
+            held,
+            takes: true,
+            endless,
+        }) = self.slot(host, index)
+        else {
             if let Some((handler, index)) = self.shared(host, index) {
                 let n = handler.insert_at(host, tx, index, resource, amount)?;
                 return self.transferred(host, tx, n);
             }
             return Ok(0);
         };
+        if endless {
+            return self.transferred(host, tx, amount);
+        }
         if held
             .as_ref()
             .is_some_and(|h| !h.is_stackable_with(resource.as_stack()))
@@ -212,7 +231,12 @@ impl Shared {
         resource: &ItemResource,
         amount: u32,
     ) -> Moved {
-        let Some((Some(held), _)) = self.slot(host, index) else {
+        let Some(Slot {
+            held: Some(held),
+            endless,
+            ..
+        }) = self.slot(host, index)
+        else {
             if let Some((handler, index)) = self.shared(host, index) {
                 let n = handler.extract_at(host, tx, index, resource, amount)?;
                 return self.transferred(host, tx, n);
@@ -222,6 +246,9 @@ impl Shared {
         let n = amount.min(held.count());
         if n == 0 || !resource.matches(&held) {
             return Ok(0);
+        }
+        if endless {
+            return self.transferred(host, tx, n);
         }
         let max = max_stack(&*host, &held);
         let wrote = carried::change_items(host, tx, self.source, |storage| {
@@ -263,8 +290,7 @@ impl Shared {
             if !t.reached(self.kind) {
                 return 0;
             }
-            let view = t.mounted();
-            if view.tank.amount >= view.capacity || view.tank.fluid.is_some_and(|f| f != fluid) {
+            if !t.mounted().takes(fluid) {
                 return 0;
             }
             if !super::mounted_fluids::accepts_tank(host, t, fluid) {
@@ -301,7 +327,7 @@ impl InterfaceItems {
         self.0.connected(host, Block::PortableStorageInterface)
     }
 
-    fn slot(&self, host: &mut dyn ServerHost, index: usize) -> Option<(Option<ItemStack>, bool)> {
+    fn slot(&self, host: &mut dyn ServerHost, index: usize) -> Option<Slot> {
         self.shared(&*host)?.slot(host, index)
     }
 
@@ -320,14 +346,14 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
         self.shared(&*host).map_or(0, |s| s.slots(host))
     }
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
-        if let Some((held, _)) = self.slot(host, index) {
+        if let Some(Slot { held, .. }) = self.slot(host, index) {
             return held.as_ref().map(ItemResource::of);
         }
         let (handler, index) = self.addon(host, index)?;
         handler.resource(host, index)
     }
     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        if let Some((held, _)) = self.slot(host, index) {
+        if let Some(Slot { held, .. }) = self.slot(host, index) {
             return held.map_or(0, |s| s.count());
         }
         self.addon(host, index)
@@ -339,7 +365,7 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
         index: usize,
         resource: Option<&ItemResource>,
     ) -> u32 {
-        let Some((held, _)) = self.slot(host, index) else {
+        let Some(Slot { held, .. }) = self.slot(host, index) else {
             return self.addon(host, index).map_or(0, |(handler, index)| {
                 handler.capacity(host, index, resource)
             });
@@ -350,7 +376,7 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
             .map_or(64, |s| max_stack(&*host, s))
     }
     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &ItemResource) -> bool {
-        if let Some((_, takes)) = self.slot(host, index) {
+        if let Some(Slot { takes, .. }) = self.slot(host, index) {
             return takes;
         }
         self.addon(host, index)
@@ -542,6 +568,7 @@ mod tests {
                     let internal = Stored {
                         slots: vec![Some(five.clone())],
                         internal: true,
+                        ..Stored::default()
                     };
                     let before: Mounted = vec![
                         ([0, 0, 0], internal),
@@ -583,6 +610,52 @@ mod tests {
                             }
                         }
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_creative_crates_slots_never_change() {
+        isolated_assembly(
+            "glue::contraptions::interface::tests::a_creative_crates_slots_never_change",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(ITEMS, PORTABLE_STORAGE_INTERFACE);
+                with_test_world(world, || {
+                    let five = s.barrel([20, 64, 20], 5);
+                    let (r, coal) = (ItemResource::of(&five), s.stack("minecraft:coal", 1));
+                    let coal = ItemResource::of(&coal);
+                    let crate_of = Stored {
+                        slots: vec![r.to_stack(64), None],
+                        source: actors::RidesAs::Crate,
+                        ..Stored::default()
+                    };
+                    let before: Mounted = vec![([1, 0, 0], crate_of)];
+                    let (key, level) = ([3, 64, 3], s.level().level);
+                    actors::set_carried_storage(0, key, before.clone());
+                    connect(ITEMS, key);
+                    let a = items(level, 0, ITEMS);
+                    assert_eq!(a.size(&mut s), 2);
+                    assert!(a.is_valid(&mut s, 0, &coal) && a.is_valid(&mut s, 1, &coal));
+                    let at = At {
+                        level,
+                        dim: 0,
+                        pos: ITEMS,
+                    };
+                    let x = at.connected(&s, Block::PortableStorageInterface).unwrap();
+                    s.transaction(|host, tx| {
+                        for _ in 0..3 {
+                            assert_eq!(x.extract(host, tx, 0, &r, 64).unwrap(), 64);
+                        }
+                        assert_eq!(x.extract(host, tx, 1, &r, 1).unwrap(), 0);
+                        for slot in [0, 1] {
+                            assert_eq!(x.insert(host, tx, slot, &coal, 64).unwrap(), 64);
+                        }
+                        Ok::<(), ()>(())
+                    })
+                    .unwrap();
+                    assert_eq!(actors::carried_storage(0, key), Some(before));
                 });
             },
         );

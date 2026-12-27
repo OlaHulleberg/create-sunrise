@@ -35,6 +35,7 @@ use create_engine::deployer::Carrier;
 use create_engine::filter::Filter;
 use create_engine::glue::{self, Glue};
 use create_engine::kinetics::Dir;
+use create_engine::mounted::StorageSync;
 use create_engine::pos::{checked_add, saturating_sub};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -49,6 +50,21 @@ pub(crate) type Slots = Vec<Option<ItemStack>>;
 pub(crate) struct Stored {
     pub(crate) slots: Slots,
     pub(crate) internal: bool,
+    pub(crate) source: RidesAs,
+}
+
+/// Which mounted storage of Create's a block rides as, for one whose items are saved with its
+/// block entity's data and not as a storage block's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RidesAs {
+    /// A storage block, saved with its slots.
+    #[default]
+    Block,
+    /// `DepotMountedStorage`: the depot's one stack.
+    Depot,
+    /// `CreativeCrateMountedStorage`: what it supplies, without end, and an empty slot; it takes
+    /// anything and keeps nothing.
+    Crate,
 }
 
 impl Stored {
@@ -56,13 +72,23 @@ impl Stored {
     pub(crate) fn exposed(&self) -> bool {
         !self.internal
     }
+
+    /// Whether it is saved with the block data and not with the storage blocks.
+    pub(crate) fn shares_held(&self) -> bool {
+        self.source != RidesAs::Block
+    }
+
+    /// Whether it gives without end and keeps nothing it is given.
+    pub(crate) fn endless(&self) -> bool {
+        self.source == RidesAs::Crate
+    }
 }
 
 impl From<Slots> for Stored {
     fn from(slots: Slots) -> Stored {
         Stored {
             slots,
-            internal: false,
+            ..Stored::default()
         }
     }
 }
@@ -126,6 +152,9 @@ thread_local! {
     /// last sent, so a train's stand-ins in two levels each send a change once.
     static DIRTY: RefCell<HashMap<Home, u64>> = RefCell::new(HashMap::new());
     static DIRTY_SERIAL: Cell<u64> = const { Cell::new(0) };
+    /// Which of [`DIRTY`] the clients of each anchored contraption have been told
+    /// ([`show_changed`]).
+    static SHOWN: RefCell<HashMap<Home, StorageSync>> = RefCell::new(HashMap::new());
     /// The blocks of a gantry's or cart's structure while its actors tick
     /// ([`with_blocks_lent`]): it is out of the world's tables then.
     static LENT_BLOCKS: RefCell<HashMap<Home, Blocks>> = RefCell::new(HashMap::new());
@@ -218,6 +247,8 @@ pub(crate) enum CarriedTank {
         block: String,
         tank: create_engine::mounted_fluids::MountedTank,
     },
+    /// `CreativeFluidTankMountedStorage`: one block of a creative tank.
+    Creative(create_engine::mounted_fluids::MountedTank),
 }
 
 impl CarriedTank {
@@ -230,8 +261,9 @@ impl CarriedTank {
                 capacity: m.capacity(create_engine::tank::block_capacity(&config::rules())),
                 kind: create_engine::mounted_fluids::DEFAULT_KIND,
                 opaque: false,
+                endless: false,
             },
-            CarriedTank::Addon { tank, .. } => *tank,
+            CarriedTank::Addon { tank, .. } | CarriedTank::Creative(tank) => *tank,
         }
     }
 
@@ -244,7 +276,7 @@ impl CarriedTank {
     #[cfg(test)]
     pub(crate) fn block(&self) -> Option<&str> {
         match self {
-            CarriedTank::Create(_) => None,
+            CarriedTank::Create(_) | CarriedTank::Creative(_) => None,
             CarriedTank::Addon { block, .. } => Some(block),
         }
     }
@@ -265,7 +297,9 @@ impl CarriedTank {
                 let cap = m.capacity(create_engine::tank::block_capacity(&config::rules()));
                 m.tank.fill_amount(fluid, amount, cap)
             }
-            CarriedTank::Addon { tank, .. } => tank.fill(fluid, amount, accepts),
+            CarriedTank::Addon { tank, .. } | CarriedTank::Creative(tank) => {
+                tank.fill(fluid, amount, accepts)
+            }
         }
     }
 
@@ -274,6 +308,7 @@ impl CarriedTank {
         match self {
             CarriedTank::Create(m) => m.tank = to,
             CarriedTank::Addon { tank, .. } => tank.tank = to,
+            CarriedTank::Creative(_) => {}
         }
     }
 
@@ -286,7 +321,9 @@ impl CarriedTank {
                 }
                 m.tank.drain_amount(amount).map_or(0, |d| d.1)
             }
-            CarriedTank::Addon { tank, .. } => tank.drain(fluid, amount),
+            CarriedTank::Addon { tank, .. } | CarriedTank::Creative(tank) => {
+                tank.drain(fluid, amount)
+            }
         }
     }
 }
@@ -340,6 +377,7 @@ pub(super) fn forget() {
     ROLLERS_PLACED.with_borrow_mut(Vec::clear);
     HELD.with_borrow_mut(HashMap::clear);
     DIRTY.with_borrow_mut(HashMap::clear);
+    SHOWN.with_borrow_mut(HashMap::clear);
     LENT_BLOCKS.with_borrow_mut(HashMap::clear);
 }
 
@@ -383,6 +421,81 @@ pub(crate) fn vanilla_storage(
     })
 }
 
+/// `AllBlockTags.FALLBACK_MOUNTED_STORAGE_BLACKLIST`.
+const NO_FALLBACK: &str = "create:fallback_mounted_storage_blacklist";
+
+/// Whether another mod's block of state `state`, of no item storage of its own, may ride as storage all the
+/// same (`MountedItemStorageFallbackProvider`), if it has a [`plain_store`].
+fn may_fall_back(host: &dyn Host, state: crate::platform::BlockState) -> bool {
+    let name = state.block().name(host).to_string();
+    !name.starts_with("create:")
+        && !name.starts_with("minecraft:")
+        && states::aliased(state).is_none()
+        && !super::addon::entry(&name).no_fallback
+        && crate::glue::block_in_tag(host.tags(), state.block(), NO_FALLBACK) != Some(true)
+}
+
+/// The item storage type a click finds block `state` riding as: [`vanilla_storage`], or
+/// `FallbackMountedStorage`, a `SimpleMountedStorage`, which only what rides tells for sure.
+pub(crate) fn clicked_storage(
+    host: &dyn Host,
+    state: crate::platform::BlockState,
+) -> Option<create_engine::mounted_menu::Storage> {
+    vanilla_storage(host, state).or_else(|| {
+        let may = crate::glue::decor::has_block_entity(host, state) && may_fall_back(host, state);
+        may.then_some(create_engine::mounted_menu::Storage::Simple)
+    })
+}
+
+/// Whether the block at `pos` is a plain store of items: slots the game keeps for its block
+/// entity, all of them for any item, and nothing else behind its item handler. Create asks for a
+/// handler that is an `ItemStackHandler` and no class made from it
+/// (`FallbackMountedStorage.isValid`); which items a slot takes shows only by asking for one.
+fn plain_store(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityRef,
+) -> bool {
+    let slots = (0..STORAGE_SLOTS_MAX as u32)
+        .take_while(|&i| entity.item_slot(&*lv.host, i).is_ok())
+        .count();
+    let Some(items) = items_at(lv, pos).filter(|_| slots > 0) else {
+        return false;
+    };
+    let own = own_slots(&mut *lv.host, &*items, pos);
+    let Some(any) = crate::glue::processing::stacks::stack(&*lv.host, "minecraft:stone", 1) else {
+        return false;
+    };
+    let any = crate::platform::ItemResource::of(&any);
+    own.len() == slots
+        && items.size(&mut *lv.host) == slots
+        && own_container(&mut *lv.host, &*items, &own, pos)
+        && takes_in_each(&mut *lv.host, &*items, &own, &any)
+}
+
+/// Whether each of `slots`, emptied, takes one of `any`: put in for real, which alone asks the
+/// block's own rule (`BlockEntityPart::can_place_item`), and all of it taken back.
+fn takes_in_each(
+    host: &mut dyn ServerHost,
+    items: &dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
+    slots: &[usize],
+    any: &crate::platform::ItemResource,
+) -> bool {
+    let tried = host.transaction(|host, tx| {
+        let takes = slots.iter().all(|&i| {
+            if let Some(held) = items.resource(host, i) {
+                let count = items.amount(host, i);
+                if !matches!(items.extract_at(host, tx, i, &held, count), Ok(n) if n == count) {
+                    return false;
+                }
+            }
+            matches!(items.insert_at(host, tx, i, any, 1), Ok(1))
+        });
+        Err::<(), bool>(takes)
+    });
+    matches!(tried, Err(crate::platform::TransactionError::Aborted(true)))
+}
+
 /// The block entity slots of Create's storage blocks that ride as mounted storage
 /// (`ItemVaultMountedStorage`: each vault block's 20 stacks; `ToolboxMountedStorage`: a
 /// toolbox's compartments and filters), read and written straight in their block entity.
@@ -404,12 +517,161 @@ pub(crate) fn takes_any(stored: &Stored) -> bool {
 
 /// Lends a contraption's storage (each block's offset and slots) to its actors under `key`
 /// while they tick (a cart keeps its own: `lent_back` gives it back).
-pub(crate) fn lend_storage(dim: usize, key: [i32; 3], storage: Mounted) {
-    STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), storage));
+pub(crate) fn lend_storage(dim: usize, key: [i32; 3], mut storage: Mounted) {
+    STORAGE.with_borrow_mut(|m| {
+        let lent = m.entry(home(dim, key)).or_default();
+        lent.retain(|(_, s)| s.source != RidesAs::Block);
+        storage.append(lent);
+        *lent = storage;
+    });
+}
+
+/// A carried depot holding what `held` gives, or a creative crate, as storage.
+fn shared_store(
+    host: &dyn Host,
+    block: Block,
+    engine: Option<&Compound>,
+    held: impl FnOnce() -> Option<ItemStack>,
+) -> Option<Stored> {
+    let (slots, source) = match block {
+        Block::Depot => (vec![held()], RidesAs::Depot),
+        Block::CreativeCrate => {
+            let supply = engine.and_then(|e| crate::glue::decor::carried_supply(host, e));
+            (vec![supply, None], RidesAs::Crate)
+        }
+        _ => return None,
+    };
+    Some(Stored {
+        slots,
+        source,
+        ..Stored::default()
+    })
+}
+
+/// The depots and creative crates among what [`storage_to_nbt`] saved, as [`share_held`] shares
+/// them.
+pub(crate) fn saved_shared(host: &dyn Host, tag: Option<&Tag>) -> Mounted {
+    let Some(Tag::List(list)) = tag else {
+        return Vec::new();
+    };
+    let shared = list.iter().filter_map(|b| {
+        let Tag::Compound(b) = b else { return None };
+        let (Some(Tag::Compound(h)), Some(Tag::IntArray(p))) =
+            (b.get(&"held".into()), b.get(&"pos".into()))
+        else {
+            return None;
+        };
+        let Some(Tag::String(block)) = h.get(&"block".into()) else {
+            return None;
+        };
+        if h.contains_key(&ITEMS_OF.into()) {
+            return None;
+        }
+        let engine = match h.get(&"engine".into()) {
+            Some(Tag::Compound(engine)) => Some(engine),
+            _ => None,
+        };
+        let held = || match b.get(&"items".into()) {
+            Some(Tag::List(items)) => items.iter().find_map(|item| match item {
+                Tag::Compound(c) if c.get(&"Slot".into()) == Some(&Tag::Int(0)) => {
+                    ItemStack::from_nbt(host, c)
+                }
+                _ => None,
+            }),
+            _ => None,
+        };
+        let block = Block::from_name(&block.to_string_lossy())?;
+        let at = <[i32; 3]>::try_from(&p[..]).ok()?;
+        Some((at, shared_store(host, block, engine, held)?))
+    });
+    shared.collect()
+}
+
+/// The depots and creative crates among what [`HELD`] keeps of contraption `key` join its
+/// storage, a depot's stack out of its held slots, until [`settle`]. Called once their data is
+/// all in [`HELD`]: as it is taken, read or given back.
+fn share_held(host: &dyn Host, dim: usize, key: [i32; 3]) {
+    let shared: Mounted = HELD.with_borrow_mut(|m| {
+        let list = m.get_mut(&home(dim, key)).into_iter().flatten();
+        list.filter(|(_, d)| d.items_of.is_none())
+            .filter_map(|(o, d)| {
+                let engine = d.engine.as_ref();
+                let held = || d.slots.first_mut().and_then(Option::take);
+                Some((*o, shared_store(host, d.block?, engine, held)?))
+            })
+            .collect()
+    });
+    STORAGE.with_borrow_mut(|m| {
+        if let Some(list) = m.get_mut(&home(dim, key)) {
+            list.retain(|(_, s)| s.source == RidesAs::Block);
+        }
+        if !shared.is_empty() {
+            m.entry(home(dim, key)).or_default().extend(shared);
+        }
+    });
+}
+
+/// What [`share_held`] put into contraption `key`'s storage goes back to where it is saved and
+/// lands from: a depot's stack as it is now into its held slots, a creative crate's nowhere.
+fn settle(dim: usize, key: [i32; 3]) {
+    let home = home(dim, key);
+    let shared = STORAGE.with_borrow_mut(|m| {
+        let list = m.get_mut(&home)?;
+        let shared: Mounted = list
+            .extract_if(.., |(_, s)| s.source != RidesAs::Block)
+            .collect();
+        if list.is_empty() && !shared.is_empty() {
+            m.remove(&home);
+        }
+        Some(shared)
+    });
+    HELD.with_borrow_mut(|m| {
+        for (o, s) in shared.into_iter().flatten() {
+            if s.source != RidesAs::Depot {
+                continue;
+            }
+            let Some(stack) = s.slots.into_iter().next().flatten() else {
+                continue;
+            };
+            let list = m.entry(home).or_default();
+            let i = list.iter().position(|(at, _)| *at == o).unwrap_or_else(|| {
+                let block = Some(Block::Depot);
+                let depot = BlockData {
+                    block,
+                    ..BlockData::default()
+                };
+                list.push((o, depot));
+                list.len() - 1
+            });
+            let slots = &mut list[i].1.slots;
+            if slots.is_empty() {
+                slots.push(None);
+            }
+            slots[0] = Some(stack);
+        }
+    });
+}
+
+/// The held slots of `d` at offset `o` of a contraption with storage `stored`, a depot's stack
+/// among them.
+fn held_slots(stored: Option<&Mounted>, o: [i32; 3], d: &BlockData) -> Slots {
+    let mut slots = d.slots.clone();
+    let depot = stored
+        .into_iter()
+        .flatten()
+        .find(|(at, s)| *at == o && s.source == RidesAs::Depot);
+    if let Some(stack) = depot.and_then(|(_, s)| s.slots[0].clone()) {
+        if slots.is_empty() {
+            slots.push(None);
+        }
+        slots[0] = Some(stack);
+    }
+    slots
 }
 
 /// The storage lent under `key`, as the actors left it.
 pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Mounted {
+    settle(dim, key);
     STORAGE
         .with_borrow_mut(|m| m.remove(&home(dim, key)))
         .unwrap_or_default()
@@ -427,11 +689,25 @@ fn change_storage<R>(
     key: [i32; 3],
     f: impl FnOnce(&mut Mounted) -> (R, bool),
 ) -> Option<R> {
-    let (r, changed) = with_carried_storage(dim, key, f)?;
+    let (was, (r, changed)) = with_carried_storage(dim, key, |list| (depots(list), f(list)))?;
     if changed {
         contents_changed(dim, key);
+        depots_changed(dim, key, &was);
     }
     Some(r)
+}
+
+fn depots(storage: &Mounted) -> Mounted {
+    let depot = |s: &&([i32; 3], Stored)| s.1.source == RidesAs::Depot;
+    storage.iter().filter(depot).cloned().collect()
+}
+
+/// What contraption `key` shares changed from `was`: its clients see its depots' stacks
+/// (`DepotMountedStorage.isDirty`).
+pub(crate) fn depots_changed(dim: usize, key: [i32; 3], was: &Mounted) {
+    if with_carried_storage(dim, key, |list| depots(list) != depots(was)) == Some(true) {
+        mark_dirty(dim, key);
+    }
 }
 
 /// `f` on the storage blocks' items contraption `key` carries, if it carries any.
@@ -441,6 +717,11 @@ pub(crate) fn with_carried_storage<R>(
     f: impl FnOnce(&mut Mounted) -> R,
 ) -> Option<R> {
     STORAGE.with_borrow_mut(|m| m.get_mut(&home(dim, key)).map(f))
+}
+
+/// [`with_carried_storage`], of one that carries none so far too.
+fn with_carried_storage_or_new(dim: usize, key: [i32; 3], f: impl FnOnce(&mut Mounted)) {
+    STORAGE.with_borrow_mut(|m| f(m.entry(home(dim, key)).or_default()));
 }
 
 /// Contraption `key`'s storage blocks' items, written.
@@ -499,6 +780,7 @@ pub(crate) fn forget_carried(dim: usize, key: [i32; 3], gone: impl Fn([i32; 3]) 
 /// Everything still lent under `key` (its storage and its block data as a save keeps it), taken
 /// back; None when nothing was lent.
 pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted, Option<Tag>)> {
+    settle(lv.dim, key);
     let storage = STORAGE.with_borrow_mut(|m| m.remove(&home(lv.dim, key)));
     if storage.is_none() && !HELD.with_borrow(|m| m.contains_key(&home(lv.dim, key))) {
         return None;
@@ -515,7 +797,7 @@ enum StorageTarget {
 
 /// The storage block at `pos`, resolved once: one block name lookup, and one block entity lookup
 /// for a storage block only.
-fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
+fn storage_at(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
     let name = lv.block_name(pos)?;
     let state = lv.block_state(pos)?;
     if let Some(size) = slot_storage(&name, state) {
@@ -531,7 +813,14 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
     if entry.items.is_some() {
         return None;
     }
-    let kind = vanilla_storage(&*lv.host, state)?;
+    let Some(kind) = vanilla_storage(&*lv.host, state) else {
+        if !may_fall_back(&*lv.host, state) {
+            return None;
+        }
+        let entity = lv.host.block_entity(lv.level, pos)?;
+        let kind = create_engine::mounted_menu::Storage::Simple;
+        return plain_store(lv, pos, entity).then_some(StorageTarget::Container(pos, kind, true));
+    };
     let addon = entry.storage.is_some();
     if lv.host.block_entity(lv.level, pos).is_some() {
         return Some(StorageTarget::Container(pos, kind, addon));
@@ -540,7 +829,7 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
 }
 
 /// Whether `pos` holds a storage block a contraption carries.
-pub(crate) fn is_storage(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+pub(crate) fn is_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     storage_at(lv, pos).is_some()
 }
 
@@ -692,6 +981,7 @@ fn take_container(
     Ok(Stored {
         slots,
         internal: kind.internal(),
+        ..Stored::default()
     })
 }
 
@@ -1728,6 +2018,7 @@ pub(crate) fn carry_storage(
     }
     if !held.is_empty() {
         HELD.with_borrow_mut(|m| m.insert(home(dim, key), held));
+        share_held(&*lv.host, dim, key);
     }
     (taken_parts, failed)
 }
@@ -1738,6 +2029,7 @@ pub(crate) fn carry_storage(
 /// another mod's whole saved data under its type id.
 pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i32; 3], Compound> {
     let host = &*lv.host;
+    let stored = carried_storage(lv.dim, key);
     HELD.with_borrow(|m| {
         let Some(list) = m.get(&home(lv.dim, key)) else {
             return HashMap::new();
@@ -1745,7 +2037,10 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
         let mut shown = list
             .iter()
             .filter(|(_, d)| d.block.is_some() || d.data.is_some() || d.mounted.is_some())
-            .map(|(o, d)| (*o, shown_data(host, d)))
+            .map(|(o, d)| {
+                let slots = held_slots(stored.as_ref(), *o, d);
+                (*o, shown_data(host, d, &slots))
+            })
             .collect();
         crate::glue::logistics::names::cut_fluids(&mut shown);
         shown
@@ -1755,15 +2050,23 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
 /// One carried block entity's shown data: a Create block's own fields, its slots (`Items`) and
 /// what the engine kept for it (`Carried`); another's whole saved data and the type its renderer
 /// is found by (`id`).
-fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
-    let mut c = held_data(host, d);
+fn shown_data(
+    host: &dyn crate::platform::Host,
+    d: &BlockData,
+    slots: &[Option<ItemStack>],
+) -> Compound {
+    let mut c = held_data(host, d, slots);
     // Not `c` itself: another mod's or vanilla block has an `id` and `components` as an item has.
     c.for_each_mut(|_, tag| crate::glue::logistics::names::cut_items(tag));
     c
 }
 
 /// [`shown_data`] with its items whole.
-fn held_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
+fn held_data(
+    host: &dyn crate::platform::Host,
+    d: &BlockData,
+    slots: &[Option<ItemStack>],
+) -> Compound {
     if d.block.is_none() {
         let mut c = d.data.clone().unwrap_or_default();
         if let Some(kind) = &d.entity_kind {
@@ -1784,8 +2087,7 @@ fn held_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
     if let Some(tank) = &d.tank {
         c.extend(crate::glue::fluids::tank_data(Some(tank)));
     }
-    let items: Vec<Tag> = d
-        .slots
+    let items: Vec<Tag> = slots
         .iter()
         .enumerate()
         .filter_map(|(i, s)| {
@@ -1866,6 +2168,7 @@ pub(crate) fn carry_held(
 /// What [`carry_held`] left for `key`, out of [`HELD`] and as a save keeps it
 /// ([`storage_to_nbt`]), for the cart to keep; none when it holds nothing.
 pub(crate) fn held_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag> {
+    settle(lv.dim, key);
     let tag = storage_to_nbt(lv, key);
     HELD.with_borrow_mut(|m| m.remove(&home(lv.dim, key)));
     tag
@@ -1895,6 +2198,52 @@ pub(crate) fn saved_test_tank(t: create_engine::tank::Multi) -> Tag {
         ("items".into(), Tag::List(Vec::new())),
         ("held".into(), Tag::Compound(held)),
     ]))])
+}
+
+/// A depot, a creative crate of stone and a creative tank of lava as 0.2.11 saved them.
+#[cfg(test)]
+pub(crate) fn saved_depot_crate_and_tank(host: &dyn Host, on_depot: &ItemStack) -> Tag {
+    let mut lying = on_depot.to_nbt(host).unwrap();
+    lying.insert("Slot".into(), Tag::Int(0));
+    let mut codes = create_engine::tank::Codes::default();
+    let lava = codes.code(Some(create_engine::tank::Fluid::Lava));
+    let lava = Compound::from([("CreativeFluid".into(), Tag::Int(lava))]);
+    let Tag::List(crates) = saved_crate(host, "minecraft:stone") else {
+        unreachable!()
+    };
+    let mut all = vec![saved_block(
+        0,
+        "depot",
+        vec![Tag::Compound(lying)],
+        Compound::new(),
+    )];
+    all.extend(crates);
+    all.push(saved_block(2, "creative_fluid_tank", Vec::new(), lava));
+    Tag::List(all)
+}
+
+/// What [`storage_to_nbt`] saves of a creative crate of `item`.
+#[cfg(test)]
+pub(crate) fn saved_crate(host: &dyn Host, item: &str) -> Tag {
+    use crate::glue::items::filters;
+    let supply = filters::filter_named(host, item).unwrap();
+    let supply = filters::filter_to_nbt(host, &supply).unwrap();
+    let engine = Compound::from([("CrateSupply".into(), supply)]);
+    Tag::List(vec![saved_block(1, "creative_crate", Vec::new(), engine)])
+}
+
+#[cfg(test)]
+fn saved_block(x: i32, name: &str, items: Vec<Tag>, engine: Compound) -> Tag {
+    let held = Compound::from([
+        ("block".into(), Tag::String(name.into())),
+        ("engine".into(), Tag::Compound(engine)),
+    ]);
+    Tag::Compound(Compound::from([
+        ("pos".into(), Tag::IntArray(vec![x, 1, 0])),
+        ("size".into(), Tag::Int(9)),
+        ("items".into(), Tag::List(items)),
+        ("held".into(), Tag::Compound(held)),
+    ]))
 }
 
 #[cfg(test)]
@@ -2128,8 +2477,12 @@ fn take_block_data(
     {
         out.items_of = Some(state.block().name(&*lv.host).to_string());
     }
-    // Its rest is read anew where it lands, so it goes along even with nothing saved.
-    if block == Some(Block::RopePulley) {
+    // A pulley's rest is read anew where it lands, and the others are storage with nothing in
+    // them too, so they go along even with nothing saved.
+    if matches!(
+        block,
+        Some(Block::RopePulley | Block::Depot | Block::CreativeCrate | Block::CreativeFluidTank)
+    ) {
         out.own.get_or_insert_default();
     }
     (!out.is_empty()).then_some(out)
@@ -2611,7 +2964,7 @@ trait StorageRelease<T> {
     /// A storage block found in the world, resolved once.
     type Target;
     /// The storage block at `p` a contraption carries.
-    fn storage_target(&self, p: [i32; 3]) -> Option<Self::Target>;
+    fn storage_target(&mut self, p: [i32; 3]) -> Option<Self::Target>;
     /// Writes `stored` into the storage block `target`; the stacks it refused.
     fn restore_storage(&mut self, target: Self::Target, stored: Vec<Option<T>>) -> Vec<T>;
     /// Drops `stack` at `p`.
@@ -2624,8 +2977,8 @@ struct ServerStorage<'a, 'b>(&'a mut ServerLevel<'b>);
 impl StorageRelease<ItemStack> for ServerStorage<'_, '_> {
     type Target = StorageTarget;
 
-    fn storage_target(&self, p: [i32; 3]) -> Option<StorageTarget> {
-        storage_at(&*self.0, p)
+    fn storage_target(&mut self, p: [i32; 3]) -> Option<StorageTarget> {
+        storage_at(&mut *self.0, p)
     }
 
     fn restore_storage(&mut self, target: StorageTarget, stored: Slots) -> Vec<ItemStack> {
@@ -2645,6 +2998,7 @@ pub(crate) fn release_storage(
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
 ) {
+    settle(lv.dim, key);
     release_held(lv, key, &place, &placed);
     let stored = STORAGE
         .with_borrow_mut(|m| m.remove(&home(lv.dim, key)))
@@ -2807,6 +3161,7 @@ pub(crate) fn return_refused_cargo(
         return;
     }
     let dim = lv.dim;
+    settle(dim, key);
     with_world(|w| {
         for &p in refused {
             w.cancel_belt_quiet(dim, p);
@@ -2895,6 +3250,7 @@ pub(crate) fn return_refused_cargo(
             STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), list));
         }
     }
+    share_held(&*lv.host, dim, key);
 }
 
 /// Each storage block's items `o` back at `place(o)`: a fresh storage block written there
@@ -3004,6 +3360,30 @@ pub(crate) fn dirty_serial(dim: usize, key: [i32; 3]) -> u64 {
     DIRTY.with_borrow(|m| m.get(&home(dim, key)).copied().unwrap_or(0))
 }
 
+/// The clients of an anchored contraption are told what its tanks and depots hold as that changes
+/// (`MountedStorageManager.tick`); a cart's or carriage's entity tells its own.
+pub(super) fn show_changed(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let anchored = |(d, key): &Home| *d == Some(dim) && !crate::glue::trains::is_cart_key(*key);
+    let rides = |home: &Home| HELD.with_borrow(|m| m.contains_key(home));
+    let changed: Vec<Home> = DIRTY.with_borrow_mut(|m| {
+        m.retain(|home, _| !anchored(home) || rides(home));
+        m.keys().copied().filter(anchored).collect()
+    });
+    SHOWN.with_borrow_mut(|m| m.retain(|home, _| home.0 != Some(dim) || changed.contains(home)));
+    for home in changed {
+        let key = home.1;
+        let send = SHOWN.with_borrow_mut(|m| {
+            let sync = m.entry(home).or_insert_with(|| StorageSync::given(0));
+            sync.tick(|| dirty_serial(dim, key))
+        });
+        if send {
+            let at = gantry_shaft(dim, key).unwrap_or(key);
+            super::draw::reshow_entities(lv, Anchor { at, key });
+        }
+    }
+}
+
 /// The structure keyed at `key` carries a block with `data`.
 #[cfg(test)]
 pub(crate) fn set_carried_data(key: [i32; 3], data: Tag) {
@@ -3056,6 +3436,7 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
     let mut blocks: Vec<Tag> = STORAGE.with_borrow(|m| {
         m.get(&home(dim, key)).map_or_else(Vec::new, |list| {
             list.iter()
+                .filter(|(_, stored)| stored.source == RidesAs::Block)
                 .map(|(o, stored)| {
                     let mut c = slots_nbt(o, stored);
                     if stored.internal {
@@ -3066,10 +3447,11 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
                 .collect()
         })
     });
+    let stored = carried_storage(dim, key);
     // Other block entities' data: marked `held`, with a deployer's and a tank's state.
     HELD.with_borrow(|m| {
         for (o, d) in m.get(&home(dim, key)).into_iter().flatten() {
-            let mut c = slots_nbt(o, &d.slots);
+            let mut c = slots_nbt(o, &held_slots(stored.as_ref(), *o, d));
             let mut held = Compound::new();
             if let Some(data) = &d.data {
                 held.insert("data".into(), Tag::Compound(data.clone()));
@@ -3177,6 +3559,17 @@ pub(crate) fn held_tanks(tag: Option<&Tag>) -> Vec<create_engine::tank::Multi> {
         .collect()
 }
 
+/// The endless tank of a carried creative tank block.
+fn creative_tank(block: Option<Block>, engine: Option<&Compound>) -> Option<CarriedTank> {
+    (block == Some(Block::CreativeFluidTank)).then(|| {
+        let fluid = engine.and_then(crate::glue::fluids::carried_creative);
+        CarriedTank::Creative(create_engine::mounted_fluids::MountedTank::endless(
+            create_engine::tank::block_capacity(&crate::glue::config::rules()),
+            fluid,
+        ))
+    })
+}
+
 /// Every tank among what [`storage_to_nbt`] saved: Create's multiblock tanks and
 /// registered addon tanks, in save order.
 pub(crate) fn held_carried_tanks(tag: Option<&Tag>) -> Vec<CarriedTank> {
@@ -3192,6 +3585,15 @@ pub(crate) fn held_carried_tanks(tag: Option<&Tag>) -> Vec<CarriedTank> {
         if let Some(multi) = tank_from_nbt(h) {
             out.push(CarriedTank::Create(multi));
         }
+        let engine = match h.get(&"engine".into()) {
+            Some(Tag::Compound(engine)) => Some(engine),
+            _ => None,
+        };
+        let block = match h.get(&"block".into()) {
+            Some(Tag::String(b)) => Block::from_name(&b.to_string_lossy()),
+            _ => None,
+        };
+        out.extend(creative_tank(block, engine));
         if let Some(mounted) = super::mounted_fluids::mounted_from_nbt(h) {
             for tank in mounted.tanks {
                 out.push(CarriedTank::Addon {
@@ -3286,7 +3688,12 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         }
         let Some(Tag::Compound(h)) = b.get(&"held".into()) else {
             let internal = matches!(b.get(&"internal".into()), Some(Tag::Byte(1)));
-            stored.push(([x, y, z], Stored { slots, internal }));
+            let own = Stored {
+                slots,
+                internal,
+                ..Stored::default()
+            };
+            stored.push(([x, y, z], own));
             continue;
         };
         let mut d = BlockData {
@@ -3348,6 +3755,7 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
     }
     if !held.is_empty() {
         HELD.with_borrow_mut(|m| m.insert(home(lv.dim, key), held));
+        share_held(&*lv.host, lv.dim, key);
     }
 }
 
@@ -3779,10 +4187,10 @@ fn store_shared(
     let limit = slot_limit(lv, &stack);
     let count = stack.count();
     let left = change_storage(lv.dim, key, |list| {
-        let mut slots: Vec<&mut Option<ItemStack>> = list
+        let mut slots: Vec<Slot<'_>> = list
             .iter_mut()
             .filter(|(o, s)| takes_any(s) && in_reach(*o))
-            .flat_map(|(_, s)| s.iter_mut())
+            .flat_map(|(_, s)| slots_to_fill(s))
             .collect();
         let left = fill_slots(&mut slots, &stack, limit, how);
         (left, left != count)
@@ -3791,13 +4199,16 @@ fn store_shared(
     crate::glue::logistics::items::with_count(&stack, left)
 }
 
+/// A slot to fill, and whether it is a creative crate's, which takes anything and keeps none.
+type Slot<'a> = (bool, &'a mut Option<ItemStack>);
+
+fn slots_to_fill(stored: &mut Stored) -> impl Iterator<Item = Slot<'_>> {
+    let endless = stored.endless();
+    stored.slots.iter_mut().map(move |s| (endless, s))
+}
+
 /// Puts `stack` into `slots`, at most `limit` in each: how many are left.
-fn fill_slots(
-    slots: &mut [&mut Option<ItemStack>],
-    stack: &ItemStack,
-    limit: u32,
-    how: Fill,
-) -> u32 {
+fn fill_slots(slots: &mut [Slot<'_>], stack: &ItemStack, limit: u32, how: Fill) -> u32 {
     let mut left = stack.count();
     let passes: &[Option<bool>] = match how {
         Fill::Along => &[None],
@@ -3806,11 +4217,18 @@ fn fill_slots(
         Fill::Onto => &[Some(true)],
     };
     for pass in passes {
-        for slot in slots.iter_mut() {
+        for (endless, slot) in slots.iter_mut() {
             if left == 0 {
                 return 0;
             }
             if pass.is_some_and(|filled| filled != slot.is_some()) {
+                continue;
+            }
+            if *endless {
+                // `CreativeCrateMountedStorage.insertItem`; stacked, only onto its own kind.
+                if pass.is_none() || slot.as_ref().is_none_or(|s| same_stack(s, stack)) {
+                    return 0;
+                }
                 continue;
             }
             match slot.as_mut() {
@@ -3847,7 +4265,7 @@ pub(super) fn store_own(
         let Some((_, s)) = list.iter_mut().find(|(o, _)| *o == local) else {
             return (count, false);
         };
-        let mut slots: Vec<_> = s.iter_mut().collect();
+        let mut slots: Vec<_> = slots_to_fill(s).collect();
         let left = fill_slots(&mut slots, &stack, limit, Fill::Along);
         (left, left != count)
     })
@@ -3876,9 +4294,14 @@ pub(super) fn set_own_slot(
 ) -> bool {
     change_storage(dim, key, |list| {
         let own = list.iter_mut().find(|(o, _)| *o == local);
-        let Some(held) = own.and_then(|(_, s)| s.get_mut(slot)) else {
+        let Some((_, own)) = own.filter(|(_, s)| slot < s.len()) else {
             return (false, false);
         };
+        // `CreativeCrateMountedStorage.setStackInSlot`.
+        if own.endless() {
+            return (true, false);
+        }
+        let held = &mut own[slot];
         let changed = *held != stack;
         *held = stack;
         (true, changed)
@@ -3916,7 +4339,7 @@ pub(super) fn reached_stacks(
 /// `ItemHelper.extract(getAllItems(), test, mode, amount, false)`: up to `amount` of the first
 /// item `test` passes out of the slots contraption `key` shares, or with `exact` exactly that
 /// many of one item or nothing. Those an addon keeps come after its own.
-pub(super) fn extract(
+pub(crate) fn extract(
     host: &mut dyn ServerHost,
     dim: usize,
     key: [i32; 3],
@@ -4737,8 +5160,12 @@ pub(crate) fn api_block_data(
     host: &dyn Host,
     query: &crate::api::contraptions::MovementContext,
 ) -> Option<Compound> {
+    let stored = carried_storage(query.dim, query.key);
     with_held(query.dim, query.key, query.local, |d| {
-        (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d))
+        (d.block.is_some() || d.data.is_some()).then(|| {
+            let slots = held_slots(stored.as_ref(), query.local, d);
+            held_data(host, d, &slots)
+        })
     })
     .flatten()
 }
@@ -5236,6 +5663,7 @@ fn carried_tanks_at(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], CarriedTank)> {
             if let Some(multi) = d.tank {
                 out.push((*o, CarriedTank::Create(multi)));
             }
+            out.extend(creative_tank(d.block, d.engine.as_ref()).map(|t| (*o, t)));
             if let Some(mounted) = &d.mounted {
                 for tank in &mounted.tanks {
                     let block = mounted.block.clone();
@@ -5261,6 +5689,7 @@ pub(crate) fn set_carried_tanks(dim: usize, key: [i32; 3], to: &[CarriedTank]) {
                 }
                 i += 1;
             }
+            i += usize::from(d.block == Some(Block::CreativeFluidTank));
             if let Some(mounted) = &mut d.mounted {
                 for tank in &mut mounted.tanks {
                     if let Some(CarriedTank::Addon { tank: now, .. }) = to.get(i) {
@@ -6668,8 +7097,10 @@ pub(crate) fn api_clicked_data(
     query: &crate::api::contraptions::MovingInteraction,
 ) -> Option<Compound> {
     let read = |host: &dyn Host, key| {
+        let stored = carried_storage(query.dim, key);
         with_held(query.dim, key, query.local, |d| {
-            (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d))
+            let slots = held_slots(stored.as_ref(), query.local, d);
+            (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d, &slots))
         })
         .flatten()
     };
@@ -6843,36 +7274,25 @@ fn click_depot(
     let held = crate::glue::items::held(&*lv.host, player, hand);
     let swapped = with_clicked_held(lv, clicked, |lv, key| {
         let dim = lv.dim;
-        let on_depot = with_held(dim, key, local, |data| {
-            data.slots.first().cloned().flatten()
-        })
-        .flatten();
+        // One an older version saved empty isn't among the storage yet.
+        with_carried_storage_or_new(dim, key, |list| {
+            if !list.iter().any(|(o, _)| *o == local) {
+                let depot = Stored {
+                    slots: vec![None],
+                    source: RidesAs::Depot,
+                    ..Stored::default()
+                };
+                list.push((local, depot));
+            }
+        });
+        let on_depot = own_items(dim, key, local).and_then(|s| s.into_iter().next().flatten());
         if !create_engine::moving_use::depot_swaps(on_depot.is_none(), held.is_none()) {
             return false;
         }
         if !crate::glue::items::set_held(&mut *lv.host, player, hand, on_depot) {
             return false;
         }
-        let put = held.clone();
-        let kept = with_held(dim, key, local, |data| {
-            if data.slots.is_empty() {
-                data.slots.push(None);
-            }
-            data.slots[0] = put.clone();
-        });
-        if kept.is_none() {
-            HELD.with_borrow_mut(|m| {
-                m.entry(home(dim, key)).or_default().push((
-                    local,
-                    BlockData {
-                        slots: vec![put],
-                        block: Some(Block::Depot),
-                        ..BlockData::default()
-                    },
-                ));
-            });
-        }
-        true
+        set_own_slot(dim, key, local, 0, held.clone())
     })
     .unwrap_or(false);
     if swapped && let Some((holder, carried, place)) = take_carried(lv, clicked.key(), Some(local))
@@ -7401,7 +7821,7 @@ mod tests {
                     for (vault, tank, kinds) in &groups {
                         assert!(
                             matches!(
-                                storage_at(&server.level(), *vault),
+                                storage_at(&mut server.level(), *vault),
                                 Some(StorageTarget::Slots(_, _))
                             ),
                             "vault rides as mounted storage"
@@ -7416,7 +7836,7 @@ mod tests {
                             server.set_entity_kind(*pos, wrong);
                         }
                         assert!(
-                            storage_at(&server.level(), *vault).is_none(),
+                            storage_at(&mut server.level(), *vault).is_none(),
                             "vault with another type does not ride"
                         );
                         let mut taken = TakenParts::new();
@@ -7655,7 +8075,7 @@ mod tests {
     impl StorageRelease<Stack> for Fake {
         type Target = [i32; 3];
 
-        fn storage_target(&self, p: [i32; 3]) -> Option<Self::Target> {
+        fn storage_target(&mut self, p: [i32; 3]) -> Option<Self::Target> {
             self.storage_lookups.set(self.storage_lookups.get() + 1);
             self.storage.then_some(p)
         }
@@ -7847,7 +8267,7 @@ mod tests {
             entity_kind: Some("minecraft:sign".into()),
             ..BlockData::default()
         };
-        let shown = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        let shown = shown_data(&crate::platform::testing::FakeHost::new(), &d, &d.slots);
         assert_eq!(
             shown.get(&"id".into()),
             Some(&Tag::String("minecraft:sign".into()))
@@ -7915,7 +8335,7 @@ mod tests {
                 own: Some(Compound::from([(own.0.into(), own.1)])),
                 ..BlockData::default()
             };
-            let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+            let data = shown_data(&crate::platform::testing::FakeHost::new(), &d, &d.slots);
             assert_eq!(
                 data.get(&key.into()),
                 Some(&Tag::String(shown.into())),
@@ -7926,13 +8346,13 @@ mod tests {
             block: Some(Block::CreativeCrate),
             ..BlockData::default()
         };
-        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d, &d.slots);
         assert_eq!(data.get(&key.into()), Some(&Tag::String("".into())));
         let d = BlockData::<crate::platform::ItemStack> {
             block: Some(Block::Depot),
             ..BlockData::default()
         };
-        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d, &d.slots);
         assert_eq!(data.get(&key.into()), None);
     }
 
@@ -7956,7 +8376,10 @@ mod tests {
             ..BlockData::default()
         };
         let host = crate::platform::testing::FakeHost::new();
-        let shown = [shown_data(&host, &held), shown_data(&host, &shelf)];
+        let shown = [
+            shown_data(&host, &held, &held.slots),
+            shown_data(&host, &shelf, &shelf.slots),
+        ];
         assert!(shown[1].contains_key(&"components".into()));
         for (c, key) in [(&shown[0], "Own"), (&shown[1], "Items")] {
             let Some(Tag::List(l)) = c.get(&key.into()) else {
@@ -7988,7 +8411,7 @@ mod tests {
             };
             let host = crate::platform::testing::FakeHost::new();
             let Some(Tag::Compound(shown)) =
-                shown_data(&host, &spout).remove(&SHOWN_CARRIED.into())
+                shown_data(&host, &spout, &spout.slots).remove(&SHOWN_CARRIED.into())
             else {
                 panic!("what the engine kept");
             };
@@ -9087,6 +9510,258 @@ mod tests {
     }
 
     #[test]
+    fn clients_of_an_anchored_structure_see_a_depot_emptied() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::clients_of_an_anchored_structure_see_a_depot_emptied",
+            || {
+                let (mut s, world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let (key, depot) = ([5, 64, 5], [0, 1, 0]);
+                let diamonds = s.stack("minecraft:diamond", 3);
+                let saved = saved_depot_crate_and_tank(&s, &diamonds);
+                with_test_world(world, || {
+                    storage_from_nbt(&s.level(), key, Some(&saved));
+                    s.place(key, "create:mechanical_bearing[facing=up]");
+                    s.set_entity_kind(key, crate::glue::kinetics::kind().unwrap());
+                    let told = Compound::from([("Blocks".into(), Tag::IntArray(depot.to_vec()))]);
+                    let data = [(super::super::draw::KEY.into(), Tag::Compound(told))];
+                    s.set_entity_data(key, Compound::from(data));
+                    let drawn = |s: &TestServer| {
+                        let told = s.entity_data[&key].get(&super::super::draw::KEY.into());
+                        let Some(Tag::Compound(told)) = told else {
+                            panic!()
+                        };
+                        match told.get(&"Entities".into()) {
+                            Some(Tag::List(l)) => match &l[0] {
+                                Tag::Compound(c) => Some(c.contains_key(&"Items".into())),
+                                _ => panic!(),
+                            },
+                            _ => None,
+                        }
+                    };
+                    let take = |s: &mut TestServer, n| {
+                        let diamond = |host: &dyn Host, s: &ItemStack| {
+                            *s.item().name(host) == *"minecraft:diamond"
+                        };
+                        assert!(extract(s, 0, key, n, true, diamond).is_some());
+                    };
+                    show_changed(&mut s.level());
+                    assert_eq!(drawn(&s), None, "nothing changed");
+                    let barrel = (
+                        ([0, 2, 0]),
+                        vec![Some(s.stack("minecraft:stone", 5))].into(),
+                    );
+                    with_carried_storage(0, key, |list| list.push(barrel));
+                    let stone = |_: &dyn Host, st: &ItemStack| *st != diamonds && st.count() == 5;
+                    assert!(extract(&mut s, 0, key, 1, true, stone).is_some());
+                    show_changed(&mut s.level());
+                    assert_eq!(drawn(&s), None, "only a barrel changed");
+                    take(&mut s, 2);
+                    show_changed(&mut s.level());
+                    assert_eq!(drawn(&s), Some(true));
+                    take(&mut s, 1);
+                    show_changed(&mut s.level());
+                    assert_eq!(drawn(&s), Some(true), "`syncCooldown`");
+                    for _ in 0..9 {
+                        show_changed(&mut s.level());
+                    }
+                    assert_eq!(drawn(&s), Some(false));
+                });
+            },
+        );
+    }
+
+    /// A cart is assembled while the block beside its depot stays standing.
+    #[test]
+    fn a_depot_rides_on_and_is_saved_after_another_block_was_refused() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_depot_rides_on_and_is_saved_after_another_block_was_refused",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let key = [5, 64, 5];
+                let diamonds = s.stack("minecraft:diamond", 3);
+                let saved = saved_depot_crate_and_tank(&s, &diamonds);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    storage_from_nbt(&lv, key, Some(&saved));
+                    let saved = storage_to_nbt(&lv, key).unwrap();
+                    let refused = HashSet::from([[6, 64, 5]]);
+                    return_refused_cargo(&mut lv, key, key, &[], &TakenParts::new(), &refused);
+                    assert_eq!(own_stacks(0, key).first(), Some(&diamonds));
+                    assert_eq!(held_to_nbt(&lv, key).as_ref(), Some(&saved));
+                    assert_eq!(carried_storage(0, key), None, "nothing twice");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_riding_depot_gives_its_stack_and_a_creative_crate_never_runs_out() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::Fluid;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_riding_depot_gives_its_stack_and_a_creative_crate_never_runs_out",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let (key, other) = ([5, 64, 5], [9, 64, 5]);
+                let diamonds = s.stack("minecraft:diamond", 3);
+                let coal = s.stack("minecraft:coal", 64);
+                let saved = saved_depot_crate_and_tank(&s, &diamonds);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let counts = |lv: &ServerLevel<'_>, key| -> Vec<(String, u32)> {
+                        let name = |s: &ItemStack| s.item().name(&*lv.host).to_string();
+                        let stacks = own_stacks(0, key);
+                        stacks.iter().map(|s| (name(s), s.count())).collect()
+                    };
+                    let of = |n: &str, c| (format!("minecraft:{n}"), c);
+                    let take = |lv: &mut ServerLevel<'_>, n, item: &str| {
+                        let item = format!("minecraft:{item}");
+                        let is = |host: &dyn Host, s: &ItemStack| *s.item().name(host) == *item;
+                        extract(&mut *lv.host, 0, key, n, false, is).map(|s| s.count())
+                    };
+                    storage_from_nbt(&lv, key, Some(&saved));
+                    assert_eq!(counts(&lv, key), [of("diamond", 3), of("stone", 64)]);
+                    for _ in 0..3 {
+                        assert_eq!(take(&mut lv, 64, "stone"), Some(64));
+                    }
+                    let told = dirty_serial(0, key);
+                    assert_eq!(take(&mut lv, 2, "diamond"), Some(2));
+                    assert!(dirty_serial(0, key) > told, "its clients see the depot");
+                    // The crate takes what finds no room, and keeps none of it.
+                    assert_eq!(store(&mut lv, key, coal.clone()), None);
+                    assert_eq!(store_as(&mut lv, key, coal.clone(), Fill::Stacked), None);
+                    assert_eq!(counts(&lv, key), [of("diamond", 1), of("stone", 64)]);
+                    let shown = shown_entities(&lv, key);
+                    assert!(shown[&[0, 1, 0]].contains_key(&"Items".into()));
+
+                    // Saved where 0.2.11 has them, the crate's supply as no stack.
+                    let again = storage_to_nbt(&lv, key).unwrap();
+                    let Tag::List(blocks) = &again else { panic!() };
+                    assert_eq!(blocks.len(), 3, "{blocks:?}");
+                    let items = |b: &Tag| match b {
+                        Tag::Compound(b) => {
+                            assert!(b.contains_key(&"held".into()));
+                            match b.get(&"items".into()) {
+                                Some(Tag::List(items)) => items.len(),
+                                _ => panic!(),
+                            }
+                        }
+                        _ => panic!(),
+                    };
+                    assert_eq!(blocks.iter().map(items).collect::<Vec<_>>(), [1, 0, 0]);
+                    storage_from_nbt(&lv, other, Some(&again));
+                    assert_eq!(counts(&lv, other), [of("diamond", 1), of("stone", 64)]);
+
+                    // A cart keeps them with its blocks' data and never among its storage.
+                    assert_eq!(lent_back(0, key), Vec::new());
+                    let kept = held_to_nbt(&lv, key);
+                    assert_eq!(kept.as_ref(), Some(&again));
+                    let barrel: Stored = vec![Some(coal.clone()), None].into();
+                    for storage_first in [false, true] {
+                        if storage_first {
+                            lend_storage(0, key, vec![([0, 2, 0], barrel.clone())]);
+                        }
+                        storage_from_nbt(&lv, key, kept.as_ref());
+                        if !storage_first {
+                            lend_storage(0, key, vec![([0, 2, 0], barrel.clone())]);
+                        }
+                        let all = [of("coal", 64), of("diamond", 1), of("stone", 64)];
+                        assert_eq!(counts(&lv, key), all);
+                        let (storage, held) = take_lent(&lv, key).unwrap();
+                        assert_eq!(storage, vec![([0, 2, 0], barrel.clone())]);
+                        assert_eq!(held, kept);
+                        assert_eq!(carried_storage(0, key), None);
+                    }
+
+                    // The creative tank gives its lava and takes anything.
+                    let mut tanks = carried_tanks(0, other);
+                    assert_eq!(tanks, held_carried_tanks(Some(&again)));
+                    assert_eq!(storage_fluids(0, other), [(Fluid::Lava, 8_000)]);
+                    assert_eq!(tanks[0].drain(Fluid::Lava, 500), 500);
+                    assert_eq!(tanks[0].drain(Fluid::Water, 500), 0);
+                    assert_eq!(tanks[0].fill(Fluid::Water, 500, true), 500);
+                    set_carried_tanks(0, other, &tanks);
+                    assert_eq!(storage_fluids(0, other), [(Fluid::Lava, 8_000)]);
+                });
+            },
+        );
+    }
+
+    /// `FallbackMountedStorage`: another mod's block with plain slots rides as storage, but not
+    /// one that minds what goes in, one in the blacklist tag or a game's block of no storage type.
+    #[test]
+    fn another_mods_plain_store_rides_as_storage() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_plain_store_rides_as_storage",
+            || {
+                const SHELF: &str = "example:shelf";
+                const KEPT: &str = "example:kept";
+                const OWN: &str = "example:own";
+                const LINKED: &str = "example:linked";
+                const HOPPER: &str = "minecraft:hopper";
+                let extra = [(SHELF, 0), (KEPT, 0), (OWN, 0), (LINKED, 0), (HOPPER, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key(SHELF);
+                    r.block_key(KEPT);
+                    r.block_key(OWN);
+                    r.block_key(LINKED);
+                    r.block_key(HOPPER);
+                    crate::api::contraptions::register_no_fallback_storage(r, OWN).unwrap();
+                    let open = |_: &crate::api::contraptions::MountedItems<'_>| panic!("dropped");
+                    crate::api::contraptions::register_mounted_items(r, LINKED, open).unwrap();
+                });
+                s.tag_block(NO_FALLBACK, KEPT);
+                s.whole_transactions = true;
+                let coal = s.stack("minecraft:coal", 7);
+                with_test_world(world, || {
+                    for (name, open, rides) in [
+                        (SHELF, true, true),
+                        (SHELF, false, false),
+                        (KEPT, true, false),
+                        (OWN, true, false),
+                        (LINKED, true, false),
+                        (LINKED, true, false),
+                        (HOPPER, true, false),
+                    ] {
+                        let (key, at) = ([5, 64, 5], [5, 64, 5]);
+                        s.closed = HashSet::from_iter((!open).then_some(at));
+                        s.container(at, name, 5);
+                        s.put_slot(at, 3, Some(coal.clone()));
+                        carry_storage(&mut s.level(), key, at, &[([0; 3], 0)]);
+                        let carried = lent_back(0, key);
+                        assert_eq!(carried.len(), usize::from(rides), "{name}");
+                        // The linked block's registration is gone after this.
+                        assert!(super::super::mounted_items::carried(0, key).is_empty());
+                        if name == LINKED {
+                            assert_eq!(clicked_storage(&s, s.state(name)), None);
+                        }
+                        HELD.with_borrow_mut(HashMap::clear);
+                        let Some((_, stored)) = carried.into_iter().next() else {
+                            continue;
+                        };
+                        assert!(stored.exposed() && takes_any(&stored));
+                        assert_eq!(stored.slots, [None, None, None, Some(coal.clone()), None]);
+                        assert!(restore_storage(&mut s.level(), at, stored.slots).is_empty());
+                        assert_eq!(s.barrel_slot(at), None, "each stack in its own slot");
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
     fn a_container_is_carried_and_restored_whole() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         use crate::glue::world::with_test_world;
@@ -9154,7 +9829,7 @@ mod tests {
                 s.handlerless_barrel(pos);
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    assert!(is_storage(&lv, pos));
+                    assert!(is_storage(&mut lv, pos));
                     assert!(matches!(take_storage(&mut lv, pos), Some(Err(()))));
                     let (_, failed) = carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
                     assert_eq!(failed, HashSet::from([pos]));
@@ -9426,6 +10101,7 @@ mod tests {
                 let internal = Stored {
                     slots: vec![Some(diamond.clone()), None],
                     internal: true,
+                    ..Stored::default()
                 };
                 let barrel: Stored = vec![None, None].into();
                 let list = vec![([0, 0, 0], internal), ([1, 0, 0], barrel)];

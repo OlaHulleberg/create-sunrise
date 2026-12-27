@@ -315,7 +315,7 @@ pub(crate) fn accepts_fluid(host: &dyn Host, block: &str, fluid: Fluid) -> bool 
 /// with components).
 pub(crate) fn accepts_tank(host: &dyn Host, entry: &CarriedTank, fluid: Fluid) -> bool {
     match entry {
-        CarriedTank::Create(_) => true,
+        CarriedTank::Create(_) | CarriedTank::Creative(_) => true,
         CarriedTank::Addon { block, .. } => accepts_fluid(host, block, fluid),
     }
 }
@@ -465,6 +465,7 @@ pub(crate) fn take_mounted(
                 capacity,
                 kind: kind_id,
                 opaque: false,
+                endless: false,
             }
         } else if let Some(fluid) = mapped {
             MountedTank {
@@ -475,6 +476,7 @@ pub(crate) fn take_mounted(
                 capacity,
                 kind: kind_id,
                 opaque: false,
+                endless: false,
             }
         } else {
             MountedTank::opaque(capacity, kind_id)
@@ -575,6 +577,7 @@ pub(crate) fn mounted_from_nbt(held: &Compound) -> Option<MountedFluid> {
                 capacity,
                 kind: kind_id,
                 opaque: false,
+                endless: false,
             });
         }
     }

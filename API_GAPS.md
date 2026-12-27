@@ -38,6 +38,12 @@ API, and remove it once the API has it and the port uses it.
   stack at a position, facing and block state, and gives back the stack, would do; so would shearing an entity and
   letting a hive's bees out. sunrise-org/sunrise#8642.
 
+- **Whether another mod's container is a plain one**: `FallbackMountedStorage` lets any block ride as storage whose item handler is
+  an `ItemStackHandler` and no class made from it. The declaration a mod gives with its container (its slots and what they
+  accept) can't be read back, so the port looks for a block entity whose own item slots are all of its item handler and
+  take a stone each. A container that refuses only some items passes for a plain one and takes them while it rides. The
+  declaration's insert rule, or a flag that there is none, would do. sunrise-org/sunrise#8643.
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and

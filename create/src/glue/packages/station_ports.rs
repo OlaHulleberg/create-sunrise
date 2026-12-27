@@ -17,6 +17,7 @@
 //! filter.
 
 use super::{body, parcel, with};
+use crate::glue::contraptions::{actors, mounted_items};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{level_id, with_world};
 use crate::glue::world_data::WorldData;
@@ -278,12 +279,12 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
     let mut touched: Vec<[i32; 3]> = Vec::new();
     for car in 0..cars {
         let key = crate::glue::trains::cargo_key(train, car);
-        let mut storage = crate::glue::contraptions::actors::lent_back(dim, key);
-        let shared = crate::glue::contraptions::mounted_items::carried(dim, key);
+        let mut storage = actors::carried_storage(dim, key).unwrap_or_default();
+        let shared = mounted_items::carried(dim, key);
         if shared.is_empty() && !storage.iter().any(|(_, s)| s.exposed()) {
-            crate::glue::contraptions::actors::lend_storage(dim, key, storage);
             continue;
         }
+        let before = storage.clone();
         // Import from the station.
         for port in &ports {
             // Its slots as they are now (an earlier carriage may have traded).
@@ -302,21 +303,18 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                     continue;
                 }
                 let mut left = Some(stack.clone());
-                for (_, s) in storage
-                    .iter_mut()
-                    .filter(|(_, s)| crate::glue::contraptions::actors::takes_any(s))
-                {
+                for (_, s) in storage.iter_mut().filter(|(_, s)| actors::takes_any(s)) {
+                    let endless = s.endless();
                     if let Some(free) = s.iter_mut().find(|x| x.is_none()) {
-                        *free = left.take();
+                        let put = left.take();
+                        if !endless {
+                            *free = put;
+                        }
                         break;
                     }
                 }
                 if let Some(stack) = left.take() {
-                    left = crate::glue::contraptions::mounted_items::insert(
-                        &mut *lv.host,
-                        &shared,
-                        stack,
-                    );
+                    left = mounted_items::insert(&mut *lv.host, &shared, stack);
                 }
                 if left.as_ref() != Some(&stack) {
                     *slot = left;
@@ -332,15 +330,20 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
         }
         // Export to the station.
         for (_, s) in storage.iter_mut().filter(|(_, s)| s.exposed()) {
+            let endless = s.endless();
             for slot in s.iter_mut() {
                 let Some(stack) = slot.clone() else { continue };
                 if !is_package(lv, &stack) {
                     continue;
                 }
-                if give(dim, station, &ports, &stack, &mut touched) {
+                if give(dim, station, &ports, &stack, &mut touched) && !endless {
                     *slot = None;
                 }
             }
+        }
+        if storage != before {
+            actors::set_carried_storage(dim, key, storage);
+            actors::depots_changed(dim, key, &before);
         }
         for handler in &shared {
             use crate::platform::ResourceHandler as _;
@@ -348,7 +351,6 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                 give_shared(lv, station, &ports, handler, index, &mut touched);
             }
         }
-        crate::glue::contraptions::actors::lend_storage(dim, key, storage);
     }
     touched.sort_unstable();
     touched.dedup();
@@ -407,7 +409,7 @@ fn give_shared(
     lv: &mut ServerLevel<'_>,
     station: [i32; 3],
     ports: &[StationPort],
-    handler: &crate::glue::contraptions::mounted_items::Carried,
+    handler: &mounted_items::Carried,
     index: usize,
     touched: &mut Vec<[i32; 3]>,
 ) {
@@ -786,6 +788,7 @@ mod tests {
                 let dispenser = |slots: Vec<Option<ItemStack>>| Stored {
                     slots,
                     internal: true,
+                    ..Stored::default()
                 };
                 let port = |buffer| StationPort {
                     pos: POSTBOX,
@@ -916,6 +919,46 @@ mod tests {
                 mail_transfer(&mut s.level(), STATION, 7, 1);
                 assert_eq!(postbox(), vec![Some(away)]);
                 assert_eq!(chest::counts(1), [1, 1]);
+            },
+        );
+    }
+
+    /// A carriage with a depot, an addon's chest and then a creative crate too.
+    #[test]
+    fn mail_reaches_a_depot_a_crate_and_an_addons_chest() {
+        use crate::glue::contraptions::mounted_items::tests as chest;
+        chest::with_chest(
+            "glue::packages::station_ports::tests::mail_reaches_a_depot_a_crate_and_an_addons_chest",
+            |s| {
+                let addressed = |s: &TestServer, to| {
+                    let mut package = s.package();
+                    body::set_address(&mut package, Some(to));
+                    package
+                };
+                let (away, home) = (addressed(s, "elsewhere"), addressed(s, "home"));
+                for (car, supplied) in [(0, false), (1, true)] {
+                    let key = crate::glue::trains::cargo_key(7, car);
+                    chest::place_chest(s, [5, 64, 5]);
+                    chest::fill([Some(home.clone()), None]);
+                    chest::take_with_depot(s, key, &home, supplied);
+                    let port = StationPort {
+                        pos: POSTBOX,
+                        address: "home".into(),
+                        buffer: vec![Some(away.clone()), None],
+                        primed: false,
+                    };
+                    PORTS.with_borrow_mut(|m| m.insert((0, STATION), vec![port]));
+                    mail_transfer(&mut s.level(), STATION, 7, car + 1);
+                    let postbox = PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
+                    assert_eq!(postbox, vec![Some(home.clone()); 2]);
+                    // The crate swallows what the depot has no room for.
+                    assert_eq!(chest::counts(1), [0, u32::from(!supplied)]);
+                    // Its supply is all the crate has.
+                    let own = actors::own_stacks(0, key);
+                    assert_eq!(own.len(), usize::from(supplied), "{own:?}");
+                    assert!(actors::lent_back(0, key).is_empty());
+                    let _ = actors::held_to_nbt(&s.level(), key);
+                }
             },
         );
     }

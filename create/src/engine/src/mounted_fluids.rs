@@ -23,9 +23,24 @@ pub struct MountedTank {
     /// no contents, or another value the capability can't map). It is kept in the block's saved
     /// data and restored at landing but no interface sees or changes it.
     pub opaque: bool,
+    /// A creative tank's (`CreativeSmartFluidTank`): it gives its fluid without end, and takes
+    /// any fluid and keeps none.
+    pub endless: bool,
 }
 
 impl MountedTank {
+    /// One block of a creative tank giving `fluid`, `capacity` at a time.
+    pub fn endless(capacity: u32, fluid: Option<Fluid>) -> Self {
+        Self {
+            tank: Tank {
+                fluid,
+                amount: fluid.map_or(0, |_| capacity),
+            },
+            endless: true,
+            ..Self::empty(capacity, DEFAULT_KIND)
+        }
+    }
+
     /// An empty tank of `capacity` in `kind`.
     pub fn empty(capacity: u32, kind: u32) -> Self {
         Self {
@@ -33,6 +48,7 @@ impl MountedTank {
             capacity,
             kind,
             opaque: false,
+            endless: false,
         }
     }
 
@@ -46,6 +62,7 @@ impl MountedTank {
             capacity,
             kind,
             opaque: true,
+            endless: false,
         }
     }
 
@@ -55,13 +72,25 @@ impl MountedTank {
         if !accepts || self.opaque {
             return 0;
         }
+        if self.endless {
+            return amount;
+        }
         self.tank.fill_amount(fluid, amount, self.capacity)
+    }
+
+    /// Whether some of `fluid` would go in, but for its filter.
+    pub fn takes(&self, fluid: Fluid) -> bool {
+        self.endless
+            || self.tank.amount < self.capacity && self.tank.fluid.is_none_or(|held| held == fluid)
     }
 
     /// `FluidTank.drain` of `fluid`: up to `amount`; what came out.
     pub fn drain(&mut self, fluid: Fluid, amount: u32) -> u32 {
         if self.opaque || self.tank.fluid != Some(fluid) {
             return 0;
+        }
+        if self.endless {
+            return amount.min(self.tank.amount);
         }
         self.tank.drain_amount(amount).map_or(0, |d| d.1)
     }
@@ -153,12 +182,7 @@ pub fn fill(
         if left == 0 {
             break;
         }
-        let has_room = tank.tank.amount < tank.capacity;
-        if !tank.reached(kind)
-            || !has_room
-            || tank.tank.fluid.is_some_and(|held| held != fluid)
-            || !accepts(i)
-        {
+        if !tank.reached(kind) || !tank.takes(fluid) || !accepts(i) {
             continue;
         }
         left -= tank.fill(fluid, left, true);
@@ -188,7 +212,22 @@ mod tests {
             capacity,
             kind,
             opaque: false,
+            endless: false,
         }
+    }
+
+    #[test]
+    fn a_creative_tank_gives_without_end_and_takes_any_fluid() {
+        let of = |f| MountedTank::endless(8_000, f);
+        let was = [of(Some(Fluid::Lava)), of(None)];
+        let mut tanks = was;
+        assert_eq!(offer(&tanks, None, 100_000, 0), Some((Fluid::Lava, 8_000)));
+        for _ in 0..3 {
+            assert_eq!(drain(&mut tanks, Fluid::Lava, 5_000, 0), 5_000);
+        }
+        assert_eq!(drain(&mut tanks, Fluid::Water, 500, 0), 0);
+        assert_eq!(fill(&mut tanks, Fluid::Water, 9_000, 0, |_| true), 9_000);
+        assert_eq!(tanks, was);
     }
 
     #[test]

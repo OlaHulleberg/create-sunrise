@@ -505,8 +505,8 @@ fn compile(create: &Path, repo: &Path) {
     // container of its own (a hopper's five slots for the schematicannon and table, a 9x4
     // chest's for the toolbox, `PackagePortBlockEntity`'s 18 for the frogport and postbox), and
     // the stock keeper's request menu with none of its own (`StockKeeperRequestMenu.addSlots`),
-    // and a moving structure's chest, barrel or shulker box (`MountedStorageMenus.createGeneric`:
-    // three rows, six for a double chest) or dispenser (`createGeneric9x9`: its 3x3).
+    // and a moving structure's chest, barrel, shulker box or other mod's container of one to six
+    // rows (`MountedStorageMenus.createGeneric`) or dispenser (`createGeneric9x9`: its 3x3).
     // The schematicannon and table have data slots for what their screens show.
     for (name, slots) in [
         ("filter", 18),
@@ -519,7 +519,11 @@ fn compile(create: &Path, repo: &Path) {
         ("toolbox", 36),
         ("package_port", 18),
         ("stock_keeper_request", 0),
+        ("moving_container_1", 9),
+        ("moving_container_2", 18),
         ("moving_container_3", 27),
+        ("moving_container_4", 36),
+        ("moving_container_5", 45),
         ("moving_container_6", 54),
         ("moving_container_3x3", 9),
     ] {

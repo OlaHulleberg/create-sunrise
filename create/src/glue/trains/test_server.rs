@@ -416,6 +416,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) carts: Vec<FakeCart>,
     /// The portal cooldowns that were set.
     pub(super) portal_waits: Vec<(EntityRef, i32)>,
+    /// The fuel carts were given.
+    pub(super) fuelled: Vec<(EntityRef, i32)>,
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
     pub(super) mobs: Vec<FakeMob>,
     /// What was summoned: the kind, where, and the data it was given.
@@ -475,6 +477,9 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
+    /// The containers whose block takes no item (`Container.canPlaceItem`): their handler offers
+    /// the room all the same.
+    pub(in crate::glue) closed: HashSet<[i32; 3]>,
     /// Cells whose block entity the host doesn't show ([`Self::pot`]).
     hidden_entities: HashSet<[i32; 3]>,
     /// The block entities marked for their chunk's next save.
@@ -682,6 +687,7 @@ impl TestServer {
             dead: Vec::new(),
             carts: Vec::new(),
             portal_waits: Vec::new(),
+            fuelled: Vec::new(),
             mobs: Vec::new(),
             summons: Vec::new(),
             not_ticking: HashSet::new(),
@@ -714,6 +720,7 @@ impl TestServer {
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
+            closed: HashSet::new(),
             hidden_entities: HashSet::new(),
             set_changed: Vec::new(),
             resent: Vec::new(),
@@ -3613,6 +3620,10 @@ impl ItemsBackend for TestServer {
         ItemsBackend::container_slot_backing(&self.fake, at, slot)
     }
 
+    fn container_capacity(&self, at: BlockSide, slot: usize, stack: Option<&ItemStack>) -> u32 {
+        ItemsBackend::container_capacity(&self.fake, at, slot, stack)
+    }
+
     fn creative_stack_key(&self, stack: &ItemStack) -> Option<ItemStack> {
         Some(stack.clone())
     }
@@ -3639,6 +3650,9 @@ impl ItemsBackendMut for TestServer {
         tx: &TransactionContext,
     ) -> Result<Option<ItemStack>, StackWriteError> {
         let stack = resource.to_stack(amount);
+        if self.closed.contains(&at.pos) {
+            return Ok(stack);
+        }
         let block = self.level_block_state(at.level, at.pos).map(|s| s.block());
         let items = self.fake.level.block_entity_at(at.pos);
         if block == Some(states::key(create_engine::Block::Basin))
@@ -3649,6 +3663,16 @@ impl ItemsBackendMut for TestServer {
             return Ok(Some(stack.clone()));
         }
         self.fake.container_insert(at, slot, resource, amount, tx)
+    }
+
+    fn container_extract(
+        &mut self,
+        at: BlockSide,
+        slot: usize,
+        amount: u32,
+        tx: &TransactionContext,
+    ) -> Option<ItemStack> {
+        self.fake.container_extract(at, slot, amount, tx)
     }
 
     fn item_stack_hurt_and_break(
@@ -4545,9 +4569,10 @@ impl MinecartsBackend for TestServer {
 }
 
 impl MinecartsBackendMut for TestServer {
-    fn minecart_set_fuel(&mut self, _: MinecartRef, fuel: i32) -> bool {
+    fn minecart_set_fuel(&mut self, cart: MinecartRef, fuel: i32) -> bool {
         let burns = self.furnace_fuel.is_some();
         if burns {
+            self.fuelled.push((cart.entity(), fuel));
             self.furnace_fuel = Some(fuel);
         }
         burns

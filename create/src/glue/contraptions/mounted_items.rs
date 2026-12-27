@@ -24,6 +24,7 @@ pub(crate) fn register(
 ) -> Result<(), RegisterError> {
     super::addon::register(block, |entry| {
         entry.items = Some(open);
+        entry.no_fallback = true;
         entry.storage = None;
     })?;
     Role::MountedItems.registered(block);
@@ -555,21 +556,150 @@ pub(crate) mod tests {
         assert!(failed.is_empty());
     }
 
+    /// Contraption `key` carries the chest at [`KEY`] beside a depot with `lying`, and with
+    /// `supplied` a creative crate of stone.
+    pub(in crate::glue) fn take_with_depot(
+        s: &mut TestServer,
+        key: [i32; 3],
+        lying: &ItemStack,
+        supplied: bool,
+    ) -> Tag {
+        take_chest(s, key);
+        let Some(Tag::List(mut all)) = actors::held_to_nbt(&s.level(), key) else {
+            panic!("the chest rides")
+        };
+        let Tag::List(more) = actors::saved_depot_crate_and_tank(s, lying) else {
+            unreachable!()
+        };
+        all.extend(more.into_iter().take(1 + usize::from(supplied)));
+        let all = Tag::List(all);
+        actors::storage_from_nbt(&s.level(), key, Some(&all));
+        all
+    }
+
+    /// The structure's own storage, creative crates too, comes before an addon's.
+    #[test]
+    fn a_depot_a_crate_and_an_addons_chest_on_one_structure() {
+        use crate::glue::contraptions::interface;
+        use crate::glue::trains::test_server::PORTABLE_STORAGE_INTERFACE;
+        const AT: [i32; 3] = [9, 64, 9];
+        const TO: [i32; 3] = [20, 64, 5];
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_depot_a_crate_and_an_addons_chest_on_one_structure",
+            |s| {
+                let stack =
+                    |s: &TestServer, id: &str, n| Some(s.stack(&format!("minecraft:{id}"), n));
+                let coal = stack(s, "coal", 3).unwrap();
+                fill([stack(s, "stone", 5), stack(s, "diamond", 1)]);
+                take_with_depot(s, KEY, &coal, true);
+                let counts_of = |s: &mut TestServer, key| -> Vec<u32> {
+                    let stacks = actors::storage_stacks(s, 0, key);
+                    stacks.iter().map(ItemStack::count).collect()
+                };
+                assert_eq!(counts_of(s, KEY), [3, 64, 5, 1], "a cargo condition's");
+
+                let put = |s: &mut TestServer, id: &str, n| {
+                    let stack = stack(s, id, n).unwrap();
+                    let left = actors::store_as(&mut s.level(), KEY, stack, actors::Fill::Stacked);
+                    (left.map_or(0, |l| l.count()), counts(1))
+                };
+                assert_eq!(put(s, "diamond", 10), (0, vec![5, 11]));
+                assert_eq!(put(s, "slime_ball", 4), (0, vec![5, 11]), "the crate's");
+                assert_eq!(put(s, "stone", 4), (0, vec![5, 11]), "the crate's");
+
+                let take = |s: &mut TestServer, id: &str, n| {
+                    let id = format!("minecraft:{id}");
+                    let is = |host: &dyn crate::platform::Host, s: &ItemStack| {
+                        *s.item().name(host) == *id
+                    };
+                    actors::extract(s, 0, KEY, n, true, is).map(|s| s.count())
+                };
+                for _ in 0..2 {
+                    assert_eq!(take(s, "stone", 64), Some(64));
+                }
+                assert_eq!(counts(1), [5, 11]);
+                fill([stack(s, "coal", 5), stack(s, "diamond", 11)]);
+                assert_eq!(take(s, "coal", 9), None);
+                assert_eq!(take(s, "coal", 7), Some(7));
+                assert_eq!(counts_of(s, KEY), [64, 1, 11]);
+
+                // The depot's slot, the crate's two, then the chest's.
+                s.place(AT, PORTABLE_STORAGE_INTERFACE);
+                let mut psi = create_engine::psi::Stationary::default();
+                psi.start_transferring_to(KEY, 1.0);
+                psi.timer = create_engine::psi::ANIMATION + 1;
+                crate::glue::world::with_world(|w| w.dims[0].psis.insert(AT, psi));
+                let items = interface::items(s.level().level, 0, AT);
+                assert_eq!(items.size(s), 1 + 2 + SLOTS);
+                assert_eq!(
+                    [0, 1, 2, 3, 4].map(|i| items.amount(s, i)),
+                    [0, 64, 0, 1, 11]
+                );
+                let coal = ItemResource::of(&coal);
+                let _ = s.transaction(|host, tx| {
+                    for (index, n) in [(0, 2), (2, 9), (3, 8)] {
+                        assert_eq!(items.insert_at(host, tx, index, &coal, n).unwrap(), n);
+                    }
+                    assert_eq!(items.extract_at(host, tx, 3, &coal, 4).unwrap(), 4);
+                    Ok::<(), ()>(())
+                });
+                assert_eq!(counts_of(s, KEY), [2, 64, 5, 11]);
+
+                let saved = actors::held_to_nbt(&s.level(), KEY);
+                actors::storage_from_nbt(&s.level(), TO, saved.as_ref());
+                assert_eq!(counts_of(s, TO), [2, 64, 5, 11]);
+                assert!(counts_of(s, KEY).is_empty());
+            },
+        );
+    }
+
+    /// Of an addon's block that acts as a depot only the addon's items are shared.
+    #[test]
+    fn a_depot_registered_with_items_of_its_own_shares_only_those() {
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_depot_registered_with_items_of_its_own_shares_only_those",
+            |s| {
+                let coal = s.stack("minecraft:coal", 3);
+                let Tag::List(mut all) = actors::saved_depot_crate_and_tank(s, &coal) else {
+                    unreachable!()
+                };
+                all.truncate(1);
+                let Tag::Compound(depot) = &mut all[0] else {
+                    unreachable!()
+                };
+                let Some(Tag::Compound(held)) = depot.get_mut(&"held".into()) else {
+                    unreachable!()
+                };
+                held.insert("items_of".into(), Tag::String(CHEST.into()));
+                held.insert("data".into(), Tag::Compound(data(1)));
+                let saved = Tag::List(all);
+                assert!(actors::saved_shared(s, Some(&saved)).is_empty());
+                actors::storage_from_nbt(&s.level(), KEY, Some(&saved));
+                assert_eq!(actors::carried_storage(0, KEY), None);
+                assert_eq!(carried(0, KEY).len(), 1);
+                assert_eq!(actors::held_to_nbt(&s.level(), KEY), Some(saved));
+            },
+        );
+    }
+
     /// An addon opens the menu of the channel the clicked chest rides with.
     #[test]
     fn a_clicked_chest_gives_its_data() {
         with_chest(
             "glue::contraptions::mounted_items::tests::a_clicked_chest_gives_its_data",
             |s| {
-                take_chest(s, KEY);
+                let coal = s.stack("minecraft:coal", 3);
+                take_with_depot(s, KEY, &coal, false);
                 s.join(42);
                 let host: &dyn ServerHost = s;
                 let player = host.players().server_players()[0];
+                let level = host.level("minecraft:overworld").unwrap();
+                let state = s.state(CHEST);
                 let clicked = |local| api::MovingInteraction {
-                    level: host.level("minecraft:overworld").unwrap(),
+                    level,
                     player,
                     hand: crate::platform::Hand::Main,
-                    state: s.state(CHEST),
+                    state,
                     local,
                     dim: 0,
                     clicked: actors::Clicked::Anchored {
@@ -577,10 +707,16 @@ pub(crate) mod tests {
                         key: KEY,
                     },
                 };
-                let (chest, none) = (clicked([0; 3]), clicked([0, 1, 0]));
+                let (chest, none) = (clicked([0; 3]), clicked([0, 3, 0]));
                 let data = chest.block_data(s).unwrap();
                 assert_eq!(data.get(&"Channel".into()), Some(&Tag::Int(1)));
                 assert_eq!(none.block_data(s), None);
+                // A depot's is what lies on it now.
+                for lies in [true, false] {
+                    let depot = clicked([0, 1, 0]).block_data(s).unwrap();
+                    assert_eq!(depot.contains_key(&"Items".into()), lies);
+                    let _ = actors::extract(s, 0, KEY, 3, true, |_, _| true);
+                }
             },
         );
     }
@@ -595,7 +731,7 @@ pub(crate) mod tests {
                 s.tag_block("create:simple_mounted_storage", CHEST);
                 let state = s.state(CHEST);
                 assert!(actors::vanilla_storage(s, state).is_some());
-                assert!(!actors::is_storage(&s.level(), KEY));
+                assert!(!actors::is_storage(&mut s.level(), KEY));
                 take_chest(s, KEY);
                 assert_eq!(carried(0, KEY).len(), 1);
             },
@@ -796,6 +932,7 @@ pub(crate) mod tests {
                 let own = actors::Stored {
                     slots: vec![coal(s, 1)],
                     internal: true,
+                    ..Default::default()
                 };
                 actors::set_carried_storage(0, KEY, vec![([0, 1, 0], own)]);
                 let dropper = actor(Kind::Dispenser { dropper: true });

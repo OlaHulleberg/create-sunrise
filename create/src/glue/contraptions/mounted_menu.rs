@@ -31,9 +31,13 @@ type Storage = super::actors::Mounted;
 /// A structure's blocks: each one's offset and state.
 type Blocks = Vec<([i32; 3], Option<BlockState>)>;
 
-/// The menu types (`GENERIC_9x3`, `GENERIC_9x6`, `GENERIC_3x3`).
-const MENUS: [(Menu, &str); 3] = [
+/// The menu types (`GENERIC_9x1` to `GENERIC_9x6`, `GENERIC_3x3`).
+const MENUS: [(Menu, &str); 7] = [
+    (Menu::Rows(1), "create:moving_container_1"),
+    (Menu::Rows(2), "create:moving_container_2"),
     (Menu::Rows(3), "create:moving_container_3"),
+    (Menu::Rows(4), "create:moving_container_4"),
+    (Menu::Rows(5), "create:moving_container_5"),
     (Menu::Rows(6), "create:moving_container_6"),
     (Menu::Dispenser, "create:moving_container_3x3"),
 ];
@@ -240,7 +244,7 @@ fn exposed(host: &dyn ServerHost, blocks: &Blocks, storage: &Storage) -> Vec<usi
                 .iter()
                 .find(|(o, _)| o == at)
                 .and_then(|(_, s)| *s)
-                .is_some_and(|s| super::actors::vanilla_storage(host, s).is_some())
+                .is_some_and(|s| super::actors::clicked_storage(host, s).is_some())
         })
         .map(|(i, _)| i)
         .collect()
@@ -401,7 +405,7 @@ fn carried<'a>(
     Carried {
         at,
         name,
-        storage: super::actors::vanilla_storage(&*lv.host, state),
+        storage: super::actors::clicked_storage(&*lv.host, state),
         facing: prop("facing").and_then(dir),
         kind: prop("type").and_then(ChestType::from_name),
     }
@@ -422,7 +426,7 @@ fn dir(name: &str) -> Option<Dir> {
 /// Whether a client sends its click on the carried block `state`: on storage, and on a block whose
 /// menu lacks its storage, for the server to log ([`mistake`]).
 pub(super) fn takes_click(host: &dyn crate::platform::Host, state: BlockState) -> bool {
-    super::actors::vanilla_storage(host, state).is_some()
+    super::actors::clicked_storage(host, state).is_some()
         || crate::api::mounted_menus::menu_of(&state.block().name(host)).is_some()
 }
 
@@ -440,7 +444,10 @@ pub(crate) fn open(
     let Some(&(_, state)) = blocks.iter().find(|(at, _)| *at == local) else {
         return false;
     };
-    if super::actors::vanilla_storage(&*lv.host, state).is_none() {
+    let riding = super::actors::clicked_storage(&*lv.host, state)
+        .and_then(|_| read(lv.host, source_of(carrier)?))
+        .is_some_and(|(_, storage)| storage.iter().any(|(at, _)| *at == local));
+    if !riding {
         let text = lv.host.block_state_string(state).unwrap_or_default();
         let name = states::split(&text).0;
         if let Some(spec) = crate::api::mounted_menus::menu_of(name) {

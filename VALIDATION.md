@@ -102,6 +102,50 @@ Not played: each setting by itself (the rest are covered by the tests or read wh
 a train or a fan works; belts and trains in a scene for speed. The log
 lines weren't seen in single player: the client in this setup writes no log file.
 
+## Depots, creative crates and tanks, and other mods' chests on moving structures (#884), in game on Dev `814d486`
+
+Played in survival, 20 health, no effects, with a throwaway addon (not committed): a 9-slot shelf and a 5-slot bin that are plain stores, one opted
+out, one with a handler of its own and one that refuses every item. Main beside the branch; single player and a dedicated server with a joined client
+unless said. Items were counted before, during and after.
+
+| Check | Main | Branch |
+|---|---|---|
+| Funnel out and in, deployer and roller with a depot, a creative crate, the shelf, the bin | use none | use all; 20 cobblestone are 8 left and 12 placed, a depot at 4 takes 60 more and leaves 9 lying |
+| The three blocks that aren't plain stores | keep theirs | keep theirs |
+| Portable interface with a hopper, on a piston and on a cart | nothing (single player) | gives 20, takes 30; a crate gives on and swallows |
+| Creative tank at a fluid interface | gives nothing | gives on, swallows 4,297 mB of lava and stays empty; an ordinary tank's fluid stays 6,000 mB in all |
+| Click: depot, shelf | the depot swaps with the hand, the shelf does nothing | the depot swaps, the shelf's screen opens with its items |
+| Structure or cart killed, landed, picked up with a wrench, put down again | | nothing lost, nothing doubled, no items from a crate |
+| Furnace cart: coal in a barrel, a depot, a crate, the shelf | from the barrel only | from each, one coal at a time |
+| Train: a package from a depot to a postbox, and from a postbox onto the depot | neither (single player) | both |
+| Saved under way, killed and opened again | | depot, crate and shelf land with all |
+| A world of 0.2.11 saved under way with a dropper, dispenser, barrel, basin, depot, crate and creative tank | | opens and lands with every item, crate and tank still set |
+| What is drawn as a depot on a piston or cart, or a tank on a bearing, is emptied | the tank stays full until it lands | the item goes from the depot, the fluid sinks |
+
+The clients of pistons, bearings and gantries were told of these changes last; after that the interfaces, the tank, the kill, the reopened world, the 0.2.11
+world and the drawing were played again on both, the rest was not.
+Not played: two players, a depot on a gantry, published mods' chests.
+
+Later, on top of the section below and with an addon's own items (#1518, #1523), the same way of playing, single player and a dedicated server with a
+joined client. A linked chest (`register_mounted_items`) rode beside a barrel, a depot, the shelf and an opted out shelf, with a dropper, a dispenser of bottles (server), funnels and an
+addon's thrower; seven kinds of item were counted before and after.
+
+| Check | Result |
+|---|---|
+| All of them on a piston and on a cart that lands or is killed | none lost or doubled; a funnel without a filter gives from the barrel, the shelf, the depot and the linked chest in turn, never from the opted out one |
+| The same, saved under way, `kill -9`, opened | rides on and gives on; none lost or doubled |
+| A creative crate beside the linked chest: gold and sand lie in the way, gold is in the chest | the gold joins the chest's, the crate swallows the sand |
+| Deployer with 4 cobblestone on the depot and 9 in the chest | places the depot's, then the chest's: 11 placed, 2 left |
+| Portable interface with a hopper on a piston, taking and giving, and on a cart, taking | all 15 items of the three stores; 4 dirt fill the depot, 5 go into the chest |
+| Furnace cart with one coal on the depot and 5 in the chest, run down twice | the depot's, then two of the chest's, 3,600 ticks each |
+| Clock: barrel and linked chest on one hand, depot and another linked chest on the other | funnels asking for the other hand's items get none, for their own hand's get them |
+| Dropper and andesite funnel fed by a linked chest, on a train and on each hand of a clock | 32 cobblestone and 32 dirt a chest, all there after landing; the dropper is topped up |
+| Train waiting for more than 30 coal, 10 on the depot and 20, then 21, in the chest | stays, then leaves |
+| Mail: a package on the depot, two in the chest, two waiting for the other station | each delivered once; one comes aboard onto the emptied depot and leaves it again |
+| 28 packages for an 18-slot postbox, saved, `kill -9`, then a hopper (server) | 18 and 10 as saved, the hopper gets all 28 |
+| Cart with a depot, a crate or the chest picked up with a wrench, put down, killed; a click on each | each lands with what it had; the depot swaps with the hand |
+| In the second review: a train and both hands of a clock with a linked chest, a crate or barrel, a depot and the shelf, four funnels out and one in, dropper, dispenser, and on the train two interfaces; that train saved, `kill -9`, opened | none lost or doubled; each hand uses its own only |
+
 ## Dispensers, funnels, basins, burners and doors on moving structures (#881, #1504), in game on Dev `814d486`
 
 Played in survival, 20 health, no effects; main (`057b8908`) beside the branch, in single player and on a dedicated server with a joined client.
