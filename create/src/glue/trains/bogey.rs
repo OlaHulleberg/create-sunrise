@@ -87,11 +87,17 @@ fn placed(p: &mut dyn Parts, size: BogeySize, axis: Axis) {
     p.pop();
 }
 
+/// How far along its scrolling sprite a large bogey's belt is with its wheels turned `angle`
+/// degrees: half of it, over and over (`BELT_RADIUS_IN_UV_SPACE`).
+fn belt_scroll(angle: f32) -> f32 {
+    (5.0 / 16.0 * angle.to_radians()).rem_euclid(1.0) * 0.5
+}
+
 /// `StandardBogeyRenderer` (`Small`, `Large`): a bogey's parts with its wheels turned `angle`
 /// degrees, posed from its anchor (Create's partials' origin): the two shafts along it, then a
 /// small bogey's frame and wheels a block before and behind, or a large one's two shafts across,
 /// drive, belt, pistons sliding with the wheels, wheels a block up and pins going round on
-/// them. The large bogey's belt texture does not scroll (`shiftUVScrolling`).
+/// them.
 pub(super) fn parts(p: &mut dyn Parts, size: BogeySize, angle: f32) {
     const INSET: f32 = 1.0 - 1.0 / 512.0;
     const X: [f32; 3] = [1.0, 0.0, 0.0];
@@ -128,7 +134,11 @@ pub(super) fn parts(p: &mut dyn Parts, size: BogeySize, angle: f32) {
             p.push();
             p.scale(INSET);
             p.part("part_bogey_drive", "up");
-            p.part("part_bogey_drive_belt", "up");
+            p.scrolled(
+                "part_bogey_drive_belt",
+                &crate::glue::scrolled::BOGEY_BELT,
+                [0.0, belt_scroll(angle)],
+            );
             p.pop();
             p.push();
             p.translate([0.0, 0.0, 0.25 * angle.to_radians().sin()]);
@@ -150,6 +160,7 @@ pub(super) fn parts(p: &mut dyn Parts, size: BogeySize, angle: f32) {
 mod tests {
     use super::*;
     use crate::glue::contraptions::actor_draw::{Poses, quat_apply};
+    use crate::glue::scrolled;
 
     fn at(size: BogeySize, axis: Axis) -> Poses {
         let mut p = Poses::default();
@@ -178,6 +189,35 @@ mod tests {
             }
             assert!(p.out.iter().any(|(name, _, _)| name == "part_bogey_frame"));
         }
+    }
+
+    #[test]
+    fn a_large_bogey_s_belt_runs_with_its_wheels() {
+        struct Belt(Vec<[f32; 2]>);
+        impl Parts for Belt {
+            fn push(&mut self) {}
+            fn pop(&mut self) {}
+            fn translate(&mut self, _: [f32; 3]) {}
+            fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+            fn scale(&mut self, _: f32) {}
+            fn part(&mut self, _: &str, _: &'static str) {}
+            fn scrolled(&mut self, _: &str, _: &'static scrolled::Part, offset: [f32; 2]) {
+                self.0.push(offset);
+            }
+        }
+        let at = |angle| {
+            let mut p = Belt(Vec::new());
+            parts(&mut p, BogeySize::Large, angle);
+            assert_eq!(p.0.len(), 1);
+            assert_eq!(p.0[0][0], 0.0);
+            p.0[0][1]
+        };
+        assert_eq!(at(0.0), 0.0);
+        // One radian is five sixteenths of the belt's sprite, half the scrolling one.
+        assert!((at(1.0f32.to_degrees()) - 5.0 / 32.0).abs() < 1e-5);
+        // Backwards it runs the other way, and it never leaves the first half.
+        assert!((at(-1.0f32.to_degrees()) - 11.0 / 32.0).abs() < 1e-5);
+        assert!((at(4.0f32.to_degrees()) - 4.0 / 32.0).abs() < 1e-5);
     }
 
     #[test]

@@ -3664,6 +3664,7 @@ pub fn sprite_models() -> [(&'static str, Value); 3] {
     ] {
         sprites.push(format!("create:block/{pulley}_scroll"));
     }
+    sprites.push("create:block/bogey/belt_scroll".to_owned());
     let gauge: Vec<String> = [
         "create:block/factory_panel_connections",
         "create:block/factory_panel_connections_animated",

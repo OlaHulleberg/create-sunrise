@@ -19,6 +19,7 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::draw::Anchor;
 use crate::glue::config;
+use crate::glue::scrolled::Part as Scrolled;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Tag,
 };
@@ -72,6 +73,10 @@ pub trait Parts {
     fn scale(&mut self, by: f32);
     /// Partial `name` (`part_*`) in its state facing `facing`.
     fn part(&mut self, name: &str, facing: &'static str);
+    /// Partial `name` in its state facing up, or `belt`, its model with the texture `offset` on.
+    fn scrolled(&mut self, name: &str, _belt: &'static Scrolled, _offset: [f32; 2]) {
+        self.part(name, "up");
+    }
 }
 
 /// A block entity's draw as a `Parts`.
@@ -96,6 +101,11 @@ impl Parts for Drawing<'_> {
     fn part(&mut self, name: &str, facing: &'static str) {
         if let Some(key) = states::partial(name) {
             crate::glue::states::draw_block(&mut *self.0, key, &[("facing", facing)]);
+        }
+    }
+    fn scrolled(&mut self, name: &str, belt: &'static Scrolled, offset: [f32; 2]) {
+        if !crate::glue::scrolled::draw(&mut *self.0, belt, offset) {
+            self.part(name, "up");
         }
     }
 }

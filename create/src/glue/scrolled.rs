@@ -1,5 +1,5 @@
 //! Create's parts whose texture runs over them (`ScrollInstance`, `shiftUVScrolling`): the
-//! pulleys' coils and the belt between crafters. The elevator's belt only moves with its cabin:
+//! pulleys' coils, a large bogey's belt and the belt between crafters. The elevator's belt only moves with its cabin:
 //! Create scrolls it too, against its way in `ElevatorPulleyVisual`, where it then stands still,
 //! and along it in `ElevatorPulleyRenderer`, where it runs twice as fast as the cabin.
 
@@ -40,8 +40,21 @@ pub(crate) static CRAFTER_BELT: Part = Part {
     target: "create:block/crafter_thingies",
     scale: [1.0; 2],
 };
+/// `AllSpriteShifts.BOGEY_BELT`.
+pub(crate) static BOGEY_BELT: Part = Part {
+    model: "create:block/track/bogey/bogey_drive_belt",
+    sprite: "create:block/bogey/belt",
+    target: "create:block/bogey/belt_scroll",
+    scale: [1.0, 0.5],
+};
 
-static PARTS: [&Part; 4] = [&ROPE_COIL, &HOSE_COIL, &ELEVATOR_COIL, &CRAFTER_BELT];
+static PARTS: [&Part; 5] = [
+    &ROPE_COIL,
+    &HOSE_COIL,
+    &ELEVATOR_COIL,
+    &CRAFTER_BELT,
+    &BOGEY_BELT,
+];
 
 thread_local! {
     static MODELS: RefCell<HashMap<&'static str, ModelRef>> = RefCell::new(HashMap::new());
