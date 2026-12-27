@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
+
+Three carts, each with 5 casings and a barrel with 33 of an item of its own; single player and a dedicated server with a joined client. Set up by
+commands; what the player does by hand in survival with 20 health and no effects. The engine killed (`kill -9`), the world opened again, every
+place visited, saved, and all casings and items counted in the world's files. This build is main `eeff9cf9` with the branch.
+
+**A random run**, seeds of its own. Each round takes 3 to 11 random steps and a kill 0 to 15 seconds after the last, about half of them again while
+the world opens or seconds after. The steps: put together, apart, to a rail 400 blocks off, to the Nether by command or portal and back, picked up,
+into a chest, shulker box, ender chest or hopper and out, thrown, dispensed, set down here or 400 blocks off, the cart or what it carries killed,
+chunks unloaded, a save flushed or not, the player leaving.
+
+| | Kills | Machines | Right | Gone | There twice | In part |
+| --- | --- | --- | --- | --- | --- | --- |
+| This build, single player | 25 | 45 | 42 | 1 | 1 | 1 |
+| This build, server | 23 | 45 | 44 | 1 | 0 | 0 |
+| Main `a3d9c637`, both, an earlier run | 41 | 84 | 71 | 10 | 3 | 0 |
+
+- Gone, both times: the item taken out of a chest after a save, then killed. Twice: the item in the player's hand at a save, then put in a hopper
+  over a chest, then killed. The game writes the player and the chest at other moments (sunrise-org/sunrise#8575).
+- In part: put down where the script had built a portal. The casing without room dropped as an item, as when any structure is put down, fell
+  through the portal and wasn't there at the end, after a second kill. Played again on its own, four times: 5 of 5 each time, one as an item in the Nether in three.
+- The run of main, and those of this branch before its review, never had a cart in the Nether: the command they used moves none on this build
+  (`execute in the_nether as @e[..] run tp @s`). `execute in the_nether run tp @e[..]` does, and was used here.
+
+| Scenes on this build, each in both modes | |
+| --- | --- |
+| Put together, ridden 600 blocks on powered rails by hand, got off, walked on 350 blocks until that column was written, killed | there once, on its cart |
+| The same with a save before the ride | there once |
+| Sent 600 blocks off by teleport, its column written, killed; opened at home, three saves, the far column visited; three ways | there once in 6 of 6 |
+| Sent to a column nothing loads, killed | there once |
+| Barrel emptied by its menu, killed: at once, after a save or after the player left; at home and in the Nether | the 33 once |
+| Barrel emptied by a storage interface into a chest, that column written, killed; at home and in the Nether | the 33 once |
+| In the Nether, its column written, killed | there once |
+| A vault with 33 gold in place of the barrel: killed at once, and 600 blocks off with its column written; set down after | both blocks and the 33 |
+| Two machines whose carts are coupled in survival: killed at once, 600 blocks off, one of them unloaded, in the Nether, after a save | each there once in 12 of 12 scenes |
+| 0.2.11's world opened here and one of this build in 0.2.11, after a clean quit: riding, as an item on the player and in a chest | all right |
+
+- **A place that can't be looked at.** The Nether's name in the log changed to a level there is none of (server; single player on a build
+  with debug lines): the ticket and the entry were let go after 296 and 301 seconds and the machine stood at its assembler. A column whose
+  entity file is gone is told of as empty within 5 seconds.
+- **A slow disk** (server, every read of the far region's entity file held up for 12 seconds): there once in 3 of 3, at home. Home's file still had
+  the empty cart, so home was right either way; that the log waits for the column is shown by a unit test only.
+- **After these scenes** the log was empty and no ticket of it was in the world's files. A ticket still held was never seen in a file; that they
+  are taken and let go of is shown by unit tests.
+- **Cost** (server, 500 carts with a block each, machine shared, so noisy): telling the log what they hold at a save took 1.9 ms.
+  Killed with all 500 in the log (25 kB): open in 5.6 s, the log empty 4 s later, all 500 carts with their machines.
+
+What can still go wrong:
+
+- **Once a save has written the cart it leaves the log**, and is as safe as any minecart: if it goes on to other columns and the game is killed before
+  the next save, it can be gone with its machine. Seen once, on a build with debug lines: saved, ridden off, its home written without it.
+  An interface that empties such a cart into a chest can leave the 33 in both, seen twice. By the code main does the same.
+- A coupling put on after the last save is gone after a kill; a saved one stays.
+
+Not played: a mod dimension, many carts that move.
+
 ## Addon API: settings picked from a list (branch `feat/api-setting-options`), in game on Dev `814d486`
 
 `create::api::settings::ScrollValueSpec::options` is Create's setting with named options and icons (`ScrollOptionBehaviour`). Played on
@@ -676,51 +732,6 @@ A second agent played it too, clicks in survival, scenes and some wrench clicks 
 - **Spawn protection** (server): a pole or shaft clicked just outside it grows into it, one block a click. The mod API can't say where it is.
 
 Not played: other mods' blocks with the helpers, joined crafters printed by a schematic, a helper's block refused by another mod (tests only).
-
-## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
-
-Three carts, each with 5 casings and a barrel with 33 of an item of its own; single player and a dedicated server with a joined client. Picked up,
-set down and thrown in survival with 20 health and no effects, watched as a spectator between. The engine killed (`kill -9`), the world opened
-again, every chunk visited, saved, and all casings and items counted in the world's files. Main is `a3d9c637`.
-
-**A random run**, the same script and seeds on both. Each round takes 3 to 11 random steps and a kill 0 to 15 seconds after the last. The steps:
-put together, apart, to a rail 400 blocks off, to the Nether and back, picked up, into a chest or hopper and out,
-thrown, dispensed, set down here or 400 blocks off, the cart or what it carries killed, chunks unloaded, a save flushed or not, the player leaving.
-Some rounds are killed again as the world opens or seconds after.
-
-| | Kills | Structures right | Gone | There twice |
-| --- | --- | --- | --- | --- |
-| Main, single player | 21 | 36 of 42 | 5 | 1 |
-| Main, server | 20 | 35 of 42 | 5 | 2 |
-| This branch, single player | 50 | 102 of 102 | 0 | 0 |
-| This branch, server | 53 | 102 of 102 | 0 | 0 |
-
-| Scenes on this branch | |
-| --- | --- |
-| Its cart burnt in lava after a save, killed 0 or 1 seconds later (both modes) | right in 12 of 12 |
-| Cactus, TNT and the void after a save, killed a second later (both modes) | right in 21 of 21 |
-| Item on the ground, its chunk unloaded, killed (both modes) | right in 6 of 6 |
-| 400 blocks off with its chunk unloaded, a drill that dug 12 stones there (both modes) | there, with the 12 |
-| Together, saved, apart and together again, killed 0 to 20 seconds later (both modes) | there once in 17 of 17 |
-| Set down 400 blocks off from its item, both chunks unloaded; set down, saved and taken apart; each killed (both modes) | there once in 8 of 8 |
-| Item in a chest 400 blocks off, its chunk unloaded 3 or 30 seconds (single player) | in the chest only |
-| Item into a shulker box, ender chest, hopper or on the ground, killed 0 or 3 seconds later; or taken out again after a save, then killed | single player 27 of 30, server 30 of 30; main, single player 12 of 14 |
-| Four carts killed for good, each before a kill of the game (single player) | the log is empty after each, and after a clean quit |
-| A world of 0.2.11, and one of this branch in 0.2.11, after a clean quit: riding, as an item on the player and in a chest (single player) | all right, both ways |
-| Two carts under one structure: put together, or taken apart, after a save, then killed; either cart wrenched; half unloaded (both modes) | there once; at one kill no file had it, at two it was on disk twice |
-
-On main the ones gone had been put together, or set down from the item, after the last save of their chunk's entities; the ones there twice had been
-taken apart after it.
-
-A player on a seat of the cart, killed (single player): right. By the code the cart is saved with its chunk then too, as they sit on a stand-in.
-
-The ones gone in single player (three here, two on main) are one case: the item taken out of a shulker box or a hopper's chest that a save had written, killed 3 seconds later. The
-chest was written without it, the player not yet with it (sunrise-org/sunrise#8575).
-
-After the random run one change followed: an item's column that the game never tells of is no longer waited for without end. The unit test shows it;
-the drop, cactus, TNT, void and lava scenes were played again after it.
-
-Not played: another player's hand, a deployer that sets a cart down, a coupling, a mod dimension, a disk that takes more than 5 seconds to load a chunk.
 
 ## Crushing wheels, one structure on two carts, coupled carts in a portal (#1500, #954, #1487), in game on Dev `814d486`
 
