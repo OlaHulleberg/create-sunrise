@@ -324,7 +324,7 @@ API, and remove it once the API has it and the port uses it.
   though vanilla syncs both to its clients (`DATA_ID_DAMAGE`, `DATA_ID_HURT`). A cart that was hit rocks, and the end of its
   coupling rocks with it in Create; here the end tilts with the slope alone. Both reads answering on the client would do.
   Create uses: `cart.getDamage()` and `cart.getHurtTime()`
-  ([`CouplingRenderer.java:129`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/minecart/CouplingRenderer.java#L129)).
+  ([`CouplingRenderer.java:129`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/minecart/CouplingRenderer.java#L129)). sunrise-org/sunrise#8663.
 - **Which block entity a drawing distance is asked for**: `BlockEntityViewDistanceEvent` names the block alone, not its
   state, place or data. Create's plain tracks have no block entity, but here they do, so to draw curves 192 blocks away
   (`TrackRenderer.getViewDistance`) every plain track within that is looked at each frame as well: about 1.5 ms of CPU
