@@ -542,6 +542,20 @@ table! {
                 "The acceleration of any assembled Train.",
             ];
         }
+        "trains.poweredTrainStats" {
+            powered_train_top_speed: f32 = 40.0, from_f(0.0), "poweredTrainTopSpeed", [
+                "[in Blocks/Second]",
+                "The top speed of powered Trains.",
+            ];
+            powered_train_turning_top_speed: f32 = 20.0, from_f(0.0), "poweredTrainTurningTopSpeed", [
+                "[in Blocks/Second]",
+                "The top speed of powered Trains during a turn.",
+            ];
+            powered_train_acceleration: f32 = 3.0, from_f(0.0), "poweredTrainAcceleration", [
+                "[in Blocks/Second²]",
+                "The acceleration of powered Trains.",
+            ];
+        }
         "worldgen" {
             disable_world_gen: bool = false, ANY, "disableWorldGen", [
                 "Prevents all worldgen added by Create from taking effect",
@@ -671,6 +685,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("equipment", &["Equipment and gadgets added by Create"]),
     ("trains", &["Create's builtin Railway systems"]),
     ("trains.trainStats", &["Standard Trains"]),
+    ("trains.poweredTrainStats", &["Powered Trains"]),
     ("worldgen", &["Modify Create's impact on your terrain"]),
     (
         "client",

@@ -674,7 +674,8 @@ pub fn after_trains(lv: &mut ServerLevel<'_>) {
     for (player, train) in due {
         let Some((speed, throttle)) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
-            let top = t.train.pace.top * t.train.pace.manual;
+            let pace = t.train.pace();
+            let top = pace.top * pace.manual;
             let speed = (t.train.speed.abs() / top) as f32;
             Some((speed, t.train.throttle as f32))
         })

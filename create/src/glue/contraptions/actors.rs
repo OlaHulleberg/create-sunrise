@@ -4216,7 +4216,7 @@ pub(super) fn store(
 
 /// How a stack goes into slots.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Fill {
+pub(crate) enum Fill {
     /// `ItemHandlerHelper.insertItem`: slot by slot.
     Along,
     /// `ItemHandlerHelper.insertItemStacked`: onto the same items first, then into empty slots.
@@ -4233,31 +4233,43 @@ pub(super) fn store_as(
     stack: ItemStack,
     how: Fill,
 ) -> Option<ItemStack> {
+    store_except(lv, key, stack, how, &[])
+}
+
+/// [`store_as`], but not in the storage blocks at the offsets `except`.
+pub(crate) fn store_except(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    stack: ItemStack,
+    how: Fill,
+    except: &[[i32; 3]],
+) -> Option<ItemStack> {
     use super::mounted_items;
     let merges = how == Fill::Stacked && slot_limit(lv, &stack) > 1;
     let first = if merges { Fill::Onto } else { how };
-    let mut left = store_shared(lv, key, stack, first)?;
+    let mut left = store_shared(lv, key, stack, first, except)?;
     let handlers = mounted_items::carried(lv.dim, key);
     if merges {
         left = mounted_items::insert_onto(&mut *lv.host, &handlers, left)?;
-        left = store_shared(lv, key, left, how)?;
+        left = store_shared(lv, key, left, how, except)?;
     }
     mounted_items::insert(&mut *lv.host, &handlers, left)
 }
 
-/// [`store_as`] in the storage blocks whose items the contraption itself carries.
+/// [`store_except`] in the storage blocks whose items the contraption itself carries.
 fn store_shared(
     lv: &ServerLevel<'_>,
     key: [i32; 3],
     stack: ItemStack,
     how: Fill,
+    except: &[[i32; 3]],
 ) -> Option<ItemStack> {
     let limit = slot_limit(lv, &stack);
     let count = stack.count();
     let left = change_storage(lv.dim, key, |list| {
         let mut slots: Vec<Slot<'_>> = list
             .iter_mut()
-            .filter(|(o, s)| takes_any(s) && in_reach(*o))
+            .filter(|(o, s)| takes_any(s) && in_reach(*o) && !except.contains(o))
             .flat_map(|(_, s)| slots_to_fill(s))
             .collect();
         let left = fill_slots(&mut slots, &stack, limit, how);
@@ -4343,7 +4355,7 @@ pub(super) fn store_own(
 
 /// The slots of the storage block at offset `local` of contraption `key`
 /// (`MovementContext.getItemStorage`), copied; None for a block without.
-pub(super) fn own_items(dim: usize, key: [i32; 3], local: [i32; 3]) -> Option<Slots> {
+pub(crate) fn own_items(dim: usize, key: [i32; 3], local: [i32; 3]) -> Option<Slots> {
     with_carried_storage(dim, key, |list| {
         let (_, s) = list.iter().find(|(o, _)| *o == local)?;
         Some(s.slots.clone())
@@ -4353,7 +4365,7 @@ pub(super) fn own_items(dim: usize, key: [i32; 3], local: [i32; 3]) -> Option<Sl
 
 /// Slot `slot` of the storage block at offset `local` of contraption `key` holds `stack` now
 /// (`setStackInSlot`). False where there is no such slot.
-pub(super) fn set_own_slot(
+pub(crate) fn set_own_slot(
     dim: usize,
     key: [i32; 3],
     local: [i32; 3],

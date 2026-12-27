@@ -9,6 +9,29 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains burn fuel (branch `feat/train-fuel`), in game on Dev `814d486`
+
+A train that runs burns what its carriages carry, one item at a time, and has Create's powered top speed, turning speed and acceleration
+meanwhile (`Train.burnFuel`; the settings `poweredTrainTopSpeed`, `poweredTrainTurningTopSpeed`, `poweredTrainAcceleration`). Played on
+main `a043ebc` with a throwaway addon (not committed) that logs a train's speed and cargo: a two-carriage train, 296 blocks between its
+two stations.
+
+- **Single player, on a schedule.** Sticks go one every 100 ticks, only while it runs. It speeds up by 3 blocks/s² past the 28 of a train
+  without fuel and, with the acceleration set to 12, holds 40 (28 without). Going back it burns the rear carriage's fuel first. Standing at a
+  station it burns none.
+- **What gives fuel.** A chest, a barrel, a creative crate (its stack never shrinks) and a block whose addon keeps the items do. Coal in a
+  dispenser or in an item vault isn't touched. A lava bucket leaves its bucket on the three in the chest.
+- **By hand.** Forward and jump held at a station burn a stick while the train stays. Driving off it reaches 30, three quarters of 40, and 21
+  once the sticks are gone.
+- **Settings** changed while a train ran took effect at once.
+- **Saved and reopened** with a train on its last coal: it ran on at 40.
+- **Dedicated server, one joined client** (on main `eeff9cf`). The same on a schedule. Driven by hand, the client's own view moved on steadily at 30
+  and never jumped back. After a restart the train ran on what was left of its coal and left the lava bucket beside it alone.
+- **Unit tests** cover the order of burning and speeding up, the last tick of fuel, braking, a train held by an actor, keys held with and
+  without jump, depots, vaults, saving and what clients are told. Twelve deliberate breaks each fail one.
+
+Not played: a powered train through a curve or a portal, a train held by a drill, two drivers.
+
 ## Addon API: settings picked from a list (branch `feat/api-setting-options`), in game on Dev `814d486`
 
 `create::api::settings::ScrollValueSpec::options` is Create's setting with named options and icons (`ScrollOptionBehaviour`). Played on

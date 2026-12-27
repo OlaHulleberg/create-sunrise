@@ -2,7 +2,7 @@
 //! `CarriageContraption.assemble`).
 
 use super::carriage::{Bogey, CarriageShape, WHEEL_SPACING};
-use super::train::{Pace, Train};
+use super::train::{Paces, Train};
 use crate::bezier::Vec3;
 use crate::config::Server;
 use crate::network::Network;
@@ -206,7 +206,7 @@ impl Train {
             points.push(net.locate(dim, at, back)?);
         }
         let mut t = Train {
-            pace: Pace::default(),
+            paces: Paces::default(),
             points,
             bogeys: bogeys.to_vec(),
             carriages: layout.carriages.clone(),
@@ -227,6 +227,7 @@ impl Train {
             waiting: false,
             derailed: false,
             crashed: false,
+            fuel: Default::default(),
             backwards: false,
             presence: Vec::new(),
         };

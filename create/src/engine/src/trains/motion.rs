@@ -135,6 +135,8 @@ pub struct Motion {
     pub scheduled: bool,
     /// `Train.derailed`: it left the track, or the track under it is gone.
     pub off_track: bool,
+    /// It has fuel left, and so runs at the powered pace ([`super::Paces`]).
+    pub powered: bool,
 }
 
 const HEADINGS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
@@ -266,7 +268,8 @@ impl Motion {
         out.push(
             u8::from(self.blocks.is_some())
                 + 2 * u8::from(self.scheduled)
-                + 4 * u8::from(self.off_track),
+                + 4 * u8::from(self.off_track)
+                + 8 * u8::from(self.powered),
         );
         for c in self.cars.iter().take(MAX_CARS) {
             let stalled = c.as_ref().is_some_and(|c| c.stalled);
@@ -348,7 +351,7 @@ impl Motion {
         if n_cars > MAX_CARS || n_bogeys > MAX_CARS {
             return None;
         }
-        let (scheduled, off_track) = (d[11] & 2 != 0, d[11] & 4 != 0);
+        let (scheduled, off_track, powered) = (d[11] & 2 != 0, d[11] & 4 != 0, d[11] & 8 != 0);
         let mut k = 12;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
@@ -465,6 +468,7 @@ impl Motion {
             kinds,
             scheduled,
             off_track,
+            powered,
         })
     }
 }
@@ -591,6 +595,7 @@ impl TrainOnTrack {
             },
             scheduled: self.schedule.is_some(),
             off_track: self.train.off_track(),
+            powered: self.train.fuel.left > 0,
         }
     }
 
@@ -685,6 +690,7 @@ mod tests {
             kinds: Vec::new(),
             scheduled: true,
             off_track: false,
+            powered: false,
         };
         assert_eq!(Motion::decode(&motion.encode()), Ok(motion.clone()));
         let addon = BogeyKind {
@@ -699,6 +705,7 @@ mod tests {
             kinds: vec![STOCK_KIND, addon, STOCK_KIND],
             scheduled: false,
             off_track: true,
+            powered: true,
             ..motion.clone()
         };
         assert_eq!(Motion::decode(&whole.encode()), Ok(whole.clone()));
@@ -787,6 +794,7 @@ mod tests {
             spacing,
             scheduled: false,
             off_track: true,
+            powered: true,
         }
     }
 

@@ -43,7 +43,7 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
             if t.runtime.paused || !t.train.bound || t.train.derailed {
                 continue;
             }
-            let pace = t.train.pace;
+            let pace = t.train.pace();
             let at = Whereabouts {
                 station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
                 destination: t.train.nav.as_ref().and_then(|n| {

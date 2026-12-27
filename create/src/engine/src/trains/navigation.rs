@@ -426,7 +426,7 @@ impl Train {
     ) -> Scouted {
         let g = &net.graph;
         let lead = self.leading(g, !nav.behind);
-        let braking = self.pace.braking(self.speed);
+        let braking = self.pace().braking(self.speed);
         let no_flicker = braking + 3.0 - braking % 3.0;
         let look_ahead = if self.at_station.is_some() { 4.5 } else { 0.0 };
         // `Mth.clamp(value, min, max)`.
@@ -938,7 +938,7 @@ impl Railway {
     pub fn nearest_approachable(&self, i: usize, forward: bool) -> Option<usize> {
         let t = &self.trains[i];
         let g = &self.net.graph;
-        let braking = t.train.speed * t.train.speed / (2.0 * t.train.pace.acceleration);
+        let braking = t.train.speed * t.train.speed / (2.0 * t.train.pace().acceleration);
         let (min, max) = (0.75 * braking, (1.5 * braking).max(32.0));
         let start = t.train.leading(g, forward);
         // `getPresentTrain` is another train.
