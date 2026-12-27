@@ -234,11 +234,12 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
             super::unnum,
         );
         if !carried.actors.is_empty() {
+            let was = carried.stalled;
             carried.stalled = actors::sparing(cart, || {
                 actors::tick_posed_actors(lv, key, &mut carried, pose.centre, &pose.turns)
             });
             // An anchor's structure is saved as it moves; a cart's rider is told.
-            if cart.is_some() && now % 10 == 0 {
+            if carried.stalled != was || cart.is_some() && now % 10 == 0 {
                 unsaved(dim, key);
             }
         }
@@ -508,6 +509,9 @@ pub(crate) fn to_nbt(lv: &dyn Names, parent: [i32; 3]) -> Option<Tag> {
         if let Some(storage) = actors::storage_to_nbt(lv, c.key) {
             row.insert("storage".into(), storage);
         }
+        if c.carried.stalled {
+            row.insert("Stalled".into(), Tag::Byte(1));
+        }
         Tag::Compound(row)
     });
     (!mine.is_empty()).then(|| Tag::List(rows.collect()))
@@ -548,10 +552,11 @@ pub(crate) fn from_nbt(lv: &ServerLevel<'_>, parent: [i32; 3], tag: Option<&Tag>
         });
         let Some(key) = key else { return };
         actors::storage_from_nbt(lv, key, row.get(&"storage".into()));
-        let carried = actors::with_extras(
+        let mut carried = actors::with_extras(
             actors::bearing_actors(&*lv.host, &blocks),
             &actors::extras_from_nbt(&*lv.host, row),
         );
+        carried.stalled = matches!(row.get(&"Stalled".into()), Some(Tag::Byte(1)));
         let cabin = Cabin {
             key,
             on,

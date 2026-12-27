@@ -256,6 +256,27 @@ fn a_cabin_whose_actors_stall_holds_what_it_rides_on() {
     });
 }
 
+/// `Stalled` in `AbstractContraptionEntity.writeAdditional`: what it rides on doesn't move off as
+/// the world opens.
+#[test]
+fn a_cabin_whose_actors_stall_does_so_as_it_is_read_back() {
+    run(
+        "a_cabin_whose_actors_stall_does_so_as_it_is_read_back",
+        |s| {
+            wheel(s);
+            set(s, MOTOR_AT, MOTOR_UP);
+            ticks(s, 3);
+            for held in [true, false] {
+                with_world(|w| w.dims[0].cabins[0].carried.stalled = held);
+                let saved = super::cabins::to_nbt(&s.level(), BEARING);
+                with_world(|w| w.dims[0].cabins.clear());
+                super::cabins::from_nbt(&s.level(), BEARING, saved.as_ref());
+                assert_eq!(super::cabins::stall(0, BEARING), held);
+            }
+        },
+    );
+}
+
 /// A cart's cabin lands turned as the cart is, but not one under a bearing that stands upright.
 #[test]
 fn a_cart_s_cabin_lands_turned_if_its_bearing_lies_on_its_side() {
