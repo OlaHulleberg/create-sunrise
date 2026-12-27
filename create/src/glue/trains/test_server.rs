@@ -1734,6 +1734,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_dimension,
         level_entities,
         level_fluids,
+        level_light,
         level_rules,
         level_signals,
         level_ticking,
@@ -3763,6 +3764,23 @@ impl crate::platform::prelude::ClientViewClientHost for TestServer {
     fn is_paused(&self) -> bool {
         false
     }
+
+    fn camera(&self) -> Option<crate::platform::Camera> {
+        Some(crate::platform::Camera {
+            position: [0.0; 3],
+            eye_height: 0.0,
+            partial_tick: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_degrees: 70.0,
+            near: 0.05,
+            far: 1000.0,
+            view: [0.0; 16],
+            projection: [0.0; 16],
+            dimension: String::new(),
+        })
+    }
 }
 
 crate::platform::__mod_api_impl_client_backend_mut_areas!(
@@ -4425,6 +4443,17 @@ impl LevelEntitiesBackendMut for TestServer {
         let entity = self.fake.entity(id);
         spawned.extend(entity);
         Ok(entity)
+    }
+}
+
+impl crate::platform::prelude::LevelLightBackend for TestServer {
+    fn level_brightness(
+        &self,
+        _: LevelRef,
+        _: crate::platform::LightLayer,
+        _: [i32; 3],
+    ) -> Option<i32> {
+        None
     }
 }
 

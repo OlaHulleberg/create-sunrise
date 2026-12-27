@@ -7,14 +7,15 @@
 //! [`Recorder`] is a [`BlockEntityDrawContext`] that appends each call to a [`Recording`] with its
 //! arguments owned (a draw's borrowed sprite names are copied). Its reads answer from what it was
 //! made with: the partial tick is 0, the clocks and the light are the ones given (`set_light`
-//! changes the light), and text is measured through the host. The carried draw never calls
-//! `keep`, which does nothing here, or `view`.
+//! changes the light), the view is the one it was given ([`Recorder::seen`]), and text is measured
+//! through the host. `keep` does nothing here.
 
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityDrawRefusal, BlockState, ClientHost, CubeFace,
     FluidBoxOptions, FluidStack, GroupError, InstanceGroupRef, ItemDisplayContext, ItemStack,
     ModelError, ModelPart, ModelRef, PreparedItemRef, RenderTypeRef, SceneBlockEntity,
     TerrainMaterial, TerrainModelOptions, TerrainShade, TerrainUvShift, Text, TextFormError,
+    WorldRenderView,
 };
 
 /// One face of a recorded box: the sprite and its UVs.
@@ -75,6 +76,8 @@ enum Command {
         display: ItemDisplayContext,
         owner_yaw: Option<f32>,
         seed: i32,
+        /// `item_tinted`'s colour.
+        argb: Option<u32>,
     },
     Spin {
         axis: [f32; 3],
@@ -169,8 +172,12 @@ impl Recording {
                     display,
                     owner_yaw,
                     seed,
+                    argb,
                 } => {
-                    draw.item(stack, *display, *owner_yaw, *seed);
+                    match argb {
+                        Some(argb) => draw.item_tinted(stack, *display, *owner_yaw, *seed, *argb),
+                        None => draw.item(stack, *display, *owner_yaw, *seed),
+                    };
                 }
                 Command::Spin {
                     axis,
@@ -233,6 +240,7 @@ pub struct Recorder<'a> {
     game_time: i64,
     animation_time: f64,
     light: u32,
+    view: Option<WorldRenderView<'a>>,
     commands: Vec<Command>,
 }
 
@@ -245,7 +253,16 @@ impl<'a> Recorder<'a> {
             game_time,
             animation_time,
             light,
+            view: None,
             commands: Vec::new(),
+        }
+    }
+
+    /// Its `view` answers `view`.
+    pub fn seen(self, view: WorldRenderView<'a>) -> Self {
+        Recorder {
+            view: Some(view),
+            ..self
         }
     }
 
@@ -275,6 +292,11 @@ impl BlockEntityDrawContext for Recorder<'_> {
         self.commands.push(Command::Scale(by));
     }
     fn keep(&mut self) {}
+    fn view(&self) -> &WorldRenderView<'_> {
+        self.view
+            .as_ref()
+            .expect("a structure is recorded with the frame's view")
+    }
     fn partial(&self) -> f32 {
         0.0
     }
@@ -353,6 +375,24 @@ impl BlockEntityDrawContext for Recorder<'_> {
             display,
             owner_yaw,
             seed,
+            argb: None,
+        });
+        true
+    }
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        self.commands.push(Command::Item {
+            stack: stack.clone(),
+            display,
+            owner_yaw,
+            seed,
+            argb: Some(argb),
         });
         true
     }
@@ -476,6 +516,9 @@ impl Command {
                 phase,
             } => format!("spin {axis:?} {pivot:?} {degrees_per_tick} {phase}"),
             Command::Still => "still".into(),
+            Command::Item {
+                argb: Some(argb), ..
+            } => format!("item {argb:#x}"),
             _ => "other".into(),
         }
     }

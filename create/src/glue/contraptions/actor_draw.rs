@@ -1022,11 +1022,20 @@ impl Frame<'_> {
             Motion::Glide { velocity, .. } => velocity.map(f64::from),
             Motion::Turn { axis, rate, .. } => {
                 let r = point.map(|v| v - 0.5);
+                let along = axis_of(axis);
+                // On the axis it goes no way, but works along it by the share of a turn made
+                // (`ControlledContraptionEntity.shouldActorTrigger`).
+                if (0..3).all(|i| along[i] != 0.0 || r[i] == 0.0) {
+                    let facing = r.iter().sum::<f64>().signum();
+                    return along.map(|c| c * facing * f64::from(rate) / 360.0);
+                }
                 let w = f64::from(rate).to_radians();
-                cross(axis_of(axis), r).map(|c| c * w)
+                cross(along, r).map(|c| c * w)
             }
-            Motion::Carriage { frame: f, step, .. } => {
+            Motion::Carriage { step, .. } => {
                 let [was, is] = step.map(|s| s.to_world(point));
+                // Turned back from how it stands after the tick (`reverseRotation(.., 1)`).
+                let f = step[1];
                 let from = f.to_local(f.pivot);
                 let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + is[i] - was[i]));
                 std::array::from_fn(|i| to[i] - from[i])

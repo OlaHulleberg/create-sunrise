@@ -67,6 +67,7 @@ acts_as_with(
   Create's render bounds. On a moving contraption or train, Create draws the alias's parts and
   actors as it does for other aliases, unless the block has a
   [movement renderer](addon-contraptions.md#drawing-a-moving-block): then its own mod draws it alone.
+  Without this option, that renderer's last argument says whether Create's parts are drawn too.
 - **Limits:** Create's private internal NBT fields (such as pipe rims, fluid flow state or machine
   stroke timers) are not part of `create::api`.
 
