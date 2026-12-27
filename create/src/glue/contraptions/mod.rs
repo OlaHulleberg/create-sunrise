@@ -114,6 +114,7 @@ pub(crate) fn draw_key() -> &'static str {
 }
 mod blast;
 pub(crate) mod carried;
+pub(crate) mod cart_log;
 pub(crate) mod chassis;
 pub mod controller;
 pub(crate) mod dispensing;
@@ -157,6 +158,7 @@ use crate::platform::{
     LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
 use create_engine::Block;
+use create_engine::cart_log::Place;
 use create_engine::contraption::{Found, Part, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
@@ -206,6 +208,7 @@ impl Subsystem for Contraptions {
         stickers::register(r);
         superglue::register(r);
         mounted_menu::register(r);
+        cart_log::register(r);
     }
 
     fn world_opened(&self, host: &mut dyn crate::platform::ServerHost) {
@@ -238,6 +241,22 @@ impl Subsystem for Contraptions {
 
     fn world_saved(&self, _overworld: &mut ServerLevel<'_>, flushed: bool) {
         log::world_saved(flushed);
+    }
+
+    fn chunk_left_ticking(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+        cart_log::chunk_left_ticking(lv, chunk);
+    }
+
+    fn entities_loaded(&self, dim: usize, chunk: [i32; 2]) {
+        cart_log::looked_at(Place::Entities(dim, chunk));
+    }
+
+    fn entities_unloaded(&self, _dim: usize, _chunk: [i32; 2]) {
+        cart_log::file_first();
+    }
+
+    fn player_saved(&self, _host: &mut dyn crate::platform::ServerHost, player: u128) {
+        cart_log::player_saved(player);
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
@@ -1284,6 +1303,7 @@ pub(crate) fn put_back_blocks_keeping_drops(
     lv: &mut ServerLevel<'_>,
     blocks: &[Cell],
 ) -> (std::collections::HashSet<[i32; 3]>, Vec<Cell>) {
+    log::touch(lv.dim, blocks.iter().map(|b| b.0));
     let flags = super::server::update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
     let mut keeping = Keeping {
         cells: Cells { lv, flags },

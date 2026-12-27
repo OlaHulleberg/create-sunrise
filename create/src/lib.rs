@@ -1059,6 +1059,18 @@ impl Hooks for Create {
         }
     }
 
+    fn entities_load(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntitiesLoadEvent<'_>,
+    ) {
+        if let Some(dim) = world::level_index(event.dimension) {
+            for s in SUBSYSTEMS {
+                s.entities_loaded(dim, event.chunk);
+            }
+        }
+    }
+
     fn entities_unload(
         &self,
         _host: &mut dyn ServerHost,
