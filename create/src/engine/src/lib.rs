@@ -151,6 +151,7 @@ pub mod schematicannon;
 pub mod scroll_input;
 pub mod seat;
 pub mod seated_view;
+pub mod section_view;
 pub mod sequenced;
 pub mod sequencer;
 pub mod server_speed;
