@@ -130,6 +130,15 @@ pub(crate) fn segments_move(pos: [i32; 3], held: &[(Fluid, f32)]) -> bool {
     SEGMENTS.with_borrow(|s| s.get(&pos).is_none_or(|s| s.moves(&numbered(held))))
 }
 
+/// Another block entity came to `pos`: its levels start at what it holds.
+pub(crate) fn forget_segments(pos: [i32; 3]) {
+    SEGMENTS.with_borrow_mut(|s| s.remove(&pos));
+}
+
+pub(crate) fn retain_segments(there: &dyn Fn([i32; 3]) -> bool) {
+    SEGMENTS.with_borrow_mut(|s| s.retain(|p, _| there(*p)));
+}
+
 /// The fluid of a block's only tank in its block entity data (`TANK`) and its part of it.
 pub(super) fn only_tank(nbt: &crate::platform::Compound) -> Option<(Fluid, f32)> {
     let Some(Tag::IntArray(v)) = nbt.get(&super::TANK.into()) else {
@@ -843,5 +852,31 @@ mod tests {
         assert!(easing(at));
         tank_level(at, (1, 1), 0, 0.25, 220.0);
         assert!(!easing(at));
+    }
+
+    #[test]
+    fn a_block_s_levels_are_forgotten_with_it() {
+        let water = create_engine::tank::Fluid::Water;
+        let (one, other) = ([7, 1 << 20, 0], [8, 1 << 20, 0]);
+        let shown = |at| segments(at, 1, &[], 100.0);
+        let fill = || {
+            for at in [one, other] {
+                forget_segments(at);
+                segments(at, 1, &[(water, 1.0)], 100.0);
+                assert_eq!(shown(at), [(water, 1.0)], "drains from where it was");
+            }
+        };
+        let gone: [fn([i32; 3]); 3] = [
+            |at| forget_drawn(&[at]),
+            crate::glue::forget_drawn,
+            |at| crate::glue::retain_drawn(&|p| p != at),
+        ];
+        for forget in gone {
+            fill();
+            forget(one);
+            assert_eq!(shown(one), []);
+            assert_eq!(shown(other), [(water, 1.0)]);
+        }
+        forget_segments(other);
     }
 }

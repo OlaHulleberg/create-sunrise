@@ -554,6 +554,8 @@ pub(crate) struct Drawn {
     pub(crate) state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
     pub(crate) entity: Option<Compound>,
+    /// Where the controller of the vault it is of was. No addon is told it.
+    pub(super) vault: Option<[i32; 3]>,
     /// The Create block and facts of its state.
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
     /// The axis and angle its own model stands at, when its block entity turns all of it.
@@ -579,6 +581,7 @@ impl Drawn {
             at,
             state,
             entity,
+            vault: None,
             create,
             own: None,
             parts: Vec::new(),
@@ -665,15 +668,25 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             let (name, props) = states::split(&text);
             let create = super::super::client_state(host, state);
             let render = super::addon::entry(name).render;
-            let entity = match entities.get(i) {
+            let mut entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(at_rest(e)),
                 _ => create
                     .is_some_and(|(b, _)| draws_without_data(b))
                     .then(Compound::new),
             };
+            let vault = entity
+                .as_mut()
+                .and_then(|e| e.remove(&super::actors::SHOWN_VAULT.into()));
+            if vault.is_some() {
+                entity = entity.filter(|e| !e.is_empty());
+            }
             let at = o.map(|v| v as f32);
             let mut drawn = Drawn::new(host, at, state, entity, create, &props);
             drawn.render = render.map(|r| (r, name.to_owned()));
+            drawn.vault = match vault {
+                Some(Tag::IntArray(at)) => at.as_slice().try_into().ok(),
+                _ => None,
+            };
             Some(drawn)
         })
         .collect()
@@ -1635,6 +1648,11 @@ pub(crate) fn forget_carried<'a>(key: [i32; 3], blocks: impl IntoIterator<Item =
 /// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level, with
 /// room for a structure's furthest block below it (`sane::MAX_OFFSET`).
 const CARRIED_UP: i32 = 1 << 20;
+
+/// Whether `pos` stands for a riding block ([`carried_pos`]).
+pub(crate) fn rides(pos: [i32; 3]) -> bool {
+    pos[1] > CARRIED_UP / 2
+}
 
 /// A draw context whose `keep` does nothing: the structure keeps what is drawn, or not. A
 /// part a block entity turns (`spin`) is drawn at its phase, still: the structure's own turn is
@@ -5179,5 +5197,46 @@ mod carried_draw_tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn a_pulleys_coil_is_left_to_its_scrolling_part() {
+        use create_engine::kinetics::Dir;
+        let left = |model| {
+            let part = Draw {
+                slot: 0,
+                model,
+                axis: Axis::X,
+                rpm: 0.0,
+                phase: 0.0,
+            };
+            Drawing.draws_itself(Block::RopePulley, &part)
+        };
+        assert!(left(Model::RopeCoil(Dir::North)) && left(Model::ElevatorCoil(Dir::North)));
+        assert!(!left(Model::Own));
+    }
+
+    /// Its clients join a vault by the controller they are told; an addon's drawing is told nothing
+    /// of it.
+    #[test]
+    fn a_riding_vaults_controller_is_no_block_entity_data() {
+        let (s, _world) = crate::glue::trains::test_server::TestServer::with_extra_states(
+            &[],
+            &[("create:item_vault[axis=x,large=false]", 0)],
+            |_| {},
+        );
+        let told = Compound::from([(
+            super::super::actors::SHOWN_VAULT.into(),
+            Tag::IntArray(vec![4, 5, 6]),
+        )]);
+        let state = Tag::String("create:item_vault[axis=x,large=false]".into());
+        let c = Compound::from([
+            ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+            ("States".into(), Tag::List(vec![state])),
+            ("Entities".into(), Tag::List(vec![Tag::Compound(told)])),
+        ]);
+        let drawn = drawn_blocks(&s, &c, "");
+        assert_eq!(drawn[0].vault, Some([4, 5, 6]));
+        assert_eq!(drawn[0].entity, None);
     }
 }

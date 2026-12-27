@@ -108,6 +108,7 @@ pub(crate) mod track_materials;
 mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;
+pub use tracks::light_changed;
 
 pub(crate) use actors::{
     carriage_kinds, carriage_switched, put_carriage_carried, take_carriage_carried,

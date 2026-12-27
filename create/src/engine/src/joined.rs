@@ -2,6 +2,7 @@
 //! tile of a sheet a face takes, by the neighbours of its block in its own structure.
 
 use crate::kinetics::{Axis, Dir};
+use crate::math::cross;
 use crate::vault;
 
 /// A way along the axes.
@@ -42,14 +43,6 @@ pub fn pane_axes(out: Dir3) -> [Dir3; 2] {
     let [right, up] = axes(out);
     let mirrored = out.iter().sum::<i32>() < 0;
     [if mirrored { right.map(|v| -v) } else { right }, up]
-}
-
-fn cross(a: Dir3, b: Dir3) -> Dir3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// The directions a face's own texture runs in: along its u, and against its v. None when it

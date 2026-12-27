@@ -2,6 +2,7 @@
 //! block from the pipe's middle whose texture runs the way the fluid does, and its still end.
 
 use crate::kinetics::Dir;
+use crate::math::cross;
 
 /// `PipeConnection`'s stream radius (`FluidMesh.PIPE_RADIUS`).
 const RADIUS: f32 = 3.0 / 16.0;
@@ -62,14 +63,6 @@ pub fn faces(side: Dir, inbound: bool, progress: f32, ends: bool) -> Vec<Face> {
         }
     }
     out
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 #[cfg(test)]

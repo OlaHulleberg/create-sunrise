@@ -85,6 +85,14 @@ fn has(data: &[u8], word: &[u8]) -> bool {
     data.windows(word.len()).any(|w| w == word)
 }
 
+pub fn forget(pos: [i32; 3]) {
+    HEADS.with_borrow_mut(|h| h.remove(&pos));
+}
+
+pub fn retain(there: &dyn Fn([i32; 3]) -> bool) {
+    HEADS.with_borrow_mut(|h| h.retain(|p, _| there(*p)));
+}
+
 /// The client left its world.
 pub fn client_reset() {
     HEADS.with_borrow_mut(HashMap::clear);

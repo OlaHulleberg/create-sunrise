@@ -3076,6 +3076,22 @@ fn conveyor_drawn(state: crate::platform::BlockState) -> bool {
 /// wheel turning about the conveyor at its speed, along a chain gliding at the chain's.
 struct ConveyorDraw;
 
+/// How package `id` hangs in tick `tick`, at `place` by the tick. A new one drops those not seen for
+/// a while.
+fn hangs(id: u32, tick: i64, place: impl Fn(i64) -> ([f64; 3], f32)) -> dangle::Dangle {
+    DANGLING.with_borrow_mut(|all| {
+        if !all.contains_key(&id) {
+            all.retain(|_, h| tick - h.tick <= dangle::EXPIRES);
+        }
+        let h = all.entry(id).or_insert_with(|| {
+            let (at, yaw) = place(tick);
+            dangle::Dangle::new(at, yaw, tick)
+        });
+        h.run(tick, place);
+        *h
+    })
+}
+
 /// The packed light at `at` (as `BlockEntityDrawContext::set_light` takes it).
 fn light_in(
     host: &dyn ClientHost,
@@ -3142,17 +3158,7 @@ impl BlockEntityPart for ConveyorDraw {
                     }
                 };
                 let tick = now.floor() as i64;
-                let hangs = DANGLING.with_borrow_mut(|all| {
-                    if !all.contains_key(&d.id) {
-                        all.retain(|_, h| tick - h.tick <= dangle::EXPIRES);
-                    }
-                    let h = all.entry(d.id).or_insert_with(|| {
-                        let (at, yaw) = place(tick);
-                        dangle::Dangle::new(at, yaw, tick)
-                    });
-                    h.run(tick, place);
-                    h.hanging((now - now.floor()) as f32)
-                });
+                let hangs = hangs(d.id, tick, place).hanging((now - now.floor()) as f32);
                 if let Some(light) = light_in(host, level.as_ref(), hangs.pos) {
                     draw.set_light(light);
                 }
@@ -3779,5 +3785,22 @@ mod tests {
                 assert!(!conveyor_drawn(server.state(PORTABLE_STORAGE_INTERFACE)));
             },
         );
+    }
+
+    #[test]
+    fn packages_not_seen_for_a_while_are_forgotten_as_another_comes() {
+        let at = |_| ([0.0; 3], 0.0);
+        let kept = || {
+            let mut all = DANGLING.with_borrow(|d| d.keys().copied().collect::<Vec<_>>());
+            all.sort_unstable();
+            all
+        };
+        DANGLING.take();
+        hangs(1, 0, at);
+        hangs(2, dangle::EXPIRES, at);
+        assert_eq!(kept(), [1, 2]);
+        hangs(3, dangle::EXPIRES + 1, at);
+        assert_eq!(kept(), [2, 3]);
+        DANGLING.take();
     }
 }

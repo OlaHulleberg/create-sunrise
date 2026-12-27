@@ -206,13 +206,17 @@ fn item_crumb(host: &dyn ClientHost, item: &str) -> Option<ParticleOptions> {
         return known;
     }
     let options = stacks::stack(host, item, 1).and_then(|s| host.item_particle_options(&s));
+    keep_crumb(item, options.clone());
+    options
+}
+
+fn keep_crumb(item: &str, options: Option<ParticleOptions>) {
     CRUMBS.with_borrow_mut(|c| {
         if c.len() >= CRUMBS_KEPT {
             c.clear();
         }
-        c.insert(item.to_owned(), options.clone())
+        c.insert(item.to_owned(), options)
     });
-    options
 }
 
 /// What the crushing wheels and the saw throw of `item`: its block's crumbs for a block's item
@@ -801,5 +805,15 @@ mod tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn only_so_many_crumbs_are_kept() {
+        CRUMBS.take();
+        for i in 0..=CRUMBS_KEPT {
+            keep_crumb(&i.to_string(), None);
+            assert_eq!(CRUMBS.with_borrow(HashMap::len), i % CRUMBS_KEPT + 1);
+        }
+        CRUMBS.take();
     }
 }

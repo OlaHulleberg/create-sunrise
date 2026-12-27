@@ -3,8 +3,8 @@
 //! their neighbours those riding with them. A face two joined blocks hide from each other is
 //! left out, as `ModelBlockRenderer` culls it.
 //!
-//! Tanks join by the controller their data names, vaults by their shape, pillars by their column,
-//! crafters by the inputs they share and brass tunnels by their row.
+//! Tanks and vaults join by their controller, pillars by their column, crafters by the inputs they
+//! share and brass tunnels by their row.
 
 use super::actors::SHOWN_CARRIED;
 use super::draw::Drawn;
@@ -23,7 +23,7 @@ use create_engine::joined::{self, Dir3, Neighbour, Roof, Test};
 use create_engine::kinetics::Axis;
 use create_engine::tunnel::chain_group;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A face of a joined block, as `quad` takes it.
@@ -191,15 +191,30 @@ fn rules(host: &dyn ClientHost) -> Rc<Rules> {
             })
             .collect()
     };
+    let textures = host.list_resources(PackType::ClientResources, "textures", ".png");
+    let sheets: HashSet<String> = textures
+        .into_iter()
+        .filter_map(|id| {
+            let name = id.path().strip_prefix("textures/")?.strip_suffix(".png")?;
+            Some(format!("{}:{name}", id.namespace()))
+        })
+        .collect();
     let all = Rc::new(gather(
         read("sunrise/connected_tables"),
         read("sunrise/connected"),
+        |sheet| sheets.contains(sheet),
     ));
     RULES.set(Some(all.clone()));
     all
 }
 
-fn gather(tables: Vec<(String, Value)>, rules: Vec<(String, Value)>) -> Rules {
+/// The rules by the block they are for; none whose sheet isn't `there`, which a resource pack can
+/// take away: its blocks stay as they are.
+fn gather(
+    tables: Vec<(String, Value)>,
+    rules: Vec<(String, Value)>,
+    there: impl Fn(&str) -> bool,
+) -> Rules {
     let tables: HashMap<String, Rc<Table>> = tables
         .into_iter()
         .filter_map(|(name, v)| Some((name, Rc::new(table(&v)?))))
@@ -214,6 +229,9 @@ fn gather(tables: Vec<(String, Value)>, rules: Vec<(String, Value)>) -> Rules {
             crate::create_log!("[create] connected-texture rule {name} is not one it knows");
             continue;
         };
+        if !there(&r.sheet) {
+            continue;
+        }
         let r = Rc::new(r);
         for (block, _) in &r.blocks {
             let of = all.entry(block.clone()).or_default();
@@ -346,13 +364,17 @@ fn controller(data: &Compound) -> Option<[i32; 3]> {
     })
 }
 
+/// Whether [`prepare`] has worked them out since the last resource load.
+fn known(blocks: &[Drawn]) -> bool {
+    let loaded = LOADED.get();
+    let of = |b: &Drawn| b.joined.borrow().as_ref().is_some_and(|j| j.0 == loaded);
+    blocks.iter().all(of)
+}
+
 /// Works out what the blocks of a structure are drawn as, once per structure and resource load.
 pub(super) fn prepare(host: &dyn ClientHost, blocks: &[Drawn]) {
     let loaded = LOADED.get();
-    if blocks
-        .iter()
-        .all(|b| b.joined.borrow().as_ref().is_some_and(|j| j.0 == loaded))
-    {
+    if known(blocks) {
         return;
     }
     let rules = rules(host);
@@ -371,7 +393,11 @@ pub(super) fn prepare(host: &dyn ClientHost, blocks: &[Drawn]) {
 struct Structure<'a> {
     cells: HashMap<Dir3, &'a Drawn>,
     looks: HashMap<BlockState, Look>,
+    /// Each block's [`Structure::group`], once it was asked.
+    groups: RefCell<HashMap<Dir3, Group>>,
 }
+
+type Group = Option<[i64; 4]>;
 
 impl<'a> Structure<'a> {
     fn of(blocks: &'a [Drawn], look: impl Fn(BlockState) -> Option<Look>) -> Self {
@@ -384,7 +410,11 @@ impl<'a> Structure<'a> {
                 looks.insert(b.state, l);
             }
         }
-        Structure { cells, looks }
+        Structure {
+            cells,
+            looks,
+            groups: RefCell::default(),
+        }
     }
 
     fn pillar(&self, at: Dir3) -> Option<(Block, Axis)> {
@@ -393,7 +423,16 @@ impl<'a> Structure<'a> {
     }
 
     /// What tells the multiblock or column of the block at `at`.
-    fn group(&self, at: Dir3) -> Option<[i64; 4]> {
+    fn group(&self, at: Dir3) -> Group {
+        if let Some(known) = self.groups.borrow().get(&at) {
+            return *known;
+        }
+        let group = self.find_group(at);
+        self.groups.borrow_mut().insert(at, group);
+        group
+    }
+
+    fn find_group(&self, at: Dir3) -> Group {
         let b = self.cells.get(&at)?;
         if let Some((block, axis)) = self.pillar(at) {
             let same = |p| Some(self.pillar(p) == Some((block, axis)));
@@ -415,8 +454,11 @@ impl<'a> Structure<'a> {
                 let row = |p: Dir3| brass_sides_shown(&carried(self.cells.get(&p)?)?);
                 (4, chain_group(at, info.axis?, row)?)
             }
-            // Its data stays with what the structure stores.
+            // A structure taken by an older version doesn't tell it.
             Some((Block::ItemVault, info)) => {
+                if let Some([x, y, z]) = b.vault {
+                    return Some([5, x.into(), y.into(), z.into()]);
+                }
                 let same = |p| self.cells.get(&p).is_some_and(|o| o.state == b.state);
                 (2, joined::vault_at(at, info.axis?, same)?)
             }
@@ -437,8 +479,10 @@ impl<'a> Structure<'a> {
         for f in &own.faces {
             let hidden = |side: usize| {
                 let beside = self.look(sum(at, OUT[side]));
-                // Panes hide each other's ends too (`IronBarsBlock.skipRendering`).
+                // Panes hide each other's ends too (`IronBarsBlock.skipRendering`), tanks only those
+                // within their own (`FluidTankModel`).
                 beside.is_some_and(|l| l.name == own.name && (own.pane || l.full[side ^ 1]))
+                    && mine.is_none_or(|g| g.is_some() && g == self.group(sum(at, OUT[side])))
             };
             if f.cull.is_some_and(hidden) {
                 changed = true;
@@ -529,6 +573,7 @@ pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, b: &Drawn) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::actors::SHOWN_VAULT;
     use super::*;
     use crate::glue::trains::test_server::TestServer;
     use crate::platform::serde_json::from_str;
@@ -539,7 +584,11 @@ mod tests {
     const PANE: &str = "create:framed_glass_pane";
     const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=up]";
     const TUNNEL: &str = "create:brass_tunnel[axis=x,shape=cross]";
-    const STATES: [(&str, u16); 6] = [
+    const VAULT: &str = "create:item_vault[axis=x,large=false]";
+    const WINDOW: &str = "create:weathered_iron_window";
+    const STATES: [(&str, u16); 8] = [
+        (WINDOW, 0),
+        (VAULT, 0),
         (CASING, 0),
         (GLASS, 0),
         (TANK, 0),
@@ -550,6 +599,11 @@ mod tests {
 
     /// The repository's own rules.
     fn shipped() -> Rules {
+        shipped_with(|_| true)
+    }
+
+    /// Those with the sheets that are `there`.
+    fn shipped_with(there: impl Fn(&str) -> bool) -> Rules {
         let read = |dir: &str| {
             let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/create/sunrise");
             std::fs::read_dir(at.join(dir))
@@ -562,7 +616,7 @@ mod tests {
                 })
                 .collect()
         };
-        gather(read("connected_tables"), read("connected"))
+        gather(read("connected_tables"), read("connected"), there)
     }
 
     /// A whole block showing `sprite` on every side, its texture upright as seen from outside.
@@ -605,13 +659,21 @@ mod tests {
 
     /// The faces of the first of `blocks`.
     fn first(blocks: &[(&str, [i32; 3])], entities: Vec<Compound>) -> Option<Vec<Shown>> {
+        first_of(blocks, entities, cube)
+    }
+
+    fn first_of(
+        blocks: &[(&str, [i32; 3])],
+        entities: Vec<Compound>,
+        model: fn(&str) -> Vec<Face>,
+    ) -> Option<Vec<Shown>> {
         let (s, _world) = TestServer::with_extra_states(&[], &STATES, |_| {});
         let drawn = super::super::draw::drawn_blocks(&s, &data(blocks, entities), "");
         let rules = shipped();
         let structure = Structure::of(&drawn, |state| {
             let name = state.block().name(&s);
             let sprite = rules[&name][0].sprites[0].clone();
-            Some(look(&s, &rules, state, cube(&sprite)))
+            Some(look(&s, &rules, state, model(&sprite)))
         });
         let faces = structure.faces(blocks[0].1, &drawn[0])?;
         Some(
@@ -711,5 +773,67 @@ mod tests {
         assert_ne!(south(&one).1, south(&two).1);
         // `RECTANGLE`: one alone is the sheet's lower left.
         assert_eq!(south(&two).1, [0., 12., 4., 16.]);
+    }
+
+    #[test]
+    fn a_rule_whose_sheet_a_pack_took_away_is_left_out() {
+        let casing = "create:block/andesite_casing_connected";
+        assert!(shipped().contains_key(CASING));
+        let some = shipped_with(|sheet| sheet != casing);
+        assert!(!some.contains_key(CASING) && some.contains_key(GLASS));
+    }
+
+    #[test]
+    fn tanks_and_vaults_that_touch_stay_apart() {
+        let tank = |c: [i32; 3]| {
+            let own = Compound::from([("Controller".into(), Tag::IntArray(c.to_vec()))]);
+            Compound::from([("FluidTank".into(), Tag::Compound(own))])
+        };
+        let two = [(TANK, [0; 3]), (TANK, [1, 0, 0])];
+        let shown = first(&two, vec![tank([9; 3]), tank([10, 9, 9])]).unwrap();
+        assert_eq!(shown.len(), 6, "each keeps its own wall");
+        let shown = first(&two, vec![tank([9; 3]), tank([9; 3])]).unwrap();
+        assert_eq!(shown.len(), 5, "one tank has none within");
+
+        let row = |z| (0..3).map(move |x| (VAULT, [x, 0, z]));
+        let told = |z: i32| Compound::from([(SHOWN_VAULT.into(), Tag::IntArray(vec![9, 9, z]))]);
+        let one = first(&row(0).collect::<Vec<_>>(), vec![]).unwrap();
+        let both: Vec<_> = row(0).chain(row(1)).collect();
+        let entities = (0..6).map(|i| told(i / 3)).collect();
+        assert_eq!(south(&first(&both, entities).unwrap()), south(&one));
+    }
+
+    #[test]
+    fn faces_are_worked_out_again_after_a_resource_load() {
+        let (s, _world) = TestServer::with_extra_states(&[], &STATES, |_| {});
+        let drawn = super::super::draw::drawn_blocks(&s, &data(&[(CASING, [0; 3])], vec![]), "");
+        assert!(!known(&drawn));
+        *drawn[0].joined.borrow_mut() = Some((LOADED.get(), None));
+        assert!(known(&drawn));
+        forget();
+        assert!(!known(&drawn));
+    }
+
+    /// Several sheets for one sprite: each place has its own, and always the same.
+    #[test]
+    fn a_window_takes_one_of_its_sheets_by_its_place() {
+        let sheet = |x| south(&first(&[(WINDOW, [x, 0, 0])], vec![]).unwrap()).0;
+        let all: Vec<_> = (0..8).map(sheet).collect();
+        assert!(all.iter().any(|s| *s != all[0]), "{all:?}");
+        assert_eq!(all, (0..8).map(sheet).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_block_hides_no_face_it_does_not_cover() {
+        fn low(sprite: &str) -> Vec<Face> {
+            let mut faces = cube(sprite);
+            for c in faces.iter_mut().flat_map(|f| &mut f.corners) {
+                c[1] /= 2.0;
+            }
+            faces
+        }
+        let two = [(GLASS, [0; 3]), (GLASS, [1, 0, 0])];
+        assert_eq!(first(&two, vec![]).unwrap().len(), 5);
+        assert_eq!(first_of(&two, vec![], low).unwrap().len(), 6);
     }
 }

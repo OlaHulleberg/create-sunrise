@@ -42,6 +42,7 @@ use create_engine::track_render::{Mat4, Piece, girder_parts, segment_parts};
 use create_engine::track_target::OverlayPose;
 use create_engine::trains::SignalState;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// The key in a track block entity's data holding the curves drawn from it.
@@ -55,6 +56,8 @@ pub const CONNECTED: &str = "Connected";
 pub const TILTED: &str = "Tilted";
 /// The key in a signal's block entity data: 1 while it shows red.
 pub const LIGHT: &str = "Light";
+/// How often the light near a track's curves changed ([`relit`]), for its clients.
+pub(in crate::glue) const RELIT: &str = "create:relit";
 
 thread_local! {
     /// Track and signal block entities that came into a level, by level: their data is set
@@ -63,6 +66,8 @@ thread_local! {
     /// The pick a player's signal click is placing with (`useOn` sets the block entity data
     /// before `BlockItem.useOn` places it).
     static PLACING: PerClient<Target> = PerClient::default();
+    /// How often the light near the curves a track draws changed.
+    static RELITS: RefCell<HashMap<[i32; 3], i32>> = RefCell::default();
     /// The players whose next join is laid as wide as it fits (`TRACK_EXTENDED_CURVE`).
     static EXTENDED: PerClient<()> = PerClient::default();
 }
@@ -70,6 +75,13 @@ thread_local! {
 /// The world closed.
 pub fn forget() {
     LOADED.with_borrow_mut(Vec::clear);
+    RELITS.take();
+}
+
+/// How often the light near the curves of the track at `pos` changed: a new number makes clients
+/// draw them again.
+pub(in crate::glue) fn relit(pos: [i32; 3]) -> Option<i32> {
+    RELITS.with_borrow(|r| r.get(&pos).copied())
 }
 
 #[cfg(test)]
@@ -1173,11 +1185,41 @@ fn pay_tracks(
     pay_item(lv, player, item, need)
 }
 
+/// A block at `pos` near curves gives or stops another light than the one before it.
+pub fn light_changed(
+    level: &dyn LevelHost,
+    dim: usize,
+    pos: [i32; 3],
+    old: BlockState,
+    new: BlockState,
+) {
+    let curved = with_world(|w| {
+        w.dims
+            .get(dim)
+            .is_some_and(|d| !d.track_curves.at.is_empty())
+    });
+    if curved != Some(true) || old == new {
+        return;
+    }
+    let states = level.block_states();
+    let light = |s| (states.light_emission(s), states.light_dampening(s));
+    if light(old) != light(new) {
+        with_world(|w| w.dims[dim].track_curves.lit.insert(pos.map(|v| v >> 4)));
+    }
+}
+
 /// Curves that changed since the last tick: a track left with none is no longer `turn`
 /// (`HAS_BE`), and each track's block entity carries what it draws now; then the track and
 /// signal block entities that came in get their data.
 pub fn sync(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    // A kept draw's light is read anew only as its block entity comes to the client again.
+    for pos in with_world(|w| w.dims[dim].track_curves.relit()).unwrap_or_default() {
+        if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+            RELITS.with_borrow_mut(|r| *r.entry(pos).or_default() += 1);
+            let _ = entity.sync(&mut *lv.host);
+        }
+    }
     let tracks: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].track_curves.at.keys().copied().collect()).unwrap_or_default();
     let loaded: std::collections::HashSet<[i32; 3]> =
@@ -2854,10 +2896,9 @@ pub(super) fn draw_curves(
     track: [Option<BlockState>; 3],
     girders: [Option<BlockState>; 3],
 ) {
-    // `TrackVisual.relight`: each piece by the light where it lies. Under a spin that stands still
-    // a kept piece's light is read anew each frame.
+    // `TrackVisual.relight`: each piece by the light where it lies, read as the track is drawn anew.
+    // Under a spin that stands still it would be read each frame: 30 curves took 1 to 2 ms.
     draw.level_light();
-    draw.spin([0.0, 1.0, 0.0], [0.0; 3], 0.0, 0.0);
     for s in curves {
         let curve = s.curve();
         let mut pieces = if s.girder {
@@ -2884,7 +2925,6 @@ pub(super) fn draw_curves(
             });
         }
     }
-    draw.still();
 }
 
 /// `SignalRenderer`'s light, as the signal last showed it. Whether it has one.
@@ -3598,6 +3638,38 @@ mod tests {
                 let wet = s.state("create:track[shape=xo,turn=false,waterlogged=true]");
                 assert_eq!(s.blocks[&[0, 64, 20]], wet);
                 assert_eq!(s.blocks[&[1, 64, 20]], s.state(&track("xo", false)));
+            },
+        );
+    }
+
+    /// `TrackVisual.updateLight`: a lamp beside a curve, its light spread.
+    #[test]
+    fn a_curve_s_track_is_sent_again_after_the_light_near_it_changed() {
+        run(
+            "glue::trains::tracks::tests::a_curve_s_track_is_sent_again_after_the_light_near_it_changed",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                let ends = [[0, 64, 0], [8, 64, 8]];
+                place(s, ends[0], &track("xo", false));
+                lay(
+                    s,
+                    (ends[0], TrackShape::Xo),
+                    (ends[1], &track("zo", false)),
+                    [0.7, 0.0, 0.7],
+                );
+                let sent = |s: &mut TestServer| {
+                    s.data_sent.clear();
+                    (0..20).for_each(|_| super::sync(&mut s.level()));
+                    let sent = ends.map(|e| s.data_sent.iter().filter(|p| **p == e).count());
+                    (sent[0] + sent[1], sent[0].max(sent[1]))
+                };
+                sent(s);
+                assert_eq!(sent(s), (0, 0));
+                with_world(|w| w.dims[0].track_curves.lit.insert([0, 4, 0]));
+                assert_eq!(super::relit(ends[0]).or(super::relit(ends[1])), None);
+                assert_eq!(sent(s), (1, 1), "the one that draws it");
+                assert_eq!(super::relit(ends[0]).or(super::relit(ends[1])), Some(1));
             },
         );
     }

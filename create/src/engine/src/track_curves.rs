@@ -244,8 +244,25 @@ pub struct Curves {
     /// Curves (from, to) the track at `from` drew when it was saved but didn't list, until both
     /// ends are seen to hold them: not saved with it before.
     pub unsure: HashSet<([i32; 3], [i32; 3])>,
+    /// The chunk sections in which a block's light changed since the last [`Curves::relit`].
+    pub lit: HashSet<[i32; 3]>,
+    /// The tracks whose curves such a change can reach: in how many ticks their light is read anew,
+    /// and whether it changed again since.
+    relit: HashMap<[i32; 3], (u8, bool)>,
     /// The tracks of `at` by column, kept with it.
     columns: HashMap<[i32; 2], HashSet<[i32; 3]>>,
+}
+
+/// How long the light may take to spread and reach the players, in ticks.
+const RELIT_AFTER: u8 = 10;
+
+/// Whether light in the chunk section `section` can reach the curve between the tracks at `a` and
+/// `b`.
+fn lights(section: [i32; 3], a: [i32; 3], b: [i32; 3]) -> bool {
+    (0..3).all(|i| {
+        let low = section[i] << 4;
+        low + 15 + 15 >= a[i].min(b[i]) && low - 15 <= a[i].max(b[i])
+    })
 }
 
 fn column_of(pos: [i32; 3]) -> [i32; 2] {
@@ -529,6 +546,32 @@ impl Curves {
         out
     }
 
+    /// The tracks to draw anew this tick, as a block near a curve of theirs gives or stops another
+    /// light than it did: `TrackVisual.updateLight`.
+    pub fn relit(&mut self) -> Vec<[i32; 3]> {
+        let lit = std::mem::take(&mut self.lit);
+        if !lit.is_empty() {
+            for (pos, list) in &self.at {
+                let reached = |c: &Connection| lit.iter().any(|s| lights(*s, *pos, c.to));
+                if list.iter().any(|c| c.primary && reached(c)) {
+                    let wait = self.relit.entry(*pos).or_insert((RELIT_AFTER + 1, false));
+                    wait.1 = wait.0 <= RELIT_AFTER;
+                }
+            }
+        }
+        let mut due = Vec::new();
+        self.relit.retain(|pos, (ticks, again)| {
+            *ticks -= 1;
+            if *ticks > 0 {
+                return true;
+            }
+            due.push(*pos);
+            *ticks = RELIT_AFTER;
+            std::mem::take(again)
+        });
+        due
+    }
+
     /// Every primary curve, to save with the railway.
     pub fn primaries(&self) -> Vec<Saved> {
         let mut out: Vec<Saved> = self.at.keys().flat_map(|p| self.drawn_from(*p)).collect();
@@ -657,6 +700,25 @@ mod tests {
             girder: false,
             material: STOCK_MATERIAL.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_curve_is_drawn_anew_once_light_near_it_had_time_to_spread() {
+        let mut c = Curves::default();
+        c.add(turn());
+        let run = |c: &mut Curves, ticks: u8| (0..ticks).flat_map(|_| c.relit()).count();
+        c.lit.insert([3, 0, 0]);
+        assert_eq!(run(&mut c, 50), 0, "too far to reach it");
+        c.lit.insert([1, -1, 0]);
+        assert_eq!(run(&mut c, RELIT_AFTER), 0);
+        assert_eq!(c.relit(), [[0; 3]], "the track that draws it");
+        assert_eq!(run(&mut c, 50), 0);
+        // One that flickers: at most so often, and once more after its last change.
+        for _ in 0..RELIT_AFTER * 4 {
+            c.lit.insert([0; 3]);
+            c.relit();
+        }
+        assert_eq!(run(&mut c, 50), 2);
     }
 
     #[test]

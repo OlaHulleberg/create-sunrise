@@ -755,6 +755,31 @@ pub(crate) fn click_result(
     }
 }
 
+/// What the client's renderers kept by position of the block entity at `pos` goes: another came
+/// there.
+fn forget_drawn(pos: [i32; 3]) {
+    fluids::client::forget_segments(pos);
+    contraptions::actor_draw::forget_placed(pos);
+    heads::forget(pos);
+}
+
+/// The same of those no longer there, looked for once a second.
+pub fn forget_gone(host: &dyn ClientHost) {
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    if level.game_time(host).is_none_or(|t| t % 20 != 0) {
+        return;
+    }
+    retain_drawn(&|pos| contraptions::draw::rides(pos) || host.block_entity(level, pos).is_some());
+}
+
+fn retain_drawn(there: &dyn Fn([i32; 3]) -> bool) {
+    fluids::client::retain_segments(there);
+    contraptions::actor_draw::retain_placed(there);
+    heads::retain(there);
+}
+
 /// The client left its world.
 pub fn client_reset(host: &mut dyn ClientHost) {
     schematics::leave(host);

@@ -845,6 +845,11 @@ fn draw_press_head(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], facing:
     draw.pop();
 }
 
+/// `DeployerVisual`'s `rotatePole`: a quarter turn of the pole, to line up with the shaft.
+fn pole_turned(along_first: bool, facing: Dir) -> bool {
+    along_first ^ (facing.axis() == create_engine::kinetics::Axis::Z)
+}
+
 /// The deployer's pole and hand (pointing, or holding) at its hand's offset this frame
 /// (`getHandOffset`), and what it holds (`DeployerRenderer.renderItem`).
 fn draw_deployer(
@@ -870,9 +875,8 @@ fn draw_deployer(
     };
     draw.push();
     draw.translate([o[0] * at, o[1] * at, o[2] * at]);
-    // `DeployerVisual`'s `rotatePole`: a quarter turn, to line up with the shaft.
     draw.push();
-    if along_first ^ (s.facing.axis() == create_engine::kinetics::Axis::Z) {
+    if pole_turned(along_first, s.facing) {
         draw.rotate_about(o, 90.0, [0.5; 3]);
     }
     draw_partial(draw, Partial::DeployerPole, dir_name(s.facing));
@@ -1724,5 +1728,13 @@ mod tests {
         assert_eq!(fluid_top(1000.0), 0.125 + 0.75 * 0.75);
         assert_eq!(fluid_top(2000.0), 0.875);
         assert_eq!(fluid_top(5000.0), 0.875);
+    }
+
+    #[test]
+    fn a_deployers_pole_lines_up_with_its_shaft() {
+        for (facing, along_first) in [(Dir::North, false), (Dir::East, true), (Dir::Up, true)] {
+            assert!(pole_turned(along_first, facing));
+            assert!(!pole_turned(!along_first, facing));
+        }
     }
 }

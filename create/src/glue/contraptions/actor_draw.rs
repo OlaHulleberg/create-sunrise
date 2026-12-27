@@ -629,6 +629,16 @@ pub(crate) fn placed_button(pos: [i32; 3], now: f64) -> f32 {
     })
 }
 
+pub(crate) fn forget_placed(pos: [i32; 3]) {
+    PISTONS.with_borrow_mut(|p| p.remove(&pos));
+    PRESSED.with_borrow_mut(|p| p.remove(&pos));
+}
+
+pub(crate) fn retain_placed(there: &dyn Fn([i32; 3]) -> bool) {
+    PISTONS.with_borrow_mut(|p| p.retain(|at, _| there(*at)));
+    PRESSED.with_borrow_mut(|p| p.retain(|at, _| there(*at)));
+}
+
 pub(super) fn reset_placed() {
     PISTONS.with_borrow_mut(HashMap::clear);
     PRESSED.with_borrow_mut(HashMap::clear);
@@ -1684,5 +1694,17 @@ mod tests {
         assert_eq!(approach(0.0, 1.0, 0.25), 0.25);
         assert_eq!(approach(0.9, 1.0, 0.25), 1.0);
         assert_eq!(approach(1.0, 0.0, 0.5), 0.5);
+    }
+
+    /// `ContraptionControlsBlockEntity`: the button eases back by an eighth of its way a tick.
+    #[test]
+    fn a_pressed_button_eases_back_and_is_then_forgotten() {
+        let at = [3, 70, 3];
+        press_placed(at);
+        assert_eq!(placed_button(at, 100.0), 1.0);
+        assert_eq!(placed_button(at, 101.0), 0.875);
+        assert_eq!(placed_button(at, 102.0), 0.875 * 0.875);
+        assert_eq!(placed_button(at, 160.0), 0.0);
+        assert!(PRESSED.with_borrow(HashMap::is_empty));
     }
 }
