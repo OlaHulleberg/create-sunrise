@@ -58,7 +58,11 @@ Played in survival with 20 health, on main `eeff9cf` and on this branch, in sing
 - **Messages**: one new (`create:hats`) and three new kinds in the machines' particle message; none changed its form.
 - **Unit tests** cover who wears a cap and where it sits, who hears a request, the drops, waves and bulb; twenty-nine deliberate breaks each fail one.
 
-Not played: a cap on a snow golem, and other mods' mobs.
+- **The link's bulb** was watched by night, its link standing for a while first: it lights for both players.
+- **Caps** are there again after either player leaves and joins, on a villager and on a player at a ticker.
+- **A snow golem** that keeps a ticker shows no cap; whether its pumpkin hides it wasn't settled.
+
+Not played: other mods' mobs.
 
 ## Tools in the hand, and the wrench's wheel (branch `fix/equipment-24`), in game on Dev `814d486`
 
@@ -72,19 +76,27 @@ Played in survival with 20 health, on main `e5537a3` and on this branch, in sing
 | Left click with the worldshaper on a block out of reach | nothing | picks the block |
 | "Open Block Rotation Menu" in Controls, unbound | missing | a wheel of the block's directions; letting go or a left click turns it, Escape or a right click doesn't |
 | "Shift Modifier", "Ctrl Modifier", "Alt Modifier" | missing | there and not marked as conflicts; Shift Modifier on G makes G, and no longer Shift, scroll faster |
+| Holding left click on a block with either tool | mines it | no crack, no broken block, no wear, in survival and creative; the worldshaper picks it, a mob is hit as before |
 | Netherite backtank, first person | a bare arm | its sleeve, also behind the cannon |
 
 - **The wheel** was opened on a shaft, deployer, hopper, sequenced gearshift, log, gearbox, bearing and an extended piston, with GUI scales 1
   to 4. It turned each but the piston, whose head would be left behind. Not on stone, without a wrench, or in adventure.
+- **What a turn would break stays as it is**, and nothing of it dropped: belts, bogeys, tracks, vaults, crushing wheels, crafters, display boards,
+  tunnels, nozzles, pistons that are out with bedrock or a chest before them and their heads, a pole on a piston's rod, a running bearing, a cog
+  too near a large one, half a double chest, beds, joined shelves, portals, doors, ladders, torches, signs, levers, bells and placards. Alone, the pole and the cog turn.
+- **The modifier keys**: with Shift Modifier on G, one notch with G goes five steps in the worldshaper's screen and the attribute filter's
+  list, and with Shift one. Unbound, neither does, also after a restart. An `options.txt` from before, with Sneak on Z, starts with Shift. Only the
+  bound key counts, as in Create, so right Shift and right Ctrl no longer do.
+- **Crumbs** still fly off a block either tool is held against ("An item that mines nothing" in `API_GAPS.md`).
 - **Unlike Create**: Create's server sets any state a client names, on any loaded block, for anyone. Here it takes one of the wheel's own
   properties, in reach, from a player who may build and holds a wrench.
 - **The cannon wears out** on main already: ten shots cost ten potatoes and ten durability, the hundredth breaks it, creative costs
   neither. The same here on both sides. The symmetry wand's trail of sparks was there too.
 - **The left hand as main hand** was looked at with both tools and the sleeve. Sneaking and sprinting still work.
 - **Messages**: three new ones (`create:shoot_gadget`, `create:left_click`, `create:radial_wrench`); none changed its form.
-- **Unit tests** cover recoil, beam, wheel and what the server takes; seventeen deliberate breaks each fail one.
+- **Unit tests** cover recoil, beam, wheel, what the server takes, what the wheel leaves alone and what doesn't mine; each deliberate break fails one.
 
-Not played: two cannons at once, the wheel on a belt or a bogey, and the Ctrl modifier on another key.
+Not played: a large water wheel under the rotation wheel (unit test only), and a real claims mod.
 
 ## Backtanks on the back, and how long the air lasts (branch `fix/equipment-24`), in game on Dev `814d486`
 
@@ -101,7 +113,7 @@ Played in survival with 20 health, on main `e5537a3` and on this branch, in sing
 - **Server**: the same times on a joined client, and the other player sees the tank.
 - **Unit tests** cover the time and its colour; eight deliberate breaks each fail one.
 
-Not played: a sleeping wearer seen by others, and a tank together with an elytra or a cape.
+A sleeping wearer was seen by the other player. Not played: a tank together with a cape.
 
 ## Cardboard armour hides you (branch `fix/equipment-24`), in game on Dev `814d486`
 
@@ -120,8 +132,10 @@ Worn cardboard was not drawn on anyone; it now has Create's textures, on the pla
 
 - **Left**: a piece put on or taken off while crouching counts only once you stand up ("Asking for an entity's size again" in
   `API_GAPS.md`). Babies in cardboard are drawn in the game's leather.
+- **While carried**: on a bearing, an elevator down and up, and a train you stay small, unhurt and aboard, and stand up tall. A boat
+  carries you as ever; you can't crouch in it.
 - **Unlike Create**: crouching while already crawling in a gap makes you the box; Create leaves you crawling.
-- **Unit tests** cover the rules; eight deliberate breaks each fail one.
+- **Unit tests** cover the rules, the small box, which mobs lose you, which calm down and what is let go of; each deliberate break fails one.
 
 ## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
 
