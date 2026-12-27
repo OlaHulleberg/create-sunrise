@@ -297,6 +297,46 @@ mod tests {
     }
 
     #[test]
+    fn the_carriage_in_front_burns_first() {
+        isolated_assembly(
+            "glue::trains::fuel::tests::the_carriage_in_front_burns_first",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let keys = [0, 1].map(|car| cargo::key(id, car));
+                    let fill = |key, slot| {
+                        actors::set_carried_storage(0, key, vec![([0, 2, 0], vec![slot].into())]);
+                    };
+                    for key in keys {
+                        fill(key, Some(s.stack(COAL, 2)));
+                    }
+                    let offered = |s: &mut TestServer, speed| {
+                        with_world(|w| {
+                            let t = &mut w.railway.trains[0];
+                            t.cars.resize(2, Vec::new());
+                            t.train.speed = speed;
+                            t.train.manual = Some(Manual {
+                                throttle: 1.0,
+                                steer: 0,
+                                inverted: false,
+                            });
+                        });
+                        let offers = offer(&mut s.level());
+                        assert_eq!(offers.len(), 1);
+                        offers[0].key
+                    };
+                    assert_eq!(offered(&mut s, 0.5), keys[0]);
+                    assert_eq!(offered(&mut s, -0.5), keys[1]);
+                    // One without fuel leaves it to the other.
+                    fill(keys[0], None);
+                    assert_eq!(offered(&mut s, 0.5), keys[1]);
+                });
+            },
+        );
+    }
+
+    #[test]
     fn what_an_item_leaves_goes_onto_its_like_or_into_an_empty_slot() {
         isolated_assembly(
             "glue::trains::fuel::tests::what_an_item_leaves_goes_onto_its_like_or_into_an_empty_slot",
