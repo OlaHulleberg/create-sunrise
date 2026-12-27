@@ -2621,6 +2621,10 @@ impl PlayerProgressBackendMut for TestServer {
 
 /// A fake level has no clients to show a break to; its sounds are recorded by id.
 impl LevelEffectsBackendMut for TestServer {
+    fn level_level_event(&mut self, _: LevelRef, _: i32, _: [i32; 3], _: i32) -> bool {
+        true
+    }
+
     fn level_play_sound(
         &mut self,
         _: LevelRef,
@@ -3583,6 +3587,10 @@ fn merge_compound(into: &mut Compound, from: Compound) {
 }
 
 impl ItemsBackend for TestServer {
+    fn item_equippable_slot(&self, _: &ItemStack) -> Option<String> {
+        None
+    }
+
     fn container_size(&self, at: BlockSide) -> Option<usize> {
         ItemsBackend::container_size(&self.fake, at)
     }
@@ -5269,7 +5277,8 @@ impl EntityLifetimeBackend for TestServer {
             self.rider == Some(entity)
                 || self.carts.iter().any(|c| c.entity == entity)
                 || self.mobs.iter().any(|m| m.entity == entity && !m.gone)
-                || self.standing_at(entity).is_some(),
+                || self.standing_at(entity).is_some()
+                || self.loose(entity).is_some(),
         )
     }
 }

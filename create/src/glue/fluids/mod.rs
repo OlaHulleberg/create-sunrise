@@ -977,7 +977,7 @@ fn replaceable(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 
 /// The fluid in the block at `pos`: water, lava, honey or chocolate, and whether it is a
 /// source. None for no fluid or another.
-fn world_fluid(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Fluid, bool)> {
+pub(crate) fn world_fluid(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Fluid, bool)> {
     let f = lv.level.fluid_state(&*lv.host, pos)?;
     if f.is_empty() {
         return None;

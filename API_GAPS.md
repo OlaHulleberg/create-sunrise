@@ -30,6 +30,14 @@ API, and remove it once the API has it and the port uses it.
   ticks no entities (`CarriageEntityHandler.isActiveChunk`). In the Nether and the End the port waits only for the chunk to
   be loaded. Asked in [sunrise#980](https://github.com/sunrise-org/sunrise/issues/980).
 
+- **Running an item's dispenser behaviour without a dispenser**: `dispense_default` and the item's `dispense_method` want a
+  dispenser standing in the level. `DispenserBehaviorConverter` runs the vanilla (or another mod's) behaviour from
+  a dispenser on a moving structure. The port does the common ones itself (shots, buckets, spawn eggs, boats, minecarts,
+  armour, shulker boxes, TNT, bone meal, golems and others); shears and a glass bottle at a full hive stay in the
+  dispenser, a chest for a donkey and other mods' items are thrown out. A call that runs an item's dispense method for a
+  stack at a position, facing and block state, and gives back the stack, would do; so would shearing an entity and
+  letting a hive's bees out. sunrise-org/sunrise#8642.
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and

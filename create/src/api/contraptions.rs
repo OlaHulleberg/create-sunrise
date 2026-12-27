@@ -9,6 +9,7 @@ use crate::platform::{
     BlockState, Compound, Direction, FluidStack, Hand, Host, ItemResource, ItemStack, LevelRef,
     PlayerRef, Registrar, ResourceHandler, ServerHost,
 };
+use create_engine::mounted_menu::Storage;
 use std::cell::{Cell, RefCell};
 use std::sync::RwLock;
 
@@ -47,6 +48,11 @@ pub struct MovementContext {
     pub(crate) key: [i32; 3],
     pub(crate) stall: Cell<bool>,
     pub(crate) data: RefCell<Compound>,
+    /// How the structure is turned.
+    pub(crate) turns: create_engine::actors::Turns,
+    /// The items whose [`register_mounted_dispense`] callbacks run now, each called by the one
+    /// before it: none of them is called again.
+    pub(crate) dispensing: RefCell<Vec<String>>,
 }
 
 /// Which moving structure an actor rides: two actors of one structure have the same, and no other
@@ -109,6 +115,90 @@ impl MovementContext {
     /// [`fluids`](Self::fluids) reads (`getFluids().drain(fluid, EXECUTE)`). Returns how much.
     pub fn drain_fluid(&self, host: &mut dyn ServerHost, fluid: &FluidStack) -> u32 {
         crate::glue::contraptions::actors::api_drain(host, self, fluid)
+    }
+
+    /// The stacks in the structure's shared storage (`contraption.getStorage().getAllItems()`):
+    /// its chests, barrels, vaults and [`register_simple_storage`] blocks, then what its
+    /// [`register_mounted_items`] blocks show; not a dispenser's own slots. On a clock's hand,
+    /// that hand's.
+    pub fn items(&self, host: &mut dyn ServerHost) -> Vec<ItemStack> {
+        crate::glue::contraptions::actors::api_items(host, self)
+    }
+
+    /// `ItemHelper.extract(getAllItems(), test, mode, amount, false)`: takes up to `amount` of
+    /// the first item `test` passes out of the structure's shared storage, or with `exact`
+    /// exactly that many of one item, or nothing. Never more than a stack.
+    pub fn extract_item(
+        &self,
+        host: &mut dyn ServerHost,
+        amount: u32,
+        exact: bool,
+        test: &mut dyn FnMut(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
+        crate::glue::contraptions::actors::api_extract(host, self, amount, exact, test)
+    }
+
+    /// `ItemHandlerHelper.insertItemStacked(getAllItems(), stack, false)`: puts `stack` into the
+    /// structure's shared storage, onto the same items first. Returns what doesn't fit.
+    pub fn insert_item(&self, host: &mut dyn ServerHost, stack: ItemStack) -> Option<ItemStack> {
+        crate::glue::contraptions::actors::api_insert(host, self, stack)
+    }
+
+    /// The slots of the actor's own block (`MovementContext.getItemStorage`), when it rides as
+    /// storage ([`register_simple_storage`], [`register_dispenser_storage`]).
+    pub fn own_items(&self) -> Option<Vec<Option<ItemStack>>> {
+        crate::glue::contraptions::actors::api_own_items(self)
+    }
+
+    /// Puts `stack` in slot `slot` of the actor's own block (`setStackInSlot`). False, with
+    /// nothing changed, where it has no such slot.
+    pub fn set_own_item(&self, slot: usize, stack: Option<ItemStack>) -> bool {
+        crate::glue::contraptions::actors::api_set_own_item(self, slot, stack)
+    }
+
+    /// Fires one of `stack` as a dispenser on a moving structure does in the block `pos`
+    /// (`MountedDispenseBehavior.getDispenseBehavior(stack).dispense(stack, context, pos)`), the
+    /// way the actor's block's `facing` property points, by the item's own behaviour: Create's, or
+    /// one registered with [`register_mounted_dispense`]. Returns what is left of the stack, to
+    /// keep; what an item turns into (a filled bucket) goes into the actor's own slots, else the
+    /// structure's storage, else it is thrown out.
+    pub fn dispense(
+        &self,
+        host: &mut dyn ServerHost,
+        stack: ItemStack,
+        pos: [i32; 3],
+    ) -> Option<ItemStack> {
+        crate::glue::contraptions::dispensing::api_dispense(host, self, stack, pos, false)
+    }
+
+    /// Throws one of `stack` out as a dropper does (`DefaultMountedDispenseBehavior`): into a
+    /// container before it, else as an item. Returns what is left of the stack.
+    pub fn dispense_default(
+        &self,
+        host: &mut dyn ServerHost,
+        stack: ItemStack,
+        pos: [i32; 3],
+    ) -> Option<ItemStack> {
+        crate::glue::contraptions::dispensing::api_dispense(host, self, stack, pos, true)
+    }
+
+    /// `MountedDispenseBehavior.placeItemInInventory`: puts `stack` into the actor's own slots,
+    /// else the structure's storage, else throws it out of the block `pos`.
+    pub fn put_back(&self, host: &mut dyn ServerHost, stack: ItemStack, pos: [i32; 3]) {
+        crate::glue::contraptions::dispensing::api_put_back(host, self, stack, pos);
+    }
+
+    /// `v`, in the structure's own frame, turned as the structure is
+    /// (`MovementContext.rotation`): the way a block facing `v` faces in the world now.
+    pub fn turned(&self, v: [f64; 3]) -> [f64; 3] {
+        create_engine::actors::turn_all(v, &self.turns)
+    }
+
+    /// Makes `data` the block entity data its block lands with (`MovementContext.blockEntityData`),
+    /// all but its type and what [`own_items`](Self::own_items) holds. False, with nothing
+    /// changed, for a block without a block entity and one of Create's.
+    pub fn set_block_data(&self, data: Compound) -> bool {
+        crate::glue::contraptions::actors::api_set_block_data(self, data)
     }
 
     /// The block at offset `local` of the structure as it is now
@@ -209,7 +299,7 @@ pub struct ContraptionActor {
     pub state: BlockState,
 }
 
-/// Why [`register_contraption_use`] refused an item id.
+/// Why [`register_contraption_use`] or [`register_mounted_dispense`] refused an item id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ContraptionUseError {
@@ -285,6 +375,7 @@ fn validate(item: &str) -> Result<(), ContraptionUseError> {
 /// The game's registrations start anew: no addon item use or hinge is registered yet.
 pub(crate) fn reset() {
     USES.write().unwrap_or_else(|e| e.into_inner()).clear();
+    DISPENSES.write().unwrap_or_else(|e| e.into_inner()).clear();
     hinge::reset();
 }
 
@@ -298,12 +389,12 @@ pub(crate) fn use_callback(item: &str) -> Option<ContraptionUseFn> {
 
 /// The actors of `contraption`, in the structure's order: each actor's offset and block state.
 /// They are its drills, saws, harvesters, ploughs, rollers, deployers, redstone contacts, portable
-/// storage and fluid interfaces, lit campfires, bells, and addon blocks that act as one of these
-/// or have a [`register_movement_behaviour`].
+/// storage and fluid interfaces, lit campfires, bells, dispensers, droppers, funnels, basins, blaze
+/// burners, sliding doors, and addon blocks that act as one of these, are a
+/// [`register_sliding_door`] or have a [`register_movement_behaviour`].
 ///
 /// This is shorter than Java's `Contraption.getActors`, which also has, among others, seats,
-/// contraption and train controls, funnels, sliding doors, dispensers, droppers, basins,
-/// blaze burners, fluid tanks, stabilized bearings and unlit campfires.
+/// contraption and train controls, fluid tanks, stabilized bearings and unlit campfires.
 ///
 /// Server thread only; `None` once the [`register_contraption_use`] callback returned, when the
 /// structure is gone, or when called inside one of Create's own writes.
@@ -332,6 +423,40 @@ pub fn set_deployer_filters(
     filter: Option<&ItemStack>,
 ) -> Option<usize> {
     crate::glue::contraptions::actors::api_set_deployer_filters(host, contraption, locals, filter)
+}
+
+/// Fires one of `stack` from the dispenser of `context` in the block it reached, and returns what
+/// is left of the stack.
+pub type MountedDispenseFn =
+    fn(&mut dyn ServerHost, &MovementContext, ItemStack, [i32; 3]) -> Option<ItemStack>;
+
+static DISPENSES: RwLock<Vec<(String, MountedDispenseFn)>> = RwLock::new(Vec::new());
+
+/// What a dispenser on a moving structure does with `item`
+/// (`MountedDispenseBehavior.REGISTRY.register(item, behavior)`). An item without one is thrown
+/// out; a standing dispenser's behaviour for it is not used, which the mod API can't run without
+/// the dispenser. The callback draws its own sound and smoke;
+/// [`MovementContext::dispense_default`] throws the item out as any other.
+///
+/// Call from `Hooks::register`, once per item: a second call replaces the first. Item ids outside
+/// `create:` and `minecraft:` are required. The slot keeps the stack when the callback panics.
+pub fn register_mounted_dispense(
+    _: &mut dyn Registrar,
+    item: &str,
+    callback: MountedDispenseFn,
+) -> Result<(), ContraptionUseError> {
+    validate(item)?;
+    let mut all = DISPENSES.write().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(id, _)| id != item);
+    all.push((item.to_owned(), callback));
+    Role::DispenseBehaviour.registered(item);
+    Ok(())
+}
+
+pub(crate) fn dispense_callback(item: &str) -> Option<MountedDispenseFn> {
+    let all = DISPENSES.read().unwrap_or_else(|e| e.into_inner());
+    let (_, callback) = all.iter().find(|(id, _)| id == item)?;
+    (!Role::DispenseBehaviour.dropped(item)).then_some(*callback)
 }
 
 pub type MovementFn = fn(&mut dyn ServerHost, &MovementContext, MovementEvent);
@@ -367,8 +492,7 @@ impl std::error::Error for RegisterError {}
 
 /// Register during `Hooks::register`. Replaces the previous movement function for this block.
 /// A Create actor inherited through `acts_as` keeps its own behaviour. Opt its filter item
-/// into controls separately with [`controlled`]. Create ticks actors on clockwork bearings
-/// too; this port does not yet (#1062).
+/// into controls separately with [`controlled`].
 pub fn register_movement_behaviour(
     _: &mut dyn Registrar,
     block: &str,
@@ -392,6 +516,12 @@ pub fn register_active_area(
     addon::register(block, |entry| entry.area = Some(area))?;
     Role::ActiveArea.registered(block);
     Ok(())
+}
+
+/// Contraption controls never turn this block's [`register_movement_behaviour`] off, those without
+/// a filter included (`MovementBehaviour.canBeDisabledVia` is null), as with a blaze burner.
+pub fn register_always_active(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
+    addon::register(block, |entry| entry.always_on = true)
 }
 
 /// Register on both sides. Return true on the server to consume a use before storage opens.
@@ -426,7 +556,8 @@ pub fn register_seat(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterE
 /// a `SlidingDoorMovementBehaviour` for its `SlidingDoorBlock`: on a train that stands at a
 /// station and on an elevator that arrived at a floor, it opens on the sides the station's or
 /// floor's door control lets open, with the door in the world in front of it, and closes as they
-/// leave. Contraption controls that turn it off keep it closed.
+/// leave. Contraption controls that turn it off keep it closed. On any other structure a door left
+/// open shuts as the structure starts moving, with the door in the world in front of it.
 ///
 /// The block needs a horizontal `facing` and an `open` property; each half of a door is a block
 /// of its own. Only its state changes (a `visible` property too, on a train, as on Create's
@@ -443,7 +574,18 @@ pub fn register_sliding_door(_: &mut dyn Registrar, block: &str) -> Result<(), R
 /// works for actor storage and restoration.
 pub fn register_simple_storage(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
     addon::register(block, |entry| {
-        entry.storage = true;
+        entry.storage = Some(Storage::Simple);
+        entry.items = None;
+    })
+}
+
+/// Like [`register_simple_storage`], but only the block's own actor reaches its slots
+/// ([`MovementContext::own_items`]), as with a dispenser (`AllMountedStorageTypes.DISPENSER`,
+/// `#create:internal`): no other actor, portable interface or fuel does. 9 slots open the
+/// dispenser's menu.
+pub fn register_dispenser_storage(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
+    addon::register(block, |entry| {
+        entry.storage = Some(Storage::Dispenser);
         entry.items = None;
     })
 }

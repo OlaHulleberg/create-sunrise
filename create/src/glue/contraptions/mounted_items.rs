@@ -7,6 +7,7 @@ use super::actors;
 use super::carried::Source;
 use crate::api::contraptions::{MountedItems, RegisterError};
 use crate::glue::addon_calls::Role;
+use crate::glue::logistics::items;
 use crate::platform::{
     Compound, HostTransaction as _, ItemResource, ItemStack, Overanswered, ResourceHandler,
     ServerHost, TransactionContext, TransactionError,
@@ -23,7 +24,7 @@ pub(crate) fn register(
 ) -> Result<(), RegisterError> {
     super::addon::register(block, |entry| {
         entry.items = Some(open);
-        entry.storage = false;
+        entry.storage = None;
     })?;
     Role::MountedItems.registered(block);
     Ok(())
@@ -187,6 +188,94 @@ pub(crate) fn insert(
         return Some(stack);
     }
     resource.to_stack(left).filter(|_| left > 0)
+}
+
+/// [`insert`] onto the same items only (`ItemHandlerHelper.insertItemStacked`'s first pass).
+pub(crate) fn insert_onto(
+    host: &mut dyn ServerHost,
+    handlers: &[Carried],
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    let resource = ItemResource::of(&stack);
+    let mut left = stack.count();
+    for handler in handlers {
+        for index in 0..handler.size(host) {
+            if left == 0 {
+                return None;
+            }
+            if handler.amount(host, index) == 0
+                || handler.resource(host, index).as_ref() != Some(&resource)
+            {
+                continue;
+            }
+            let put =
+                host.transaction(|host, tx| handler.insert_at(host, tx, index, &resource, left));
+            left -= put.unwrap_or(0).min(left);
+        }
+    }
+    resource.to_stack(left).filter(|_| left > 0)
+}
+
+/// What each slot of `handlers` holds of what `test` passes.
+pub(crate) fn offers(
+    host: &mut dyn ServerHost,
+    handlers: &[Carried],
+    test: &mut dyn FnMut(&dyn crate::platform::Host, &ItemStack) -> bool,
+) -> Vec<items::Offer> {
+    let mut all = Vec::new();
+    for handler in handlers {
+        for index in 0..handler.size(host) {
+            let count = handler.amount(host, index);
+            let held = handler.resource(host, index).filter(|_| count > 0);
+            let stack = held.as_ref().and_then(|r| r.to_stack(1));
+            let passes = stack.filter(|s| test(host, s));
+            all.push(passes.zip(held).map(|(one, resource)| {
+                let max = items::max_stack(host, &one);
+                (items::Kind(resource), count, max)
+            }));
+        }
+    }
+    all
+}
+
+/// Takes the counts `plan` names of `resource` out of `handlers`, whose slots are numbered from
+/// `first` on as [`offers`] lists them, all in one transaction. Err when a slot gives less than
+/// its count, with what it gives: nothing is taken then. None when the game refused.
+pub(crate) fn take(
+    host: &mut dyn ServerHost,
+    handlers: &[Carried],
+    resource: &ItemResource,
+    first: usize,
+    plan: &[(usize, u32)],
+) -> Option<Result<(), (usize, u32)>> {
+    if plan.is_empty() {
+        return Some(Ok(()));
+    }
+    let sizes: Vec<usize> = handlers.iter().map(|h| h.size(host)).collect();
+    let taken = host.transaction(|host, tx| {
+        for &(slot, want) in plan {
+            let mut index = slot - first;
+            let mut of = None;
+            for (handler, size) in handlers.iter().zip(&sizes) {
+                if index < *size {
+                    of = Some(handler);
+                    break;
+                }
+                index -= size;
+            }
+            let got = of.map_or(Ok(0), |h| h.extract_at(host, tx, index, resource, want));
+            match got.unwrap_or(0) {
+                got if got < want => return Err((slot, got)),
+                _ => {}
+            }
+        }
+        Ok(())
+    });
+    match taken {
+        Ok(()) => Some(Ok(())),
+        Err(TransactionError::Aborted(less)) => Some(Err(less)),
+        Err(_) => None,
+    }
 }
 
 /// `ItemHelper.extract(storage, test, 1, false)`: one of the first stack in `handlers` that
@@ -599,6 +688,167 @@ pub(crate) mod tests {
                     assert_eq!(counts(1), left);
                 }
                 assert_eq!(actors::carried_storage(0, KEY), Some(own));
+            },
+        );
+    }
+
+    /// A structure with `own` in a barrel of its own beside the chest.
+    fn take_with_barrel(s: &mut TestServer, own: Vec<Option<ItemStack>>) {
+        take_chest(s, KEY);
+        actors::set_carried_storage(0, KEY, vec![([1, 0, 0], own.into())]);
+    }
+
+    fn own_counts() -> Vec<u32> {
+        let storage = actors::carried_storage(0, KEY).unwrap();
+        let count = |s: &Option<ItemStack>| s.as_ref().map_or(0, ItemStack::count);
+        storage[0].1.iter().map(count).collect()
+    }
+
+    /// `ItemHelper.extract` counts all of the structure's storage together.
+    #[test]
+    fn a_count_is_gathered_from_the_structures_own_and_an_addons_items() {
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_count_is_gathered_from_the_structures_own_and_an_addons_items",
+            |s| {
+                let coal = |s: &TestServer, n| Some(s.stack("minecraft:coal", n));
+                fill([coal(s, 1), coal(s, 2)]);
+                let two = coal(s, 2);
+                take_with_barrel(s, vec![two, None]);
+                let take = |s: &mut TestServer, n, exact| {
+                    let taken = actors::extract(s, 0, KEY, n, exact, |_, _| true);
+                    taken.map_or(0, |t| t.count())
+                };
+                assert_eq!(take(s, 6, true), 0, "there are 5");
+                assert_eq!((own_counts(), counts(1)), (vec![2, 0], vec![1, 2]));
+                assert_eq!(take(s, 4, true), 4);
+                assert_eq!((own_counts(), counts(1)), (vec![0, 0], vec![0, 1]));
+                // A slot that gives less than it shows counts for what it gives.
+                fill([coal(s, 5), None]);
+                BULK.set(2);
+                assert_eq!(take(s, 8, true), 0);
+                assert_eq!(counts(1), [5, 0]);
+                assert_eq!(take(s, 8, false), 5);
+                BULK.set(1);
+                assert_eq!(take(s, 8, false), 0);
+            },
+        );
+    }
+
+    /// `ItemHandlerHelper.insertItemStacked`: a stack goes onto the same items anywhere before it
+    /// takes an empty slot.
+    #[test]
+    fn a_stack_goes_onto_an_addons_items_before_an_empty_slot() {
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_stack_goes_onto_an_addons_items_before_an_empty_slot",
+            |s| {
+                let coal = |s: &TestServer, n| Some(s.stack("minecraft:coal", n));
+                fill([None, coal(s, 60)]);
+                take_with_barrel(s, vec![None]);
+                let put = |s: &mut TestServer, n, how| {
+                    let stack = s.stack("minecraft:coal", n);
+                    let left = actors::store_as(&mut s.level(), KEY, stack, how);
+                    left.map_or(0, |l| l.count())
+                };
+                assert_eq!(put(s, 10, actors::Fill::Stacked), 0);
+                assert_eq!((own_counts(), counts(1)), (vec![6], vec![0, 64]));
+                assert_eq!(put(s, 64, actors::Fill::Stacked), 0);
+                assert_eq!((own_counts(), counts(1)), (vec![64], vec![6, 64]));
+                assert_eq!(put(s, 64, actors::Fill::Stacked), 6);
+            },
+        );
+    }
+
+    #[test]
+    fn a_funnel_and_a_dropper_use_an_addons_items() {
+        use crate::glue::contraptions::{dispensing, working};
+        use crate::platform::prelude::EntitiesHost as _;
+        use create_engine::actors::{Actor, Kind};
+        use create_engine::kinetics::Dir;
+        const AT: [i32; 3] = [9, 64, 9];
+        with_chest(
+            "glue::contraptions::mounted_items::tests::a_funnel_and_a_dropper_use_an_addons_items",
+            |s| {
+                let coal = |s: &TestServer, n| Some(s.stack("minecraft:coal", n));
+                fill([coal(s, 3), None]);
+                take_chest(s, KEY);
+                let actor = |kind| {
+                    let mut a = Actor::new([0, 1, 0], kind, Dir::East, 1);
+                    a.position = Some([9.5, 64.5, 9.5]);
+                    a
+                };
+                let funnel = actor(Kind::Funnel {
+                    brass: false,
+                    extracting: true,
+                });
+                working::put_down(&mut s.level(), KEY, &funnel, AT);
+                assert_eq!(counts(1), [2, 0]);
+                assert_eq!(s.dropped_stacks, [s.stack("minecraft:coal", 1)]);
+
+                s.fake.level.entity(7500, "minecraft:item");
+                let lying = s.fake.entity(7500).unwrap();
+                s.loose_items
+                    .push((lying, [9.5, 64.0, 9.5], coal(s, 5).unwrap()));
+                working::pick_up(&mut s.level(), KEY, &funnel, AT);
+                assert_eq!(counts(1), [7, 0]);
+                assert!(s.loose_items.is_empty());
+
+                // The last of the dropper's stack is filled up, and one goes.
+                let own = actors::Stored {
+                    slots: vec![coal(s, 1)],
+                    internal: true,
+                };
+                actors::set_carried_storage(0, KEY, vec![([0, 1, 0], own)]);
+                let dropper = actor(Kind::Dispenser { dropper: true });
+                dispensing::visit(&mut s.level(), KEY, &dropper, AT);
+                assert_eq!((own_counts(), counts(1)), (vec![7], vec![0, 0]));
+                assert_eq!(s.dropped_stacks.len(), 2);
+            },
+        );
+    }
+
+    /// What an addon's actor asks of the structure's storage, and what a dispenser's item turned
+    /// into, reach the chest too.
+    #[test]
+    fn an_addons_actor_reaches_another_addons_items() {
+        use crate::api::contraptions::MovementEvent;
+        const ACTOR: &str = "example:thrower[facing=east]";
+        const ID: &str = "example:thrower";
+        isolated_assembly(
+            "glue::contraptions::mounted_items::tests::an_addons_actor_reaches_another_addons_items",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(CHEST, 0), (ACTOR, 0)], |r| {
+                        r.block_key(CHEST);
+                        r.block_key(ID);
+                        KIND.set(Some(r.block_entity_type(CHEST).blocks(&[CHEST]).build()));
+                        api::register_mounted_items(r, CHEST, open).unwrap();
+                        api::register_movement_behaviour(r, ID, |host, actor, event| {
+                            let MovementEvent::VisitNewPosition(cell) = event else {
+                                return;
+                            };
+                            let has = actor.items(host);
+                            assert_eq!(has.iter().map(ItemStack::count).sum::<u32>(), 9);
+                            let two = actor.extract_item(host, 2, true, &mut |_| true).unwrap();
+                            assert_eq!(counts(1), [7, 0]);
+                            assert_eq!(actor.insert_item(host, two.clone()), None);
+                            actor.put_back(host, two, cell);
+                        })
+                        .unwrap();
+                    });
+                s.whole_transactions = true;
+                s.with_entity(KEY, CHEST, KIND.get().unwrap(), data(1));
+                CHANNELS.with_borrow_mut(|c| c.insert(1, vec![None; SLOTS]));
+                with_test_world(world, || {
+                    fill([Some(s.stack("minecraft:coal", 9)), None]);
+                    take_chest(&mut s, KEY);
+                    let blocks = [([0, 1, 0], num(s.state(ACTOR)))];
+                    let mut carried = actors::structure_actors(&*s.level().host, &blocks, unnum);
+                    for x in [5.0, 6.0] {
+                        actors::tick_actors(&mut s.level(), KEY, &mut carried, [x, 64.0, 5.0]);
+                    }
+                    assert_eq!(counts(1), [11, 0]);
+                    assert!(s.dropped_stacks.is_empty());
+                });
             },
         );
     }

@@ -78,16 +78,21 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
+/// The amount setting carried in `data` ([`carry_out`]).
+pub(crate) fn amount(data: &Compound) -> Option<create_engine::board::FilterAmount> {
+    match data.get(&AMOUNT.into()) {
+        Some(Tag::IntArray(v)) if v.len() == 2 => Some(super::filter_amount(v[0], v[1] != 0)),
+        _ => None,
+    }
+}
+
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let dim = lv.dim;
     let host = &*lv.host;
     let filter = data
         .get(&FILTER.into())
         .and_then(|t| filters::filter_from_nbt(host, t));
-    let amount = match data.get(&AMOUNT.into()) {
-        Some(Tag::IntArray(v)) if v.len() == 2 => Some(super::filter_amount(v[0], v[1] != 0)),
-        _ => None,
-    };
+    let amount = amount(data);
     let sides = match data.get(&SIDES.into()) {
         Some(Tag::Compound(c)) => tunnel_filters_from_nbt(host, c),
         _ => Vec::new(),

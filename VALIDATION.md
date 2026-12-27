@@ -68,6 +68,41 @@ Not played: each setting by itself (the rest are covered by the tests or read wh
 a train or a fan works; belts and trains in a scene for speed. The log
 lines weren't seen in single player: the client in this setup writes no log file.
 
+## Dispensers, funnels, basins, burners and doors on moving structures (#881, #1504), in game on Dev `814d486`
+
+Played in survival, 20 health, no effects; main (`057b8908`) beside the branch, in single player and on a dedicated server with a joined client.
+
+| Check | Main | Branch |
+|---|---|---|
+| 28 dispensers and droppers on pistons, one kind of item each: cobblestone, arrows, snowballs, eggs, fire charges, rockets, potions, bone meal, buckets, spawn eggs, boats, minecarts, armour, shulker box, TNT, honeycomb, bottles, flint and steel, wind charges | nothing fired (single player) | each fires, in each block it comes to; TNT stays with the `tnt_explodes` rule off |
+| The last item of a stack | | stays, unless a chest on the structure has more: 11 cobblestone gave 10 on the ground and 1 kept |
+| Andesite and brass funnels taking in: by the filter, into a nearly full barrel | nothing | the items in reach went in, what didn't fit stayed on the ground, none lost |
+| Funnels putting out: one, exactly 4, up to 4 | nothing while moving | as set, one stack in each free block |
+| A basin going over on a bearing that lies on its side | kept its 21 items | drops them all, once |
+| Open andesite and framed glass doors on a piston, a bearing and a gantry; an open door in the world in front | stay open | shut, both halves, and so does the one in front; oak and iron doors stay as they are, as in Create |
+| On a cart, a train, both hands of a clock and an elevator | nothing | the dropper works on each, the funnel on all but the elevator (not put there); items counted before and after: none lost or doubled. The train's and the elevator's doors as before |
+| `/create_debug controls` for a dropper, a dispenser and a funnel | | only the block named stops |
+| A world of 0.2.11, saved and killed with a piston and a bearing under way | | opens, they go on, work and land: every item there |
+
+A burner on a train smokes while the train stands at a station (nothing on main). The haunted bell rings on a piston. By tests only: an addon's actor doing a funnel's and a dispenser's work.
+Not played: two players, water
+potions and boats from a turning structure.
+
+Later, the branch alone on main `05a4f32f` with a throwaway addon (not committed), each item in a standing dispenser beside one on a piston, about 85 cases on a
+server with a joined client, some of them in single player too:
+
+| Check | Result |
+|---|---|
+| Buckets of cod, salmon, tropical fish, pufferfish, axolotl, tadpole and sulfur cube, with a name, looks, health and age | as standing: the same mob with the same data, the bucket back |
+| Carved pumpkin at a snow, iron and copper golem's body; the last wither skull; both with nobody there or on an armour stand | as standing: made, kept or worn |
+| Saddles, horse, wolf and nautilus armour, carpets, harnesses on 15 kinds of animal, wild, tamed and young; shield and sword at an armour stand with arms and without | as standing |
+| Glowstone at a respawn anchor (0, 3 and 4 charges), brush at an armadillo, a worn brush, a water potion at dirt | as standing |
+| Empty bucket at air, stone, flowing water and a dry slab | thrown out, as standing |
+| Shears at a sheep and a hive, a bottle at a full hive | stay unused (no API); standing they work |
+| Chest at a tamed donkey | thrown out (no API); standing it is put on |
+| A linked chest of the addon (`register_mounted_items`), alone and beside a barrel: dropper topped up, 3 filled bottles of a full dispenser, funnels in and out, an addon's thrower taking 4 and giving them back (single player too) | 5 kinds of item counted before and after: all there; the barrel is used first, then the chest |
+| An item with a dispenser behaviour of the addon's own, in a dispenser and in the addon's thrower | its behaviour runs, one item in each block it comes to |
+
 ## The Crafting Blueprint (#878), in game on Dev `814d486`
 
 Survival, 20 health, no effects, creative only to build. Single player, and a dedicated server with two joined clients.

@@ -20,6 +20,8 @@ const REFERENCE: &str = "ReferencePos";
 const WORKING: &str = "WorkingPos";
 const TIMER: &str = "Timer";
 const STATIONARY: &str = "StationaryTimer";
+/// A basin has tipped out, a door has shut.
+const DONE: &str = "Done";
 
 /// The working blocks of `carried` as they are now, or as a save left them where they are not
 /// found again yet, into its structure's saved compound.
@@ -67,6 +69,9 @@ fn to_nbt(at: [i32; 3], now: Context) -> Tag {
     c.insert(RELATIVE.into(), vector(now.relative_motion));
     c.insert(STALL.into(), Tag::Byte(i8::from(now.stall)));
     c.insert(FIRST.into(), Tag::Byte(i8::from(now.first_movement)));
+    if now.done {
+        c.insert(DONE.into(), Tag::Byte(1));
+    }
     let numbers = [
         (PROGRESS, now.breaking.map_or(0, |b| b.progress)),
         (NEXT, now.breaking.map_or(0, |b| b.ticks_until)),
@@ -104,6 +109,7 @@ fn from_nbt(c: &Compound) -> Context {
         working: cell(c, WORKING),
         timer: number(TIMER),
         stationary: number(STATIONARY),
+        done: set(DONE),
     }
 }
 

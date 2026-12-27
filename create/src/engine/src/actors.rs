@@ -5,8 +5,9 @@
 //! (`PloughMovementBehaviour`), rollers (`RollerMovementBehaviour`), deployers
 //! (`DeployerMovementBehaviour`, the glue's fake player), redstone contacts
 //! (`ContactMovementBehaviour`), portable storage
-//! interfaces (`PortableStorageInterfaceMovement`, with `crate::psi`) and lit campfires
-//! (`CampfireMovementBehaviour`); a contraption's storage
+//! interfaces (`PortableStorageInterfaceMovement`, with `crate::psi`), lit campfires
+//! (`CampfireMovementBehaviour`), bells, dispensers and droppers (with
+//! `crate::mounted_dispense`), funnels, basins, blaze burners and sliding doors; a contraption's storage
 //! taking what they collect (`MovementBehaviour.collectOrDropItem`,
 //! `ItemHandlerHelper.insertItem`); and contraption controls turning kinds of actor off
 //! (`ContraptionControlsBlockEntity`, `ContraptionControlsMovement`,
@@ -49,6 +50,27 @@ pub enum Kind {
     /// A bell (`BellMovementBehaviour`, `HauntedBellMovementBehaviour`): it tolls as it starts,
     /// turns round and stops.
     Bell(Bell),
+    /// A dispenser, or a dropper (`DispenserMovementBehaviour`, `DropperMovementBehaviour`): it
+    /// fires in each block it reaches.
+    Dispenser {
+        dropper: bool,
+    },
+    /// A funnel (`FunnelMovementBehaviour`), but for one on a belt: in each block it reaches it
+    /// puts an item down (`extracting`), or picks up those that lie there.
+    Funnel {
+        brass: bool,
+        extracting: bool,
+    },
+    /// A basin (`BasinMovementBehaviour`): it loses its items once it is upside down.
+    Basin,
+    /// A blaze burner (`BlazeBurnerMovementBehaviour`), and whether it holds a blaze: it smokes at
+    /// rest. No controls turn it off.
+    Burner {
+        lit: bool,
+    },
+    /// A sliding door (`SlidingDoorMovementBehaviour`) of a structure without a door control: it
+    /// shuts as the structure starts. An elevator's and a train's are not run as actors.
+    Door,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,17 +106,31 @@ impl Kind {
             crate::Block::DeskBell => Kind::Bell(Bell::Desk),
             crate::Block::PeculiarBell => Kind::Bell(Bell::Peculiar),
             crate::Block::HauntedBell => Kind::Bell(Bell::Haunted),
+            crate::Block::AndesiteFunnel => Kind::Funnel {
+                brass: false,
+                extracting: false,
+            },
+            crate::Block::BrassFunnel => Kind::Funnel {
+                brass: true,
+                extracting: false,
+            },
+            crate::Block::Basin => Kind::Basin,
+            crate::Block::BlazeBurner => Kind::Burner { lit: false },
+            b if crate::dye::is_sliding_door(b) => Kind::Door,
             _ => return None,
         })
     }
 
-    /// The actor of a vanilla block's state (`AllMovementBehaviours`): a lit campfire's, a bell's.
+    /// The actor of a vanilla block's state (`AllMovementBehaviours`): a lit campfire's, a bell's,
+    /// a dispenser's or a dropper's.
     pub fn of_vanilla(name: &str, props: &[(&str, &str)]) -> Option<Kind> {
         let prop = |k: &str| props.iter().any(|(n, v)| *n == k && *v == "true");
         let soul = match name {
             "minecraft:campfire" => false,
             "minecraft:soul_campfire" => true,
             "minecraft:bell" => return Some(Kind::Bell(Bell::Vanilla)),
+            "minecraft:dispenser" => return Some(Kind::Dispenser { dropper: false }),
+            "minecraft:dropper" => return Some(Kind::Dispenser { dropper: true }),
             _ => return None,
         };
         prop("lit").then_some(Kind::Campfire {
@@ -103,15 +139,23 @@ impl Kind {
         })
     }
 
-    /// `getActiveAreaOffset`: how far ahead of the block's centre along its facing it acts.
-    pub fn reach(self) -> f64 {
+    /// `getActiveAreaOffset`: how far ahead of the block's centre along `facing`, its own, it acts.
+    pub fn reach(self, facing: Dir) -> f64 {
         match self {
             Kind::Drill | Kind::Saw => 0.65,
             Kind::Harvester | Kind::Plough | Kind::Roller => 0.45,
             Kind::Deployer => 2.0,
             Kind::Contact => 0.65,
             Kind::Interface { .. } => crate::psi::REACH,
-            Kind::Campfire { .. } | Kind::Bell(_) | Kind::Addon { .. } => 0.0,
+            Kind::Funnel { extracting, .. } if extracting && facing != Dir::Up => 0.15,
+            Kind::Funnel { .. } => 0.65,
+            Kind::Campfire { .. }
+            | Kind::Bell(_)
+            | Kind::Addon { .. }
+            | Kind::Dispenser { .. }
+            | Kind::Basin
+            | Kind::Burner { .. }
+            | Kind::Door => 0.0,
         }
     }
 
@@ -134,6 +178,13 @@ impl Kind {
             Kind::Bell(Bell::Desk) => "create:desk_bell",
             Kind::Bell(Bell::Peculiar) => "create:peculiar_bell",
             Kind::Bell(Bell::Haunted) => "create:haunted_bell",
+            Kind::Dispenser { dropper: false } => "minecraft:dispenser",
+            Kind::Dispenser { dropper: true } => "minecraft:dropper",
+            Kind::Funnel { brass: false, .. } => "create:andesite_funnel",
+            Kind::Funnel { brass: true, .. } => "create:brass_funnel",
+            Kind::Basin => "create:basin",
+            Kind::Burner { .. } => "create:blaze_burner",
+            Kind::Door => "",
         }
     }
 
@@ -284,6 +335,13 @@ pub struct Actor {
     /// this bell has moved since it last tolled.
     pub lift: Option<bool>,
     pub moved: bool,
+    /// On a train's carriage, whose actors reach their first block standing still too
+    /// (`ignoreMotionForFirstMovement`).
+    pub carriage: bool,
+    /// An addon's that no controls turn off (`canBeDisabledVia` is null).
+    pub always_on: bool,
+    /// A basin that has tipped out, or a sliding door that has shut (its data's `Open`): not again.
+    pub done: bool,
 }
 
 /// A deployer's `Timer` before it punches again.
@@ -311,6 +369,7 @@ pub struct Context {
     pub working: Option<[i32; 3]>,
     pub timer: i32,
     pub stationary: i32,
+    pub done: bool,
 }
 
 impl Default for Context {
@@ -356,6 +415,7 @@ impl Actor {
             working: self.interface.working,
             timer: self.timer,
             stationary: self.stationary,
+            done: self.done,
         }
     }
 
@@ -374,6 +434,7 @@ impl Actor {
         self.interface.working = c.working;
         self.timer = c.timer;
         self.stationary = c.stationary;
+        self.done = c.done;
     }
 
     /// `startMoving` (and `MovementContext`'s defaults: `firstMovement`).
@@ -403,6 +464,9 @@ impl Actor {
             stationary: 0,
             lift: None,
             moved: false,
+            carriage: false,
+            always_on: false,
+            done: false,
         }
     }
 
@@ -454,6 +518,18 @@ pub enum Effect {
     /// `CampfireMovementBehaviour.tick`: a campfire's smoke (signal smoke for a signal fire)
     /// rising from where it is now.
     Smoke { at: [f64; 3], signal: bool },
+    /// `DropperMovementBehaviour.visitNewPosition` in a block.
+    Dispense([i32; 3]),
+    /// `FunnelMovementBehaviour.extract` in a block.
+    PutDown([i32; 3]),
+    /// `FunnelMovementBehaviour.succ` in a block.
+    PickUp([i32; 3]),
+    /// `BasinMovementBehaviour.dump`.
+    TipOut,
+    /// `BlazeBurnerMovementBehaviour.tick`'s smoke from a burner here.
+    BurnerSmoke([f64; 3]),
+    /// `SlidingDoorMovementBehaviour.tickOpen` for a door that is to be shut.
+    Shut,
     /// `BlockBreakingMovementBehaviour.damageEntities` in the block at `pos`: each entity there
     /// (but items and the contraption's own) is hurt by `damage` (drills, saws, rollers; none
     /// for a plough) and thrown by `boost` (`throwEntity`).
@@ -588,8 +664,9 @@ pub fn lowest_speed(carrier: crate::deployer::Carrier) -> f32 {
 /// moved by `translation` (blocks).
 pub fn translated_position(a: &Actor, translation: [f64; 3]) -> [f64; 3] {
     let o = a.facing.offset();
-    let mut p = [0, 1, 2]
-        .map(|i| f64::from(a.local[i]) + 0.5 + f64::from(o[i]) * a.kind.reach() + translation[i]);
+    let mut p = [0, 1, 2].map(|i| {
+        f64::from(a.local[i]) + 0.5 + f64::from(o[i]) * a.kind.reach(a.facing) + translation[i]
+    });
     p = [0, 1, 2].map(|i| p[i] + a.area[i]);
     // The roller's drum works the block two below its own (`subtract(0, 2, 0)`).
     if a.kind == Kind::Roller {
@@ -650,6 +727,37 @@ pub fn posed_facing(facing: Dir, turns: &Turns) -> Dir {
     Dir::from_offset(n).unwrap_or(facing)
 }
 
+/// `SlidingDoorMovementBehaviour.getDoorFacing` of a door facing `facing` at offset `local`,
+/// before its structure turned: along its facing's axis, away from the middle of the structure's
+/// `blocks`; from its anchor on the axes its bounds are `swept` over
+/// (`Contraption.expandBoundsAroundAxis`).
+pub fn door_outward(
+    facing: Dir,
+    local: [i32; 3],
+    blocks: &[[i32; 3]],
+    swept: Option<crate::kinetics::Axis>,
+) -> Dir {
+    let axis = facing.axis();
+    let k = Dir::ALL
+        .into_iter()
+        .find(|d| d.axis() == axis && d.positive())
+        .and_then(|d| d.offset().iter().position(|v| *v != 0))
+        .unwrap_or(0);
+    let middle = if swept.is_some_and(|s| s != axis) {
+        0.5
+    } else {
+        let lo = blocks.iter().map(|o| o[k]).min().unwrap_or(local[k]);
+        let hi = blocks.iter().map(|o| o[k]).max().unwrap_or(local[k]);
+        (f64::from(lo) + f64::from(hi) + 1.0) / 2.0
+    };
+    let at = f64::from(local[k]) + 0.5 - f64::from(facing.offset()[k]) * 0.45;
+    if facing.positive() == (at >= middle) {
+        facing
+    } else {
+        facing.opposite()
+    }
+}
+
 /// `PortableStorageInterfaceMovement.getCurrentFacingIfValid`: the direction `facing` points
 /// turned by `turns`, none when it is more than half a block from the nearest direction.
 pub fn facing_if_valid(facing: Dir, turns: &Turns) -> Option<Dir> {
@@ -684,6 +792,11 @@ pub fn turned_facing(facing: Dir, axis: crate::kinetics::Axis, deg: f64) -> Dir 
 }
 
 impl Actor {
+    /// Whether contraption controls can turn it off (`canBeDisabledVia` is not null).
+    pub fn controllable(&self) -> bool {
+        !self.always_on && !matches!(self.kind, Kind::Burner { .. })
+    }
+
     /// `shouldActorTrigger`: the motion since the last tick; a new block reached, or the first
     /// movement. `AbstractContraptionEntity.shouldActorTrigger` takes the first movement of a
     /// `PortableStorageInterfaceMovement` whatever the motion, so an interface at rest connects.
@@ -697,7 +810,8 @@ impl Actor {
         self.relative_motion = unturn(self.motion, &self.turns);
         previous.map(|v| v.floor() as i32) != grid
             || (self.first_movement
-                && (matches!(self.kind, Kind::Interface { .. })
+                && (self.carriage
+                    || matches!(self.kind, Kind::Interface { .. })
                     || length(self.relative_motion) > 0.0))
             || self.axle_trigger()
     }
@@ -717,7 +831,7 @@ impl Actor {
         ];
         let off_axis =
             (0..3).any(|i| along[i] != axis && (self.local[i] != 0 || self.area[i] != 0.0));
-        if off_axis || (self.kind.reach() != 0.0 && self.facing.axis() != axis) {
+        if off_axis || (self.kind.reach(self.facing) != 0.0 && self.facing.axis() != axis) {
             return false;
         }
         self.motion = facing.offset().map(|o| f64::from(o) * (delta / 360.0));
@@ -743,7 +857,12 @@ impl Actor {
             | Kind::Interface { .. }
             | Kind::Campfire { .. }
             | Kind::Bell(_)
-            | Kind::Addon { .. } => !self.disabled,
+            | Kind::Addon { .. }
+            | Kind::Dispenser { .. }
+            | Kind::Funnel { .. }
+            | Kind::Basin => !self.disabled,
+            // `mustTickWhileDisabled`; a burner is never turned off.
+            Kind::Door | Kind::Burner { .. } => true,
         }
     }
 
@@ -994,6 +1113,20 @@ impl Actor {
             self.visit(grid, facing_now, probe, effects);
             self.first_movement = false;
         }
+        match self.kind {
+            Kind::Basin if facing_now == Dir::Down && !self.done => {
+                self.done = true;
+                effects.push(Effect::TipOut);
+            }
+            Kind::Burner { lit: true } if length(self.motion) < 1.0 / 64.0 => {
+                effects.push(Effect::BurnerSmoke(position));
+            }
+            Kind::Door if !self.done && self.lift.is_none() => {
+                self.done = true;
+                effects.push(Effect::Shut);
+            }
+            _ => {}
+        }
         if self.kind.breaks() {
             self.tick_breaking(facing_now, lower, probe, effects);
         }
@@ -1063,6 +1196,22 @@ impl Actor {
         if self.kind == Kind::Deployer {
             effects.push(Effect::Deploy(pos));
             return;
+        }
+        match self.kind {
+            Kind::Dispenser { .. } => {
+                effects.push(Effect::Dispense(pos));
+                return;
+            }
+            Kind::Funnel { extracting, .. } => {
+                effects.push(if extracting {
+                    Effect::PutDown(pos)
+                } else {
+                    Effect::PickUp(pos)
+                });
+                return;
+            }
+            Kind::Basin | Kind::Burner { .. } | Kind::Door => return,
+            _ => {}
         }
         if self.kind == Kind::Contact {
             // Not where it started moving from.
@@ -1667,9 +1816,10 @@ pub fn toggle(disabled: &mut Vec<Filter>, filter: &Filter, kinds: &[&str]) -> bo
 /// turned off stop breaking (`onDisabledByControls`).
 pub fn set_active(actors: &mut [Actor], filter: &Filter, enable: bool, effects: &mut Vec<Effect>) {
     for a in actors.iter_mut() {
-        if filter
-            .as_ref()
-            .is_some_and(|f| !f.is_plain(a.disabled_via()))
+        if !a.controllable()
+            || filter
+                .as_ref()
+                .is_some_and(|f| !f.is_plain(a.disabled_via()))
         {
             continue;
         }
@@ -1684,6 +1834,91 @@ pub fn set_active(actors: &mut [Actor], filter: &Filter, enable: bool, effects: 
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// The effects of `actor` moved along x to each of `xs`, turned to face `now`.
+    fn ride(actor: &mut Actor, now: Dir, xs: &[f64]) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for x in xs {
+            let world = World(HashMap::new());
+            actor.tick([*x, 0.5, 0.5], now, CONTROLLED_LOWER, &world, &mut effects);
+        }
+        effects
+    }
+
+    #[test]
+    fn dispensers_and_funnels_work_once_in_each_block_until_controls_turn_them_off() {
+        let funnel = |extracting| Kind::Funnel {
+            brass: false,
+            extracting,
+        };
+        type At = fn([i32; 3]) -> Effect;
+        let kinds: [(Kind, At); 3] = [
+            (Kind::Dispenser { dropper: true }, Effect::Dispense),
+            (funnel(true), Effect::PutDown),
+            (funnel(false), Effect::PickUp),
+        ];
+        for (kind, effect) in kinds {
+            let mut a = Actor::new([0; 3], kind, Dir::South, -1);
+            let seen = ride(&mut a, Dir::South, &[0.5, 0.9, 1.1, 1.5, 1.9, 2.2]);
+            assert_eq!(seen, [[0; 3], [1, 0, 0], [2, 0, 0]].map(effect), "{kind:?}");
+            set_active(std::slice::from_mut(&mut a), &None, false, &mut Vec::new());
+            assert_eq!(ride(&mut a, Dir::South, &[3.5, 4.5]), [], "{kind:?}");
+        }
+        assert_eq!(funnel(true).reach(Dir::South), 0.15);
+        assert_eq!(funnel(true).reach(Dir::Up), 0.65);
+        assert_eq!(funnel(false).reach(Dir::Down), 0.65);
+    }
+
+    #[test]
+    fn a_basin_tips_out_once_when_it_is_upside_down() {
+        let mut a = Actor::new([0; 3], Kind::Basin, Dir::Up, -1);
+        assert_eq!(ride(&mut a, Dir::Up, &[0.5, 1.5]), []);
+        assert_eq!(ride(&mut a, Dir::East, &[2.5]), []);
+        assert_eq!(ride(&mut a, Dir::Down, &[3.5, 4.5]), [Effect::TipOut]);
+        assert!(a.context().done, "it is saved");
+    }
+
+    #[test]
+    fn a_burner_smokes_at_rest_and_no_controls_turn_it_off() {
+        let mut a = Actor::new([0; 3], Kind::Burner { lit: true }, Dir::Up, -1);
+        set_active(std::slice::from_mut(&mut a), &None, false, &mut Vec::new());
+        assert!(a.active() && !a.controllable());
+        ride(&mut a, Dir::Up, &[0.5, 1.5]);
+        assert_eq!(ride(&mut a, Dir::Up, &[2.5]), [], "it moves");
+        let smoke = Effect::BurnerSmoke([2.5, 0.5, 0.5]);
+        assert_eq!(ride(&mut a, Dir::Up, &[2.5]), [smoke]);
+        let mut cold = Actor::new([0; 3], Kind::Burner { lit: false }, Dir::Up, -1);
+        assert_eq!(ride(&mut cold, Dir::Up, &[0.5, 0.5, 0.5]), []);
+    }
+
+    #[test]
+    fn a_sliding_door_shuts_once_as_it_starts_but_not_on_an_elevator() {
+        let mut a = Actor::new([0; 3], Kind::Door, Dir::South, -1);
+        a.item = Some("create:andesite_door".into());
+        set_active(std::slice::from_mut(&mut a), &None, false, &mut Vec::new());
+        assert_eq!(ride(&mut a, Dir::South, &[0.5, 1.5, 2.5]), [Effect::Shut]);
+        // A cabin's doors are its own (`ElevatorContraption`).
+        for lift in [true, false] {
+            let mut a = Actor::new([0; 3], Kind::Door, Dir::South, -1);
+            a.lift = Some(lift);
+            assert_eq!(ride(&mut a, Dir::South, &[0.5, 1.5, 2.5]), []);
+        }
+    }
+
+    #[test]
+    fn a_door_faces_out_of_its_structure() {
+        use crate::kinetics::Axis;
+        let deck: Vec<_> = (0..5).map(|z| [0, 0, z]).collect();
+        // At either end of the deck, whichever way it was put in.
+        for facing in [Dir::North, Dir::South] {
+            assert_eq!(door_outward(facing, [0, 1, 4], &deck, None), Dir::South);
+            assert_eq!(door_outward(facing, [0, 1, 0], &deck, None), Dir::North);
+        }
+        // A bearing's bounds reach as far to the other side of its axis.
+        let out = |swept| door_outward(Dir::South, [0, 1, 1], &deck, swept);
+        assert_eq!(out(None), Dir::North);
+        assert_eq!(out(Some(Axis::Y)), Dir::South);
+    }
 
     #[test]
     fn addon_actor_visits_in_either_direction_and_obeys_controls() {
@@ -2485,7 +2720,7 @@ mod tests {
         // Its working point (0.65 past its block's centre, east) goes from x 2.15 to z -1.15.
         assert!((at[0] - 0.5).abs() < 1e-9 && (at[1] - 1.5).abs() < 1e-9);
         assert!(
-            (at[2] - (0.5 - 1.0 - d.kind.reach())).abs() < 1e-9,
+            (at[2] - (0.5 - 1.0 - d.kind.reach(d.facing))).abs() < 1e-9,
             "{at:?}"
         );
         assert_eq!(turned_facing(Dir::East, Axis::Y, 90.0), Dir::North);

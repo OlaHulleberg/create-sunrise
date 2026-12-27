@@ -1,7 +1,8 @@
 //! What moving contraptions carry besides their blocks, and Create's glue and stickers: super
 //! glue areas the structure search reads (set by the glue item, `superglue`, or
 //! `/create_debug glue`), the sticker's redstone, actors (drills, saws, harvesters, ploughs,
-//! rollers, deployers, redstone contacts, interfaces, lit campfires) ticked only while their contraption moves, mounted storage (chests,
+//! rollers, deployers, redstone contacts, interfaces, lit campfires; dispensers in `dispensing`,
+//! funnels, basins, burners and doors in `working`) ticked only while their contraption moves, mounted storage (chests,
 //! barrels, item vaults and toolboxes) that keeps its items and takes what the actors collect
 //! (a toolbox takes nothing), and contraption controls
 //! (`/create_debug controls`). Create's rules are in `create_engine::glue` and
@@ -344,6 +345,7 @@ pub(super) fn forget() {
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let _ = COSY_SMOKE.set(r.particle_key("minecraft:campfire_cosy_smoke"));
+    super::working::register(r);
     let _ = SIGNAL_SMOKE.set(r.particle_key("minecraft:campfire_signal_smoke"));
     super::super::states::block_part(r, Block::ContraptionControls, MountedPart);
     super::super::states::block_part(r, Block::MechanicalRoller, MountedPart);
@@ -373,8 +375,8 @@ pub(crate) fn vanilla_storage(
 ) -> Option<create_engine::mounted_menu::Storage> {
     let text = host.block_state_string(state)?;
     let name = states::split(&text).0;
-    if super::addon::entry(name).storage {
-        return Some(create_engine::mounted_menu::Storage::Simple);
+    if let Some(storage) = super::addon::entry(name).storage {
+        return Some(storage);
     }
     create_engine::mounted_menu::storage(name, |tag| {
         crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
@@ -530,7 +532,7 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
         return None;
     }
     let kind = vanilla_storage(&*lv.host, state)?;
-    let addon = entry.storage;
+    let addon = entry.storage.is_some();
     if lv.host.block_entity(lv.level, pos).is_some() {
         return Some(StorageTarget::Container(pos, kind, addon));
     }
@@ -3398,7 +3400,11 @@ impl ServerLevel<'_> {
     }
 
     /// `state`'s collision boxes at `pos` (`getCollisionShape`).
-    fn collision(&self, state: crate::platform::BlockState, pos: [i32; 3]) -> Vec<[f64; 6]> {
+    pub(super) fn collision(
+        &self,
+        state: crate::platform::BlockState,
+        pos: [i32; 3],
+    ) -> Vec<[f64; 6]> {
         crate::glue::block_shape(
             self.level,
             &*self.host,
@@ -3724,41 +3730,98 @@ fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>)
 }
 
 /// `ItemHandlerHelper.insertItem` into contraption `key`'s storage: what is left of `stack`.
-fn store(lv: &mut ServerLevel<'_>, key: [i32; 3], stack: ItemStack) -> Option<ItemStack> {
-    let left = store_own(lv, key, stack)?;
-    let handlers = super::mounted_items::carried(lv.dim, key);
-    if handlers.is_empty() {
-        return Some(left);
-    }
-    super::mounted_items::insert(&mut *lv.host, &handlers, left)
+pub(super) fn store(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    store_as(lv, key, stack, Fill::Along)
 }
 
-/// [`store`] in the storage blocks whose items the contraption itself carries.
-fn store_own(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Option<ItemStack> {
+/// How a stack goes into slots.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Fill {
+    /// `ItemHandlerHelper.insertItem`: slot by slot.
+    Along,
+    /// `ItemHandlerHelper.insertItemStacked`: onto the same items first, then into empty slots.
+    Stacked,
+    /// Onto the same items only.
+    Onto,
+}
+
+/// Puts `stack` into the slots contraption `key` shares, those an addon keeps
+/// ([`super::mounted_items`]) after its own: what is left of it.
+pub(super) fn store_as(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    stack: ItemStack,
+    how: Fill,
+) -> Option<ItemStack> {
+    use super::mounted_items;
+    let merges = how == Fill::Stacked && slot_limit(lv, &stack) > 1;
+    let first = if merges { Fill::Onto } else { how };
+    let mut left = store_shared(lv, key, stack, first)?;
+    let handlers = mounted_items::carried(lv.dim, key);
+    if merges {
+        left = mounted_items::insert_onto(&mut *lv.host, &handlers, left)?;
+        left = store_shared(lv, key, left, how)?;
+    }
+    mounted_items::insert(&mut *lv.host, &handlers, left)
+}
+
+/// [`store_as`] in the storage blocks whose items the contraption itself carries.
+fn store_shared(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    stack: ItemStack,
+    how: Fill,
+) -> Option<ItemStack> {
     let limit = slot_limit(lv, &stack);
-    let dim = lv.dim;
     let count = stack.count();
-    let left = change_storage(dim, key, |list| {
-        // `ItemHandlerHelper.insertItem`: slot by slot, onto the same items or into an empty
-        // slot. A stack can't hold none, so what is left is counted beside it.
-        let mut left = count;
-        for slot in list
+    let left = change_storage(lv.dim, key, |list| {
+        let mut slots: Vec<&mut Option<ItemStack>> = list
             .iter_mut()
             .filter(|(o, s)| takes_any(s) && in_reach(*o))
             .flat_map(|(_, s)| s.iter_mut())
-        {
+            .collect();
+        let left = fill_slots(&mut slots, &stack, limit, how);
+        (left, left != count)
+    })
+    .unwrap_or(count);
+    crate::glue::logistics::items::with_count(&stack, left)
+}
+
+/// Puts `stack` into `slots`, at most `limit` in each: how many are left.
+fn fill_slots(
+    slots: &mut [&mut Option<ItemStack>],
+    stack: &ItemStack,
+    limit: u32,
+    how: Fill,
+) -> u32 {
+    let mut left = stack.count();
+    let passes: &[Option<bool>] = match how {
+        Fill::Along => &[None],
+        Fill::Stacked if limit > 1 => &[Some(true), Some(false)],
+        Fill::Stacked => &[Some(false)],
+        Fill::Onto => &[Some(true)],
+    };
+    for pass in passes {
+        for slot in slots.iter_mut() {
             if left == 0 {
-                break;
+                return 0;
             }
-            match slot {
+            if pass.is_some_and(|filled| filled != slot.is_some()) {
+                continue;
+            }
+            match slot.as_mut() {
                 None => {
                     let put = left.min(limit);
                     let mut s = stack.clone();
                     let _ = s.set_count(put);
-                    *slot = Some(s);
+                    **slot = Some(s);
                     left -= put;
                 }
-                Some(s) if same_stack(s, &stack) => {
+                Some(s) if same_stack(s, stack) => {
                     let put = left.min(limit.saturating_sub(s.count()));
                     let _ = s.set_count(s.count() + put);
                     left -= put;
@@ -3766,13 +3829,140 @@ fn store_own(lv: &ServerLevel<'_>, key: [i32; 3], mut stack: ItemStack) -> Optio
                 _ => {}
             }
         }
+    }
+    left
+}
+
+/// `ItemHandlerHelper.insertItem` into the block's own slots at offset `local` of contraption
+/// `key` (`MovementContext.getItemStorage`): what is left of `stack`.
+pub(super) fn store_own(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    local: [i32; 3],
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    let limit = slot_limit(lv, &stack);
+    let count = stack.count();
+    let left = change_storage(lv.dim, key, |list| {
+        let Some((_, s)) = list.iter_mut().find(|(o, _)| *o == local) else {
+            return (count, false);
+        };
+        let mut slots: Vec<_> = s.iter_mut().collect();
+        let left = fill_slots(&mut slots, &stack, limit, Fill::Along);
         (left, left != count)
     })
     .unwrap_or(count);
-    (left > 0).then(|| {
-        let _ = stack.set_count(left);
-        stack
+    crate::glue::logistics::items::with_count(&stack, left)
+}
+
+/// The slots of the storage block at offset `local` of contraption `key`
+/// (`MovementContext.getItemStorage`), copied; None for a block without.
+pub(super) fn own_items(dim: usize, key: [i32; 3], local: [i32; 3]) -> Option<Slots> {
+    with_carried_storage(dim, key, |list| {
+        let (_, s) = list.iter().find(|(o, _)| *o == local)?;
+        Some(s.slots.clone())
     })
+    .flatten()
+}
+
+/// Slot `slot` of the storage block at offset `local` of contraption `key` holds `stack` now
+/// (`setStackInSlot`). False where there is no such slot.
+pub(super) fn set_own_slot(
+    dim: usize,
+    key: [i32; 3],
+    local: [i32; 3],
+    slot: usize,
+    stack: Option<ItemStack>,
+) -> bool {
+    change_storage(dim, key, |list| {
+        let own = list.iter_mut().find(|(o, _)| *o == local);
+        let Some(held) = own.and_then(|(_, s)| s.get_mut(slot)) else {
+            return (false, false);
+        };
+        let changed = *held != stack;
+        *held = stack;
+        (true, changed)
+    })
+    .unwrap_or(false)
+}
+
+/// The stacks in the slots contraption `key` shares, as its actors reach them
+/// (`contraption.getStorage().getAllItems()`), with where each is.
+fn shared_stacks(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], usize, ItemStack)> {
+    with_carried_storage(dim, key, |list| {
+        let reached = list.iter().filter(|(o, s)| s.exposed() && in_reach(*o));
+        reached
+            .flat_map(|(o, s)| {
+                let slots = s.iter().enumerate();
+                slots.filter_map(|(i, s)| Some((*o, i, s.clone()?)))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The stacks an actor of contraption `key` finds in its shared storage.
+pub(super) fn reached_stacks(
+    host: &mut dyn ServerHost,
+    dim: usize,
+    key: [i32; 3],
+) -> Vec<ItemStack> {
+    let mut stacks: Vec<_> = shared_stacks(dim, key).into_iter().map(|s| s.2).collect();
+    let handlers = super::mounted_items::carried(dim, key);
+    stacks.extend(super::mounted_items::stacks(host, &handlers));
+    stacks
+}
+
+/// `ItemHelper.extract(getAllItems(), test, mode, amount, false)`: up to `amount` of the first
+/// item `test` passes out of the slots contraption `key` shares, or with `exact` exactly that
+/// many of one item or nothing. Those an addon keeps come after its own.
+pub(super) fn extract(
+    host: &mut dyn ServerHost,
+    dim: usize,
+    key: [i32; 3],
+    amount: u32,
+    exact: bool,
+    mut test: impl FnMut(&dyn Host, &ItemStack) -> bool,
+) -> Option<ItemStack> {
+    use super::mounted_items;
+    use crate::glue::logistics::items;
+    let stacks = shared_stacks(dim, key);
+    let mut offers: Vec<items::Offer> = Vec::with_capacity(stacks.len());
+    for (_, _, s) in &stacks {
+        let resource = crate::platform::ItemResource::of(s);
+        let max = items::max_stack(host, s);
+        offers.push(test(host, s).then(|| (items::Kind(resource), s.count(), max)));
+    }
+    let planned = |offers: &[_]| create_engine::chute::extract(offers, |_| true, exact, amount);
+    let own = planned(&offers).iter().map(|(_, n)| n).sum::<u32>();
+    let handlers = if !exact && own == amount {
+        Vec::new()
+    } else {
+        mounted_items::carried(dim, key)
+    };
+    offers.extend(mounted_items::offers(host, &handlers, &mut test));
+    loop {
+        let plan = planned(&offers);
+        let items::Kind(resource) = offers[plan.first()?.0].as_ref()?.0.clone();
+        let total: u32 = plan.iter().map(|(_, n)| n).sum();
+        let taken = resource.to_stack(total)?;
+        let (own, kept): (Vec<_>, Vec<_>) = plan.into_iter().partition(|(i, _)| *i < stacks.len());
+        // An addon's slot may give less than it shows: then nothing was taken, and it counts for
+        // what it gives.
+        if let Err((i, gives)) =
+            mounted_items::take(host, &handlers, &resource, stacks.len(), &kept)?
+        {
+            let offer = offers[i].take().filter(|_| gives > 0);
+            offers[i] = offer.map(|(kind, _, max)| (kind, gives, max));
+            continue;
+        }
+        for (i, n) in own {
+            let (local, slot, stack) = &stacks[i];
+            let rest = items::with_count(stack, stack.count() - n);
+            set_own_slot(dim, key, *local, *slot, rest);
+        }
+        return Some(taken);
+    }
 }
 
 /// `collectOrDropItem`: into the contraption's storage (`moveItemsToStorage`), what is left
@@ -3849,7 +4039,27 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
             *identity = super::mounted_fluids::interface_identity_state(host, state);
             *scope = super::mounted_fluids::interface_kind_state(host, state);
         }
-        (kind, info.facing?)
+        let facing = match &mut kind {
+            Kind::Funnel { extracting, .. } => {
+                let text = host.block_state_string(state)?;
+                let (_, props) = states::split(&text);
+                *extracting = props.contains(&("extracting", "true"));
+                info.facing?
+            }
+            Kind::Burner { lit } => {
+                *lit = info
+                    .heat
+                    .is_some_and(|h| h != create_engine::fan::Heat::None);
+                Dir::Up
+            }
+            Kind::Basin => Dir::Up,
+            _ => info.facing?,
+        };
+        (kind, facing)
+    } else if super::addon::of(host, state).door {
+        let facing =
+            crate::glue::trains::property(host, state, "facing").and_then(|f| super::dir_of(&f))?;
+        (Kind::Door, facing)
     } else if super::addon::of(host, state).movement.is_some() {
         (
             Kind::Addon {
@@ -3860,10 +4070,18 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
     } else {
         let text = host.block_state_string(state)?;
         let (name, props) = states::split(&text);
-        (Kind::of_vanilla(name, &props)?, Dir::Up)
+        let kind = Kind::of_vanilla(name, &props)?;
+        let facing = match kind {
+            Kind::Dispenser { .. } => {
+                let (_, f) = props.iter().find(|(k, _)| *k == "facing")?;
+                super::dir_of(f)?
+            }
+            _ => Dir::Up,
+        };
+        (kind, facing)
     };
     let mut actor = Actor::new(o, kind, facing, next_breaker());
-    if matches!(kind, Kind::Addon { .. }) || states::aliased(state).is_some() {
+    if matches!(kind, Kind::Addon { .. } | Kind::Door) || states::aliased(state).is_some() {
         actor.item = Some(
             super::own_item(host, state)
                 .map(|item| item.name(host))
@@ -3872,6 +4090,7 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
     }
     if matches!(kind, Kind::Addon { .. }) {
         actor.area = super::addon::active_area(host, state);
+        actor.always_on = super::addon::of(host, state).always_on;
     }
     Some(actor)
 }
@@ -4156,6 +4375,12 @@ fn apply(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, e: Effect) -> Optio
         Effect::Redeploy => return Some(deploy(lv, key, a, None)),
         Effect::Entities { pos, damage, boost } => hit_entities(lv, a, pos, damage, boost),
         Effect::Smoke { at, signal } => campfire_smoke(lv, at, signal),
+        Effect::Dispense(p) => super::dispensing::visit(lv, key, a, p),
+        Effect::PutDown(p) => super::working::put_down(lv, key, a, p),
+        Effect::PickUp(p) => super::working::pick_up(lv, key, a, p),
+        Effect::TipOut => super::working::tip_out(lv, key, a),
+        Effect::BurnerSmoke(at) => super::working::burner_smoke(lv, at),
+        Effect::Shut => super::working::shut(lv, key, a),
     }
     None
 }
@@ -4418,17 +4643,13 @@ fn take_passing(
     key: [i32; 3],
     filter: Option<&Filter>,
 ) -> Option<ItemStack> {
-    let host = &*lv.host;
-    extract_one(lv.dim, key, |stack| filters::passes(host, filter, stack)).or_else(|| {
-        let handlers = super::mounted_items::carried(lv.dim, key);
-        super::mounted_items::extract_one(&mut *lv.host, &handlers, |host, stack| {
-            filters::passes(&*host, filter, stack)
-        })
+    extract(&mut *lv.host, lv.dim, key, 1, false, |host, stack| {
+        filters::passes(host, filter, stack)
     })
 }
 
 /// `getFilterFromBE` of the block at offset `local` of contraption `key`: None when it is empty.
-fn riding_filter(
+pub(super) fn riding_filter(
     lv: &ServerLevel<'_>,
     key: [i32; 3],
     local: [i32; 3],
@@ -4440,31 +4661,6 @@ fn riding_filter(
         let tag = engine.get(&crate::glue::logistics::carried::FILTER.into())?;
         filters::filter_from_nbt(&*lv.host, tag)
     })
-}
-
-/// `ItemHelper.extract(storage, test, 1, false)`: one of the first stack in contraption `key`'s
-/// storage that `accepts`.
-fn extract_one(
-    dim: usize,
-    key: [i32; 3],
-    accepts: impl Fn(&ItemStack) -> bool,
-) -> Option<ItemStack> {
-    change_storage(dim, key, |list| {
-        let one = list
-            .iter_mut()
-            .filter(|(o, s)| s.exposed() && in_reach(*o))
-            .flat_map(|(_, s)| s.iter_mut())
-            .find(|slot| slot.as_ref().is_some_and(&accepts))
-            .and_then(|slot| {
-                let mut one = slot.clone()?;
-                let _ = one.set_count(1);
-                *slot = slot.take().and_then(|s| s.shrink(1));
-                Some(one)
-            });
-        let taken = one.is_some();
-        (one, taken)
-    })
-    .flatten()
 }
 
 /// What the addon's actor at offset `local` of contraption `key` keeps.
@@ -4511,7 +4707,7 @@ pub(super) fn contraption_id(dim: usize, key: [i32; 3]) -> crate::api::contrapti
 }
 
 /// `f` on the level an addon's actor of `query` works in.
-fn in_context<R>(
+pub(super) fn in_context<R>(
     host: &mut dyn ServerHost,
     query: &crate::api::contraptions::MovementContext,
     f: impl FnOnce(&mut ServerLevel<'_>) -> R,
@@ -4545,6 +4741,75 @@ pub(crate) fn api_block_data(
         (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d))
     })
     .flatten()
+}
+
+/// `MovementContext::items`.
+pub(crate) fn api_items(
+    host: &mut dyn ServerHost,
+    query: &crate::api::contraptions::MovementContext,
+) -> Vec<ItemStack> {
+    reached_stacks(host, query.dim, query.key)
+}
+
+/// `MovementContext::extract_item`.
+pub(crate) fn api_extract(
+    host: &mut dyn ServerHost,
+    query: &crate::api::contraptions::MovementContext,
+    amount: u32,
+    exact: bool,
+    test: &mut dyn FnMut(&ItemStack) -> bool,
+) -> Option<ItemStack> {
+    extract(host, query.dim, query.key, amount, exact, |_, stack| {
+        test(stack)
+    })
+}
+
+/// `MovementContext::insert_item`.
+pub(crate) fn api_insert(
+    host: &mut dyn ServerHost,
+    query: &crate::api::contraptions::MovementContext,
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    let kept = stack.clone();
+    in_context(host, query, |lv| {
+        store_as(lv, query.key, stack, Fill::Stacked)
+    })
+    .unwrap_or(Some(kept))
+}
+
+/// `MovementContext::own_items`.
+pub(crate) fn api_own_items(query: &crate::api::contraptions::MovementContext) -> Option<Slots> {
+    own_items(query.dim, query.key, query.local)
+}
+
+/// `MovementContext::set_own_item`.
+pub(crate) fn api_set_own_item(
+    query: &crate::api::contraptions::MovementContext,
+    slot: usize,
+    stack: Option<ItemStack>,
+) -> bool {
+    set_own_slot(query.dim, query.key, query.local, slot, stack)
+}
+
+/// `MovementContext::set_block_data`.
+pub(crate) fn api_set_block_data(
+    query: &crate::api::contraptions::MovementContext,
+    data: Compound,
+) -> bool {
+    let changed = with_held(query.dim, query.key, query.local, |d| {
+        let held = d.data.as_mut().filter(|_| d.block.is_none())?;
+        let mut data = data;
+        // Its type is its block's.
+        data.remove(&"id".into());
+        let changed = *held != data;
+        *held = data;
+        Some(changed)
+    });
+    let changed = changed.flatten();
+    if changed == Some(true) {
+        tanks_changed(query.dim, query.key);
+    }
+    changed.is_some()
 }
 
 /// Whether the addon's actor called now has the tank at offset `local` (`getStorage().getFluids()`):
@@ -6190,7 +6455,7 @@ fn set_clicked_blocks(
 }
 
 /// `tick` ticks the actors `carried` of contraption `key`, which is out of the world's tables with
-/// its `blocks`: its addons' actors read and change those there. What `tick` returned, and the
+/// its `blocks`: actors that read or change blocks of it do so there. What `tick` returned, and the
 /// blocks that changed.
 pub(crate) fn with_blocks_lent<R>(
     dim: usize,
@@ -6199,8 +6464,12 @@ pub(crate) fn with_blocks_lent<R>(
     carried: &mut Carried,
     tick: impl FnOnce(&mut Carried) -> R,
 ) -> (R, Blocks) {
-    let addons = |a: &Actor| matches!(a.kind, Kind::Addon { .. });
-    if !carried.actors.iter().any(addons) {
+    let working = |a: &Actor| match a.kind {
+        Kind::Addon { .. } | Kind::Dispenser { .. } => true,
+        Kind::Door => !a.done,
+        _ => false,
+    };
+    if !carried.actors.iter().any(working) {
         return (tick(carried), Vec::new());
     }
     LENT_BLOCKS.with_borrow_mut(|m| m.insert(home(dim, key), blocks.clone()));
@@ -6247,7 +6516,15 @@ pub(crate) fn api_riding_block(
     query: &crate::api::contraptions::MovementContext,
     local: [i32; 3],
 ) -> Option<crate::platform::BlockState> {
-    let (dim, key) = (query.dim, query.key);
+    riding_block(query.dim, query.key, local)
+}
+
+/// The block at offset `local` of contraption `key` as it is now, for its actors.
+pub(super) fn riding_block(
+    dim: usize,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> Option<crate::platform::BlockState> {
     let at = |list: &Blocks| list.iter().find(|(o, _)| *o == local).map(|(_, s)| *s);
     if let Some(lent) = LENT_BLOCKS.with_borrow(|m| m.get(&home(dim, key)).map(at)) {
         return state_numbered(key, lent?);
@@ -6264,6 +6541,37 @@ pub(crate) fn api_riding_block(
     state_numbered(key, found.flatten()?)
 }
 
+/// The offsets of contraption `key`'s blocks, for its actors: of the hand they are on, for a
+/// clock's.
+pub(super) fn riding_offsets(dim: usize, key: [i32; 3]) -> Vec<[i32; 3]> {
+    let lent = |list: &Blocks| list.iter().map(|(o, _)| *o).collect::<Vec<_>>();
+    if let Some(lent) = LENT_BLOCKS.with_borrow(|m| m.get(&home(dim, key)).map(lent)) {
+        return lent;
+    }
+    let blocks = structure_blocks(dim, key).unwrap_or_default();
+    let reached = blocks.into_iter().map(|(o, _)| o).filter(|o| in_reach(*o));
+    reached.collect()
+}
+
+/// The axis the bounds of contraption `key` are swept about (`expandBoundsAroundAxis`): its
+/// bearing's or clock's, upright for a cart's, none for one that only slides.
+pub(super) fn swept_axis(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+) -> Option<create_engine::kinetics::Axis> {
+    if crate::glue::trains::is_cart_key(key) {
+        return Some(create_engine::kinetics::Axis::Y);
+    }
+    let turns = with_world(|w| {
+        let d = &w.dims[lv.dim];
+        d.windmills.contains_key(&key) || d.lifts.clocks.contains_key(&key)
+    });
+    (turns == Some(true))
+        .then(|| super::anchor_facing(lv, key))
+        .flatten()
+        .map(Dir::axis)
+}
+
 /// `MovementContext::set_block`.
 pub(crate) fn api_set_riding_block(
     host: &mut dyn ServerHost,
@@ -6271,13 +6579,26 @@ pub(crate) fn api_set_riding_block(
     local: [i32; 3],
     state: crate::platform::BlockState,
 ) -> bool {
-    let Some(now) = api_riding_block(query, local) else {
+    in_context(host, query, |lv| {
+        set_riding_block(lv, query.key, local, state)
+    }) == Some(true)
+}
+
+/// The block at offset `local` of contraption `key` is `state` now, for its players, its save
+/// and its landing. False where the structure has no block.
+pub(super) fn set_riding_block(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    local: [i32; 3],
+    state: crate::platform::BlockState,
+) -> bool {
+    let dim = lv.dim;
+    let Some(now) = riding_block(dim, key, local) else {
         return false;
     };
     if now == state {
         return true;
     }
-    let (dim, key) = (query.dim, query.key);
     let lent = LENT_BLOCKS.with_borrow_mut(|m| {
         let list = m.get_mut(&home(dim, key))?;
         list.iter_mut().find(|(o, _)| *o == local)?.1 = number_of(key, state);
@@ -6294,10 +6615,38 @@ pub(crate) fn api_set_riding_block(
         let anchor = gantry_shaft(dim, key).unwrap_or(key);
         Clicked::Anchored { anchor, key }
     };
-    in_level(host, query.level, dim, |lv| {
-        set_clicked_blocks(lv, clicked, &[(local, state)]);
+    set_clicked_blocks(lv, clicked, &[(local, state)]);
+    true
+}
+
+/// How much the filter slot of the block at offset `local` of contraption `key` takes at once
+/// (`FilterAmount`, `UpTo` of its `blockEntityData`), a stack or less where it has no setting.
+pub(super) fn riding_amount(
+    dim: usize,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> create_engine::board::FilterAmount {
+    with_held(dim, key, local, |d| {
+        crate::glue::logistics::carried::amount(d.engine.as_ref()?)
     })
-    .is_some()
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Takes the item slots the block at offset `local` of contraption `key` holds itself, and what
+/// its clients draw of them under `shown`.
+pub(super) fn take_held(dim: usize, key: [i32; 3], local: [i32; 3], shown: &str) -> Vec<ItemStack> {
+    let taken: Vec<ItemStack> = with_held(dim, key, local, |d| {
+        if let Some(own) = &mut d.own {
+            own.remove(&shown.into());
+        }
+        d.slots.iter_mut().filter_map(Option::take).collect()
+    })
+    .unwrap_or_default();
+    if !taken.is_empty() {
+        tanks_changed(dim, key);
+    }
+    taken
 }
 
 /// `MovingInteraction::block`.
@@ -6788,8 +7137,8 @@ fn toggle_controls(
         }
     };
     let kinds = crate::glue::trains::carriage_kinds(&*lv.host, key).unwrap_or_else(|| {
-        let kinds = carried.actors.iter().map(|a| a.disabled_via().to_owned());
-        kinds.collect()
+        let actors = carried.actors.iter().filter(|a| a.controllable());
+        actors.map(|a| a.disabled_via().to_owned()).collect()
     });
     let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
@@ -8418,8 +8767,14 @@ mod tests {
                 for (hand, reached) in [([0; 3], 1), ([0, 1, 0], 0)] {
                     HAND.with_borrow_mut(|h| *h = Some([hand].into()));
                     let has = mounted_items::carried(0, key).len();
+                    let coal = s.stack("minecraft:coal", 1);
+                    let left = store_as(&mut s.level(), key, coal, Fill::Stacked);
+                    let taken = extract(s, 0, key, 1, true, |_, _| true);
+                    let seen = reached_stacks(s, 0, key).len();
                     HAND.with_borrow_mut(|h| *h = None);
-                    assert_eq!(has, reached);
+                    assert_eq!((has, seen), (reached, 0));
+                    assert_eq!(left.is_none(), reached == 1);
+                    assert_eq!(taken, left.is_none().then(|| s.stack("minecraft:coal", 1)));
                 }
             },
         );
@@ -9035,7 +9390,10 @@ mod tests {
                 let moved = |s: &mut TestServer, key, mark: &dyn Fn() -> bool| {
                     set_carried_storage(0, key, vec![([0, 1, 0], vec![None].into())]);
                     persist::clear();
-                    assert_eq!(extract_one(0, key, |_| true), None);
+                    assert_eq!(
+                        extract(&mut *s.level().host, 0, key, 1, false, |_, _| true),
+                        None
+                    );
                     assert!(!mark(), "an empty chest gave nothing");
                     collect(&mut s.level(), key, &harvester, diamond.clone());
                     assert!(mark(), "the chest took an item");
@@ -9043,7 +9401,10 @@ mod tests {
                     persist::clear();
                     collect(&mut s.level(), key, &harvester, full);
                     assert!(!mark(), "the full chest took nothing");
-                    assert_eq!(extract_one(0, key, |_| true), Some(diamond.clone()));
+                    assert_eq!(
+                        extract(&mut *s.level().host, 0, key, 1, false, |_, _| true),
+                        Some(diamond.clone())
+                    );
                     assert!(mark(), "the chest gave an item");
                 };
                 moved(&mut s, key, &|| persist::marked(0, key));
@@ -9073,7 +9434,10 @@ mod tests {
                 let key = [9, 9, 9];
                 lend_storage(0, key, list);
                 assert!(own_stacks(0, key).is_empty());
-                assert_eq!(extract_one(0, key, |_| true), None);
+                assert_eq!(
+                    extract(&mut *s.level().host, 0, key, 1, false, |_, _| true),
+                    None
+                );
                 assert_eq!(lent_back(0, key)[0].1[0], Some(diamond));
             },
         );

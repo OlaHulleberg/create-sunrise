@@ -179,7 +179,7 @@ pub(super) fn contexts_now(train: u32, car: usize) -> Option<Vec<([i32; 3], Cont
 /// Carriage `car` of train `train`'s actors found again from its `blocks`, with the contraption
 /// controls it carries (`cargo`'s extras) turning their kinds off (`startMoving`). A carriage's
 /// interfaces never stall it (`onCarriage`): `cargo` runs them. Its bells never ring
-/// (`BellMovementBehaviour.isActive`).
+/// (`BellMovementBehaviour.isActive`), and `doors` moves its sliding doors.
 fn carriage_actors(
     host: &dyn crate::platform::Host,
     train: u32,
@@ -190,7 +190,10 @@ fn carriage_actors(
     let mut carried = super::cargo::with_extras(super::cargo::key(train, car), found);
     carried
         .actors
-        .retain(|a| !matches!(a.kind, Kind::Interface { .. } | Kind::Bell(_)));
+        .retain(|a| !matches!(a.kind, Kind::Interface { .. } | Kind::Bell(_) | Kind::Door));
+    for a in &mut carried.actors {
+        a.carriage = true;
+    }
     carried
 }
 
@@ -253,12 +256,8 @@ pub(crate) fn carriage_kinds(
     let (train, car) = super::carriage_of(key)?;
     let blocks = super::carriage_blocks(train, car)?;
     let actors = actors::structure_actors(host, &blocks, super::car_state).actors;
-    let doors = blocks
-        .iter()
-        .filter_map(|(_, s)| Some(super::car_state(*s)?.block().name(host)))
-        .filter(|name| super::doors::is_sliding_door(name));
-    let kinds = actors.iter().map(|a| a.disabled_via().to_owned());
-    Some(kinds.chain(doors).collect())
+    let kinds = actors.iter().filter(|a| a.controllable());
+    Some(kinds.map(|a| a.disabled_via().to_owned()).collect())
 }
 
 /// `ContraptionControlsMovingInteraction` for controls on the carriage kept under `key`, which
@@ -976,7 +975,7 @@ mod tests {
                     tick(&mut s.level());
                     let actors = CARRIED.with_borrow(|m| m[&(0, id, 0)].actors.clone());
                     assert_eq!(actors.len(), 1, "no bell: {actors:?}");
-                    let reach = Kind::Drill.reach();
+                    let reach = Kind::Drill.reach(create_engine::kinetics::Dir::East);
                     let at = actors[0].position.unwrap();
                     for x in -2..=2 {
                         let p = [at[0] + reach * f64::from(x), at[1], at[2]];
