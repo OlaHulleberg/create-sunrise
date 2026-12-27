@@ -8,7 +8,9 @@ mod level;
 mod passenger;
 mod trains;
 
+use super::net;
 use super::server::ServerLevel;
+use super::settings_screen::{OVERLAY, Order};
 use super::subsystem::{CommandCall, Subsystem};
 use crate::platform::{
     ChoiceArgument, ClientHost, Command, CommandArgumentError, CommandArgumentKind,
@@ -90,6 +92,8 @@ const USAGES: &[(&str, u8)] = &[
     ("train remove <train:create:uuid>", 2),
     ("train tp <train:create:uuid>", 2),
     ("glue <from:block_pos> <to:block_pos>", 2),
+    ("overlay", 0),
+    ("overlay reset", 0),
 ];
 
 /// Those under `util` and `u`.
@@ -188,10 +192,25 @@ fn run(host: &mut dyn ServerHost, call: &CommandInvocation) -> Option<Answer> {
         ["coupling"] => coupling::remove_all(host, call),
         ["clone"] => level::clone(host, call),
         ["glue"] => level::glue(host, call),
+        ["overlay"] => overlay(host, call, Order::Open),
+        ["overlay", "reset"] => overlay(host, call, Order::Reset),
         ["util" | "u"] => level::replace_in_command_blocks(host, call),
         ["util" | "u", "angle", what] => angle::run(host, call, what),
         _ => return None,
     })
+}
+
+/// `OverlayConfigCommand`.
+fn overlay(host: &mut dyn ServerHost, call: &CommandInvocation, order: Order) -> Answer {
+    let player = player(call)?;
+    net::send_to_player(host, player, OVERLAY, &[order as u8]);
+    if order == Order::Reset {
+        tell(
+            host,
+            Text::literal("Create Goggle Overlay has been reset to default position"),
+        );
+    }
+    Ok(1)
 }
 
 // ---------------------------------------------------------------------------------------------

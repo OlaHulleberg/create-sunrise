@@ -486,10 +486,7 @@ mod tests {
 
     fn put_saw(w: &mut CreateWorld, item: &str) {
         let mut s = w.dims[0].saws.get(&SAW).cloned().unwrap_or_default();
-        assert_eq!(
-            s.insert(0, crate::processing::Stack::new(item, 1), &[], true),
-            1
-        );
+        assert!(s.insert(0, crate::processing::Stack::new(item, 1), &[], true));
         w.tx_set_saw(0, SAW, s);
     }
 

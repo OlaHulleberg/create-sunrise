@@ -1105,15 +1105,16 @@ impl ArmWorld<'_, '_> {
                 if !free {
                     return count;
                 }
-                // One at a time (`ProcessingInventory`'s slot limit without bulk cutting).
                 let Some(one) = items::stack_of(&*lv.host, item, 1) else {
                     return count;
                 };
                 let (name, progress) = crate::glue::processing::name_of(&*lv.host, &one);
-                if !simulate && !crate::glue::processing::saw::saw_put(lv, pos, &name, progress) {
-                    return count;
-                }
-                count - 1
+                use crate::glue::processing::saw;
+                count
+                    - match simulate {
+                        true => saw::takes(&*lv.host, &name, count),
+                        false => saw::saw_put(lv, pos, &name, progress, count),
+                    }
             }
             // PackagerItemHandler.insertItem: one package, unwrapped.
             Kind::Packager => {

@@ -361,9 +361,7 @@ fn unplaced_features(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
 }
 
 /// A worldgen or biome modifier file as Horizon reads it, or false to leave it out: configured
-/// and placed features of `unplaced` and modifiers adding only those go; Create's
-/// `create:config_filter` placement goes from the rest (`ConfigPlacementFilter`: it passes every
-/// position unless `disableWorldGen`, off by default, and draws no random).
+/// and placed features of `unplaced` and modifiers adding only those go.
 fn convert_worldgen(path: &str, doc: &mut Value, unplaced: &[String]) -> bool {
     let unplaced = |id: &str| unplaced.iter().any(|u| u == id);
     let name = path
@@ -389,9 +387,6 @@ fn convert_worldgen(path: &str, doc: &mut Value, unplaced: &[String]) -> bool {
     if path.contains("/placed_feature/") {
         if doc["feature"].as_str().is_some_and(unplaced) {
             return false;
-        }
-        if let Some(Value::Array(steps)) = doc.get_mut("placement") {
-            steps.retain(|p| p["type"] != "create:config_filter");
         }
         return true;
     }
@@ -1313,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn zinc_ore_is_carried_without_create_s_filter_and_layered_ores_are_left_out() {
+    fn zinc_ore_is_carried_and_layered_ores_are_left_out() {
         let unplaced = vec!["create:striated_ores_overworld".to_string()];
         let mut placed = json!({"feature": "create:zinc_ore", "placement": [
             {"type": "minecraft:count", "count": 8}, {"type": "create:config_filter"}]});
@@ -1322,10 +1317,7 @@ mod tests {
             &mut placed,
             &unplaced
         ));
-        assert_eq!(
-            placed["placement"],
-            json!([{"type": "minecraft:count", "count": 8}])
-        );
+        assert_eq!(placed["placement"][1]["type"], "create:config_filter");
         let mut layered = json!({"feature": "create:striated_ores_overworld", "placement": []});
         assert!(!convert_worldgen(
             "data/create/worldgen/placed_feature/striated_ores_overworld.json",

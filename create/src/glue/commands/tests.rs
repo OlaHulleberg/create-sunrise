@@ -44,13 +44,13 @@ fn every_command_there_is_to_type_does_something() {
 
 /// `requires(cs -> cs.hasPermission(..))` of `AllCommands` and its commands.
 #[test]
-fn only_highlight_is_for_everyone() {
+fn only_highlight_and_overlay_are_for_everyone() {
     let (mut s, _world) = TestServer::with_carts(&[], |_| {});
     let mut commands = Vec::new();
     Commands.register_commands(&mut s, &mut commands);
     assert_eq!(commands.len(), 2 * (USAGES.len() + 2 * UTILITIES.len()));
     for c in commands {
-        let everyone = c.usage.split(' ').nth(1) == Some("highlight");
+        let everyone = matches!(c.usage.split(' ').nth(1), Some("highlight" | "overlay"));
         assert_eq!(c.level, if everyone { 0 } else { 2 }, "{}", c.usage);
     }
 }

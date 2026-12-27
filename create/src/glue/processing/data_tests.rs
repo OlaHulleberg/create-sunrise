@@ -141,7 +141,11 @@ fn crushed(s: &mut TestServer) -> Vec<ItemStack> {
 }
 
 fn belt_item(s: &TestServer, stack: &ItemStack) -> belt::Item {
-    belt::Item::new(key_of(s, stack), stack.count() as u8, 0, false)
+    let (name, progress) = stacks::name_of(s, stack);
+    belt::Item {
+        progress,
+        ..belt::Item::new(name, stack.count() as u8, 0, false)
+    }
 }
 
 /// `BasinBlock.updateEntityAfterFallOn`: `BasinInventory` takes any item, each kind by its
@@ -868,7 +872,7 @@ const PAPER: &str = "create:sand_paper";
 fn over_a_belt(name: &str, over: &'static str, run: fn(&mut TestServer)) {
     isolated_assembly(&format!("glue::processing::data_tests::{name}"), || {
         let items = [IRON, FLOUR, COAL, POTION, PAPER];
-        let (mut s, mut world) = TestServer::with_create(&[(over, 0)], &items);
+        let (mut s, mut world) = TestServer::with_create(&[(over, 0), ("create:depot", 0)], &items);
         let state = crate::glue::states::id(s.state(over)).unwrap();
         world.block_loaded(0, OVER, state);
         with_test_world(world, || {
@@ -1465,5 +1469,160 @@ fn a_burner_takes_named_coal() {
         assert_eq!(put_for_test(&mut s.level(), OVER, &coal, 2), 1);
         let burner = with_world(|w| w.dims[0].burners[&OVER]).unwrap();
         assert_eq!(burner.remaining, 1600);
+    });
+}
+
+/// `bulkPressing`: `BeltPressingCallbacks.whenItemHeld` takes the whole stack, on a belt and on a
+/// depot, a sequenced assembly's half-made items too.
+#[test]
+fn with_bulk_pressing_the_press_takes_the_whole_stack() {
+    over_a_belt(
+        "with_bulk_pressing_the_press_takes_the_whole_stack",
+        PRESS,
+        |s| {
+            use create_engine::config::Server;
+            use create_engine::sequenced::{Assembly, Outcome, Step};
+            use create_engine::{depot, processing};
+            let step = Step {
+                kind: "create:pressing".into(),
+                with: None,
+                fluid: None,
+                keep_held: false,
+                time: 0,
+                made: None,
+            };
+            let assembly = Assembly {
+                id: "test:coal".into(),
+                ingredient: vec![COAL.into()],
+                transitional: PAPER.into(),
+                steps: vec![step.clone(), step],
+                loops: 1,
+                results: vec![Outcome {
+                    item: FLOUR.into(),
+                    count: 3,
+                    weight: 1.0,
+                }],
+            };
+            let sheet = processing::Recipe {
+                id: "test:sheet".into(),
+                ingredients: vec![vec![IRON.into()]],
+                results: vec![processing::Output {
+                    item: FLOUR.into(),
+                    count: 1,
+                    chance: 1.0,
+                }],
+                time: 0,
+            };
+            super::recipes::set_test_recipes(super::recipes::Recipes {
+                pressing: processing::Book::new(vec![sheet]),
+                sequenced: vec![assembly],
+                ..Default::default()
+            });
+            let down = || {
+                let press = create_engine::press::Press {
+                    running: true,
+                    ticks: create_engine::press::CYCLE / 2,
+                    mode: create_engine::press::Mode::Belt,
+                    ..Default::default()
+                };
+                with_world(|w| w.dims[0].presses.insert(OVER, press));
+            };
+            let on_belt = |s: &mut TestServer, stack: &ItemStack| {
+                down();
+                let mut item = belt_item(s, stack);
+                let done = Processing.belt_process(&mut s.level(), BELT_AT, &mut item, true);
+                let Some(belt::Process::Convert { held, outputs }) = done else {
+                    panic!("{done:?} for {stack:?}");
+                };
+                let lv = s.level();
+                let back = |i: &belt::Item| crate::glue::logistics::belt_stack(&lv, i).unwrap();
+                [held, outputs].map(|l| l.iter().map(back).collect::<Vec<_>>())
+            };
+            let count = |l: &[ItemStack]| l.iter().map(ItemStack::count).collect::<Vec<_>>();
+
+            let iron = s.stack(IRON, 64);
+            let [held, out] = on_belt(s, &iron);
+            assert_eq!((count(&held), count(&out)), (vec![63], vec![1]));
+
+            crate::glue::config::set_rules(Server {
+                bulk_pressing: true,
+                ..Server::default()
+            });
+            let flour = |s: &TestServer, n: &[u32]| {
+                let stacks = n.iter().map(|n| s.stack(FLOUR, *n));
+                stacks.collect::<Vec<_>>()
+            };
+            assert_eq!(on_belt(s, &iron), [vec![], flour(s, &[64])]);
+            let one = s.stack(IRON, 1);
+            assert_eq!(on_belt(s, &one), [vec![], flour(s, &[1])]);
+            let coal = s.stack(COAL, 40);
+            let [held, half] = on_belt(s, &coal);
+            assert_eq!((held, count(&half)), (vec![], vec![40]));
+            assert_eq!(stacks::id(s, &half[0]), PAPER);
+            assert_eq!(stacks::sequenced_progress(&half[0]).unwrap().step, 1);
+            assert_eq!(on_belt(s, &half[0]), [vec![], flour(s, &[64, 56])]);
+
+            let on_depot = |s: &mut TestServer, stack: &ItemStack| {
+                down();
+                s.container(BELT_AT, "create:depot", depot::SLOTS);
+                s.put_slot(BELT_AT, 0, Some(stack.clone()));
+                let held = depot::Held {
+                    locked: true,
+                    ..depot::Held::new(0, false)
+                };
+                with_world(|w| w.dims[0].depots.insert(BELT_AT, Some(held)));
+                super::press::depot_turn(&mut s.level(), BELT_AT);
+                let slots = 0..depot::OUTPUTS.end;
+                slots
+                    .filter_map(|i| s.level().slot(BELT_AT, i))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(on_depot(s, &iron), flour(s, &[64]));
+            assert_eq!(on_depot(s, &coal), half);
+            assert_eq!(on_depot(s, &half[0]), flour(s, &[64, 56]));
+        },
+    );
+}
+
+/// `ProcessingInventory.withSlotLimit(!bulkCutting)`: a landing item, a hopper, a belt and an arm put
+/// one item or a whole stack in, and as much comes out cut.
+#[test]
+fn with_bulk_cutting_the_saw_takes_the_whole_stack() {
+    machines("with_bulk_cutting_the_saw_takes_the_whole_stack", |s| {
+        use create_engine::config::Server;
+        let iron = s.stack(IRON, 40);
+        let empty = || with_world(|w| w.dims[0].saws.clear());
+        for (bulk_cutting, took) in [(false, 1), (true, 40)] {
+            crate::glue::config::set_rules(Server {
+                bulk_cutting,
+                ..Server::default()
+            });
+            let rest = with_count(&iron, 40 - took);
+            empty();
+            assert_eq!(land(s, SAW_AT, &iron), rest);
+            assert_eq!(sawn(s), [s.stack(IRON, took)]);
+
+            empty();
+            let item = belt_item(s, &iron);
+            let east = Dir::East;
+            let mut feed =
+                |simulate| super::belt_input_sim(&mut s.level(), SAW_AT, east, &item, simulate);
+            let left = Some(40 - took as u8);
+            assert_eq!([feed(true), feed(false)], [left, left]);
+            assert_eq!(feed(false), Some(40), "it holds something");
+
+            empty();
+            let resource = ItemResource::of(&iron);
+            let saw = SawItems {
+                dimension: "minecraft:overworld".into(),
+                dim: 0,
+                pos: SAW_AT,
+            };
+            let most = if bulk_cutting { 64 } else { 1 };
+            assert_eq!(saw.capacity(s, 0, Some(&resource)), most);
+            let put = s.transaction(|host, tx| saw.insert_at(host, tx, 0, &resource, 40));
+            assert_eq!(put.unwrap(), took);
+            assert_eq!(saw.amount(s, 0), took);
+        }
     });
 }

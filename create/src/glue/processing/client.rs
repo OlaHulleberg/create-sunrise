@@ -786,7 +786,9 @@ impl MachineDraw {
             }
             _ => {}
         }
-        if matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer) {
+        if matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer)
+            && event.slots_seen(host)
+        {
             draw_machine_filter(
                 host,
                 event.draw,

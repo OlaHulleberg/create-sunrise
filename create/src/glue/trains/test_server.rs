@@ -567,6 +567,10 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
+    /// Permission levels; 0 for who isn't here.
+    pub(in crate::glue) levels: HashMap<u128, u8>,
+    /// Whose single-player world this is.
+    pub(in crate::glue) owner: Option<u128>,
     /// The blocks an adventure player's item can be placed on (`can_place_on`).
     pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
@@ -764,6 +768,8 @@ impl TestServer {
             signals: HashSet::new(),
             dim: 0,
             fakes: HashMap::new(),
+            levels: HashMap::new(),
+            owner: None,
             places_on: Vec::new(),
             sneaking: false,
             border: None,
@@ -2364,6 +2370,18 @@ impl EntityStanceBackend for TestServer {
 impl PlayerSessionBackend for TestServer {
     fn player_persistent_data(&self, _: PlayerRef) -> Option<&Compound> {
         Some(&self.player_data)
+    }
+
+    fn player_permission_level(&self, player: PlayerRef) -> Option<u8> {
+        Some(self.levels.get(&player.uuid()).copied().unwrap_or(0))
+    }
+
+    fn player_is_singleplayer_owner(&self, player: PlayerRef) -> bool {
+        self.owner == Some(player.uuid())
+    }
+
+    fn player_name(&self, _: PlayerRef) -> Option<&str> {
+        Some("Tester")
     }
 }
 

@@ -145,6 +145,7 @@ pub mod seated_view;
 pub mod sequenced;
 pub mod sequencer;
 pub mod server_speed;
+pub mod settings_screen;
 pub mod shapes;
 pub mod soul;
 pub mod sound;

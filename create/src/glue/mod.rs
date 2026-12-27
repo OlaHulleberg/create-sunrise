@@ -56,6 +56,7 @@ pub mod redstone;
 pub mod schematics;
 pub mod sequencer;
 pub mod server;
+pub(crate) mod settings_screen;
 pub mod sources;
 pub mod states;
 pub mod stock;
@@ -264,6 +265,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &advancements::Owners,
     &debug_info::DebugInfo,
     &commands::Commands,
+    &settings_screen::SettingsScreen,
 ];
 
 thread_local! {
@@ -496,6 +498,20 @@ impl<'a> Submit<'a> {
             Some(crate::platform::Tag::Compound(c)) => Some(c),
             _ => None,
         }
+    }
+
+    /// `FilteringBehaviour.getRenderDistance`: whether the player is near enough to see the items in its
+    /// slots; always on a structure. What is drawn by this isn't kept.
+    pub fn slots_seen(&self, host: &dyn crate::platform::ClientHost) -> bool {
+        let camera = || host.camera_entity()?.position(host);
+        if self.riding.is_some() {
+            return true;
+        }
+        let max = f64::from(config::client().filter_item_render_distance);
+        camera().is_none_or(|p| {
+            let off = |i: usize| p[i] - f64::from(self.pos[i]) - 0.5;
+            (0..3).map(|i| off(i) * off(i)).sum::<f64>() <= max * max
+        })
     }
 
     /// Begin Create's draw for a standing block entity, unless its alias supplies its own.
