@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 const COUPLING: &str = "assets/create/models/block/minecart_coupling/";
 const CHAIN: &str = "assets/create/models/block/chain_conveyor/chain_";
 const BLOCK_ATLAS: &str = "assets/minecraft/atlases/blocks.json";
+pub(crate) const CARDBOARD_ARMOR: &str = "assets/create/equipment/cardboard.json";
 const SHADER: &str = "assets/create/shaders/core/textured.fsh";
 const SOLID: &str = "assets/create/shaders/core/solid.fsh";
 const CONNECTED: &str = "assets/create/sunrise/connected/";
@@ -15,8 +16,8 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 /// the outliner's faces, the value boxes' icons (`AllSpecialTextures`, `AllIcons`) and milk's
 /// still texture (`create:fluid/<name>_still`, which the jar's atlas lists for its own fluids),
 /// and the cardboard of the chain packages' rigging (`PACKAGE_RIGGING`, item models drawn as a
-/// conveyor's terrain models; the item atlas is not the block atlas), and the controller a
-/// lectern in use draws the same way.
+/// conveyor's terrain models; the item atlas is not the block atlas), the controller a
+/// lectern in use draws the same way, and the armour the wearer is drawn in (`BaseArmorItem`).
 const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/checkerboard",
     "create:special/thin_checkerboard",
@@ -28,6 +29,8 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:item/package/cardboard",
     "create:item/linked_controller",
     "create:item/linked_controller_powered",
+    "create:models/armor/cardboard_layer_1",
+    "create:models/armor/cardboard_layer_2",
 ];
 
 pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [
@@ -48,9 +51,18 @@ pub(crate) fn spinner_definition(item: &str) -> Value {
     } })
 }
 
+/// The layers of worn cardboard. The game looks for their textures where Create doesn't keep them,
+/// so these name the game's leather and the glue picks Create's (`worn.rs`).
+pub(crate) fn cardboard_armor() -> Value {
+    let layer = json!([{ "texture": "minecraft:leather" }]);
+    json!({ "layers": {
+        "humanoid": layer, "humanoid_leggings": layer, "humanoid_baby": layer
+    } })
+}
+
 /// The asset paths this generator owns, including obsolete generated frames.
 pub(super) fn owns(path: &str) -> bool {
-    matches!(path, BLOCK_ATLAS | SHADER | SOLID)
+    matches!(path, BLOCK_ATLAS | CARDBOARD_ARMOR | SHADER | SOLID)
         || (path.ends_with(".json")
             && [COUPLING, CHAIN, CONNECTED, CONNECTED_TABLES]
                 .iter()
@@ -110,6 +122,7 @@ pub(super) fn assets(contains: impl Fn(&str) -> bool) -> Result<BTreeMap<String,
         BLOCK_ATLAS.into(),
         crate::pretty(&json!({ "sources": sources })),
     );
+    out.insert(CARDBOARD_ARMOR.into(), crate::pretty(&cardboard_armor()));
     out.insert(SHADER.into(), TEXTURED_SHADER.as_bytes().to_vec());
     out.insert(SOLID.into(), SOLID_SHADER.as_bytes().to_vec());
     for k in 1..16 {

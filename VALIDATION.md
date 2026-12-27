@@ -9,6 +9,26 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Cardboard armour hides you (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
+
+| Crouching in the whole set | Main | This branch |
+| --- | --- | --- |
+| Eye height, client and server | 1.27 | 0.6 (1.2 at scale 2), and 1.62 again standing |
+| Walking into a one-block gap | stopped at the wall | walks through, still crouching |
+| A zombie 12 blocks off | walks up and hits | loses you, and hunts again once you stand up |
+| A wolf, zombified piglin or iron golem you hit | not played | loses you and is no longer angry once you stand up (watched for 9 s) |
+| What another player sees | a crouching player with a name | a package turned as you look, without a name |
+| Your own screen | as always | dark but for the two eye holes; not in third person or with F1 |
+
+Worn cardboard was not drawn on anyone; it now has Create's textures, on the player and seen by others.
+
+- **Left**: a piece put on or taken off while crouching counts only once you stand up ("Asking for an entity's size again" in
+  `API_GAPS.md`). Babies in cardboard are drawn in the game's leather.
+- **Unlike Create**: crouching while already crawling in a gap makes you the box; Create leaves you crawling.
+- **Unit tests** cover the rules; eight deliberate breaks each fail one.
+
 ## Trains burn fuel (branch `feat/train-fuel`), in game on Dev `814d486`
 
 A train that runs burns what its carriages carry, one item at a time, and has Create's powered top speed, turning speed and acceleration

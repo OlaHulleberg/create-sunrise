@@ -19,6 +19,7 @@ pub mod blueprint;
 pub mod board;
 pub mod burner;
 pub mod camera_angle;
+pub mod cardboard;
 pub mod cart;
 pub mod chain;
 pub mod chain_conveyor;

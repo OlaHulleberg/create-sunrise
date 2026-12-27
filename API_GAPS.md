@@ -214,6 +214,12 @@ API, and remove it once the API has it and the port uses it.
   ([`BlueprintEntity.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintEntity.java#L144)), so it is declared as a small box and the port
   finds the plate for clicks, projectiles and deployers itself; another mod's pick, or F3+B, meets only the small box.
   sunrise-org/sunrise#4681.
+- **Asking for an entity's size again** (`Entity.refreshDimensions`): `entity_size` is asked for a player's current pose
+  only when the pose or `minecraft:scale` changes, and nothing a mod can call asks again. A player who puts on or takes
+  off a piece of cardboard armour while they crouch keeps the size they had until they stand up (Dev `814d486`, checked
+  in game on both sides: the eyes stay 0.6 up). Wanted: `EntityRef::refresh_dimensions`. Create uses:
+  sets the vanilla `Entity` pose to another and back
+  ([`CardboardArmorHandler.java:62`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/armor/CardboardArmorHandler.java#L62)).
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
   but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other

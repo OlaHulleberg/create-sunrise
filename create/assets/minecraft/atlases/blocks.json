@@ -134,6 +134,14 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:models/armor/cardboard_layer_1"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:models/armor/cardboard_layer_2"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/andesite_casing_connected"
     },
     {

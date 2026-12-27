@@ -474,6 +474,7 @@ impl Hooks for Create {
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         glue::equipment::player_logged_out(event.player);
+        glue::cardboard::player_logged_out(event.player);
         glue::schematics::player_logged_out(event.player);
         glue::trains::player_logged_out(host, event.player);
         glue::trains::rider_logged_out(host, event.player);
@@ -609,6 +610,22 @@ impl Hooks for Create {
     ) {
         glue::pipelines::register(event);
         glue::interaction::register_pipelines(event);
+    }
+
+    fn register_render_state_modifiers(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut crate::platform::RegisterRenderStateModifiersEvent<'_>,
+    ) {
+        glue::cardboard::render_state_modifiers(event.modifiers);
+    }
+
+    fn register_client_item_extensions(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut crate::platform::RegisterClientItemExtensionsEvent<'_>,
+    ) {
+        glue::worn::register(event.extensions);
     }
 
     fn register_item_models(
@@ -874,6 +891,7 @@ impl Hooks for Create {
     ) {
         if let HostSide::Server(host) = host {
             glue::equipment::entity_ticked(&*host, event.entity);
+            glue::cardboard::entity_ticked(host, event.entity);
             glue::processing::stacks::take_landed(host, event.dimension, event.entity);
         }
     }
@@ -941,6 +959,46 @@ impl Hooks for Create {
         event: &mut crate::platform::ArmPoseTransformEvent<'_>,
     ) {
         glue::packages::riding::arm_pose_transform(event);
+    }
+
+    fn entity_size(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::EntitySizeEvent<'_>,
+    ) {
+        glue::cardboard::entity_size(host, event);
+    }
+
+    fn living_visibility(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::LivingVisibilityEvent,
+    ) {
+        glue::cardboard::living_visibility(host, event);
+    }
+
+    fn living_change_target(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::LivingChangeTargetEvent<'_>,
+    ) -> Flow {
+        glue::cardboard::change_target(host, event)
+    }
+
+    fn render_player_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderPlayerPreEvent<'_>,
+    ) -> Flow {
+        glue::cardboard::render_player(host, event)
+    }
+
+    fn register_gui_layers(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut crate::platform::RegisterGuiLayersEvent<'_>,
+    ) {
+        glue::cardboard::gui_layers(event.layers);
     }
 
     fn living_travel_moved(

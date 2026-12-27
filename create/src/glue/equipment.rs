@@ -87,7 +87,7 @@ static ENTITY_REACH: std::sync::LazyLock<Identifier> = std::sync::LazyLock::new(
 static GRIP_ITEM: std::sync::OnceLock<ItemKey> = std::sync::OnceLock::new();
 
 /// The armour slots in the order the engine's `Tank::slot` counts (head first).
-const ARMOR: [EquipmentSlot; 4] = [
+pub(super) const ARMOR: [EquipmentSlot; 4] = [
     EquipmentSlot::Head,
     EquipmentSlot::Chest,
     EquipmentSlot::Legs,

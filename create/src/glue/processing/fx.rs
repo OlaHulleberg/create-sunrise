@@ -169,7 +169,7 @@ enum Pending {
     Crit([f64; 3]),
 }
 
-fn random() -> f32 {
+pub(crate) fn random() -> f32 {
     RNG.with_borrow_mut(Rng::next_float)
 }
 

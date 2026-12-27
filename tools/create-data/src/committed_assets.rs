@@ -9,7 +9,7 @@
 //! path, with keys added, counts as a copy).
 
 use crate::registry::items::custom_definition;
-use crate::registry::visuals::{SPINNING_TOOLS, spinner_definition};
+use crate::registry::visuals::{SPINNING_TOOLS, cardboard_armor, spinner_definition};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
@@ -56,6 +56,10 @@ fn only_approved_asset_types_are_committed() {
                 return !["block", "item"].into_iter().any(|kind| {
                     doc == serde_json::json!({ "model": { "type": "minecraft:model", "model": format!("create:{kind}/{name}") } })
                 });
+            }
+            if f.as_str() == "create/equipment/cardboard.json" {
+                return std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+                    != Some(cardboard_armor());
             }
             !(f.starts_with("create/blockstates/") && f.ends_with(".json")
                 || f.starts_with("create/models/block/") && f.ends_with(".json")

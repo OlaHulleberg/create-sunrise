@@ -16,7 +16,6 @@ use super::subsystem::Subsystem;
 use super::world::{level_index, try_with_world};
 use crate::glue::config;
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
     Compound, CriterionContext, CriterionTest, CriterionTestError, Flow, Identifier, PlayerRef,
@@ -66,9 +65,6 @@ thread_local! {
     static PLAYER_LATER: RefCell<Vec<(u128, &'static str)>> = const { RefCell::new(Vec::new()) };
     /// The section each train's front was in at the last tick, by level and train.
     static LEAD_SECTIONS: RefCell<HashMap<(usize, u32), usize>> = RefCell::new(HashMap::new());
-    /// Players hiding in cardboard last tick.
-    static HIDING: RefCell<std::collections::HashSet<u128>> =
-        RefCell::new(std::collections::HashSet::new());
 }
 
 /// A block's owner, and what its awards count toward (kept only while it has one, as Create
@@ -523,26 +519,9 @@ pub(crate) fn diving(host: &mut dyn ServerHost, player: PlayerRef, breathes: boo
     }
 }
 
-/// `CardboardArmorHandler.testForStealth`: crouching, not flying, in four pieces of cardboard.
-pub(crate) fn hiding_in_cardboard(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
-    use crate::platform::EquipmentSlot as S;
-    if player.entity().is_crouching(host) != Some(true)
-        || player.abilities(host).is_some_and(|a| a.flying)
-    {
-        return false;
-    }
-    let Some(living) = host.living(player.entity()) else {
-        return false;
-    };
-    let pieces = ["helmet", "chestplate", "leggings", "boots"];
-    [S::Head, S::Chest, S::Legs, S::Feet]
-        .into_iter()
-        .zip(pieces)
-        .all(|(slot, piece)| {
-            living
-                .equipment(host, slot)
-                .is_some_and(|s| s.item().name(host) == format!("create:cardboard_{piece}"))
-        })
+/// `CARDBOARD_ARMOR`: `player` starts hiding as a box.
+pub(crate) fn hides_as_box(host: &mut dyn ServerHost, player: PlayerRef) {
+    award(host, player, "cardboard_armor");
 }
 
 /// `SmithingMenuMixin`: a piece of cardboard armour taken from a smithing table (trimmed).
@@ -551,10 +530,9 @@ pub(crate) fn item_smithed(
     event: &mut crate::platform::PlayerItemSmithedEvent<'_>,
 ) {
     let id = event.result.item().name(&*host);
-    let cardboard = ["helmet", "chestplate", "leggings", "boots"]
-        .iter()
-        .any(|p| id == format!("create:cardboard_{p}"));
-    if cardboard && let Some(player) = host.player(event.player) {
+    if create_engine::cardboard::PIECES.contains(&id.as_str())
+        && let Some(player) = host.player(event.player)
+    {
         award(host, player, "cardboard_armor_trim");
     }
 }
@@ -982,29 +960,6 @@ impl Subsystem for Owners {
             if speed.abs() < 5.0 {
                 award_placer(lv, pos, "crafter_lazy_000");
             }
-        }
-    }
-
-    /// `CardboardArmorHandler.playerHitboxChangesWhenHidingAsBox`: a player hiding as a box.
-    fn player_tick(
-        &self,
-        host: crate::platform::HostSide,
-        event: &mut crate::platform::PlayerTickPostEvent,
-    ) {
-        let crate::platform::HostSide::Server(host) = host else {
-            return;
-        };
-        // Its size changes as it starts to hide (`EntityEvent.Size` on the pose's change).
-        let (player, hiding) = (event.player, hiding_in_cardboard(&*host, event.player));
-        let started = HIDING.with_borrow_mut(|h| {
-            if hiding {
-                h.insert(player.uuid())
-            } else {
-                h.remove(&player.uuid()) && false
-            }
-        });
-        if started {
-            award(host, player, "cardboard_armor");
         }
     }
 
