@@ -59,6 +59,9 @@ pub enum SettingsError {
     InvalidPlacement,
     /// The range has more than [`MAX_BOARD_COLUMNS`] steps.
     BoardTooLarge,
+    /// An option's icon is outside Create's sheet of 16 by 16 icons, or the range isn't one
+    /// value for each option.
+    InvalidOptions,
     /// The block has no registered scroll value setting.
     NotRegistered,
     /// The block or its block entity is unavailable.
@@ -94,6 +97,10 @@ impl std::fmt::Display for SettingsError {
             Self::BoardTooLarge => write!(
                 f,
                 "scroll value board has more than {MAX_BOARD_COLUMNS} columns"
+            ),
+            Self::InvalidOptions => write!(
+                f,
+                "a setting's options need an icon on Create's sheet and one value each"
             ),
             Self::NotRegistered => write!(f, "block has no registered scroll value setting"),
             Self::Unavailable => write!(f, "block entity is unavailable"),
@@ -374,6 +381,27 @@ impl ValueBoxPlacement {
     }
 }
 
+/// One of the options of a setting made by [`ScrollValueSpec::options`] (`INamedIconOptions`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SettingOption {
+    /// The name the board shows (`getTranslationKey`), as given: it isn't translated.
+    pub name: String,
+    /// Column and row of its icon on Create's icon sheet (`getIcon`, `AllIcons`), each below 16.
+    pub icon: [u8; 2],
+}
+
+impl SettingOption {
+    /// An option called `name` with the icon in `column` and `row` of Create's `AllIcons`
+    /// (`I_REFRESH` is column 3 of row 1).
+    pub fn new(name: impl Into<String>, column: u8, row: u8) -> Self {
+        Self {
+            name: name.into(),
+            icon: [column, row],
+        }
+    }
+}
+
 /// Bounds, step, default, label and interactions of a block's scroll value setting
 /// (`ScrollValueBehaviour`).
 #[non_exhaustive]
@@ -405,6 +433,8 @@ pub struct ScrollValueSpec {
     pub on_short_interact: Option<ShortFn>,
     /// Key the value is copied under by a clipboard (`getClipboardKey`); default `"Settings"`.
     pub clipboard_key: String,
+    /// The options the value picks from, as [`Self::options`] sets them; empty for a number.
+    pub options: Vec<SettingOption>,
 }
 
 impl std::fmt::Debug for ScrollValueSpec {
@@ -427,6 +457,7 @@ impl std::fmt::Debug for ScrollValueSpec {
                 &self.on_short_interact.map(|f| f as usize),
             )
             .field("clipboard_key", &self.clipboard_key)
+            .field("options", &self.options)
             .finish()
     }
 }
@@ -448,6 +479,7 @@ impl Clone for ScrollValueSpec {
             on_change: self.on_change,
             on_short_interact: self.on_short_interact,
             clipboard_key: self.clipboard_key.clone(),
+            options: self.options.clone(),
         }
     }
 }
@@ -477,6 +509,7 @@ impl PartialEq for ScrollValueSpec {
             && same!(self.on_change, other.on_change)
             && same!(self.on_short_interact, other.on_short_interact)
             && self.clipboard_key == other.clipboard_key
+            && self.options == other.options
     }
 }
 
@@ -498,6 +531,7 @@ impl ScrollValueSpec {
             on_change: None,
             on_short_interact: None,
             clipboard_key: "Settings".to_owned(),
+            options: Vec::new(),
         }
     }
 
@@ -513,6 +547,27 @@ impl ScrollValueSpec {
             milestone: 32,
             clipboard_key: "Speed".to_owned(),
             ..Self::new(label, min, max, default, 1)
+        }
+    }
+
+    /// Builds a setting picked from a list (`ScrollOptionBehaviour`), as a mechanical bearing's
+    /// movement mode: the value is the option's index, 0 until one is picked (set
+    /// [`Self::default`](Self#structfield.default) for another). The board shows the options'
+    /// icons and names, and the value box the icon of the one picked.
+    ///
+    /// `clipboard_key` is what a clipboard copies it under: in Java, the simple name of the
+    /// options' enum (`"RotationMode"`), so only settings with the same options share it.
+    pub fn options(
+        label: impl Into<String>,
+        clipboard_key: impl Into<String>,
+        options: Vec<SettingOption>,
+    ) -> Self {
+        let last = i32::try_from(options.len()).unwrap_or(i32::MAX) - 1;
+        Self {
+            milestone: 1,
+            clipboard_key: clipboard_key.into(),
+            options,
+            ..Self::new(label, 0, last, 0, 1)
         }
     }
 
@@ -584,6 +639,14 @@ impl ScrollValueSpec {
             return Err(SettingsError::InvalidMilestone);
         }
         self.placement.placement()?;
+        if !self.options.is_empty()
+            && (self.kinetic
+                || (self.min, self.step) != (0, 1)
+                || usize::try_from(max + 1) != Ok(self.options.len())
+                || self.options.iter().any(|o| o.icon.iter().any(|c| *c >= 16)))
+        {
+            return Err(SettingsError::InvalidOptions);
+        }
         let wide = if self.kinetic {
             if step != 1 {
                 return Err(SettingsError::InvalidStep);
@@ -680,13 +743,22 @@ impl ScrollValueSpec {
         stored_value(data, self)
     }
 
-    /// The formatted text for `value` (`formatValue`).
+    /// The formatted text for `value` (`formatValue`); an option's name, whatever the formatter
+    /// (`ScrollOptionSettingsFormatter`).
     pub fn format_value(&self, value: i32) -> String {
+        if let Some(option) = self.option(value) {
+            return option.name.clone();
+        }
         match self.formatter {
             Some(f) => f(value),
             None if self.kinetic => value.unsigned_abs().to_string(),
             None => create_engine::board::number(value),
         }
+    }
+
+    /// The option `value` picks (`ScrollOptionBehaviour.get`), None for a number.
+    pub fn option(&self, value: i32) -> Option<&SettingOption> {
+        self.options.get(usize::try_from(self.clamp(value)).ok()?)
     }
 
     /// Whether the setting is active on this side (`isActive`).
@@ -715,7 +787,17 @@ impl Registered {
                 ..create_engine::board::kinetic("")
             };
         }
+        if !self.spec.options.is_empty() {
+            return create_engine::board::options("", self.columns + 1);
+        }
         create_engine::board::scroll_value_with("", self.columns, self.spec.milestone)
+    }
+
+    /// The icon of the option `value` picks (`getIconForSelected`): its top left in
+    /// `create:gui/icons`.
+    pub(crate) fn icon(&self, value: i32) -> Option<[f32; 2]> {
+        let option = self.spec.option(value)?;
+        Some(option.icon.map(|c| f32::from(c) * 16.0))
     }
 
     /// The board's title and the hover tip's first line: the spec's label.

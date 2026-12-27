@@ -925,7 +925,10 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
     let label = text(pick);
     let icon = b
         .icons
-        .then(|| icons.get(pick.value.max(0) as usize).copied())
+        .then(|| match &addon {
+            Some(entry) => entry.icon(pick.value),
+            None => icons.get(pick.value.max(0) as usize).copied(),
+        })
         .flatten();
     let width = if icon.is_some() { 16 } else { tw(draw, &label) };
     let [x, y, w] = Layout::cursor(l.coordinate(pick.row, pick.value), width);
@@ -972,12 +975,14 @@ mod tests {
             "glue::interaction::board::tests::addon_board_hover_tip_outline_and_value_sync",
             || {
                 const STATE: &str = "setprobe:client";
+                const OPTIONS: &str = "setprobe:options";
                 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
                 fn setup(r: &mut dyn crate::platform::Registrar) {
                     r.block_key(STATE);
+                    r.block_key(OPTIONS);
                     let kind = r
                         .block_entity_type("setprobe:client")
-                        .blocks(&["setprobe:client"])
+                        .blocks(&[STATE, OPTIONS])
                         .build();
                     let _ = KIND.set(kind);
                     let placement = addon_settings::ValueBoxPlacement::centred()
@@ -992,8 +997,16 @@ mod tests {
                             .with_formatter(hash),
                     )
                     .unwrap();
+                    let options = vec![
+                        addon_settings::SettingOption::new("Load", 3, 1),
+                        addon_settings::SettingOption::new("Hold", 4, 5),
+                    ];
+                    let mut spec = ScrollValueSpec::options("Mode", "LoadMode", options);
+                    spec.default = 1;
+                    addon_settings::register_scroll_value(r, OPTIONS, &kind, spec).unwrap();
                 }
-                let (mut s, world) = TestServer::with_extra_states(&[], &[(STATE, 0)], setup);
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(STATE, 0), (OPTIONS, 0)], setup);
                 let pos = [3, 64, 3];
                 let kind = *KIND.get().unwrap();
                 with_test_world(world, || {
@@ -1063,6 +1076,19 @@ mod tests {
                     });
                     assert_eq!(seen(pos), Some(16));
                     BOARD.with_borrow_mut(|b| *b = None);
+                    // Options: an icons board of them, and the picked one's icon.
+                    let mode = [6, 64, 3];
+                    client
+                        .server
+                        .with_entity(mode, OPTIONS, kind, Compound::new());
+                    let open = board_of(&client, mode, false).unwrap();
+                    assert!(open.board.icons);
+                    assert_eq!((open.board.max, open.board.milestone), (1, 1));
+                    assert_eq!(open.pick, Settings { row: 0, value: 1 });
+                    let addon = open.addon.as_ref().unwrap();
+                    assert_eq!(addon.text(Settings { row: 0, value: 0 }), "Load");
+                    assert_eq!(addon.icon(1), Some([64.0, 80.0]));
+                    assert_eq!(addon.icon(9), Some([64.0, 80.0]));
                     // Off the box: no hover, no slot, no tip.
                     client.target = Some(CrosshairTarget::Block {
                         pos: BlockPos {

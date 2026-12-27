@@ -14,6 +14,9 @@
 //! [`ScrollValueSpec::kinetic`] is the creative motor's speed board
 //! (`KineticScrollValueBehaviour`), and Create's update tag then tells clients the value.
 //!
+//! A setting may be a pick from a list instead ([`ScrollValueSpec::options`],
+//! `ScrollOptionBehaviour`): a board of icons, as a mechanical bearing's movement mode.
+//!
 //! Clients see the value Create sends them (see [`ValueQuery`]); any other block entity data an
 //! [`ActiveFn`] or [`SideFn`] reads on a client must be in the addon's own update tag
 //! (`BlockEntityPart::block_entity_update_tag`). A clipboard copies the value itself as
@@ -21,9 +24,9 @@
 
 #[doc(inline)]
 pub use crate::glue::interaction::addon_settings::{
-    ActiveFn, ChangeFn, DATA_KEY, FormatFn, MAX_BOARD_COLUMNS, ScrollValueSpec, SettingsError,
-    ShiftFn, ShortFn, ShortInteract, SideFn, ValueBoxPlacement, ValueChange, ValueQuery, get_value,
-    register_scroll_value, set_value, spec_of,
+    ActiveFn, ChangeFn, DATA_KEY, FormatFn, MAX_BOARD_COLUMNS, ScrollValueSpec, SettingOption,
+    SettingsError, ShiftFn, ShortFn, ShortInteract, SideFn, ValueBoxPlacement, ValueChange,
+    ValueQuery, get_value, register_scroll_value, set_value, spec_of,
 };
 
 #[cfg(test)]
@@ -92,6 +95,45 @@ mod tests {
         assert_eq!(spec.column_of(12), 2);
         assert_eq!(spec.value_at_column(2), 10);
         assert_eq!(spec.format_value(1000), "1,000");
+    }
+
+    #[test]
+    fn options_are_one_value_each_with_an_icon_on_the_sheet() {
+        let two = || {
+            vec![
+                SettingOption::new("Pull", 3, 1),
+                SettingOption::new("Push", 15, 15),
+            ]
+        };
+        let spec = ScrollValueSpec::options("Mode", "HatchMode", two());
+        assert_eq!(spec.validate(), Ok(()));
+        assert_eq!((spec.min, spec.max, spec.default, spec.step), (0, 1, 0, 1));
+        assert_eq!(spec.clipboard_key, "HatchMode");
+        assert_eq!(spec.format_value(1), "Push");
+        // The formatter is the options' own in Java.
+        assert_eq!(spec.clone().with_formatter(double).format_value(0), "Pull");
+        assert_eq!(spec.option(7).map(|o| o.icon), Some([15, 15]));
+        assert_eq!(ScrollValueSpec::new("A", 0, 1, 0, 1).option(0), None);
+
+        let refused = |spec: ScrollValueSpec| spec.validate().unwrap_err();
+        assert_eq!(
+            refused(ScrollValueSpec::options("Mode", "HatchMode", Vec::new())),
+            SettingsError::InvalidRange
+        );
+        let off = vec![SettingOption::new("Pull", 16, 0)];
+        assert_eq!(
+            refused(ScrollValueSpec::options("Mode", "HatchMode", off)),
+            SettingsError::InvalidOptions
+        );
+        let mut wide = ScrollValueSpec::options("Mode", "HatchMode", two());
+        wide.max = 2;
+        assert_eq!(refused(wide), SettingsError::InvalidOptions);
+        let mut skips = ScrollValueSpec::options("Mode", "HatchMode", two());
+        skips.step = 2;
+        assert_eq!(refused(skips), SettingsError::InvalidOptions);
+        let mut late = ScrollValueSpec::options("Mode", "HatchMode", two());
+        (late.min, late.default) = (1, 1);
+        assert_eq!(refused(late), SettingsError::InvalidOptions);
     }
 
     fn double(v: i32) -> String {
