@@ -33,6 +33,7 @@ pub(crate) mod values;
 pub(crate) use board::is_open as board_open;
 pub(crate) use filter_slots::{CLICK_TO_REPLACE, CLICK_TO_SET};
 pub(crate) use hover::begin_tick;
+pub(in crate::glue) use hud::overlay_box;
 #[cfg(test)]
 pub(in crate::glue) use hud::tests::TestClient;
 pub(crate) use hud::{block_name, tooltip_box};

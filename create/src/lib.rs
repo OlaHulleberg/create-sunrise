@@ -1271,6 +1271,22 @@ impl Hooks for Create {
         glue::items::item_tooltip(host, event);
     }
 
+    fn client_pause_change_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::ClientPauseChangePreEvent,
+    ) -> Flow {
+        glue::settings_screen::pause_change(&*host, event)
+    }
+
+    fn screen_init_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenInitPostEvent<'_>,
+    ) {
+        glue::settings_screen::screen_init(host, event);
+    }
+
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
         glue::closing::drawn(event.screen.menu);
         for s in SUBSYSTEMS {

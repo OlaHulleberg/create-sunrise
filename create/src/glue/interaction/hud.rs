@@ -141,6 +141,33 @@ fn coloured_box(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], colours: [u3
     draw.fill([x - 3.0, y + h + 2.0, w + 6.0, 1.0], bottom);
 }
 
+/// The overlay's box for text `w` wide and `h` high, `offset` from the middle of the screen, and where the text begins.
+/// It is kept on screen, and slides in from 8 px further out while it fades in.
+pub(in crate::glue) fn overlay_box(
+    draw: &mut dyn DrawContext,
+    offset: [f32; 2],
+    [w, h]: [f32; 2],
+    fade: f32,
+) -> [f32; 2] {
+    let [width, height] = draw.size();
+    let choices = config::client();
+    let slide = (1.0 - fade).powi(3) * (offset[0] + 0.5).signum() * 8.0;
+    let pos_x = (width / 2.0 + offset[0]).min(width - w - 20.0).floor() + slide;
+    let pos_y = (height / 2.0 + offset[1]).min(height - h - 20.0).floor();
+    // RemovedGuiUtils.drawHoveringText at the point given: the box 12 right and 12 up of it.
+    let (x, y) = (pos_x + 12.0, (pos_y - 12.0).max(4.0));
+    let colours = match choices.custom_colors_overlay {
+        true => [
+            choices.custom_background_overlay as u32,
+            choices.custom_border_top_overlay as u32,
+            choices.custom_border_bot_overlay as u32,
+        ],
+        false => OVERLAY_COLOURS,
+    };
+    coloured_box(draw, [x, y, w, h], colours, fade);
+    [x, y]
+}
+
 /// `GoggleOverlayRenderer` for kinetic and addon blocks: with goggles worn
 /// (`GogglesItem.isWearingGoggles`), the block under the crosshair tells its stress
 /// (`KineticBlockEntity.addToGoggleTooltip`: impact × speed; `GeneratingKineticBlockEntity`:
@@ -173,7 +200,6 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
             OverlayLine::Text(text) => draw.text_width_styled(text),
         }
     };
-    let [width, height] = draw.size();
     let w = lines
         .iter()
         .map(|l| line_width(draw, l))
@@ -186,27 +212,13 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
         } else {
             0.0
         };
-    // Kept on screen, sliding in from 8 px further out while it fades.
     let choices = config::client();
     let offset = [choices.overlay_offset_x, choices.overlay_offset_y].map(|v| v as f32);
-    let slide = (1.0 - fade).powi(3) * (offset[0] + 0.5).signum() * 8.0;
-    let pos_x = (width / 2.0 + offset[0]).min(width - w - 20.0).floor() + slide;
-    let pos_y = (height / 2.0 + offset[1]).min(height - h - 20.0).floor();
-    // RemovedGuiUtils.drawHoveringText at the point given: the box 12 right and 12 up of it.
-    let (x, y) = (pos_x + 12.0, (pos_y - 12.0).max(4.0));
-    let colours = match choices.custom_colors_overlay {
-        true => [
-            choices.custom_background_overlay as u32,
-            choices.custom_border_top_overlay as u32,
-            choices.custom_border_bot_overlay as u32,
-        ],
-        false => OVERLAY_COLOURS,
-    };
-    coloured_box(draw, [x, y, w, h], colours, fade);
+    let [x, y] = overlay_box(draw, offset, [w, h], fade);
     // The block's custom icon or Create's goggles over the box's corner (z 450 over the tooltip's
     // 400).
     if let Some(icon) = icon.or_else(|| items::key(Item::Goggles)) {
-        draw.item(icon, [pos_x + 10.0, pos_y - 16.0], 16.0);
+        draw.item(icon, [x - 2.0, y - 4.0], 16.0);
     }
     let text_alpha = ((255.0 * fade) as u32).max(5) << 24;
     for (i, line) in lines.iter().enumerate() {

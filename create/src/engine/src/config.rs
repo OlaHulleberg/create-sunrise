@@ -554,16 +554,32 @@ table! {
             fan_particle_density: f32 = 0.5, between_f(0.0, 1.0), "fanParticleDensity", [
                 "Higher density means more spawned particles.",
             ];
-            rotate_when_seated: bool = true, ANY, "rotateWhenSeated", [
+main_menu_config_button_row: i32 = 2, between(0, 4), "mainMenuConfigButtonRow", [
+                "Choose the menu row that the Create config button appears on in the main menu",
+                "Set to 0 to disable the button altogether",
+            ];
+            main_menu_config_button_offset_x: i32 = -4, ANY, "mainMenuConfigButtonOffsetX", [
+                "Offset the Create config button in the main menu by this many pixels on the X axis",
+                "The sign (-/+) of this value determines what side of the row the button appears on (left/right)",
+            ];
+            ingame_menu_config_button_row: i32 = 3, between(0, 5), "ingameMenuConfigButtonRow", [
+                "Choose the menu row that the Create config button appears on in the in-game menu",
+                "Set to 0 to disable the button altogether",
+            ];
+            ingame_menu_config_button_offset_x: i32 = -4, ANY, "ingameMenuConfigButtonOffsetX", [
+                "Offset the Create config button in the in-game menu by this many pixels on the X axis",
+                "The sign (-/+) of this value determines what side of the row the button appears on (left/right)",
+            ];
+                        rotate_when_seated: bool = true, ANY, "rotateWhenSeated", [
                 "Disable to prevent being rotated while seated on a Moving Contraption",
             ];
         }
         "client.goggleOverlay" {
             overlay_offset_x: i32 = 20, ANY, "overlayOffsetX", [
-                "Offset the overlay from goggle- and hover- information by this many pixels on the respective axis",
+                "Offset the overlay from goggle- and hover- information by this many pixels on the respective axis; Use /create overlay",
             ];
             overlay_offset_y: i32 = 0, ANY, "overlayOffsetY", [
-                "Offset the overlay from goggle- and hover- information by this many pixels on the respective axis",
+                "Offset the overlay from goggle- and hover- information by this many pixels on the respective axis; Use /create overlay",
             ];
             custom_colors_overlay: bool = false, ANY, "customColorsOverlay", [
                 "Enable this to use your custom colors for the Goggle- and Hover- Overlay",
@@ -725,8 +741,38 @@ pub enum Trouble {
     Unknown(String),
 }
 
+/// One value to set, by the table it stands in and its name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub section: String,
+    pub name: String,
+    pub value: Datum,
+}
+
+/// More bytes than all settings together take.
+const MOST_ASKED: usize = 32 << 10;
+
+/// The changes a player's client asks its server for, as [`write_changes`] writes them. None if any of it can't be read.
+pub fn read_changes(bytes: &[u8]) -> Option<Vec<Change>> {
+    if bytes.len() > MOST_ASKED {
+        return None;
+    }
+    let lines = toml::read(std::str::from_utf8(bytes).ok()?).into_iter();
+    let change = |(section, name, value)| Change {
+        section,
+        name,
+        value,
+    };
+    lines.map(|l| l.ok().map(change)).collect()
+}
+
+pub fn write_changes(changes: &[Change]) -> String {
+    let line = |c: &Change| format!("[{}]\n{} = {}\n", c.section, c.name, c.value);
+    changes.iter().map(line).collect()
+}
+
 /// A set of settings with a file of its own.
-pub trait Settings: Default {
+pub trait Settings: Default + Clone {
     /// All of them, in the file's order.
     fn entries(&self) -> Vec<Entry>;
 
@@ -779,14 +825,40 @@ pub trait Settings: Default {
 
     /// The settings that aren't at Create's default, for [`Settings::read`]; empty when all are.
     fn changes(&self) -> String {
-        let default = Self::default().entries();
-        let mut out = String::new();
-        for (e, default) in self.entries().iter().zip(default) {
-            if e.value != default.value {
-                out += &format!("[{}]\n{} = {}\n", e.section, e.name, e.value);
+        let all = self.entries().into_iter().zip(Self::default().entries());
+        let changed = all.filter(|(e, default)| e.value != default.value);
+        let change = |(e, _): (Entry, Entry)| Change {
+            section: e.section.into(),
+            name: e.name.into(),
+            value: e.value,
+        };
+        write_changes(&changed.map(change).collect::<Vec<_>>())
+    }
+
+    /// `ServerboundConfigPacket.handle`: these settings with `changes`. One that names no setting, is of the wrong kind or
+    /// outside the range is refused, not brought into it, and with it all of them; its name is the error.
+    fn changed(&self, changes: &[Change]) -> Result<Self, String> {
+        let mut new = self.clone();
+        for c in changes {
+            if new.put(&c.section, &c.name, &c.value) != Put::Taken {
+                return Err(format!("{}.{}", c.section, c.name));
             }
         }
-        out
+        Ok(new)
+    }
+
+    /// The text of a file with these settings' values for `changes`; all else in it stays as its owner wrote it.
+    fn write_into(&self, text: &str, changes: &[Change]) -> String {
+        let mut text = text.to_owned();
+        for (e, default) in self.entries().iter().zip(Self::default().entries()) {
+            if changes
+                .iter()
+                .any(|c| c.section == e.section && c.name == e.name)
+            {
+                text = toml::set(&text, e, &default.value);
+            }
+        }
+        text
     }
 }
 

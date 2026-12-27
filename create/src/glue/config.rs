@@ -1,19 +1,26 @@
 //! Create's settings (`AllConfigs`): `create-server.toml`, a server's rules for one world, and
 //! `create-client.toml`, a player's own choices (`create_engine::config`). The game reads both
 //! files and tells of a change while it runs. A server tells its rules to each client as it joins
-//! and as they change; a client goes by those, never by a server file of its own.
+//! and as they change; a client goes by those, never by a server file of its own. The settings'
+//! screen (`settings_screen`) changes them: a player's own at once, a server's by asking it.
 
 use super::subsystem::Subsystem;
-use super::{net, world};
+use super::{lang, net, settings_screen, world};
 use crate::platform::{
     ClientHost, ConfigEvent, ConfigKind, ConfigSnapshot, ConfigSpec, HostSide, PlayerRef,
-    Registrar, RegistrationContext, ServerHost,
+    Registrar, RegistrationContext, ServerHost, Text,
 };
-use create_engine::config::{Client, Server, Settings, Trouble};
+use create_engine::config::{
+    Change, Client, Server, Settings, Trouble, read_changes, write_changes,
+};
 use std::cell::RefCell;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 const CHANNEL: &str = "create:config";
+/// Client to server: changes a player asks for (`ServerboundConfigPacket`).
+const ASK: &str = "create:config_ask";
 
 thread_local! {
     /// The rules of the server on this thread, while it has a world.
@@ -22,6 +29,9 @@ thread_local! {
     static TOLD: RefCell<Arc<Server>> = RefCell::default();
     /// The choices of the player of the client on this thread.
     static CHOICES: RefCell<Arc<Client>> = RefCell::default();
+    /// The files the server's rules and the player's choices on this thread were read from.
+    static SERVER_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static CLIENT_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 static CREATES: LazyLock<Arc<Server>> = LazyLock::new(Arc::default);
@@ -31,14 +41,11 @@ pub fn rules() -> Arc<Server> {
     RULES.with_borrow(|r| r.as_ref().unwrap_or(&CREATES).clone())
 }
 
-/// Where a call doesn't say whether a server or a client makes it: the rules of whichever it is.
-pub fn in_force() -> Arc<Server> {
-    RULES.with_borrow(Option::clone).unwrap_or_else(told)
-}
-
-/// On a client: the rules of the server it plays on, Create's defaults until it was told.
+/// The rules where a client's code runs: those its server told it, Create's defaults until it was
+/// told. Code that a server runs as well gets that server's own.
 pub fn told() -> Arc<Server> {
-    TOLD.with_borrow(Arc::clone)
+    let own = RULES.with_borrow(Option::clone);
+    own.unwrap_or_else(|| TOLD.with_borrow(Arc::clone))
 }
 
 /// The choices of this client's player.
@@ -50,8 +57,12 @@ pub struct Config;
 
 impl Subsystem for Config {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        register::<Server>(r, ConfigKind::Server, server_file);
-        register::<Client>(r, ConfigKind::Client, |_, new| {
+        register::<Server>(r, ConfigKind::Server, |event, path, new| {
+            SERVER_FILE.with_borrow_mut(|f| *f = Some(path));
+            server_file(event, new);
+        });
+        register::<Client>(r, ConfigKind::Client, |_, path, new| {
+            CLIENT_FILE.with_borrow_mut(|f| *f = Some(path));
             CHOICES.with_borrow_mut(|c| *c = Arc::new(new));
         });
     }
@@ -66,7 +77,22 @@ impl Subsystem for Config {
         }
         if let Ok(text) = std::str::from_utf8(data) {
             TOLD.with_borrow_mut(|t| *t = Arc::new(Server::read(text).0));
+            settings_screen::server_answered();
         }
+        true
+    }
+
+    fn client_message(
+        &self,
+        host: &mut dyn ServerHost,
+        player: PlayerRef,
+        channel: &str,
+        data: &[u8],
+    ) -> bool {
+        if channel != ASK {
+            return false;
+        }
+        asked(host, player, data);
         true
     }
 
@@ -95,6 +121,84 @@ pub(in crate::glue) fn set_rules(new: Server) {
     world::with_world(|w| w.configure(new));
 }
 
+/// `ServerboundConfigPacket.handle`: a player asks for changes of the rules. Who may not change
+/// them, or asks for what no setting can have, only hears the rules as they are.
+fn asked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
+    let may =
+        player.permission_level(&*host).unwrap_or(0) >= 2 || player.is_singleplayer_owner(&*host);
+    if may
+        && let Some(changes) = read_changes(data)
+        && let Ok(new) = rules().changed(&changes)
+        && !changes.is_empty()
+    {
+        let name = player.name(&*host).unwrap_or("a player").to_owned();
+        let file = SERVER_FILE.with_borrow(Option::clone);
+        match write(file.as_deref(), &new, &changes) {
+            Ok(new) => {
+                set_rules(new);
+                let what = write_changes(&changes).replace('\n', " ");
+                log::info!("[create] {name} changed the settings: {what}");
+                let players = host.players().server_players();
+                return tell(host, &players);
+            }
+            Err(e) => {
+                log::error!("[create] the settings {name} changed can't be saved: {e}");
+                let _ = player.tell(host, not_saved(&e));
+            }
+        }
+    }
+    tell(host, &[player]);
+}
+
+/// Asks the server of the world this client plays in for `changes`.
+pub(in crate::glue) fn ask(host: &mut dyn ClientHost, changes: &[Change]) {
+    net::send_to_server(host, ASK, write_changes(changes).as_bytes());
+}
+
+/// Saves `changes` of this client's own choices, which count at once.
+pub(in crate::glue) fn save_client(changes: &[Change]) -> Result<(), Text> {
+    let Ok(new) = client().changed(changes) else {
+        return Ok(());
+    };
+    let file = CLIENT_FILE.with_borrow(Option::clone);
+    let new = write(file.as_deref(), &new, changes).map_err(|e| {
+        log::error!("[create] the settings can't be saved: {e}");
+        not_saved(&e)
+    })?;
+    CHOICES.with_borrow_mut(|c| *c = Arc::new(new));
+    Ok(())
+}
+
+fn not_saved(e: &io::Error) -> Text {
+    Text::translate(lang::SETTINGS_NOT_SAVED, vec![Text::literal(e.to_string())])
+}
+
+/// Writes `changes`, which are `new`'s values, into the settings' file, and gives what the file
+/// then says. It is the file as it is now, with what its owner wrote since it was read.
+fn write<S: Settings>(file: Option<&Path>, new: &S, changes: &[Change]) -> io::Result<S> {
+    let file = file.ok_or(io::ErrorKind::NotFound)?;
+    // A link stays one.
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
+    let (text, old) = match std::fs::read(&file) {
+        Ok(bytes) => {
+            let text = String::from_utf8(bytes).map_err(io::Error::other)?;
+            (new.write_into(&text, changes), Some(file.metadata()?))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (new.file(), None),
+        Err(e) => return Err(e),
+    };
+    let mut staged = file.clone().into_os_string();
+    staged.push(".new");
+    let mut out = std::fs::File::create(&staged)?;
+    out.write_all(text.as_bytes())?;
+    if let Some(old) = old {
+        out.set_permissions(old.permissions())?;
+    }
+    out.sync_all()?;
+    std::fs::rename(staged, file)?;
+    Ok(S::read(&text).0)
+}
+
 /// `players` learn the rules: all that differs from Create's defaults, so a client told before
 /// keeps none of the old ones.
 fn tell(host: &mut dyn ServerHost, players: &[PlayerRef]) {
@@ -105,7 +209,7 @@ fn tell(host: &mut dyn ServerHost, players: &[PlayerRef]) {
 fn register<S: Settings + 'static>(
     r: &mut dyn Registrar,
     kind: ConfigKind,
-    then: fn(ConfigEvent<'_>, S),
+    then: fn(ConfigEvent<'_>, PathBuf, S),
 ) {
     let spec = ConfigSpec::new(kind, S::default().file());
     let listener = move |event: ConfigEvent<'_>, file: &ConfigSnapshot| {
@@ -115,7 +219,7 @@ fn register<S: Settings + 'static>(
                 log::warn!("[create] {}: {}", file.path.display(), say(&t));
             }
         }
-        then(event, settings);
+        then(event, file.path.to_owned(), settings);
         Ok(())
     };
     if let Err(e) = r.register_config(spec, Some(Arc::new(listener))) {
@@ -194,6 +298,77 @@ mod tests {
     }
 
     #[test]
+    fn only_who_may_changes_the_rules_and_the_file_keeps_the_rest() {
+        let test =
+            "glue::config::tests::only_who_may_changes_the_rules_and_the_file_keeps_the_rest";
+        isolated_assembly(test, || {
+            const GUEST: u128 = 8;
+            let dir = std::env::temp_dir().join(format!("create-ask-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("create-server.toml");
+            let written = "# ours\n[kinetics]\nmaxBeltLength = 9 # short\nmine = 1\n";
+            std::fs::write(&path, written).unwrap();
+            SERVER_FILE.with_borrow_mut(|f| *f = Some(path.clone()));
+            let text = || std::fs::read_to_string(&path).unwrap();
+            let (mut s, world) = TestServer::with_extra_states(&[], &[], |_| {});
+            s.join(PLAYER);
+            s.join(GUEST);
+            world::with_test_world(world, || {
+                set_rules(Server::read(written).0);
+                let ask = |s: &mut TestServer, player, asked: &str| {
+                    let player = crate::glue::player_of(s, player).unwrap();
+                    assert!(Config.client_message(s, player, ASK, asked.as_bytes()));
+                    heard(s)
+                };
+                let now = |length| Server {
+                    max_belt_length: length,
+                    ..Server::default()
+                };
+                let longer = "[kinetics]\nmaxBeltLength = 30\n";
+                // Level 1 may not: nothing changes, and they hear what the rules are.
+                s.levels.insert(GUEST, 1);
+                assert_eq!(ask(&mut s, GUEST, longer), [(GUEST, now(9))]);
+                assert_eq!((text().as_str(), &*rules()), (written, &now(9)));
+
+                // Level 2 may, and all hear of it.
+                s.levels.insert(GUEST, 2);
+                let mut told = ask(&mut s, GUEST, longer);
+                told.sort_by_key(|(to, _)| *to);
+                assert_eq!(told, [(PLAYER, now(30)), (GUEST, now(30))]);
+                let kept = written.replace("= 9", "= 30");
+                assert_eq!((text(), &*rules()), (kept.clone(), &now(30)));
+                assert_eq!(world::with_world(|w| w.config().max_belt_length), Some(30));
+
+                // What no setting can have isn't taken, nor anything beside it.
+                for bad in [
+                    "[kinetics]\nmaxBeltLength = 4\n",
+                    "[kinetics]\nmaxBeltLength = true\n",
+                    "[kinetics]\nmaxBeltLength = 40\nnoSuch = 1\n",
+                    "[kinetics]\nmaxBeltLength = 40\nmaxRotationSpeed = 5\n",
+                    "[kinetics",
+                    "",
+                ] {
+                    assert_eq!(ask(&mut s, GUEST, bad), [(GUEST, now(30))], "{bad}");
+                }
+                let long = format!("{longer}#{}", "x".repeat(1 << 16));
+                assert_eq!(ask(&mut s, GUEST, &long), [(GUEST, now(30))]);
+                assert_eq!((text(), &*rules()), (kept, &now(30)));
+
+                // Whose world it is may, with or without cheats.
+                s.owner = Some(PLAYER);
+                ask(&mut s, PLAYER, "[kinetics]\nmaxBeltLength = 12\n");
+                assert_eq!(*rules(), now(12));
+
+                // A file that can't be written: the rules stay, and the player hears why.
+                std::fs::remove_dir_all(&dir).unwrap();
+                ask(&mut s, PLAYER, longer);
+                assert_eq!(*rules(), now(12));
+                assert_eq!(s.told.len(), 1);
+            });
+        });
+    }
+
+    #[test]
     fn a_client_goes_by_what_its_server_says_until_it_leaves() {
         let test = "glue::config::tests::a_client_goes_by_what_its_server_says_until_it_leaves";
         isolated_assembly(test, || {
@@ -210,7 +385,6 @@ mod tests {
                 |text: &str| Config.server_message(&mut client, CHANNEL, text.as_bytes());
             assert!(hear(&short_belts().changes()));
             assert_eq!(*told(), short_belts());
-            assert_eq!(*in_force(), short_belts());
             assert_eq!(
                 *rules(),
                 Server::default(),

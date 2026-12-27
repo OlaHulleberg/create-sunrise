@@ -2788,7 +2788,7 @@ impl ItemPart for ContraptionItem {
         _: &dyn LoopContext,
         event: &mut CanFitInsideContainerItemsEvent<'_>,
     ) {
-        event.fits = config::in_force().minecart_contraption_in_containers;
+        event.fits = config::told().minecart_contraption_in_containers;
     }
 
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {

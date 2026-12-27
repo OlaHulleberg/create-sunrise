@@ -56,6 +56,7 @@ pub mod redstone;
 pub mod schematics;
 pub mod sequencer;
 pub mod server;
+pub(crate) mod settings_screen;
 pub mod sources;
 pub mod states;
 pub mod stock;
@@ -264,6 +265,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &advancements::Owners,
     &debug_info::DebugInfo,
     &commands::Commands,
+    &settings_screen::SettingsScreen,
 ];
 
 thread_local! {
