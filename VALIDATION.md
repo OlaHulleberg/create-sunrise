@@ -47,6 +47,37 @@ Also found: a station now names the carriage for too many bogeys, sideways contr
 
 Not played: the steam's particle of a style of an addon's (`smokeParticle`; unit tested), couplings on a slope.
 
+## Looks of tracks, engines, girders and schematics (branch `fix/looks-25`), in game on Dev `814d486`
+
+Played in survival with 20 health (built in creative), beside main `efe6ee18`, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| A large bogey's belt on a moving train | stands still | runs with the wheels |
+| A shaft placed in front of a steam engine, and taken away | no piston; it stays | the piston comes and goes with it |
+| A straight, diagonal, sloped or crossing track looked at | a small square | an outline of the whole track, turned as it runs |
+| The same with a track in hand | the same black square | white, or red where no curve can start |
+| Track near you with a signal in hand | plain | each signal section in its own colour, along curves too |
+| Girder ends at stone or a nixie tube | bare | a bracket, gone when the neighbour goes |
+| A schematic's ghost | no belts, pipe arms, brackets or copycat materials; casing unjoined, glass opaque | all of these as built, also turned and mirrored |
+| A schematicannon at work | blocks just appear | they fly and tumble, the barrel kicks and its mouth puffs |
+
+- **Already as in Create**: a curve's outline, black or red, and an upright item on an item drain turning to face you.
+- **Steam engine**: of two engines at one shaft only the driving one shows a piston, and the other takes over when it goes. It also holds over a chunk's
+  edge and after a rejoin.
+- **A second player** saw the piston, the sections and the cannon's shots. The belt was looked at in single player only.
+- **Sections and outline** are the same with F1, in both F5 views and at GUI scales 1 to 4; so is the ghost.
+- **Printing** a structure with belts finished as on main, with the same 11 blocks different from the original on both. Those listed are belts printed
+  facing west, with start and end swapped.
+- **Frame time**, median, on a machine with other work on it, main then this branch: 500 tracks 0.76 ms and 0.72, with a signal in hand 0.76
+  and 0.77; 1,040 girders 0.73 and 0.82; a ghost of 5,000 blocks 22.0 and 16.9; 250 steam engines without shafts 0.84 and 1.62, as each looks
+  for its shaft every frame.
+- **Left out of a ghost**: items, fluids, a nixie tube's digits and a sign's text (`API_GAPS.md`). Its machines stand still.
+- **Not played**: a mechanical piston carrying off an engine's shaft; brackets beside placards and chutes. Girders on contraptions and in a
+  ghost show no brackets.
+- **Messages**: one new (`create:signal_sections`).
+- **Unit tests**: seventeen new ones and one extended; each fails with what it covers broken on purpose.
+
 ## Create's item looks (branch `fix/equipment-24`), in game on Dev `814d486`
 
 Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.
