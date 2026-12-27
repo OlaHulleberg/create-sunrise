@@ -556,11 +556,10 @@ API, and remove it once the API has it and the port uses it.
   Create uses: vanilla's `getBlockSupportShape`, the collision shape unless overridden
   ([`TrackBlock.java:178-183`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackBlock.java#L178-L183)). sunrise-org/sunrise#5518.
 
-- **Whether a state occludes** (`BlockState.canOcclude`): only `is_solid_render`, a full cube, is told. A moving seat puts
-  its rider off over a block that occludes (`SeatMovementBehaviour.visitNewPosition`), so the port takes full cubes and
-  the game's own kinds it knows to (`seat::occludes`: slabs, stairs, walls, fences and their gates, carpets, anvils, chests,
-  farmland, paths, snow and the enchanting table) for such blocks. A rider stays on through the others that occlude in
-  Create, another mod's above all.
+- **Whether a state occludes** (`BlockState.canOcclude`): only `is_solid_render`, a full cube, is told; `can_occlude` is in
+  face rules alone. A moving seat puts its rider off over a block that occludes (`SeatMovementBehaviour.visitNewPosition`), so
+  the port names the game's and Create's own that fill no cube (`seat::occludes`). At another mod's such block the rider
+  stays on, unless one of the game's tags for them (slabs, stairs, walls, fences) has it. sunrise-org/sunrise#8673.
 
 - **Carrying an item whose mod was removed**: `BlockEntityRef::item_slot` answers `StackRejected` for one, and there is
   no way to move it as it is, while a write erases it. The port leaves it in its slot, so a basin, a millstone, or a chute
