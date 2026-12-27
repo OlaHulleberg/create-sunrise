@@ -31,12 +31,14 @@ pub enum Textured {
     SignalGlow,
     /// The yellow light's glow and tube (`signal_glow_2`), added to the frame.
     SignalGlow2,
+    /// A factory gauge's lit bulb (`bulb_light`, `bulb_red`), added to the frame.
+    PanelGlow,
     /// A nixie signal's white cube (`SIGNAL_WHITE_CUBE`), translucent.
     SignalCube,
 }
 
 impl Textured {
-    const ALL: [Textured; 10] = [
+    const ALL: [Textured; 11] = [
         Textured::Checkered,
         Textured::ThinCheckered,
         Textured::HighlightCheckered,
@@ -46,6 +48,7 @@ impl Textured {
         Textured::LinkGlow,
         Textured::SignalGlow,
         Textured::SignalGlow2,
+        Textured::PanelGlow,
         Textured::SignalCube,
     ];
 
@@ -60,6 +63,7 @@ impl Textured {
             Textured::LinkGlow => "create:link_glow",
             Textured::SignalGlow => "create:signal_glow",
             Textured::SignalGlow2 => "create:signal_glow_2",
+            Textured::PanelGlow => "create:panel_glow",
             Textured::SignalCube => "create:signal_cube",
         }
     }
@@ -75,15 +79,17 @@ impl Textured {
             Textured::LinkGlow => "create:block/link_details",
             Textured::SignalGlow | Textured::SignalCube => "create:block/signal_glow",
             Textured::SignalGlow2 => "create:block/signal_glow_2",
+            Textured::PanelGlow => "create:block/factory_panel",
         }
     }
 
     /// `RenderTypes.additive()` for the glows, else translucent.
     fn blend(self) -> PipelineBlend {
         match self {
-            Textured::LinkGlow | Textured::SignalGlow | Textured::SignalGlow2 => {
-                PipelineBlend::Additive
-            }
+            Textured::LinkGlow
+            | Textured::SignalGlow
+            | Textured::SignalGlow2
+            | Textured::PanelGlow => PipelineBlend::Additive,
             _ => PipelineBlend::Translucent,
         }
     }

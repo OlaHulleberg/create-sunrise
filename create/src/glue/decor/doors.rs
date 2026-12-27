@@ -81,6 +81,8 @@ struct Panel {
     from: f32,
     since: f64,
     target: f32,
+    /// Whether it came to rest since.
+    settled: bool,
 }
 
 impl Panel {
@@ -259,22 +261,38 @@ fn draw_panel(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, carrie
     let visible = !carried && prop("visible").as_deref() != Some("false");
     let now = draw.game_time() as f64 + f64::from(draw.partial());
     let target = if open { 1.0 } else { 0.0 };
+    let mut shut = false;
     let value = PANELS.with_borrow_mut(|panels| {
         let panel = panels.entry(event.pos).or_insert(Panel {
             from: target,
             since: now,
             target,
+            settled: true,
         });
         if panel.target != target {
             *panel = Panel {
                 from: panel.value(now),
                 since: now,
                 target,
+                settled: false,
             };
         }
-        panel.value(now)
+        let value = panel.value(now);
+        shut = !open && value == target && !panel.settled;
+        panel.settled = value == target;
+        value
     });
     let settled = value == target;
+    // `SlidingDoorMovementBehaviour.tick`; a standing one's is the server's.
+    if shut && let Some(at) = event.riding.and_then(|r| r.centre) {
+        let sound = crate::platform::SoundPlay::at(
+            "minecraft:block.iron_door.close",
+            crate::platform::SoundSource::Blocks,
+            at,
+        )
+        .with_volume(0.125);
+        host.play_local_sound(&sound, 0);
+    }
     if visible {
         return settled;
     }

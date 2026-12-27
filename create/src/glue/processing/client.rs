@@ -20,7 +20,7 @@ use crate::glue::kinetics::{self, dir_name};
 use crate::glue::states;
 use crate::platform::{
     BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
-    BlockKey, BlockPart, BlockSoundTypeIdentity, ClientHost, Compound, Identifier,
+    BlockKey, BlockPart, BlockSoundTypeIdentity, BlockState, ClientHost, Compound, Identifier,
     ItemDisplayContext, ItemStack, PreparedItemRef, Registrar, SoundSource, Tag,
 };
 use create_engine::client::{self as parts, Model};
@@ -328,15 +328,17 @@ pub fn register(r: &mut dyn Registrar) {
 
 /// Whether the client draws `block` moving each frame: its block entity's drawing is not kept.
 /// The press and deployer always; a mixer while it runs; a basin whose items bob on its fluid.
-pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) -> bool {
+pub fn animated(
+    block: Block,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityDataView<'_>,
+) -> bool {
     match block {
         Block::MechanicalPress | Block::Deployer | Block::BlazeBurner => true,
-        // A crafter's grid moves while it exports or crafts; a head it shows takes its skin
-        // once the game has fetched it.
+        // A crafter's grid moves while it exports or crafts.
         Block::MechanicalCrafter => matches!(
             entity.nbt().get(&super::crafter::CRAFTER_KEY.into()),
             Some(Tag::Compound(c)) if matches!(c.get(&"P".into()), Some(Tag::Int(3 | 5)))
-                || super::grid_stacks::shows_profile(c)
         ),
         Block::MechanicalSaw => matches!(
             entity.nbt().get(&super::saw::SAW_KEY.into()),
@@ -347,8 +349,9 @@ pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) 
             Some(Tag::Compound(c)) if c.contains_key(&"T".into())
         ),
         Block::Basin => {
-            // Items bob on fluid or swirl under a mixer.
+            // Items bob on fluid or swirl under a mixer; the fluid rises and falls.
             !basin_items(entity.nbt()).is_empty()
+                || crate::glue::fluids::client::segments_move(pos, &basin_levels(entity.nbt()))
                 || !super::spoutput::visualized(entity.nbt()).is_empty()
         }
         _ => false,
@@ -397,6 +400,15 @@ fn basin_fluids(nbt: &Compound) -> Vec<(Fluid, u32)> {
         .collect()
 }
 
+/// The same as parts of a tank.
+fn basin_levels(nbt: &Compound) -> Vec<(Fluid, f32)> {
+    let tank = create_engine::basin::TANK as f32;
+    basin_fluids(nbt)
+        .into_iter()
+        .map(|(f, units)| (f, units as f32 / tank))
+        .collect()
+}
+
 /// `BasinBlockEntity.ingredientRotation`: the items in a basin swirl while its mixer works the
 /// bottom (`setAreFluidsMoving`: running, at most 20 running ticks), their speed chasing 20°
 /// (or 0) a tick by a tenth of the gap each tick; this frame's angle.
@@ -436,30 +448,35 @@ fn ingredient_rotation(
 
 /// How high a basin holding `total` units of fluid fills (`BasinRenderer.renderFluids`'
 /// `1 - (1 - level)^2` of its capacity), in blocks from its bottom, none for no fluid.
-fn fluid_top(total: u32) -> f32 {
-    if total < 1 {
+fn fluid_top(total: f32) -> f32 {
+    if total < 1.0 {
         return 0.0;
     }
-    let level = (total as f32 / 2000.0).clamp(0.0, 1.0);
+    let level = (total / 2000.0).clamp(0.0, 1.0);
     2.0 / 16.0 + 12.0 / 16.0 * (1.0 - (1.0 - level) * (1.0 - level))
 }
 
 /// `BasinRenderer.renderFluids`: the fluids side by side across the basin, as high as they fill
 /// it, from its block entity data `nbt`. The height they reach.
-fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) -> f32 {
-    let fluids = basin_fluids(nbt);
-    let total: u32 = fluids.iter().map(|f| f.1).sum();
+fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], nbt: &Compound) -> f32 {
+    let now = draw.animation_time();
+    let mut fluids = crate::glue::fluids::client::segments(pos, 4, &basin_levels(nbt), now);
+    for f in &mut fluids {
+        f.1 *= create_engine::basin::TANK as f32;
+    }
+    fluids.retain(|f| f.1 >= 1.0);
+    let total: f32 = fluids.iter().map(|f| f.1).sum();
     let y_max = fluid_top(total);
-    if total >= 1 {
+    if total >= 1.0 {
         let (y_min, z_min, z_max) = (2.0 / 16.0, 2.0 / 16.0, 14.0 / 16.0);
         let mut x_min = 2.0 / 16.0;
         for (fluid, units) in &fluids {
-            let partial = (*units as f32 / total as f32).clamp(0.0, 1.0);
+            let partial = (units / total).clamp(0.0, 1.0);
             let x_max = x_min + partial * 12.0 / 16.0;
             crate::glue::fluids::client::fluid_box(
                 draw,
                 *fluid,
-                *units,
+                1,
                 [x_min, y_min, z_min],
                 [x_max, y_max, z_max],
             );
@@ -477,7 +494,7 @@ fn draw_basin(
     pos: [i32; 3],
     nbt: &Compound,
 ) {
-    let fluid_top = draw_basin_fluids(draw, nbt);
+    let fluid_top = draw_basin_fluids(draw, pos, nbt);
     let rotation = ingredient_rotation(host, draw, pos);
     draw_basin_items(host, draw, pos, nbt, fluid_top, rotation);
 }
@@ -748,7 +765,7 @@ impl MachineDraw {
             }
             Block::Deployer => {
                 let rpm = kinetics::speeds_of(event.entity.nbt())[0];
-                draw_deployer(host, event.draw, event.pos, rpm);
+                draw_deployer(host, event.draw, event.pos, rpm, info.along_first);
             }
             Block::MechanicalMixer => {
                 let speeds = kinetics::speeds_of(event.entity.nbt());
@@ -777,7 +794,7 @@ impl MachineDraw {
                     == Some(&Tag::Byte(1)),
             ),
             Block::MechanicalCrafter => {
-                draw_crafter(host, event.draw, event.pos, event.entity.nbt());
+                draw_crafter(host, event);
             }
             Block::MechanicalSaw => {
                 let speed = kinetics::speeds_of(event.entity.nbt())[0];
@@ -830,6 +847,11 @@ fn draw_press_head(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], facing:
     draw.pop();
 }
 
+/// `DeployerVisual`'s `rotatePole`: a quarter turn of the pole, to line up with the shaft.
+fn pole_turned(along_first: bool, facing: Dir) -> bool {
+    along_first ^ (facing.axis() == create_engine::kinetics::Axis::Z)
+}
+
 /// The deployer's pole and hand (pointing, or holding) at its hand's offset this frame
 /// (`getHandOffset`), and what it holds (`DeployerRenderer.renderItem`).
 fn draw_deployer(
@@ -837,6 +859,7 @@ fn draw_deployer(
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     rpm: f32,
+    along_first: bool,
 ) {
     let Some(s) = DEPLOYERS.with_borrow(|d| d.get(&pos).cloned()) else {
         return;
@@ -854,7 +877,12 @@ fn draw_deployer(
     };
     draw.push();
     draw.translate([o[0] * at, o[1] * at, o[2] * at]);
+    draw.push();
+    if pole_turned(along_first, s.facing) {
+        draw.rotate_about(o, 90.0, [0.5; 3]);
+    }
     draw_partial(draw, Partial::DeployerPole, dir_name(s.facing));
+    draw.pop();
     // `getHandPose`: a fist in punch mode.
     match states::partial("part_deployer_hand_punching").filter(|_| punch) {
         Some(fist) => {
@@ -919,9 +947,13 @@ fn draw_deployer(
     draw.pop();
 }
 
-/// A crafter's facing and pointing as the client sees the block at `pos`; None for any other.
+/// [`crafter_of`] the block at `pos` as the client sees it.
 fn crafter_seen(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Dir, &'static str)> {
-    let state = host.level(host.dimension())?.block_state(host, pos)?;
+    crafter_of(host, host.level(host.dimension())?.block_state(host, pos)?)
+}
+
+/// A crafter's facing and pointing; None for any other block.
+fn crafter_of(host: &dyn ClientHost, state: BlockState) -> Option<(Dir, &'static str)> {
     let (block, info) = crate::glue::client_state(host, state)?;
     if block != Block::MechanicalCrafter {
         return None;
@@ -964,15 +996,11 @@ fn horizontal_angle(d: Dir) -> f32 {
 /// at work (not crafting or putting out); the belt toward the crafter it points at, else its
 /// arrow (`renderAndTransform`); the item in its slot while idle, the grid moving between
 /// crafters while they work (`crafter_items`).
-fn draw_crafter(
-    host: &dyn ClientHost,
-    draw: &mut dyn BlockEntityDrawContext,
-    pos: [i32; 3],
-    nbt: &Compound,
-) {
-    let Some((facing, pointing)) = crafter_seen(host, pos) else {
+fn draw_crafter(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    let Some((facing, pointing)) = crafter_of(host, event.state) else {
         return;
     };
+    let (pos, nbt) = (event.pos, event.entity.nbt());
     let (phase, covered, stacks) = match nbt.get(&super::crafter::CRAFTER_KEY.into()) {
         Some(Tag::Compound(c)) => (
             match c.get(&"P".into()) {
@@ -984,8 +1012,20 @@ fn draw_crafter(
         ),
         _ => (0, false, None),
     };
+    const EXPORTING: i32 = 3;
     const INSERTING: i32 = 6;
     let axis = facing.axis();
+    // `isValidTarget`: a crafter facing the same way, not pointing straight back.
+    let target = create_engine::crafter::target(
+        facing,
+        create_engine::crafter::Pointing::read(pointing)
+            .unwrap_or(create_engine::crafter::Pointing::Up),
+    );
+    let valid = event
+        .beside(host, target.offset())
+        .and_then(|s| crafter_of(host, s))
+        .is_some_and(|(f, p)| f == facing && (pointing_x(p) - pointing_x(pointing)).abs() != 180.0);
+    let draw = &mut *event.draw;
     // The shaftless cog, its y axis turned onto the facing's.
     if let Some(cog) = states::partial("part_cogwheel_shaftless") {
         let rpm = kinetics::speeds_of(nbt)[0];
@@ -1003,11 +1043,14 @@ fn draw_crafter(
         draw.still();
         draw.pop();
     }
+    let turn_part = |draw: &mut dyn BlockEntityDrawContext| {
+        draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing) + 90.0, [0.5; 3]);
+        draw.rotate_about([1.0, 0.0, 0.0], pointing_x(pointing), [0.5; 3]);
+    };
     let posed = |draw: &mut dyn BlockEntityDrawContext, name: &str| {
         if let Some(part) = states::partial(name) {
             draw.push();
-            draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing) + 90.0, [0.5; 3]);
-            draw.rotate_about([1.0, 0.0, 0.0], pointing_x(pointing), [0.5; 3]);
+            turn_part(draw);
             crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
             draw.pop();
         }
@@ -1015,17 +1058,25 @@ fn draw_crafter(
     if (covered || phase != IDLE) && phase != CRAFTING && phase != INSERTING {
         posed(draw, "part_crafter_lid");
     }
-    // `isValidTarget`: a crafter facing the same way, not pointing straight back.
-    let target = create_engine::crafter::target(
-        facing,
-        create_engine::crafter::Pointing::read(pointing)
-            .unwrap_or(create_engine::crafter::Pointing::Up),
-    );
-    let o = target.offset();
-    let valid = crafter_seen(host, [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]])
-        .is_some_and(|(f, p)| f == facing && (pointing_x(p) - pointing_x(pointing)).abs() != 180.0);
     if valid {
-        posed(draw, "part_crafter_belt");
+        // Its texture runs while the crafter puts out.
+        let frame = if phase == EXPORTING {
+            parts::crafter_belt_frame(kinetics::speeds_of(nbt)[0], draw.animation_time())
+        } else {
+            0.0
+        };
+        draw.push();
+        turn_part(draw);
+        let drawn = frame != 0.0
+            && crate::glue::scrolled::draw(
+                draw,
+                &crate::glue::scrolled::CRAFTER_BELT,
+                [frame, 0.0],
+            );
+        draw.pop();
+        if !drawn {
+            posed(draw, "part_crafter_belt");
+        }
         posed(draw, "part_crafter_belt_frame");
     } else {
         posed(draw, "part_crafter_arrow");
@@ -1267,8 +1318,13 @@ fn draw_saw_items(
         if applied && outputs > 1 {
             draw.translate([0.5 / (outputs - 1) as f32 * rendered as f32, 0.0, 0.0]);
         }
-        draw.scale([0.5; 3]);
-        draw.rotate_about([1.0, 0.0, 0.0], 90.0, [0.0; 3]);
+        if create_engine::package::is_package(create_engine::arm::item_id(id)) {
+            draw.translate([0.0, 4.0 / 16.0, 0.0]);
+            draw.scale([1.5; 3]);
+        } else {
+            draw.scale([0.5; 3]);
+            draw.rotate_about([1.0, 0.0, 0.0], 90.0, [0.0; 3]);
+        }
         draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
         draw.pop();
     }
@@ -1502,7 +1558,7 @@ fn spill(host: &mut dyn ClientHost, level: crate::platform::LevelRef, pos: [i32;
 /// no block item too, sounds as stone.
 fn wood_item(host: &dyn ClientHost, item: &str) -> bool {
     use crate::platform::HostBlockStates as _;
-    let Some(key) = Identifier::parse(item)
+    let Some(key) = Identifier::parse(crate::glue::logistics::items::base(item))
         .ok()
         .and_then(|id| host.item_key(&id))
     else {
@@ -1670,9 +1726,17 @@ mod tests {
     /// (`1 - (1 - level)^2` of its 2000 units, from 2 px up, 12 px tall).
     #[test]
     fn a_basin_fills_as_renderfluids_gives() {
-        assert_eq!(fluid_top(0), 0.0);
-        assert_eq!(fluid_top(1000), 0.125 + 0.75 * 0.75);
-        assert_eq!(fluid_top(2000), 0.875);
-        assert_eq!(fluid_top(5000), 0.875);
+        assert_eq!(fluid_top(0.0), 0.0);
+        assert_eq!(fluid_top(1000.0), 0.125 + 0.75 * 0.75);
+        assert_eq!(fluid_top(2000.0), 0.875);
+        assert_eq!(fluid_top(5000.0), 0.875);
+    }
+
+    #[test]
+    fn a_deployers_pole_lines_up_with_its_shaft() {
+        for (facing, along_first) in [(Dir::North, false), (Dir::East, true), (Dir::Up, true)] {
+            assert!(pole_turned(along_first, facing));
+            assert!(!pole_turned(!along_first, facing));
+        }
     }
 }

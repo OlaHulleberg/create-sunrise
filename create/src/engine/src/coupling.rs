@@ -689,49 +689,62 @@ pub fn jitter(id: i32) -> [f64; 3] {
     [at(16), at(20), at(24)]
 }
 
-/// `CouplingRenderer.getSuitableCartEndpoint`: where a coupling meets the cart at `pos` (the
-/// rail under it, 3/8 + 1/8 up, 13/16 toward the coupling's `centre`, shifted by the cart's
-/// `jitter`) and the cart's yaw there (`180 - yaw`, degrees, plus a half turn when its back faces
-/// the centre: the attachment's turn).
+/// Where a coupling meets a cart and how it is turned there (`CouplingRenderer.CartEndpoint`): its
+/// attachment is turned by `yaw` about up and `pitch` about its own z, and half round about its
+/// own up when the cart's back faces the coupling (`flip`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct End {
+    pub at: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flip: bool,
+}
+
+/// `CouplingRenderer.getSuitableCartEndpoint`: the end at the cart at `pos`, on the rail under it
+/// or, off rails, as the cart itself stands (`rotation`: its yaw and pitch): 3/8 + 1/8 up and
+/// 13/16 along the cart toward the coupling's `centre`, shifted by the cart's `jitter`.
 pub fn endpoint(
     pos: [f64; 3],
+    rotation: [f32; 2],
     centre: [f64; 3],
     jitter: [f64; 3],
     rail: &impl Fn([i32; 3]) -> Option<RailShape>,
-) -> ([f64; 3], f32) {
-    let on = rail_pos(pos, rail);
-    let (mut front, mut back) = (pos, pos);
-    let mut yaw = 0.0f32;
+) -> End {
+    let [mut yaw, mut pitch] = rotation;
     let mut at = [pos[0], pos[1] + 0.375, pos[2]];
-    if let Some(r) = on {
-        front = rail_pos_offs(pos, 0.3, rail).unwrap_or(r);
-        back = rail_pos_offs(pos, -0.3, rail).unwrap_or(r);
-        at = [r[0], (front[1] + back[1]) / 2.0 + 0.375, r[2]];
-        let d = normalize(sub(back, front));
-        if d != [0.0; 3] {
-            yaw = d[2].atan2(d[0]).to_degrees() as f32;
+    let (front, back) = match rail_pos(pos, rail) {
+        Some(r) => {
+            let front = rail_pos_offs(pos, 0.3, rail).unwrap_or(r);
+            let back = rail_pos_offs(pos, -0.3, rail).unwrap_or(r);
+            at = [r[0], (front[1] + back[1]) / 2.0 + 0.375, r[2]];
+            let d = normalize(sub(back, front));
+            if d != [0.0; 3] {
+                yaw = d[2].atan2(d[0]).to_degrees() as f32;
+                pitch = (d[1].atan() * 73.0) as f32;
+            }
+            (front, back)
         }
-    }
-    let at = [0, 1, 2].map(|k| at[k] + jitter[k]);
-    let toward = if on.is_some() {
-        normalize(sub(front, back))
-    } else {
-        [0.0; 3]
+        None => {
+            let (s, c) = f64::from(180.0 - yaw).to_radians().sin_cos();
+            let by = |x: f64| [pos[0] + x * c, pos[1], pos[2] - x * s];
+            (by(0.5), by(-0.5))
+        }
     };
+    let (yaw, pitch) = (180.0 - yaw, -pitch);
     let dist = |p: [f64; 3]| len(sub(p, centre));
-    let back_closer = dist(front) > dist(back);
-    let offset = if back_closer {
-        -13.0 / 16.0
-    } else {
-        13.0 / 16.0
-    };
-    let p = [
-        at[0] + toward[0] * offset,
-        at[1] + 2.0 / 16.0 + toward[1] * offset,
-        at[2] + toward[2] * offset,
-    ];
-    let turn = 180.0 - yaw + if back_closer { 180.0 } else { 0.0 };
-    (p, turn)
+    let flip = dist(front) > dist(back);
+    let offset = if flip { -13.0 / 16.0 } else { 13.0 / 16.0 };
+    let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
+    let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
+    let along = [offset * cp * cy, offset * sp, -offset * cp * sy];
+    let mut at = [0, 1, 2].map(|k| at[k] + jitter[k] + along[k]);
+    at[1] += 2.0 / 16.0;
+    End {
+        at,
+        yaw,
+        pitch,
+        flip,
+    }
 }
 
 /// `CouplingRenderer.renderCoupling`'s connector between two endpoints: its yaw (about up,
@@ -973,6 +986,24 @@ mod tests {
     }
 
     #[test]
+    fn a_couplings_ends_tilt_with_their_carts() {
+        // On a slope going up to the east, coupled uphill: turned with the rail, 13/16 up it.
+        let slope = |p: [i32; 3]| (p == [0, 64, 0]).then_some(RailShape::AscendingEast);
+        let pos = [0.5, 64.5625, 0.5];
+        let up = endpoint(pos, [0.0; 2], [3.0, 67.0, 0.5], [0.0; 3], &slope);
+        let down = endpoint(pos, [0.0; 2], [-3.0, 61.0, 0.5], [0.0; 3], &slope);
+        for e in [up, down] {
+            assert!((e.pitch.abs() - 45.0).abs() < 0.2, "{e:?}");
+            assert_eq!(e.pitch > 0.0, e.yaw.to_radians().cos() > 0.0, "{e:?}");
+        }
+        assert_ne!(up.flip, down.flip);
+        assert!(up.at[1] - down.at[1] > 1.1, "{up:?} {down:?}");
+        // Off rails, as the cart stands.
+        let free = endpoint(pos, [90.0, 20.0], [0.5, 64.0, 9.0], [0.0; 3], &|_| None);
+        assert_eq!((free.yaw, free.pitch), (90.0, -20.0));
+    }
+
+    #[test]
     fn coupled_contraptions_face_along_their_carts() {
         // The second cart east of the first: assembled facing south (`fromYRot(0)`), and its
         // yaw a full turn from it, so it is drawn as assembled.
@@ -985,8 +1016,16 @@ mod tests {
         assert!((yaw - 45.0).abs() < 1e-4, "{yaw}");
         // The coupling's ends 13/16 in front of each cart, toward each other.
         let flat = |p: [i32; 3]| (p[1] == 64).then_some(RailShape::EastWest);
-        let (a, _) = endpoint([0.5, 64.0625, 0.5], [2.0, 64.0, 0.5], [0.0; 3], &flat);
-        let (b, _) = endpoint([3.5, 64.0625, 0.5], [2.0, 64.0, 0.5], [0.0; 3], &flat);
+        let end = |x| {
+            endpoint(
+                [x, 64.0625, 0.5],
+                [0.0; 2],
+                [2.0, 64.0, 0.5],
+                [0.0; 3],
+                &flat,
+            )
+        };
+        let (a, b) = (end(0.5).at, end(3.5).at);
         assert!(
             (a[0] - 1.3125).abs() < 1e-9 && (b[0] - 2.6875).abs() < 1e-9,
             "{a:?} {b:?}"

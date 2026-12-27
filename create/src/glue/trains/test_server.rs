@@ -2004,6 +2004,16 @@ impl ResourcesHost for TestServer {
             .cloned()
             .unwrap_or_default()
     }
+
+    /// No client resources: nothing is joined.
+    fn list_resources(
+        &self,
+        _: crate::platform::PackType,
+        _: &str,
+        _: &str,
+    ) -> Vec<crate::platform::Identifier> {
+        Vec::new()
+    }
 }
 
 /// The fake level's tags are the SDK fake's, with the blocks a test tagged.

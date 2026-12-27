@@ -589,6 +589,13 @@ impl FrogDraw {
                 (n[2] * f64::from(distance)) as f32 + 0.5,
             ]);
             draw.scale([scale; 3]);
+            // `PACKAGE_RIGGING`, only while it puts the package on its chain.
+            if deposit && let Some(rig) = super::rigging(&id.to_string_lossy()) {
+                draw.push();
+                draw.translate([-0.5; 3]);
+                super::conveyor_model(draw, host, rig);
+                draw.pop();
+            }
             draw.item(&stack, ItemDisplayContext::None, None, 0);
             draw.pop();
         }

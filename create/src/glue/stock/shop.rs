@@ -1560,9 +1560,9 @@ impl ClothEntity {
         &self,
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         let Some(Tag::Compound(c)) = event.entity.nbt().get(&DATA.into()) else {
-            return;
+            return false;
         };
         let shown = drawn_cloth(host, event.pos, c);
         let cloth = &shown.cloth;
@@ -1594,11 +1594,14 @@ impl ClothEntity {
         draw.push();
         draw.rotate_about([0.0, 1.0, 0.0], rot, centre);
         let n = shown.stands.len();
-        // `DepotRenderer.renderItem` takes a riding one's place in its structure for the world's.
-        let eye = host
-            .camera()
-            .filter(|_| event.riding.is_none())
-            .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(event.pos[k])) as f32));
+        // `DepotRenderer.renderItem` takes a riding one's place in its structure for the world's, and
+        // turns its goods to nowhere; here they face the camera too.
+        let eye = match event.riding {
+            Some(r) => r.camera.map(|w| w.map(|v| v as f32 + 0.5)),
+            None => host
+                .camera()
+                .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(event.pos[k])) as f32)),
+        };
         let yaw = crate::glue::logistics::client::facing_camera(centre, eye);
         let mut turns = false;
         for (i, (s, &(block_item, upright))) in shown_stacks(cloth).zip(&shown.stands).enumerate() {
@@ -1630,8 +1633,9 @@ impl ClothEntity {
         draw.pop();
         // An upright item faces the camera: drawn again each frame.
         if !turns {
-            draw.keep();
+            event.keep();
         }
+        turns
     }
 }
 

@@ -4,6 +4,9 @@
     "s1": "create:fluid/tea_flow",
     "s2": "create:fluid/potion_still",
     "s3": "create:fluid/potion_flow",
+    "s4": "create:fluid/honey_flow",
+    "s5": "create:fluid/chocolate_flow",
+    "s6": "create:fluid/milk_flow",
     "particle": "create:fluid/tea_still"
   },
   "elements": [
@@ -96,6 +99,75 @@
             16
           ],
           "texture": "#s3"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s4"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s5"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s6"
         }
       }
     }

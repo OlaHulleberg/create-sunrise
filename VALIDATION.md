@@ -9,6 +9,73 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Looks: moving structures, pipes, belts, packages, heads (#921, #925, #1155, #1163), in game on Dev `814d486`
+
+Screenshots of main and this branch from the same places, day and night. S: survival, 20 health, no damage resistance,
+creative only to build. C: looked at in creative or spectator. SP: single player; SRV: a server with a joined client.
+
+| On a moving structure | main | This branch | Seen |
+| --- | --- | --- | --- |
+| Casings, glass, panes, windows, tanks, vaults, roofs, crafters; brass tunnels | each block shows its border | joined as they stand, two vaults that touch as two | S on a train and C on a bearing; tunnels C |
+| Mechanical crafters | no cog, arrow, belt, lid or items | all of them | C, SP and SRV |
+| Belt in andesite casing | brass | andesite | C, SP |
+| Placard; item hatch with a filter | drawn small, beside their place | as they stand | S, SP and SRV; hatch C, SP |
+| Blaze burner | no large smoke; faces its front on a clock's hands | smokes while it stands; looks at the player | S, SP and SRV |
+
+| Standing | main | This branch | Seen |
+| --- | --- | --- | --- |
+| Water and lava in glass pipes; coils of rope, hose and elevator pulleys | still | run | C, SP |
+| Basin and item drain filled by bucket | the level jumps | it rises | C, SP |
+| Curved track by a lamp, at night | one brightness | brighter by the lamp; one set or taken away by the middle of a 27-block curve shows within 1 s | S, SP and SRV |
+| Empty basin put where a full one stood | empty | empty at once | S, SP and SRV |
+| Sticker switched by redstone, looked at or not (6 times each); a drawn-in one put where an extended one stood (8 times) | as the block stands | as the block stands | S, SP and SRV |
+| Filter item on a brass funnel, a smart chute and a creative crate | not looked at | seen to 9.4 blocks, gone from 10.8 | S, SP and SRV |
+| Packages on chains; thrown by an ejector; on a saw | rigid; tiny; tiny | sway; full size; full size | S, SP and SRV (saw: C, ejector: S) |
+| Frogport letting a package go | no strings | strings; both packages arrive with their 5 ingots | S, SP and SRV |
+| Cart coupling on a slope | ends level | ends tilt with the carts; one of 4 couplings used | S, SP and SRV |
+| Sticker's head; button of contraption controls; belt of a crafter handing on | snaps; never moves; still | slides; presses in and comes back; runs | C; S; S, SP |
+| Items on belts; upright items on a drain; items in chutes and filter slots in the dark | no shadow; one direction; glow | shadow; face the camera; dark | C, SP |
+| Lit bulb of a factory gauge | flat | glows | S, SP and SRV |
+| Drill; packager and deployer up and down | extra half shaft; a quarter turn off | as in Create | C, SP |
+| Iron ingot with another model under a press | iron crumbs | crumbs of that model; 8 ingots make 8 sheets | S, SP and SRV |
+| Player heads the client hasn't loaded yet, on a server | default face on a table cloth | their own | C, SP and SRV |
+
+Vaults of 1 block, 9x3x3 (three of them, two touching) with counted items, 264 blocks in all, on a bearing, a cart and a
+train (S, SP and SRV; built and moved by commands, the cart picked up and set down by hand): items per structure 5, 567, 9 and 33
+while riding, after saving and reopening, after `kill -9` (once with the cart as an item), set down again, taken apart and
+reopened. Every block had its own stacks back, 13 of 13 checks on both sides. Worlds taken from 0.2.11 to this branch (9 of 9)
+and from this branch to 0.2.11 and back (10 of 10) kept them too. The chunk of a cart with these vaults grows from 22.1 to 29.1 KB before
+compression.
+
+With `bulkPressing` on a press takes 8 ingots at once, off one at a time; both make 8 sheets, on a depot and on the ground, with the
+crumbs of the item's own model (S, SP and SRV).
+
+CPU time a frame in ms (SP, least of four readings, three rounds in turn, machine fairly quiet):
+
+| | main | This branch |
+| --- | --- | --- |
+| 30 curves in view | 1.46, 1.29, 1.30 | 1.31, 1.37, 1.40 |
+| Cage with three 9x3x3 vaults, turning | 1.39, 1.43, 1.49 | 1.01, 1.03, 1.03 |
+| Cage of 900 joined blocks, turning | 1.16, 1.09, 1.10 | 0.76, 0.76, 0.76 |
+| Longest frame as the cage with vaults starts | 7.5, 8.0, 11.4 | 25.3, 25.0, 27.5 |
+| Longest frame as the cage of 900 starts | 5.4 to 6.2 | 7.3 to 8.1 |
+
+Standing they cost the same. Before that, with other programs running: 72 table cloths, half of them with heads, 0.72 and 1.09 in the first
+minute, while the skins may still come, then 0.72 and 0.74.
+
+`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass: 2,199 + 9 doctests in `create/`, 2,405 + 1 in the engine, 80 in
+`tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`. 24 pieces of it
+were taken out one at a time, and a test failed for each. Only seen in pictures, without a test of their own: placard,
+hatch, ejector, saw, packager, gauge bulb, dark chutes.
+
+The lamp, basin, stickers, filter items and pressing were played on the final code; the vaults and frame times before its last two changes, to
+stickers and to which light changes a curve follows. The other rows (trains, clock, doors, couplings, frogports, gauge, placards, heads,
+packages, belts) were seen before the vaults' and curves' cure and the merge with #1540, and not again.
+
+Not played: a spout's level (tests only), the crumbs of crushing wheels, the sound of a door shutting, vaults through a portal or
+printed from a schematic (by reading only). Left out and in `API_GAPS.md`: the rocking of a coupling on a cart that was hit, casings
+joining encased blocks, a kept drawing that follows its light by itself.
+
 ## Addon API: faces that push nothing (branch `feat/api-unsupportive-faces`), in game on Dev `814d486`
 
 `create::api::contraptions::register_unsupportive` says which faces of an addon's block push nothing

@@ -574,10 +574,6 @@ fn draw_chute_item(
     let Some(stack) = stack_of(host, &id, 1) else {
         return;
     };
-    // The light inside the chute is dark; the light outside isn't readable on a client.
-    if draw.light() == 0 {
-        draw.set_light(0xF0F0);
-    }
     draw.push();
     draw.translate([0.5, position, 0.5]);
     if package(&id) {
@@ -1278,8 +1274,10 @@ impl LogisticsEntity {
         }
         if create_engine::filter_box::shows(block) {
             if event.slots_seen(host) {
+                let now = event.draw.animation_time();
+                let button = crate::glue::contraptions::placed_button(event.pos, now);
                 let nbt = event.entity.nbt();
-                draw_filter_boxes(&mut *event.draw, host, block, &info, nbt, 0.0);
+                draw_filter_boxes(&mut *event.draw, host, block, &info, nbt, button);
             }
             return;
         }
@@ -1543,6 +1541,13 @@ fn draw_belt_contents(
         };
         let place = belt::item_place(&contents.segment, length, at, it.side_offset);
         let solid = layout.solid(host, &it.item);
+        draw.push();
+        draw.translate([place.at.x, place.at.y, place.at.z]);
+        if place.tilt != 0.0 {
+            draw.rotate_about(axis_vector(place.tilt_axis), place.tilt, [0.0; 3]);
+        }
+        super::shadow::draw(draw);
+        draw.pop();
         if super::items::upright(host, &it.item) {
             draw_upright_on_belt(draw, host, &place, it, solid, eye);
             continue;
@@ -1955,6 +1960,18 @@ fn draw_ejector(
             (here[1] - f64::from(pos[1])) as f32,
             (here[2] - f64::from(pos[2])) as f32,
         );
+        if package(id) {
+            // A package only spins, 4 px up and half again as large.
+            let at = rel + item_offset + Vec3::new(0.0, 4.0 / 16.0, 0.0);
+            draw.push();
+            draw.translate([at.x, at.y, at.z]);
+            draw.scale([1.5; 3]);
+            draw.rotate_about(UP, time * 20.0, [0.0; 3]);
+            draw.translate([-item_offset.x, -item_offset.y, -item_offset.z]);
+            item(draw, host, id);
+            draw.pop();
+            continue;
+        }
         let m = Mat4::from_translation(centre)
             * Mat4::from_scale(Vec3::new(0.5, 0.5, 0.5))
             * Mat4::from_rotation_y(turn.to_radians())
@@ -2045,7 +2062,6 @@ pub(in crate::glue) fn draw_posed_item(
     pose: &create_engine::filter_box::Pose,
 ) {
     let id = super::items::id_of(host, stack);
-    lit_outside(draw);
     draw.push();
     draw.translate(pose.at);
     draw.rotate_about(UP, pose.turn[0], [0.0; 3]);
@@ -2054,14 +2070,6 @@ pub(in crate::glue) fn draw_posed_item(
     draw.scale([pose.scale; 3]);
     draw_boxed_item(draw, stack, &id, block_item(host, &id));
     draw.pop();
-}
-
-/// A slot on the face of a block that occludes would take the dark light inside it; the light
-/// outside isn't readable on a client, so it is drawn fully lit.
-fn lit_outside(draw: &mut dyn BlockEntityDrawContext) {
-    if draw.light() == 0 {
-        draw.set_light(0xF0F0);
-    }
 }
 
 /// `ValueBoxRenderer.renderItemIntoValueBox` in the box `draw` is posed to.
@@ -2101,7 +2109,6 @@ pub(in crate::glue) fn draw_filter_boxes(
     };
     let flat = block == Block::ContraptionControls;
     let solid = !flat && block_item(host, &id);
-    lit_outside(draw);
     for pose in filter_box::poses(block, info) {
         draw.push();
         if let Some(facing) = info.facing.filter(|_| flat) {

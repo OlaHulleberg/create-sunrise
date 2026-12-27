@@ -97,6 +97,7 @@
 //! indicator turns toward the floor called (`ContraptionControlsMovement` elevator mode).
 
 pub mod actor_draw;
+pub(in crate::glue) use actor_draw::placed_button;
 mod actor_state;
 pub mod actors;
 pub(crate) mod addon;
@@ -120,6 +121,7 @@ pub mod draw;
 pub mod footing;
 pub(crate) mod hinge;
 pub(crate) mod interface;
+pub(crate) mod joined;
 pub(crate) mod kept;
 mod landed_on;
 pub(super) mod lifts;

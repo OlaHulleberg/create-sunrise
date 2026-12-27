@@ -32,7 +32,7 @@ pub(crate) mod assembly_steps;
 pub(crate) mod automation;
 pub(crate) mod basin;
 pub(crate) mod burner_draw;
-mod carried;
+pub(super) mod carried;
 pub(crate) mod client;
 mod containers;
 pub(super) use containers::deployer_overflow;
@@ -448,10 +448,10 @@ impl Subsystem for Processing {
     fn animated(
         &self,
         block: create_engine::Block,
-        _pos: [i32; 3],
+        pos: [i32; 3],
         entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
-        client::animated(block, entity)
+        client::animated(block, pos, entity)
     }
 
     /// `AnimatedContainerBehaviour.openCount` of a toolbox.

@@ -186,6 +186,9 @@ struct BlockData<T = ItemStack> {
     block: Option<Block>,
     own: Option<Compound>,
     engine: Option<Compound>,
+    /// Where the controller of the item vault it is of was: only its clients are told, to join the
+    /// vault's blocks. The vault forms anew as it lands.
+    vault: Option<[i32; 3]>,
     /// In-memory drop geometry for staged belt items returned to their original controller.
     staged_belt_length: Option<i32>,
     /// Set by [`stage_held`] when its cell was free: what waited for it is still staged.
@@ -208,6 +211,7 @@ impl<T> Default for BlockData<T> {
             block: None,
             own: None,
             engine: None,
+            vault: None,
             staged_belt_length: None,
             staged: false,
             kept: Compound::new(),
@@ -225,6 +229,7 @@ impl<T> BlockData<T> {
             && self.items_of.is_none()
             && self.own.is_none()
             && self.engine.is_none()
+            && self.vault.is_none()
     }
 }
 
@@ -2036,7 +2041,9 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
         };
         let mut shown = list
             .iter()
-            .filter(|(_, d)| d.block.is_some() || d.data.is_some() || d.mounted.is_some())
+            .filter(|(_, d)| {
+                d.block.is_some() || d.data.is_some() || d.mounted.is_some() || d.vault.is_some()
+            })
             .map(|(o, d)| {
                 let slots = held_slots(stored.as_ref(), *o, d);
                 (*o, shown_data(host, d, &slots))
@@ -2077,6 +2084,9 @@ fn shown_data(
     let mut c = held_data(host, d, slots);
     // Not `c` itself: another mod's or vanilla block has an `id` and `components` as an item has.
     c.for_each_mut(|_, tag| crate::glue::logistics::names::cut_items(tag));
+    if let Some(at) = d.vault {
+        c.insert(SHOWN_VAULT.into(), Tag::IntArray(at.to_vec()));
+    }
     c
 }
 
@@ -2145,6 +2155,9 @@ pub(crate) fn shown_entities_of(
 /// The key of what the engine kept for a block in its moving block entity's data
 /// ([`shown_entities`]).
 pub(crate) const SHOWN_CARRIED: &str = "Carried";
+
+/// The key of [`BlockData::vault`] in it.
+pub(super) const SHOWN_VAULT: &str = "CreateVault";
 
 /// What the block entities of a cart's contraption hold (all but the items of its storage blocks,
 /// which the cart keeps, and the anchor at offset 0), taken as it assembles and left in [`HELD`]
@@ -2354,17 +2367,27 @@ fn read_create_entity(
 /// What a storage block's own block entity keeps and shows while it rides: a chest's or a
 /// barrel's saved data without the items the storage take keeps (`prepareBlockEntityData`'s item
 /// filter), and the type its renderer is found by; a toolbox's id, name and compartments
-/// (`ToolboxBlockEntity.write`). A vault's is its multiblock's, which forms anew.
+/// (`ToolboxBlockEntity.write`); which vault a vault's block is of.
 fn take_shown_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData> {
     let e = lv.host.block_entity(lv.level, pos)?;
     if create_entity(lv, e) {
-        return toolbox_data(lv, pos);
+        return toolbox_data(lv, pos).or_else(|| vault_data(lv, pos));
     }
     let mut data = e.data(&*lv.host).unwrap_or_default();
     data.remove(&"Items".into());
     Some(BlockData {
         data: Some(data),
         entity_kind: entity_kind(lv, e),
+        ..BlockData::default()
+    })
+}
+
+/// Which vault the block at `pos` is of.
+fn vault_data(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData> {
+    lv.create_block(pos).filter(|b| *b == Block::ItemVault)?;
+    let at = with_world(|w| w.dims[lv.dim].vaults.controller_of(pos)).flatten()?;
+    Some(BlockData {
+        vault: Some(at),
         ..BlockData::default()
     })
 }
@@ -3507,6 +3530,9 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
             if let Some(engine) = &d.engine {
                 held.insert("engine".into(), Tag::Compound(engine.clone()));
             }
+            if let Some(at) = d.vault {
+                held.insert("vault".into(), Tag::IntArray(at.to_vec()));
+            }
             if let Some(dp) = &d.deployer {
                 super::lost_hands::mark(&mut held);
                 held.insert(
@@ -3757,6 +3783,9 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         }
         if let Some(Tag::Compound(engine)) = h.get(&"engine".into()) {
             d.engine = Some(engine.clone());
+        }
+        if let Some(Tag::IntArray(at)) = h.get(&"vault".into()) {
+            d.vault = at.as_slice().try_into().ok();
         }
         if let Some(t) = h.get(&"deployer".into()) {
             let c = Compound::from([("deployers".into(), t.clone())]);
@@ -6235,7 +6264,12 @@ fn predict_mounted(
         crate::glue::items::sneaking(&*host, player),
         click.stack.is_none(),
     )
-    .map(crate::glue::click_result)
+    .map(|r| {
+        if !roller && (!on_slot || crate::glue::items::sneaking(&*host, player)) {
+            super::actor_draw::press_placed(click.pos);
+        }
+        crate::glue::click_result(r)
+    })
 }
 
 /// `MountedPart`'s click on the server.
@@ -7832,7 +7866,9 @@ mod tests {
         isolated_assembly(
             "glue::contraptions::actors::tests::addon_storage_rides_only_with_its_registered_entity",
             || {
+                const PLAYER: u128 = 42;
                 let (mut server, mut world) = storage_rig();
+                server.join(PLAYER);
                 let stack = server.stack("minecraft:diamond", 7);
                 let mut groups = Vec::new();
                 for (offset, kind_index, wrong_index) in [(0, 1, 3), (4, 3, 1)] {
@@ -7870,6 +7906,32 @@ mod tests {
                             ),
                             "vault rides as mounted storage"
                         );
+                        let told = take_shown_data(&mut server.level(), *vault).unwrap();
+                        let shown = shown_data(&*server.level().host, &told, &[]);
+                        let of =
+                            Compound::from([(SHOWN_VAULT.into(), Tag::IntArray(vault.to_vec()))]);
+                        assert_eq!(shown, of, "its clients are told which vault it is of");
+                        let key = [500, 64, 500];
+                        let kept = vec![([0; 3], told)];
+                        HELD.with_borrow_mut(|m| m.insert(home(0, key), kept.clone()));
+                        let saved = storage_to_nbt(&server.level(), key);
+                        HELD.with_borrow_mut(HashMap::clear);
+                        storage_from_nbt(&server.level(), key, saved.as_ref());
+                        assert_eq!(
+                            HELD.with_borrow(|m| m.get(&home(0, key)).cloned()),
+                            Some(kept)
+                        );
+                        let clicked = crate::api::contraptions::MovingInteraction {
+                            level: server.level().level,
+                            player: server.level().host.player(PLAYER).unwrap(),
+                            hand: crate::platform::Hand::Main,
+                            state: server.state(VAULTS[1]),
+                            local: [0; 3],
+                            dim: 0,
+                            clicked: Clicked::Anchored { anchor: key, key },
+                        };
+                        assert_eq!(clicked.block_data(&mut server), None, "no addon is");
+                        HELD.with_borrow_mut(HashMap::clear);
                         let mut taken = TakenParts::new();
                         let data = take_block_data(&mut server.level(), *tank, &mut taken)
                             .expect("tank rides with its fluid");

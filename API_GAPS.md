@@ -326,6 +326,11 @@ API, and remove it once the API has it and the port uses it.
 
 ## Rendering
 
+- **A minecart's damage and hurt time on the client**: `minecart_damage` and `minecart_hurt_time` are marked "Side: server",
+  though vanilla syncs both to its clients (`DATA_ID_DAMAGE`, `DATA_ID_HURT`). A cart that was hit rocks, and the end of its
+  coupling rocks with it in Create; here the end tilts with the slope alone. Both reads answering on the client would do.
+  Create uses: `cart.getDamage()` and `cart.getHurtTime()`
+  ([`CouplingRenderer.java:129`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/minecart/CouplingRenderer.java#L129)). sunrise-org/sunrise#8663.
 - **A kept draw that ends at a distance**: `keep()` holds a block entity's draw until its state, data or light changes, so what depends
   on how far the player is can't be kept, and a block with an item in a filter slot is drawn anew each frame:
   `filterItemRenderDistance` (10 blocks) hides such items. 400 filtered funnels in view cost about 1.5 to 2.5 ms a frame more
@@ -333,6 +338,13 @@ API, and remove it once the API has it and the port uses it.
   sunrise-org/sunrise#8669.
   Create uses: `FilteringBehaviour.getRenderDistance` in
   [`FilteringRenderer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/blockEntity/behaviour/filtering/FilteringRenderer.java).
+- **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until the block's own
+  light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2 ms a frame). A curved track of 30
+  blocks lies far beyond its own block's light, so a lamp by its middle wouldn't show on it. The port has the server send the track again half a
+  second after a block near the curve gives or stops another light. To ask for: a kept draw under `level_light` that reads its
+  light again when it changes in a section it lies in, or a call that drops one kept draw. sunrise-org/sunrise#8694.
+  Create uses: `TrackVisual.collectLightSections` in
+  [`TrackVisual.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackVisual.java).
 - **Which block entity a drawing distance is asked for**: `BlockEntityViewDistanceEvent` names the block alone, not its
   state, place or data. Create's plain tracks have no block entity, but here they do, so to draw curves 192 blocks away
   (`TrackRenderer.getViewDistance`) every plain track within that is looked at each frame as well: about 1.5 ms of CPU

@@ -11,7 +11,7 @@ use crate::platform::{
     ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
 };
 use create_engine::Block;
-use create_engine::chase::{ExpChase, TankLevel};
+use create_engine::chase::{ExpChase, Segments, TankLevel};
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};
 use create_engine::hose::Piece;
 use create_engine::kinetics::Dir;
@@ -86,6 +86,9 @@ struct Valve {
     speed: f32,
 }
 
+/// Fluids, each with its tank's number.
+type Eased = Segments<(Fluid, usize)>;
+
 thread_local! {
     static VALVES: RefCell<HashMap<[i32; 3], Valve>> = RefCell::new(HashMap::new());
     /// Boilers' gauges (`BoilerData.gauge`) by the position their draw is given.
@@ -93,18 +96,76 @@ thread_local! {
     /// Tanks' levels by the position their draw is given: a carried tank's is its own, within its
     /// structure's.
     static LEVELS: RefCell<HashMap<[i32; 3], TankLevel>> = RefCell::new(HashMap::new());
+    /// The levels in basins, spouts and drains, likewise.
+    static SEGMENTS: RefCell<HashMap<[i32; 3], Eased>> = RefCell::new(HashMap::new());
+}
+
+/// The fluids the basin, spout or drain drawn at `pos` shows at animation time `now`, eased, with
+/// each one's part of its tank; the block of `tanks` tanks holds `held`.
+pub(crate) fn segments(
+    pos: [i32; 3],
+    tanks: usize,
+    held: &[(Fluid, f32)],
+    now: f64,
+) -> Vec<(Fluid, f32)> {
+    let held = numbered(held);
+    let shown = SEGMENTS.with_borrow_mut(|s| {
+        s.entry(pos)
+            .or_insert_with(|| Segments::new(tanks, &held, now))
+            .at(&held, now)
+    });
+    shown.into_iter().map(|((f, _), v)| (f, v)).collect()
+}
+
+/// Each fluid with how many of the same come before it: two of a basin's tanks may hold one fluid.
+fn numbered(held: &[(Fluid, f32)]) -> Vec<((Fluid, usize), f32)> {
+    let before = |i: usize| held[..i].iter().filter(|h| h.0 == held[i].0).count();
+    (0..held.len())
+        .map(|i| ((held[i].0, before(i)), held[i].1))
+        .collect()
+}
+
+/// Whether [`segments`] at `pos` still ease to `held`.
+pub(crate) fn segments_move(pos: [i32; 3], held: &[(Fluid, f32)]) -> bool {
+    SEGMENTS.with_borrow(|s| s.get(&pos).is_none_or(|s| s.moves(&numbered(held))))
+}
+
+/// Another block entity came to `pos`: its levels start at what it holds.
+pub(crate) fn forget_segments(pos: [i32; 3]) {
+    SEGMENTS.with_borrow_mut(|s| s.remove(&pos));
+}
+
+pub(crate) fn retain_segments(there: &dyn Fn([i32; 3]) -> bool) {
+    SEGMENTS.with_borrow_mut(|s| s.retain(|p, _| there(*p)));
+}
+
+/// The fluid of a block's only tank in its block entity data (`TANK`) and its part of it.
+pub(super) fn only_tank(nbt: &crate::platform::Compound) -> Option<(Fluid, f32)> {
+    let Some(Tag::IntArray(v)) = nbt.get(&super::TANK.into()) else {
+        return None;
+    };
+    let &[fluid, amount, capacity] = v.as_slice() else {
+        return None;
+    };
+    if amount <= 0 || capacity <= 0 {
+        return None;
+    }
+    let fluid = create_engine::tank::Codes::fluid(&super::fluid_keys(nbt, super::TANK), fluid)?;
+    Some((fluid, (amount as f32 / capacity as f32).min(1.0)))
 }
 
 /// The tanks and boilers drawn at `positions` (a structure's carried blocks) are no longer drawn.
 pub(crate) fn forget_drawn(positions: &[[i32; 3]]) {
     LEVELS.with_borrow_mut(|l| l.retain(|k, _| !positions.contains(k)));
     GAUGES.with_borrow_mut(|g| g.retain(|k, _| !positions.contains(k)));
+    SEGMENTS.with_borrow_mut(|s| s.retain(|k, _| !positions.contains(k)));
 }
 
 pub(super) fn reset() {
     VALVES.with_borrow_mut(HashMap::clear);
     GAUGES.with_borrow_mut(HashMap::clear);
     LEVELS.with_borrow_mut(HashMap::clear);
+    SEGMENTS.with_borrow_mut(HashMap::clear);
     super::engine::reset_client();
 }
 
@@ -143,9 +204,9 @@ pub fn animated(
                 .is_some_and(|v| v.pointer.moving() || v.prev != v.pointer.angle())
         }),
         Block::HosePulley => shown_hose(entity).is_some_and(|(_, v, _)| v != 0.0),
-        Block::ItemDrain => super::drawn::animated(entity),
+        Block::ItemDrain => super::drawn::animated(pos, entity),
         Block::SteamEngine => super::engine::animated(entity),
-        Block::Spout => super::spouted::animated(entity),
+        Block::Spout => super::spouted::animated(pos, entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
         Block::FluidTank => easing(pos),
         Block::GlassFluidPipe => super::flows::animated(entity),
@@ -310,8 +371,16 @@ impl FluidEntity {
             Block::SteamWhistle => draw_whistle(event, &info),
             Block::ItemDrain => super::drawn::draw(host, event),
             Block::SteamEngine => super::engine::draw(host, event, &info),
-            Block::Spout => super::spouted::draw(&mut *event.draw, event.entity.nbt()),
-            Block::HosePulley => draw_hose(event),
+            Block::Spout => super::spouted::draw(&mut *event.draw, event.pos, event.entity.nbt()),
+            Block::HosePulley => {
+                let hung = shown_hose(event.entity).map_or(0.0, |(offset, per_tick, at)| {
+                    offset + per_tick * hose_ticks(&*event.draw, per_tick, at)
+                });
+                if event.riding.is_none() {
+                    crate::glue::scrolled::draw_coil(host, event, hung);
+                }
+                draw_hose(event);
+            }
             Block::FluidValve => {
                 super::rims::draw(event);
                 draw_pointer(event, &info);
@@ -441,17 +510,22 @@ fn draw_hose(event: &mut crate::glue::Submit<'_>) {
     }
 }
 
+/// How long the hose has moved on since it was told at `at`.
+fn hose_ticks(draw: &dyn crate::platform::BlockEntityDrawContext, per_tick: f32, at: i64) -> f32 {
+    if per_tick == 0.0 {
+        0.0
+    } else {
+        (draw.game_time() - at) as f32 + draw.partial()
+    }
+}
+
 fn draw_hose_at(
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
     offset: f32,
     per_tick: f32,
     at: i64,
 ) {
-    let ticks = if per_tick == 0.0 {
-        0.0
-    } else {
-        (draw.game_time() - at) as f32 + draw.partial()
-    };
+    let ticks = hose_ticks(&*draw, per_tick, at);
     for piece in create_engine::hose::moving_pieces(offset, per_tick, ticks) {
         let (name, down) = match piece {
             Piece::Magnet(d) => ("part_hose_magnet", d),
@@ -780,5 +854,31 @@ mod tests {
         assert!(easing(at));
         tank_level(at, (1, 1), 0, 0.25, 220.0);
         assert!(!easing(at));
+    }
+
+    #[test]
+    fn a_block_s_levels_are_forgotten_with_it() {
+        let water = create_engine::tank::Fluid::Water;
+        let (one, other) = ([7, 1 << 20, 0], [8, 1 << 20, 0]);
+        let shown = |at| segments(at, 1, &[], 100.0);
+        let fill = || {
+            for at in [one, other] {
+                forget_segments(at);
+                segments(at, 1, &[(water, 1.0)], 100.0);
+                assert_eq!(shown(at), [(water, 1.0)], "drains from where it was");
+            }
+        };
+        let gone: [fn([i32; 3]); 3] = [
+            |at| forget_drawn(&[at]),
+            crate::glue::forget_drawn,
+            |at| crate::glue::retain_drawn(&|p| p != at),
+        ];
+        for forget in gone {
+            fill();
+            forget(one);
+            assert_eq!(shown(one), []);
+            assert_eq!(shown(other), [(water, 1.0)]);
+        }
+        forget_segments(other);
     }
 }

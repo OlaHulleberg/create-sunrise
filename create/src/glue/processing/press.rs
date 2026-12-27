@@ -179,7 +179,7 @@ fn press_in_world(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
             continue;
         };
         let results = named(lv, made);
-        crumbs.push(items::base(&name).to_owned());
+        crumbs.push(super::basin::shown_name(&*lv.host, &d.stack));
         crate::glue::advancements::pressed(lv, at, results.first().map(|(i, n)| (&**i, *n)));
         if whole {
             let mut out = results.into_iter();
@@ -266,7 +266,8 @@ pub(crate) fn depot_turn(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             });
         }
         Step::Process => {
-            tell_pressed(lv, above, press::Mode::Belt, vec![item.clone()]);
+            let pressed = super::basin::shown_name(&*lv.host, &stack);
+            tell_pressed(lv, above, press::Mode::Belt, vec![pressed]);
             held = match &sequenced {
                 _ if count > 1 && config::rules().bulk_pressing => {
                     held.fan.clear();
@@ -343,7 +344,7 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
                         .unwrap_or_default()
                         .iter()
                         .flatten()
-                        .map(|s| stacks::id(&*lv.host, s))
+                        .map(|s| super::basin::shown_name(&*lv.host, s))
                         .collect();
                     tell_pressed(lv, at, Mode::Basin, left);
                 }
@@ -556,7 +557,7 @@ pub fn press_on_belt(
         o.locked = true;
         o.angle = random_angle(lv, at);
     }
-    let pressed = create_engine::arm::item_id(&item.item).to_owned();
+    let pressed = super::basin::shown(&item.item).into_owned();
     tell_pressed(lv, above, Mode::Belt, vec![pressed]);
     crate::glue::advancements::pressed(lv, above, outputs.first().map(|o| (&*o.item, o.count)));
     let left = item.left_after_one().filter(|_| !bulk);
