@@ -1847,6 +1847,7 @@ fn perform(
             && let Some(link) = link_of(lv, p)
         {
             waves(lv, link);
+            crate::glue::display::bulb::pulse(lv, link);
         }
         let boxed = packages::perform_requests(lv, dim, p, &mut queue);
         let net =

@@ -112,18 +112,33 @@ fn a_wrench_known_by_its_tag_toggles_a_link() {
     );
 }
 
+const WRENCH: &str = "create:wrench";
+/// In reach of the player, who stands at the origin.
+const NEAR: [i32; 3] = [1, 1, 1];
+
+/// The player, with `held` in hand, picks `picked` for the block at `pos`.
+fn ask(s: &mut TestServer, held: &str, pos: [i32; 3], picked: &str) {
+    let stack = s.stack(held, 1);
+    s.act(PLAYER, Some(&stack));
+    let mut data: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+    data.extend(picked.bytes());
+    let player = crate::glue::player_of(&*s, PLAYER).unwrap();
+    let channel = super::wrench_wheel::CHANNEL;
+    assert!(super::Items.client_message(s, player, channel, &data));
+}
+
+fn has(s: &mut TestServer, pos: [i32; 3], state: &str) -> bool {
+    let want = s.state(state);
+    s.level().block_state(pos) == Some(want)
+}
+
 /// `RadialWrenchMenuSubmitPacket`, and what Create takes from it that a wheel doesn't offer.
 #[test]
 fn the_rotation_wheel_turns_only_what_it_offers() {
     const OUT: &str = "create:mechanical_piston[axis_along_first=true,facing=up,state=extended]";
+    /// As the game's own piston stands while it is out.
+    const EXTENDED: &str = "create:shaft[axis=y,extended=true,waterlogged=false]";
     const DRY: &str = LYING;
-    const WRENCH: &str = "create:wrench";
-    /// In reach of the player, who stands at the origin.
-    const NEAR: [i32; 3] = [1, 1, 1];
-    let stands = |s: &mut TestServer, pos: [i32; 3], state: &str| {
-        let want = s.state(state);
-        s.level().block_state(pos) == Some(want)
-    };
     let mut states = vec![
         (DRY, 0),
         (STANDING, 1),
@@ -136,20 +151,14 @@ fn the_rotation_wheel_turns_only_what_it_offers() {
     let pistons = ["up", "down", "north", "east", "south", "west"]
         .map(|f| &*format!("{PISTON}{f},state=extended]").leak());
     states.extend(pistons.into_iter().zip(0..));
+    let extended = ["x", "z"]
+        .map(|a| &*format!("create:shaft[axis={a},extended=true,waterlogged=false]").leak());
+    states.extend([EXTENDED].into_iter().chain(extended).zip(6..));
     run(
         "glue::items::wrench_tests::the_rotation_wheel_turns_only_what_it_offers",
         states.leak(),
         &[WRENCH, "minecraft:stick"],
         move |s| {
-            let ask = |s: &mut TestServer, held: &str, pos: [i32; 3], picked: &str| {
-                let stack = s.stack(held, 1);
-                s.act(PLAYER, Some(&stack));
-                let mut data: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
-                data.extend(picked.bytes());
-                let player = crate::glue::player_of(&*s, PLAYER).unwrap();
-                let channel = super::wrench_wheel::CHANNEL;
-                assert!(super::Items.client_message(s, player, channel, &data));
-            };
             place(s, NEAR, DRY);
             let far = [NEAR[0], NEAR[1] + 20, NEAR[2]];
             place(s, far, DRY);
@@ -162,19 +171,164 @@ fn the_rotation_wheel_turns_only_what_it_offers() {
                 (WRENCH, NEAR, "create:shaft axis"),
             ] {
                 ask(s, held, pos, picked);
-                assert!(stands(s, pos, DRY), "{held} {pos:?} {picked}");
+                assert!(has(s, pos, DRY), "{held} {pos:?} {picked}");
             }
             s.set_game_mode(PLAYER, GameMode::Adventure);
             ask(s, WRENCH, NEAR, "create:shaft axis y");
-            assert!(stands(s, NEAR, DRY));
+            assert!(has(s, NEAR, DRY));
             s.set_game_mode(PLAYER, GameMode::Survival);
             ask(s, WRENCH, NEAR, "create:shaft axis y");
-            assert!(stands(s, NEAR, STANDING));
+            assert!(has(s, NEAR, STANDING));
 
-            clear(s, NEAR);
-            place(s, NEAR, OUT);
-            ask(s, WRENCH, NEAR, "create:mechanical_piston facing north");
-            assert!(stands(s, NEAR, OUT));
+            // Where another mod keeps the player from it, or what it hangs on is not there.
+            let writes = s.writes.len();
+            s.refuse.insert(NEAR);
+            ask(s, WRENCH, NEAR, "create:shaft axis z");
+            assert_eq!(s.writes.len(), writes);
+            assert!(has(s, NEAR, STANDING));
+            s.refuse.clear();
+            let falls = s.state("create:shaft[axis=z,waterlogged=false]");
+            let air = s.state("minecraft:air");
+            s.fitted.push((falls, air));
+            ask(s, WRENCH, NEAR, "create:shaft axis z");
+            assert!(has(s, NEAR, STANDING));
+
+            // A piston that is out: Create's, and one that says so as the game's does.
+            for (out, picked) in [
+                (OUT, "create:mechanical_piston facing north"),
+                (EXTENDED, "create:shaft axis z"),
+            ] {
+                clear(s, NEAR);
+                place(s, NEAR, out);
+                ask(s, WRENCH, NEAR, picked);
+                assert!(has(s, NEAR, out), "{out}");
+            }
+        },
+    );
+}
+
+/// What Create's wheel tears apart: a structure from what holds it, a cog too near a large one,
+/// a block from what it hangs on.
+#[test]
+fn the_rotation_wheel_turns_nothing_in_use() {
+    use crate::glue::world::with_world;
+    use create_engine::bearing::Turn;
+    use create_engine::world::{BearingKind, Windmill};
+    const SIDES: [&str; 6] = ["up", "down", "north", "east", "south", "west"];
+    let facing = |block: &str, more: &str| {
+        SIDES.map(|f| &*format!("create:{block}[facing={f}{more}]").leak())
+    };
+    let bearings = facing("mechanical_bearing", "");
+    let poles = facing("piston_extension_pole", "");
+    let heads = facing("mechanical_piston_head", ",type=normal");
+    let cogs = ["x", "y", "z"].map(|a| &*format!("create:cogwheel[axis={a}]").leak());
+    let large = ["x", "y", "z"].map(|a| &*format!("create:large_cogwheel[axis={a}]").leak());
+    let mut states: Vec<(&str, u16)> = Vec::new();
+    for sides in [bearings, poles, heads] {
+        states.extend(sides.into_iter().zip(0..));
+    }
+    for axes in [cogs, large] {
+        states.extend(axes.into_iter().zip(0..));
+    }
+    run(
+        "glue::items::wrench_tests::the_rotation_wheel_turns_nothing_in_use",
+        states.leak(),
+        &[WRENCH],
+        move |s| {
+            let beside = [NEAR[0] + 1, NEAR[1], NEAR[2]];
+            let above = [NEAR[0], NEAR[1] + 1, NEAR[2]];
+            let asks = |s: &mut TestServer, from: &str, picked: &str, to: &str, why: &str| {
+                ask(s, WRENCH, NEAR, picked);
+                assert!(has(s, NEAR, from), "{why}");
+                match why {
+                    "it holds a structure" => {
+                        with_world(|w| w.dims[0].windmills.remove(&NEAR));
+                    }
+                    "it is on a rod" => clear(s, above),
+                    "a large cog is beside it" => clear(s, beside),
+                    _ => s.falls.clear(),
+                }
+                ask(s, WRENCH, NEAR, picked);
+                assert!(has(s, NEAR, to), "not once: {why}");
+                clear(s, NEAR);
+            };
+
+            place(s, NEAR, bearings[0]);
+            let running = Windmill {
+                blocks: Vec::new(),
+                sails: 0,
+                clockwise: true,
+                kind: BearingKind::Mechanical,
+                turn: Turn::default(),
+                stalled: false,
+                extras: Default::default(),
+                hinge: None,
+            };
+            with_world(|w| w.dims[0].windmills.insert(NEAR, running));
+            let picked = "create:mechanical_bearing facing north";
+            asks(s, bearings[0], picked, bearings[2], "it holds a structure");
+
+            place(s, NEAR, poles[0]);
+            place(s, above, heads[0]);
+            let picked = "create:piston_extension_pole facing north";
+            asks(s, poles[0], picked, poles[2], "it is on a rod");
+
+            place(s, NEAR, cogs[0]);
+            place(s, beside, large[2]);
+            let picked = "create:cogwheel axis y";
+            asks(s, cogs[0], picked, cogs[1], "a large cog is beside it");
+
+            place(s, NEAR, cogs[0]);
+            s.falls.push(s.state(cogs[1]));
+            asks(s, cogs[0], picked, cogs[1], "it would fall");
+        },
+    );
+}
+
+/// `canAttackBlock` of `PotatoCannonItem` and `WorldshaperItem`.
+#[test]
+fn the_cannon_and_the_worldshaper_mine_nothing() {
+    use crate::glue::deployer_clicks::FAKE;
+    use crate::platform::{HostSide, prelude::PlayerInteractionBackendMut as _};
+    run(
+        "glue::items::wrench_tests::the_cannon_and_the_worldshaper_mine_nothing",
+        &[(LYING, 0), (STANDING, 1)],
+        &[
+            "create:potato_cannon",
+            "create:handheld_worldshaper",
+            "minecraft:stick",
+        ],
+        |s| {
+            place(s, POS, LYING);
+            let mined = crate::glue::states::id(s.state(LYING)).unwrap();
+            for (who, held, mines) in [
+                (PLAYER, "create:potato_cannon", false),
+                (PLAYER, "create:handheld_worldshaper", false),
+                (PLAYER, "minecraft:stick", true),
+                // `DeployerHandler.tryHarvestBlock` doesn't ask.
+                (FAKE, "create:potato_cannon", true),
+            ] {
+                let stack = s.stack(held, 1);
+                s.act(who, Some(&stack));
+                let player = crate::glue::player_of(&*s, who).unwrap();
+                assert_eq!(s.player_break_canceled(player, POS), Some(!mines), "{held}");
+                for mode in [GameMode::Survival, GameMode::Creative] {
+                    s.set_game_mode(who, mode);
+                    let (mut speed, mut cancelled) = (1.0, false);
+                    let id = player.entity().id();
+                    let side = HostSide::Server(s);
+                    crate::platform::dispatch_player_break_speed(
+                        side,
+                        id,
+                        POS,
+                        mined,
+                        1.0,
+                        &mut speed,
+                        &mut cancelled,
+                    );
+                    assert_eq!(cancelled, !mines, "{held} {mode:?}");
+                }
+            }
         },
     );
 }

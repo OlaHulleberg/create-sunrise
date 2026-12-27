@@ -759,7 +759,31 @@ impl Hooks for Create {
     }
 
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
+        let nothing = (host.players().acting_player())
+            .is_some_and(|p| glue::items::gadgets::mines_nothing(&*host, p));
+        if nothing {
+            return Flow::Cancel;
+        }
         until_cancel(|s| s.break_block(host, event))
+    }
+
+    /// Nor does it crack for who can't break it.
+    fn player_break_speed(
+        &self,
+        host: HostSide,
+        event: &mut crate::platform::PlayerBreakSpeedEvent,
+    ) -> Flow {
+        let host: &dyn crate::platform::Host = match &host {
+            HostSide::Server(host) => &**host,
+            HostSide::Client(host) => &**host,
+        };
+        let player = host
+            .entity(event.player)
+            .and_then(|e| host.living(e)?.player(host));
+        match player {
+            Some(player) if glue::items::gadgets::mines_nothing(host, player) => Flow::Cancel,
+            _ => Flow::Continue,
+        }
     }
 
     fn block_drops(

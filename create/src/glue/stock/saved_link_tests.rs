@@ -953,6 +953,39 @@ fn a_packager_follows_the_links_beside_it() {
     });
 }
 
+/// `flashLink`: the block entity's data tells the clients, whose drawing of a link stands until
+/// that changes.
+#[test]
+fn a_request_makes_the_link_flash() {
+    in_world("a_request_makes_the_link_flash", |s| {
+        let packager = [POS[0], POS[1] - 1, POS[2]];
+        s.place(packager, LINKED);
+        s.place(POS, LINK);
+        s.set_entity_kind(POS, kind().unwrap());
+        s.entity_data.insert(POS, Compound::new());
+        s.game_time = 77;
+        let request = create_engine::stock::Request {
+            item: Key::of(&s.stack("minecraft:coal", 1)),
+            count: 1,
+            address: String::new(),
+            link_index: 0,
+            final_link: Default::default(),
+            counter: Default::default(),
+            order_id: 1,
+            context: None,
+        };
+        let pulse = |s: &mut TestServer| {
+            let lv = s.level();
+            let entity = lv.host.block_entity(lv.level, POS)?;
+            entity.data(&*lv.host)?.get(&"Pulse".into()).cloned()
+        };
+        perform(&mut s.level(), 0, vec![(packager, [].into())]);
+        assert_eq!(pulse(s), None);
+        perform(&mut s.level(), 0, vec![(packager, [request].into())]);
+        assert_eq!(pulse(s), Some(Tag::Long(77)));
+    });
+}
+
 /// `/clone` over it or a structure's landing on it: what a ticker saved is not the next block's.
 #[test]
 fn a_ticker_landed_on_leaves_nothing_it_saved() {

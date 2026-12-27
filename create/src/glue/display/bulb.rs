@@ -4,8 +4,8 @@
 //! model (`DISPLAY_LINK_GLOW`, read by `models`) added over it in a fading grey: world quads of
 //! the glue's additive pipeline (`pipelines`), placed as the block entity's pose would place
 //! them, as a block entity's own drawing has no additive layer. The server puts the tick of each pulse in
-//! the link's block entity data (`Pulse`). A stock link flashes the same way each time it is told to
-//! show a request ([`flash`], `PackagerLinkBlockEntity.playEffect`).
+//! the link's block entity data (`Pulse`), and in a stock link's at each request
+//! (`PackagerLinkBlockEntity.playEffect`).
 
 use super::super::pipelines::{Pose, Textured};
 use super::super::server::ServerLevel;
@@ -25,8 +25,6 @@ const FULL_BRIGHT: u32 = 0x00F0_00F0;
 thread_local! {
     /// Each link's pulse a client has drawn to its end, by position.
     static DONE: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
-    /// The stock links flashing now, by the tick their request came.
-    static FLASHED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
     /// The links flashing now: their pulse's tick and the pose their bulb is drawn in.
     static GLOWING: RefCell<HashMap<[i32; 3], (i64, Pose)>> = RefCell::new(HashMap::new());
 }
@@ -34,7 +32,6 @@ thread_local! {
 pub(super) fn forget() {
     DONE.with_borrow_mut(HashMap::clear);
     GLOWING.with_borrow_mut(HashMap::clear);
-    FLASHED.with_borrow_mut(HashMap::clear);
 }
 
 /// `getGlow`: 2 at the pulse, halved each tick.
@@ -81,7 +78,7 @@ pub(super) fn submit_custom_geometry(
 }
 
 /// The link at `pos` sent its data now.
-pub(super) fn pulse(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+pub(in crate::glue) fn pulse(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let now = lv.game_time();
     if let Some(entity) = lv.host.block_entity(lv.level, pos) {
         let data = Compound::from([(PULSE.into(), Tag::Long(now))]);
@@ -94,19 +91,6 @@ fn pulse_of(nbt: &Compound) -> Option<i64> {
         Some(Tag::Long(t)) => Some(*t),
         _ => None,
     }
-}
-
-/// The stock link at `pos` was told of a request now (`pulse`).
-pub(in crate::glue) fn flash(host: &dyn ClientHost, pos: [i32; 3]) {
-    let level = host.level(host.dimension());
-    if let Some(now) = level.and_then(|l| l.game_time(host)) {
-        FLASHED.with_borrow_mut(|f| f.insert(pos, now));
-    }
-}
-
-/// Whether the stock link at `pos` still flashes.
-pub(super) fn flashes(pos: [i32; 3]) -> bool {
-    FLASHED.with_borrow(|f| f.contains_key(&pos))
 }
 
 /// Whether the link at `pos` still flashes.
@@ -133,23 +117,14 @@ impl BlockEntityPart for BulbDraw {
         if !stock && event.state.block() != states::key(Block::DisplayLink) {
             return;
         }
-        let t0 = if stock {
-            FLASHED.with_borrow(|f| f.get(&event.pos).copied())
-        } else {
-            pulse_of(event.entity.nbt())
-        };
-        let Some(t0) = t0 else {
+        let Some(t0) = pulse_of(event.entity.nbt()) else {
             return;
         };
         let draw = &mut *event.draw;
         let since = (draw.game_time() - t0) as f32 + draw.partial();
         let glow = glow_at(since);
         if glow < 0.125 {
-            if stock {
-                FLASHED.with_borrow_mut(|f| f.remove(&event.pos));
-            } else {
-                DONE.with_borrow_mut(|d| d.insert(event.pos, t0));
-            }
+            DONE.with_borrow_mut(|d| d.insert(event.pos, t0));
             return;
         }
         let info = super::super::client_state(host, event.state).map(|(_, info)| info);

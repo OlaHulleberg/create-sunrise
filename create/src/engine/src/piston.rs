@@ -27,6 +27,24 @@ pub enum PoleCell {
     Other,
 }
 
+/// Whether the pole at `pos` is on the rod of a piston that is out: its line ends in a head.
+pub fn on_a_rod(pos: [i32; 3], cell: impl Fn([i32; 3]) -> PoleCell) -> bool {
+    let PoleCell::Pole(axis) = cell(pos) else {
+        return false;
+    };
+    Dir::ALL.into_iter().filter(|d| d.axis() == axis).any(|d| {
+        let mut at = pos;
+        loop {
+            at = crate::pos::saturating_add(at, d.offset());
+            match cell(at) {
+                PoleCell::Pole(a) | PoleCell::EncasedPole { axis: a, .. } if a == axis => {}
+                PoleCell::Head(facing) => return facing == d,
+                _ => return false,
+            }
+        }
+    })
+}
+
 impl PoleCell {
     /// Whether this cell carries a piston extension pole behind a piston along `axis`: either a
     /// stock pole or an occupied, aligned encased pole.
@@ -547,6 +565,32 @@ pub fn movement(speed: f32, facing: Dir, offset: f32, range: i32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pole_is_on_a_rod_whose_line_ends_in_a_head() {
+        use PoleCell::*;
+        let sleeve = |empty| EncasedPole {
+            axis: Axis::X,
+            empty,
+        };
+        for (line, on) in [
+            // From the pole asked about, eastward.
+            (&[Pole(Axis::X), Pole(Axis::X), Head(Dir::East)][..], true),
+            (&[Pole(Axis::X), sleeve(false), Head(Dir::East)], true),
+            (&[Pole(Axis::X), Head(Dir::West)], false),
+            (&[Pole(Axis::X), Pole(Axis::Y), Head(Dir::East)], false),
+            (&[Pole(Axis::X), Other, Head(Dir::East)], false),
+            (&[Pole(Axis::X), Piston(Dir::East)], false),
+            (&[Pole(Axis::Y), Head(Dir::East)], false),
+            (&[Head(Dir::East)], false),
+        ] {
+            let cell = |[x, y, z]: [i32; 3]| match usize::try_from(x) {
+                Ok(x) if (y, z) == (0, 0) => line.get(x).copied().unwrap_or(Other),
+                _ => Other,
+            };
+            assert_eq!(on_a_rod([0; 3], cell), on, "{line:?}");
+        }
+    }
 
     #[test]
     fn a_structure_stops_only_at_what_has_a_collision_shape_and_stays() {

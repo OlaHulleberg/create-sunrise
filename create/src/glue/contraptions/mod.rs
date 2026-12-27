@@ -937,6 +937,12 @@ pub(super) fn anchor_facing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> 
     hinge::facing_at(lv.dim, pos).or_else(|| create_info(lv.block(pos)).and_then(|(_, i)| i.facing))
 }
 
+/// Whether the block at `pos` holds a structure, or is a pole of a piston that is out.
+pub(crate) fn holds(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    with_world(|w| w.dims[lv.dim].holds(pos)) == Some(true)
+        || create_engine::piston::on_a_rod(pos, |p| poles::pole_cell(lv, p))
+}
+
 fn center(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }

@@ -519,7 +519,9 @@ impl Subsystem for Items {
 
     /// `SymmetryHandler.onBlockDestroyed`.
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
-        let _ = symmetry::broken(host, event);
+        if !wrench::turning() {
+            let _ = symmetry::broken(host, event);
+        }
         Flow::Continue
     }
 
@@ -531,7 +533,7 @@ impl Subsystem for Items {
         event: &mut crate::platform::ClientMiningPredictEvent,
     ) -> Flow {
         sword::client_mining(host, event);
-        Flow::Continue
+        gadgets::client_mining(host, event)
     }
 
     fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut LeftClickBlockEvent) -> Flow {
@@ -677,7 +679,7 @@ impl Subsystem for Items {
         worldshaper::tick(&*host);
         worldshaper_screen::tick(host);
         filter_screen::tick(host);
-        gadgets::tick();
+        gadgets::tick(host);
         spinning::tick();
         sandpaper::tick(host);
         wrench_wheel::tick(host);

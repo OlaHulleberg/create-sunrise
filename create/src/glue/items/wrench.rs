@@ -351,6 +351,7 @@ fn pickup(host: &dyn crate::platform::Host, state: crate::platform::BlockState) 
 
 thread_local! {
     static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TURNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether `break_block` is told of a wrench's question ([`refused`]): Create's blocks, which hear
@@ -371,6 +372,24 @@ pub(crate) fn refused(
     let canceled = player.break_canceled(&mut *lv.host, pos);
     ASKING.set(false);
     canceled == Some(true)
+}
+
+/// [`refused`] for a turn: the block stays, so neither a wand of symmetry nor an extendo grip
+/// hears a break ([`turning`]).
+pub(crate) fn turn_refused(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    pos: [i32; 3],
+) -> bool {
+    TURNING.set(true);
+    let refused = refused(lv, player, pos);
+    TURNING.set(false);
+    refused
+}
+
+/// Whether `break_block` is told of a turn's question.
+pub(crate) fn turning() -> bool {
+    TURNING.get()
 }
 
 /// `onSneakWrenched` and `onItemUseOnOther`: `Block.getDrops` with the wrench, back into the

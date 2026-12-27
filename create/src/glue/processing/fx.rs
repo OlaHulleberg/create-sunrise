@@ -762,7 +762,6 @@ fn waves(host: &mut dyn ClientHost, pos: [i32; 3]) {
     match found {
         Some((Block::StockLink, info)) => {
             sound(host, pos, "create:stock_link", 0.75, 1.25);
-            crate::glue::display::bulb::flash(host, pos);
             let face = info.face.unwrap_or(create_engine::steam::Face::Floor);
             let facing = info.facing.unwrap_or(Dir::South);
             let (at, down) = create_engine::stock::link_waves(pos, face, facing);

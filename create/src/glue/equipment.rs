@@ -731,7 +731,7 @@ impl Subsystem for Equipment {
 
     /// A player breaks a block (`BreakEvent`): a grip wears.
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
-        if event.cancelled {
+        if event.cancelled || super::items::wrench::turning() {
             return Flow::Continue;
         }
         let Some(player) = host.players().acting_player() else {

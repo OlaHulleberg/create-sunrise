@@ -9,14 +9,15 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::pipelines;
 use crate::glue::processing::fx;
 use crate::platform::{
-    ArmPose, ClientHost, Flow, GetArmPoseEvent, Hand, HandDrawContext, InteractionKey,
+    ArmPose, ClientHost, Flow, GetArmPoseEvent, Hand, HandDrawContext, Host, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ItemDisplayContext, ItemKey, ItemStack, MainHand,
     ParticleKey, ParticleOptions, PipelineQuad, PlayerRef, Registrar, RenderHandEvent, ServerHost,
     SubmitCustomGeometryEvent,
 };
+use create_engine::Block;
 use create_engine::gadget::{Beam, Gadget, Held, Recoil, Step};
 use create_engine::track_preview::{Line, cuboid};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 /// Server to client: a shot (`ShootGadgetPacket`).
@@ -32,6 +33,8 @@ static SPARKS: OnceLock<[ParticleKey; 2]> = OnceLock::new();
 thread_local! {
     static RECOIL: RefCell<[Recoil; 2]> = RefCell::default();
     static BEAMS: RefCell<Vec<Beam>> = const { RefCell::new(Vec::new()) };
+    /// The worldshaper clicked a block and the server isn't told by the game.
+    static CLICKED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -47,6 +50,45 @@ fn gadget(stack: &ItemStack) -> Option<Gadget> {
         i if i == shaper => Some(Gadget::Worldshaper),
         _ => None,
     }
+}
+
+/// `canAttackBlock`, which both answer with false: who holds one in the main hand breaks no block.
+/// A deployer does (`DeployerHandler.tryHarvestBlock` doesn't ask).
+pub(crate) fn mines_nothing(host: &dyn Host, player: PlayerRef) -> bool {
+    player.uuid() != create_engine::deployer::FAKE_UUID
+        && super::held(host, player, Hand::Main).is_some_and(|s| gadget(&s).is_some())
+}
+
+/// A block they would break at once: this client would show it gone until the server refused. The
+/// server is told of no such click, so the worldshaper's goes by its message; the blocks that
+/// answer the click themselves still hear it.
+pub(super) fn client_mining(
+    host: &dyn ClientHost,
+    event: &crate::platform::ClientMiningPredictEvent,
+) -> Flow {
+    let prediction = &event.prediction;
+    let Some(player) = host.local_player().filter(|p| mines_nothing(host, *p)) else {
+        return Flow::Continue;
+    };
+    if prediction.progress < 1.0
+        || super::attacks(host, player) && answers_clicks(host, prediction.pos)
+    {
+        return Flow::Continue;
+    }
+    CLICKED.set(super::is(
+        super::held(host, player, Hand::Main).as_ref(),
+        super::Item::Worldshaper,
+    ));
+    Flow::Cancel
+}
+
+/// Whether the block at `pos` has an `attack` in Create.
+fn answers_clicks(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
+    host.level(host.dimension())
+        .and_then(|l| crate::glue::client_state(host, l.block_state(host, pos)?))
+        .is_some_and(|(b, _)| {
+            matches!(b, Block::Placard | Block::Clipboard) || create_engine::dye::is_toolbox(b)
+        })
 }
 
 /// `ShootableGadgetItemMethods.sendPackets`: the shot, to its shooter and, with a beam from its
@@ -164,7 +206,10 @@ pub(super) fn progress(gadget: Gadget, right: bool, partial: f32) -> f32 {
     RECOIL.with_borrow(|r| r[gadget as usize].progress(right, partial))
 }
 
-pub(super) fn tick() {
+pub(super) fn tick(host: &mut dyn ClientHost) {
+    if CLICKED.take() {
+        net::send_to_server(host, super::LEFT_CLICK, &[]);
+    }
     RECOIL.with_borrow_mut(|r| r.iter_mut().for_each(Recoil::tick));
     BEAMS.with_borrow_mut(|b| b.retain_mut(Beam::tick));
 }
@@ -172,6 +217,7 @@ pub(super) fn tick() {
 pub(super) fn reset() {
     RECOIL.take();
     BEAMS.take();
+    CLICKED.take();
 }
 
 /// The beams, as catnip's `LineOutline` draws them.

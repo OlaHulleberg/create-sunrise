@@ -97,8 +97,8 @@ impl Subsystem for Display {
         ADDON_CHANGED.with_borrow_mut(HashSet::clear);
     }
 
-    /// Drawn every frame: a display board's flaps turning (`client`), a display link's tube while
-    /// it flashes (`bulb`), and nixie tubes as Create's renderer does: one on a train signal shows
+    /// Drawn every frame: a display board's flaps turning (`client`), a display or stock link's tube
+    /// while it flashes (`bulb`), and nixie tubes as Create's renderer does: one on a train signal shows
     /// its lights (and an invalid one's blink) as the signal changes (`NixieTubeBlockEntity.tick`
     /// looks at it each tick).
     fn animated(
@@ -109,8 +109,8 @@ impl Subsystem for Display {
     ) -> bool {
         display::is_nixie(block)
             || (block == Block::DisplayBoard && client::animated(pos, entity))
-            || (block == Block::DisplayLink && bulb::animated(pos, entity))
-            || (block == Block::StockLink && bulb::flashes(pos))
+            || (matches!(block, Block::DisplayLink | Block::StockLink)
+                && bulb::animated(pos, entity))
     }
 
     fn right_click_block(

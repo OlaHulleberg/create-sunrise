@@ -14,9 +14,9 @@ use super::subsystem::Subsystem;
 use crate::platform::{
     CameraType, ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderStateModifier,
     EntitySizeEvent, Flow, GuiLayerPlacement, GuiLayerRegistrar, Host, HostSide, HudMode,
-    Identifier, ItemDisplayContext, ItemKey, ItemStack, LayerTarget, LivingChangeTargetEvent,
-    LivingVisibilityEvent, PlayerModel, PlayerTickPostEvent, Pose, Registrar, RegistrationContext,
-    RenderPlayerPreEvent, RenderStateModifiers, ServerHost, Tag,
+    Identifier, ItemDisplayContext, ItemKey, ItemStack, LayerTarget, LevelRef,
+    LivingChangeTargetEvent, LivingVisibilityEvent, PlayerModel, PlayerTickPostEvent, Pose,
+    Registrar, RegistrationContext, RenderPlayerPreEvent, RenderStateModifiers, ServerHost, Tag,
 };
 use create_engine::cardboard::{self as rules, Boxes, Lost};
 use create_engine::chase::ExpChase;
@@ -48,8 +48,8 @@ pub(super) static PIECES: OnceLock<[ItemKey; 4]> = OnceLock::new();
 thread_local! {
     /// The players hiding, by uuid.
     static HIDING: RefCell<HashSet<u128>> = RefCell::new(HashSet::new());
-    /// The mobs whose revenge goal still runs for someone they lost.
-    static LOST: RefCell<HashMap<u32, Lost>> = RefCell::new(HashMap::new());
+    /// The mobs whose revenge goal still runs for someone they lost, and the level they are in.
+    static LOST: RefCell<HashMap<u32, (LevelRef, Lost)>> = RefCell::new(HashMap::new());
     /// The other players this client last drew in the whole set, and their scale: it reads those
     /// of no player but its own.
     static DRAWN_IN_IT: RefCell<HashMap<u32, f32>> = RefCell::new(HashMap::new());
@@ -139,11 +139,11 @@ pub(crate) fn entity_ticked(host: &mut dyn ServerHost, id: u32) {
         .find(|&e| hides(host, e));
     let calmed = calm(host, entity, lost.is_some());
     if let Some(who) = lost {
-        if avenging {
+        if let Some(level) = entity.level(host).filter(|_| avenging) {
             let who = who.id();
             LOST.with_borrow_mut(|l| {
-                let calmed = calmed || l.get(&id).is_some_and(|l| l.who == who && l.calmed);
-                l.insert(id, Lost { who, calmed });
+                let calmed = calmed || (l.get(&id)).is_some_and(|(_, l)| l.who == who && l.calmed);
+                l.insert(id, (level, Lost { who, calmed }));
             });
         }
         if mob.target(host).is_some_and(|t| t.entity() == who) {
@@ -179,7 +179,7 @@ fn calm(host: &mut dyn ServerHost, entity: EntityRef, lost: bool) -> bool {
 /// A mob asks for a target: not one it lost.
 pub(crate) fn change_target(host: &dyn Host, event: &mut LivingChangeTargetEvent<'_>) -> Flow {
     let mob = event.mob.entity();
-    let Some(lost) = LOST.with_borrow(|l| l.get(&mob.id()).copied()) else {
+    let Some((_, lost)) = LOST.with_borrow(|l| l.get(&mob.id()).copied()) else {
         return Flow::Continue;
     };
     let Some(target) = event.new_target.map(|t| t.entity()) else {
@@ -316,6 +316,15 @@ impl Subsystem for Cardboard {
         let _ = PIECES.set(rules::PIECES.map(|piece| r.item_key(piece)));
     }
 
+    /// Lets go of the mobs of this level that are gone, or whom they lost is.
+    fn level_tick(&self, lv: &mut super::server::ServerLevel<'_>) {
+        LOST.with_borrow_mut(|l| {
+            l.retain(|&mob, (level, lost)| {
+                *level != lv.level || [mob, lost.who].iter().all(|&e| lv.host.entity(e).is_some())
+            });
+        });
+    }
+
     fn world_closed(&self) {
         HIDING.with_borrow_mut(HashSet::clear);
         LOST.with_borrow_mut(HashMap::clear);
@@ -372,12 +381,263 @@ impl Subsystem for Cardboard {
         _level: &mut dyn crate::platform::HitHost,
         event: &mut crate::platform::LivingIncomingDamageEvent<'_>,
     ) -> Flow {
-        let (hurt, by) = (event.entity as u32, event.source.causing);
-        LOST.with_borrow_mut(|l| {
-            if l.get(&hurt).is_some_and(|l| l.who as i32 == by) {
-                l.remove(&hurt);
+        hurt(event.entity as u32, event.source.causing as u32);
+        Flow::Continue
+    }
+}
+
+fn hurt(mob: u32, by: u32) {
+    LOST.with_borrow_mut(|l| {
+        if l.get(&mob).is_some_and(|(_, l)| l.who == by) {
+            l.remove(&mob);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{Hunt, TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::{LivingRef, MobRef};
+
+    const HIDER: u128 = 0xA11CE;
+    const TALL: [f32; 3] = [0.6, 1.5, 1.27];
+
+    /// Runs `f` as the test `test` with a player in the whole set.
+    fn run(test: &str, f: impl FnOnce(&mut TestServer, EntityRef)) {
+        let test = format!("glue::cardboard::tests::{test}");
+        isolated_assembly(&test, || {
+            let (mut s, world) = TestServer::with_create(&[], &rules::PIECES);
+            with_test_world(world, || {
+                s.join(HIDER);
+                s.standing.push((HIDER, [5.0, 64.0, 0.0]));
+                wear(&mut s, &[0, 1, 2, 3]);
+                let hider = crate::glue::player_of(&s, HIDER).unwrap().entity();
+                f(&mut s, hider);
+            });
+        });
+    }
+
+    fn wear(s: &mut TestServer, pieces: &[usize]) {
+        s.worn = (pieces.iter())
+            .map(|&i| (HIDER, ARMOR[i], s.stack(rules::PIECES[i], 1)))
+            .collect();
+    }
+
+    /// The player crouches or stands up, and ticks.
+    fn crouch(s: &mut TestServer, crouches: bool) {
+        s.sneaking = crouches;
+        let player = crate::glue::player_of(&*s, HIDER).unwrap();
+        let call = crate::platform::__private::PlayerTickPostCall { player };
+        crate::platform::dispatch_player_tick_post(HostSide::Server(s), call);
+    }
+
+    fn size(s: &TestServer, who: EntityRef, pose: Pose) -> [f32; 3] {
+        let mut size = TALL;
+        crate::platform::dispatch_entity_size(s, who, pose, TALL, &mut size);
+        size
+    }
+
+    /// A mob of `kind` after `hunted`, which hurt it.
+    fn hunter(s: &mut TestServer, kind: &str, hunted: EntityRef, nbt: Compound) -> EntityRef {
+        let mob = s.mob(kind, 50 + s.hunts.len() as u128, nbt);
+        let hunt = Hunt {
+            target: Some(hunted),
+            attacker: Some(hunted),
+            avenging: true,
+        };
+        s.hunts.insert(mob, hunt);
+        mob
+    }
+
+    fn ticks(s: &mut TestServer, mob: EntityRef, ticks: i32) {
+        s.ticks = ticks;
+        entity_ticked(s, mob.id());
+    }
+
+    /// Whether `mob` may turn on `who`, who stands five blocks off.
+    fn turns_on(s: &TestServer, mob: EntityRef, who: EntityRef) -> bool {
+        let mut target = Some(LivingRef::new(who));
+        let mut cancel = false;
+        let call = crate::platform::__private::LivingChangeTargetCall {
+            mob: MobRef::new(mob),
+            original_target: None,
+            new_target: &mut target,
+            is_brain: false,
+            cancel: &mut cancel,
+        };
+        crate::platform::dispatch_living_change_target(s, call);
+        !cancel
+    }
+
+    #[test]
+    fn only_who_crouches_in_the_whole_set_is_a_box() {
+        run("only_who_crouches_in_the_whole_set_is_a_box", |s, hider| {
+            assert_eq!(size(s, hider, Pose::Crouching), [0.6, 0.8, 0.6]);
+            assert_eq!(size(s, hider, Pose::Standing), TALL);
+            for missing in 0..4 {
+                let rest: Vec<usize> = (0..4).filter(|i| *i != missing).collect();
+                wear(s, &rest);
+                assert_eq!(size(s, hider, Pose::Crouching), TALL, "without {missing}");
+            }
+            wear(s, &[0, 1, 2, 3]);
+            for flying in [false, true] {
+                let may = crate::platform::__private::built::PlayerAbilities {
+                    flying,
+                    invulnerable: false,
+                    may_fly: true,
+                    instabuild: false,
+                    may_build: true,
+                    fly_speed: 0.05,
+                    walk_speed: 0.1,
+                };
+                s.abilities = Some(may.into());
+                let low = size(s, hider, Pose::Crouching) != TALL;
+                assert_eq!(low, !flying, "flying: {flying}");
             }
         });
-        Flow::Continue
+    }
+
+    #[test]
+    fn a_mob_loses_who_hides_and_is_looked_at_every_16_ticks() {
+        run(
+            "a_mob_loses_who_hides_and_is_looked_at_every_16_ticks",
+            |s, hider| {
+                let zombie = hunter(s, "minecraft:zombie", hider, Compound::new());
+                let target = |s: &TestServer| s.hunts[&zombie].target;
+                ticks(s, zombie, 16);
+                assert_eq!(target(s), Some(hider), "in sight");
+                crouch(s, true);
+                ticks(s, zombie, 17);
+                assert_eq!(target(s), Some(hider), "not its turn");
+                ticks(s, zombie, 32);
+                assert_eq!(target(s), None);
+            },
+        );
+    }
+
+    #[test]
+    fn a_hidden_player_is_not_seen() {
+        run("a_hidden_player_is_not_seen", |s, hider| {
+            let seen = |s: &TestServer| {
+                let mut visibility = 1.0;
+                let living = LivingRef::new(hider);
+                crate::platform::dispatch_living_visibility(s, living, None, &mut visibility);
+                visibility
+            };
+            crouch(s, false);
+            assert_eq!(seen(s), 1.0);
+            crouch(s, true);
+            assert_eq!(seen(s), 0.0);
+        });
+    }
+
+    #[test]
+    fn a_mob_out_for_revenge_does_not_find_who_it_lost() {
+        run(
+            "a_mob_out_for_revenge_does_not_find_who_it_lost",
+            |s, hider| {
+                let zombie = hunter(s, "minecraft:zombie", hider, Compound::new());
+                s.place_mob(zombie, [0.0, 64.0, 0.0]);
+                crouch(s, true);
+                assert!(turns_on(s, zombie, hider), "not lost yet");
+                ticks(s, zombie, 16);
+                assert!(!turns_on(s, zombie, hider));
+                assert!(turns_on(s, zombie, zombie), "someone else");
+                s.place_mob(zombie, [4.0, 64.0, 0.0]);
+                assert!(turns_on(s, zombie, hider), "beside them");
+                s.place_mob(zombie, [0.0, 64.0, 0.0]);
+                crouch(s, false);
+                assert!(turns_on(s, zombie, hider), "stood up");
+
+                // Hurt by them again, or once its revenge is over, it has lost no one.
+                crouch(s, true);
+                for over in [false, true] {
+                    s.hunts.get_mut(&zombie).unwrap().avenging = true;
+                    ticks(s, zombie, 32);
+                    assert!(!turns_on(s, zombie, hider));
+                    if over {
+                        s.hunts.get_mut(&zombie).unwrap().avenging = false;
+                        ticks(s, zombie, 48);
+                    } else {
+                        hurt(zombie.id(), 1);
+                        assert!(!turns_on(s, zombie, hider), "hurt by another");
+                        hurt(zombie.id(), hider.id());
+                    }
+                    assert!(turns_on(s, zombie, hider), "over: {over}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_neutral_mob_calms_down() {
+        run("a_neutral_mob_calms_down", |s, hider| {
+            let angry_at = |id: u128| {
+                let id = [96, 64, 32, 0].map(|by| (id >> by) as u32 as i32);
+                Compound::from([
+                    ("anger_end_time".into(), Tag::Long(900)),
+                    ("angry_at".into(), Tag::IntArray(id.to_vec())),
+                ])
+            };
+            let anger = |s: &mut TestServer, mob: EntityRef| {
+                let nbt = mob.nbt(s).unwrap();
+                nbt.get(&"anger_end_time".into()).cloned()
+            };
+            let wolf = hunter(s, "minecraft:wolf", hider, angry_at(7));
+            let bee = hunter(s, "minecraft:bee", hider, angry_at(HIDER));
+            let other = hunter(s, "minecraft:bee", hider, angry_at(7));
+            for mob in [bee, other] {
+                s.hunts.insert(mob, Hunt::default());
+            }
+            let zombie = hunter(s, "minecraft:zombie", hider, angry_at(HIDER));
+            let all = [wolf, bee, other, zombie];
+            crouch(s, false);
+            for mob in all {
+                ticks(s, mob, 16);
+                assert_eq!(anger(s, mob), Some(Tag::Long(900)));
+            }
+            crouch(s, true);
+            for (mob, left) in all.into_iter().zip([-1, -1, 900, 900]) {
+                ticks(s, mob, 32);
+                assert_eq!(anger(s, mob), Some(Tag::Long(left)), "{mob:?}");
+            }
+            // It has no quarrel left, stood up or not.
+            crouch(s, false);
+            for mob in [wolf, zombie] {
+                s.place_mob(mob, [0.0, 64.0, 0.0]);
+            }
+            assert!(!turns_on(s, wolf, hider));
+            assert!(turns_on(s, zombie, hider));
+        });
+    }
+
+    #[test]
+    fn a_mob_that_is_gone_is_forgotten() {
+        run("a_mob_that_is_gone_is_forgotten", |s, hider| {
+            let [stays, goes] =
+                [0, 1].map(|_| hunter(s, "minecraft:zombie", hider, Compound::new()));
+            crouch(s, true);
+            for mob in [stays, goes] {
+                ticks(s, mob, 16);
+            }
+            let left = |s: &mut TestServer| {
+                Cardboard.level_tick(&mut s.level());
+                let mut left = LOST.with_borrow(|l| l.keys().copied().collect::<Vec<_>>());
+                left.sort_unstable();
+                left
+            };
+            assert_eq!(left(s), [stays.id(), goes.id()]);
+            s.take_mob(goes);
+            assert_eq!(left(s), [stays.id()]);
+            // What is out of sight here may stand in the level that isn't ticked.
+            s.take_mob(stays);
+            s.nether = true;
+            let nether = &mut crate::glue::server::ServerLevel::new(s, "minecraft:the_nether");
+            Cardboard.level_tick(nether.as_mut().unwrap());
+            assert_eq!(LOST.with_borrow(HashMap::len), 1);
+            assert!(left(s).is_empty());
+        });
     }
 }

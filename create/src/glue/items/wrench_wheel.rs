@@ -3,15 +3,15 @@
 //! wrench is aimed at, and letting go or a left click turns the block to the state picked.
 
 use super::gadget_gui::ICONS;
-use super::wrench::{held_by_head, rotate_sound, switch_state};
+use super::wrench::{rotate_sound, switch_state, turn_refused};
 use super::{held, is_wrench_stack};
-use crate::glue::keys;
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::glue::settings_screen::streak;
 use crate::glue::states;
 use crate::glue::world::with_world;
+use crate::glue::{contraptions, keys};
 use crate::platform::client::hud_layout::PoseOp;
 use crate::platform::{
     BlockState, ClientHost, CrosshairTarget, DrawContext, Flow, GameMode, GuiVertex, Hand, Host,
@@ -19,6 +19,7 @@ use crate::platform::{
     SceneBlockEntity, SceneView, ScreenKeyReleasedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
 };
+use create_engine::Block;
 use create_engine::radial_wrench::{INNER, OUTER, Turn, sector, turns};
 use std::cell::{Cell, RefCell};
 
@@ -65,11 +66,20 @@ pub(super) fn reset() {
     COOLDOWN.set(0);
 }
 
-/// The block of `state` and what the wheel turns of it.
-fn turns_of(host: &dyn Host, state: BlockState) -> Option<(String, Vec<&'static Turn>)> {
+/// The block of `state`, which is or acts as Create's `acts`, and what the wheel turns of it.
+fn turns_of(
+    host: &dyn Host,
+    state: BlockState,
+    acts: Option<Block>,
+) -> Option<(String, Vec<&'static Turn>)> {
     let block = state.block().name(host).as_str().to_owned();
-    let facts = host.block_states();
-    let turns = turns(&block, |k, v| state.with(&facts, k, v).is_ok());
+    let as_create = acts.map(|b| format!("create:{}", b.name()));
+    let (facts, text) = (host.block_states(), host.block_state_string(state)?);
+    let turns = turns(
+        as_create.as_deref().unwrap_or(&block),
+        &states::split(&text).1,
+        |k, v| state.with(&facts, k, v).is_ok(),
+    );
     (!turns.is_empty()).then_some((block, turns))
 }
 
@@ -135,23 +145,26 @@ pub(super) fn configure(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    let _ = turn(&mut lv, pos, block, property, value);
+    let _ = turn(&mut lv, player, pos, block, property, value);
 }
 
 fn turn(
     lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
     pos: [i32; 3],
     block: &str,
     property: &str,
     value: &str,
 ) -> Option<()> {
     let state = lv.block_state(pos)?;
-    let (there, turns) = turns_of(&*lv.host, state)?;
+    let acts = with_world(|w| w.table.get(states::id(state)?).map(|(b, _)| b)).flatten();
+    let (there, turns) = turns_of(&*lv.host, state, acts)?;
     let offered = |t: &&Turn| t.property == property && t.values.contains(&value);
-    let head = with_world(|w| w.table.get(states::id(state)?).map(|(b, _)| b))
-        .flatten()
-        .is_some_and(|b| held_by_head(&*lv.host, b, state));
-    if there != block || head || !turns.iter().any(offered) {
+    if there != block || !turns.iter().any(offered) || contraptions::holds(lv, pos) {
+        return None;
+    }
+    // No event tells of the turn, so another mod is asked as for a wrench's removal.
+    if turn_refused(lv, player, pos) {
         return None;
     }
     let next = state.with(&lv.host.block_states(), property, value).ok()?;
@@ -159,11 +172,25 @@ fn turn(
         .level
         .update_from_neighbour_shapes(&mut *lv.host, pos, next)
         .ok()?;
-    if next == state || !switch_state(lv, pos, next) {
+    // Without what it hangs on there it would be gone, and all it holds.
+    if next == state || next.block() != state.block() || !fits(lv, pos, next) {
+        return None;
+    }
+    if !switch_state(lv, pos, next) {
         return None;
     }
     rotate_sound(lv, pos);
     Some(())
+}
+
+/// `canSurvive`, which `IWrenchable.onWrenched` asks and Create's wheel doesn't.
+fn fits(lv: &ServerLevel<'_>, pos: [i32; 3], next: BlockState) -> bool {
+    let cog = with_world(|w| {
+        let (block, info) = w.table.get(states::id(next)?)?;
+        let (large, axis) = create_engine::parts::cog(block, info)?;
+        Some(w.valid_cog_position(lv.dim, pos, large, axis))
+    });
+    cog.flatten() != Some(false) && lv.level.can_survive(&*lv.host, pos, next) != Ok(false)
 }
 
 /// `RadialWrenchHandler.onKeyInput` and `clientTick`, and the wheel's own tick.
@@ -210,7 +237,8 @@ fn open(host: &mut dyn ClientHost) -> Option<()> {
     };
     let pos = [pos.x, pos.y, pos.z];
     let state = host.level(host.dimension())?.block_state(&*host, pos)?;
-    let (block, turns) = turns_of(&*host, state)?;
+    let acts = crate::glue::client_state(&*host, state).map(|(b, _)| b);
+    let (block, turns) = turns_of(&*host, state, acts)?;
     let mut wheel = Wheel {
         pos,
         state,
