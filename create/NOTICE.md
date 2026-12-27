@@ -41,7 +41,9 @@ A few helpers of Catnip, Create's utility library in its Ponder project, are tra
 `LerpedFloat`'s `Chaser.EXP`, `AngleHelper.getShortestAngleDiff`). Its placement indicator texture is committed
 unchanged as `create/assets/create/textures/gui/placement_indicator.png` (from
 `common/src/main/resources/assets/ponder/textures/gui/placement_indicator.png` at commit
-`c3e5a41380203e1dd1e2431c494ec491a51965a5`). Source: <https://github.com/Creators-of-Create/Ponder>, branch
+`c3e5a41380203e1dd1e2431c494ec491a51965a5`). The settings' screen is translated from its `config/ui` (`ConfigScreen`,
+`SubMenuConfigScreen`, `ConfirmationScreen` and their entries) with its English texts, at commit
+`43a97d70d04de90896d42939a4306aab88c3a185`. Source: <https://github.com/Creators-of-Create/Ponder>, branch
 `mc1.21.1/dev`, file `LICENSE`: "MIT License, Copyright (c) 2022 The Create Team", with the permission notice above.
 
 ## Create (assets: All Rights Reserved)

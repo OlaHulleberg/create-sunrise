@@ -3658,6 +3658,9 @@ mod tests {
                     (ends[1], &track("zo", false)),
                     [0.7, 0.0, 0.7],
                 );
+                for e in ends {
+                    s.set_entity_kind(e, crate::glue::kinetics::kind().unwrap());
+                }
                 let sent = |s: &mut TestServer| {
                     s.data_sent.clear();
                     (0..20).for_each(|_| super::sync(&mut s.level()));

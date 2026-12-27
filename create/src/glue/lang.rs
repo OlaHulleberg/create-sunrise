@@ -37,6 +37,78 @@ pub(crate) const PACKAGE_TOO_BIG: &str = "create.gui.package_too_big";
 /// A train that went back into the world, as the railway's file can't be written.
 pub(crate) const NOT_SAVED: &str = "create.train_assembly.not_saved";
 
+/// A settings file that can't be written.
+pub(crate) const SETTINGS_NOT_SAVED: &str = "create.settings.not_saved";
+
+/// Catnip's English for its settings' screens (MIT), which is in its own jar, not in Create's.
+const CATNIP: &[(&str, &str)] = &[
+    ("catnip.ui.client_config_button_label", "Client Config"),
+    ("catnip.ui.server_config_button_label", "Server Config"),
+    (
+        "catnip.ui.server_config_unavailable",
+        "Stored individually per World",
+    ),
+    (
+        "catnip.ui.server_config_unavailable_tooltip",
+        "Gameplay settings can only be accessed from the in-game menu after joining a World or Server",
+    ),
+    ("catnip.ui.server_config_locked", "Locked"),
+    (
+        "catnip.ui.server_config_locked_tooltip",
+        "You do not have enough permissions to edit the server config; you can still look at the current values here though",
+    ),
+    ("catnip.ui.server_config_unlocked", "Unlocked"),
+    (
+        "catnip.ui.server_config_unlocked_tooltip",
+        "You have enough permissions to edit the server config; changes you make here will be synced with the server when you save them",
+    ),
+    ("catnip.ui.go_back_button", "Go Back"),
+    ("catnip.ui.reset_all_button", "Reset All"),
+    (
+        "catnip.ui.reset_all_button_tooltip",
+        "Click here to reset all settings to their default value",
+    ),
+    ("catnip.ui.save_changes_button", "Save Changes"),
+    (
+        "catnip.ui.save_changes_button_tooltip",
+        "Click here to save your current changes",
+    ),
+    ("catnip.ui.discard_changes_button", "Discard Changes"),
+    (
+        "catnip.ui.discard_changes_button_tooltip",
+        "Click here to discard all the changes you made",
+    ),
+    (
+        "catnip.ui.resetting_changes_message",
+        "Resetting all settings of the %s config. Are you sure?",
+    ),
+    (
+        "catnip.ui.saving_changes_message",
+        "Saving %1$s changed %2$s",
+    ),
+    (
+        "catnip.ui.discarding_changes_message",
+        "Discarding %1$s unsaved %2$s",
+    ),
+    (
+        "catnip.ui.leaving_with_changes_message",
+        "Leaving with %1$s unsaved %2$s for this config",
+    ),
+    ("catnip.ui.changed_values_singular", "value"),
+    ("catnip.ui.changed_values_plural", "values"),
+    ("catnip.ui.value_changes_singular", "change"),
+    ("catnip.ui.value_changes_plural", "changes"),
+    ("catnip.ui.save_label", "Save"),
+    ("catnip.ui.confirm_label", "Confirm"),
+    ("catnip.ui.dont_save_label", "Don't Save"),
+    ("catnip.ui.cancel_label", "Cancel"),
+    (
+        "catnip.ui.other_mods_config_title",
+        "Access Configs for Mod:",
+    ),
+    ("catnip.ui.search_hint", "Ctrl + F to Search..."),
+];
+
 static SET: AtomicBool = AtomicBool::new(false);
 
 /// Sets the port's own English entries, once. The game applies them again after each reload.
@@ -44,9 +116,14 @@ pub(crate) fn install(host: &dyn ClientHost) {
     if SET.swap(true, Ordering::Relaxed) {
         return;
     }
-    let _ = host.set_translations(
-        "en_us",
-        vec![
+    let catnip = CATNIP
+        .iter()
+        .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()));
+    let mut texts = vec![
+            (
+                SETTINGS_NOT_SAVED.to_owned(),
+                "The settings can't be saved: %s".to_owned(),
+            ),
             (
                 NEEDS_FLIGHT.to_owned(),
                 "Chain riding needs flight on a dedicated server".to_owned(),
@@ -95,8 +172,9 @@ pub(crate) fn install(host: &dyn ClientHost) {
                 NOT_SAVED.to_owned(),
                 "The game can't save the train. Is the disk full? The log says more".to_owned(),
             ),
-        ],
-    );
+    ];
+    texts.extend(catnip);
+    let _ = host.set_translations("en_us", texts);
 }
 
 pub(crate) fn needs_flight() -> Text {
@@ -150,6 +228,7 @@ mod tests {
             super::SCHEDULE_CANNOT_RUN_AUTO,
             super::SCHEDULE_NOT_CHANGED,
             super::NOT_SAVED,
+            super::SETTINGS_NOT_SAVED,
         ] {
             assert!(key.starts_with("create."), "{key}");
         }

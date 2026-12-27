@@ -387,7 +387,9 @@ impl FluidEntity {
             }
             Block::SmartFluidPipe => {
                 super::rims::draw(event);
-                draw_pipe_filter(host, event, &info);
+                if event.slots_seen(host) {
+                    draw_pipe_filter(host, event, &info);
+                }
             }
             Block::GlassFluidPipe => {
                 super::rims::draw(event);

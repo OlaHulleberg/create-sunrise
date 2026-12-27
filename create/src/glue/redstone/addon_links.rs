@@ -1692,7 +1692,7 @@ impl BlockEntityPart for AddonLink {
         let Some(spec) = spec_on_client(host, event.state, event.entity.nbt()) else {
             return;
         };
-        if !spec.slots.any() {
+        if !spec.slots.any() || !event.slots_seen(host) {
             return;
         }
         let key = link_key(event.pos).or_else(|| {

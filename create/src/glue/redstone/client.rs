@@ -365,7 +365,7 @@ impl RedstoneEntity {
                         .with_borrow(|c| c.links.get(&pos).cloned())
                         .map(|(f, k)| (k, f))
                 };
-                if let Some((key, facing)) = shown {
+                if let Some((key, facing)) = shown.filter(|_| event.slots_seen(host)) {
                     draw_link(host, event.draw, facing, &key);
                 }
             }

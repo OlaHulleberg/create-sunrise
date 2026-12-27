@@ -51,8 +51,9 @@ impl BlockEntityPart for CrateDraw {
         };
         let info = create_engine::parts::StateInfo::default();
         let nbt = event.entity.nbt();
-        draw_filter_boxes(event.draw, host, Block::CreativeCrate, &info, nbt, 0.0);
-        event.keep();
+        if event.slots_seen(host) {
+            draw_filter_boxes(event.draw, host, Block::CreativeCrate, &info, nbt, 0.0);
+        }
     }
 }
 

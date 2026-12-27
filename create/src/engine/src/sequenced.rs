@@ -4,6 +4,8 @@
 //! (`SequencedAssembly`), and after the last it becomes one of the results, by weight. Each
 //! machine asks for the step an item is at before its own recipes (`getRecipe`).
 
+use crate::processing::Stack;
+
 /// One step: the machine's recipe type, and what else it takes (a deployer's held item, a
 /// spout's fluid), with whether a deployer keeps its item.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +125,20 @@ impl Assembly {
                 step: step + 1,
             },
             fraction: (step + 1) as f32 / (len * self.loops) as f32,
+        }
+    }
+}
+
+impl Advanced {
+    /// The one stack the step leaves, a half-made item's progress with it.
+    pub fn stack(self) -> Option<Stack> {
+        match self {
+            Advanced::Next { item, progress, .. } => Some(Stack {
+                progress: Some(progress),
+                ..Stack::new(item, 1)
+            }),
+            Advanced::Done { item, count } => Some(Stack::new(item, count)),
+            Advanced::Nothing => None,
         }
     }
 }

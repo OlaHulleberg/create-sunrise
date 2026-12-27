@@ -54,6 +54,27 @@ Not played: joined brass tunnels on a structure and a spout's level (tests only)
 and a saw, the sound of a door shutting, a curve on a server, train levers let go. Left out and in `API_GAPS.md`: the rocking of a
 coupling on a cart that was hit, casings joining encased blocks.
 
+## Addon API: schedule conditions that read a train's cargo (branch `feat/api-condition-carriages-2`), in game on Dev `814d486`
+
+`ConditionContext::blocks`, `items` and `fluids` read what the train's carriages carry, for a condition such as "wait until the
+batteries are charged". Played on main `a40f370` with a throwaway addon (not committed): a block that charges as it rides
+(`set_block_data`), a block whose items its mod keeps (`register_mounted_items`, which asks `create::api::trains` for them), and a
+condition that waits for the energy and logs all it reads. A train of two carriages with a villager as its conductor.
+
+- **Single player.** Each tick's energy is read from both carriages (2 more a tick). A chest's 9 coal, a vault's 40 iron, the mod's own 100
+  diamonds and a tank's 2,000 mB are counted, a dispenser's arrows aren't. `create::api::trains` answers the mod's items, and `None` to the
+  condition itself. The train left Beta in the tick the energy reached the 1,500 it waited for, and Alpha at once.
+- **Saved and reopened** in the middle of the wait: it went on from the energy and the ticks it had.
+- **Cost.** One look at the items and fluids took about 30 µs.
+- **Dedicated server, one joined client.** The same reads; a tank left empty isn't listed. Restarted 40 ticks into the wait, the server went on
+  at the next tick with the energy that belongs to it (464 at tick 60), with nobody joined, and the train left at 1,500.
+- **Unit tests** cover another train's cargo, a block with no block entity and one it doesn't carry. Five deliberate breaks each fail one.
+
+Played in review, single player and a dedicated server, with an addon of its own: a train that goes through a portal and waits in the
+Nether, with nobody near too, reads the same cargo; Create's own item condition and the addon's count alike while a portable
+interface loads the train; a condition that panics pauses its train and a schedule of Create's runs after it; a mounted items handler
+that takes a station away while it is asked does no harm. With two clients joined on the server.
+
 ## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
 
 `SeatMovementBehaviour.visitNewPosition`: a seat that moves into a block that occludes, or into a lower slab, puts its rider off on
@@ -128,6 +149,51 @@ burner acting as Create's, and one whose renderer panics. All built and driven b
 - Two clients at a bearing, a minecart and a train are told the same.
 
 Not played: a client that has no camera yet, a block whose render shape is `INVISIBLE`.
+
+## The settings' screen, bulk pressing and cutting, filter items by distance, no ore (#896, #1529), in game on Dev `814d486`
+
+Single player, and a server with a joined client; main beside this branch where the table says so. The screen was looked at in
+single player at GUI scales 1 to 4 and auto, 1280x720 and 1920x1080, in a creative world.
+
+| Tried | Seen |
+|---|---|
+| Ways in: main menu, pause menu, the game's mod list, `/create overlay` | The screen; the pause menu's button at each row, on both sides and with offsets lies on no other |
+| Search, sections, tooltips with long texts, colours, choices, wrong numbers, reset, Tab, Enter, Ctrl+A, Ctrl+F, Backspace | As they should; a wrong number or colour turns red and is not taken |
+| Escape with changes not saved | Asks: Save, Don't Save, Cancel. Don't Save leaves the file alone |
+| Opened from the pause menu in single player | The game stays paused |
+| The overlay dragged, then `/create overlay reset` | Its offsets saved, then 20 and 0 |
+| Server: an op with 20 health in survival sets `maxBeltLength` 9, the file with a comment and a key of its owner's | Only that line of the file differs; the server's log names who changed what |
+| Server: the op has a change open, the console takes the op away | The lock turns red, Save is off; the file is the same |
+
+| Rule, put to | Main and this branch at Create's values | Changed, single player and server |
+|---|---|---|
+| `bulkPressing`: 64 iron on a depot, after 4 s | 4 pressed on both | 64, and 64 in the client's inventory |
+| 64 of a recipe with a chance of a half | - | 64 results, 29 and 31 of the chance |
+| 40 become half-made (stack size 1) | - | 9 on the depot, 31 beside it, five times |
+| Two stacks, 40 and 25, on the ground | 5 pressed on main, 4 or 5 here | 40 and 25 |
+| 64 and 32 on a belt | 3 or 4 of the 32 on both | 64 and 32 |
+| `bulkCutting`: 64 logs on a saw, after 8 s | 10 cut on both | 64 |
+| A half-made item on the ground under a press, `bulkPressing` off | Main leaves it; here it is pressed on, as in Create (`tryProcessInWorld`) | - |
+| `filterItemRenderDistance` | Main shows filter items at any distance | None past 10 blocks; at 40 again from 35 off; at 3 none from 6 |
+| `disableWorldGen` | 2,928, 2,764 and 3,023 zinc ores in three areas of 36 chunks, seed 77: the same on main and here | 0 in new chunks; the old keep theirs, also with the world opened again; 0 in a new world from its first chunk. The same on a server |
+
+- The distance was also looked at on a smart chute and a redstone link: shown at 9 blocks, not at 14. A deployer's held item and a table cloth's price
+  item still show at 14. Hatch, creative crate, smart pipe, basin, saw and tunnel ask the same function and weren't looked at.
+- 400 brass funnels with a filter in view, 4 s each, main and this branch in turn: main 3.2 to 4.6 ms of CPU a frame, here 4.7 to 6.3, and in one
+  run 5.2 to 11.2 (`API_GAPS.md`, kept draws). The machine was busy with other work.
+- `disableWorldGen` switched on in the screen: only its line in the file differs.
+- Creeper, zombie and piglin hit by punching deployers: none turns on the deployer (`API_GAPS.md`), so `ignoreDeployerAttacks` stays out.
+- On the server with `bulkCutting`: a hopper's 20 logs and a belt's 64 come out as 20 and 64 stripped ones. An arm wasn't played.
+- Items were put down by command.
+- The last game ran the final code but for two assertions in tests. The checks ran on the final one: `check`, fmt, clippy, 2,145 mod, 2,365 engine, 80
+  create-data and 173 fuzz tests.
+
+**In review**, in survival with 20 health, on a server with two clients: a guest sees the server's rules locked, an op's save shows on the
+other's open screen, two ops saving at once both land, a refused save puts the real value back in its field, and a file its owner made
+read-only isn't written, with the reason in chat. An arm feeds a bulk saw. With `bulkPressing` and `bulkCutting` on and off nothing
+was lost or doubled when the saw, press or depot was broken at work, the setting changed at work, the depots beside were full, or after a kill.
+
+Not played: a forged message (a test sends them); the screen with a gamepad.
 
 ## Create's settings (#896), in game on Dev `814d486`
 

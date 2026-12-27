@@ -1273,16 +1273,12 @@ impl LogisticsEntity {
             draw_chute_item(&mut *event.draw, host, event.entity.nbt(), smart);
         }
         if create_engine::filter_box::shows(block) {
-            let now = event.draw.animation_time();
-            let button = crate::glue::contraptions::placed_button(event.pos, now);
-            draw_filter_boxes(
-                &mut *event.draw,
-                host,
-                block,
-                &info,
-                event.entity.nbt(),
-                button,
-            );
+            if event.slots_seen(host) {
+                let now = event.draw.animation_time();
+                let button = crate::glue::contraptions::placed_button(event.pos, now);
+                let nbt = event.entity.nbt();
+                draw_filter_boxes(&mut *event.draw, host, block, &info, nbt, button);
+            }
             return;
         }
         draw_block_flaps(host, event, block, &info);
@@ -1290,7 +1286,9 @@ impl LogisticsEntity {
             block,
             Block::BrassFunnel | Block::BrassBeltFunnel | Block::SmartChute | Block::BrassTunnel
         ) {
-            draw_filter(&mut *event.draw, host, block, &info, event.entity.nbt());
+            if event.slots_seen(host) {
+                draw_filter(&mut *event.draw, host, block, &info, event.entity.nbt());
+            }
             return;
         }
         if !matches!(
@@ -2020,6 +2018,21 @@ fn draw_filter(
         return;
     }
     draw_filter_stack(draw, host, &id, block, info, &Dir::ALL);
+}
+
+/// Whether a block entity shows items in slots, which are drawn by the player's distance
+/// (`Submit::slots_seen`).
+pub(in crate::glue) fn shows_slots(block: Block, nbt: &Compound) -> bool {
+    let holds = |key: &str| match nbt.get(&key.into()) {
+        Some(Tag::String(id)) => !id.to_string_lossy().is_empty(),
+        Some(Tag::List(ids)) => !ids.is_empty(),
+        _ => false,
+    };
+    block == Block::RedstoneLink
+        || [super::FILTER_SHOWN, super::tunnel::SIDE_FILTERS]
+            .into_iter()
+            .chain([crate::glue::fluids::plumbing::FILTER])
+            .any(holds)
 }
 
 /// The item `id` in the filter slots of `block` on `sides` (`FilteringRenderer`).
