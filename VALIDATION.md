@@ -25,7 +25,18 @@ a storage kind of its own) first, then from Create's tanks. A two-carriage train
 - **Unit tests** also cover a callback that panics, gives no ticks or doesn't get enough (nothing is taken), a train that doesn't burn after
   all, two fuels, one registered again, and tanks of another kind. Eight deliberate breaks each fail one.
 
-Not played: a train driven by hand on an addon's fuel, two addons with a fuel each.
+### Played again for the review (branch `fix/train-fuel-api`)
+
+With two throwaway addons, one burning from its own drum and one lava from Create's tanks, in single player and on a server with a joined client:
+
+- **Survival, 20 health**: driving by hand on a stick, then one addon's fuel, then the other's (30 blocks/s, 21 without); a rider through a
+  portal four times, refuelled while the train was in both levels.
+- **Spectator**: a red signal, where a train burns on, alone and with a portable fluid interface filling the drum it burns from (6700 mB before
+  and after); `kill -9` on the way 16 times, ticks and fluid together each time; callbacks that panic, give 0, negative or `i32::MAX` ticks.
+- **With this branch's own error type**: by hand, the red signal and the refused id again.
+- **Cost**, 100 running trains without fuel, 8 full tanks each: 0.22 ms a tick for two fuels asked, 0.06 with none registered.
+
+Not played: two trains burning fluid at once, tanks in several carriages (unit test), an idle condition, creative tanks, a fluid with components.
 
 ## Trains burn fuel (branch `feat/train-fuel`), in game on Dev `814d486`
 
