@@ -219,7 +219,7 @@ API, and remove it once the API has it and the port uses it.
   off a piece of cardboard armour while they crouch keeps the size they had until they stand up (Dev `814d486`, checked
   in game on both sides: the eyes stay 0.6 up). Wanted: `EntityRef::refresh_dimensions`. Create uses:
   sets the vanilla `Entity` pose to another and back
-  ([`CardboardArmorHandler.java:62`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/armor/CardboardArmorHandler.java#L62)).
+  ([`CardboardArmorHandler.java:62`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/armor/CardboardArmorHandler.java#L62)). sunrise-org/sunrise#8764.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
   but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
@@ -441,15 +441,15 @@ API, and remove it once the API has it and the port uses it.
 - **Whether a snow golem wears its pumpkin, on a client** (`SnowGolem.hasPumpkin`): neither `EntityRenderState` nor any
   read of the entity tells it (Dev `814d486`), so a conductor's or keeper's cap sits on every snow golem as on a bare
   head. Create uses:
-  [`TrainHatInfoReloadListener.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/schedule/hat/TrainHatInfoReloadListener.java#L52).
+  [`TrainHatInfoReloadListener.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/schedule/hat/TrainHatInfoReloadListener.java#L52). sunrise-org/sunrise#8765.
 - **A block state's model in a special model layer**: `SpecialModelCollector` draws models baked with the renderer and other
   stacks, not a block state's model (Dev `814d486`). The block on a worldshaper's icon is drawn as its item, so a rail, a
   door or a flower is its flat picture there, and a block without an item (fire, water) isn't shown. Create uses:
-  [`ZapperItemRenderer.java:36-49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/zapper/ZapperItemRenderer.java#L36-L49).
+  [`ZapperItemRenderer.java:36-49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/zapper/ZapperItemRenderer.java#L36-L49). sunrise-org/sunrise#8766.
 - **The ticks left of an item's use, on a client**: `LivingRef::item_use_remaining` is the server's. The port counts its own
   player's use from `used_item_hand`; the item on another player's sand paper bobs with the level's time instead.
   Create uses:
-  [`SandPaperItemRenderer.java:50`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/sandPaper/SandPaperItemRenderer.java#L50).
+  [`SandPaperItemRenderer.java:50`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/sandPaper/SandPaperItemRenderer.java#L50). sunrise-org/sunrise#8767.
 - **Whether a block state's model draws anything** (`BlockState.getRenderShape`, or an empty baked model, for any
   block): an addon track material's curve model block is drawn by its default state's block model, so one whose shape
   is not `MODEL` (a barrier or structure void, a chest drawn by its renderer, water) draws nothing there, and the port
