@@ -20,13 +20,14 @@ use super::rejoin::{self, Place};
 use crate::glue::names::Named as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, Compound, EntityRef,
-    Holder, PlayerRef, Registrar, ServerHost, Tag,
+    Holder, HostBlockStates as _, PlayerRef, Registrar, ServerHost, Tag,
 };
 use create_engine::contact::Seat;
 use create_engine::moving_use::{self as mu, SeatClick};
 use create_engine::rejoin::{Found, Step, Waiting};
 use create_engine::seat::{self, Body};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::RwLock;
 
 /// The tag on the stand-ins.
@@ -63,6 +64,8 @@ struct Board {
     on: Boarding,
     local: [i32; 3],
     rider: EntityRef,
+    /// The seat's block in the world.
+    from: [i32; 3],
     at: i64,
 }
 
@@ -107,6 +110,8 @@ pub(super) fn register(r: &mut dyn Registrar) {
 }
 
 thread_local! {
+    /// The block each stand-in's seat was last in, and the tick it was, by the stand-in.
+    static CELLS: RefCell<HashMap<u32, ([i32; 3], i64)>> = RefCell::new(HashMap::new());
     static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     static SEATED: RefCell<Vec<Seated>> = const { RefCell::new(Vec::new()) };
     static BOARDING: RefCell<Vec<Board>> = const { RefCell::new(Vec::new()) };
@@ -124,6 +129,50 @@ pub(crate) fn forget() {
     BOARDING.with_borrow_mut(Vec::clear);
     JOINED.with_borrow_mut(Vec::clear);
     KEPT.with_borrow_mut(Vec::clear);
+    CELLS.with_borrow_mut(HashMap::clear);
+}
+
+/// `SeatMovementBehaviour.visitNewPosition`: the seat of `stand`, its middle now at `at`, reached
+/// another of the world's blocks, where its rider gets off. None while they ride on: in the same
+/// block still, or in one a seat passes through.
+pub(crate) fn reaches_solid(lv: &ServerLevel<'_>, stand: u32, at: [f64; 3]) -> Option<[f64; 3]> {
+    let cell = at.map(|v| v.floor() as i32);
+    let now = lv.game_time();
+    let was = CELLS.with_borrow_mut(|c| c.insert(stand, (cell, now)));
+    if was.is_none_or(|(was, _)| was == cell) {
+        return None;
+    }
+    let state = lv.block_state(cell)?;
+    let host = &*lv.host;
+    let tagged = |tag: &str| crate::glue::block_in_tag(host.tags(), state.block(), tag);
+    let solid = host.block_states().is_solid_render(state) == Some(true)
+        || seat::occludes(&state.block().name(host), |tag| tagged(tag) == Some(true));
+    let slab = tagged(seat::SLABS) == Some(true)
+        && host
+            .block_state_string(state)
+            .is_some_and(|text| text.contains("type=bottom"));
+    seat::bumped(cell, solid, slab)
+}
+
+/// The seat of `stand` is in the block `cell` at tick `now`, as its rider sits down on it or an
+/// assembly takes both along (`MovementContext.position`).
+pub(crate) fn starts_in(stand: u32, cell: [i32; 3], now: i64) {
+    CELLS.with_borrow_mut(|c| c.insert(stand, (cell, now)));
+}
+
+/// Whether `state` moves as Create's seats do (`SeatMovementBehaviour`): one of them, a block that
+/// acts as one, or one registered as a seat; not whatever else is in `create:seats`.
+pub(crate) fn puts_off(
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+) -> bool {
+    let create = |b| crate::glue::states::acts_as(state, b);
+    create_engine::dye::SEATS.into_iter().any(create) || super::addon::of(host, state).seat
+}
+
+/// The middle of the block at offset `local` of a structure.
+pub(crate) fn middle(local: [i32; 3]) -> [f64; 3] {
+    local.map(|v| f64::from(v) + 0.5)
 }
 
 /// A stand-in of ours joined level `dim`: one no seat holds (back with its chunk or its rider's
@@ -360,6 +409,8 @@ fn sit(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3], rider: EntityRef
     if let Some(uuid) = player {
         crate::glue::advancements::seated(&mut *lv.host, uuid);
     }
+    let cell = pose.to_world(middle(local)).map(|v| v.floor() as i32);
+    starts_in(stand.id(), cell, lv.game_time());
     SEATED.with_borrow_mut(|s| {
         s.push(Seated {
             dim,
@@ -390,6 +441,41 @@ fn let_off(lv: &mut ServerLevel<'_>, s: Seated) {
     stand.eject_passengers(&mut *lv.host);
     sitting_pose(&mut *lv.host, s.rider, false);
     stand.discard(&mut *lv.host);
+}
+
+/// Whether the seat at `local` of structure `owner` puts its rider off at a solid block
+/// ([`puts_off`]), its structure's controls not having turned its kind off.
+fn works(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+    let Some(state) = colliders::block_of(lv, owner, local) else {
+        return false;
+    };
+    if !puts_off(&*lv.host, state) {
+        return false;
+    }
+    let key = match owner {
+        Owner::Anchor(key, _) | Owner::Gantry(key) => Some(key),
+        Owner::Cart(rider) => crate::glue::trains::cart_key_of(lv, rider).map(|(key, _)| key),
+        Owner::Carriage(..) => None,
+    };
+    let name = state.block().name(&*lv.host);
+    !key.is_some_and(|key| super::actors::turned_off(lv, key, local, &name))
+}
+
+/// The rider of `stand`, a seat no longer kept, is taken to `at` (`stopRiding`, `teleportTo`).
+pub(crate) fn put_off(
+    lv: &mut ServerLevel<'_>,
+    stand: EntityRef,
+    rider: EntityRef,
+    player: Option<u128>,
+    at: [f64; 3],
+) {
+    stand.eject_passengers(&mut *lv.host);
+    sitting_pose(&mut *lv.host, rider, false);
+    stand.discard(&mut *lv.host);
+    rider.teleport_to(&mut *lv.host, at, None);
+    if let Some(uuid) = player {
+        crate::glue::advancements::let_off(&mut *lv.host, uuid, at);
+    }
 }
 
 /// A rider got off `vehicle`: if it is one of ours, it moves first to where Create lets them off,
@@ -433,6 +519,7 @@ pub(crate) fn boarding(
                     on,
                     local: o,
                     rider,
+                    from: world,
                     at,
                 })
             });
@@ -596,6 +683,8 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
     take_back(lv);
     // A structure stands once its own tick placed it: a cart's from its next tick on.
     let now = lv.game_time();
+    // Those nobody sits on any more (each level has the same game time).
+    CELLS.with_borrow_mut(|c| c.retain(|_, (_, at)| (now - *at).abs() <= 2));
     let boarding: Vec<Board> = BOARDING.with_borrow_mut(|b| {
         let (mine, rest) = std::mem::take(b).into_iter().partition(|e| e.dim == dim);
         *b = rest;
@@ -608,7 +697,11 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
         };
         match owner {
             Some(owner) => {
-                sit(lv, owner, b.local, b.rider);
+                if sit(lv, owner, b.local, b.rider)
+                    && let Some(stand) = b.rider.vehicle(&*lv.host)
+                {
+                    starts_in(stand.id(), b.from, now);
+                }
             }
             None if now - b.at < BOARDING_TICKS => BOARDING.with_borrow_mut(|v| v.push(b)),
             None => {}
@@ -625,6 +718,13 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
         let pose = colliders::pose(dim, s.owner);
         match (stand, pose) {
             (Some(e), Some(pose)) if ridden => {
+                if let Some(at) = reaches_solid(lv, s.stand, pose.to_world(middle(s.local)))
+                    && works(lv, s.owner, s.local)
+                {
+                    SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != s.stand));
+                    put_off(lv, e, s.rider, s.player, at);
+                    continue;
+                }
                 let to = stand_at(&pose, s.local, s.body);
                 follow(&mut *lv.host, e, to, s.player.is_some());
             }
@@ -639,6 +739,7 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::trains::test_server::TestServer;
 
     #[test]
     fn a_seat_is_a_block_in_create_s_seats_tag() {
@@ -773,13 +874,13 @@ mod tests {
         use create_engine::collider::Pose;
         use create_engine::world::{BearingKind, Windmill};
 
-        const BENCH: &str = "example:bench";
-        let (mut s, world) =
-            TestServer::with_extra_states(&[[5.0, 63.0, 5.0]], &[(BENCH, 0)], |r| {
-                r.block_key(BENCH);
-                crate::api::contraptions::register_seat(r, BENCH).unwrap();
-                register(r);
-            });
+        let (mut s, world) = TestServer::with_extra_states(&[[5.0, 63.0, 5.0]], &BUMPS, |r| {
+            for block in [BENCH, "test:cube", "test:slab", "test:stairs", "test:glass"] {
+                r.block_key(block);
+            }
+            crate::api::contraptions::register_seat(r, BENCH).unwrap();
+            register(r);
+        });
         let blocks = vec![(LOCAL, super::super::num(s.state(BENCH)))];
         let cart = (&s as &dyn ServerHost).entity(1).unwrap();
         s.place(AT.map(|v| v + 3), BENCH);
@@ -820,6 +921,120 @@ mod tests {
             assert!(!seats::occupied(0, AT.map(|v| v + 3)));
             then(&mut s, mob, stand);
         });
+    }
+
+    const BENCH: &str = "example:bench";
+    const BEARING: &str = "create:mechanical_bearing[facing=up]";
+    const BUMPS: [(&str, u16); 8] = [
+        (BEARING, 0),
+        (BENCH, 0),
+        ("test:cube", 0),
+        ("test:slab[type=bottom]", 0),
+        ("test:slab[type=top]", 1),
+        ("test:slab[type=double]", 2),
+        ("test:stairs", 0),
+        ("test:glass", 0),
+    ];
+
+    /// `SeatMovementBehaviour.visitNewPosition`: whoever sits on a moving seat gets off over the
+    /// solid block or lower slab it moves into, and rides on through anything else, in the block
+    /// they sat down in, and where the controls turned the seats off.
+    #[test]
+    fn a_rider_gets_off_over_the_solid_block_their_seat_moves_into() {
+        use super::super::colliders::Carrier;
+        use create_engine::collider::Pose;
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_rider_gets_off_over_the_solid_block_their_seat_moves_into",
+            || {
+                // What stands in the next block, how high over its floor its rider is put, and
+                // what the controls turned off.
+                let bench = || Some(create_engine::filter::Filter::item(BENCH));
+                let cases = [
+                    ("test:cube", Some(1.5), None),
+                    ("test:slab[type=bottom]", Some(1.0), None),
+                    ("test:slab[type=top]", Some(1.5), None),
+                    ("test:slab[type=double]", Some(1.5), None),
+                    ("test:stairs", Some(1.5), None),
+                    ("test:glass", None, None),
+                    ("test:cube", None, Some(bench())),
+                    ("test:cube", None, Some(None)),
+                    ("test:cube", Some(1.5), Some(Some("test:cube".into()))),
+                ];
+                for (block, over, off) in cases {
+                    back_on_a_bearing(|s, mob, stand| {
+                        let cube = s.state("test:cube");
+                        s.solid.insert(cube);
+                        for slab in ["bottom", "top", "double"] {
+                            s.tag_block(seat::SLABS, &format!("test:slab[type={slab}]"));
+                        }
+                        s.tag_block("minecraft:stairs", "test:stairs");
+                        crate::glue::world::with_world(|w| {
+                            let on = w.dims[0].windmills.get_mut(&AT).unwrap();
+                            on.extras.disabled.extend(off.clone());
+                        });
+                        let cart = (&*s as &dyn ServerHost).entity(1).unwrap();
+                        let bench = super::super::num(s.state(BENCH));
+                        let owner = Owner::Anchor(AT, 0);
+                        let at_x = |s: &mut TestServer, x: f64| {
+                            colliders::place(
+                                &mut s.level(),
+                                owner,
+                                Carrier::Entity(cart),
+                                Pose::translated([x, 64.0, 5.0]),
+                                1,
+                                || vec![(LOCAL, bench)],
+                                super::super::unnum,
+                            );
+                            tick(&mut s.level());
+                        };
+                        s.place(AT, BEARING);
+                        // It sat down in a solid block, and moves inside it.
+                        s.place([5, 65, 5], "test:cube");
+                        s.place([6, 65, 5], block);
+                        at_x(s, 5.0);
+                        at_x(s, 5.25);
+                        assert_eq!(mob.vehicle(&*s), Some(stand), "{block}");
+                        at_x(s, 5.5);
+                        let rides = mob.vehicle(&*s) == Some(stand);
+                        assert_eq!(rides, over.is_none(), "{block} {off:?}");
+                        assert_eq!(SEATED.with_borrow(Vec::len), usize::from(rides));
+                        assert_eq!(stand.is_alive(&*s), Some(rides));
+                        if let Some(over) = over {
+                            let to = [6.5, 65.0 + over, 5.5];
+                            assert_eq!(mob.position(&*s), Some(to), "{block}");
+                        }
+                    });
+                    forget();
+                }
+            },
+        );
+    }
+
+    /// A rider an assembly took along gets off at the first solid block their seat reaches, though it
+    /// got there before they sat on it.
+    #[test]
+    fn a_seat_that_set_off_with_its_rider_counts_from_the_block_it_left() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_seat_that_set_off_with_its_rider_counts_from_the_block_it_left",
+            || {
+                back_on_a_bearing(|s, _, stand| {
+                    let cube = s.state("test:cube");
+                    s.solid.insert(cube);
+                    s.place([6, 65, 5], "test:cube");
+                    let there = [6.5, 65.5, 5.5];
+                    let lv = s.level();
+                    assert_eq!(
+                        reaches_solid(&lv, stand.id(), there),
+                        None,
+                        "sat down in it"
+                    );
+                    starts_in(stand.id(), [5, 65, 5], lv.game_time());
+                    let over = Some([6.5, 66.5, 5.5]);
+                    assert_eq!(reaches_solid(&lv, stand.id(), there), over);
+                    assert_eq!(reaches_solid(&lv, stand.id(), there), None, "once");
+                });
+            },
+        );
     }
 
     const AT: [i32; 3] = [5, 64, 5];

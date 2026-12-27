@@ -68,6 +68,44 @@ pub fn fall_damage(distance: f64, damage: f32) -> f32 {
     (distance * 0.5 - safe).ceil().max(0.0) as f32
 }
 
+/// `SeatMovementBehaviour.visitNewPosition`: where a moving seat that reached `cell` puts its rider
+/// off, one of the world's blocks being there: over the middle of a `solid` one
+/// (`BlockState.canOcclude`), or of a lower `slab`. None: they ride on.
+pub fn bumped(cell: [i32; 3], solid: bool, slab: bool) -> Option<[f64; 3]> {
+    let up = if slab { 0.5 } else { 1.0 };
+    (solid || slab).then(|| {
+        let [x, y, z] = cell.map(|v| f64::from(v) + 0.5);
+        [x, y + up, z]
+    })
+}
+
+/// `BlockState.canOcclude` of a block that fills no cube, by its name and `in_tag`, whether it is in
+/// a block tag: the game's own kinds that do, which the mod API doesn't tell (`API_GAPS.md`).
+pub fn occludes(name: &str, in_tag: impl Fn(&str) -> bool) -> bool {
+    OCCLUDING.contains(&name) || OCCLUDING_TAGS.into_iter().any(in_tag)
+}
+
+/// The game's slabs.
+pub const SLABS: &str = "minecraft:slabs";
+const OCCLUDING_TAGS: [&str; 7] = [
+    SLABS,
+    "minecraft:stairs",
+    "minecraft:walls",
+    "minecraft:fences",
+    "minecraft:fence_gates",
+    "minecraft:wool_carpets",
+    "minecraft:anvil",
+];
+const OCCLUDING: [&str; 7] = [
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:ender_chest",
+    "minecraft:enchanting_table",
+    "minecraft:farmland",
+    "minecraft:dirt_path",
+    "minecraft:snow",
+];
+
 /// `SeatBlock.canBePickedUp` for an entity of `kind` that is living: not a shulker nor a player.
 /// Create's `IGNORE_SEAT` tag (`#c:capturing_not_supported`) has no reader here.
 pub fn can_sit(kind: &str) -> bool {
@@ -149,6 +187,26 @@ pub fn moving_dismount(pose: &crate::collider::Pose, seat: [i32; 3], body: Body)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seat_puts_its_rider_off_over_the_block_it_moves_into() {
+        assert_eq!(bumped([-1, 4, 2], false, false), None);
+        assert_eq!(bumped([-1, 4, 2], true, false), Some([-0.5, 5.5, 2.5]));
+        assert_eq!(bumped([-1, 4, 2], false, true), Some([-0.5, 5.0, 2.5]));
+        assert_eq!(bumped([-1, 4, 2], true, true), Some([-0.5, 5.0, 2.5]));
+    }
+
+    #[test]
+    fn the_games_kinds_that_occlude_are_known_by_tag_or_name() {
+        for name in ["minecraft:chest", "minecraft:farmland", "minecraft:snow"] {
+            assert!(occludes(name, |_| false), "{name}");
+        }
+        for tag in [SLABS, "minecraft:fence_gates", "minecraft:wool_carpets"] {
+            assert!(occludes("example:block", |t| t == tag), "{tag}");
+        }
+        assert!(!occludes("minecraft:glass", |t| t == "minecraft:doors"));
+    }
+
     const PLAYER: Body = Body {
         y_size: 1.8,
         attach: 0.6,
