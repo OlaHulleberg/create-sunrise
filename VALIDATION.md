@@ -63,7 +63,7 @@ CPU time a frame in ms (SP, least of four readings, three rounds in turn, machin
 Standing they cost the same. Before that, with other programs running: 72 table cloths, half of them with heads, 0.72 and 1.09 in the first
 minute, while the skins may still come, then 0.72 and 0.74.
 
-`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass: 2,198 + 9 doctests in `create/`, 2,402 + 1 in the engine, 80 in
+`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass: 2,199 + 9 doctests in `create/`, 2,405 + 1 in the engine, 80 in
 `tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`. 24 pieces of it
 were taken out one at a time, and a test failed for each. Only seen in pictures, without a test of their own: placard,
 hatch, ejector, saw, packager, gauge bulb, dark chutes.
