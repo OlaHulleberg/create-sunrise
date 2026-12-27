@@ -28,7 +28,18 @@ mechanical bearing stood beside them.
   restart.
 - **Unit tests** cover the refusals, the board and the icons. Six deliberate breaks each fail one.
 
-Not played: picks with a real mouse moved over the board (the wheel was used), two clients at one block, a printed schematic.
+### Played again for the review, and with translated names (branch `fix/setting-options`)
+
+On the PR before its rebase onto `1a7c26b`, in survival with 20 health, creative only to build:
+
+- **Single player**: a real mouse from four sides, GUI scales 1 to 3, 1 to 255 options, a printed schematic (values kept, no callback), a
+  callback that panics (one error naming the mod, its box is gone, other settings work), saved and reopened.
+- **Dedicated server**: two clients at one block. Picks count in the order they are let go, and an open board that hasn't been moved
+  follows the other player's pick.
+- **With names and label that may be translation keys**: the same values in single player and on the server. In German, keys show translated
+  and plain text as given.
+
+Not played: GUI scale 4, the value of a block after it landed from a bearing, spawn protection, a published addon.
 
 ## Looks: moving structures, pipes, belts, packages, heads (#921, #925, #1155, #1163), in game on Dev `814d486`
 

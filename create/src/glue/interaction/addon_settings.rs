@@ -385,10 +385,12 @@ impl ValueBoxPlacement {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SettingOption {
-    /// The name the board shows (`getTranslationKey`), as given: it isn't translated.
+    /// The name the board shows (`getTranslationKey`): a translation key of the client's, or the
+    /// text itself.
     pub name: String,
     /// Column and row of its icon on Create's icon sheet (`getIcon`, `AllIcons`), each below 16.
-    pub icon: [u8; 2],
+    /// Not public, so that an option may take its icon from elsewhere one day.
+    pub(crate) icon: [u8; 2],
 }
 
 impl SettingOption {
@@ -406,7 +408,8 @@ impl SettingOption {
 /// (`ScrollValueBehaviour`).
 #[non_exhaustive]
 pub struct ScrollValueSpec {
-    /// Human-readable label shown in the hover tip and as the board title.
+    /// Label shown in the hover tip and as the board title: a translation key of the client's, or
+    /// the text itself.
     pub label: String,
     pub min: i32,
     pub max: i32,
@@ -800,9 +803,19 @@ impl Registered {
         Some(option.icon.map(|c| f32::from(c) * 16.0))
     }
 
-    /// The board's title and the hover tip's first line: the spec's label.
-    pub(crate) fn title(&self) -> &str {
-        &self.spec.label
+    /// The board's title and the hover tip's first line: the spec's label, translated when it is
+    /// a key of the client's language.
+    pub(crate) fn title(&self, host: &dyn ClientHost) -> String {
+        translated(host, self.spec.label.clone())
+    }
+
+    /// [`Self::text`], an option's name translated as the title is.
+    pub(crate) fn shown(&self, host: &dyn ClientHost, settings: Settings) -> String {
+        let text = self.text(settings);
+        if self.spec.options.is_empty() {
+            return text;
+        }
+        translated(host, text)
     }
 
     pub(crate) fn pick(&self, value: i32) -> Settings {
@@ -841,6 +854,12 @@ impl Registered {
     fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
         self.call("side_active", || self.spec.placement.side_ok(side, query)) == Some(true)
     }
+}
+
+/// What `text` reads in the client's language, or itself when it is no translation key
+/// (`Component.translatable`).
+fn translated(host: &dyn ClientHost, text: String) -> String {
+    host.translate(&text).unwrap_or(text)
 }
 
 static SETTINGS: RwLock<Vec<(String, Arc<Registered>)>> = RwLock::new(Vec::new());

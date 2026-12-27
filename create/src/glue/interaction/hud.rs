@@ -1104,6 +1104,9 @@ pub(super) mod tests {
     }
     impl ConfigClientHost for TestClient {
         fn translate(&self, key: &str) -> Option<String> {
+            if let Some(name) = key.strip_prefix("setprobe.lang.") {
+                return Some(name.to_uppercase());
+            }
             key.starts_with("create.gui.assembly.exception.")
                 .then(|| key.to_owned())
         }
