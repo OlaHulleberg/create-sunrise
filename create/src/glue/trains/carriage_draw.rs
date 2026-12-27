@@ -87,6 +87,12 @@ fn light(host: &dyn ClientHost, at: [f64; 3]) -> LightCoords {
         .unwrap_or(LightCoords::FULL_BRIGHT)
 }
 
+/// `couplingSegments`: the quarter-block pieces of a cable between bogeys `spacing` apart, its ends
+/// `out` of them together. None when they reach each other.
+fn pieces(spacing: f64, margin: f64, out: f64) -> f64 {
+    ((spacing - 2.0 * margin - out) * 4.0).round().max(0.0)
+}
+
 /// `CarriageCouplingRenderer.renderAll`.
 pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     let Some([head, cable]) = BAKED.get() else {
@@ -95,6 +101,7 @@ pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeo
     for Coupling {
         ends: [a, b],
         spacing,
+        out,
     } in couplings(event.view.partial_tick)
     {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -109,8 +116,7 @@ pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeo
         draw(head, a, &mul(&rot_y(-y_rot), &rot_x(x_rot)), la);
         // The cable in quarter-block pieces from the first head, stretched to the gap.
         let margin = 3.0 / 16.0;
-        let distance = spacing - 2.0 * margin - 2.0;
-        let segments = (distance * 4.0).round().max(1.0);
+        let segments = pieces(spacing, margin, out);
         let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let stretch = ((length - 2.0 * margin) * 4.0) / segments;
         let base = mul(
@@ -121,5 +127,16 @@ pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeo
             draw(cable, a, &mul(&base, &shift_z(f64::from(j) / 4.0)), la);
         }
         draw(head, b, &mul(&rot_y(-y_rot + 180.0), &rot_x(-x_rot)), lb);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_cable_has_a_piece_each_quarter_block_left_between_its_ends() {
+        let pieces = |spacing, out| super::pieces(spacing, 3.0 / 16.0, out);
+        assert_eq!(pieces(4.0, 2.0), 7.0);
+        assert_eq!(pieces(4.0, 3.0), 3.0);
+        assert_eq!([pieces(4.0, 4.0), pieces(4.0, 9.0)], [0.0; 2]);
     }
 }

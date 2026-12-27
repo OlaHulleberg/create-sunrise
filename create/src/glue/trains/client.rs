@@ -4,6 +4,7 @@
 //! (`structure_renderer`), which poses what it draws from [`carriage_now`].
 
 use super::super::states;
+use super::bogeys::{Look, STOCK_COUPLING};
 use super::railway::{Changed, decode_state_names};
 use crate::glue::config;
 use crate::platform::HostBlockStates as _;
@@ -57,13 +58,14 @@ struct ClientTrain {
 /// What a client draws a bogey as, taken once as its train's blocks come: its wheels' radius
 /// and wheel point spacing, and for another mod's bogey the state its style draws for it, drawn
 /// rigid at the bogey's pose, and the cell of its placed block in its carriage's blocks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Kind {
     radius: f64,
     spacing: f64,
     addon: bool,
     model: Option<BlockState>,
     cell: [f32; 3],
+    look: Option<Arc<Look>>,
 }
 
 impl Kind {
@@ -74,6 +76,7 @@ impl Kind {
             addon: k.block.is_some(),
             model: k.block.and_then(state_of),
             cell: k.cell.map(|v| v as f32),
+            look: k.look.as_deref().map(|l| Arc::new(super::bogeys::look(l))),
         }
     }
 }
@@ -120,6 +123,18 @@ pub fn rolling() -> Vec<(u32, Vec<Option<Rolling>>)> {
     (trains().iter())
         .map(|(id, t)| (*id, (0..t.cars_at.len()).map(|c| t.rolling(c)).collect()))
         .collect()
+}
+
+/// What another mod's bogey of carriage `car` of train `train` looks and sounds as: the trailing
+/// one if `trailing` and there is one, else the leading one. None for one of Create's.
+pub(super) fn look_of(train: u32, car: usize, trailing: bool) -> Option<Arc<Look>> {
+    let trains = trains();
+    let t = trains.get(&train)?;
+    let (first, two) = *t.shapes.get(car)?;
+    t.kinds
+        .get(usize::from(first) + usize::from(two && trailing))?
+        .look
+        .clone()
 }
 
 /// Where a puff of smoke comes from in this tick, for each carriage of a train off the track that
@@ -399,12 +414,14 @@ fn frame(at: &Stance, heading: [i32; 2]) -> Frame {
 }
 
 /// A bogey of a carriage as it stands now.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Bogey {
     pub size: BogeySize,
     /// The state another mod's bogey's style draws for it: drawn as that state's model, not
     /// Create's parts.
     pub model: Option<BlockState>,
+    /// What another mod's bogey is drawn by.
+    pub(super) look: Option<Arc<Look>>,
     pub frame: Frame,
     /// Its wheels' turn (`CarriageBogey.wheelAngle`), degrees, between the last tick's and
     /// now's by the partial tick.
@@ -456,6 +473,7 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
         Some(Bogey {
             size: *size,
             model: t.kinds.get(i).and_then(|k| k.model),
+            look: t.kinds.get(i).and_then(|k| k.look.clone()),
             frame: self::frame(&stands(i, drawn.at(partial)), t.heading),
             wheel: was + (is - was) * partial,
         })
@@ -497,29 +515,35 @@ pub fn addon_bogey_cells(train: u32, car: usize) -> Vec<[f32; 3]> {
 pub struct Coupling {
     pub ends: [[f64; 3]; 2],
     pub spacing: f64,
+    /// How far out of their bogeys its two ends are, together.
+    pub out: f64,
 }
 
 impl ClientTrain {
     /// The couplings behind its carriages at `partial`, where both are in this client's level
-    /// (`CarriageBogey.couplingAnchors`): from a block out of the trailing bogey of one to a block
-    /// out of the leading bogey of the next, each 7/32 up.
+    /// (`CarriageBogey.updateCouplingAnchor`): from the trailing bogey of one to the leading bogey
+    /// of the next, each end as far out and up as its bogey has it.
     fn couplings(&self, partial: f64) -> impl Iterator<Item = Coupling> + '_ {
-        let end = move |bogey: usize, out: f64| {
+        let hangs = move |bogey: usize| {
+            let look = self.kinds.get(bogey).and_then(|k| k.look.as_ref());
+            look.map_or(STOCK_COUPLING, |l| l.coupling)
+        };
+        let end = move |bogey: usize, side: f64| {
+            let [up, out] = hangs(bogey);
             let (_, drawn) = self.bogeys.get(bogey)?.as_ref()?;
             let f = frame(&drawn.at(partial), self.heading);
-            let way = forward(&f);
-            let at: [f64; 3] = std::array::from_fn(|i| f.pivot[i] + way[i] * out);
-            Some([at[0], at[1] + 7.0 / 32.0, at[2]])
+            let [_, over, way] = f.axes();
+            let at = |i: usize| f.pivot[i] + way[i] * out * side + over[i] * up;
+            Some(std::array::from_fn::<f64, 3, _>(at))
         };
         self.spacing.iter().enumerate().filter_map(move |(i, gap)| {
             let (first, two) = *self.shapes.get(i)?;
             let (next, _) = *self.shapes.get(i + 1)?;
+            let (from, to) = (usize::from(first) + usize::from(two), usize::from(next));
             Some(Coupling {
-                ends: [
-                    end(usize::from(first) + usize::from(two), -1.0)?,
-                    end(usize::from(next), 1.0)?,
-                ],
+                ends: [end(from, -1.0)?, end(to, 1.0)?],
                 spacing: f64::from(*gap),
+                out: hangs(from)[1] + hangs(to)[1],
             })
         })
     }
@@ -809,12 +833,14 @@ pub(in crate::glue) mod tests {
                 spacing: 3.0,
                 block: None,
                 cell: [0; 3],
+                look: None,
             },
             create_engine::trains::BogeyKind {
                 radius: BogeySize::Small.wheel_radius() as f32,
                 spacing: 2.0,
                 block: None,
                 cell: [0; 3],
+                look: None,
             },
         ];
         t.kinds = told.iter().map(Kind::of).collect();
@@ -829,6 +855,34 @@ pub(in crate::glue) mod tests {
         t.roll_wheels();
         let stock = -(1.0 / BogeySize::Small.wheel_radius()).to_degrees();
         assert!((t.wheels[0][1] - t.wheels[0][0] - stock).abs() < 1e-9);
+    }
+
+    /// A carriage on one bogey is heard and thrown from as that one, whichever is asked for.
+    #[test]
+    fn a_bogeys_look_is_found_by_its_carriage() {
+        let kind = |style: &str| {
+            Kind::of(&create_engine::trains::BogeyKind {
+                radius: 0.5,
+                spacing: 2.0,
+                block: None,
+                cell: [0; 3],
+                look: Some(Arc::new(create_engine::trains::BogeyLook {
+                    data: style.as_bytes().to_vec(),
+                    ..Default::default()
+                })),
+            })
+        };
+        let mut t = train_with_bogey([1.0, 0.0, 0.0]);
+        t.shapes = vec![(0, false), (1, true)];
+        t.kinds = ["a", "b", "c"].map(kind).to_vec();
+        let looks: Vec<_> = t.kinds.iter().map(|k| k.look.clone().unwrap()).collect();
+        trains().insert(1551, t);
+        for (car, trailing, is) in [(0, false, 0), (0, true, 0), (1, false, 1), (1, true, 2)] {
+            let look = look_of(1551, car, trailing).unwrap();
+            assert!(Arc::ptr_eq(&look, &looks[is]), "{car} {trailing}");
+        }
+        assert!(look_of(1551, 2, false).is_none());
+        trains().remove(&1551);
     }
 
     #[test]
@@ -924,7 +978,9 @@ pub(in crate::glue) mod tests {
         assert_eq!(standing.per_tick, [1.0, 0.0, 0.0]);
         assert!(!standing.backwards);
         assert!(standing.bogeys[0].is_none());
-        let trailing = standing.bogeys[1].expect("the trailing bogey shows");
+        let trailing = standing.bogeys[1]
+            .clone()
+            .expect("the trailing bogey shows");
         assert_eq!(trailing.size, BogeySize::Large);
         assert_eq!(trailing.frame.pivot, [16.5, 64.0, 0.0]);
         assert_eq!(trailing.wheel, -20.0);
@@ -1223,8 +1279,28 @@ pub(in crate::glue) mod tests {
             [Coupling {
                 ends: [[15.5, up, 0.0], [13.5, up, 0.0]],
                 spacing: 4.0,
+                out: 2.0,
             }]
         );
+        // Another mod's bogey hangs it where it says (`getConnectorAnchorOffset`).
+        let stock = Kind {
+            radius: 0.5,
+            spacing: 2.0,
+            addon: false,
+            model: None,
+            cell: [0.0; 3],
+            look: None,
+        };
+        let mut look = super::super::bogeys::look(&create_engine::trains::BogeyLook::default());
+        look.coupling = [0.5, 1.5];
+        let other = Kind {
+            look: Some(Arc::new(look)),
+            ..stock.clone()
+        };
+        t.kinds = vec![stock.clone(), other, stock];
+        let all: Vec<Coupling> = t.couplings(0.5).collect();
+        assert_eq!(all[0].ends, [[15.0, 64.5, 0.0], [13.5, up, 0.0]]);
+        assert_eq!(all[0].out, 2.5);
         t.take(motion.clone().unseen());
         assert_eq!(t.couplings(0.5).count(), 0);
         // It runs at the pace the server says it has.
