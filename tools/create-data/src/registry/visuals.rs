@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 const COUPLING: &str = "assets/create/models/block/minecart_coupling/";
 const CHAIN: &str = "assets/create/models/block/chain_conveyor/chain_";
 const BLOCK_ATLAS: &str = "assets/minecraft/atlases/blocks.json";
+const EQUIPMENT: &str = "assets/create/equipment/";
+const WORN_TANK: &str = "assets/create/items/worn_";
 const SHADER: &str = "assets/create/shaders/core/textured.fsh";
 const SOLID: &str = "assets/create/shaders/core/solid.fsh";
 const CONNECTED: &str = "assets/create/sunrise/connected/";
@@ -15,8 +17,8 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 /// the outliner's faces, the value boxes' icons (`AllSpecialTextures`, `AllIcons`) and milk's
 /// still texture (`create:fluid/<name>_still`, which the jar's atlas lists for its own fluids),
 /// and the cardboard of the chain packages' rigging (`PACKAGE_RIGGING`, item models drawn as a
-/// conveyor's terrain models; the item atlas is not the block atlas), and the controller a
-/// lectern in use draws the same way.
+/// conveyor's terrain models; the item atlas is not the block atlas), the controller a
+/// lectern in use draws the same way, and the armour the wearer is drawn in (`BaseArmorItem`).
 const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/checkerboard",
     "create:special/thin_checkerboard",
@@ -28,23 +30,66 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:item/package/cardboard",
     "create:item/linked_controller",
     "create:item/linked_controller_powered",
+    "create:models/armor/cardboard_layer_1",
+    "create:models/armor/cardboard_layer_2",
+    "create:models/armor/copper_diving_layer_1",
+    "create:models/armor/netherite_diving_layer_1",
+    "create:models/armor/netherite_diving_layer_2",
+    "create:models/armor/netherite_diving_arm",
 ];
 
-pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [
+pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 4] = [
     ("wrench", &["item", "gear"]),
     ("potato_cannon", &["item", "cog"]),
     (
         "handheld_worldshaper",
         &["item", "core", "core_glow", "accelerator"],
     ),
+    ("wand_of_symmetry", &["item", "core", "core_glow", "bits"]),
 ];
 
-/// The shell supplies the display transform; the special renderer names the original parts.
+/// The shell supplies the display transform; the special renderer names the original parts. The
+/// two that shoot are told the selected hotbar slot, as their icon there shows the shot too.
 pub(crate) fn spinner_definition(item: &str) -> Value {
+    let base = format!("create:item/{item}/item");
+    let model = format!("create:{item}");
+    json!({ "model": if matches!(item, "potato_cannon" | "handheld_worldshaper") {
+        super::items::in_selected_slot(&base, &model)
+    } else {
+        json!({ "type": "minecraft:special", "base": base, "model": { "type": model } })
+    } })
+}
+
+/// The layers of Create's own worn looks: cardboard, and the netherite backtank's two
+/// (`LayeredArmorItem`; the glue tells them apart by name). The game looks for their textures where
+/// Create doesn't keep them, so these name the game's and the glue picks Create's (`worn.rs`).
+pub(crate) fn worn_looks() -> [(&'static str, Value); 2] {
+    let one = |t: &str| json!([{ "texture": t }]);
+    let (leather, netherite) = ("minecraft:leather", "minecraft:netherite");
+    [
+        (
+            "cardboard",
+            json!({ "layers": {
+                "humanoid": one(leather),
+                "humanoid_leggings": one(leather),
+                "humanoid_baby": one(leather)
+            } }),
+        ),
+        (
+            "netherite_diving",
+            json!({ "layers": { "humanoid": [{ "texture": "minecraft:iron" }, { "texture": netherite }], "humanoid_baby": one(netherite) } }),
+        ),
+    ]
+}
+
+/// The backtanks as their wearers carry them (`BacktankArmorLayer`), whose parts the glue names.
+pub(crate) const WORN_TANKS: [&str; 2] = ["copper_backtank", "netherite_backtank"];
+
+pub(crate) fn worn_tank_definition(tank: &str) -> Value {
     json!({ "model": {
         "type": "minecraft:special",
-        "base": format!("create:item/{item}/item"),
-        "model": { "type": format!("create:{item}") },
+        "base": format!("create:block/{tank}/block"),
+        "model": { "type": "create:worn_backtank", "tank": tank },
     } })
 }
 
@@ -52,9 +97,16 @@ pub(crate) fn spinner_definition(item: &str) -> Value {
 pub(super) fn owns(path: &str) -> bool {
     matches!(path, BLOCK_ATLAS | SHADER | SOLID)
         || (path.ends_with(".json")
-            && [COUPLING, CHAIN, CONNECTED, CONNECTED_TABLES]
-                .iter()
-                .any(|dir| path.starts_with(dir)))
+            && [
+                COUPLING,
+                CHAIN,
+                CONNECTED,
+                CONNECTED_TABLES,
+                EQUIPMENT,
+                WORN_TANK,
+            ]
+            .iter()
+            .any(|dir| path.starts_with(dir)))
 }
 
 /// The jar supplies the coupling and spinning tools' models and the block atlas's sprites.
@@ -110,6 +162,21 @@ pub(super) fn assets(contains: impl Fn(&str) -> bool) -> Result<BTreeMap<String,
         BLOCK_ATLAS.into(),
         crate::pretty(&json!({ "sources": sources })),
     );
+    for (look, layers) in worn_looks() {
+        out.insert(format!("{EQUIPMENT}{look}.json"), crate::pretty(&layers));
+    }
+    for tank in WORN_TANKS {
+        for part in ["block", "block_cogs", "block_shaft_input"] {
+            let target = format!("assets/create/models/block/{tank}/{part}.json");
+            if !contains(&target) {
+                return Err(format!("{target}: missing backtank part in the pinned jar"));
+            }
+        }
+        out.insert(
+            format!("{WORN_TANK}{tank}.json"),
+            crate::pretty(&worn_tank_definition(tank)),
+        );
+    }
     out.insert(SHADER.into(), TEXTURED_SHADER.as_bytes().to_vec());
     out.insert(SOLID.into(), SOLID_SHADER.as_bytes().to_vec());
     for k in 1..16 {

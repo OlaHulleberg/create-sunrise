@@ -515,7 +515,7 @@ pub(crate) fn has_shaft_towards(block: Block, info: &StateInfo, face: Dir) -> bo
 }
 
 /// The cog in a block's state: whether it is large, and the axis it turns on.
-pub(crate) fn cog(block: Block, info: &StateInfo) -> Option<(bool, Axis)> {
+pub fn cog(block: Block, info: &StateInfo) -> Option<(bool, Axis)> {
     use crate::kinetics::Cog;
     parts(block, info, &Settings::default()).and_then(|p| match p.cog {
         Cog::Small => Some((false, p.axis)),

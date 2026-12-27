@@ -483,6 +483,10 @@ impl create_engine::hose::Level for HoseLevel<'_, '_> {
                 None,
             );
         }
+        use create_engine::machine_fx::{SPLOOSH_RANGE, Told};
+        let fluid = fluid.without_components().id().to_owned();
+        let told = Told::Sploosh { pos: p, fluid };
+        crate::glue::processing::fx::tell_around(lv, p, SPLOOSH_RANGE, &told);
     }
 }
 

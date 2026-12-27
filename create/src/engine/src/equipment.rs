@@ -257,6 +257,44 @@ pub fn breathe(
     }
 }
 
+/// `VisualBacktankAir`, what `RemainingAirOverlay` tells the time left by: the air of all the worn
+/// tanks while the helmet gives its wearer breath or, in lava, uses it up.
+pub fn air_left(
+    helmet: Option<bool>,
+    in_lava: bool,
+    can_breathe: bool,
+    tanks: &[Tank],
+) -> Option<i32> {
+    let used = breathe(helmet, in_lava, can_breathe, tanks, 0)
+        .consume
+        .is_some();
+    used.then(|| {
+        tanks
+            .iter()
+            .map(|t| t.air().max(0))
+            .fold(0, i32::saturating_add)
+    })
+}
+
+/// The overlay's time, `StringUtil.formatTickDuration` of a second for each air but the one in use
+/// at `tick_rate` ticks a second, and its colour: under a minute it flashes redder and redder.
+pub fn time_left(air: i32, tick_rate: f32) -> (String, u32) {
+    let ticks = i64::from((air - 1).max(0)) * 20;
+    let seconds = (ticks as f32 / tick_rate) as i64;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let time = if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    };
+    let mut color = 0xFFFF_FFFF;
+    if air < 60 && air % 2 == 0 {
+        let white = (255.0 * (air as f32 / 60.0).max(0.25)) as u32;
+        color = 0xFFFF_0000 | white << 8 | white;
+    }
+    (time, color)
+}
+
 /// What `DivingBootsItem.accelerateDescentUnderwater` reads of the wearer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Diver {
@@ -451,6 +489,36 @@ mod tests {
         assert!((grip.at(1.0) - 0.9025).abs() < 1e-6);
         grip.observe(0.08);
         assert_eq!(grip.at(1.0), 0.95);
+    }
+
+    #[test]
+    fn the_time_left_is_all_the_worn_air_while_the_helmet_uses_it() {
+        let tank = |slot, stored, fire_resistant| Tank {
+            slot,
+            stored,
+            max: 900,
+            fire_resistant,
+        };
+        let copper = [tank(1, 300, false), tank(2, 45, false)];
+        assert_eq!(air_left(Some(false), false, false, &copper), Some(345));
+        assert_eq!(air_left(None, false, false, &copper), None);
+        assert_eq!(air_left(Some(false), false, true, &copper), None);
+        assert_eq!(air_left(Some(false), false, false, &[]), None);
+        assert_eq!(air_left(Some(true), true, true, &copper), None);
+        let netherite = [tank(1, 300, true)];
+        assert_eq!(air_left(Some(true), true, true, &netherite), Some(300));
+        assert_eq!(air_left(Some(false), true, true, &netherite), None);
+    }
+
+    #[test]
+    fn the_time_left_flashes_red_in_the_last_minute() {
+        let white = 0xFFFF_FFFF;
+        assert_eq!(time_left(901, 20.0), ("15:00".into(), white));
+        assert_eq!(time_left(4202, 20.0), ("01:10:01".into(), white));
+        assert_eq!(time_left(61, 10.0), ("02:00".into(), white));
+        assert_eq!(time_left(31, 20.0), ("00:30".into(), white));
+        assert_eq!(time_left(30, 20.0), ("00:29".into(), 0xFFFF_7F7F));
+        assert_eq!(time_left(2, 20.0), ("00:01".into(), 0xFFFF_3F3F));
     }
 
     fn fill_ticks(speed: f32) -> (u32, Vec<i32>) {

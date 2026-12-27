@@ -87,7 +87,7 @@ static ENTITY_REACH: std::sync::LazyLock<Identifier> = std::sync::LazyLock::new(
 static GRIP_ITEM: std::sync::OnceLock<ItemKey> = std::sync::OnceLock::new();
 
 /// The armour slots in the order the engine's `Tank::slot` counts (head first).
-const ARMOR: [EquipmentSlot; 4] = [
+pub(super) const ARMOR: [EquipmentSlot; 4] = [
     EquipmentSlot::Head,
     EquipmentSlot::Chest,
     EquipmentSlot::Legs,
@@ -407,6 +407,7 @@ impl Subsystem for Equipment {
             states::block_part(r, block, BacktankPlacement);
         }
         let _ = BACKTANK_ITEMS.set(keys);
+        super::worn::request(&mut |id| r.item_key(id));
         let _ = GRIP_ITEM.set(r.item_key("create:extendo_grip"));
         let _ = NETHERITE_HELMET_ITEM.set(r.item_key("create:netherite_diving_helmet"));
         let _ = PRESSURIZED_AIR_SOURCES.set(r.tag_key("create:pressurized_air_sources").typed());
@@ -692,6 +693,7 @@ impl Subsystem for Equipment {
                 GripModel::bake,
             ),
         );
+        super::worn::special_models(renderers);
     }
 
     /// `ClientEvents.getFogDensity`: under water a diving helmet sees 6.25 times as far; in lava
@@ -729,7 +731,7 @@ impl Subsystem for Equipment {
 
     /// A player breaks a block (`BreakEvent`): a grip wears.
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
-        if event.cancelled {
+        if event.cancelled || super::items::wrench::turning() {
             return Flow::Continue;
         }
         let Some(player) = host.players().acting_player() else {
@@ -1069,39 +1071,105 @@ fn helmet_breath(host: &mut dyn ServerHost, player: PlayerRef) {
     });
 }
 
+/// What a diving helmet asks of its wearer, on either side.
+struct Diver {
+    tanks: Vec<Tank>,
+    in_lava: bool,
+    /// Without the helmet: `!isEyeInFluid(WATER) || hasEffect(WATER_BREATHING) ||
+    /// abilities.invulnerable`.
+    can_breathe: bool,
+}
+
+fn diver(host: &dyn crate::platform::Host, player: PlayerRef) -> Option<Diver> {
+    let entity = player.entity();
+    let living = host.living(entity)?;
+    let tanks = worn_tanks(host, living, &config::told());
+    let eye_in_water = (entity.eye_fluid(host).flatten())
+        .is_some_and(|f| f == "minecraft:water" || f == "minecraft:flowing_water")
+        && !eye_in_bubbles(host, player);
+    let water_breathing = (host.effect_key("minecraft:water_breathing"))
+        .is_some_and(|e| living.effect(host, e).is_some());
+    let invulnerable = matches!(
+        player.game_mode(host),
+        Some(GameMode::Creative | GameMode::Spectator)
+    );
+    Some(Diver {
+        tanks,
+        in_lava: entity.is_in_lava(host).unwrap_or(false),
+        can_breathe: !eye_in_water || water_breathing || invulnerable,
+    })
+}
+
+/// A bubble column holds air to breathe (`LivingEntity.baseTick`).
+fn eye_in_bubbles(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
+    (player.entity().eye_position(host))
+        .zip(player.level(host))
+        .and_then(|(eye, level)| level.block(host, eye.map(|v| v.floor() as i32)))
+        .is_some_and(|b| b.name(host) == "minecraft:bubble_column")
+}
+
+/// `RemainingAirOverlay`, over the air bar: the tank in use and the time its wearer has left.
+pub(crate) fn air_layer(
+    host: &dyn crate::platform::ClientHost,
+    draw: &mut dyn crate::platform::DrawContext,
+) {
+    let Some(player) = host.local_player() else {
+        return;
+    };
+    if host.hud_mode() != crate::platform::HudMode::AllVisible
+        || matches!(
+            player.game_mode(host),
+            Some(GameMode::Creative | GameMode::Spectator)
+        )
+    {
+        return;
+    }
+    let Some(living) = host.living(player.entity()) else {
+        return;
+    };
+    let helmet = living.equipment(host, ARMOR[0]).map(|s| gear_of(host, &s));
+    let Some(Gear::Helmet(fire_resistant)) = helmet else {
+        return;
+    };
+    let Some(diver) = diver(host, player) else {
+        return;
+    };
+    let left = eq::air_left(
+        Some(fire_resistant),
+        diver.in_lava,
+        diver.can_breathe,
+        &diver.tanks,
+    );
+    let (Some(air), Some(used)) = (left, eq::with_air(&diver.tanks).first().copied()) else {
+        return;
+    };
+    let Some(tank) = living.equipment(host, ARMOR[used.slot]) else {
+        return;
+    };
+    let [w, h] = draw.size();
+    let x = (w / 2.0).floor() + 90.0;
+    let y = h - 53.0 + if used.fire_resistant { 9.0 } else { 0.0 };
+    let rate = host.tick_rate().map_or(20.0, |t| t.tick_rate);
+    let (time, color) = eq::time_left(air, rate);
+    draw.item(tank.item(), [x, y], 16.0);
+    draw.text(&time, [x + 16.0, y + 5.0], color, true);
+}
+
 /// `DivingHelmetItem.breatheUnderwater`: one air a second from the emptiest tank; true when
 /// the helmet gives breath this tick (`living_breathe` answers it).
 fn breathe(host: &mut dyn ServerHost, player: PlayerRef, fire_resistant: bool) -> bool {
-    let entity = player.entity();
-    let Some(living) = host.living(player.entity()) else {
+    let Some(diver) = diver(&*host, player).filter(|d| !d.tanks.is_empty()) else {
         return false;
     };
-    let tanks = worn_tanks(&*host, living, &config::rules());
-    if tanks.is_empty() {
-        return false;
-    }
-    // `!isEyeInFluid(WATER) || hasEffect(WATER_BREATHING) || abilities.invulnerable`.
-    let eye_in_water = entity
-        .eye_fluid(&*host)
-        .flatten()
-        .is_some_and(|f| f == "minecraft:water" || f == "minecraft:flowing_water");
-    let water_breathing = host
-        .effect_key("minecraft:water_breathing")
-        .is_some_and(|e| living.effect(&*host, e).is_some());
-    let invulnerable = matches!(
-        player.game_mode(&*host),
-        Some(GameMode::Creative | GameMode::Spectator)
-    );
-    let in_lava = entity.is_in_lava(&*host).unwrap_or(false);
     let now = player
         .level(&*host)
         .and_then(|l| l.game_time(&*host))
         .unwrap_or(0);
     let breath = eq::breathe(
         Some(fire_resistant),
-        in_lava,
-        !eye_in_water || water_breathing || invulnerable,
-        &tanks,
+        diver.in_lava,
+        diver.can_breathe,
+        &diver.tanks,
         now,
     );
     super::advancements::diving(host, player, breath.refill, breath.lava_diving);

@@ -3156,7 +3156,7 @@ pub fn screen_mouse_scrolled(
             return None;
         }
         if o.editing.is_some() {
-            return step_editor(host, o, mouse, up, event.modifiers & 1 != 0);
+            return step_editor(host, o, mouse, up, crate::glue::keys::shift(host));
         }
         // Shift scrolls the columns of the card under the cursor.
         if host.modifiers().shift() {
@@ -4272,6 +4272,7 @@ mod tests {
     }
     fn wheel_with(s: &mut TestServer, mouse: [f32; 2], by: f64, mods: u32) {
         let view = view(mouse);
+        s.shift = mods & 1 != 0;
         crate::platform::dispatch_screen_mouse_scrolled_pre(s, &view, [0.0, by], mods, &mut false);
     }
     fn click(s: &mut TestServer, mouse: [f32; 2]) -> bool {

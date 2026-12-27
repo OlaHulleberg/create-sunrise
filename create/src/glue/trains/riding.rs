@@ -42,6 +42,7 @@ use crate::glue::contraptions::moving_seats::{Joined, sitting_pose};
 use crate::glue::contraptions::{contacts, footing, moving_seats};
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
+use create_engine::hats::Hat;
 use create_engine::train_controls::{Frame, Target};
 use create_engine::trains::LocalRange;
 use create_engine::trains::{block_coord, chunk_ahead};
@@ -658,6 +659,31 @@ pub fn for_each_seat(
             f(seat.at.car, seat.at.local, mob, waiting);
         }
     });
+}
+
+/// `EntityHats.shouldRenderTrainHat`: who wears a train's hat in level `dim`.
+pub(in crate::glue) fn hats(host: &dyn ServerHost, dim: usize) -> Vec<(u32, Hat)> {
+    let seated: Vec<(Target, u32)> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter(|s| s.dim == dim)
+            .filter_map(|s| match s.state {
+                State::Seated { stand } => Some((s.at, stand)),
+                _ => None,
+            })
+            .collect()
+    });
+    let mut worn = Vec::new();
+    for (at, stand) in seated {
+        let (conducts, scheduled) = super::conductor::on_seat(host, at);
+        let riders = (host.entity(stand)).and_then(|e| crate::glue::passengers(e, host));
+        for rider in riders.unwrap_or_default() {
+            let player = host.living(rider).is_some_and(|l| l.player(host).is_some());
+            if let Some(hat) = Hat::on_train(conducts, scheduled, player) {
+                worn.push((rider.id(), hat));
+            }
+        }
+    }
+    worn
 }
 
 /// The players seated on each train (`countPlayerPassengers`).

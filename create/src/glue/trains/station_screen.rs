@@ -1252,7 +1252,7 @@ pub fn screen_mouse_scrolled(
             ScrollInput::options(super::doors::MODES.len()),
             i32::from(o.view.doors),
             event.scroll[1],
-            event.modifiers & 1 != 0,
+            crate::glue::keys::shift(host),
         );
         Some(next.map(|next| {
             o.view.doors = next as u8;

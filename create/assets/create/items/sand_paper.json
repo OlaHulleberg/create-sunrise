@@ -1,6 +1,10 @@
 {
   "model": {
-    "type": "minecraft:model",
-    "model": "create:item/sand_paper"
+    "type": "minecraft:special",
+    "base": "create:item/sand_paper",
+    "model": {
+      "type": "create:sand_paper",
+      "paper": "create:item/sand_paper"
+    }
   }
 }

@@ -294,7 +294,7 @@ pub(super) fn screen_mouse_scrolled(
     let (x, y) = corner(SIZE.get());
     let (_, rot, mir, _) = areas(x, y);
     let at = event.screen.mouse;
-    let (wheel, shift) = (event.scroll[1], event.modifiers & 1 != 0);
+    let (wheel, shift) = (event.scroll[1], crate::glue::keys::shift(host));
     OPEN.with_borrow_mut(|o| {
         if let Some(e) = o.as_mut() {
             for (area, state, n) in [(rot, &mut e.rotation, 4), (mir, &mut e.mirror, 3)] {

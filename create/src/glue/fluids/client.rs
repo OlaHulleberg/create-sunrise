@@ -502,6 +502,28 @@ pub(crate) fn fluid_box(
     }
 }
 
+/// `FluidStackParticle`: a flat bit of `fluid`, in four fifths of its colour.
+pub(crate) fn fluid_drop(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    fluid: Fluid,
+    min: [f32; 3],
+    max: [f32; 3],
+) {
+    let Some(key) = KEYS.with_borrow(|keys| keys.get(fluid.id()).cloned()) else {
+        return;
+    };
+    let tint = match fluid {
+        Fluid::Water => 0x3F_76E4,
+        Fluid::Potion(p) => p.color(),
+        _ => 0xFF_FFFF,
+    };
+    let darker = [16, 8, 0].map(|s| (((tint >> s) & 0xFF) * 4 / 5) << s);
+    let options =
+        FluidBoxOptions::new(false, 0.0).with_argb(0xFF00_0000 | darker.iter().sum::<u32>());
+    let bounds = [min[0], min[1], min[2], max[0], max[1], max[2]];
+    draw.fluid_box(&FluidStack::new(key, 1), bounds, options);
+}
+
 /// `AbstractPulleyRenderer`: the magnet (or its half near the top) at the hose's end and the
 /// hose's pieces down to it, all gliding together while it moves.
 fn draw_hose(event: &mut crate::glue::Submit<'_>) {

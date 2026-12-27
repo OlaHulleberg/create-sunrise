@@ -215,7 +215,14 @@ fn framed(draw: &mut dyn DrawContext, rect: Rect, background: u32, [top, bottom]
 }
 
 /// `UIRenderHelper.streak` from `x`, to the left where `length` is below 0, about the height `y`.
-fn streak(draw: &mut dyn DrawContext, x: f32, y: f32, breadth: f32, length: f32, argb: u32) {
+pub(in crate::glue) fn streak(
+    draw: &mut dyn DrawContext,
+    x: f32,
+    y: f32,
+    breadth: f32,
+    length: f32,
+    argb: u32,
+) {
     let half = (breadth / 2.0).floor();
     let ends = [(0.0, 0.625), (0.5, 0.5), (0.75, 0.0625), (1.0, 0.0)];
     for pair in ends.windows(2) {

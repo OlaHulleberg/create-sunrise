@@ -191,6 +191,18 @@ pub(super) fn under(host: &dyn ServerHost, dim: usize, rider: EntityRef) -> Opti
     })
 }
 
+/// Everyone on a seat block of the level.
+pub(crate) fn riders(lv: &ServerLevel<'_>) -> Vec<EntityRef> {
+    let stands: Vec<u32> = SEATS.with_borrow(|s| {
+        let here = s.iter().filter(|(at, _)| at.0 == lv.dim);
+        here.map(|(_, seat)| seat.id).collect()
+    });
+    let stands = stands.into_iter().filter_map(|id| lv.host.entity(id));
+    stands
+        .flat_map(|stand| crate::glue::passengers(stand, &*lv.host).unwrap_or_default())
+        .collect()
+}
+
 /// The rider of the seat stand-in at the block, if one sits there.
 pub(crate) fn rider_on(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef> {
     let seat = SEATS.with_borrow(|s| s.get(&(lv.dim, pos)).copied())?;

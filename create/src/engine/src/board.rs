@@ -173,7 +173,7 @@ impl Board {
     /// `ValueSettingsScreen.renderWindow`: the pitch of the tick heard when the cursor moves
     /// to `value` (`Mth.lerp(value / max, 1.15, 1.5)`).
     pub fn pitch(&self, value: i32) -> f32 {
-        let t = value as f32 / self.max as f32;
+        let t = value as f32 / self.max.max(1) as f32;
         1.15 + t * (1.5 - 1.15)
     }
 }

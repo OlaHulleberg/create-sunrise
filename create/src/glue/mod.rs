@@ -5,6 +5,7 @@ pub(crate) mod addon_calls;
 pub mod addon_parts;
 pub(crate) mod advancements;
 pub mod blocks;
+pub(crate) mod cardboard;
 pub(crate) mod chain_drives;
 pub(crate) mod clients;
 pub(crate) mod closing;
@@ -30,6 +31,7 @@ pub mod equipment;
 pub mod fluids;
 pub mod gauges;
 pub mod goggles;
+pub(crate) mod hats;
 mod heads;
 pub mod interaction;
 pub mod items;
@@ -68,6 +70,7 @@ pub(crate) mod told;
 pub mod trains;
 pub mod transmission;
 pub mod world;
+pub(crate) mod worn;
 
 #[cfg(test)]
 mod choices_tests;
@@ -232,6 +235,7 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &config::Config,
     &equipment::Equipment,
+    &cardboard::Cardboard,
     &items::potato::PotatoCannon,
     &kinetics::Kinetics,
     &blocks::Blocks,
@@ -261,6 +265,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &schematics::Schematics,
     &decor::Decor,
     &contraptions::seats::Seats,
+    &hats::Hats,
     &copycat::Copycats,
     &items::Items,
     &redstone::Comparators,
