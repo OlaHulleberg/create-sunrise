@@ -484,6 +484,7 @@ deployer's overflow slots; don't register another container or store other data 
     the block behind it and pushes nothing in front.
   - A drill acting as Create's is not Create's drill to the contraption search (`isNotSupportiveFallback` takes only
     `AllBlocks.MECHANICAL_DRILL`), so, as upstream's subclass, it pushes the block it faces.
+    `create::api::contraptions::register_unsupportive` takes that face off.
   - Contraption controls turn your actor off by your block's own item (`MovementBehaviour.canBeDisabledVia`), not by
     Create's. A block without an item is turned off only by controls with no filter (all actors), as upstream's empty
     `new ItemStack(block)`. A controls block takes as its filter any item in `#create:contraption_controlled`, and

@@ -194,11 +194,8 @@ impl<'a> Shown<'a> {
             state: num(state),
             sail_facing: sail_facing(&name, &props),
             necessary: movement_checks::necessary(&name, &props, &facts),
-            unsupportive: movement_checks::unsupportive(
-                super::class_name(state, &name),
-                &props,
-                || facts.tags.brittle,
-            ),
+            unsupportive: super::unsupportive(state, &name, &props, || facts.tags.brittle),
+            brittle: super::brittle(host, state, &name, &props),
             ..Found::default()
         })
     }

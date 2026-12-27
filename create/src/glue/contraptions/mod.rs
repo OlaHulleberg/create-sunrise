@@ -1978,7 +1978,9 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         attached: movement_checks::attached(class, &props)
             | addon::attached(&name, &props)
             | joined_sides(lv.dim, p, &name, state),
-        unsupportive: movement_checks::unsupportive(class, &props, || facts.tags.brittle),
+        unsupportive: unsupportive(state, &name, &props, || facts.tags.brittle),
+        brittle: movement_checks::brittle(class, &props, || facts.tags.brittle),
+        carpet: movement_checks::wool_carpet(&name),
         belt: create_info(num(state)).and_then(|(_, i)| i.belt),
         pulley,
         part,
@@ -2002,6 +2004,19 @@ pub(crate) fn class_name(state: BlockState, name: &str) -> &str {
     }
 }
 
+/// `BlockMovementChecks.isNotSupportive`: the faces of the block of `state` that push nothing in
+/// front of them, a `Dir::bit` each, those another mod registered too. `brittle` is whether it is
+/// in `create:brittle`.
+pub(crate) fn unsupportive(
+    state: BlockState,
+    name: &str,
+    props: &[(String, String)],
+    brittle: impl FnOnce() -> bool,
+) -> u8 {
+    movement_checks::unsupportive(class_name(state, name), props, brittle)
+        | addon::unsupportive(name, props)
+}
+
 /// An extended sticker's facing (`StickerBlock.EXTENDED`): the block it takes, unless that
 /// pushes nothing toward it (`Contraption.moveBlock`).
 pub(crate) fn sticker_facing(
@@ -2023,7 +2038,7 @@ pub(crate) fn pushes_nothing_toward(lv: &ServerLevel<'_>, p: [i32; 3], facing: D
         return false;
     };
     name_props(&*lv.host, num(state)).is_some_and(|(name, props)| {
-        movement_checks::unsupportive(class_name(state, &name), &props, || {
+        unsupportive(state, &name, &props, || {
             in_tag(&*lv.host, state, "create:brittle")
         }) & facing.bit()
             != 0
