@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
+
+`SeatMovementBehaviour.visitNewPosition`: a seat that moves into a block that occludes, or into a lower slab, puts its rider off on
+top of it. Until now riders went through. Played on main `ecd02cc9` with a throwaway addon (not committed): a block registered
+with `register_seat`, and one that is only in `#create:seats` and so, as in Create, never puts anyone off. Beside them a white seat.
+Villagers were seated with `/create passenger`.
+
+- **Single player, mechanical bearing** at 16 rpm, a ring of blocks in the seats' way. Off at stone, lower and upper slabs, stairs, a
+  fence gate, a carpet, a chest, farmland, snow layers and an andesite casing; still riding at glass, leaves and grass. The rider of
+  the seat known by its tag alone rode through all of them. A player was put off the same way, and a villager who sat down before
+  the bearing was assembled got off at the first stone.
+- **Contraption controls** turned off for the white seat: its rider stays, the other seat's gets off. For everything: all stay. For
+  stone: no difference.
+- **A minecart contraption and a train** with a villager as its conductor: off at the stone and on its top, or on through glass (cart). The train, its
+  conductor gone, stops before its station.
+- **Saved and reopened** with a player and villagers on the bearing and villagers on the train under way: they ride on, and get off at stone set
+  down after that.
+- **Dedicated server, one joined client.** The bearing, the controls (the addon's seat turned off too), the cart and the train the same; client and
+  server agree on where the player lands. After a restart with the train's riders seated they ride on and get off at the stone.
+- **Unit tests** cover each kind of block, the controls, a seat that sets off in a solid block, a rider who sat down a tick before
+  the seat reached one, and a carriage partly through a portal, which puts nobody off. Five deliberate breaks each fail one.
+
+#1533 and #1534 went in after that and only the checks were run again on them.
+
+**In review**, in survival with 20 health, single player and a dedicated server; the bend, slope, portal and
+where mobs land in single player only, unloading and the last point on the server only:
+
+- **Nobody is put off on the way.** Four trips by piston, pulley and gantry, eight by an elevator with three floors, a minute on a
+  mechanical bearing, a minecart, a train through a tunnel as narrow as it, past platforms, round a bend and up a slope; four crossings of a
+  portal; unloaded and met again; saved and reopened. The clockwork bearing's seats left no block.
+- **Off** at the game's and Create's own blocks that occlude and fill no cube, which riders first went through: a lectern, a
+  composter, a heavy core, a copper chest, a seat, shaft, cogwheel, depot, basin,
+  millstone and pulse repeater. Still riding at a fluid tank, chute, sail and track, and through stone on a seat known by
+  its tag alone.
+- **Where they land.** Golem, ravager, horse, cat and a leashed cow stand on the block, under a ceiling too. In a stack they are put into the
+  next block and suffocate there, as in Create.
+- **Two clients on one train**: the one whose seat meets the stone is put on it, the other rides on to the station.
+- **Server killed** right after riders were put off a train: each is there once.
+
+A rider stays on at another mod's block that occludes and fills no cube (`API_GAPS.md`). Not played: a package.
+
 ## Addon API: drawing blocks on moving structures (branch `feat/api-moving-draw-2`), in game on Dev `814d486`
 
 `create::api::contraptions::render::register_movement_renderer` draws an addon's block while it moves
@@ -18972,28 +19013,3 @@ only the checks were run again on it.
   `Data`), and what the schedule already held, which stays as it was.
 
 Not played: `Input::integer` (unit tests), a schedule cut because of big items beside an addon's condition, two addons at once.
-
-## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
-
-`SeatMovementBehaviour.visitNewPosition`: a seat that moves into a block that occludes, or into a lower slab, puts its rider off on
-top of it. Until now riders went through. Played on main `ecd02cc9` with a throwaway addon (not committed): a block registered
-with `register_seat`, and one that is only in `#create:seats` and so, as in Create, never puts anyone off. Beside them a white seat.
-Villagers were seated with `/create passenger`.
-
-- **Single player, mechanical bearing** at 16 rpm, a ring of blocks in the seats' way. Off at stone, lower and upper slabs, stairs, a
-  fence gate, a carpet, a chest, farmland, snow layers and an andesite casing; still riding at glass, leaves, grass and a shaft. The rider of
-  the seat known by its tag alone rode through all of them. A player was put off the same way, and a villager who sat down before
-  the bearing was assembled got off at the first stone.
-- **Contraption controls** turned off for the white seat: its rider stays, the other seat's gets off. For everything: all stay. For
-  stone: no difference.
-- **A minecart contraption and a train** with a villager as its conductor: off at the stone and on its top, or on through glass (cart). The train, its
-  conductor gone, stops before its station.
-- **Saved and reopened** with a player and villagers on the bearing and villagers on the train under way: they ride on, and get off at stone set
-  down after that.
-- **Dedicated server, one joined client.** The bearing, the controls (the addon's seat turned off too), the cart and the train the same; client and
-  server agree on where the player lands. After a restart with the train's riders seated they ride on and get off at the stone.
-- **Unit tests** cover each kind of block, the controls, a seat that sets off in a solid block, a rider who sat down a tick before
-  the seat reached one, and a carriage partly through a portal, which puts nobody off. Five deliberate breaks each fail one.
-
-#1533 and #1534 went in after that and only the checks were run again on them. Not played: a carriage in a portal, two clients at once,
-pistons, pulleys, gantries and clockwork bearings. A rider stays on at blocks the port can't tell occlude (`API_GAPS.md`).
