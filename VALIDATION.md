@@ -25,7 +25,10 @@ condition that waits for the energy and logs all it reads. A train of two carria
   at the next tick with the energy that belongs to it (464 at tick 60), with nobody joined, and the train left at 1,500.
 - **Unit tests** cover another train's cargo, a block with no block entity and one it doesn't carry. Five deliberate breaks each fail one.
 
-Not played: a train across a portal, cargo changed by a portable interface while the condition waits, two clients at once.
+Played in review, single player and a dedicated server, with an addon of its own: a train that goes through a portal and waits in the
+Nether, with nobody near too, reads the same cargo; Create's own item condition and the addon's count alike while a portable
+interface loads the train; a condition that panics pauses its train and a schedule of Create's runs after it; a mounted items handler
+that takes a station away while it is asked does no harm. With two clients joined on the server.
 
 ## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
 

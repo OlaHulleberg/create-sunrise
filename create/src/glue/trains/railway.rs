@@ -2937,6 +2937,140 @@ mod tests {
         );
     }
 
+    /// A condition counts what Create's own item and fluid conditions count, and isn't shown what
+    /// Create's own blocks keep. A panic, its own or another mod's inside it, drops that
+    /// registration alone and leaves the world free.
+    #[test]
+    fn a_schedule_condition_that_looks_at_the_cargo_gives_the_world_back() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::probe_schedules;
+        use crate::api::trains::schedule::{ConditionContext, Wait, register_condition};
+        use crate::glue::addon_calls::Role;
+        use crate::glue::contraptions::actors;
+        use crate::glue::world::{is_busy, try_with_world_mut, with_test_world, with_world};
+        use crate::platform::Compound;
+        use create_engine::network::Place;
+        use create_engine::schedule::{Condition, Entry, Op, Part, Schedule, State};
+        use std::cell::RefCell;
+        type Read = (u32, u32, [bool; 4], bool);
+        thread_local! {
+            static SEEN: RefCell<Vec<Read>> = const { RefCell::new(Vec::new()) };
+        }
+        fn look(ctx: &ConditionContext<'_>, _: &Compound) -> Wait {
+            let closed = || {
+                crate::api::trains::trains().is_none()
+                    && crate::api::trains::stations().is_none()
+                    && crate::api::trains::schedule::entries(ctx.train_id).is_none()
+                    && try_with_world_mut(|_| ()).is_none()
+            };
+            let before = closed();
+            let items = ctx.items().iter().map(|s| s.count()).sum();
+            let between = closed();
+            let fluids = ctx.fluids().iter().map(|f| f.amount).sum();
+            let last = closed();
+            let casing = ctx.blocks("create:andesite_casing");
+            assert_eq!(casing.len(), 1);
+            let kept = casing[0].data.is_some();
+            SEEN.with_borrow_mut(|s| {
+                s.push((items, fluids, [before, between, last, closed()], kept));
+            });
+            Wait::Pending
+        }
+        isolated_assembly(
+            "glue::trains::railway::tests::a_schedule_condition_that_looks_at_the_cargo_gives_the_world_back",
+            || {
+                register_condition("back_test:look", look).unwrap();
+                register_condition("back_test:bad", |ctx, _| {
+                    ctx.items();
+                    panic!("boom")
+                })
+                .unwrap();
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[("test:bomb", 0), ("create:andesite_casing", 0)],
+                    &["minecraft:coal"],
+                    |r| {
+                        r.block_key("test:bomb");
+                        crate::api::contraptions::register_mounted_items(r, "test:bomb", |_| {
+                            panic!("bomb")
+                        })
+                        .unwrap();
+                    },
+                );
+                s.resolve_fluids(&["minecraft:water"]);
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    crate::glue::trains::mark_railway_loaded();
+                    let station = Place {
+                        dim: 0,
+                        pos: [0, 64, 1],
+                    };
+                    let addon = |id: &str| Condition::Addon(Part::new(id, Vec::new()));
+                    let casing = super::super::car_id(s.state("create:andesite_casing"));
+                    let wait_on = |columns: Vec<Condition>| {
+                        with_world(|w| {
+                            w.railway.stations.insert(station, "Alpha".into());
+                            let t = &mut w.railway.trains[0];
+                            t.cars = vec![Vec::new(), Vec::new(), vec![([0, 2, 0], casing)]];
+                            t.train.at_station = Some(station);
+                            let columns = columns.into_iter().map(|c| vec![c]).collect();
+                            t.schedule = Some(Schedule {
+                                entries: vec![Entry::station("Alpha", columns)],
+                                ..Schedule::default()
+                            });
+                            t.runtime.state = State::PostTransit;
+                        });
+                    };
+                    let key = |car| super::super::cargo_key(id, car);
+                    let coal = |n| vec![Some(s.stack("minecraft:coal", n))];
+                    actors::set_carried_storage(0, key(0), vec![([2, 1, 0], coal(3).into())]);
+                    actors::set_carried_storage(0, key(1), vec![([2, 1, 0], coal(9).into())]);
+                    actors::set_carried_items(key(1), "test:bomb");
+                    actors::set_carried_data(key(2), crate::platform::Tag::Int(900));
+                    actors::set_carried_tank(
+                        key(0),
+                        create_engine::tank::Multi {
+                            tank: create_engine::tank::Tank {
+                                fluid: Some(create_engine::tank::Fluid::Water),
+                                amount: 750,
+                            },
+                            ..Default::default()
+                        },
+                    );
+                    let ask = |s: &mut TestServer, columns| {
+                        wait_on(columns);
+                        let mut probes = probe_schedules(&mut s.level(), 0);
+                        probes.remove(0).1.measures
+                    };
+                    // The one that panicked has no answer, and those beside it are asked.
+                    let looks = ["back_test:look", "back_test:bad", "back_test:look"];
+                    let answers = ask(&mut s, looks.map(addon).into());
+                    assert_eq!(answers.iter().map(|a| a.0.0).collect::<Vec<_>>(), [0, 2]);
+                    assert_eq!(SEEN.take(), [(12, 750, [true; 4], false); 2]);
+                    let own = vec![
+                        Condition::ItemThreshold {
+                            op: Op::Greater,
+                            threshold: 0,
+                            stacks: false,
+                            item: Vec::new(),
+                        },
+                        Condition::FluidThreshold {
+                            op: Op::Greater,
+                            threshold: 0,
+                            item: Vec::new(),
+                        },
+                    ];
+                    assert_eq!(ask(&mut s, own), [((0, 0), 12), ((1, 0), 750)]);
+                    assert!(Role::Condition.dropped("back_test:bad"));
+                    assert!(!Role::Condition.dropped("back_test:look"));
+                    assert!(Role::MountedItems.dropped("test:bomb"));
+                    assert!(!is_busy());
+                    assert!(crate::api::trains::trains().is_some());
+                });
+            },
+        );
+    }
+
     /// A train waits on a registered addon condition through the railway's tick: pending, it
     /// holds the train and the timer counts the ticks it waited; paused by its driver, the
     /// condition isn't asked and its progress is kept; completed, the train goes on to its next

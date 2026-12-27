@@ -293,29 +293,32 @@ pub(crate) fn carried_blocks(
     use crate::api::trains::schedule::CarriedBlock;
     cargo.read(|host| {
         let host: &dyn Host = &*host;
-        let named = |s: BlockState| crate::glue::names::Named::name(s.block(), host) == block;
+        let Some(wanted) = host.block_key(block) else {
+            return Vec::new();
+        };
         let found: Vec<(usize, [i32; 3], BlockState)> = super::world::with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
             let cars = t.cars.iter().enumerate();
             Some(
                 cars.flat_map(|(c, blocks)| blocks.iter().map(move |&(at, s)| (c, at, s)))
                     .filter_map(|(c, at, s)| Some((c, at, car_state(s)?)))
-                    .filter(|(_, _, s)| named(*s))
+                    .filter(|(_, _, s)| s.block() == wanted)
                     .collect(),
             )
         })
         .flatten()
         .unwrap_or_default();
+        // The form this port keeps its own blocks in is no addon's to read.
+        let own = block.starts_with("create:");
+        let data = |carriage, local| {
+            let key = cargo_key(train, carriage);
+            crate::glue::contraptions::actors::carried_data(host, 0, key, local)
+        };
         let block = |(carriage, local, state)| CarriedBlock {
             carriage,
             local,
             state,
-            data: crate::glue::contraptions::actors::carried_data(
-                host,
-                0,
-                cargo_key(train, carriage),
-                local,
-            ),
+            data: (!own).then(|| data(carriage, local)).flatten(),
         };
         found.into_iter().map(block).collect()
     })
