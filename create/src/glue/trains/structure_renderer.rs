@@ -238,6 +238,7 @@ type CarriageKey = (usize, u32, usize);
 #[derive(Clone, Copy)]
 struct CartSent {
     hash: u64,
+    pivot: [f64; 3],
     pose: CartPose,
     tick: i64,
     sync: StorageSync,
@@ -347,13 +348,22 @@ pub struct CartStructure<'a> {
     pub pivot: [f64; 3],
     pub initial: f32,
     pub turn: Orientation,
-    /// How far the cart moved this tick.
-    pub motion: [f64; 3],
     pub blocks: &'a [([i32; 3], u32)],
     /// Where its mounted storage's changes are kept (`actors::dirty_serial`).
     pub storage: [i32; 3],
     /// What its block entities hold (`actors::held_to_nbt`).
     pub held: Option<&'a Tag>,
+}
+
+/// How far a cart's structure went this tick, from the tick and place it was last sent for and what
+/// it had moved then: where it is less where it was (`context.motion`), not the cart's velocity, as
+/// a powered rail speeds a cart up past what it moves in a tick. None the tick it is new.
+fn moved(last: Option<(i64, [f64; 3], [f32; 3])>, now: i64, pivot: [f64; 3]) -> [f32; 3] {
+    match last {
+        Some((tick, _, motion)) if tick == now => motion,
+        Some((_, was, _)) => std::array::from_fn(|i| (pivot[i] - was[i]) as f32),
+        None => [0.0; 3],
+    }
 }
 
 /// A cart rider's tick: clients in the level get its structure's blocks when the rider is new or
@@ -388,13 +398,18 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
             cart.turn.pitch,
         ],
         initial: cart.initial,
-        motion: cart.motion.map(|v| v as f32),
+        motion: moved(
+            last.map(|l| (l.tick, l.pivot, l.pose.motion)),
+            now,
+            cart.pivot,
+        ),
     };
     CART_SYNCED.with_borrow_mut(|s| {
         s.insert(
             (dim, id),
             CartSent {
                 hash,
+                pivot: cart.pivot,
                 pose,
                 tick: now,
                 sync,
@@ -646,6 +661,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                     let motion = Motion::Carriage {
                         frame: now.frame,
                         per_tick: now.per_tick,
+                        step: now.step,
                         backwards: now.backwards,
                         drive: super::controls::driving(train, car),
                         scheduled: now.scheduled,
@@ -656,14 +672,14 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                     let Some((pivot, pose)) = shared().entries.get(id).and_then(|e| e.stood) else {
                         continue;
                     };
+                    let posed = |at: [f64; 3], tick: usize| {
+                        let [yaw, pitch] = [pose.yaw[tick], pose.pitch[tick]].map(f64::from);
+                        mounted::posed_at(at, f64::from(pose.initial), yaw, pitch)
+                    };
+                    let was = std::array::from_fn(|i| pivot[i] - f64::from(pose.motion[i]));
                     let motion = Motion::Cart {
-                        pose: mounted::posed_at(
-                            pivot,
-                            f64::from(pose.initial),
-                            f64::from(pose.yaw[1]),
-                            f64::from(pose.pitch[1]),
-                        ),
-                        per_tick: pose.motion.map(f64::from),
+                        pose: posed(pivot, 1),
+                        last: posed(was, 0),
                     };
                     (LocalRange::WHOLE, [1, 0], pivot, motion)
                 }
@@ -697,11 +713,12 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                     })
                     .collect();
                 p.animated = p.blocks.iter().any(|b| {
-                    b.create.is_some_and(|(block, _)| {
-                        block == create_engine::Block::Controls
-                            || block == create_engine::Block::BlazeBurner
-                            || actor_draw::draws(block)
-                    })
+                    b.renders()
+                        || b.create.is_some_and(|(block, _)| {
+                            block == create_engine::Block::Controls
+                                || block == create_engine::Block::BlazeBurner
+                                || actor_draw::draws(block)
+                        })
                 });
                 p.boards = p.blocks.iter().any(|b| draw::carried_board(b).is_some());
                 p.range = Some(range);
@@ -1023,12 +1040,23 @@ mod tests {
     use create_engine::train_controls::Frame;
     use create_engine::trains::BogeySize;
 
+    #[test]
+    fn a_cart_s_structure_moves_as_far_as_its_pivot_went() {
+        let at = [100.5, 64.5, -3.5];
+        assert_eq!(moved(None, 7, at), [0.0; 3]);
+        let was = [100.25, 64.0, -3.5];
+        assert_eq!(moved(Some((6, was, [9.0; 3])), 7, at), [0.25, 0.5, 0.0]);
+        // Sent twice in a tick.
+        assert_eq!(moved(Some((7, at, [0.25; 3])), 7, at), [0.25; 3]);
+    }
+
     fn standing(frame: Frame) -> Standing {
         Standing {
             scheduled: false,
             frame,
             range: LocalRange::WHOLE,
             per_tick: [0.0; 3],
+            step: [frame; 2],
             backwards: false,
             bogeys: [None, None],
         }

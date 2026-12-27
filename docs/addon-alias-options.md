@@ -65,7 +65,8 @@ acts_as_with(
   from `create::api::kinetics::synced_keys` if you also send custom NBT keys.
 - **Rendering scope:** `keep_own_renderer` also skips standing display-board world text but keeps
   Create's render bounds. On a moving contraption or train, Create draws the alias's parts and
-  actors as it does for other aliases.
+  actors as it does for other aliases, unless the block has a
+  [movement renderer](addon-contraptions.md#drawing-a-moving-block): then its own mod draws it alone.
 - **Limits:** Create's private internal NBT fields (such as pipe rims, fluid flow state or machine
   stroke timers) are not part of `create::api`.
 

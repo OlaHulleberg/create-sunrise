@@ -410,6 +410,8 @@ pub struct Standing {
     pub range: LocalRange,
     /// Blocks a tick it moves, in the world.
     pub per_tick: [f64; 3],
+    /// As it stood a tick ago and stands after this one.
+    pub step: [Frame; 2],
     /// `CarriageContraptionEntity.movingBackwards`: it moves against the way it faces.
     pub backwards: bool,
     /// `CarriageContraptionEntity.hasSchedule`.
@@ -454,6 +456,7 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
         frame,
         range: *range,
         per_tick,
+        step: [0.0, 1.0].map(|at| self::frame(&drawn.at(at), t.heading)),
         backwards,
         scheduled: t.scheduled,
         bogeys: [bogey(first), if two { bogey(first + 1) } else { None }],
