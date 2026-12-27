@@ -10522,6 +10522,60 @@ mod tests {
         ("mymod:copper_roller[facing=east,waterlogged=false]", 0),
     ];
 
+    /// `BlockMovementChecks.registerNotSupportiveCheck`: a drill acting as Create's that its mod says
+    /// pushes nothing in front doesn't, for the search and for a sticker. A block that says no is
+    /// left to Create's rules, and one whose mod panicked too.
+    #[test]
+    fn another_mod_s_block_pushes_nothing_with_the_faces_it_says() {
+        use crate::api::contraptions::{RegisterError, register_unsupportive};
+        use crate::glue::contraptions::{found, pushes_nothing_toward};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::Direction;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mod_s_block_pushes_nothing_with_the_faces_it_says",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &MACHINES_EAST, |r| {
+                    register_machines(r);
+                    register_unsupportive(r, "mymod:copper_drill", |props, dir| {
+                        let east = ("facing".to_owned(), "east".to_owned());
+                        props.contains(&east) && dir == Direction::East
+                    })
+                    .unwrap();
+                    register_unsupportive(r, "mymod:copper_harvester", |_, _| false).unwrap();
+                    register_unsupportive(r, "mymod:copper_plough", |_, dir| {
+                        assert_ne!(dir, Direction::West, "boom");
+                        true
+                    })
+                    .unwrap();
+                    register_unsupportive(r, "mymod:copper_roller", |_, _| true).unwrap();
+                    assert!(matches!(
+                        register_unsupportive(r, "create:mechanical_drill", |_, _| true),
+                        Err(RegisterError::ReservedNamespace { .. })
+                    ));
+                });
+                let front = Dir::East.bit();
+                let at = |n: usize| [n as i32 * 2, 64, 0];
+                for (n, (text, _)) in MACHINES_EAST.iter().enumerate() {
+                    s.place(at(n), text);
+                }
+                with_test_world(world, || {
+                    let lv = s.level();
+                    for n in [1, 3, 5] {
+                        let text = MACHINES_EAST[n].0;
+                        assert_eq!(found(&lv, at(n)).unwrap().unsupportive, front, "{text}");
+                        assert!(pushes_nothing_toward(&lv, at(n), Dir::East), "{text}");
+                        assert!(!pushes_nothing_toward(&lv, at(n), Dir::Up), "{text}");
+                    }
+                    // Every face pushes nothing, but the block isn't brittle for that.
+                    let mute = found(&lv, at(7)).unwrap();
+                    assert_eq!((mute.unsupportive, mute.brittle), (0x3F, false));
+                });
+            },
+        );
+    }
+
     /// `BlockMovementChecks` for another mod's machines acting as Create's. A harvester or
     /// plough is an `AttachedActorBlock` (`instanceof`): it hangs on to the block behind it and
     /// pushes nothing in front, as Create's does. A roller acting as Create's hangs on the same

@@ -19,6 +19,7 @@ pub(crate) struct Entry {
     pub interaction: Option<InteractionFn>,
     pub attached: Option<AttachmentFn>,
     pub render: Option<Renderer>,
+    pub unsupportive: Option<AttachmentFn>,
     pub seat: bool,
     pub storage: Option<create_engine::mounted_menu::Storage>,
     pub door: bool,
@@ -74,6 +75,9 @@ pub(super) fn entry(name: &str) -> Entry {
         .interaction
         .filter(|_| !Role::MovingInteraction.dropped(name));
     entry.attached = entry.attached.filter(|_| !Role::Attachment.dropped(name));
+    entry.unsupportive = entry
+        .unsupportive
+        .filter(|_| !Role::Unsupportive.dropped(name));
     entry.items = entry.items.filter(|_| !Role::MountedItems.dropped(name));
     entry.render = entry
         .render
@@ -116,14 +120,28 @@ pub(super) fn active_area(host: &dyn Host, state: BlockState) -> [f64; 3] {
 }
 
 pub(super) fn attached(name: &str, props: &[(String, String)]) -> u8 {
-    let Some(check) = entry(name).attached else {
+    let role = Role::Attachment;
+    faces(entry(name).attached, role, "attached", name, props)
+}
+
+/// The faces block `name` pushes nothing with (`register_unsupportive`), a `Dir::bit` each.
+pub(super) fn unsupportive(name: &str, props: &[(String, String)]) -> u8 {
+    let role = Role::Unsupportive;
+    faces(entry(name).unsupportive, role, "unsupportive", name, props)
+}
+
+/// The faces `check` says yes to; none once it panicked.
+fn faces(
+    check: Option<AttachmentFn>,
+    role: Role,
+    what: &str,
+    name: &str,
+    props: &[(String, String)],
+) -> u8 {
+    let Some(check) = check else {
         return 0;
     };
-    let towards = |dir: Dir| {
-        Role::Attachment.call(name, "attached", || {
-            check(props, Direction::ALL[dir as usize])
-        })
-    };
+    let towards = |dir: Dir| role.call(name, what, || check(props, Direction::ALL[dir as usize]));
     Dir::ALL
         .into_iter()
         .try_fold(0, |mask, dir| {

@@ -340,8 +340,8 @@ fn sides(host: &dyn Host, level: LevelRef, p: Pos) -> Sides {
     let class = class_name(state, &name);
     let found = Found {
         necessary: movement_checks::necessary(&name, &props, &facts),
-        attached: movement_checks::attached(class, &props),
-        unsupportive: movement_checks::unsupportive(class, &props, || facts.tags.brittle),
+        attached: movement_checks::attached(class, &props) | super::addon::attached(&name, &props),
+        unsupportive: super::unsupportive(state, &name, &props, || facts.tags.brittle),
         sail_facing: sail_facing(&name, &props),
         ..Found::default()
     };

@@ -76,6 +76,29 @@ Not played: a spout's level (tests only), the crumbs of crushing wheels, the sou
 printed from a schematic (by reading only). Left out and in `API_GAPS.md`: the rocking of a coupling on a cart that was hit, casings
 joining encased blocks, a kept drawing that follows its light by itself.
 
+## Addon API: faces that push nothing (branch `feat/api-unsupportive-faces`), in game on Dev `814d486`
+
+`create::api::contraptions::register_unsupportive` says which faces of an addon's block push nothing
+(`BlockMovementChecks.registerNotSupportiveCheck`), as the front of Create's drill. Played on main `b70d4a2` with a throwaway addon (not
+committed): three blocks acting as Create's drill, one that registers its front, one that registers nothing and one whose check
+panics, and a plain block that registers every face. Each structure was started in the world, then the blocks left standing were read.
+
+- **Slime and honey** on a mechanical bearing leave the registered drill where its front faces them, and take it turned the other way.
+  The drill that registers nothing is taken either way, as upstream's subclass is. The one that panics too, with one line in the log
+  that names its mod.
+- **Linear and radial chassis** take the registered drill and the block with no pushing face, and not the stone behind; without the
+  registration they take both.
+- **Sticker** facing the drill's front: left with the registration, taken without. **Piston**: the stone ahead stays, as with Create's drill.
+- **Super glue** between a stone and the drill's front: "Selected blocks must be connected", as with Create's drill; it goes on without the
+  registration, or with the drill turned round.
+- **What the search did unlike Create**, fixed here: slime took Create's own drill, sails and carpets by faces that push nothing or though
+  brittle, and a chassis took a wool carpet, which only a piston does.
+- **Dedicated server, one joined client**: slime, drill at a sticker, both chassis, pistons and glue the same. Restarted with a structure turning, it had
+  its blocks and put them down again.
+- **Unit tests** cover the faces, the panic, what is brittle and the carpet's exception. Nine deliberate breaks each fail one.
+
+Not played: a pulley, gantry or minecart (the same search), and addon saws and portable storage interfaces.
+
 ## Addon API: schedule conditions that read a train's cargo (branch `feat/api-condition-carriages-2`), in game on Dev `814d486`
 
 `ConditionContext::blocks`, `items` and `fluids` read what the train's carriages carry, for a condition such as "wait until the
