@@ -9,6 +9,24 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: fuel of an addon's own for trains (branch `feat/api-train-fuel`), in game on Dev `814d486`
+
+`create::api::trains::fuel::register_fuel` is asked where `Train.burnFuel` finds no item that burns; `Train::fuel_ticks` is `fuelTicks`.
+Played on main `7755052` with a throwaway addon (not committed) whose fuel burns 100 mB for 60 ticks: from its own drum (a mounted tank of
+a storage kind of its own) first, then from Create's tanks. A two-carriage train ran between two stations 296 blocks apart on a schedule.
+
+- **Single player.** A stick in the barrel burnt first, then the drum's fluid, then the tank's. The train kept its speed over each change of
+  fuel (it sped up evenly past 28 blocks/s). Of 350 mB the drum gave 300 and landed with 50. Running backwards and with the acceleration
+  setting at 12 the same. Without fuel left it ran as any train does. At a station no fluid went.
+- **What clients see**: the lava in the tank's window sank from 1800 to 500 mB over a round trip.
+- **Saved and reopened** on the way: the ticks and the fluid left were kept.
+- **Dedicated server, one joined client.** The same, and after a restart the train ran on at 40 from the 800 mB left.
+- **Refused**: an id in `create:`, a malformed one.
+- **Unit tests** also cover a callback that panics, gives no ticks or doesn't get enough (nothing is taken), a train that doesn't burn after
+  all, two fuels, one registered again, and tanks of another kind. Eight deliberate breaks each fail one.
+
+Not played: a train driven by hand on an addon's fuel, two addons with a fuel each.
+
 ## Trains burn fuel (branch `feat/train-fuel`), in game on Dev `814d486`
 
 A train that runs burns what its carriages carry, one item at a time, and has Create's powered top speed, turning speed and acceleration

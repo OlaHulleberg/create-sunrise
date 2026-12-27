@@ -256,6 +256,15 @@ pub(crate) fn interface_identity_state(host: &dyn Host, state: BlockState) -> u3
     interface_identity_name(&state_block_name(host, state))
 }
 
+/// The number of storage kind `kind` (None for Create's own), None for one no block has.
+pub(crate) fn known_kind(kind: Option<&str>) -> Option<u32> {
+    let Some(kind) = kind else {
+        return Some(DEFAULT_KIND);
+    };
+    let r = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
+    r.kinds.get(kind).copied()
+}
+
 /// The storage kind id `state`'s portable interface reaches.
 pub(crate) fn interface_kind_state(host: &dyn Host, state: BlockState) -> u32 {
     interface_kind_name(&state_block_name(host, state))

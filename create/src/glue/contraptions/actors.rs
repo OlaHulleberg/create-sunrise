@@ -5323,9 +5323,17 @@ pub(crate) fn api_fluids(
     host: &dyn Host,
     query: &crate::api::contraptions::MovementContext,
 ) -> Vec<FluidStack> {
-    carried_tanks_at(query.dim, query.key)
-        .iter()
-        .filter(|(o, t)| actor_reaches(*o, t))
+    fluids_in(host, &carried_tanks_at(query.dim, query.key), actor_reaches)
+}
+
+/// The fluid in each of `tanks` that `reaches` and that isn't empty.
+pub(crate) fn fluids_in(
+    host: &dyn Host,
+    tanks: &[([i32; 3], CarriedTank)],
+    reaches: impl Fn([i32; 3], &CarriedTank) -> bool,
+) -> Vec<FluidStack> {
+    (tanks.iter())
+        .filter(|(o, t)| reaches(*o, t))
         .filter_map(|(_, t)| {
             let tank = t.mounted().tank;
             crate::glue::fluids::handler::stack_of(host, tank.fluid?, tank.amount)
@@ -5339,24 +5347,39 @@ pub(crate) fn api_drain(
     query: &crate::api::contraptions::MovementContext,
     fluid: &FluidStack,
 ) -> u32 {
+    let mut tanks = carried_tanks_at(query.dim, query.key);
+    let drained = drain_from(host, &mut tanks, fluid, actor_reaches);
+    if drained > 0 {
+        write_tanks(query.dim, query.key, tanks);
+    }
+    drained
+}
+
+/// Takes up to `fluid.amount` of `fluid` out of those of `tanks` that `reaches`: how much.
+pub(crate) fn drain_from(
+    host: &dyn Host,
+    tanks: &mut [([i32; 3], CarriedTank)],
+    fluid: &FluidStack,
+    reaches: impl Fn([i32; 3], &CarriedTank) -> bool,
+) -> u32 {
     let resource = crate::platform::FluidResource::of(fluid);
     let Some(engine) = crate::glue::fluids::handler::fluid_of(host, &resource) else {
         return 0;
     };
-    let (at, mut tanks): (Vec<_>, Vec<_>) =
-        carried_tanks_at(query.dim, query.key).into_iter().unzip();
     let mut left = fluid.amount;
-    for (o, tank) in at.into_iter().zip(&mut tanks) {
-        if actor_reaches(o, tank) {
+    for (o, tank) in tanks {
+        if reaches(*o, tank) {
             left -= tank.drain(engine, left);
         }
     }
-    let drained = fluid.amount - left;
-    if drained > 0 {
-        set_carried_tanks(query.dim, query.key, &tanks);
-        tanks_changed(query.dim, query.key);
-    }
-    drained
+    fluid.amount - left
+}
+
+/// Contraption `key` carries `tanks` now, as [`carried_tanks_at`] gave them and in that order.
+pub(crate) fn write_tanks(dim: usize, key: [i32; 3], tanks: Vec<([i32; 3], CarriedTank)>) {
+    let tanks: Vec<CarriedTank> = tanks.into_iter().map(|t| t.1).collect();
+    set_carried_tanks(dim, key, &tanks);
+    tanks_changed(dim, key);
 }
 
 /// `f` on the held data of the block at offset `local` of contraption `key`, if it holds any.
@@ -5729,7 +5752,7 @@ fn carried_tanks_option(dim: usize, key: [i32; 3]) -> Option<Vec<CarriedTank>> {
 }
 
 /// As [`carried_tanks`], each with the offset of its block.
-fn carried_tanks_at(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], CarriedTank)> {
+pub(crate) fn carried_tanks_at(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], CarriedTank)> {
     HELD.with_borrow(|m| {
         let mut out = Vec::new();
         for (o, d) in m.get(&home(dim, key)).into_iter().flatten() {

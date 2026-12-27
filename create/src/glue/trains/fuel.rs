@@ -3,48 +3,133 @@
 //!
 //! The engine looks for fuel in the middle of its tick, where the carriages' items can't be
 //! reached: [`offer`] tells it before the tick what each train would burn, and [`burn`] takes that
-//! item once it did.
+//! item once it did. A train without one is offered what the addons' fuels give
+//! ([`crate::api::trains::fuel`]), out of a copy of its tanks that is kept only if it burnt.
 
 use super::cargo;
-use crate::glue::contraptions::{actors, mounted_items};
+use crate::api::trains::fuel::{self as api, FuelSearch};
+use crate::glue::addon_calls::Role;
+use crate::glue::contraptions::{actors, mounted_fluids, mounted_items};
 use crate::glue::packages::body::with_count;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Host, HostTransaction as _, ItemStack, ServerHost};
+use crate::platform::{FluidStack, Host, HostTransaction as _, ItemStack, ServerHost};
 use create_engine::trains::Refuelled;
 
-/// The next item a train burns.
+/// What a train burns next.
 pub(super) struct Offer {
     train: u32,
-    key: [i32; 3],
     ticks: i32,
     from: From,
 }
 
-/// Where in a carriage it is.
+/// Where it is.
 enum From {
-    /// A slot of the storage block at an offset.
-    Slot([i32; 3], usize),
-    /// A storage an addon keeps itself.
-    Addon,
+    /// A slot of the storage block at an offset of a carriage.
+    Slot([i32; 3], [i32; 3], usize),
+    /// A storage of a carriage that an addon keeps itself.
+    Addon([i32; 3]),
+    /// An addon's fuel, with the tanks as it left them.
+    Registered(Tanks),
 }
 
-/// Tells each train that may look for fuel in its next tick how long its next item burns.
+/// The tanks of a train's carriages, for an addon's fuel to look into and drain: a copy, which
+/// [`Tanks::keep`] writes back.
+#[derive(Clone)]
+pub(crate) struct Tanks {
+    dim: usize,
+    train: u32,
+    /// Each carriage's once it was looked into, and whether something was taken.
+    cars: Vec<Option<(Carried, bool)>>,
+}
+
+type Carried = Vec<([i32; 3], actors::CarriedTank)>;
+
+impl Tanks {
+    fn of(dim: usize, train: u32, cars: usize) -> Tanks {
+        Tanks {
+            dim,
+            train,
+            cars: vec![None; cars],
+        }
+    }
+
+    pub(crate) fn carriages(&self) -> usize {
+        self.cars.len()
+    }
+
+    fn car(&mut self, car: usize) -> Option<&mut (Carried, bool)> {
+        let key = cargo::key(self.train, car);
+        let tanks = self.cars.get_mut(car)?;
+        Some(tanks.get_or_insert_with(|| (actors::carried_tanks_at(self.dim, key), false)))
+    }
+
+    /// `FuelSearch::fluids`.
+    pub(crate) fn fluids(
+        &mut self,
+        host: &dyn Host,
+        car: usize,
+        kind: Option<&str>,
+    ) -> Vec<FluidStack> {
+        let kind = mounted_fluids::known_kind(kind);
+        let Some((kind, (tanks, _))) = kind.zip(self.car(car)) else {
+            return Vec::new();
+        };
+        actors::fluids_in(host, tanks, |_, t| t.reached(kind))
+    }
+
+    /// `FuelSearch::drain`.
+    pub(crate) fn drain(
+        &mut self,
+        host: &dyn Host,
+        car: usize,
+        kind: Option<&str>,
+        fluid: &FluidStack,
+    ) -> u32 {
+        let kind = mounted_fluids::known_kind(kind);
+        let Some((kind, (tanks, taken))) = kind.zip(self.car(car)) else {
+            return 0;
+        };
+        let drained = actors::drain_from(host, tanks, fluid, |_, t| t.reached(kind));
+        *taken |= drained > 0;
+        drained
+    }
+
+    fn keep(self) {
+        for (car, tanks) in self.cars.into_iter().enumerate() {
+            if let Some((tanks, true)) = tanks {
+                actors::write_tanks(self.dim, cargo::key(self.train, car), tanks);
+            }
+        }
+    }
+}
+
+/// Tells each train that may look for fuel in its next tick how long what it burns next lasts.
 pub(super) fn offer(lv: &mut ServerLevel<'_>) -> Vec<Offer> {
-    let hungry: Vec<(u32, usize, bool)> = with_world(|w| {
+    let hungry: Vec<(u32, u128, usize, bool)> = with_world(|w| {
         (w.railway.trains.iter())
             .filter(|t| t.train.looks_for_fuel())
             // `iterateFromBack`.
-            .map(|t| (t.id, t.cars.len(), t.train.speed < 0.0))
+            .map(|t| (t.id, t.key, t.cars.len(), t.train.speed < 0.0))
             .collect()
     })
     .unwrap_or_default();
+    if hungry.is_empty() {
+        return Vec::new();
+    }
+    let fuels = api::registered();
     let offers: Vec<Offer> = hungry
         .into_iter()
-        .filter_map(|(train, cars, back)| {
+        .filter_map(|(train, key, cars, back)| {
             (0..cars)
                 .map(|i| if back { cars - 1 - i } else { i })
                 .find_map(|car| in_carriage(lv, train, car))
+                .or_else(|| {
+                    let tanks = Tanks::of(lv.dim, train, cars);
+                    fuels
+                        .iter()
+                        .find_map(|fuel| registered(lv, fuel, tanks.clone(), key, back))
+                })
         })
         .collect();
     if !offers.is_empty() {
@@ -56,6 +141,24 @@ pub(super) fn offer(lv: &mut ServerLevel<'_>) -> Vec<Offer> {
         });
     }
     offers
+}
+
+/// What addon fuel `fuel` gives train `key`.
+fn registered(
+    lv: &ServerLevel<'_>,
+    (id, callback): &(String, api::FuelFn),
+    tanks: Tanks,
+    key: u128,
+    back: bool,
+) -> Option<Offer> {
+    let train = tanks.train;
+    let mut search = FuelSearch::new(&*lv.host, tanks, key, back);
+    let ticks = Role::TrainFuel.call(&**id, "burn", || callback(&mut search))??;
+    (ticks > 0).then(|| Offer {
+        train,
+        ticks,
+        from: From::Registered(search.into_tanks()),
+    })
 }
 
 /// `ItemStack.getBurnTime`, None for what doesn't burn.
@@ -76,7 +179,7 @@ fn in_carriage(lv: &mut ServerLevel<'_>, train: u32, car: usize) -> Option<Offer
                 let (slot, ticks) = (slots.iter().enumerate())
                     .find_map(|(i, stack)| Some((i, burn_time(host, stack.as_ref()?)?)))?;
                 let no_fuel = no_fuel.get_or_insert_with(|| vaults(train, car));
-                (!no_fuel.contains(at)).then_some((ticks, From::Slot(*at, slot)))
+                (!no_fuel.contains(at)).then_some((ticks, From::Slot(key, *at, slot)))
             })
     })
     .flatten();
@@ -88,14 +191,9 @@ fn in_carriage(lv: &mut ServerLevel<'_>, train: u32, car: usize) -> Option<Offer
             ticks = take_from_addon(host, &handlers).and_then(|s| burn_time(&*host, &s));
             Err::<(), ()>(())
         });
-        Some((ticks?, From::Addon))
+        Some((ticks?, From::Addon(key)))
     })?;
-    Some(Offer {
-        train,
-        key,
-        ticks,
-        from,
-    })
+    Some(Offer { train, ticks, from })
 }
 
 /// The offsets of the carriage's item vaults, which give no fuel.
@@ -138,11 +236,16 @@ pub(super) fn burn(lv: &mut ServerLevel<'_>, offers: Vec<Offer>) {
     })
     .unwrap_or_default();
     for offer in offers.into_iter().filter(|o| burnt.contains(&o.train)) {
-        let took = match offer.from {
-            From::Slot(at, slot) => take_one(lv.dim, offer.key, at, slot),
-            From::Addon => {
-                let handlers = mounted_items::carried(lv.dim, offer.key);
-                take_from_addon(&mut *lv.host, &handlers)
+        let (key, took) = match offer.from {
+            From::Slot(key, at, slot) => (key, take_one(lv.dim, key, at, slot)),
+            From::Addon(key) => {
+                let handlers = mounted_items::carried(lv.dim, key);
+                (key, take_from_addon(&mut *lv.host, &handlers))
+            }
+            From::Registered(tanks) => {
+                tanks.keep();
+                cargo::moved(offer.train);
+                continue;
             }
         };
         let Some(took) = took else {
@@ -155,7 +258,7 @@ pub(super) fn burn(lv: &mut ServerLevel<'_>, offers: Vec<Offer>) {
             continue;
         };
         if let Some(left) = lv.host.item_crafting_remainder(&took) {
-            put_back(lv, offer.key, left);
+            put_back(lv, key, left);
         }
         cargo::moved(offer.train);
     }
@@ -296,6 +399,171 @@ mod tests {
         );
     }
 
+    fn lava(search: &mut FuelSearch<'_>) -> Option<i32> {
+        assert_eq!(
+            (
+                search.carriages().collect::<Vec<_>>(),
+                search.key().as_u128() > 0
+            ),
+            (vec![0], true)
+        );
+        assert!(search.fluids(1, None).is_empty());
+        assert!(search.fluids(0, Some("nobody:kind")).is_empty());
+        let held = search.fluids(0, None).into_iter().next()?;
+        let bucket = crate::platform::FluidStack {
+            amount: 1000,
+            ..held
+        };
+        (search.drain(0, None, &bucket) == 1000).then_some(200)
+    }
+
+    #[test]
+    fn a_registered_fuel_is_asked_when_the_cargo_has_nothing_that_burns() {
+        isolated_assembly(
+            "glue::trains::fuel::tests::a_registered_fuel_is_asked_when_the_cargo_has_nothing_that_burns",
+            || {
+                use crate::api::trains::fuel::{RegisterError, register_fuel};
+                use crate::glue::contraptions::mounted_fluids::fixture;
+                assert_eq!(
+                    register_fuel("create:lava", lava),
+                    Err(RegisterError::ReservedNamespace {
+                        id: "create:lava".into()
+                    })
+                );
+                register_fuel("mymod:lava", lava).unwrap();
+                let (mut s, world) = fixture::server();
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let key = cargo::key(id, 0);
+                    with_world(|w| w.railway.trains[0].key = 9);
+                    actors::storage_from_nbt(
+                        &s.level(),
+                        key,
+                        Some(&fixture::mixed_carried(1_500, 1_000)),
+                    );
+                    let coal = s.stack(COAL, 1);
+                    actors::set_carried_storage(0, key, vec![([0, 2, 0], vec![Some(coal)].into())]);
+                    let mut run = |fuel: i32| {
+                        with_world(|w| {
+                            let t = &mut w.railway.trains[0].train;
+                            t.fuel.left = fuel;
+                            t.manual = Some(Manual {
+                                throttle: 1.0,
+                                steer: 0,
+                                inverted: false,
+                            });
+                        });
+                        s.server_tick(true, &[OVERWORLD]);
+                        let fuel = with_world(|w| w.railway.trains[0].train.fuel.left).unwrap();
+                        (fuel, cargo::fluids(0, id, 1).first().map_or(0, |f| f.1))
+                    };
+                    // Its coal first.
+                    assert_eq!(run(0), (1600, 1_500));
+                    assert_eq!(run(0), (200, 500));
+                    assert_eq!(run(200), (199, 500));
+                    // Not enough left for the addon's: what it drained stays.
+                    assert_eq!(run(0), (0, 500));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addon_s_fuel_is_taken_only_as_it_burns() {
+        isolated_assembly(
+            "glue::trains::fuel::tests::an_addon_s_fuel_is_taken_only_as_it_burns",
+            || {
+                use crate::api::trains::fuel::register_fuel;
+                use crate::glue::contraptions::mounted_fluids::fixture;
+                fn panics(search: &mut FuelSearch<'_>) -> Option<i32> {
+                    lava(search);
+                    panic!("the addon's mistake");
+                }
+                fn no_ticks(search: &mut FuelSearch<'_>) -> Option<i32> {
+                    lava(search).map(|_| 0)
+                }
+                fn other(_: &mut FuelSearch<'_>) -> Option<i32> {
+                    Some(7)
+                }
+                // Asked in the order they came, also one replaced.
+                register_fuel("mymod:panics", panics).unwrap();
+                register_fuel("mymod:none", no_ticks).unwrap();
+                register_fuel("mymod:lava", other).unwrap();
+                register_fuel("mymod:other", other).unwrap();
+                register_fuel("mymod:lava", lava).unwrap();
+                let (mut s, world) = fixture::server();
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let key = cargo::key(id, 0);
+                    with_world(|w| w.railway.trains[0].key = 9);
+                    let carried = fixture::mixed_carried(3_000, 1_000);
+                    actors::storage_from_nbt(&s.level(), key, Some(&carried));
+                    let held = || cargo::fluids(0, id, 1).first().map_or(0, |f| f.1);
+                    with_world(|w| {
+                        w.railway.trains[0].train.manual = Some(Manual {
+                            throttle: 1.0,
+                            steer: 0,
+                            inverted: false,
+                        });
+                    });
+                    // Offered, but the train doesn't burn.
+                    let offers = offer(&mut s.level());
+                    assert_eq!((offers[0].ticks, held()), (200, 3_000));
+                    burn(&mut s.level(), offers);
+                    assert_eq!(held(), 3_000);
+                    s.server_tick(true, &[OVERWORLD]);
+                    assert_eq!(held(), 2_000);
+                    let fuel = with_world(|w| w.railway.trains[0].train.fuel.left);
+                    assert_eq!(fuel, Some(200));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addon_s_fuel_reaches_the_tanks_of_the_kind_it_asks_for() {
+        isolated_assembly(
+            "glue::trains::fuel::tests::an_addon_s_fuel_reaches_the_tanks_of_the_kind_it_asks_for",
+            || {
+                use crate::glue::contraptions::mounted_fluids::fixture;
+                let (mut s, world) = fixture::server();
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let key = cargo::key(id, 0);
+                    let carried = fixture::mixed_carried(3_000, 1_000);
+                    actors::storage_from_nbt(&s.level(), key, Some(&carried));
+                    let lv = s.level();
+                    let mut search = FuelSearch::new(&*lv.host, Tanks::of(0, id, 1), 9, false);
+                    let own = Some(fixture::FUEL_KIND);
+                    let held = |search: &mut FuelSearch<'_>, kind| {
+                        let fluids = search.fluids(0, kind);
+                        fluids.iter().map(|f| f.amount).collect::<Vec<_>>()
+                    };
+                    assert_eq!(held(&mut search, None), [3_000]);
+                    assert_eq!(held(&mut search, own), [1_000]);
+                    let lots = FluidStack {
+                        amount: 9_000,
+                        ..search.fluids(0, own).remove(0)
+                    };
+                    assert_eq!(search.drain(0, Some("nobody:kind"), &lots), 0);
+                    assert_eq!(search.drain(1, own, &lots), 0);
+                    assert_eq!(search.drain(0, None, &lots), 0);
+                    assert_eq!(search.drain(0, own, &lots), 1_000);
+                    assert_eq!(search.drain(0, own, &lots), 0);
+                    assert!(held(&mut search, own).is_empty());
+                    assert_eq!(held(&mut search, None), [3_000]);
+                    let order = |back| {
+                        let tanks = Tanks::of(0, 1, 3);
+                        FuelSearch::new(&*lv.host, tanks, 9, back)
+                            .carriages()
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!((order(false), order(true)), (vec![0, 1, 2], vec![2, 1, 0]));
+                });
+            },
+        );
+    }
+
     #[test]
     fn the_carriage_in_front_burns_first() {
         isolated_assembly(
@@ -324,7 +592,10 @@ mod tests {
                         });
                         let offers = offer(&mut s.level());
                         assert_eq!(offers.len(), 1);
-                        offers[0].key
+                        let From::Slot(key, ..) = offers[0].from else {
+                            panic!("not a slot's");
+                        };
+                        key
                     };
                     assert_eq!(offered(&mut s, 0.5), keys[0]);
                     assert_eq!(offered(&mut s, -0.5), keys[1]);
