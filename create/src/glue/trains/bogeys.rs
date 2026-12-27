@@ -1055,6 +1055,25 @@ mod tests {
                 ),
             ),
             (
+                "coupling nan",
+                api::register_bogey(
+                    r,
+                    "mymod:other",
+                    &kind,
+                    api::Geometry::new(0.5, 2.0, "mymod:wide").with_coupling(0.2, f64::NAN),
+                ),
+            ),
+            (
+                "coupling far",
+                api::register_bogey(
+                    r,
+                    "mymod:other",
+                    &kind,
+                    api::Geometry::new(0.5, 2.0, "mymod:wide")
+                        .with_coupling(api::MAX_SPACING * 2.0, 1.0),
+                ),
+            ),
+            (
                 "point",
                 api::register_bogey(
                     r,
@@ -1137,6 +1156,24 @@ mod tests {
                     r,
                     "mymod:grouped",
                     api::Style::new(vec![large("mymod:wide_bogey")], "Group"),
+                ),
+            ),
+            (
+                "bad sound",
+                api::register_style(
+                    r,
+                    "mymod:grouped",
+                    api::Style::new(vec![large("mymod:wide_bogey")], "mymod:group")
+                        .with_sound("Hum"),
+                ),
+            ),
+            (
+                "bad smoke",
+                api::register_style(
+                    r,
+                    "mymod:grouped",
+                    api::Style::new(vec![large("mymod:wide_bogey")], "mymod:group")
+                        .with_particles("mymod:dust", "Steam"),
                 ),
             ),
         ];
@@ -1310,7 +1347,7 @@ mod tests {
                         id: id("create:style")
                     })
                 );
-                for bad in ["nan", "flat", "long"] {
+                for bad in ["nan", "flat", "long", "coupling nan", "coupling far"] {
                     assert_eq!(answer(bad), Err(RegisterError::InvalidGeometry), "{bad}");
                 }
                 assert_eq!(
@@ -1366,6 +1403,9 @@ mod tests {
                     answer("bad group"),
                     Err(RegisterError::InvalidId { id: id("Group") })
                 );
+                for (bad, name) in [("bad sound", "Hum"), ("bad smoke", "Steam")] {
+                    assert_eq!(answer(bad), Err(RegisterError::InvalidId { id: id(name) }));
+                }
                 assert!(!api::can_assemble("mymod:other"));
                 for (role, refused) in OTHERS.lock().unwrap().iter() {
                     assert!(*refused, "{role} took a bogey block or its type");
@@ -1531,6 +1571,12 @@ mod tests {
                         with_world(|w| w.railway.trains[0].motion(&w.railway.net, 0, true, 0))
                             .unwrap();
                     assert_eq!(told.kinds[0].block, Some(fancy_wet));
+                    let look = told.kinds[0].look.as_deref();
+                    let told = look.map(|l| (l.block.as_str(), l.style.as_str(), &l.data));
+                    assert_eq!(
+                        told,
+                        Some(("mymod:wide_bogey", "mymod:fancy", &record.data))
+                    );
                     let kept = super::super::saved::compound_from_bytes(&record.data);
                     assert_eq!(
                         Some(&kept),

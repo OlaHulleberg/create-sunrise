@@ -212,8 +212,8 @@ pub fn failure(dim: usize, pos: [i32; 3]) -> Option<Failure> {
     FAILURES.with_borrow(|f| f.get(&(dim, pos)).cloned())
 }
 
-/// `exception`: the station keeps why it failed (`create.train_assembly.*`).
-/// `exception`; `carriage` is the one whose structure was looked at last, from 1.
+/// `exception`: the station keeps why it failed (`create.train_assembly.*`); `carriage` is the one
+/// whose structure was looked at last, from 1.
 fn assembly_failed(lv: &ServerLevel<'_>, pos: [i32; 3], e: AssemblyError, carriage: i32) {
     let failure = Failure {
         key: format!("create.train_assembly.{}", e.key()),

@@ -145,7 +145,7 @@ the addon declared it.
 
 ### With wheels that turn
 
-From the release after `6.0.11-0.2.11`, `register_renderer` draws the bogey instead, as a Java style's `BogeyRenderer` does:
+From the release after `6.0.11-0.2.12`, `register_renderer` draws the bogey instead, as a Java style's `BogeyRenderer` does:
 
 ```rust
 use create::api::trains::bogeys::{BogeyRender, Size, register_renderer};
@@ -170,7 +170,7 @@ panics it is dropped and the block's model is drawn.
 
 ## Sounds, particles and couplings
 
-From the release after `6.0.11-0.2.11`:
+From the release after `6.0.11-0.2.12`:
 
 - **Sound:** a train rolls with the sound of one bogey of its first carriage, the farther one from the listener as the
   train is first heard. That is Create's choice (`CarriageSounds`). The other two of the train's loops are Create's own.

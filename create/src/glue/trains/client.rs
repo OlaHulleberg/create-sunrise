@@ -1301,6 +1301,28 @@ pub(in crate::glue) mod tests {
         let all: Vec<Coupling> = t.couplings(0.5).collect();
         assert_eq!(all[0].ends, [[15.0, 64.5, 0.0], [13.5, up, 0.0]]);
         assert_eq!(all[0].out, 2.5);
+        // On a slope an end hangs along the bogey's own up and way (`updateCouplingAnchor`).
+        let mut climbs = motion.clone();
+        for bogey in climbs.bogeys.iter_mut().flatten() {
+            bogey.pose.pitch = 30.0;
+        }
+        let kinds = std::mem::take(&mut t.kinds);
+        t.take(climbs);
+        t.kinds = kinds;
+        t.clock.tick();
+        t.step();
+        let all: Vec<Coupling> = t.couplings(1.0).collect();
+        let (_, drawn) = t.bogeys[1].as_ref().unwrap();
+        let drawn = drawn.at(1.0);
+        assert!(drawn.pitch > 5.0, "{drawn:?}");
+        let (foot, (sin, cos)) = (drawn.at, drawn.pitch.to_radians().sin_cos());
+        let hangs = [-1.5 * cos - 0.5 * sin, 0.5 * cos - 1.5 * sin, 0.0];
+        for (i, by) in hangs.into_iter().enumerate() {
+            assert!(
+                (all[0].ends[0][i] - foot[i] - by).abs() < 1e-6,
+                "{all:?} {foot:?}"
+            );
+        }
         t.take(motion.clone().unseen());
         assert_eq!(t.couplings(0.5).count(), 0);
         // It runs at the pace the server says it has.
