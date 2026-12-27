@@ -314,8 +314,21 @@ mod tests {
             layout(&[0], pair(&[0])),
             Err(AssemblyError::SingleBogeyCarriage)
         );
-        assert!(AssemblyError::SingleBogeyCarriage.names_carriage());
-        assert!(!AssemblyError::NoControls.names_carriage());
+        for named in [
+            AssemblyError::SingleBogeyCarriage,
+            AssemblyError::TooManyBogeys(3),
+            AssemblyError::SidewaysControls,
+            AssemblyError::NotConnectedInOrder,
+        ] {
+            assert!(named.names_carriage(), "{named:?}");
+        }
+        for unnamed in [
+            AssemblyError::NoControls,
+            AssemblyError::NothingAttached(1),
+            AssemblyError::BogeysTooClose(1, 2),
+        ] {
+            assert!(!unnamed.names_carriage(), "{unnamed:?}");
+        }
         assert!(layout(&[0, 4], pair(&[0, 4])).is_ok());
         let both = layout(&[0], |_| Structure {
             backward: true,

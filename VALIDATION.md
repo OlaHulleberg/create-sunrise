@@ -9,6 +9,20 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Looks of an addon's bogeys, after review (branch `fix/bogey-looks`), in game on Dev `814d486`
+
+Played with an addon written from the guide alone, in single player and on a dedicated server with a joined client. In survival with 20
+health: riding beside a second train of another style, refused carriages in the station's window, a client that joins while the train rolls
+(server), riding through a portal (single player). Looking on in spectator: couplings of Create's own and the addon's bogeys on a slope and
+a curve (Create's as on main), a style's steam, a renderer that panics, a sound that doesn't exist, 4.5 KB of bogey data.
+
+- **A train's message over 1 MiB** isn't sent, and then no client sees the train. Bogey data that doesn't fit is now left out, then the
+  bogey's look. Only raised limits get there; a unit test covers it, it wasn't played.
+- **Unit tests** cover the carriage's number in each refusal, the coupling's tilt on a slope and refused couplings, sounds and particles.
+- **Cost** with 40 of Create's own trains is as on main: 72 us for a carriage's drawing, 28 us for the sound and particle tick.
+
+Not played: riding through a portal on the server, sounds by ear (the test machine has none; which sound was started was read from the log).
+
 ## Addon API: looks of an addon's bogeys (branch `feat/api-bogey-looks`), in game on Dev `814d486`
 
 A bogey style of an addon's has its own renderer, rolling sound and particles (`BogeyRenderer`, `BogeyStyle.soundEvent`, `contactParticle`,

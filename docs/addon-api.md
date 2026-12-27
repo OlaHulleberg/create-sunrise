@@ -837,7 +837,7 @@ carriage's anchors and stress, and its radius turns its wheels on each client. T
 `BogeyData`, saves it, and writes it back when taken apart; its blocks land counted in whole blocks from the station,
 as `Train.disassemble` counts them. A moving carriage draws the style's block's model rigidly at the bogey's pose. A
 train whose bogey's mod is gone keeps its data and stands still. A registered bogey with a horizontal `axis` holds the
-blocks at its axle's ends in a structure, as Create's do. From the release after `6.0.11-0.2.11`,
+blocks at its axle's ends in a structure, as Create's do. From the release after `6.0.11-0.2.12`,
 `bogeys::register_renderer` draws a style's bogeys of a size on moving carriages in place of the block's model, told
 how far the wheels have turned and the bogey's data (`BogeyRenderer`); `Style::with_sound` and `with_particles` give its
 rolling sound and its wheels' particles; `Geometry::with_coupling` places the coupling's end and `Geometry::in_pairs`
