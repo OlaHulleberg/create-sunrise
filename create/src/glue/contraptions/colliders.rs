@@ -280,9 +280,13 @@ pub fn seats(lv: &mut ServerLevel<'_>, owner: Owner) -> Vec<[i32; 3]> {
     super::moving_seats::seats_among(&*lv.host, blocks)
 }
 
-/// Whether the structure `owner` (not a carriage's) has a seat at offset `local`.
-pub fn has_seat(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
-    let state = match owner {
+/// The state of the block at offset `local` of the structure `owner` (not a carriage's).
+pub fn block_of(
+    lv: &mut ServerLevel<'_>,
+    owner: Owner,
+    local: [i32; 3],
+) -> Option<crate::platform::BlockState> {
+    match owner {
         Owner::Cart(_) => carrier(lv.dim, owner)
             .and_then(|rider| crate::glue::trains::cart_states(lv, rider))
             .and_then(|blocks| blocks.into_iter().find(|(o, _)| *o == local))
@@ -291,7 +295,12 @@ pub fn has_seat(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool
             .into_iter()
             .find(|(o, _)| *o == local)
             .and_then(|(_, s)| super::unnum(s)),
-    };
+    }
+}
+
+/// Whether the structure `owner` (not a carriage's) has a seat at offset `local`.
+pub fn has_seat(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+    let state = block_of(lv, owner, local);
     state.is_some_and(|s| super::moving_seats::is_seat(&*lv.host, s))
 }
 

@@ -362,6 +362,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
     /// The states with no collision shape; every other state is a full cube.
     pub(in crate::glue) hollow: HashSet<BlockState>,
+    /// The states that are full, occluding cubes.
+    pub(in crate::glue) solid: HashSet<BlockState>,
     /// The destroy speed of the states a test gave one (`getDestroySpeed`); every other state
     /// breaks as stone does.
     pub(in crate::glue) destroy_speeds: HashMap<BlockState, f32>,
@@ -662,6 +664,7 @@ impl TestServer {
             writes: Vec::new(),
             destroyed: Vec::new(),
             hollow: HashSet::new(),
+            solid: HashSet::new(),
             destroy_speeds: HashMap::new(),
             cracks: HashMap::new(),
             push_reactions: HashMap::new(),
@@ -2883,8 +2886,8 @@ impl BlockStatesBackend for TestServer {
         Some(false)
     }
 
-    fn block_state_is_solid_render(&self, _: BlockState) -> Option<bool> {
-        Some(false)
+    fn block_state_is_solid_render(&self, state: BlockState) -> Option<bool> {
+        Some(self.solid.contains(&state))
     }
 
     /// Every state but air and the hollow ones conducts redstone.

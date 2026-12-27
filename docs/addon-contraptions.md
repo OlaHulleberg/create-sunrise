@@ -103,7 +103,9 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   one shuts as the structure starts moving, with an open door in the world right in front of it.
 - Attachment predicates get the state properties and direction **toward the support**.
   They add faces to the existing rules, not permission to move an immovable block.
-- Seats use Create's moving passenger and landing rules. This does not install a
+- Seats use Create's moving passenger and landing rules: as in Create, a seat that moves into
+  a solid block puts its rider off on top of that block, unless contraption controls turned the
+  seats off. This does not install a
   stationary click handler or dyeing. A package that lands on a standing addon seat is
   seated, though players and mobs are not. Storage uses the existing simple mounted storage
   path: provide a block entity exposing an unsided `ITEMS` handler that allows exact

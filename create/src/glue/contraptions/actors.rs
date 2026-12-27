@@ -7495,6 +7495,25 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
     }
 }
 
+/// Whether the blocks named `name` of the moving contraption keyed at `key` are turned off by its
+/// controls (`MovementContext.disabled`).
+pub(crate) fn turned_off(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    local: [i32; 3],
+    name: &str,
+) -> bool {
+    let Some((holder, carried, _)) = take_carried(lv, key, Some(local)) else {
+        return false;
+    };
+    let off = actors::stays_disabled(
+        &carried.disabled,
+        &Some(create_engine::filter::Filter::item(name)),
+    );
+    put_carried(lv, key, holder, carried);
+    off
+}
+
 /// `Contraption.setActorsActive`: the actors of `carried`, contraption `key`'s, that `filter`
 /// names turn on or off. What
 /// it returns ends what those turned off were doing (`cancelStall`: cracks go, contacts look
