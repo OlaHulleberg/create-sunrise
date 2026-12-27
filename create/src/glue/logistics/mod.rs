@@ -59,6 +59,7 @@ mod handlers;
 pub(crate) mod items;
 pub(crate) mod names;
 pub(crate) mod placement;
+pub(crate) mod shadow;
 mod slicer;
 pub(crate) mod tunnel;
 
@@ -588,6 +589,7 @@ impl Subsystem for Logistics {
 
     fn models_baked(&self, host: &mut dyn ClientHost) {
         client::models_baked(&*host);
+        shadow::models_baked(host);
     }
 
     /// `BeltBlock.RenderProperties.getExtraPositions`: the belt's whole chain.

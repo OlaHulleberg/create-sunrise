@@ -984,12 +984,14 @@ impl BlockEntityPart for FilterPart {
         let Some(stack) = stack_in(host, &slot.data) else {
             return;
         };
+        if !event.slots_seen(host) {
+            return;
+        }
         for side in Dir::ALL {
             if let Some(pose) = slot.pose_on(side) {
                 crate::glue::logistics::client::draw_posed_item(event.draw, host, &stack, &pose);
             }
         }
-        event.draw.keep();
     }
 }
 

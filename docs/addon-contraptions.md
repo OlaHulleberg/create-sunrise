@@ -101,8 +101,16 @@ moving::register_contraption_use(r, "example:pattern_schematic", use_pattern).un
   station's or floor's door control says, and close it as they leave. It changes the state only;
   the slide is drawn by your block entity renderer or not at all. On any other structure an open
   one shuts as the structure starts moving, with an open door in the world right in front of it.
+- From the release after `6.0.11-0.2.11`, `register_unsupportive` adds faces the block pushes nothing with
+  (`BlockMovementChecks.registerNotSupportiveCheck`), such as the front of a drill. A block acting as
+  Create's drill, saw or portable storage interface needs it for its front: Create's own rule names
+  only its own blocks. It answers yes or leaves the face to Create's rules; it can't make a face
+  support again. A piston, a chassis, a sticker and slime take nothing by such a face; glue put on by hand and
+  what hangs on to the block still do. Register it on both sides, for the
+  outlines of super glue and of a chassis' range.
 - Attachment predicates get the state properties and direction **toward the support**.
-  They add faces to the existing rules, not permission to move an immovable block.
+  They add faces to the existing rules, not permission to move an immovable block. Register them on
+  both sides, for super glue's outline.
 - Seats use Create's moving passenger and landing rules: as in Create, a seat that moves into
   a solid block puts its rider off on top of that block, unless contraption controls turned the
   seats off. This does not install a

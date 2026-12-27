@@ -32,7 +32,7 @@ pub(crate) mod assembly_steps;
 pub(crate) mod automation;
 pub(crate) mod basin;
 pub(crate) mod burner_draw;
-mod carried;
+pub(super) mod carried;
 pub(crate) mod client;
 mod containers;
 pub(super) use containers::deployer_overflow;
@@ -449,10 +449,10 @@ impl Subsystem for Processing {
     fn animated(
         &self,
         block: create_engine::Block,
-        _pos: [i32; 3],
+        pos: [i32; 3],
         entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
-        client::animated(block, entity)
+        client::animated(block, pos, entity)
     }
 
     /// `AnimatedContainerBehaviour.openCount` of a toolbox.
@@ -1673,19 +1673,12 @@ pub(crate) fn belt_input_sim(
     let left =
         |s: &Option<crate::platform::ItemStack>| s.as_ref().map_or(0, |s| s.count().min(255) as u8);
     match block {
-        // The saw's inventory is offered on every side but its bottom; it takes one item
-        // while empty (`ProcessingInventory`, a slot limit of one without bulk cutting).
+        // The saw's inventory is offered on every side but its bottom.
         Block::MechanicalSaw => {
             if info.facing != Some(Dir::Up) || side == Dir::Down {
                 return Some(count);
             }
-            Some(
-                if saw::saw_put(lv, next, &item.item, item.progress.clone()) {
-                    count - 1
-                } else {
-                    count
-                },
-            )
+            Some(count - saw::saw_put(lv, next, &item.item, item.progress.clone(), count))
         }
         Block::Basin => {
             let Some(held) = lv.slots_for(next, create_engine::basin::INPUTS.end, &item.item)
@@ -1760,7 +1753,7 @@ fn belt_input_room(
             if info.facing != Some(Dir::Up) || side == Dir::Down || !empty {
                 count
             } else {
-                count - 1
+                count - saw::takes(&*lv.host, &item.item, count)
             }
         }
         Block::Basin => stacked(
@@ -1968,10 +1961,7 @@ mod tests {
                     with_world(|world| {
                         let dim = &mut world.dims[0];
                         let saw = dim.saws.entry(POS).or_default();
-                        assert_eq!(
-                            saw.insert(0, Stack::new("minecraft:oak_log", 1), &[], true),
-                            1
-                        );
+                        assert!(saw.insert(0, Stack::new("minecraft:oak_log", 1), &[], true));
                         dim.deployers.get_mut(&hand).unwrap().held =
                             Some(("minecraft:coal".to_owned(), 3));
                     })

@@ -751,7 +751,7 @@ fn client_predicates_see_the_value_the_server_sent() {
                 };
                 let point = [2.5, 64.5, 3.0];
                 let entry = board_entry(&client, pos).unwrap();
-                assert_eq!(entry.title(), "Threshold");
+                assert_eq!(entry.title(&client), "Threshold");
                 // Knowing only the default 4, the client's predicate keeps the box off.
                 assert_eq!(client_value(&client, pos, &entry), 4);
                 assert!(
@@ -827,7 +827,7 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
                 assert_eq!(register_scroll_value(r, VENDOR, &first, spec()), Ok(()));
                 assert_eq!(spec_of(VENDOR), Some(spec()));
                 assert!(has_type(&first));
-                assert_eq!(entry_of(VENDOR).unwrap().title(), "Price");
+                assert_eq!(entry_of(VENDOR).unwrap().spec.label, "Price");
 
                 // Re-registering replaces the spec, the label and the type, keeping one entry.
                 let replacement = ScrollValueSpec::new("Cost", 1, 9, 5, 2)
@@ -840,7 +840,7 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
                 );
                 assert_eq!(spec_of(VENDOR), Some(replacement));
                 let entry = entry_of(VENDOR).unwrap();
-                assert_eq!(entry.title(), "Cost");
+                assert_eq!(entry.spec.label, "Cost");
                 assert_eq!(entry.kind, second);
                 assert_eq!(entry.board().title, "");
                 assert_eq!((entry.board().max, entry.board().milestone), (4, 2));
@@ -1136,6 +1136,75 @@ fn a_kinetic_board_and_box_are_the_creative_motors() {
             // A shift that isn't a number is none.
             let up = create_engine::board::sided_offset([0.5, 0.5, 12.5 / 16.0], Dir::Up);
             assert_eq!(entry.slot(Dir::Up, &query), Some(up));
+        },
+    );
+}
+
+/// Whatever is saved, sent or pasted, an option of the list is picked (`ScrollValueBehaviour`'s
+/// `Mth.clamp`), and the callback hears of no other.
+#[test]
+fn an_option_out_of_the_list_is_its_nearest() {
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::an_option_out_of_the_list_is_its_nearest",
+        || {
+            const STATE: &str = "setprobe:mode";
+            static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+            static CHANGES: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
+            fn changed(ctx: &mut ValueChange<'_>) {
+                CHANGES
+                    .lock()
+                    .unwrap()
+                    .push((ctx.old_value(), ctx.new_value()));
+            }
+            let (mut s, world) = TestServer::with_extra_states(&[], &[(STATE, 0)], |r| {
+                r.block_key(STATE);
+                let kind = r.block_entity_type(STATE).blocks(&[STATE]).build();
+                let _ = KIND.set(kind);
+                let options = ["A", "B", "C"].map(|n| SettingOption::new(n, 3, 1)).into();
+                let spec = ScrollValueSpec::options("Mode", "SomeMode", options);
+                register_scroll_value(r, STATE, &kind, spec.with_on_change(changed)).unwrap();
+            });
+            let pos = [2, 65, 2];
+            with_test_world(world, || {
+                s.join(PLAYER);
+                for (saved, read) in [
+                    (Tag::Int(99), 2),
+                    (Tag::Int(-7), 0),
+                    (Tag::String("x".into()), 0),
+                ] {
+                    s.with_entity(
+                        pos,
+                        STATE,
+                        *KIND.get().unwrap(),
+                        Compound::from([(DATA_KEY.into(), saved)]),
+                    );
+                    let mut lv = TestServer::level(&mut s);
+                    let player = lv.host.player(PLAYER).unwrap();
+                    assert_eq!(get_value(&*lv.host, lv.level, pos), Some(read));
+                    CHANGES.lock().unwrap().clear();
+                    let mut now = read;
+                    for (row, value) in [(0, i32::MAX), (9, i32::MIN), (-1, 1), (0, 3)] {
+                        let pick = Some(Settings { row, value });
+                        let next = value.clamp(0, 2);
+                        assert_eq!(settings_at(&mut lv, player, pos, pick, false), Some(next));
+                        let heard = CHANGES.lock().unwrap().pop();
+                        assert_eq!(heard, (now != next).then_some((now, next)));
+                        now = next;
+                    }
+                    let copied = |value| {
+                        let of = Compound::from([
+                            ("Value".into(), Tag::Int(value)),
+                            ("Row".into(), Tag::Int(0)),
+                        ]);
+                        Compound::from([("SomeMode".into(), Tag::Compound(of))])
+                    };
+                    for (value, next) in [(-4, 0), (6, 2)] {
+                        assert!(clipboard_read(&mut lv, player, pos, &copied(value)));
+                        assert_eq!(clipboard_write(&mut lv, pos), Some(copied(next)));
+                    }
+                    s.remove_entity(pos);
+                }
+            });
         },
     );
 }

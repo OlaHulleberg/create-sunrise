@@ -39,6 +39,13 @@ thread_local! {
     static LANDING: RefCell<Vec<Landing>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The cabins of every level go with the world.
+#[cfg(test)]
+pub(crate) fn forget_all() {
+    forget();
+    with_world(|w| w.dims.iter_mut().for_each(|d| d.cabins.clear()));
+}
+
 pub(super) fn forget() {
     UNSAVED.with_borrow_mut(BTreeSet::clear);
     LANDING.with_borrow_mut(Vec::clear);
@@ -127,9 +134,6 @@ fn assemble(lv: &mut ServerLevel<'_>, on: Mount, front: [i32; 3]) {
         actors::release_storage(lv, key, |o| add(front, o), |_| false);
         actors::return_original_glue(lv, &mut carried, undo.original_glue);
         return;
-    }
-    if trains::is_cart_key(on.parent) {
-        super::log::leave_to_cart(dim, bearings::cells_of(front, &blocks));
     }
     let cabin = Cabin {
         key,
@@ -387,9 +391,6 @@ fn put_down(lv: &mut ServerLevel<'_>, mut c: Cabin, at: [i32; 3], quarter: i32) 
     let planned: HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, key, place, |p| planned.contains(&p));
     let landed = put_back_over(lv, &turned, &HashSet::new());
-    if trains::is_cart_key(c.on.parent) {
-        super::log::leave_to_cart(dim, planned.iter().copied());
-    }
     let placed = Pose {
         centre: at.map(|v| f64::from(v) + 0.5),
         turns: one_turn(Axis::Y, f64::from(quarter)),
@@ -398,6 +399,10 @@ fn put_down(lv: &mut ServerLevel<'_>, mut c: Cabin, at: [i32; 3], quarter: i32) 
     actors::release_storage(lv, key, place, |p| landed.contains(&p));
     actors::release_extras(lv, &mut c.carried, place, |p| landed.contains(&p));
     gone(dim, key);
+    // The game's file for entities has the cart without it: the columns are to have it by then.
+    if trains::is_cart_key(c.on.parent) {
+        super::log::cart_change(lv);
+    }
 }
 
 /// Nothing is kept of cabin `key` any more.

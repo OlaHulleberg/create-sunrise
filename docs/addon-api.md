@@ -15,7 +15,8 @@ requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-co
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
 materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
-[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [hinges](addon-hinge.md),
+[mounted fluids and portable fluid interfaces](addon-mounted-fluids.md), [fuel for trains](addon-train-fuel.md),
+[hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
 [settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
@@ -484,6 +485,7 @@ deployer's overflow slots; don't register another container or store other data 
     the block behind it and pushes nothing in front.
   - A drill acting as Create's is not Create's drill to the contraption search (`isNotSupportiveFallback` takes only
     `AllBlocks.MECHANICAL_DRILL`), so, as upstream's subclass, it pushes the block it faces.
+    `create::api::contraptions::register_unsupportive` takes that face off.
   - Contraption controls turn your actor off by your block's own item (`MovementBehaviour.canBeDisabledVia`), not by
     Create's. A block without an item is turned off only by controls with no filter (all actors), as upstream's empty
     `new ItemStack(block)`. A controls block takes as its filter any item in `#create:contraption_controlled`, and
@@ -733,6 +735,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `stations()` | `Option<Vec<Station>>` | Each track graph's `EdgePointType.STATION` points (`GlobalStation`) — sorted by `(dimension, pos)` |
 | `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
 | `schedule::entries(train_id)` | `Option<Vec<EntryView>>` | `Schedule.entries` (`ScheduleEntry`, `ScheduleInstruction`, `ScheduleWaitCondition`) — owned copies of definition data only |
+| `fuel::register_fuel(id, FuelFn)` | `Result<(), RegisterError>` | `Train.burnFuel` — a fuel of an addon's own, asked when a train looks for some and carries no item that burns ([Fuel for trains](addon-train-fuel.md)); `Train::fuel_ticks` is what is left (`fuelTicks`) |
 | `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
 | `schedule::register_instruction(id, takes_conditions, InstructionFn)` | `Result<(), RegisterError>` | `Schedule.INSTRUCTION_TYPES` — an instruction, asked as `ScheduleInstruction.start` with a `StartContext` and its `Data`, answering `Start::{Next, Retry, Travel, TravelTo}` |
 | `schedule::register_editor(PartKind, id, Editor)` | `Result<(), RegisterError>` | `IScheduleInput` — the instruction's or condition's inputs, first `Data`, icon and summary on the schedule's screen |
@@ -1184,11 +1187,13 @@ reads must be synced by the addon's own update tag ([§3](#syncing-update-tags-s
 the id, reserved namespace, roles of the block and its type both ways (`ActsAsCreate`, `ConflictingRole`), range,
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
-limits (one integer setting per block, none on a Redstone Link, no `ScrollOptionBehaviour`/icons boards, no arbitrary
+limits (one integer setting per block, none on a Redstone Link, no arbitrary
 `ValueBoxTransform` or custom value-box contents).
 A kinetic part may have a setting too: `ScrollValueSpec::kinetic` is the creative motor's speed setting, and
 `value_in` reads the value in the part's `PartFn` ([a setting on a kinetic
-part](addon-settings.md#a-setting-on-a-kinetic-part)).
+part](addon-settings.md#a-setting-on-a-kinetic-part)). From the release after `6.0.11-0.2.11`,
+`ScrollValueSpec::options` is a pick from a list on a board of icons ([a pick from a
+list](addon-settings.md#a-pick-from-a-list)).
 A printed schematic keeps the value, as with Create's own blocks.
 
 ---
@@ -1375,7 +1380,8 @@ pairing identity).
 
 See [Mounted fluids and portable fluid interfaces](addon-mounted-fluids.md) for the example,
 persistence, validation and limits (no standing validity filter, no custom renderer, one role
-per block, no train fuel consumption).
+per block). A train burns fluid from these tanks where an addon
+[registers it as fuel](addon-train-fuel.md).
 
 ---
 

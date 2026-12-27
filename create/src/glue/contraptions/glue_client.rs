@@ -3,8 +3,8 @@
 //! hold together, the hint over the hotbar, and the slime.
 
 use super::super::items::{held, sneaking};
+use super::name_props;
 use super::superglue::{CHANNEL, ITEM, Selection, bytes, words};
-use super::{class_name, facts, is_passable_name, name_props, num, sail_facing};
 use crate::glue::names::Named as _;
 use crate::glue::outline::{Lines, argb, cluster_faces};
 use crate::glue::pipelines::{self, Textured};
@@ -13,10 +13,9 @@ use crate::platform::{
     InteractionKeyMappingTriggeredEvent, ItemKey, ItemStack, LevelRef, PrepareRenderBuffersEvent,
     Registrar, SubmitCustomGeometryEvent, Text, WorldDepth, WorldLine,
 };
-use create_engine::contraption::{Found, glueable_faces};
+use create_engine::contraption::glueable_faces;
 use create_engine::glue::{self, Glue, Sides};
 use create_engine::kinetics::Dir;
-use create_engine::movement_checks;
 use create_engine::outline::{Cluster, Outliner, cluster};
 use create_engine::processing::Rng;
 use std::cell::RefCell;
@@ -327,28 +326,14 @@ fn tick(host: &dyn ClientHost, c: &mut Client) -> Option<Text> {
 
 /// What the glue selection reads of the block at `p`, as this client has it.
 fn sides(host: &dyn Host, level: LevelRef, p: Pos) -> Sides {
-    let Some(state) = level.block_state(host, p) else {
+    let Some(found) = super::shown(host, level, p) else {
         return Sides::default();
     };
-    let Some((name, props)) = name_props(host, num(state)) else {
-        return Sides::default();
-    };
-    if is_passable_name(Some(&name)) {
-        return Sides::default();
-    }
-    let facts = facts(host, level, p, state, None);
-    let class = class_name(state, &name);
-    let found = Found {
-        necessary: movement_checks::necessary(&name, &props, &facts),
-        attached: movement_checks::attached(class, &props),
-        unsupportive: movement_checks::unsupportive(class, &props, || facts.tags.brittle),
-        sail_facing: sail_facing(&name, &props),
-        ..Found::default()
-    };
+    let named = name_props(host, found.state);
     Sides {
         necessary: found.necessary,
         glueable: glueable_faces(&found),
-        sticky: super::sticky_sides(&name, &props),
+        sticky: named.map_or(0, |(name, props)| super::sticky_sides(&name, &props)),
     }
 }
 

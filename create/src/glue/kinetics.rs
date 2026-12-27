@@ -1965,6 +1965,9 @@ impl KineticEntity {
         if let Some(n) = super::interaction::values::looks(pos) {
             shown.insert(super::interaction::values::LOOKS.into(), Tag::Int(n));
         }
+        if let Some(n) = super::trains::tracks::relit(pos) {
+            shown.insert(super::trains::tracks::RELIT.into(), Tag::Int(n));
+        }
         (!shown.is_empty()).then_some(shown)
     }
 
@@ -2010,11 +2013,12 @@ impl KineticEntity {
         }
         super::interaction::value_text::draw(host, event.pos, event.draw);
         if super::nearby::known(event.pos)
+            && !super::logistics::client::shows_slots(block, event.entity.nbt())
             && !systems
                 .iter()
                 .any(|s| s.animated(block, event.pos, event.entity))
         {
-            event.draw.keep();
+            event.keep();
         }
     }
 }

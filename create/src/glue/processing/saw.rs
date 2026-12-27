@@ -243,8 +243,7 @@ pub(crate) fn fell(
 }
 
 /// `SawBlock.updateEntityAfterFallOn` and `SawBlockEntity.insertItem` for an item landing on a
-/// turning saw facing up, while it holds nothing: it takes one (`ProcessingInventory`'s slot
-/// limit without `bulkCutting`, which is off by default); `stack` keeps what is left.
+/// turning saw facing up, while it holds nothing: `stack` keeps what it doesn't take.
 pub fn saw_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Option<ItemStack>) {
     if lv.info(pos).and_then(|(_, i)| i.facing) != Some(Dir::Up) || lv.speed(pos) == 0.0 {
         return;
@@ -253,27 +252,36 @@ pub fn saw_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Option<Item
         return;
     };
     let (item, progress) = stacks::name_of(&*lv.host, s);
-    if saw_put(lv, pos, &item, progress) {
-        *stack = stack.take().and_then(|s| s.shrink(1));
+    let count = s.count().min(255) as u8;
+    let took = saw_put(lv, pos, &item, progress, count);
+    if took > 0 {
+        *stack = stack.take().and_then(|s| s.shrink(took.into()));
     }
 }
 
-/// One `item` (a sequenced assembly's `progress` with it) into the saw at `pos` while it holds
-/// nothing (`ProcessingInventory.insertItem` into slot 0), its cut started at once (`start`, the
-/// inventory's callback). Whether it took it.
+/// How many of `count` of `item` a saw holding nothing takes, by the world's rules.
+pub fn takes(host: &dyn crate::platform::Host, item: &str, count: u8) -> u8 {
+    let bulk = crate::glue::config::rules().bulk_cutting;
+    saw::takes(bulk, count, stacks::limit(host, item))
+}
+
+/// `count` of `item` (a sequenced assembly's `progress` with each) into the saw at `pos` while it
+/// holds nothing (`ProcessingInventory.insertItem` into slot 0), its cut started at once (`start`,
+/// the inventory's callback). How many it took.
 pub fn saw_put(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     item: &str,
     progress: Option<create_engine::sequenced::Progress>,
-) -> bool {
-    if !take_in(lv, pos, item, progress) {
-        return false;
+    count: u8,
+) -> u8 {
+    let took = take_in(lv, pos, item, progress, count);
+    if took > 0 {
+        let dim = lv.dim;
+        with_world(|w| w.mark_unsaved(dim, pos));
+        show_saw(lv, pos);
     }
-    let dim = lv.dim;
-    with_world(|w| w.mark_unsaved(dim, pos));
-    show_saw(lv, pos);
-    true
+    took
 }
 
 /// [`saw_put`] told to no one: in a host transaction clients and saves hear of it at the
@@ -283,33 +291,37 @@ fn take_in(
     pos: [i32; 3],
     item: &str,
     progress: Option<create_engine::sequenced::Progress>,
-) -> bool {
+    count: u8,
+) -> u8 {
     let dim = lv.dim;
     let mut s = with_world(|w| w.dims[dim].saws.get(&pos).cloned())
         .flatten()
         .unwrap_or_default();
     if !s.slots.is_empty() {
-        return false;
+        return 0;
     }
     // `recipeIndex` stays with the saw between items.
     s.index = SAW_INDEX.with_borrow(|m| m.get(&(dim, pos)).copied().unwrap_or(0));
     let stack = Stack {
         item: item.into(),
-        count: 1,
+        count: takes(&*lv.host, item, count),
         progress,
     };
+    let took = stack.count;
     let up = lv.info(pos).and_then(|(_, i)| i.facing) == Some(Dir::Up);
     let list = if up {
         cuts(lv, pos, &stack)
     } else {
         Vec::new()
     };
-    s.insert(0, stack, &list.iter().collect::<Vec<_>>(), up);
+    if !s.insert(0, stack, &list.iter().collect::<Vec<_>>(), up) {
+        return 0;
+    }
     if up {
         SAW_DURATION.with_borrow_mut(|m| m.insert((dim, pos), s.remaining));
     }
     with_world(|w| w.tx_set_saw(dim, pos, s));
-    true
+    took
 }
 
 /// The saw at `pos`'s `recipeDuration` as the glue keeps it.
@@ -336,7 +348,7 @@ pub(crate) fn committed(host: &mut dyn crate::platform::ServerHost, dim: usize, 
 }
 
 /// The saw's `ITEMS` handler (`SawBlockEntity.registerCapabilities`: its `ProcessingInventory`
-/// on every side but its bottom): one item into slot 0 while it holds nothing (`saw_put`),
+/// on every side but its bottom): items into slot 0 while it holds nothing (`saw_put`),
 /// nothing out (`extractItem` gives nothing). The insert goes straight to the engine's saw under
 /// its [`StoreJournal`](crate::glue::journal::StoreJournal).
 pub struct SawItems {
@@ -422,14 +434,14 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for SawItem
         self.slot(index, |s, i| u32::from(s.slots[i].count))
             .unwrap_or(0)
     }
-    /// `withSlotLimit(!bulkCutting)`: one item a slot.
     fn capacity(
         &self,
-        _host: &mut dyn crate::platform::ServerHost,
+        host: &mut dyn crate::platform::ServerHost,
         _index: usize,
-        _resource: Option<&crate::platform::ItemResource>,
+        resource: Option<&crate::platform::ItemResource>,
     ) -> u32 {
-        1
+        let item = resource.map(|r| stacks::id(&*host, r.as_stack()));
+        takes(&*host, item.as_deref().unwrap_or_default(), u8::MAX).into()
     }
     fn is_valid(
         &self,
@@ -462,7 +474,8 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for SawItem
         let Some(mut lv) = ServerLevel::new(host, &self.dimension) else {
             return Ok(0);
         };
-        Ok(u32::from(take_in(&mut lv, self.pos, &item, progress)))
+        let count = amount.min(255) as u8;
+        Ok(take_in(&mut lv, self.pos, &item, progress, count).into())
     }
     fn extract_at(
         &self,
@@ -583,9 +596,11 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
     }
     let mut rng = Rng::new(lv.seed_at(pos));
     let filter = super::filtering::filter_at(lv.dim, pos);
+    // The input's crafting remainder comes out with each roll.
+    let left = stacks::remainder(host, &name);
     let applied = recipes::with(|r| {
         if let Some((a, _)) = assembly_cut(host, r, item, progress.as_ref(), filter.as_ref()) {
-            saw.apply_assembly(a, &mut rng);
+            saw.apply_assembly(a, limit, &mut rng, left.as_deref());
             return true;
         }
         let list: Vec<&Recipe> = r
@@ -593,8 +608,6 @@ fn cut(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw) {
             .filter(|x| passes(host, filter.as_ref(), x))
             .collect();
         let recipe = list.get(saw.index).copied();
-        // The input's crafting remainder comes out with each roll.
-        let left = stacks::remainder(host, &name);
         saw.apply(recipe, limit, &mut rng, left.as_deref());
         !list.is_empty()
     });
@@ -781,7 +794,10 @@ fn show_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             ("S".into(), Tag::Long(lv.game_time())),
         ]);
         if let Some(cut) = &s.cut {
-            shown.insert(CUT.into(), Tag::String(items::base(cut).into()));
+            shown.insert(
+                CUT.into(),
+                Tag::String(super::basin::shown(cut).as_ref().into()),
+            );
             shown.insert(CUT_AT.into(), Tag::IntArray(pos.to_vec()));
         }
         Tag::Compound(shown)

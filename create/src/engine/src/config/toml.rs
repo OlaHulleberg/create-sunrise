@@ -26,35 +26,132 @@ impl fmt::Display for Datum {
     }
 }
 
-/// Each value of `text` with its table and name, in order; the number of a line that can't be read, from 1.
-pub fn read(text: &str) -> Vec<Result<(String, String, Datum), usize>> {
-    let mut out = Vec::new();
+/// A value of a file with its place in it.
+struct Placed {
+    section: String,
+    name: String,
+    value: Datum,
+    /// The value itself, without the comment behind it.
+    at: std::ops::Range<usize>,
+}
+
+/// What a line of a file is.
+enum Line {
+    /// Empty, a comment, or in a table whose own line can't be read.
+    Nothing,
+    Table(String),
+    Value(Placed),
+    /// A table's own line that can't be read.
+    Lost,
+    Unreadable,
+}
+
+/// Each line of `text` with where it starts, and where its text ends.
+fn lines(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Line)> + '_ {
+    let start = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut next = start;
     // None in a table whose own line can't be read: what is in it belongs nowhere.
     let mut section = Some(String::new());
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    for (i, line) in text.lines().enumerate() {
-        let line = line.trim();
+    text[start..].split_inclusive('\n').map(move |whole| {
+        let from = next;
+        next += whole.len();
+        let line = whole.trim_start();
+        let starts = from + whole.len() - line.len();
+        let line = line.trim_end();
+        let span = from..starts + line.len();
         if line.is_empty() || line.starts_with('#') {
-            continue;
+            return (span, Line::Nothing);
         }
         if line.starts_with('[') {
             section = header(line);
-            if section.is_none() {
-                out.push(Err(i + 1));
-            }
-            continue;
+            return match &section {
+                Some(s) => (span, Line::Table(s.clone())),
+                None => (span, Line::Lost),
+            };
         }
-        let Some(table) = &section else { continue };
+        let Some(table) = &section else {
+            return (span, Line::Nothing);
+        };
         let read = key(line).and_then(|(mut path, rest)| {
-            let value = datum(rest.strip_prefix('=')?.trim_start())?;
+            let rest = rest.strip_prefix('=')?.trim_start();
+            let (value, len) = datum(rest)?;
             let name = path.pop()?;
             if !table.is_empty() {
                 path.insert(0, table.clone());
             }
-            Some((path.join("."), name, value))
+            let at = starts + line.len() - rest.len();
+            Some(Placed {
+                section: path.join("."),
+                name,
+                value,
+                at: at..at + len,
+            })
         });
-        out.push(read.ok_or(i + 1));
+        (span, read.map_or(Line::Unreadable, Line::Value))
+    })
+}
+
+/// Each value of `text` with its table and name, in order; the number of a line that can't be read, from 1.
+pub fn read(text: &str) -> Vec<Result<(String, String, Datum), usize>> {
+    let read = lines(text).enumerate().filter_map(|(i, (_, line))| {
+        Some(match line {
+            Line::Nothing | Line::Table(_) => return None,
+            Line::Value(v) => Ok((v.section, v.name, v.value)),
+            Line::Lost | Line::Unreadable => Err(i + 1),
+        })
+    });
+    read.collect()
+}
+
+/// `text` with `e`'s value for the setting, and nothing else changed: in the line that has it (the last one, which is the
+/// one that counts), else in a line of its own at the end of its table, else in a table of its own at the end.
+pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
+    let mut there = None;
+    let mut table = None;
+    let mut open = false;
+    for (span, line) in lines(text) {
+        match line {
+            Line::Table(name) => {
+                open = name == e.section;
+                if open {
+                    table = Some(span.end);
+                }
+            }
+            Line::Value(v) => {
+                if open {
+                    table = Some(span.end);
+                }
+                if v.section == e.section && v.name == e.name {
+                    there = Some(v.at);
+                }
+            }
+            Line::Unreadable if open => table = Some(span.end),
+            Line::Lost => open = false,
+            Line::Nothing | Line::Unreadable => {}
+        }
     }
+    let mut out = text.to_owned();
+    if let Some(at) = there {
+        out.replace_range(at, &e.value.to_string());
+        return out;
+    }
+    let mut new = String::new();
+    let at = table.unwrap_or(text.len());
+    if table.is_none() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            new.push('\n');
+        }
+        new += &format!("\n[{}]", e.section);
+    }
+    new.push('\n');
+    write_entry(&mut new, e, default);
+    if table.is_some() {
+        new.pop();
+    }
+    if text.contains("\r\n") {
+        new = new.replace('\n', "\r\n");
+    }
+    out.insert_str(at, &new);
     out
 }
 
@@ -116,15 +213,20 @@ fn string(s: &str) -> Option<(String, &str)> {
     None
 }
 
-fn datum(s: &str) -> Option<Datum> {
+/// A value at the start of `s`, and how long it is.
+fn datum(s: &str) -> Option<(Datum, usize)> {
     if s.starts_with(['"', '\'']) {
         let (text, rest) = string(s)?;
-        return ends(rest).then_some(Datum::Text(text));
+        return ends(rest).then(|| (Datum::Text(text), s.len() - rest.len()));
     }
     if s.starts_with(['[', '{']) {
-        return Some(Datum::Other);
+        return Some((Datum::Other, s.len()));
     }
     let word = s.split('#').next()?.trim_end();
+    Some((plain(word)?, word.len()))
+}
+
+fn plain(word: &str) -> Option<Datum> {
     match word {
         "" => return None,
         "true" => return Some(Datum::Bool(true)),

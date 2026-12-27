@@ -1,7 +1,7 @@
 //! Chassis: what they hold on to, the ranges their clients are told, and the outline a player
 //! holding the wrench sees of it (`ChassisRangeDisplay`).
 
-use super::{axis_of, facts, flag, num, prop, sail_facing, state_name_props};
+use super::{axis_of, flag, prop, state_name_props};
 use crate::glue::outline::{Lines, cluster_faces};
 use crate::glue::pipelines::Textured;
 use crate::glue::server::ServerLevel;
@@ -11,9 +11,8 @@ use crate::platform::{
     SubmitCustomGeometryEvent, Tag,
 };
 use create_engine::chassis_display::{Display, Look, Selected, World};
-use create_engine::contraption::{self, CHASSIS_RANGE, Chassis, Found, Joint};
+use create_engine::contraption::{self, CHASSIS_RANGE, Chassis, Joint};
 use create_engine::kinetics::Dir;
-use create_engine::movement_checks;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -180,28 +179,6 @@ impl<'a> Shown<'a> {
         let own = self.own_range(pos);
         SELECTED.with_borrow(|s| s.shown(pos, own))
     }
-
-    /// What `isMovementNecessary`, `isBrittle` and `isNotSupportive` say of the block at `pos`.
-    fn found(&self, pos: Pos) -> Option<Found> {
-        let host: &dyn Host = self.host;
-        let state: BlockState = self.level.block_state(host, pos)?;
-        let (name, props) = state_name_props(host, state)?;
-        if super::is_passable_name(Some(&name)) {
-            return None;
-        }
-        let facts = facts(host, self.level, pos, state, None);
-        Some(Found {
-            state: num(state),
-            sail_facing: sail_facing(&name, &props),
-            necessary: movement_checks::necessary(&name, &props, &facts),
-            unsupportive: movement_checks::unsupportive(
-                super::class_name(state, &name),
-                &props,
-                || facts.tags.brittle,
-            ),
-            ..Found::default()
-        })
-    }
 }
 
 impl World for Shown<'_> {
@@ -220,7 +197,7 @@ impl World for Shown<'_> {
             .and_then(|s| state_name_props(self.host, s))
             .and_then(|(name, props)| chassis_of(&name, &props, || self.range(pos)));
         chassis.map_or_else(Vec::new, |c| {
-            contraption::chassis_included(pos, c, None, &|p| self.found(p))
+            contraption::chassis_included(pos, c, None, &|p| super::shown(self.host, self.level, p))
         })
     }
 }

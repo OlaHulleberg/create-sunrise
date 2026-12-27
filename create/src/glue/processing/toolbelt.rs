@@ -143,7 +143,7 @@ fn admits(
     if slot >= tb::STORED
         || !facts
             .id(stack.item())
-            .is_some_and(|id| tb::fits_inside_container_items(&id, &config::in_force()))
+            .is_some_and(|id| tb::fits_inside_container_items(&id, &config::told()))
     {
         return false;
     }

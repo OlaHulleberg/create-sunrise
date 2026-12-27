@@ -20,6 +20,7 @@ pub(crate) enum Role {
     ArmPoint,
     AssemblyStep,
     Attachment,
+    Unsupportive,
     BasinPredicate,
     BeltInput,
     BeltProcessing,
@@ -55,6 +56,7 @@ pub(crate) enum Role {
     SpoutBlock,
     SpoutEntity,
     SpoutItem,
+    TrainFuel,
     Unpacking,
     WearingPredicate,
 }
@@ -67,6 +69,7 @@ impl Role {
             Self::ArmPoint => "mechanical arm point",
             Self::AssemblyStep => "sequenced assembly step",
             Self::Attachment => "contraption attachment",
+            Self::Unsupportive => "contraption unsupportive faces",
             Self::BasinPredicate => "basin recipe predicate",
             Self::BeltInput => "belt input",
             Self::BeltProcessing => "belt processing",
@@ -102,6 +105,7 @@ impl Role {
             Self::SpoutBlock => "spouting block",
             Self::SpoutEntity => "spouting block entity",
             Self::SpoutItem => "spout item filling",
+            Self::TrainFuel => "train fuel",
             Self::Unpacking => "package unpacking",
             Self::WearingPredicate => "goggles wearing predicate",
         }

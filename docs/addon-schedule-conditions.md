@@ -18,6 +18,7 @@ either in a schedule and change it on the schedule's screen.
 | `InstructionFn` | `fn(&StartContext<'_>, &Compound) -> Start` | `ScheduleInstruction.start` |
 | `Start` | `Next`, `Retry`, `Travel(filter)` or `TravelTo(stations)` | What `start` does to the `ScheduleRuntime`, and the `DiscoveredPath` it returns |
 | `StartContext` | `train_id`, `key`, `entry`, `station`, `stations`, `day_time`, `on_the_way` | The `ScheduleRuntime` and `Level` given to `start` |
+| `ConditionContext::blocks(id)`, `items()`, `fluids()` | What the train's carriages carry: `CarriedBlock { carriage, local, state, data }`, stacks and fluids | `Train.carriages`, `Contraption.getBlocks`, `Carriage.storage` |
 | `register_editor(kind, id, editor)` | Lets the schedule's screen add and change the part | `IScheduleInput` |
 | `Editor`, `Input` | The part's inputs, first `Data`, icon and summary | `initConfigurationWidgets`, `getSummary` |
 | `RegisterError` | `InvalidId`, `ReservedNamespace` or, for an editor, `InvalidInputs` | |
@@ -209,6 +210,20 @@ the callback should not trust `Data`.
   dimension (`isPositionEntityTicking`), read as Create's `Unloaded` condition reads it and without
   loading the chunk. It is `Some(false)` when the chunk is unloaded or doesn't tick entities, in
   any dimension, and `None` only when the train stands at no station.
+
+- From the release after `6.0.11-0.2.11`, `blocks(id)`, `items()` and `fluids()` look into the
+  train's carriages, for a condition on what they hold: the energy in a mod's own accumulators, for
+  example.
+  - `blocks` gives each block of that id with its carriage's index, its offset there, its state and
+    its block entity's `data` as it rides, `id` included. The stacks of a chest, or of another block
+    that rides as storage, are in `items()`, not in its `data`. A block without a block entity has
+    `None`, and so has each of Create's own blocks, which this port keeps in a form of its own:
+    read their state, `items()` and `fluids()`.
+  - `items` has every stack in the carriages' shared storage and `fluids` the fluid of each tank that
+    isn't empty, as Create's own cargo conditions count them, with what an addon
+    [keeps itself](addon-contraptions.md) for its moving blocks. A dispenser's or dropper's stacks
+    aren't in it, nor is a [mounted fluid storage](addon-mounted-fluids.md) of a mod's own kind.
+  - All are read when asked, each tick the train waits. Ask only for what the condition needs.
 
 ## Unregistered conditions
 

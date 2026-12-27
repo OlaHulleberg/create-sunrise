@@ -228,6 +228,7 @@ fn plain_blocks(r: &mut dyn Registrar) {
         "minecraft:lectern",
         "minecraft:nether_portal",
         "minecraft:iron_chain",
+        "minecraft:snow",
     ] {
         r.block_key(name);
     }
@@ -336,6 +337,8 @@ pub(in crate::glue) struct TestServer {
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(in crate::glue) unloaded: HashSet<[i32; 2]>,
+    /// The chunk tickets held, and of whom.
+    pub(in crate::glue) tickets: Vec<(crate::platform::TicketOwner, DimensionKey, [i32; 2])>,
     /// Whether columns still load: the last save of a server that stops loads none.
     pub(in crate::glue) loads: bool,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
@@ -416,6 +419,8 @@ pub(in crate::glue) struct TestServer {
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
+    /// The one level a cart is found in by its UUID; `None`: any.
+    pub(super) carts_in: Option<DimensionKey>,
     /// The portal cooldowns that were set.
     pub(super) portal_waits: Vec<(EntityRef, i32)>,
     /// The fuel carts were given.
@@ -567,6 +572,10 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
+    /// Permission levels; 0 for who isn't here.
+    pub(in crate::glue) levels: HashMap<u128, u8>,
+    /// Whose single-player world this is.
+    pub(in crate::glue) owner: Option<u128>,
     /// The blocks an adventure player's item can be placed on (`can_place_on`).
     pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
@@ -651,6 +660,7 @@ impl TestServer {
             fill: None,
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
+            tickets: Vec::new(),
             loads: true,
             refuse: HashSet::new(),
             refuse_slots: HashSet::new(),
@@ -694,6 +704,7 @@ impl TestServer {
             mobs: Vec::new(),
             summons: Vec::new(),
             not_ticking: HashSet::new(),
+            carts_in: None,
             refuse_persistent: false,
             crafting: None,
             parked: false,
@@ -764,6 +775,8 @@ impl TestServer {
             signals: HashSet::new(),
             dim: 0,
             fakes: HashMap::new(),
+            levels: HashMap::new(),
+            owner: None,
             places_on: Vec::new(),
             sneaking: false,
             border: None,
@@ -1787,6 +1800,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_entities,
         level_light,
         level_spawning,
+        level_tickets,
         level_ticking,
         living,
         minecarts,
@@ -1997,6 +2011,16 @@ impl ResourcesHost for TestServer {
             .get(&file.to_string())
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// No client resources: nothing is joined.
+    fn list_resources(
+        &self,
+        _: crate::platform::PackType,
+        _: &str,
+        _: &str,
+    ) -> Vec<crate::platform::Identifier> {
+        Vec::new()
     }
 }
 
@@ -2364,6 +2388,18 @@ impl EntityStanceBackend for TestServer {
 impl PlayerSessionBackend for TestServer {
     fn player_persistent_data(&self, _: PlayerRef) -> Option<&Compound> {
         Some(&self.player_data)
+    }
+
+    fn player_permission_level(&self, player: PlayerRef) -> Option<u8> {
+        Some(self.levels.get(&player.uuid()).copied().unwrap_or(0))
+    }
+
+    fn player_is_singleplayer_owner(&self, player: PlayerRef) -> bool {
+        self.owner == Some(player.uuid())
+    }
+
+    fn player_name(&self, _: PlayerRef) -> Option<&str> {
+        Some("Tester")
     }
 }
 
@@ -3966,6 +4002,26 @@ impl LevelChunksBackendMut for TestServer {
     }
 }
 
+impl crate::platform::prelude::LevelTicketsBackendMut for TestServer {
+    fn chunk_set_mod_forced(
+        &mut self,
+        chunk: crate::platform::ChunkRef,
+        _: crate::platform::TicketController,
+        owner: crate::platform::TicketOwner,
+        on: bool,
+        _: bool,
+    ) -> bool {
+        let ticket = (owner, chunk.level().dimension(), chunk.pos());
+        let before = self.tickets.len();
+        self.tickets.retain(|t| *t != ticket);
+        let had = self.tickets.len() != before;
+        if on {
+            self.tickets.push(ticket);
+        }
+        had != on
+    }
+}
+
 impl LevelBlocksBackend for TestServer {
     fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
         self.level_block_state(level, pos).map(|s| s.block())
@@ -4361,9 +4417,11 @@ impl LevelEntitiesBackend for TestServer {
             .try_for_each(visit))
     }
 
-    fn level_entity_by_uuid(&self, _: LevelRef, uuid: EntityUuid) -> Option<EntityRef> {
+    fn level_entity_by_uuid(&self, level: LevelRef, uuid: EntityUuid) -> Option<EntityRef> {
+        let in_it = self.carts_in.is_none_or(|key| key == level.dimension());
         self.carts
             .iter()
+            .filter(|_| in_it)
             .find(|cart| cart.uuid == uuid.0)
             .map(|cart| cart.entity)
             .or_else(|| {

@@ -329,6 +329,11 @@ impl Brass {
         }
     }
 
+    /// Whether it is connected on its left and on its right.
+    pub fn connected(&self) -> [bool; 2] {
+        [self.connected_left, self.connected_right]
+    }
+
     /// Restores a brass tunnel from its saved state (`BrassTunnelBlockEntity.read`).
     pub fn from_saved(saved: SavedBrass) -> Brass {
         Brass {
@@ -483,15 +488,15 @@ pub fn adjacent_pos(pos: [i32; 3], axis: Axis, left: bool) -> [i32; 3] {
 pub fn chain_group(
     pos: [i32; 3],
     axis: Axis,
-    tunnels: &std::collections::HashMap<[i32; 3], Brass>,
+    sides: impl Fn([i32; 3]) -> Option<[bool; 2]>,
 ) -> Option<[i32; 3]> {
-    let b = tunnels.get(&pos)?;
-    if !b.connected_left && !b.connected_right {
+    let [left, right] = sides(pos)?;
+    if !left && !right {
         return None;
     }
     let mut end = pos;
     for _ in 0..1024 {
-        if !tunnels.get(&end).is_some_and(|b| b.connected_left) {
+        if !sides(end).is_some_and(|[left, _]| left) {
             break;
         }
         end = adjacent_pos(end, axis, true);
@@ -721,11 +726,12 @@ mod tests {
             );
         }
         tunnels.insert([0, 0, 5], Brass::default());
+        let sides = |p| Some(tunnels.get(&p)?.connected());
         for p in row {
-            assert_eq!(chain_group(p, Axis::X, &tunnels), Some([0, 0, 0]));
+            assert_eq!(chain_group(p, Axis::X, sides), Some([0, 0, 0]));
         }
-        assert_eq!(chain_group([0, 0, 5], Axis::X, &tunnels), None);
-        assert_eq!(chain_group([9, 9, 9], Axis::X, &tunnels), None);
+        assert_eq!(chain_group([0, 0, 5], Axis::X, sides), None);
+        assert_eq!(chain_group([9, 9, 9], Axis::X, sides), None);
     }
 
     #[test]

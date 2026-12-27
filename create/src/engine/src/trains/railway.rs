@@ -8,7 +8,7 @@ use super::navigation::Nav;
 use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
 use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
-use super::train::{Pace, Run, TrainOnTrack};
+use super::train::{Paces, Run, TrainOnTrack};
 use crate::config::Server;
 use crate::network::{Network, Place, SignalType, dot};
 use crate::schedule::{Inputs, Known, KnownStation, Order, Schedule, station_matches};
@@ -26,7 +26,7 @@ pub const DEFAULT_STATION_NAME: &str = "Track Station";
 #[derive(Debug, Default)]
 pub struct Railway {
     /// The server's settings, given to each train as they tick.
-    pub pace: Pace,
+    pub paces: Paces,
     pub(super) assembly_length: AssemblyLength,
     pub tracks: HashMap<Place, TrackShape>,
     /// Each portal track and the track in the other level it is bound to (the block entity's
@@ -111,7 +111,7 @@ pub struct Railway {
 
 impl Railway {
     pub fn configure(&mut self, rules: &Server) {
-        self.pace = rules.into();
+        self.paces = rules.into();
         self.assembly_length = AssemblyLength(rules.max_assembly_length);
     }
 
@@ -560,7 +560,7 @@ impl Railway {
             }
         }
         for t in &mut self.trains {
-            t.train.pace = self.pace;
+            t.train.paces = self.paces;
         }
         self.occupancy.fill(&self.net, &self.trains);
         let turns = self.turns();

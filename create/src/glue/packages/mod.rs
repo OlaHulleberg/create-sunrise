@@ -61,6 +61,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::chain_conveyor::{self as chain, Drawn, Parcel};
+use create_engine::dangle;
 use create_engine::kinetics::Dir;
 use create_engine::package;
 use create_engine::port::{Out, Packaging, Target};
@@ -126,6 +127,8 @@ thread_local! {
     static SHOWN: RefCell<Kept<Shown>> = RefCell::new(Kept::default());
     /// The animation clock of the last frame a conveyor was drawn in.
     static FRAME: Cell<f64> = const { Cell::new(0.0) };
+    /// How each package on a chain hangs, by its number.
+    static DANGLING: RefCell<HashMap<u32, dangle::Dangle>> = RefCell::new(HashMap::new());
     /// Conveyors whose packages are all gone: drawn once more without them.
     static CLEARED: RefCell<Vec<[i32; 3]>> = const { RefCell::new(Vec::new()) };
     /// Whether this client told the server it is there (`sync`, which `riding` answers).
@@ -1013,6 +1016,7 @@ impl Subsystem for Packages {
         clicks::client_reset();
         port_screen::reset();
         SHOWN.with_borrow_mut(Kept::clear);
+        DANGLING.with_borrow_mut(HashMap::clear);
         CLEARED.with_borrow_mut(Vec::clear);
         SYNCED.set(false);
         box_draw::client_reset();
@@ -3072,6 +3076,36 @@ fn conveyor_drawn(state: crate::platform::BlockState) -> bool {
 /// wheel turning about the conveyor at its speed, along a chain gliding at the chain's.
 struct ConveyorDraw;
 
+/// How package `id` hangs in tick `tick`, at `place` by the tick. A new one drops those not seen for
+/// a while.
+fn hangs(id: u32, tick: i64, place: impl Fn(i64) -> ([f64; 3], f32)) -> dangle::Dangle {
+    DANGLING.with_borrow_mut(|all| {
+        if !all.contains_key(&id) {
+            all.retain(|_, h| tick - h.tick <= dangle::EXPIRES);
+        }
+        let h = all.entry(id).or_insert_with(|| {
+            let (at, yaw) = place(tick);
+            dangle::Dangle::new(at, yaw, tick)
+        });
+        h.run(tick, place);
+        *h
+    })
+}
+
+/// The packed light at `at` (as `BlockEntityDrawContext::set_light` takes it).
+fn light_in(
+    host: &dyn ClientHost,
+    level: Option<&crate::platform::LevelRef>,
+    at: [f64; 3],
+) -> Option<u32> {
+    use crate::platform::LightLayer;
+    let cell = at.map(|v| v.floor() as i32);
+    let read = |layer| level?.brightness(host, layer, cell);
+    let sky = read(LightLayer::Sky)?.clamp(0, 15) as u32;
+    let block = read(LightLayer::Block)?.clamp(0, 15) as u32;
+    Some((sky * 16) | ((block * 16) << 8))
+}
+
 #[crate::platform::sunrise_part]
 impl BlockPart for ConveyorDraw {}
 
@@ -3093,13 +3127,14 @@ impl BlockEntityPart for ConveyorDraw {
         let now = draw.animation_time();
         FRAME.set(now);
         draw_conveyor(draw, host, Some(pos), event.entity.nbt());
+        let level = host.level(host.dimension());
+        let reversed = super::kinetics::speeds_of(event.entity.nbt())[0] < 0.0;
         SHOWN.with_borrow_mut(|shown| {
             let Some(s) = shown.get_mut(&pos) else {
                 return;
             };
             let since = *s.since.get_or_insert(now);
             // The server's speeds are per second; the clock counts ticks.
-            let seconds = ((now - since) / 20.0) as f32;
             for (d, stack) in &mut s.drawn {
                 if stack.is_none() {
                     *stack = body::new_stack(host, &d.item, 1);
@@ -3107,26 +3142,41 @@ impl BlockEntityPart for ConveyorDraw {
                 let Some(stack) = stack.as_ref() else {
                     continue;
                 };
-                let lift = lift(&d.item);
-                draw.push();
-                if d.looping {
-                    let angle = d.angle + d.degrees * seconds;
-                    draw.rotate_about([0.0, 1.0, 0.0], angle, [0.5, 0.0, 0.5]);
-                    draw.translate([0.5, 6.0 / 16.0 - 9.0 / 16.0 + lift, 0.5 + 0.875]);
-                    draw.rotate_about([0.0, 1.0, 0.0], d.yaw - d.angle, [0.0; 3]);
-                } else {
-                    let at =
-                        [0, 1, 2].map(|i| d.at[i] - pos[i] as f32 - 0.5 + d.velocity[i] * seconds);
-                    draw.translate(at);
-                    draw.translate([0.5, 0.5 + lift, 0.5]);
-                    draw.rotate_about([0.0, 1.0, 0.0], d.yaw, [0.0; 3]);
+                // Where it is on the chain in tick `tick`, and its turn.
+                let place = |tick: i64| {
+                    let seconds = ((tick as f64 - since) / 20.0) as f32;
+                    if d.looping {
+                        let on = d.degrees * seconds;
+                        let (s, c) = (d.angle + on).to_radians().sin_cos();
+                        let by = [0.5 + 0.875 * s, 6.0 / 16.0, 0.5 + 0.875 * c];
+                        let at = [0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(by[i]));
+                        (at, d.yaw + on)
+                    } else {
+                        let at = [0, 1, 2]
+                            .map(|i| f64::from(d.at[i]) + f64::from(d.velocity[i] * seconds));
+                        ([at[0], at[1] + 9.0 / 16.0, at[2]], d.yaw)
+                    }
+                };
+                let tick = now.floor() as i64;
+                let hangs = hangs(d.id, tick, place).hanging((now - now.floor()) as f32);
+                if let Some(light) = light_in(host, level.as_ref(), hangs.pos) {
+                    draw.set_light(light);
                 }
-                // The item model is drawn about its centre, which hangs under the hook
-                // (`renderBox` turns it about its target, then `uncenter`).
-                draw.translate([0.0, 0.5, 0.0]);
-                // Its rigging (`PACKAGE_RIGGING`), posed as the box's model is.
+                draw.push();
+                draw.translate([0, 1, 2].map(|i| (hangs.target[i] - f64::from(pos[i])) as f32));
+                draw.translate([0.0, 10.0 / 16.0, 0.0]);
+                draw.rotate_about([0.0, 1.0, 0.0], hangs.yaw, [0.0; 3]);
+                draw.rotate_about([0.0, 0.0, 1.0], hangs.lean[0], [0.0; 3]);
+                draw.rotate_about([1.0, 0.0, 0.0], hangs.lean[1], [0.0; 3]);
+                // The item model is drawn about its centre, which hangs under the hook.
+                draw.translate([0.0, lift(&d.item) + 0.5 - 10.0 / 16.0, 0.0]);
+                // Its rigging (`PACKAGE_RIGGING`), posed as the box's model is, turned round on a
+                // conveyor running backwards.
                 if let Some(rig) = rigging(&d.item) {
                     draw.push();
+                    if reversed {
+                        draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
+                    }
                     draw.translate([-0.5; 3]);
                     conveyor_model(draw, host, rig);
                     draw.pop();
@@ -3735,5 +3785,22 @@ mod tests {
                 assert!(!conveyor_drawn(server.state(PORTABLE_STORAGE_INTERFACE)));
             },
         );
+    }
+
+    #[test]
+    fn packages_not_seen_for_a_while_are_forgotten_as_another_comes() {
+        let at = |_| ([0.0; 3], 0.0);
+        let kept = || {
+            let mut all = DANGLING.with_borrow(|d| d.keys().copied().collect::<Vec<_>>());
+            all.sort_unstable();
+            all
+        };
+        DANGLING.take();
+        hangs(1, 0, at);
+        hangs(2, dangle::EXPIRES, at);
+        assert_eq!(kept(), [1, 2]);
+        hangs(3, dangle::EXPIRES + 1, at);
+        assert_eq!(kept(), [2, 3]);
+        DANGLING.take();
     }
 }

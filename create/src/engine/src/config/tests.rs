@@ -3,21 +3,13 @@ use super::*;
 /// The values of Create's the port has no rule for, or none that a setting could change.
 const LEFT_OUT: &[(&str, &str)] = &[
     (
-        "bulkPressing",
-        "the port's press takes one item of a stack at a time",
-    ),
-    (
-        "bulkCutting",
-        "the port's saw takes one item of a stack at a time",
-    ),
-    (
         "allowCastingBySpout",
         "Tinkers' Construct's casting: that mod isn't on Sunrise",
     ),
     ("displayLogStrippingRecipes", "a page of JEI"),
     (
         "ignoreDeployerAttacks",
-        "mobs turn on a deployer's stand-in as on any player; the port doesn't choose which",
+        "no mob can turn on a deployer: the game takes no fake player as a target",
     ),
     (
         "syncPlayerPickupHitboxWithContraptionHitbox",
@@ -27,25 +19,7 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "vaultCapacity",
         "the API fixes a container's slots when its block is registered",
     ),
-    ("poweredTrainTopSpeed", "the port's trains take no fuel"),
-    (
-        "poweredTrainTurningTopSpeed",
-        "the port's trains take no fuel",
-    ),
-    ("poweredTrainAcceleration", "the port's trains take no fuel"),
-    (
-        "disableWorldGen",
-        "ores are data of the game's own kinds, which reads no setting",
-    ),
     ("explainRenderErrors", "Flywheel's drawing errors"),
-    (
-        "filterItemRenderDistance",
-        "the port draws a slot's item as far as its block's other parts",
-    ),
-    ("mainMenuConfigButtonRow", "no button in the menu"),
-    ("mainMenuConfigButtonOffsetX", "no button in the menu"),
-    ("ingameMenuConfigButtonRow", "no button in the menu"),
-    ("ingameMenuConfigButtonOffsetX", "no button in the menu"),
     (
         "ignoreFabulousWarning",
         "the port draws the same at each graphics setting and warns of none",
@@ -77,7 +51,9 @@ fn creates(file: &str) -> impl Iterator<Item = Vec<&'static str>> {
 
 fn as_in_create(file: &str, ours: Vec<Entry>) {
     let mut ours = ours.into_iter();
-    for row in creates(file) {
+    // Its common file has one value, which here is in the server's.
+    let common = creates(if file == "server" { "common" } else { "" });
+    for row in creates(file).chain(common) {
         let [section, name, kind, default, min, max] = row[..] else {
             panic!("{row:?}");
         };
@@ -222,4 +198,124 @@ mechanicalArmRange = [1, 2]
             Refused("logistics.mechanicalArmRange".into()),
         ]
     );
+}
+
+fn change(section: &str, name: &str, value: Datum) -> Change {
+    Change {
+        section: section.into(),
+        name: name.into(),
+        value,
+    }
+}
+
+/// `text` with the setting changed, all of it but `from` as it was, and `from` now `to`.
+fn only(text: &str, c: Change, from: &str, to: &str) {
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    let c = [c];
+    let new = Server::read(text).0.changed(&c).unwrap();
+    let written = new.write_into(text, &c);
+    assert_eq!(written, text.replace(from, to));
+    assert_eq!(Server::read(&written).0, new);
+}
+
+#[test]
+fn a_changed_value_leaves_the_rest_of_the_file_as_its_owner_wrote_it() {
+    let text = "\u{feff}# mine\r\n[kinetics]\r\n  maxBeltLength=  7 # as Bob likes\r\nnotCreates = [1,\r\n\
+        crushingDamage = 4\r\n[broken\r\ncrushingDamage = 5\r\n[kinetics.stats]\r\nmediumSpeed = 31.0\r\n\
+        [recipes]\r\nallowBrewingInMixer = false#no\r\n\r\n# end";
+    let belt = || change("kinetics", "maxBeltLength", Datum::Int(9));
+    only(text, belt(), "=  7 #", "=  9 #");
+    let brewing = change("recipes", "allowBrewingInMixer", Datum::Bool(true));
+    only(text, brewing, "false#no", "true#no");
+    // Missing: after the last line of its table, with Create's comment.
+    let crank = change("kinetics", "crankHungerMultiplier", Datum::Float(0.25));
+    only(
+        text,
+        crank,
+        "crushingDamage = 4\r\n",
+        "crushingDamage = 4\r\n\t#.\r\n\t#multiplier used for calculating exhaustion from speed when a crank is turned.\r\n\
+         \t#Default: 0.009999999776482582\r\n\t#Range: 0.0 ~ 1.0\r\n\tcrankHungerMultiplier = 0.25\r\n",
+    );
+    // Its table missing as well: at the end.
+    let press = change(
+        "kinetics.stressValues.v2.impact",
+        "mechanical_press",
+        Datum::Float(1.5),
+    );
+    only(
+        text,
+        press,
+        "\r\n# end",
+        "\r\n# end\r\n\r\n[kinetics.stressValues.v2.impact]\r\n\t\t\t\tmechanical_press = 1.5\r\n",
+    );
+    // Named twice, the last one counts.
+    let twice = "[kinetics]\nmaxBeltLength = 7\nmaxBeltLength = 8";
+    only(twice, belt(), "8", "9");
+}
+
+#[test]
+fn every_setting_is_written_into_the_file_it_is_read_from() {
+    let mut server = Server::default();
+    let mut file = server.file();
+    for e in server.entries() {
+        let value = match &e.value {
+            Datum::Bool(v) => Datum::Bool(!v),
+            Datum::Int(_) => Datum::Int(e.range.min.max(-9.0) as i64),
+            Datum::Float(_) => Datum::Float(e.range.min),
+            Datum::Text(v) => {
+                let other = e.names.iter().find(|n| *n != v).unwrap();
+                Datum::Text((*other).into())
+            }
+            Datum::Other => unreachable!(),
+        };
+        let c = [change(e.section, e.name, value.clone())];
+        let new = server.changed(&c).unwrap();
+        let written = new.write_into(&file, &c);
+        assert_eq!(Server::read(&written), (new.clone(), vec![]), "{}", e.name);
+        let differ = written.lines().zip(file.lines()).filter(|(a, b)| a != b);
+        assert!(differ.count() <= 1, "{}", e.name);
+        assert_eq!(written.lines().count(), file.lines().count());
+        (server, file) = (new, written);
+    }
+    // A client may ask for all of them at once.
+    let all = server
+        .entries()
+        .into_iter()
+        .map(|e| change(e.section, e.name, e.value));
+    let all: Vec<Change> = all.collect();
+    let asked = write_changes(&all);
+    assert_eq!(read_changes(asked.as_bytes()), Some(all), "{}", asked.len());
+}
+
+#[test]
+fn what_a_client_asks_for_is_taken_whole_or_not_at_all() {
+    let s = Server::default();
+    let ask = |text: &str| read_changes(text.as_bytes()).map(|c| s.changed(&c));
+    let good = "[kinetics]\nmaxBeltLength = 7\n[kinetics.stats]\nmediumSpeed = 1\n";
+    let new = ask(good).unwrap().unwrap();
+    assert_eq!((new.max_belt_length, new.medium_speed), (7, 1.0));
+    assert_eq!(read_changes(new.changes().as_bytes()).unwrap().len(), 2);
+    for bad in [
+        "maxBeltLength = 4",
+        "maxBeltLength = 99999999999",
+        "maxBeltLength = 7.0",
+        "maxBeltLength = \"7\"",
+        "maxBeltLength = [7]",
+        "crankHungerMultiplier = nan",
+        "crankHungerMultiplier = inf",
+        "crankHungerMultiplier = 1.1",
+        "stats.mediumSpeed = -0.1",
+        "stressValues.v2.impact.mechanical_press = inf",
+        "stressValues.v2.impact.creative_motor = 1.0",
+        "disableStress = 1",
+        "contraptions.movableObsidian = \"SOMETIMES\"",
+        "nothing = 1",
+    ] {
+        let name = bad.split(' ').next().unwrap();
+        let asked = ask(&format!("{good}[kinetics]\n{bad}\n")).unwrap();
+        assert_eq!(asked, Err(format!("kinetics.{name}")), "{bad}");
+    }
+    assert_eq!(ask("[kinetics]\nmaxBeltLength"), None);
+    assert_eq!(read_changes(&[0xff]), None);
+    assert_eq!(read_changes(&vec![b'\n'; MOST_ASKED + 1]), None);
 }

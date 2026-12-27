@@ -12,7 +12,8 @@
 //! an update or takes a click (a press's `ParticleItems`, a spout's `Splash`, a burner's burst),
 //! comes as a message ([`machine_fx::CHANNEL`]).
 //!
-//! An item's crumbs are of a plain stack of it: the clients are told items by their ids.
+//! An item's crumbs are of its stack as the clients are told it: by its id, and the components its
+//! picture needs where it has any (`basin::shown`).
 
 use super::stacks;
 use crate::glue::kinetics;
@@ -142,7 +143,8 @@ struct Crafting {
 
 thread_local! {
     static RNG: RefCell<Rng> = RefCell::new(Rng::new(0x860F_A11E));
-    /// Each item's crumb (`ItemParticleOption`), resolved once after each resource load.
+    /// Each stack's crumb (`ItemParticleOption`), resolved once after each resource load; at most
+    /// [`CRUMBS_KEPT`].
     static CRUMBS: RefCell<HashMap<String, Option<ParticleOptions>>> = RefCell::new(HashMap::new());
     /// The block each item is, if any (`block_or_item`), asked once after each resource load.
     static BLOCKS: RefCell<HashMap<String, Option<BlockState>>> = RefCell::new(HashMap::new());
@@ -195,14 +197,26 @@ pub fn forget(pos: [i32; 3]) {
     CRAFTERS.with_borrow_mut(|m| m.remove(&pos));
 }
 
-/// `new ItemParticleOption(ParticleTypes.ITEM, stack)` for a stack of `item`.
+/// Stacks with components can be any number.
+const CRUMBS_KEPT: usize = 512;
+
+/// `new ItemParticleOption(ParticleTypes.ITEM, stack)` for the stack named `item`.
 fn item_crumb(host: &dyn ClientHost, item: &str) -> Option<ParticleOptions> {
     if let Some(known) = CRUMBS.with_borrow(|c| c.get(item).cloned()) {
         return known;
     }
     let options = stacks::stack(host, item, 1).and_then(|s| host.item_particle_options(&s));
-    CRUMBS.with_borrow_mut(|c| c.insert(item.to_owned(), options.clone()));
+    keep_crumb(item, options.clone());
     options
+}
+
+fn keep_crumb(item: &str, options: Option<ParticleOptions>) {
+    CRUMBS.with_borrow_mut(|c| {
+        if c.len() >= CRUMBS_KEPT {
+            c.clear();
+        }
+        c.insert(item.to_owned(), options)
+    });
 }
 
 /// What the crushing wheels and the saw throw of `item`: its block's crumbs for a block's item
@@ -213,12 +227,13 @@ enum Crumb {
 }
 
 fn block_or_item(host: &dyn ClientHost, item: &str) -> Option<Crumb> {
-    let known = BLOCKS.with_borrow(|b| b.get(item).copied());
+    let id = crate::glue::logistics::items::base(item);
+    let known = BLOCKS.with_borrow(|b| b.get(id).copied());
     let block = known.unwrap_or_else(|| {
-        let block = stacks::key(host, item)
+        let block = stacks::key(host, id)
             .and_then(|k| host.item_block(k))
             .and_then(|b| host.block_state_default(b));
-        BLOCKS.with_borrow_mut(|b| b.insert(item.to_owned(), block));
+        BLOCKS.with_borrow_mut(|b| b.insert(id.to_owned(), block));
         block
     });
     match block {
@@ -633,6 +648,13 @@ pub(super) fn burner(host: &mut dyn ClientHost, pos: [i32; 3], heat: create_engi
     }
 }
 
+/// A burner's smoke on a moving structure.
+pub(super) fn riding_burner(host: &mut dyn ClientHost, at: [f64; 3], by: [f64; 3]) {
+    if let (Some(keys), Some(s)) = (KEYS.get(), fx::riding_burner(at, by, &mut random)) {
+        add(host, &ParticleOptions::simple(keys.large_smoke), s);
+    }
+}
+
 /// A message on [`fx::CHANNEL`]: one of the machines' particles the server told of.
 pub(super) fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
     let Some(told) = fx::decode(data) else {
@@ -783,5 +805,15 @@ mod tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn only_so_many_crumbs_are_kept() {
+        CRUMBS.take();
+        for i in 0..=CRUMBS_KEPT {
+            keep_crumb(&i.to_string(), None);
+            assert_eq!(CRUMBS.with_borrow(HashMap::len), i % CRUMBS_KEPT + 1);
+        }
+        CRUMBS.take();
     }
 }

@@ -38,9 +38,60 @@ struct Head {
     last_sink: f32,
 }
 
+/// A structure and an offset in it.
+type Place = ([i32; 3], [i32; 3]);
+
 thread_local! {
     static HEADS: RefCell<HashMap<[i32; 3], Head>> = RefCell::new(HashMap::new());
     static FLAME: Cell<Option<ModelRef>> = const { Cell::new(None) };
+    /// The burners drawn on moving structures, by structure and offset.
+    static CARRIED: RefCell<HashMap<Place, Carried>> = RefCell::new(HashMap::new());
+}
+
+/// A burner on a structure: its centre in the world, how far it came in a tick, and the tick it was
+/// last drawn at.
+struct Carried {
+    at: [f64; 3],
+    by: [f64; 3],
+    tick: i64,
+}
+
+/// The burner `of` holding a blaze is drawn at `at` in tick `tick`.
+pub fn carried_at(of: Place, at: [f64; 3], tick: i64) {
+    CARRIED.with_borrow_mut(|c| {
+        let was = c.entry(of).or_insert(Carried {
+            at,
+            by: [0.0; 3],
+            tick,
+        });
+        if tick != was.tick {
+            let ticks = (tick - was.tick).max(1) as f64;
+            *was = Carried {
+                at,
+                by: [0, 1, 2].map(|i| (at[i] - was.at[i]) / ticks),
+                tick,
+            };
+        }
+    });
+}
+
+/// `BlazeBurnerMovementBehaviour.tick`'s smoke of those drawn in the last ticks.
+fn tick_carried(client: &mut dyn ClientHost) {
+    if CARRIED.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let host = &*client;
+    let now = host
+        .level(host.dimension())
+        .and_then(|l| l.game_time(host))
+        .unwrap_or(0);
+    let shown: Vec<_> = CARRIED.with_borrow_mut(|c| {
+        c.retain(|_, b| (0..=2).contains(&(now - b.tick)));
+        c.values().map(|b| (b.at, b.by)).collect()
+    });
+    for (at, by) in shown {
+        super::fx::riding_burner(client, at, by);
+    }
 }
 
 /// The flame's model, resolved after each resource load.
@@ -56,6 +107,7 @@ pub fn models_baked(host: &mut dyn ClientHost) {
 
 /// The client left its world.
 pub fn reset() {
+    CARRIED.take();
     HEADS.with_borrow_mut(HashMap::clear);
 }
 
@@ -113,6 +165,7 @@ pub fn tick(client: &mut dyn ClientHost) {
     if !crate::glue::kinetics::client_entities_tick() {
         return;
     }
+    tick_carried(client);
     let positions: Vec<[i32; 3]> = HEADS.with_borrow(|h| h.keys().copied().collect());
     if positions.is_empty() {
         return;

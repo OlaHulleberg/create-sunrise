@@ -3621,7 +3621,8 @@ pub const PARTIALS: [(&str, &str, &str); 214] = [
 ];
 
 /// The sprites Create's renderers draw in place of a model's own (`AllSpriteShifts`'s targets:
-/// belts' scrolling textures, undyed and in each dye's colour, and the andesite belt casing's),
+/// belts' scrolling textures, undyed and in each dye's colour, the andesite belt casing's, and the
+/// pulleys' scrolling coils),
 /// in one model the native mod registers as a standalone model (`standalone_models`) so the
 /// block sprites hold them.
 /// Models that only name sprites a part is drawn with (Horizon stitches the textures models
@@ -3656,6 +3657,13 @@ pub fn sprite_models() -> [(&'static str, Value); 3] {
         sprites.push(format!("create:block/belt/{d}_diagonal_scroll"));
     }
     sprites.push("create:block/belt/andesite_belt_casing".to_owned());
+    for pulley in [
+        "rope_pulley_coil",
+        "elevator_pulley_coil",
+        "hose_pulley_coil",
+    ] {
+        sprites.push(format!("create:block/{pulley}_scroll"));
+    }
     let gauge: Vec<String> = [
         "create:block/factory_panel_connections",
         "create:block/factory_panel_connections_animated",
@@ -3668,6 +3676,9 @@ pub fn sprite_models() -> [(&'static str, Value); 3] {
         "create:fluid/tea_flow",
         "create:fluid/potion_still",
         "create:fluid/potion_flow",
+        "create:fluid/honey_flow",
+        "create:fluid/chocolate_flow",
+        "create:fluid/milk_flow",
     ]
     .map(str::to_owned)
     .to_vec();

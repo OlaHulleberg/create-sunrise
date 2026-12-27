@@ -4,7 +4,7 @@
 use super::actors;
 use super::log;
 use super::log_tests::{Columns, Kinds, OWN_KIND, came, dies, left, put_back, write};
-use crate::glue::schematics::riding::uploaded;
+use crate::glue::schematics::riding::{piece, uploaded};
 use crate::glue::server::update_all;
 use crate::glue::trains::test_server::{
     BARREL, MOTOR_UP, PISTON_EAST, POLE_EAST, STONE, TestServer, isolated_assembly,
@@ -18,6 +18,11 @@ use create_engine::schematic::{BlockInfo, PaletteState, Structure};
 const DEPLOYER: &str = "create:deployer[facing=down,axis_along_first=false]";
 const SCHEMATIC: &str = "create:schematic";
 const CASING: &str = "create:andesite_casing";
+const SNOW: &str = "minecraft:snow[layers=1]";
+const DOOR: [&str; 2] = [
+    "create:andesite_door[facing=east,half=lower,hinge=left,open=false,powered=false,visible=true]",
+    "create:andesite_door[facing=east,half=upper,hinge=left,open=false,powered=false,visible=true]",
+];
 /// All stands over the border of two columns.
 const COLUMNS: Columns = [[0, 0], [1, 0]];
 const PISTON: [i32; 3] = [14, 64, 0];
@@ -95,11 +100,15 @@ fn run(test: &str, body: fn(&mut TestServer)) {
     let test = format!("glue::contraptions::printing_tests::{test}");
     isolated_assembly(&test, || {
         let addon = ModEntry::new("mymod", Box::new(Kinds));
-        let states = [(DEPLOYER, 0), (BARREL, 0), (CASING, 0)];
-        let items = [SCHEMATIC, STONE];
+        let mut states = vec![(DEPLOYER, 0), (BARREL, 0), (CASING, 0), (SNOW, 0)];
+        states.extend(DOOR.map(|d| (d, 0)));
+        let items = [SCHEMATIC, STONE, "minecraft:snow", "create:andesite_door"];
         let (mut s, world) = TestServer::with_create_and_addon(&states, &items, Some(addon));
-        let stone = packages::body::item_key(&s, STONE).unwrap();
-        s.block_items.push((s.state(STONE).block(), stone));
+        for name in [STONE, SNOW, DOOR[0]] {
+            let item = crate::glue::states::split(name).0;
+            let item = packages::body::item_key(&s, item).unwrap();
+            s.block_items.push((s.state(name).block(), item));
+        }
         with_test_world(world, || {
             note_level(s.level().level, 0);
             s.saves_apart = true;
@@ -202,6 +211,46 @@ fn a_print_torn_from_its_price_loses_and_doubles_nothing() {
                     assert_eq!(stones(s), 9, "{a} and {b}, after {n}");
                 }
             }
+        },
+    );
+}
+
+/// Create pays again and again for snow that is there, and a door's upper half takes any block's
+/// place.
+#[test]
+fn a_riding_deployer_prints_neither_what_is_there_nor_into_a_block() {
+    run(
+        "a_riding_deployer_prints_neither_what_is_there_nor_into_a_block",
+        |s| {
+            let [foot, top] = [[15, 61, 0], [15, 62, 0]];
+            let written = |palette: &[&str]| Structure {
+                data_version: None,
+                size: [1, palette.len() as i32, 1],
+                palette: palette
+                    .iter()
+                    .map(|name| {
+                        let (name, state) = crate::glue::states::split(name);
+                        let state = state.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                        PaletteState::new(name.to_owned(), state.collect()).unwrap()
+                    })
+                    .collect(),
+                blocks: (0..palette.len())
+                    .map(|i| BlockInfo {
+                        pos: [0, i as i32, 0],
+                        state: i as _,
+                        nbt: None,
+                    })
+                    .collect(),
+                entities: Vec::new(),
+            };
+            let snow = uploaded(s, &written(&[SNOW]), foot);
+            assert!(piece(&s.level(), &snow, foot).is_some());
+            set(s, foot, SNOW);
+            assert!(piece(&s.level(), &snow, foot).is_none(), "it is there");
+            let door = uploaded(s, &written(&DOOR), foot);
+            assert!(piece(&s.level(), &door, foot).is_some(), "over the snow");
+            set(s, top, CASING);
+            assert!(piece(&s.level(), &door, foot).is_none(), "no place for it");
         },
     );
 }

@@ -500,7 +500,7 @@ pub fn gather_piston_loaded(
         let Some(f) = at(p) else {
             break;
         };
-        if !f.necessary || f.unsupportive == 0x3F {
+        if !f.necessary || f.brittle && !f.carpet {
             break;
         }
         if !f.movable {
@@ -759,6 +759,7 @@ mod tests {
                 movable: true,
                 attached: Dir::Down.bit(),
                 unsupportive: 0x3F,
+                brittle: true,
                 ..Default::default()
             }),
             _ => None,
@@ -783,6 +784,48 @@ mod tests {
         let mut back = gather_piston([1, 0, 0], Dir::East, true, true, &[], at).unwrap();
         back.sort();
         assert_eq!(back, vec![([0, 0, 0], 1), ([0, 1, 0], 2)]);
+    }
+
+    /// `addToInitialFrontier`: a piston stops before what is brittle but a carpet, and takes a block
+    /// that pushes nothing with any face, but nothing past it.
+    #[test]
+    fn a_piston_takes_a_block_that_pushes_nothing_and_a_carpet_but_nothing_brittle() {
+        let taken = |second: Found, facing: Dir| {
+            let o = facing.offset();
+            let at = |p: [i32; 3]| match (1..=3).find(|n| o.map(|x| x * n) == p)? {
+                2 => Some(second.clone()),
+                _ => Some(Found::default()),
+            };
+            gather_piston(o, facing, false, false, &[], at)
+                .unwrap()
+                .len()
+        };
+        let mute = Found {
+            unsupportive: 0x3F,
+            ..Found::default()
+        };
+        let brittle = Found {
+            brittle: true,
+            ..mute.clone()
+        };
+        let carpet = Found {
+            unsupportive: Dir::Up.bit(),
+            carpet: true,
+            ..brittle.clone()
+        };
+        assert_eq!(taken(Found::default(), Dir::East), 3);
+        assert_eq!(taken(mute.clone(), Dir::East), 2);
+        assert_eq!(taken(carpet.clone(), Dir::East), 3);
+        assert_eq!(taken(carpet.clone(), Dir::Up), 2);
+        // The block in front of a brittle one is still pushed into it (`moveBlock`).
+        assert_eq!(taken(brittle.clone(), Dir::East), 2);
+        let alone = |f: Found| {
+            let at = |p| (p == [1, 0, 0]).then(|| f.clone());
+            gather_piston([1, 0, 0], Dir::East, true, true, &[], at).map(|b| b.len())
+        };
+        assert_eq!(alone(mute), Ok(1));
+        assert_eq!(alone(carpet), Ok(1));
+        assert_eq!(alone(brittle), Ok(0));
     }
 
     #[test]

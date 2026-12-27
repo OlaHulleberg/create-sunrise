@@ -43,29 +43,18 @@ pub fn gather(
     initial: i32,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    gather_loaded(
-        &Server::default(),
-        anchor,
-        initial,
-        false,
-        |_| Reach::Loaded,
-        at,
-    )
+    gather_loaded(&Server::default(), anchor, initial, |_| Reach::Loaded, at)
 }
 
-/// [`gather`] with `chunk` saying whether a cell's chunk is loaded. Nothing is taken from a
-/// `brittle` block at the anchor (`searchMovedStructure`): the rope goes on without it.
+/// [`gather`] with `chunk` saying whether a cell's chunk is loaded. Nothing is taken from a brittle
+/// block at the anchor: the rope goes on without it.
 pub fn gather_loaded(
     rules: &Server,
     anchor: [i32; 3],
     initial: i32,
-    brittle: bool,
     chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    if brittle {
-        return Ok(Vec::new());
-    }
     let rope = |p: [i32; 3]| {
         p[0] == anchor[0]
             && p[2] == anchor[2]

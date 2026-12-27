@@ -115,7 +115,7 @@ fn diode(name: &str) -> bool {
 }
 
 /// `WoolCarpetBlock`: the sixteen wool carpets (not moss).
-fn wool_carpet(name: &str) -> bool {
+pub fn wool_carpet(name: &str) -> bool {
     name.starts_with("minecraft:") && name.ends_with("_carpet") && !name.ends_with("moss_carpet")
 }
 
@@ -214,7 +214,11 @@ pub fn necessary(name: &str, props: &impl Properties, facts: &Facts) -> bool {
 
 /// `BlockMovementChecksImpl.isBrittleFallback`: blocks that hang on to another and break
 /// without it. `tagged` is `create:brittle`, asked only where no class rule decides.
-pub fn brittle(name: &str, props: &impl Properties, tagged: impl FnOnce() -> bool) -> bool {
+pub fn brittle(
+    name: &str,
+    props: &(impl Properties + ?Sized),
+    tagged: impl FnOnce() -> bool,
+) -> bool {
     let id = path(name);
     if props.has("hanging")
         || id.ends_with("ladder")
@@ -339,7 +343,11 @@ pub fn attached(name: &str, props: &impl Properties) -> u8 {
 /// `BlockMovementChecksImpl.isNotSupportiveFallback`: the faces of a block that push nothing in
 /// front of them, a `Dir::bit` each (but a sail's, which the search reads from its facing).
 /// `tagged` is `create:brittle`, asked only of a block no rule of its own covers.
-pub fn unsupportive(name: &str, props: &impl Properties, tagged: impl FnOnce() -> bool) -> u8 {
+pub fn unsupportive(
+    name: &str,
+    props: &(impl Properties + ?Sized),
+    tagged: impl FnOnce() -> bool,
+) -> u8 {
     use Dir::Down;
     let facing = props.property("facing").and_then(dir_named);
     let front = facing.map_or(0, Dir::bit);

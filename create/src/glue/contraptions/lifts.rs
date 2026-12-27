@@ -1018,7 +1018,6 @@ fn gather_under(
             &config::rules(),
             anchor,
             offset,
-            super::brittle_at(lv, anchor),
             |p| super::reach(lv, p),
             |p| found(lv, p),
         )

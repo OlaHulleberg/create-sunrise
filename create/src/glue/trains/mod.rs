@@ -84,6 +84,7 @@ mod coupling_draw;
 pub mod curve_pick;
 pub(crate) mod doors;
 mod encoded;
+pub(crate) mod fuel;
 pub(crate) mod gui;
 mod horn;
 pub(crate) mod points;
@@ -108,6 +109,7 @@ pub(crate) mod track_materials;
 mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;
+pub use tracks::light_changed;
 
 pub(crate) use actors::{
     carriage_kinds, carriage_switched, put_carriage_carried, take_carriage_carried,
@@ -283,6 +285,66 @@ pub(crate) fn carriage_states(key: [i32; 3]) -> Option<Vec<([i32; 3], BlockState
             .filter_map(|(o, s)| Some((o, car_state(s)?)))
             .collect(),
     )
+}
+
+/// `ConditionContext::blocks` of train `train`.
+pub(crate) fn carried_blocks(
+    cargo: crate::api::trains::schedule::Cargo<'_>,
+    train: u32,
+    block: &str,
+) -> Vec<crate::api::trains::schedule::CarriedBlock> {
+    use crate::api::trains::schedule::CarriedBlock;
+    cargo.read(|host| {
+        let host: &dyn Host = &*host;
+        let Some(wanted) = host.block_key(block) else {
+            return Vec::new();
+        };
+        let found: Vec<(usize, [i32; 3], BlockState)> = super::world::with_world(|w| {
+            let t = w.railway.trains.iter().find(|t| t.id == train)?;
+            let cars = t.cars.iter().enumerate();
+            Some(
+                cars.flat_map(|(c, blocks)| blocks.iter().map(move |&(at, s)| (c, at, s)))
+                    .filter_map(|(c, at, s)| Some((c, at, car_state(s)?)))
+                    .filter(|(_, _, s)| s.block() == wanted)
+                    .collect(),
+            )
+        })
+        .flatten()
+        .unwrap_or_default();
+        // The form this port keeps its own blocks in is no addon's to read.
+        let own = block.starts_with("create:");
+        let data = |carriage, local| {
+            let key = cargo_key(train, carriage);
+            crate::glue::contraptions::actors::carried_data(host, 0, key, local)
+        };
+        let block = |(carriage, local, state)| CarriedBlock {
+            carriage,
+            local,
+            state,
+            data: (!own).then(|| data(carriage, local)).flatten(),
+        };
+        found.into_iter().map(block).collect()
+    })
+}
+
+/// `ConditionContext::items` of train `train`.
+pub(crate) fn carried_stacks(
+    cargo: crate::api::trains::schedule::Cargo<'_>,
+    train: u32,
+) -> Vec<crate::platform::ItemStack> {
+    cargo.read(|host| cargo::stacks(host, 0, train, cargo.cars))
+}
+
+/// `ConditionContext::fluids` of train `train`.
+pub(crate) fn carried_fluids(
+    cargo: crate::api::trains::schedule::Cargo<'_>,
+    train: u32,
+) -> Vec<crate::platform::FluidStack> {
+    let fluids = cargo::fluids(0, train, cargo.cars);
+    cargo.read(|host| {
+        let stack = |(f, n)| crate::glue::fluids::handler::stack_of(&*host, f, n);
+        fluids.into_iter().filter_map(stack).collect()
+    })
 }
 
 /// The state numbered `id` on this side.

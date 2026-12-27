@@ -4,8 +4,8 @@
 use super::kinetics::{absent, synced};
 use super::server::ServerLevel;
 use crate::platform::{
-    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey, BlockPart,
-    Compound, Registrar, ServerHost,
+    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntitySideScope,
+    BlockEntityTypeKey, BlockPart, Compound, Registrar, ServerHost,
 };
 use create_engine::told::Told;
 use std::cell::RefCell;
@@ -30,6 +30,11 @@ impl BlockEntityPart for Came {
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
         if let Some((entity, host)) = super::loaded_entity(&mut event.subject) {
             loaded(&*host, entity);
+        }
+        if let BlockEntitySideScope::Client(scope) = &mut event.subject
+            && let Some(pos) = scope.with_view(|v| v.position())
+        {
+            super::forget_drawn(pos);
         }
     }
 }

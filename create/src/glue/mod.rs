@@ -30,6 +30,7 @@ pub mod equipment;
 pub mod fluids;
 pub mod gauges;
 pub mod goggles;
+mod heads;
 pub mod interaction;
 pub mod items;
 pub(crate) mod journal;
@@ -54,8 +55,10 @@ pub mod pipelines;
 pub mod processing;
 pub mod redstone;
 pub mod schematics;
+mod scrolled;
 pub mod sequencer;
 pub mod server;
+pub(crate) mod settings_screen;
 pub mod sources;
 pub mod states;
 pub mod stock;
@@ -264,6 +267,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &advancements::Owners,
     &debug_info::DebugInfo,
     &commands::Commands,
+    &settings_screen::SettingsScreen,
 ];
 
 thread_local! {
@@ -467,9 +471,22 @@ pub struct Riding<'a> {
     pub at: [i32; 3],
     /// The block at a place.
     pub block: &'a dyn Fn([i32; 3]) -> Option<crate::platform::BlockState>,
+    /// Its centre in the world as it is drawn.
+    pub centre: Option<[f64; 3]>,
+    /// The way from its centre to the camera, in its structure's turn.
+    pub camera: Option<[f64; 3]>,
 }
 
 impl<'a> Submit<'a> {
+    /// Keeps what is drawn until its data changes, but not while a head in it may get its skin.
+    pub fn keep(&mut self) {
+        if self.riding.is_some()
+            || !heads::waits(self.pos, self.entity.nbt(), std::time::Instant::now())
+        {
+            self.draw.keep();
+        }
+    }
+
     /// Its position in its own level: the world, or the structure it rides.
     pub fn at(&self) -> [i32; 3] {
         self.riding.map_or(self.pos, |r| r.at)
@@ -496,6 +513,20 @@ impl<'a> Submit<'a> {
             Some(crate::platform::Tag::Compound(c)) => Some(c),
             _ => None,
         }
+    }
+
+    /// `FilteringBehaviour.getRenderDistance`: whether the player is near enough to see the items in its
+    /// slots; always on a structure. What is drawn by this isn't kept.
+    pub fn slots_seen(&self, host: &dyn crate::platform::ClientHost) -> bool {
+        let camera = || host.camera_entity()?.position(host);
+        if self.riding.is_some() {
+            return true;
+        }
+        let max = f64::from(config::client().filter_item_render_distance);
+        camera().is_none_or(|p| {
+            let off = |i: usize| p[i] - f64::from(self.pos[i]) - 0.5;
+            (0..3).map(|i| off(i) * off(i)).sum::<f64>() <= max * max
+        })
     }
 
     /// Begin Create's draw for a standing block entity, unless its alias supplies its own.
@@ -740,12 +771,39 @@ pub(crate) fn click_result(
     }
 }
 
+/// What the client's renderers kept by position of the block entity at `pos` goes: another came
+/// there.
+fn forget_drawn(pos: [i32; 3]) {
+    fluids::client::forget_segments(pos);
+    contraptions::actor_draw::forget_placed(pos);
+    heads::forget(pos);
+}
+
+/// The same of those no longer there, looked for once a second.
+pub fn forget_gone(host: &dyn ClientHost) {
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    if level.game_time(host).is_none_or(|t| t % 20 != 0) {
+        return;
+    }
+    retain_drawn(&|pos| contraptions::draw::rides(pos) || host.block_entity(level, pos).is_some());
+}
+
+fn retain_drawn(there: &dyn Fn([i32; 3]) -> bool) {
+    fluids::client::retain_segments(there);
+    contraptions::actor_draw::retain_placed(there);
+    heads::retain(there);
+}
+
 /// The client left its world.
 pub fn client_reset(host: &mut dyn ClientHost) {
     schematics::leave(host);
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);
     models::forget();
+    contraptions::joined::forget();
     nearby::client_reset();
+    heads::client_reset();
     for s in SUBSYSTEMS {
         s.client_reset();
     }

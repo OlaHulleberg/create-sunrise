@@ -39,13 +39,14 @@ Core glue modules:
 | `glue/entityless.rs` | Blocks that 0.2.0 saved without the block entity they have since: given one once, as their column loads. |
 | `glue/clients.rs` | What the server keeps for each player's client (`PerClient`): what it was last told, and what the player chose for a click to come (arm points, ejector, frogport and postbox targets, track or glue corner, a train to relocate). All of it goes when the player joins, changes dimension or leaves; what was chosen with an item goes once that item leaves the hand (`ChosenWith`). |
 | `glue/config.rs` | Create's settings ([settings.md](settings.md)): their files, the rules a server world goes by, and what a client was told of them. The table is the engine's `config.rs`. |
+| `glue/settings_screen/` | Create's menu, the screens to change its settings on (Catnip's `config/ui`), the button in the game's menus and `/create overlay`'s sample. What is shown, pressed, changed and saved is `create_engine::settings_screen`; `config.rs` writes the files and asks the server. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
 | `glue/nearby.rs` | Who is told of a machine: the players who have its block entity's column in view (`by_watchers`). One who comes to see a column is told all of it once the game has sent it to them (`Subsystem::show_columns`), and their client drops what it kept of a column that leaves (`forget_columns`). A machine a client follows by messages takes part in all three. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_calls.rs` | The one way to call another mod's callback (`Role::call`): a panic in it is caught, logged once with the mod, and drops that registration; `Role::commit` also undoes what it wrote ([addon-api.md](addon-api.md#a-callback-that-panics)). Every new callback in `create::api` goes through it. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
 | `glue/contraptions/hinge.rs` | Other mods' blocks registered with `create::api::contraptions::hinge::register`: assembling a bearing's structure, turning it to a target (`create_engine::bearing::Turn::head_for`, `create_engine::world::BearingKind::Hinge`), disassembly, `HingeContraption` save and load, the update tag beside a kinetic part, and landing when the block goes. |
-| `glue/contraptions/cabins.rs` | What a mechanical bearing on a structure holds, as a structure of its own that stays level (`StabilizedContraption`, `OrientedContraptionEntity`): split off as the outer one starts, posed after it each tick, saved with it, and landed before it. Which bearings do so on what, and the turn that keeps one level, are `create_engine::cabin`. |
+| `glue/contraptions/cabins.rs` | What a mechanical bearing on a structure holds, as a structure of its own that stays level (`StabilizedContraption`, `OrientedContraptionEntity`): split off as the outer one starts, posed after it each tick, saved with it, and landed right after it. Which bearings do so on what, and the turn that keeps one level, are `create_engine::cabin`. |
 | `glue/schematics/riding.rs` | What a deployer on a structure prints from the schematic in its filter slot (`activateAsSchematicPrinter`). What a block costs and what of its data is placed are the schematicannon's (`create_engine::schematicannon::Loaded::piece`). |
 | `glue/contraptions/superglue.rs`, `glue_client.rs` | Super glue on the server (its areas, and glue in the off hand as a block is put down) and on the client (`SuperGlueSelectionHandler`: the selection, its hints and outlines, the area a hit takes off). |
 | `glue/interaction/helpers.rs` | Create's placement helpers that set a block beside, above or in line with the one clicked. The ghost and the click read the same table, `create_engine::placement_helpers`; every helper, those with rules of their own too, puts its block down through `place_in_world`. |
@@ -144,8 +145,20 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    change that reached no column is left out: the disk is whole without it. How a block turns isn't in the file: that is what the
    column on disk says, as its motor is there too. The file has the world's time at the last save and at the one going on. A
    world opened at any other time was played without the file, so it is dropped with a warning. A file that can't be read is
-   kept as `structures.nbt.damaged`. The rules are `engine/src/structure_log.rs`. A structure on a cart is in the entities' own
-   files, so it isn't covered, nor are blocks lying about as items.
+   kept as `structures.nbt.damaged`. The rules are `engine/src/structure_log.rs`. Blocks lying about as items
+   aren't covered.
+   A structure on a cart is in the game's file for entities, or as an item with a player, in a container or on the
+   ground. All of these are written at other moments than the columns. So the same file has the carts too
+   (`engine/src/cart_log.rs`, `contraptions/cart_log.rs`): the structure itself since the cart last took it, put it down or
+   became an item, and every place the game may have written the cart since, noted as a save begins and as a column
+   stops ticking or leaves. What the cart holds is told anew at a save, as a player leaves, and once a column is
+   written beside an interface that held it. As a world opens after a crash, the places are loaded with a ticket, all
+   of them until the cart is compared, and looked at. One that doesn't come in 5 minutes, or whose level is gone,
+   counts as empty. A copy there counts, unless the number of its change is older than the file's; then it goes, and a
+   structure that is in none of the places is put down at its assembler. An item can be anywhere, so the file notes
+   each player and column it was seen in as they were written (`item_in`). A player's own data has it for certain; the
+   columns are looked into as the world opens, and the structure itself counts only while none of them has the item. A
+   cart leaves the file one save after it was compared, or changed.
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
    doesn't move its blocks again.

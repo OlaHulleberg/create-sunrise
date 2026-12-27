@@ -47,11 +47,13 @@ fn decode(data: &[u8]) -> Vec<(u32, u32)> {
         .collect()
 }
 
+type Stood = ([f64; 3], [f32; 2]);
+
 #[derive(Default)]
 struct Client {
     pairs: Vec<(u32, u32)>,
-    /// Each coupled cart's place at the client's last two ticks.
-    carts: HashMap<u32, ([f64; 3], [f64; 3])>,
+    /// Each coupled cart's place, yaw and pitch at the client's last two ticks.
+    carts: HashMap<u32, (Stood, Stood)>,
     models: Option<[ModelRef; 3]>,
 }
 
@@ -100,7 +102,10 @@ pub fn tick(host: &dyn ClientHost) {
         }
         let ids: Vec<u32> = c.pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
         for id in ids {
-            let Some(at) = host.entity(id).and_then(|e| e.position(host)) else {
+            let Some(at) = host
+                .entity(id)
+                .and_then(|e| Some((e.position(host)?, e.rotation(host).unwrap_or_default())))
+            else {
                 c.carts.remove(&id);
                 continue;
             };
@@ -127,14 +132,20 @@ fn light(host: &dyn ClientHost, at: [f64; 3]) -> LightCoords {
         .unwrap_or(LightCoords::new(0, 15).unwrap_or(LightCoords::FULL_BRIGHT))
 }
 
-/// A turn about up by `yaw` degrees, then about z by `pitch`, then a stretch of x by
-/// `stretch`, as a row-major 3×4 transform with no move (the instance's origin places it).
-fn turn(yaw: f32, pitch: f32, stretch: f32) -> [f32; 12] {
+/// A turn about up by `yaw` degrees, then about z by `pitch`, then about up again by `spin`, then
+/// a stretch of x by `stretch`, as a row-major 3×4 transform with no move (the instance's origin
+/// places it).
+fn turn(yaw: f32, pitch: f32, spin: f32, stretch: f32) -> [f32; 12] {
     let (sy, cy) = yaw.to_radians().sin_cos();
     let (sp, cp) = pitch.to_radians().sin_cos();
-    // R = Ry(yaw) · Rz(pitch) · S(stretch, 1, 1).
+    let (ss, cs) = spin.to_radians().sin_cos();
+    // R = Ry(yaw) · Rz(pitch) · Ry(spin) · S(stretch, 1, 1).
     let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
-    let rz = [[cp, -sp, 0.0], [sp, cp, 0.0], [0.0, 0.0, 1.0]];
+    let rz = [
+        [cp * cs, -sp, cp * ss],
+        [sp * cs, cp, sp * ss],
+        [-ss, 0.0, cs],
+    ];
     let mut m = [0.0f32; 12];
     for (i, row) in ry.iter().enumerate() {
         for j in 0..3 {
@@ -157,15 +168,18 @@ pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeo
             let (Some(pa), Some(pb)) = (c.carts.get(a), c.carts.get(b)) else {
                 continue;
             };
-            let at = |(prev, now): ([f64; 3], [f64; 3])| {
-                [0, 1, 2].map(|k| prev[k] + (now[k] - prev[k]) * t)
+            let at = |(prev, now): (Stood, Stood)| {
+                [0, 1, 2].map(|k| prev.0[k] + (now.0[k] - prev.0[k]) * t)
+            };
+            let turned = |(prev, now): (Stood, Stood)| {
+                [0, 1].map(|k| create_engine::arm::angle_lerp(t as f32, prev.1[k], now.1[k]))
             };
             let ends = [at(*pa), at(*pb)];
             let centre = [0, 1, 2].map(|k| (ends[0][k] + ends[1][k]) / 2.0);
             let jitter = |id: u32| coupling::jitter(id as i32);
-            let (e0, t0) = coupling::endpoint(ends[0], centre, jitter(*a), &rails);
-            let (e1, t1) = coupling::endpoint(ends[1], centre, jitter(*b), &rails);
-            let (yaw, pitch, length) = coupling::connector(e0, e1);
+            let e0 = coupling::endpoint(ends[0], turned(*pa), centre, jitter(*a), &rails);
+            let e1 = coupling::endpoint(ends[1], turned(*pb), centre, jitter(*b), &rails);
+            let (yaw, pitch, length) = coupling::connector(e0.at, e1.at);
             let lights = [light(host, ends[0]), light(host, ends[1])];
             let mut draw = |model: ModelRef, origin: [f64; 3], m: [f32; 12], l: LightCoords| {
                 let instance = ModelInstance::new(origin, m, 0xFFFF_FFFF, l, Overlay::NONE);
@@ -173,9 +187,11 @@ pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeo
                     crate::create_log!("[create] a coupling could not be drawn: {e:?}");
                 }
             };
-            for (e, turn_e, l) in [(e0, t0, lights[0]), (e1, t1, lights[1])] {
-                draw(attachment, e, turn(turn_e, 0.0, 1.0), l);
-                draw(ring, e, turn(yaw, 0.0, 1.0), l);
+            for (e, l) in [(e0, lights[0]), (e1, lights[1])] {
+                let flip = if e.flip { 180.0 } else { 0.0 };
+                draw(attachment, e.at, turn(e.yaw, e.pitch, flip, 1.0), l);
+                // Turned along the connector in the attachment's own frame.
+                draw(ring, e.at, turn(e.yaw, e.pitch, flip + yaw - e.yaw, 1.0), l);
             }
             // The connector in the mean of both ends' light.
             let mean = LightCoords::new(
@@ -183,7 +199,7 @@ pub fn submit_custom_geometry(host: &dyn ClientHost, event: &mut SubmitCustomGeo
                 (lights[0].sky + lights[1].sky) / 2,
             )
             .unwrap_or(lights[0]);
-            draw(connector, e0, turn(yaw, pitch, length as f32), mean);
+            draw(connector, e0.at, turn(yaw, pitch, 0.0, length as f32), mean);
         }
     });
 }
@@ -201,7 +217,7 @@ mod tests {
     #[test]
     fn a_turn_stretches_along_its_own_x() {
         // A quarter turn about up takes x to -z (`rotateYDegrees`), stretched twice.
-        let m = turn(90.0, 0.0, 2.0);
+        let m = turn(90.0, 0.0, 0.0, 2.0);
         let x = [m[0], m[4], m[8]];
         assert!((x[0]).abs() < 1e-6 && (x[2] + 2.0).abs() < 1e-6, "{x:?}");
     }
