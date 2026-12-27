@@ -215,8 +215,10 @@ the callback should not trust `Data`.
   train's carriages, for a condition on what they hold: the energy in a mod's own accumulators, for
   example.
   - `blocks` gives each block of that id with its carriage's index, its offset there, its state and
-    its block entity's `data` as it rides, `id` included. The stacks of a storage block are in
-    `items()`, not in its `data`; a block without a block entity, and an item vault, has `None`.
+    its block entity's `data` as it rides, `id` included. The stacks of a chest, or of another block
+    that rides as storage, are in `items()`, not in its `data`. A block without a block entity has
+    `None`, and so has each of Create's own blocks, which this port keeps in a form of its own:
+    read their state, `items()` and `fluids()`.
   - `items` has every stack in the carriages' shared storage and `fluids` the fluid of each tank that
     isn't empty, as Create's own cargo conditions count them, with what an addon
     [keeps itself](addon-contraptions.md) for its moving blocks. A dispenser's or dropper's stacks
