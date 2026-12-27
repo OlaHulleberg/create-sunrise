@@ -122,6 +122,14 @@ impl Hooks for Create {
         }
     }
 
+    fn add_section_geometry(
+        &self,
+        _cx: &RegistrationContext,
+        event: &mut crate::platform::AddSectionGeometryEvent<'_>,
+    ) {
+        (event.renderers).register(std::sync::Arc::new(glue::decor::GirderFinder));
+    }
+
     /// `AllBlocks.CONTROLLER_RAIL.color(..)`: the controller rail's middle in the redstone
     /// colour of its `power` (`RedStoneWireBlock.getColorForPower`).
     fn register_block_tint_sources(
