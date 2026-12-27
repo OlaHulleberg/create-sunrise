@@ -5,7 +5,7 @@
 //! signal or observer item sends the pick to the server (`useOnCurve`,
 //! `CurvedTrackSelectionPacket`); a wrench with sneak takes the curve up
 //! (`CurvedTrackDestroyPacket`); an attack digs at it (`clientTick`). The picked segment's outline
-//! (`TrackBlockOutline.drawCurveSelection`) and a targeting item's marker where it would go
+//! (`TrackBlockOutline.drawCurveSelection`), a looked at track's own (`drawCustomBlockSelection`) and a targeting item's marker where it would go
 //! (`TrackTargetingClient`) are drawn. Tracks are also picked by their whole outline here
 //! (`BigOutlines.pick`), before the curves.
 
@@ -20,8 +20,11 @@ use create_engine::bezier::Curve;
 use create_engine::big_outline::Pick;
 use create_engine::network::{Bezier, PointKind, Target};
 use create_engine::processing::Rng;
-use create_engine::track_target::{CurvePick, OverlayPose, pick_curves, selection_edges};
-use std::cell::RefCell;
+use create_engine::track::TrackShape;
+use create_engine::track_target::{
+    CurvePick, OverlayPose, outline_color, pick_curves, selection_edges, track_edges,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// Each track block's curves drawn from it, by position: the other end and the curve.
@@ -31,6 +34,8 @@ thread_local! {
     static TURNS: RefCell<Turns> = RefCell::new(HashMap::new());
     /// The last pick's curve segment (`TrackBlockOutline.result`).
     static RESULT: RefCell<Option<CurvePick>> = const { RefCell::new(None) };
+    /// The track whose usual outline was left out since the last frame was prepared.
+    static LOOKED_AT: Cell<Option<([i32; 3], TrackShape)>> = const { Cell::new(None) };
     /// The dig at a curve under way (`CurvedTrackInteraction`'s `break*` fields).
     static DIG: RefCell<Dig> = const { RefCell::new(Dig::IDLE) };
     /// The client's randoms for the dig's particles.
@@ -71,6 +76,7 @@ struct Hover {
 pub fn reset() {
     TURNS.with_borrow_mut(HashMap::clear);
     RESULT.set(None);
+    LOOKED_AT.set(None);
     DIG.set(Dig::IDLE);
     HOVER.set(None);
 }
@@ -535,15 +541,33 @@ pub fn submit_custom_geometry(
     let _ = event.draw.draw_model_instances(model, &[instance]);
 }
 
-/// `TrackBlockOutline.drawCurveSelection`: the picked segment's box, red with a track in hand
-/// (where a curve can't start), else black; none with the GUI hidden or for a spectator.
+/// `TrackBlockOutline.drawCustomBlockSelection`: a track looked at is outlined by
+/// [`prepare_render_buffers`] in place of the usual outline. Whether it is.
+pub fn block_highlight(
+    host: &dyn ClientHost,
+    event: &crate::platform::BlockHighlightEvent,
+) -> bool {
+    let shape = super::tracks::shape_of(host, event.state);
+    let track = shape.filter(|s| !track_edges(*s).is_empty());
+    LOOKED_AT.set(track.map(|shape| (event.pos, shape)));
+    track.is_some()
+}
+
+/// The outlines of the track and the curve segment looked at (`drawCustomBlockSelection`,
+/// `drawCurveSelection`), coloured with a track in hand by whether a curve can start there; none
+/// with the GUI hidden or for a spectator.
 pub fn prepare_render_buffers(
     host: &dyn ClientHost,
     event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
 ) {
-    let Some(found) = RESULT.with_borrow(|r| *r) else {
+    let track = LOOKED_AT.take().filter(|(pos, _)| {
+        matches!(host.crosshair_target(), Some(CrosshairTarget::Block { pos: at, .. })
+            if [at.x, at.y, at.z] == *pos)
+    });
+    let curve = RESULT.with_borrow(|r| *r);
+    if track.is_none() && curve.is_none() {
         return;
-    };
+    }
     if host.hud_mode() != crate::platform::HudMode::AllVisible {
         return;
     }
@@ -557,12 +581,23 @@ pub fn prepare_render_buffers(
         .living(player.entity())
         .and_then(|l| l.hand_item(host, Hand::Main))
         .is_some_and(|s| super::tracks::is_track_item(host, &s));
-    let color = if holds_track {
-        0x66FF_4020
-    } else {
-        0x6600_0000
+    let (edges, joins) = match (curve, track) {
+        (Some(found), _) => (selection_edges(&found), false),
+        (None, Some((pos, shape))) => {
+            let corner = pos.map(f64::from);
+            let moved = |p: [f64; 3]| [0, 1, 2].map(|i| corner[i] + p[i]);
+            let edges = track_edges(shape).into_iter().map(|e| e.map(moved));
+            let tilted = || {
+                host.level(host.dimension())
+                    .is_some_and(|level| super::tracks::shown_tilted(host, level, pos))
+            };
+            let joins = holds_track && !shape.is_junction() && !tilted();
+            (edges.collect(), joins)
+        }
+        (None, None) => return,
     };
-    let lines: Vec<WorldLine> = selection_edges(&found)
+    let color = outline_color(holds_track, joins);
+    let lines: Vec<WorldLine> = edges
         .into_iter()
         .map(|[a, b]| WorldLine::new(a, b, color, 2.0, WorldDepth::Tested))
         .collect();

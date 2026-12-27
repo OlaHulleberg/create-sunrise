@@ -1541,6 +1541,13 @@ fn connected_to_nbt(connected: &[[i32; 3]]) -> Tag {
     )
 }
 
+/// `TrackBlockEntity.isTilted` of the track at `pos`, as its client was told ([`TILTED`]).
+pub fn shown_tilted(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    host.block_entity(level, pos)
+        .and_then(|e| e.data(host))
+        .is_some_and(|d| crate::glue::kinetics::synced(&d, TILTED) == Some(&Tag::Byte(1)))
+}
+
 /// The tracks a track's block entity data names as connected to it, as its clients read it.
 pub fn connected_of(data: &Compound) -> Vec<[i32; 3]> {
     let Some(Tag::List(list)) = crate::glue::kinetics::synced(data, CONNECTED) else {
