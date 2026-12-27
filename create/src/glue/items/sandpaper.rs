@@ -12,15 +12,21 @@
 //! and the sanding sound plays every 7 ticks (`triggerUseEffects`), and a finished polish
 //! scatters 20 (`spawnParticles`).
 
-use super::{custom, held, set_custom, set_held};
+use super::spinning::{held_by_player, posed};
+use super::{CustomData, custom, held, set_custom, set_held};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::platform::{
-    BlockState, EquipmentSlot, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    ItemStack, PlayerRef, ReleaseUsingEvent, ServerHost, Tag, UseAnimation, UseAnimationEvent,
-    UseDurationEvent, UseItemEvent, UseOnEvent,
+    BlockState, ClientHost, Compound, EquipmentSlot, Hand, Host, HostBlockStates, HostSide,
+    Identifier, InteractionResult, ItemDisplayContext, ItemPart, ItemStack, PlayerRef,
+    ReleaseUsingEvent, ServerHost, SpecialModelBakeContext, SpecialModelCollector,
+    SpecialModelContext, SpecialModelFactory, SpecialModelGeometry, SpecialModelRenderer,
+    SpecialModelRenderers, SpecialModelStack, SpecialModelSubmitOptions, SpecialModelTints, Tag,
+    UseAnimation, UseAnimationEvent, UseDurationEvent, UseItemEvent, UseOnEvent,
 };
+use create_engine::tool_looks::{self, POLISH_TICKS};
+use std::cell::Cell;
 
 pub(super) const IDS: [&str; 2] = ["create:sand_paper", "create:red_sand_paper"];
 const POLISHING: &str = "create:sand_paper_polishing";
@@ -34,9 +40,108 @@ fn other(hand: Hand) -> Hand {
     }
 }
 
+thread_local! {
+    /// The hand this client's player uses, the right one or not, and the ticks left of a polish.
+    static USED: Cell<Option<(bool, i32)>> = const { Cell::new(None) };
+}
+
+/// Counts the use down, as `getUseItemRemainingTicks` is the server's alone (API_GAPS.md).
+pub(super) fn tick(host: &dyn ClientHost) {
+    let hand = host
+        .local_player()
+        .and_then(|p| host.living(p.entity())?.used_item_hand(host));
+    let left = USED.get().map_or(POLISH_TICKS, |(_, left)| left - 1);
+    USED.set(hand.map(|h| (super::gadgets::right_side(host, h), left.max(1))));
+}
+
+pub(super) fn reset() {
+    USED.set(None);
+}
+
+/// `SandPaperItemRenderer`: the paper, turned in the hand that polishes with it, and the item on
+/// it. Another player's bobs with the level's time, as their use isn't told here.
+struct PaperModel(SpecialModelGeometry);
+
+pub(super) fn register_model(renderers: &mut dyn SpecialModelRenderers) {
+    renderers.register(
+        Identifier::parse("create:sand_paper").expect("valid identifier"),
+        SpecialModelFactory::new(
+            |config| config.decode::<crate::platform::serde_json::Value>(),
+            |config, bake: &dyn SpecialModelBakeContext| {
+                let paper = config["paper"].as_str().ok_or("no paper named")?;
+                Ok(PaperModel(bake.bake_model(paper)?))
+            },
+        ),
+    );
+}
+
+impl SpecialModelRenderer for PaperModel {
+    /// The paper's pose, and the item being polished with its own.
+    type Argument = ([f32; 12], Option<(ItemStack, [f32; 12])>);
+
+    fn extract_argument(
+        &self,
+        host: &dyn ClientHost,
+        stack: &SpecialModelStack<'_>,
+        context: &SpecialModelContext,
+    ) -> Self::Argument {
+        use ItemDisplayContext as D;
+        let first_person = match context.display {
+            D::FirstPersonRightHand => Some(true),
+            D::FirstPersonLeftHand => Some(false),
+            _ => None,
+        };
+        let used = USED.get();
+        let paper = match first_person {
+            Some(right) if used.is_some_and(|(r, _)| r == right) => {
+                posed(&tool_looks::polishing_paper(!right))
+            }
+            _ => posed(&[]),
+        };
+        let own = context.display == D::Gui || held_by_player(host, context);
+        let remaining = used.filter(|_| own).map_or_else(
+            || -(context.game_time.unwrap_or(0) % i64::from(POLISH_TICKS)) as i32,
+            |(_, left)| left,
+        );
+        let item = stack.get(&CustomData).and_then(|c| on_paper(host, &c));
+        let item = item.map(|item| {
+            let steps = tool_looks::polished_item(
+                context.display == D::Gui,
+                first_person == Some(false),
+                remaining,
+                context.partial_tick,
+            );
+            (item, posed(&steps).affine())
+        });
+        (paper.translate([-0.5; 3]).affine(), item)
+    }
+
+    fn submit(
+        &self,
+        (paper, item): &Self::Argument,
+        _context: &SpecialModelContext,
+        collector: &mut SpecialModelCollector<'_>,
+    ) -> Result<(), String> {
+        if let Some((item, at)) = item {
+            collector.with_pose(*at, |c| c.submit_stack(item, ItemDisplayContext::Gui))?;
+        }
+        collector.with_pose(*paper, |c| {
+            c.submit_model(
+                &self.0,
+                SpecialModelTints::Untinted,
+                SpecialModelSubmitOptions::default(),
+            )
+        })
+    }
+}
+
 /// The item a stack of sand paper is polishing.
 fn polishing(host: &dyn crate::platform::Host, stack: &ItemStack) -> Option<ItemStack> {
-    match custom(stack).get(&POLISHING.into()) {
+    on_paper(host, &custom(stack))
+}
+
+fn on_paper(host: &dyn crate::platform::Host, data: &Compound) -> Option<ItemStack> {
+    match data.get(&POLISHING.into()) {
         Some(Tag::Compound(c)) => ItemStack::from_nbt(host, c),
         _ => None,
     }
@@ -57,7 +162,7 @@ pub(crate) fn polished(host: &dyn crate::platform::Host, item: &ItemStack) -> Op
 impl ItemPart for SandPaper {
     /// `getUseDuration`: 32.
     fn use_duration(&self, _host: &dyn crate::platform::Host, event: &mut UseDurationEvent<'_>) {
-        event.duration = 32;
+        event.duration = POLISH_TICKS;
     }
 
     /// `getUseAnimation`: eating's.

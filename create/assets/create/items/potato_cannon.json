@@ -1,9 +1,39 @@
 {
   "model": {
-    "type": "minecraft:special",
-    "base": "create:item/potato_cannon/item",
-    "model": {
-      "type": "create:potato_cannon"
+    "type": "minecraft:select",
+    "property": "minecraft:display_context",
+    "cases": [
+      {
+        "when": "gui",
+        "model": {
+          "type": "minecraft:condition",
+          "property": "minecraft:selected",
+          "on_true": {
+            "type": "minecraft:special",
+            "base": "create:item/potato_cannon/item",
+            "model": {
+              "type": "create:potato_cannon",
+              "selected": true
+            }
+          },
+          "on_false": {
+            "type": "minecraft:special",
+            "base": "create:item/potato_cannon/item",
+            "model": {
+              "type": "create:potato_cannon",
+              "selected": false
+            }
+          }
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:special",
+      "base": "create:item/potato_cannon/item",
+      "model": {
+        "type": "create:potato_cannon",
+        "selected": false
+      }
     }
   }
 }

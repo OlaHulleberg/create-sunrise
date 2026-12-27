@@ -5,15 +5,13 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The item models of Create's `CustomRenderedItemModelRenderer`s, as 26.3 item definitions: the
-/// item's own model with the partial models its renderer draws over it, and the cardboard
-/// sword's held model outside the GUI. The wand's bits stand still. None for an item drawn by
-/// its plain model.
+/// extendo grip, linked controller and sand paper drawn by the mod's special model renderers, the
+/// goggles' model on a head and the cardboard sword's held model outside the GUI. None for an item
+/// drawn by its plain model.
 fn custom_rendered(name: &str) -> Option<Value> {
     let model =
         |m: &str| json!({ "type": "minecraft:model", "model": format!("create:item/{name}/{m}") });
-    let parts: &[&str] = match name {
-        // `SymmetryWandItemRenderer`: CORE, CORE_GLOW, BITS.
-        "wand_of_symmetry" => &["item", "core", "core_glow", "bits"],
+    match name {
         // `ExtendoGripItemRenderer`: its arms, hand and cog posed by the mod's special model
         // renderer (`create:extendo_grip`, `glue/equipment.rs`).
         // The glue's `create:extendo_grip_pose` node picks one by where it is drawn and the
@@ -47,49 +45,69 @@ fn custom_rendered(name: &str) -> Option<Value> {
                     }
                 }
             }
-            return Some(json!({ "type": "create:extendo_grip_pose", "models": models }));
+            Some(json!({ "type": "create:extendo_grip_pose", "models": models }))
         }
         // `LinkedControllerItemRenderer`: the plain or lit model, its buttons and the hand's
         // raise, drawn by the mod's special model renderer (`create:linked_controller`,
         // `glue/contraptions/controller.rs`); in a screen, `selected` tells it the stack is the
         // one in the selected hotbar slot (`stack == mc.player.getMainHandItem()`).
-        "linked_controller" => {
-            let special = |selected: bool| {
-                json!({
-                    "type": "minecraft:special",
-                    "base": "create:item/linked_controller",
-                    "model": { "type": "create:linked_controller", "selected": selected },
-                })
-            };
-            return Some(json!({
-                "type": "minecraft:select",
-                "property": "minecraft:display_context",
-                "cases": [{
-                    "when": "gui",
-                    "model": {
-                        "type": "minecraft:condition",
-                        "property": "minecraft:selected",
-                        "on_true": special(true),
-                        "on_false": special(false),
-                    },
-                }],
-                "fallback": special(false),
-            }));
+        "linked_controller" => Some(in_selected_slot(
+            "create:item/linked_controller",
+            "create:linked_controller",
+        )),
+        // `GogglesModel`: on a head the 3D goggles.
+        "goggles" => Some(json!({
+            "type": "minecraft:select",
+            "property": "minecraft:display_context",
+            "cases": [{
+                "when": "head",
+                "model": { "type": "minecraft:model", "model": "create:block/goggles" },
+            }],
+            "fallback": { "type": "minecraft:model", "model": "create:item/goggles" },
+        })),
+        // `SandPaperItemRenderer` (`glue/items/sandpaper.rs`).
+        "sand_paper" | "red_sand_paper" => {
+            let paper = format!("create:item/{name}");
+            Some(json!({
+                "type": "minecraft:special",
+                "base": paper,
+                "model": { "type": "create:sand_paper", "paper": paper },
+            }))
         }
-        "cardboard_sword" => {
-            return Some(json!({
-                "type": "minecraft:select",
-                "property": "minecraft:display_context",
-                "cases": [{ "when": "gui", "model": model("item") }],
-                "fallback": model("item_in_hand"),
-            }));
-        }
-        _ => return None,
+        "cardboard_sword" => Some(json!({
+            "type": "minecraft:select",
+            "property": "minecraft:display_context",
+            "cases": [{ "when": "gui", "model": model("item") }],
+            "fallback": model("item_in_hand"),
+        })),
+        _ => None,
+    }
+}
+
+/// The special model `renderer` on `base`, told by `selected` when it is drawn in the selected
+/// hotbar slot.
+pub(super) fn in_selected_slot(base: &str, renderer: &str) -> Value {
+    let special = |selected: bool| {
+        json!({
+            "type": "minecraft:special",
+            "base": base,
+            "model": { "type": renderer, "selected": selected },
+        })
     };
-    Some(json!({
-        "type": "minecraft:composite",
-        "models": parts.iter().map(|part| model(part)).collect::<Vec<_>>(),
-    }))
+    json!({
+        "type": "minecraft:select",
+        "property": "minecraft:display_context",
+        "cases": [{
+            "when": "gui",
+            "model": {
+                "type": "minecraft:condition",
+                "property": "minecraft:selected",
+                "on_true": special(true),
+                "on_false": special(false),
+            },
+        }],
+        "fallback": special(false),
+    })
 }
 
 /// The extendo grip's cog angles within its 45° repeat, and its swing's steps (the glue's
@@ -199,12 +217,13 @@ mod tests {
 
     #[test]
     fn custom_definitions_name_only_model_ids() {
-        let wand = custom_definition("wand_of_symmetry").unwrap();
+        let goggles = custom_definition("goggles").unwrap();
         assert_eq!(
-            named_models(&wand),
-            ["item", "core", "core_glow", "bits"]
-                .map(|p| format!("create:item/wand_of_symmetry/{p}"))
+            named_models(&goggles),
+            ["create:block/goggles", "create:item/goggles"]
         );
+        let paper = custom_definition("red_sand_paper").unwrap();
+        assert_eq!(named_models(&paper), ["create:item/red_sand_paper"]);
         let grip = custom_definition("extendo_grip").unwrap();
         assert_eq!(named_models(&grip), ["create:item/extendo_grip"]);
         assert_eq!(

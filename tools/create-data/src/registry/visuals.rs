@@ -38,21 +38,25 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:models/armor/netherite_diving_arm",
 ];
 
-pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [
+pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 4] = [
     ("wrench", &["item", "gear"]),
     ("potato_cannon", &["item", "cog"]),
     (
         "handheld_worldshaper",
         &["item", "core", "core_glow", "accelerator"],
     ),
+    ("wand_of_symmetry", &["item", "core", "core_glow", "bits"]),
 ];
 
-/// The shell supplies the display transform; the special renderer names the original parts.
+/// The shell supplies the display transform; the special renderer names the original parts. The
+/// two that shoot are told the selected hotbar slot, as their icon there shows the shot too.
 pub(crate) fn spinner_definition(item: &str) -> Value {
-    json!({ "model": {
-        "type": "minecraft:special",
-        "base": format!("create:item/{item}/item"),
-        "model": { "type": format!("create:{item}") },
+    let base = format!("create:item/{item}/item");
+    let model = format!("create:{item}");
+    json!({ "model": if matches!(item, "potato_cannon" | "handheld_worldshaper") {
+        super::items::in_selected_slot(&base, &model)
+    } else {
+        json!({ "type": "minecraft:special", "base": base, "model": { "type": model } })
     } })
 }
 

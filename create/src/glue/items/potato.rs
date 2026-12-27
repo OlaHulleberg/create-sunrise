@@ -17,6 +17,7 @@ use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::platform::client::hud_layout::PoseOp;
 use crate::platform::{
     ActiveEffect, AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey,
     AttachmentSyncCodec, BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, ClipOutcome,
@@ -519,6 +520,25 @@ impl ItemPart for CannonPart {
         {
             *event.bar = Some(bar);
         }
+    }
+
+    /// `PotatoCannonItemRenderer.DECORATOR`: the ammunition it would fire, small in the icon's
+    /// lower left.
+    fn item_decorations(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ItemDecorationsEvent<'_>,
+    ) {
+        let Some((_, round, _)) = host.local_player().and_then(|p| ammo(host, p)) else {
+            return;
+        };
+        let at = [
+            PoseOp::Translate(event.x, event.y + 8.0),
+            PoseOp::Scale(0.5, 0.5),
+        ];
+        let _ = event
+            .draw
+            .scope(&at, None, &mut |draw| draw.item(&round, [0.0; 2], 0));
     }
 
     fn should_cause_reequip_animation(

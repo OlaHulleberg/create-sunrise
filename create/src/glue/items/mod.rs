@@ -33,7 +33,7 @@ mod nugget;
 pub(crate) mod potato;
 pub(crate) mod sandpaper;
 pub(crate) mod sequenced;
-mod spinning;
+pub(super) mod spinning;
 mod sword;
 mod symmetry;
 pub(crate) use symmetry::{obstructed, placing_image};
@@ -678,6 +678,8 @@ impl Subsystem for Items {
         worldshaper_screen::tick(host);
         filter_screen::tick(host);
         gadgets::tick();
+        spinning::tick();
+        sandpaper::tick(host);
         wrench_wheel::tick(host);
     }
 
@@ -689,11 +691,14 @@ impl Subsystem for Items {
         worldshaper_screen::reset();
         filter_screen::reset();
         gadgets::reset();
+        spinning::reset();
+        sandpaper::reset();
         wrench_wheel::reset();
     }
 
     fn special_model_renderers(&self, renderers: &mut dyn crate::platform::SpecialModelRenderers) {
         spinning::register(renderers);
+        sandpaper::register_model(renderers);
     }
 
     fn standalone_models(&self, models: &mut Vec<String>) {

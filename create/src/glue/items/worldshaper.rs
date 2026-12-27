@@ -11,7 +11,7 @@
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::worldshaper_screen::{self as screen, Configure};
-use super::{Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
+use super::{CustomData, Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
 use crate::glue::block_in_tag;
 use crate::glue::contraptions::own_item;
 use crate::glue::decor::has_block_entity;
@@ -131,6 +131,16 @@ pub(super) fn shaper(stack: &ItemStack) -> (ws::Settings, Option<String>) {
         pattern: ws::Pattern::parse(&name(ws::PATTERN_KEY)).unwrap_or_default(),
     };
     (settings, text(c.get(&ws::BLOCK_KEY.into())))
+}
+
+/// The block a worldshaper's icon shows (`ZapperItemRenderer.renderBlockUsed`), as its item.
+pub(super) fn shown(
+    host: &dyn Host,
+    stack: &crate::platform::SpecialModelStack<'_>,
+) -> Option<ItemStack> {
+    let state = text(stack.get(&CustomData)?.get(&ws::BLOCK_KEY.into()))?;
+    let block = host.block_key(states::split(&state).0)?;
+    ItemStack::new(host.block_item(block)?, 1)
 }
 
 /// `WorldshaperItem.configureSettings` (and the block, when given: `trySelect`).
@@ -597,6 +607,8 @@ const OUTLINE: u32 = 0xBF_BFBF;
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::platform::prelude::*;
+    use crate::platform::{Compound, SpecialModelStack};
 
     #[test]
     fn a_pick_refuses_create_s_block_entities_but_the_tagged_ones() {
@@ -607,8 +619,23 @@ mod tests {
                 const MOTOR: &str = "create:creative_motor[facing=north]";
                 const CASING: &str = "create:andesite_casing";
                 let states = [(SHAFT, 0), (MOTOR, 0), (CASING, 0)];
-                let (mut s, _world) = TestServer::with_extra_states(&[], &states, |_| {});
+                let (mut s, _world) =
+                    TestServer::with_extra_states_and_items(&states, &[CASING], |_| {});
                 s.tag_block("create:safe_nbt", MOTOR);
+                // The block its icon shows is drawn as its item.
+                let item = s.item_key(&crate::platform::Identifier::parse(CASING).unwrap());
+                let block = s.state(CASING).block();
+                s.block_items.push((block, item.unwrap()));
+                let icon = |used: &str| {
+                    let tag = Tag::String(used.into());
+                    let data = Compound::from([(ws::BLOCK_KEY.into(), tag)]);
+                    let read = |_: &str| Some(Tag::Compound(data.clone()));
+                    let one = std::num::NonZeroU32::MIN;
+                    let stack = SpecialModelStack::new(item.unwrap(), one, &read);
+                    shown(&s, &stack).map(|i| i.item())
+                };
+                assert_eq!(icon(CASING), item);
+                assert_eq!(icon("gone:block"), None);
                 for (state, picks) in [(SHAFT, false), (MOTOR, true), (CASING, true)] {
                     assert_eq!(block_entity_allows(&s, s.state(state)), picks, "{state}");
                 }

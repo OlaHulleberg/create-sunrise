@@ -435,12 +435,21 @@ API, and remove it once the API has it and the port uses it.
   hotbar lights too, a different one doesn't (seen in game). Vanilla's `IsSelected` and Create's test
   (`stack == mc.player.getMainHandItem()`) compare identity. Nothing tells a draw in a screen that its stack is the
   off hand's: the special model renderer gets `display` `Gui`, no `holder` (a debug log in game) and the stack's
-  item and components, so the off hand's slot stays plain. Create uses: an identity test in `ItemDisplayContext.GUI`
+  item and components, so the off hand's slot stays plain. The worldshaper's light and the potato cannon's cog on their
+  icons follow the same two rules. Create uses: an identity test in `ItemDisplayContext.GUI`
   ([`LinkedControllerItemRenderer.java:116-121`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/link/controller/LinkedControllerItemRenderer.java#L116-L121)). sunrise-org/sunrise#8357 (`selected` by identity), sunrise-org/sunrise#8358 (the off hand's slot).
 - **Whether a snow golem wears its pumpkin, on a client** (`SnowGolem.hasPumpkin`): neither `EntityRenderState` nor any
   read of the entity tells it (Dev `814d486`), so a conductor's or keeper's cap sits on every snow golem as on a bare
   head. Create uses:
   [`TrainHatInfoReloadListener.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/schedule/hat/TrainHatInfoReloadListener.java#L52).
+- **A block state's model in a special model layer**: `SpecialModelCollector` draws models baked with the renderer and other
+  stacks, not a block state's model (Dev `814d486`). The block on a worldshaper's icon is drawn as its item, so a rail, a
+  door or a flower is its flat picture there, and a block without an item (fire, water) isn't shown. Create uses:
+  [`ZapperItemRenderer.java:36-49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/zapper/ZapperItemRenderer.java#L36-L49).
+- **The ticks left of an item's use, on a client**: `LivingRef::item_use_remaining` is the server's. The port counts its own
+  player's use from `used_item_hand`; the item on another player's sand paper bobs with the level's time instead.
+  Create uses:
+  [`SandPaperItemRenderer.java:50`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/sandPaper/SandPaperItemRenderer.java#L50).
 - **Whether a block state's model draws anything** (`BlockState.getRenderShape`, or an empty baked model, for any
   block): an addon track material's curve model block is drawn by its default state's block model, so one whose shape
   is not `MODEL` (a barrier or structure void, a chest drawn by its renderer, water) draws nothing there, and the port

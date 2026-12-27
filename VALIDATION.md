@@ -9,6 +9,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Create's item looks (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Goggles on a head | the flat picture, floating above it | the 3D goggles on the forehead and strap behind; on a player, a zombie and an armour stand |
+| Sand paper in use | the plain paper | the item lies on it and bobs, and the paper is turned in the hand; in both hands, on the icon and for others |
+| Worldshaper | steady | its core lights with a shot in your hand and pulses anywhere else; its icon shows the block it uses |
+| Potato cannon's icon | the cannon | its ammunition too, changing with the inventory; none without any |
+| Symmetry wand | still, dark at night | the bits float and turn, the core glows |
+| Wrench while a value is scrolled | the slow turn only | its gear spins with each value |
+
+- **As in Create already**: the linked controller in hand (raised, lit, buttons, binding), and shafts, fences, buttons and end rods in a
+  filter slot.
+- **Also** with the left hand as main hand, in item frames and at GUI scales 1 to 4.
+- **Sand paper** still polishes one item for one wear, and gives it back when let go early.
+- **Value boards** now tick as the cursor moves to a value, as Create's do. A unit test covers it; the test machine has no sound, and
+  shows no subtitle for any scroll.
+- **Frame time** of the main thread is as on main: 100 tools in item frames 3.6 ms against 3.5, a hotbar full of worldshapers 5.2 on both.
+- **A block without an item** (fire, water) or an unknown one shows nothing on the worldshaper's icon.
+- **Unit tests** cover the poses, lights, gear, whose tool shows a shot, the icon's block and the board's tick; twenty-three deliberate breaks each
+  fail one.
+
 ## Requests, hats, basins and hoses seen (branch `fix/equipment-24`), in game on Dev `814d486`
 
 Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.

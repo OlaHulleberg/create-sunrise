@@ -413,6 +413,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) returned_late: Option<Vec<ItemStack>>,
     /// Where the client's open menu shows its slots.
     pub(in crate::glue) screen_slots: std::cell::RefCell<HashMap<usize, [f32; 2]>>,
+    /// The sounds its client heard alone, with their pitch.
+    pub(in crate::glue) heard: std::cell::RefCell<Vec<(String, f32)>>,
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
@@ -693,6 +695,7 @@ impl TestServer {
             menu_saves: None,
             returned_late: None,
             screen_slots: std::cell::RefCell::default(),
+            heard: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
             portal_waits: Vec::new(),
@@ -3972,9 +3975,11 @@ impl crate::platform::prelude::EffectsClientHost for TestServer {
 
     fn play_local_sound(
         &self,
-        _: &crate::platform::SoundPlay,
+        sound: &crate::platform::SoundPlay,
         _: u32,
     ) -> Option<crate::platform::SoundRef> {
+        let heard = (sound.identifier.to_string(), sound.pitch);
+        self.heard.borrow_mut().push(heard);
         None
     }
 }

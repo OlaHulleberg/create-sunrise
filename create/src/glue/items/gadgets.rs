@@ -143,7 +143,7 @@ fn add_beam(host: &mut dyn ClientHost, from: [f64; 3], to: [f64; 3]) {
 }
 
 /// Whether the local player holds in its right hand what is in `hand`.
-fn right_side(host: &dyn ClientHost, hand: Hand) -> bool {
+pub(super) fn right_side(host: &dyn ClientHost, hand: Hand) -> bool {
     let left_handed = host
         .local_player()
         .is_some_and(|p| p.entity().main_arm(host) == Some(MainHand::Left));
