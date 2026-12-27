@@ -755,7 +755,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                 p.anchor,
                 &p.blocks,
                 Some(&frame),
-                Lighting::Host,
+                Lighting::Host(None),
             );
             if let Some(e) = shared().entries.get_mut(id) {
                 e.recording = Some(recorder.finish());

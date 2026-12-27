@@ -81,6 +81,15 @@ impl Subsystem for Drawing {
 
     fn draws_itself(&self, _block: Block, part: &Draw) -> bool {
         matches!(part.model, Model::BearingTop(_) | Model::BearingTopMetal(_))
+            || matches!(part.model, Model::RopeCoil(_) | Model::ElevatorCoil(_))
+    }
+
+    fn standalone_models(&self, models: &mut Vec<String>) {
+        crate::glue::scrolled::standalone_models(models);
+    }
+
+    fn models_baked(&self, host: &mut dyn ClientHost) {
+        crate::glue::scrolled::models_baked(&*host);
     }
 
     fn animated(
@@ -91,7 +100,7 @@ impl Subsystem for Drawing {
     ) -> bool {
         structures(pos, entity.nbt()).any(|(key, told, c)| {
             redraws_each_frame(c) || carries_movement(key, c) || actor_draw::view(told).is_some()
-        }) || actor_draw::animated(block, entity)
+        }) || actor_draw::animated(block, pos, entity)
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -545,6 +554,8 @@ pub(crate) struct Drawn {
     pub(crate) state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
     pub(crate) entity: Option<Compound>,
+    /// Where the controller of the vault it is of was. No addon is told it.
+    pub(super) vault: Option<[i32; 3]>,
     /// The Create block and facts of its state.
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
     /// The axis and angle its own model stands at, when its block entity turns all of it.
@@ -553,6 +564,8 @@ pub(crate) struct Drawn {
     parts: Vec<(Model, Axis, f32, BlockState)>,
     /// Another mod's drawing of it (`register_movement_renderer`), and the block's name.
     render: Option<(super::addon::Renderer, String)>,
+    /// Its faces joined to its neighbours' (`joined`), by the resource load they are of.
+    pub(super) joined: std::cell::RefCell<Option<(u32, super::joined::Faces)>>,
 }
 
 impl Drawn {
@@ -568,10 +581,12 @@ impl Drawn {
             at,
             state,
             entity,
+            vault: None,
             create,
             own: None,
             parts: Vec::new(),
             render: None,
+            joined: std::cell::RefCell::default(),
         };
         let Some((block, info)) = create else {
             return drawn;
@@ -653,15 +668,25 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             let (name, props) = states::split(&text);
             let create = super::super::client_state(host, state);
             let render = super::addon::entry(name).render;
-            let entity = match entities.get(i) {
+            let mut entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(at_rest(e)),
                 _ => create
                     .is_some_and(|(b, _)| draws_without_data(b))
                     .then(Compound::new),
             };
+            let vault = entity
+                .as_mut()
+                .and_then(|e| e.remove(&super::actors::SHOWN_VAULT.into()));
+            if vault.is_some() {
+                entity = entity.filter(|e| !e.is_empty());
+            }
             let at = o.map(|v| v as f32);
             let mut drawn = Drawn::new(host, at, state, entity, create, &props);
             drawn.render = render.map(|r| (r, name.to_owned()));
+            drawn.vault = match vault {
+                Some(Tag::IntArray(at)) => at.as_slice().try_into().ok(),
+                _ => None,
+            };
             Some(drawn)
         })
         .collect()
@@ -820,8 +845,8 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
 #[derive(Clone, Copy)]
 pub(crate) enum Lighting {
     /// Drawn spinning (`spin`): the level lights each block where it turns to, each frame
-    /// (`level_light`).
-    Host,
+    /// (`level_light`). It is at the `WorldPose` now, if that isn't its actors' frame's to say.
+    Host(Option<WorldPose>),
     /// Drawn where `WorldPose` puts it this frame: each block reads the light at its cell.
     Sampled(WorldPose),
 }
@@ -855,6 +880,31 @@ impl WorldPose {
             anchor,
             local: Mat4::from_translation(centre) * turn * Mat4::from_translation(-centre),
         }
+    }
+
+    /// The centre of the block at `local` in the world.
+    fn centre(self, local: [f32; 3]) -> [f64; 3] {
+        use create_engine::math::Vec3;
+        let at = self
+            .local
+            .transform_point3(Vec3::from(local) + Vec3::splat(0.5))
+            .to_array();
+        [0, 1, 2].map(|i| f64::from(self.anchor[i]) + f64::from(at[i]))
+    }
+
+    /// `reverseRotation` of the way from there to `to`.
+    fn way_to(self, local: [f32; 3], to: [f64; 3]) -> [f64; 3] {
+        let from = self.centre(local);
+        let way: [f64; 3] = std::array::from_fn(|i| to[i] - from[i]);
+        // Its turn's inverse is its transpose: how far the way goes along each turned axis.
+        let turned = |v: [f32; 3]| self.local.transform_point3(v.into()).to_array();
+        let corner = turned([0.0; 3]);
+        std::array::from_fn(|k| {
+            let axis = turned(std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }));
+            (0..3)
+                .map(|i| way[i] * f64::from(axis[i] - corner[i]))
+                .sum()
+        })
     }
 
     /// The world cell the block at `local` (its corner, in blocks from the anchor) has its
@@ -895,6 +945,8 @@ struct Shown {
     shape: Shape,
     /// Where offset 0 of a gliding structure was last drawn, in the world (for clicks).
     drawn_at: Option<[f64; 3]>,
+    /// How much rope or belt was last drawn out to it.
+    hung: Option<f32>,
     /// The axis and angle a turning structure with actors or controls was last drawn at (for
     /// clicks).
     turned: Option<(Axis, f32)>,
@@ -924,6 +976,7 @@ fn client_reset() {
     SHOWN.with_borrow_mut(HashMap::clear);
     stand_in::stand(HashMap::new());
     actor_draw::client_reset();
+    actor_draw::reset_placed();
 }
 
 /// The structure `key` is no longer drawn. Whether it was.
@@ -1198,6 +1251,7 @@ pub(crate) fn draw_blocks(
     lighting: Lighting,
 ) -> bool {
     let mut animated = false;
+    super::joined::prepare(host, blocks);
     let own = draw.light();
     // The level once for the whole structure: each block reads its light from it.
     let level = matches!(lighting, Lighting::Sampled(_))
@@ -1206,8 +1260,9 @@ pub(crate) fn draw_blocks(
     for b in blocks {
         let light = match lighting {
             Lighting::Sampled(pose) => Some(pose.light(host, level.as_ref(), b.at)),
-            Lighting::Host => None,
+            Lighting::Host(_) => None,
         };
+        let stands = || Stands::of(host, actors, lighting, b.at);
         // Parts with a light of their own leave it set, for what follows them too.
         let relight = |draw: &mut dyn BlockEntityDrawContext| match light {
             Some(light) => draw.set_light(light),
@@ -1228,7 +1283,9 @@ pub(crate) fn draw_blocks(
         if let (Some((block, _)), Some(entity)) = (create, entity)
             && block != create_engine::Block::DisplayBoard
         {
-            animated |= draw_carried(host, draw, key, blocks, b, block, entity);
+            draw.push();
+            animated |= draw_carried(host, draw, key, blocks, b, (block, entity), &stands());
+            draw.pop();
             relight(draw);
         }
         if !block_hidden(b) {
@@ -1238,7 +1295,7 @@ pub(crate) fn draw_blocks(
                 draw.block(b.state);
                 draw.pop();
             } else {
-                draw.block(b.state);
+                super::joined::draw(draw, b);
             }
         }
         if let Some((block, info)) = create {
@@ -1276,7 +1333,7 @@ pub(crate) fn draw_blocks(
         }
         // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
         if let Some((Block::BlazeBurner, info)) = create {
-            animated |= draw_burner(host, draw, actors, blocks, b, &info);
+            animated |= draw_burner(draw, (key, actors), blocks, b, &info, &stands());
         }
         draw.pop();
     }
@@ -1324,6 +1381,48 @@ fn draw_addon(
     draw.unlit(false);
 }
 
+/// Where a structure's block is this frame, as far as that is known.
+struct Stands {
+    /// Its centre in the world.
+    centre: Option<[f64; 3]>,
+    /// The ways from there to the camera and to the player a blaze watches, in the structure's
+    /// turn.
+    camera: Option<[f64; 3]>,
+    watched: Option<[f64; 3]>,
+}
+
+impl Stands {
+    fn of(
+        host: &dyn ClientHost,
+        frame: Option<&Frame<'_>>,
+        lighting: Lighting,
+        at: [f32; 3],
+    ) -> Stands {
+        let local = at.map(|v| v.round() as i32);
+        let pose = match lighting {
+            Lighting::Sampled(p) => Some(p),
+            Lighting::Host(p) => p,
+        };
+        let way = |to: [f64; 3]| match (pose, frame) {
+            (Some(p), _) => Some(p.way_to(at, to)),
+            (None, Some(f)) => Some(f.way_to(local, to)),
+            (None, None) => None,
+        };
+        let camera = match (frame, pose) {
+            (Some(f), _) => f.camera,
+            (None, Some(_)) => host.camera().map(|c| c.position),
+            (None, None) => None,
+        };
+        Stands {
+            centre: pose
+                .map(|p| p.centre(at))
+                .or_else(|| frame.map(|f| f.centre(local))),
+            camera: camera.and_then(way),
+            watched: crate::glue::processing::burner_draw::watched(host).and_then(way),
+        }
+    }
+}
+
 /// Whether `b` is a burner holding a blaze, which moves in each frame.
 fn blaze(b: &Drawn) -> bool {
     matches!(b.create, Some((Block::BlazeBurner, info))
@@ -1332,12 +1431,12 @@ fn blaze(b: &Drawn) -> bool {
 
 /// `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze, if it holds one.
 fn draw_burner(
-    host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
-    frame: Option<&Frame<'_>>,
+    (key, frame): ([i32; 3], Option<&Frame<'_>>),
     blocks: &[Drawn],
     b: &Drawn,
     info: &create_engine::parts::StateInfo,
+    stands: &Stands,
 ) -> bool {
     use crate::glue::processing::{basin, burner_draw};
     if !blaze(b) {
@@ -1355,13 +1454,15 @@ fn draw_burner(
             })
         })
     };
-    let (angle, conductor) = match frame {
-        Some(frame) => actor_draw::burner_head(host, frame, local, controlled),
-        None => (
-            burner_draw::front_angle(info.facing.unwrap_or(Dir::South)),
-            false,
-        ),
+    let ahead = frame.and_then(|f| actor_draw::conductor(f, controlled));
+    let now = match frame {
+        Some(f) => (f.now.floor() as i64, f.partial),
+        None => (draw.game_time(), draw.partial()),
     };
+    let (angle, conductor) = actor_draw::burner_head((key, local), now, ahead, stands.watched);
+    if let Some(at) = stands.centre {
+        burner_draw::carried_at((key, local), at, now.0);
+    }
     let goggles = b
         .entity
         .as_ref()
@@ -1391,8 +1492,8 @@ fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, n
 }
 
 /// Whether the block entity draws all of `b`: a sliding door (`Contraption.capture` hides its
-/// block), a valve handle turned as it was left, a large water wheel in its wood. A large cog is
-/// its teeth and its shaft, each at its own angle.
+/// block), a valve handle turned as it was left, a large water wheel in its wood, a belt in its
+/// casing. A large cog is its teeth and its shaft, each at its own angle.
 fn block_hidden(b: &Drawn) -> bool {
     super::super::decor::doors::is_drawn(b.state)
         || (b
@@ -1401,7 +1502,8 @@ fn block_hidden(b: &Drawn) -> bool {
             && states::aliased(b.state).is_none())
         || (b.entity.is_some()
             && b.create.is_some_and(|(block, _)| {
-                create_engine::dye::is_valve_handle(block) || block == Block::LargeWaterWheel
+                create_engine::dye::is_valve_handle(block)
+                    || matches!(block, Block::LargeWaterWheel | Block::Belt)
             }))
 }
 
@@ -1427,6 +1529,7 @@ fn draws_without_data(block: create_engine::Block) -> bool {
                 | B::HandCrank
                 | B::HauntedBell
                 | B::LargeWaterWheel
+                | B::MechanicalCrafter
                 | B::MechanicalMixer
                 | B::MechanicalPress
                 | B::MysteriousCuckooClock
@@ -1473,8 +1576,8 @@ fn draw_carried(
     anchor: [i32; 3],
     blocks: &[Drawn],
     b: &Drawn,
-    block: create_engine::Block,
-    nbt: &Compound,
+    (block, nbt): (create_engine::Block, &Compound),
+    stands: &Stands,
 ) -> bool {
     if drawn_by_movement(block) {
         return false;
@@ -1496,6 +1599,8 @@ fn draw_carried(
         riding: Some(crate::glue::Riding {
             at: b.at.map(|v| v as i32),
             block: &block_at,
+            centre: stands.centre,
+            camera: stands.camera,
         }),
     };
     let mut moving = false;
@@ -1543,6 +1648,11 @@ pub(crate) fn forget_carried<'a>(key: [i32; 3], blocks: impl IntoIterator<Item =
 /// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level, with
 /// room for a structure's furthest block below it (`sane::MAX_OFFSET`).
 const CARRIED_UP: i32 = 1 << 20;
+
+/// Whether `pos` stands for a riding block ([`carried_pos`]).
+pub(crate) fn rides(pos: [i32; 3]) -> bool {
+    pos[1] > CARRIED_UP / 2
+}
 
 /// A draw context whose `keep` does nothing: the structure keeps what is drawn, or not. A
 /// part a block entity turns (`spin`) is drawn at its phase, still: the structure's own turn is
@@ -2201,6 +2311,7 @@ fn take_told(host: &dyn Host, key: [i32; 3], at: [i32; 3], c: &Compound, now: i6
                 rev,
                 shape,
                 drawn_at: None,
+                hung: None,
                 turned: None,
                 spun: Vec::new(),
                 animated: false,
@@ -2302,7 +2413,8 @@ fn submit(
                     shown.spun = vec![phase];
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
-                    shown.animated = draw_blocks(host, draw, key, blocks, None, Lighting::Host);
+                    let lighting = Lighting::Host(Some(world_pose));
+                    shown.animated = draw_blocks(host, draw, key, blocks, None, lighting);
                     draw.still();
                     if !shown.animated {
                         draw.keep();
@@ -2330,7 +2442,8 @@ fn submit(
                     if is_hour {
                         draw_bearing_top(host, draw, top);
                     }
-                    animated |= draw_blocks(host, draw, key, blocks, None, Lighting::Host);
+                    let lighting = Lighting::Host(Some(WorldPose::turned(pos, *axis, here)));
+                    animated |= draw_blocks(host, draw, key, blocks, None, lighting);
                     draw.still();
                 }
                 shown.animated = animated;
@@ -2384,6 +2497,7 @@ fn submit(
                     let own = (!block.starts_with("create:"))
                         .then(|| super::ropes::pair_of(Some(block)))
                         .flatten();
+                    shown.hung = Some(at);
                     draw_hanging(host, draw, None, at, true, own);
                 }
             }
@@ -2438,6 +2552,7 @@ fn submit(
                 } else {
                     180.0
                 };
+                shown.hung = Some(offset);
                 draw_hanging(host, draw, Some(turn), offset, true, None);
             }
         }
@@ -3365,6 +3480,9 @@ impl BlockEntityPart for StructurePart {
         if event.block == "create:gantry_shaft" {
             forget_landed(event.pos, data);
         }
+        let hung = SHOWN.with_borrow(|s| s.get(&event.pos).and_then(|s| s.hung));
+        let hung = hung.unwrap_or_else(|| resting(data) as f32);
+        crate::glue::scrolled::draw_coil(host, event, hung);
         if !own {
             draw_bearing_top(host, event.draw, top);
             if !forget_shown(event.pos) {
@@ -3472,6 +3590,7 @@ mod tests {
                             rev: 1,
                             shape,
                             drawn_at: None,
+                            hung: None,
                             turned: None,
                             spun: Vec::new(),
                             animated: false,
@@ -3984,7 +4103,7 @@ mod carried_draw_tests {
         let camera = (s as &dyn ClientHost).camera().unwrap();
         let view = WorldRenderView::new(&camera, None, 0.0, now, now as f64, false, &[]);
         let mut r = Recorder::new(s, 0, now, now as f64).seen(view);
-        let moving = draw_blocks(s, &mut r, key, &blocks, None, Lighting::Host);
+        let moving = draw_blocks(s, &mut r, key, &blocks, None, Lighting::Host(None));
         let first = r.finish();
         let mut again = Recorder::new(s, 0, now, now as f64);
         first.replay(&mut again);
@@ -4087,6 +4206,35 @@ mod carried_draw_tests {
         );
     }
 
+    /// The way from a block of a turned structure to a point is in the structure's own turn, as an
+    /// actor's frame has it.
+    #[test]
+    fn a_turned_structure_s_block_knows_the_way_to_the_camera() {
+        for (axis, name) in [([0.0, 1.0, 0.0], Axis::Y), ([1.0, 0.0, 0.0], Axis::X)] {
+            let pose = WorldPose::turned([10, 64, -3], axis, 73.0);
+            let view = actor_draw::View::default();
+            let frame = Frame {
+                anchor: [10, 64, -3],
+                key: [0; 3],
+                view: &view,
+                motion: Motion::Turn {
+                    axis: name,
+                    angle: 73.0,
+                    rate: 0.0,
+                },
+                now: 0.0,
+                partial: 0.0,
+                camera: None,
+                elevator: None,
+            };
+            let eye = [20.0, 66.0, 5.0];
+            let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4);
+            let (at, local) = ([4.0, 1.0, 2.0], [4, 1, 2]);
+            assert!(near(pose.centre(at), frame.centre(local)));
+            assert!(near(pose.way_to(at, eye), frame.way_to(local, eye)));
+        }
+    }
+
     /// Two structures can carry doors taken from the same place: each keeps its own panel.
     #[test]
     fn doors_taken_from_one_place_by_two_structures_slide_apart() {
@@ -4142,6 +4290,66 @@ mod carried_draw_tests {
             },
         );
     }
+
+    /// `BeltModel`: a cased belt's block model is brass, whatever its casing.
+    #[test]
+    fn a_riding_belt_s_block_is_left_to_its_block_entity() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_riding_belt_s_block_is_left_to_its_block_entity",
+            || {
+                const BELT: &str = "create:belt[casing=true,facing=east,part=middle,slope=horizontal,waterlogged=false]";
+                let (s, _world) = TestServer::with_create(&[(BELT, 0)], &[]);
+                let c = Compound::from([
+                    (
+                        "Entities".into(),
+                        Tag::List(vec![Tag::Compound(Compound::from([(
+                            "Casing".into(),
+                            Tag::String("andesite".into()),
+                        )]))]),
+                    ),
+                    ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+                    ("States".into(), Tag::List(vec![Tag::String(BELT.into())])),
+                ]);
+                assert!(block_hidden(&drawn_blocks(&s, &c, "")[0]));
+            },
+        );
+    }
+
+    #[test]
+    fn a_riding_crafter_draws_its_cog_and_the_belt_to_the_next() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_riding_crafter_draws_its_cog_and_the_belt_to_the_next",
+            || {
+                const UP: states::tests::Props = &[("facing", &["up"])];
+                const CRAFTER: &str = "create:mechanical_crafter[facing=north,pointing=up]";
+                let mut all = states::tests::every_state(
+                    "create:mechanical_crafter",
+                    &[("facing", &["north"]), ("pointing", &["up"])],
+                    &[],
+                );
+                for part in [
+                    "create:part_cogwheel_shaftless",
+                    "create:part_crafter_belt",
+                    "create:part_crafter_belt_frame",
+                    "create:part_crafter_arrow",
+                ] {
+                    all.extend(states::tests::every_state(part, UP, &[]));
+                }
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    let parts = |names: &[(&str, [i32; 3])]| {
+                        let (lines, _) = drawn(&s, names, 0);
+                        lines.iter().filter(|l| *l == "other").count() - names.len()
+                    };
+                    let alone = parts(&[(CRAFTER, [0; 3])]);
+                    assert!(alone > 0, "its cog");
+                    let two = parts(&[(CRAFTER, [0; 3]), (CRAFTER, [0, 1, 0])]);
+                    assert!(two > 2 * alone, "the belt to the one above: {two}, {alone}");
+                });
+            },
+        );
+    }
+
     /// Each block's own renderer draws its parts while it rides, at rest, though its block entity
     /// held nothing (`ClientContraption.renderedBlockEntities`).
     #[test]
@@ -4335,7 +4543,7 @@ mod carried_draw_tests {
                     };
                     let mut r = Recorder::new(&s, 0, 0, 0.0);
                     let frame = Some(&frame);
-                    draw_blocks(&s, &mut r, [0; 3], &blocks, frame, Lighting::Host);
+                    draw_blocks(&s, &mut r, [0; 3], &blocks, frame, Lighting::Host(None));
                     let lines = r.finish().lines();
                     let ahead = "rotate [0.0, 1.0, 0.0] -90 [0.5, 0.5, 0.5]".to_owned();
                     let other = lines.iter().filter(|l| *l == "other").count();
@@ -4726,6 +4934,7 @@ mod carried_draw_tests {
                             eased: Eased::default(),
                         },
                         drawn_at: None,
+                        hung: None,
                         turned: None,
                         spun: Vec::new(),
                         animated: true,
@@ -4803,6 +5012,7 @@ mod carried_draw_tests {
                                 eased: Eased::default(),
                             },
                             drawn_at: None,
+                            hung: None,
                             turned: None,
                             spun: Vec::new(),
                             animated,
@@ -4987,5 +5197,46 @@ mod carried_draw_tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn a_pulleys_coil_is_left_to_its_scrolling_part() {
+        use create_engine::kinetics::Dir;
+        let left = |model| {
+            let part = Draw {
+                slot: 0,
+                model,
+                axis: Axis::X,
+                rpm: 0.0,
+                phase: 0.0,
+            };
+            Drawing.draws_itself(Block::RopePulley, &part)
+        };
+        assert!(left(Model::RopeCoil(Dir::North)) && left(Model::ElevatorCoil(Dir::North)));
+        assert!(!left(Model::Own));
+    }
+
+    /// Its clients join a vault by the controller they are told; an addon's drawing is told nothing
+    /// of it.
+    #[test]
+    fn a_riding_vaults_controller_is_no_block_entity_data() {
+        let (s, _world) = crate::glue::trains::test_server::TestServer::with_extra_states(
+            &[],
+            &[("create:item_vault[axis=x,large=false]", 0)],
+            |_| {},
+        );
+        let told = Compound::from([(
+            super::super::actors::SHOWN_VAULT.into(),
+            Tag::IntArray(vec![4, 5, 6]),
+        )]);
+        let state = Tag::String("create:item_vault[axis=x,large=false]".into());
+        let c = Compound::from([
+            ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+            ("States".into(), Tag::List(vec![state])),
+            ("Entities".into(), Tag::List(vec![Tag::Compound(told)])),
+        ]);
+        let drawn = drawn_blocks(&s, &c, "");
+        assert_eq!(drawn[0].vault, Some([4, 5, 6]));
+        assert_eq!(drawn[0].entity, None);
     }
 }

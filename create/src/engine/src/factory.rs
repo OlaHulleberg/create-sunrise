@@ -71,6 +71,11 @@ pub fn horizontal_angle(facing: Dir) -> f64 {
     }
 }
 
+/// `FactoryPanelRenderer.renderBulb`: how strongly a bulb `glow` lit is added to the frame.
+pub fn bulb_shine(glow: f32) -> f32 {
+    (1.0 - 2.0 * (glow - 0.75).powi(2)).clamp(-1.0, 1.0)
+}
+
 /// `FactoryPanelBlock.getXRot` in degrees.
 pub fn x_rot(face: Face) -> f64 {
     match face {

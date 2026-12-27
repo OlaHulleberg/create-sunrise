@@ -68,6 +68,172 @@ pub fn fall_damage(distance: f64, damage: f32) -> f32 {
     (distance * 0.5 - safe).ceil().max(0.0) as f32
 }
 
+/// `SeatMovementBehaviour.visitNewPosition`: where a moving seat that reached `cell` puts its rider
+/// off, one of the world's blocks being there: over the middle of a `solid` one
+/// (`BlockState.canOcclude`), or of a lower `slab`. None: they ride on.
+pub fn bumped(cell: [i32; 3], solid: bool, slab: bool) -> Option<[f64; 3]> {
+    let up = if slab { 0.5 } else { 1.0 };
+    (solid || slab).then(|| {
+        let [x, y, z] = cell.map(|v| f64::from(v) + 0.5);
+        [x, y + up, z]
+    })
+}
+
+/// `BlockState.canOcclude` of a block that fills no cube, by its name and `in_tag`, whether it is in
+/// a block tag: the game's and Create's own that do, which the mod API doesn't tell (`API_GAPS.md`).
+pub fn occludes(name: &str, in_tag: impl Fn(&str) -> bool) -> bool {
+    let known = match name.split_once(':') {
+        Some(("minecraft", name)) => OCCLUDING.contains(&name),
+        Some(("create", name)) => {
+            CREATE_OCCLUDING.contains(&name) || CREATE_DYED.iter().any(|kind| name.ends_with(kind))
+        }
+        _ => false,
+    };
+    known || OCCLUDING_TAGS.into_iter().any(in_tag)
+}
+
+/// The game's slabs.
+pub const SLABS: &str = "minecraft:slabs";
+const OCCLUDING_TAGS: [&str; 10] = [
+    SLABS,
+    "minecraft:stairs",
+    "minecraft:walls",
+    "minecraft:fences",
+    "minecraft:fence_gates",
+    "minecraft:wool_carpets",
+    "minecraft:anvil",
+    "minecraft:wooden_shelves",
+    "minecraft:candle_cakes",
+    "minecraft:copper_chests",
+];
+/// The game's others without `noOcclusion` (26.3).
+const OCCLUDING: [&str; 34] = [
+    "bell",
+    "big_dripleaf",
+    "cactus",
+    "cake",
+    "calibrated_sculk_sensor",
+    "chest",
+    "comparator",
+    "composter",
+    "creeper_wall_head",
+    "daylight_detector",
+    "dirt_path",
+    "dragon_wall_head",
+    "enchanting_table",
+    "end_portal_frame",
+    "ender_chest",
+    "farmland",
+    "grindstone",
+    "heavy_core",
+    "lectern",
+    "moss_carpet",
+    "piglin_wall_head",
+    "piston",
+    "piston_head",
+    "player_wall_head",
+    "repeater",
+    "sculk_sensor",
+    "sculk_shrieker",
+    "skeleton_wall_skull",
+    "snow",
+    "sticky_piston",
+    "stonecutter",
+    "trapped_chest",
+    "wither_skeleton_wall_skull",
+    "zombie_wall_head",
+];
+/// Create's without `noOcclusion` (`AllBlocks`).
+const CREATE_OCCLUDING: [&str; 79] = [
+    "andesite_belt_funnel",
+    "andesite_funnel",
+    "andesite_table_cloth",
+    "basin",
+    "belt",
+    "blaze_burner",
+    "brass_belt_funnel",
+    "brass_funnel",
+    "brass_table_cloth",
+    "clipboard",
+    "cogwheel",
+    "contraption_controls",
+    "controls",
+    "copper_backtank",
+    "copper_table_cloth",
+    "creative_crate",
+    "creative_motor",
+    "cuckoo_clock",
+    "deployer",
+    "depot",
+    "desk_bell",
+    "display_board",
+    "display_link",
+    "elevator_pulley",
+    "fluid_pipe",
+    "fluid_valve",
+    "gantry_shaft",
+    "hand_crank",
+    "item_drain",
+    "item_hatch",
+    "large_cogwheel",
+    "lectern_controller",
+    "lit_blaze_burner",
+    "mechanical_arm",
+    "mechanical_drill",
+    "mechanical_harvester",
+    "mechanical_piston_head",
+    "mechanical_plough",
+    "mechanical_pump",
+    "mechanical_saw",
+    "metal_bracket",
+    "metal_girder",
+    "metal_girder_encased_shaft",
+    "millstone",
+    "minecart_anchor",
+    "mysterious_cuckoo_clock",
+    "netherite_backtank",
+    "nixie_tube",
+    "nozzle",
+    "piston_extension_pole",
+    "placard",
+    "portable_fluid_interface",
+    "portable_storage_interface",
+    "powered_latch",
+    "powered_shaft",
+    "powered_toggle_latch",
+    "pulley_magnet",
+    "pulse_extender",
+    "pulse_repeater",
+    "pulse_timer",
+    "redstone_link",
+    "rope",
+    "rotation_speed_controller",
+    "schematic_table",
+    "schematicannon",
+    "shaft",
+    "smart_fluid_pipe",
+    "speedometer",
+    "spout",
+    "steam_engine",
+    "steam_whistle",
+    "steam_whistle_extension",
+    "stock_link",
+    "stock_ticker",
+    "stressometer",
+    "track_station",
+    "train_trapdoor",
+    "turntable",
+    "wooden_bracket",
+];
+const CREATE_DYED: [&str; 6] = [
+    "_nixie_tube",
+    "_postbox",
+    "_seat",
+    "_table_cloth",
+    "_toolbox",
+    "_valve_handle",
+];
+
 /// `SeatBlock.canBePickedUp` for an entity of `kind` that is living: not a shulker nor a player.
 /// Create's `IGNORE_SEAT` tag (`#c:capturing_not_supported`) has no reader here.
 pub fn can_sit(kind: &str) -> bool {
@@ -149,6 +315,49 @@ pub fn moving_dismount(pose: &crate::collider::Pose, seat: [i32; 3], body: Body)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seat_puts_its_rider_off_over_the_block_it_moves_into() {
+        assert_eq!(bumped([-1, 4, 2], false, false), None);
+        assert_eq!(bumped([-1, 4, 2], true, false), Some([-0.5, 5.5, 2.5]));
+        assert_eq!(bumped([-1, 4, 2], false, true), Some([-0.5, 5.0, 2.5]));
+        assert_eq!(bumped([-1, 4, 2], true, true), Some([-0.5, 5.0, 2.5]));
+    }
+
+    #[test]
+    fn the_games_kinds_that_occlude_are_known_by_tag_or_name() {
+        for name in ["minecraft:chest", "minecraft:farmland", "minecraft:snow"] {
+            assert!(occludes(name, |_| false), "{name}");
+        }
+        for tag in [SLABS, "minecraft:fence_gates", "minecraft:wool_carpets"] {
+            assert!(occludes("example:block", |t| t == tag), "{tag}");
+        }
+        for name in ["minecraft:lectern", "create:pulse_timer", "create:red_seat"] {
+            assert!(occludes(name, |_| false), "{name}");
+        }
+        for name in ["minecraft:shaft", "create:lectern", "example:chest"] {
+            assert!(!occludes(name, |_| false), "{name}");
+        }
+        assert!(!occludes("minecraft:glass", |t| t == "minecraft:doors"));
+    }
+
+    /// Each of Create's named as occluding is a block of the port, not declared `noOcclusion`.
+    #[test]
+    fn creates_own_that_occlude_are_declared_so() {
+        let blocks = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/create/sunrise/block");
+        let dyed = CREATE_DYED.map(|kind| format!("red{kind}"));
+        for name in CREATE_OCCLUDING
+            .into_iter()
+            .chain(dyed.iter().map(String::as_str))
+        {
+            let text = std::fs::read_to_string(blocks.join(format!("{name}.json"))).expect(name);
+            assert!(!text.contains("\"occludes\": false"), "{name}");
+        }
+        let track = std::fs::read_to_string(blocks.join("track.json")).unwrap();
+        assert!(track.contains("\"occludes\": false"));
+    }
+
     const PLAYER: Body = Body {
         y_size: 1.8,
         attach: 0.6,

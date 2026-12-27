@@ -141,6 +141,12 @@ API, and remove it once the API has it and the port uses it.
   fall put it in, until it is 0.1 above that one or leaves the structure. A vehicle with a player on it can't be
   teleported without it slipping under them, and moves its rider's client sends don't file it either: structures keep it
   by its id, and other searches miss it until its rider gets off. sunrise-org/sunrise#8344.
+- **A fake player as a mob's target**: a mob that a fake player hits never turns on it, and a mod can't make it: `living_change_target`
+  refuses a fake player as replacement and `mob_set_brain_target` too, and `MobRef::set_target` takes only who is in the level (SDK docs of Dev `814d486`). Tried in
+  game: creeper, zombie and piglin hit by punching deployers lose health and the hook never names the deployer. In Create they
+  turn on it, and `ignoreDeployerAttacks` says which don't (by default creepers), so the port leaves that setting out. To ask for:
+  a fake player taken as a target like a player. sunrise-org/sunrise#8668. Create uses: `DeployerFakePlayer.entitiesDontRetaliate`
+  ([`DeployerFakePlayer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java)).
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
   dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside
@@ -328,6 +334,25 @@ API, and remove it once the API has it and the port uses it.
 
 ## Rendering
 
+- **A minecart's damage and hurt time on the client**: `minecart_damage` and `minecart_hurt_time` are marked "Side: server",
+  though vanilla syncs both to its clients (`DATA_ID_DAMAGE`, `DATA_ID_HURT`). A cart that was hit rocks, and the end of its
+  coupling rocks with it in Create; here the end tilts with the slope alone. Both reads answering on the client would do.
+  Create uses: `cart.getDamage()` and `cart.getHurtTime()`
+  ([`CouplingRenderer.java:129`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/minecart/CouplingRenderer.java#L129)). sunrise-org/sunrise#8663.
+- **A kept draw that ends at a distance**: `keep()` holds a block entity's draw until its state, data or light changes, so what depends
+  on how far the player is can't be kept, and a block with an item in a filter slot is drawn anew each frame:
+  `filterItemRenderDistance` (10 blocks) hides such items. 400 filtered funnels in view cost about 1.5 to 2.5 ms a frame more
+  than kept ones, also from 45 blocks off where no item shows (Dev `814d486`). To ask for: a kept draw that is asked again as the player crosses a given distance.
+  sunrise-org/sunrise#8669.
+  Create uses: `FilteringBehaviour.getRenderDistance` in
+  [`FilteringRenderer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/blockEntity/behaviour/filtering/FilteringRenderer.java).
+- **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until the block's own
+  light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2 ms a frame). A curved track of 30
+  blocks lies far beyond its own block's light, so a lamp by its middle wouldn't show on it. The port has the server send the track again half a
+  second after a block near the curve gives or stops another light. To ask for: a kept draw under `level_light` that reads its
+  light again when it changes in a section it lies in, or a call that drops one kept draw. sunrise-org/sunrise#8694.
+  Create uses: `TrackVisual.collectLightSections` in
+  [`TrackVisual.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackVisual.java).
 - **Which block entity a drawing distance is asked for**: `BlockEntityViewDistanceEvent` names the block alone, not its
   state, place or data. Create's plain tracks have no block entity, but here they do, so to draw curves 192 blocks away
   (`TrackRenderer.getViewDistance`) every plain track within that is looked at each frame as well: about 1.5 ms of CPU
@@ -564,6 +589,11 @@ API, and remove it once the API has it and the port uses it.
   Create uses: vanilla's `getBlockSupportShape`, the collision shape unless overridden
   ([`TrackBlock.java:178-183`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackBlock.java#L178-L183)). sunrise-org/sunrise#5518.
 
+- **Whether a state occludes** (`BlockState.canOcclude`): only `is_solid_render`, a full cube, is told; `can_occlude` is in
+  face rules alone. A moving seat puts its rider off over a block that occludes (`SeatMovementBehaviour.visitNewPosition`), so
+  the port names the game's and Create's own that fill no cube (`seat::occludes`). At another mod's such block the rider
+  stays on, unless one of the game's tags for them (slabs, stairs, walls, fences) has it. sunrise-org/sunrise#8673.
+
 - **Carrying an item whose mod was removed**: `BlockEntityRef::item_slot` answers `StackRejected` for one, and there is
   no way to move it as it is, while a write erases it. The port leaves it in its slot, so a basin, a millstone, or a chute
   that holds one waits until it is taken out, and a moving structure can't take it along. An opaque stack
@@ -628,5 +658,20 @@ API, and remove it once the API has it and the port uses it.
   Backpressure`), and a receiver can neither ask for room, wait for it nor drop the payload. 32 trains of 40,000 blocks sent to a joining
   player in one tick did it. The port spreads large sends over ticks, at a guessed rate; another server's flood still ends the
   connection. Asked in [sunrise#8558](https://github.com/sunrise-org/sunrise/issues/8558).
+- **The title's panorama behind a mod's own screen**: nothing draws it. Create's settings, opened from the main menu, stand on
+  it ([`ConfigScreen.java`](https://github.com/Creators-of-Create/Ponder/blob/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/catnip/config/ui/ConfigScreen.java)); the port's stand on a plain
+  dark ground. To ask for: a call that draws it, as `screen_transparent_background` has the blur.
+  sunrise-org/sunrise#8670.
+- **An item or block model in one colour in the GUI**: `item_tinted` multiplies the item's own colours, and `GuiCanvas` draws
+  no model otherwise. The settings' screen has cogwheels as shadows behind it (`ConfigScreen.renderCog`), which the port draws
+  as gears of its own shapes. To ask for: a model or item drawn in a flat colour.
+  sunrise-org/sunrise#8671.
+- **Writing a config file**: `register_config` reads a file and tells of a change, and has no call to write one (the mod settings
+  have, for their own store). The settings' screen writes the files itself, beside and then renamed over, and the game finds the
+  change on its next look. It works; a call that writes the text and answers once it is in force would keep mods out of the
+  file system. sunrise-org/sunrise#5967.
+- **A mod screen that pauses the game**: `mod_screen_open` doesn't (its docs say so), where Java's `Screen.isPauseScreen` does. The
+  settings opened over the pause menu keep it paused, as a mod can stop the unpausing (`client_pause_change_pre`);
+  opened by `/create overlay` they don't pause. To ask for: a choice in the call. sunrise-org/sunrise#8672.
 
 More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.

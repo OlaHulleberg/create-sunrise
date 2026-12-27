@@ -5,6 +5,7 @@
 //! second one is clicked).
 
 use super::super::net;
+use super::super::pipelines::{Pose, Textured};
 use super::gauge::PANELS;
 use super::gauge_screen::{self, CHANNEL};
 use super::keeper::put_i32;
@@ -283,6 +284,8 @@ struct Client {
     /// Each panel's bulb (`bulb`: value, last tick's value) and the flashes seen.
     bulbs: HashMap<PanelPos, (f32, f32, i32)>,
     models: HashMap<&'static str, crate::platform::ModelRef>,
+    /// The lit bulbs: how bright, whether red, and the pose each is drawn in.
+    lit: HashMap<PanelPos, (f32, bool, Pose)>,
 }
 
 thread_local! {
@@ -672,6 +675,71 @@ fn draw_model_with(
     }
 }
 
+/// `renderBulb`'s second pass: each lit bulb once more, added to the frame (`RenderTypes.additive()`)
+/// in a grey that peaks as it lights up.
+pub(super) fn submit_custom_geometry(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+) {
+    if CLIENT.with_borrow(|c| c.lit.is_empty()) {
+        return;
+    }
+    let level = host.level(host.dimension());
+    let eye = event.view.camera_position();
+    let [white, red] = [MODELS[4], MODELS[5]].map(|m| crate::glue::models::get(host, m));
+    let (Some(white), Some(red)) = (white, red) else {
+        return;
+    };
+    let mut quads = Vec::new();
+    CLIENT.with_borrow_mut(|c| {
+        c.lit.retain(|(pos, _), (glow, is_red, pose)| {
+            let state = level.as_ref().and_then(|l| l.block_state(host, *pos));
+            if state.is_none_or(|s| oriented(host, s).is_none()) {
+                return false;
+            }
+            let away: f64 = (0..3)
+                .map(|i| (f64::from(pos[i]) + 0.5 - eye[i]).powi(2))
+                .sum();
+            if away < BULB_VIEW * BULB_VIEW {
+                let c = (200.0 * fx::bulb_shine(*glow)).max(0.0) as u32;
+                let color = 0xFF00_0000 | c << 16 | c << 8 | c;
+                let model = if *is_red { &red } else { &white };
+                crate::glue::models::quads(&swollen(pose, model), model, color, &mut quads);
+            }
+            true
+        });
+    });
+    if !quads.is_empty()
+        && let Some(p) = super::super::pipelines::resolve(host, Textured::PanelGlow)
+    {
+        let _ = event.draw.pipeline_quads(p, &quads);
+    }
+}
+
+/// `BlockEntityRenderer.getViewDistance`.
+const BULB_VIEW: f64 = 64.0;
+
+/// `pose` with `model` a hair larger about its own middle, so that a glow lies over what it is of.
+fn swollen(pose: &Pose, model: &crate::glue::models::Model) -> Pose {
+    let Some(e) = model.elements.first() else {
+        return *pose;
+    };
+    let middle = [0, 1, 2].map(|i| f64::from(e.from[i] + e.to[i]) / 32.0);
+    pose.translate(middle)
+        .scale([1.02; 3])
+        .translate(middle.map(|v| -v))
+}
+
+/// The pose a gauge's bulb is drawn in, in the world.
+fn bulb_pose(pos: [i32; 3], face: Face, facing: Dir, slot: [f64; 2]) -> Pose {
+    let middle = [0.5; 3];
+    Pose::at(pos.map(f64::from))
+        .rotate([0.0, 1.0, 0.0], fx::y_rot(face, facing), middle)
+        .rotate([1.0, 0.0, 0.0], fx::x_rot(face) + 90.0, middle)
+        .rotate([0.0, 1.0, 0.0], 180.0, middle)
+        .translate([slot[0] * 0.5, 0.0, slot[1] * 0.5])
+}
+
 /// The pose of a panel's own frame (`rotateCentered` by `yRot` about Y, `xRot + 90` about X,
 /// 180 about Y), as the model and renderer turn it.
 fn panel_frame(draw: &mut dyn BlockEntityDrawContext, face: Face, facing: Dir) {
@@ -980,6 +1048,18 @@ impl GaugeDraw {
                 draw_model(draw, host, if red { MODELS[5] } else { MODELS[4] });
                 draw.set_light(light);
                 draw.pop();
+                if !riding {
+                    let pose = bulb_pose(pos, face, facing, [f64::from(sx), f64::from(sy)]);
+                    CLIENT.with_borrow_mut(|c| {
+                        if g >= 0.125 {
+                            c.lit.insert(pp, (g, red, pose));
+                        } else {
+                            c.lit.remove(&pp);
+                        }
+                    });
+                }
+            } else if !riding {
+                CLIENT.with_borrow_mut(|c| c.lit.remove(&pp));
             }
             // Where its paths led is the world's, not its structure's.
             for input in p.inputs.iter().filter(|_| !riding) {
@@ -993,7 +1073,7 @@ impl GaugeDraw {
             }
         }
         if riding || !animated(pos, event.entity.nbt(), host) {
-            draw.keep();
+            event.keep();
         }
     }
 }

@@ -118,6 +118,6 @@ impl ClothDraw {
                 crate::glue::states::draw_block(&mut *event.draw, part, &[("facing", facing)]);
             }
         }
-        event.draw.keep();
+        event.keep();
     }
 }

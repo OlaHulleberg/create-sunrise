@@ -524,7 +524,12 @@ fn update_brass_connections(lv: &mut ServerLevel<'_>, roots: Vec<[i32; 3]>) {
         let d = &w.dims[dim];
         brass_info
             .iter()
-            .map(|(&p, &(axis, _))| (p, tunnel::chain_group(p, axis, &d.brass)))
+            .map(|(&p, &(axis, _))| {
+                (
+                    p,
+                    tunnel::chain_group(p, axis, |p| Some(d.brass.get(&p)?.connected())),
+                )
+            })
             .collect()
     })
     .unwrap_or_default();

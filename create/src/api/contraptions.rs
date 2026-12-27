@@ -465,7 +465,8 @@ pub type MovementFn = fn(&mut dyn ServerHost, &MovementContext, MovementEvent);
 /// structure's frame.
 pub type ActiveAreaFn = fn(&[(String, String)]) -> [f64; 3];
 pub type InteractionFn = fn(&mut dyn ServerHost, &MovingInteraction) -> bool;
-/// Whether the block with these state properties hangs from its neighbour in this direction.
+/// Whether the block with these state properties hangs from its neighbour in this direction, or
+/// pushes nothing there ([`register_unsupportive`]).
 pub type AttachmentFn = fn(&[(String, String)], Direction) -> bool;
 
 /// Block registrations accept namespaced addon ids only.
@@ -536,7 +537,8 @@ pub fn register_moving_interaction(
     Ok(())
 }
 
-/// Add faces to `BlockMovementChecks.isBlockAttachedTowards` during assembly.
+/// Add faces to `BlockMovementChecks.isBlockAttachedTowards` during assembly. Register on both sides:
+/// super glue's outline asks it on the client.
 pub fn register_attachment(
     _: &mut dyn Registrar,
     block: &str,
@@ -544,6 +546,22 @@ pub fn register_attachment(
 ) -> Result<(), RegisterError> {
     addon::register(block, |entry| entry.attached = Some(attached))?;
     Role::Attachment.registered(block);
+    Ok(())
+}
+
+/// Add faces to `BlockMovementChecks.isNotSupportive`: `unsupportive` says whether the block pushes
+/// nothing in this direction, as Create's drill doesn't push the block it faces. A block that
+/// [acts as](crate::api::blocks::acts_as) Create's drill, saw or storage interface is not Create's
+/// own to that rule and pushes what it faces unless this says otherwise.
+///
+/// Register on both sides: the outlines of super glue and of a chassis' range ask it on the client.
+pub fn register_unsupportive(
+    _: &mut dyn Registrar,
+    block: &str,
+    unsupportive: AttachmentFn,
+) -> Result<(), RegisterError> {
+    addon::register(block, |entry| entry.unsupportive = Some(unsupportive))?;
+    Role::Unsupportive.registered(block);
     Ok(())
 }
 

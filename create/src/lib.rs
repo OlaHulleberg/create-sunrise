@@ -307,6 +307,7 @@ impl Hooks for Create {
         glue::processing::air_source_removed(level, dim, pos, event.old, event.new);
         glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::poles::changed(level, dim, pos, event.new);
+        glue::trains::light_changed(level, dim, pos, event.old, event.new);
         world::with_world(|w| w.removed_anchor_written(dim, pos));
         if old == 0 && new == 0 {
             world::with_world(|w| {
@@ -501,6 +502,7 @@ impl Hooks for Create {
         // The level's time still moves once after the game paused.
         let level = (!host.is_paused()).then(|| host.level(host.dimension()));
         glue::kinetics::set_client_time(level.flatten().and_then(|l| l.game_time(&*host)));
+        glue::forget_gone(&*host);
         for s in SUBSYSTEMS {
             s.client_tick(host);
         }
@@ -1283,6 +1285,22 @@ impl Hooks for Create {
         glue::items::item_tooltip(host, event);
     }
 
+    fn client_pause_change_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::ClientPauseChangePreEvent,
+    ) -> Flow {
+        glue::settings_screen::pause_change(&*host, event)
+    }
+
+    fn screen_init_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenInitPostEvent<'_>,
+    ) {
+        glue::settings_screen::screen_init(host, event);
+    }
+
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
         glue::closing::drawn(event.screen.menu);
         for s in SUBSYSTEMS {
@@ -1376,6 +1394,7 @@ impl Hooks for Create {
         _event: &mut crate::platform::ClientSetupEvent,
     ) {
         glue::pipelines::bind_steam_jets(cx.render_assets());
+        glue::logistics::shadow::bind(cx.render_assets());
     }
 
     /// Refresh handles and models after a new resource generation is published.
@@ -1385,10 +1404,12 @@ impl Hooks for Create {
         _event: &mut crate::platform::ClientResourcesReloadedEvent,
     ) {
         glue::models::forget();
+        glue::contraptions::joined::forget();
         glue::stock::shop::resources_reloaded();
         glue::processing::client::resources_reloaded();
         glue::schematics::forget_models();
         glue::pipelines::bind_steam_jets(cx.render_assets());
+        glue::logistics::shadow::bind(cx.render_assets());
     }
 }
 

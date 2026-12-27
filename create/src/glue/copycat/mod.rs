@@ -29,7 +29,7 @@
 //! outside creative (`onWrenched`), and a sneaking wrench does so before it picks the copycat up.
 
 mod body;
-mod parts;
+pub(super) mod parts;
 mod sound;
 pub(crate) use parts::{helper_target, placed};
 

@@ -185,9 +185,9 @@ pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool
     })
 }
 
-/// `TransparentStraightPipeRenderer`: the stream in a glass pipe, each flow from the side it
-/// comes in by to the middle, or from the middle out, as far as it got (`renderFluidStream`, 3/16
-/// of a block from the pipe's middle). Two whole halves along the axis are drawn as one.
+/// `GlassPipeVisual`: the stream in a glass pipe, each flow from the side it comes in by to the
+/// middle, or from the middle out, as far as it got. Another mod's fluid, whose flowing sprite the
+/// API doesn't name, is a box of its still one, two whole halves along the axis drawn as one.
 pub(super) fn draw(event: &mut crate::glue::Submit<'_>) {
     let flows = shown(event.entity.nbt());
     if flows.is_empty() {
@@ -202,6 +202,22 @@ pub(super) fn draw(event: &mut crate::glue::Submit<'_>) {
     let mut done = 0u8;
     for (s, p) in &drawn {
         if done & s.side.bit() != 0 {
+            continue;
+        }
+        if let (Some(still), Some(flowing)) = (still_sprite(s.fluid), flowing_sprite(s.fluid)) {
+            // Its end shows while it still runs, and where nothing takes it on.
+            let on = drawn.iter().any(|(o, _)| o.side == s.side.opposite());
+            let ends = *p < 1.0 || if s.inbound { !on } else { s.open };
+            let tint = tint(s.fluid);
+            // As bright as in the tanks beside it.
+            event
+                .draw
+                .unlit(s.fluid.without_components() == Fluid::Lava);
+            for f in create_engine::pipe_stream::faces(s.side, s.inbound, *p, ends) {
+                let sprite = if f.still { still } else { flowing };
+                event.draw.quad(sprite, f.corners, f.uv, tint);
+            }
+            event.draw.unlit(false);
             continue;
         }
         let i = axis_index(s.side);
@@ -272,14 +288,19 @@ const IDLE_CHANCE: f64 = 1.0 / 1000.0;
 /// `PipeConnection.RIM_RADIUS`.
 const RIM_RADIUS: f64 = 1.0 / 4.0 + 1.0 / 64.0;
 
-/// `FluidFX.getFluidParticle`: `FluidStackParticle`, a crumb of the fluid's still sprite in
-/// 0.8 times its tint (`multiplyColor`).
-fn fluid_particle(keys: &Keys, fluid: Fluid) -> Option<ParticleOptions> {
-    let tint = match fluid {
+/// `IClientFluidTypeExtensions.getTintColor`, without its alpha.
+fn tint(fluid: Fluid) -> u32 {
+    match fluid {
         Fluid::Water => 0x3F_76E4,
         Fluid::Potion(p) => p.color(),
         _ => 0xFF_FFFF,
-    };
+    }
+}
+
+/// `FluidFX.getFluidParticle`: `FluidStackParticle`, a crumb of the fluid's still sprite in
+/// 0.8 times its tint (`multiplyColor`).
+fn fluid_particle(keys: &Keys, fluid: Fluid) -> Option<ParticleOptions> {
+    let tint = tint(fluid);
     let [r, g, b] = [16, 8, 0].map(|s| 0.8 * ((tint >> s) & 0xFF) as f32 / 255.0);
     let sprite = still_sprite(fluid)?;
     Some(ParticleOptions::item(keys.item, vec![sprite.into()]).with_color([r, g, b, 1.0]))
@@ -301,6 +322,20 @@ fn still_sprite(fluid: Fluid) -> Option<&'static str> {
         Fluid::Milk => "create:fluid/milk_still",
         Fluid::Tea => "create:fluid/tea_still",
         Fluid::Potion(_) => "create:fluid/potion_still",
+        Fluid::Other(_) => return None,
+    })
+}
+
+/// The fluid's flowing sprite (`getFlowingTexture`), likewise.
+fn flowing_sprite(fluid: Fluid) -> Option<&'static str> {
+    Some(match fluid.without_components() {
+        Fluid::Water => "block/water_flow",
+        Fluid::Lava => "block/lava_flow",
+        Fluid::Honey => "create:fluid/honey_flow",
+        Fluid::Chocolate => "create:fluid/chocolate_flow",
+        Fluid::Milk => "create:fluid/milk_flow",
+        Fluid::Tea => "create:fluid/tea_flow",
+        Fluid::Potion(_) => "create:fluid/potion_flow",
         Fluid::Other(_) => return None,
     })
 }

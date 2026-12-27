@@ -288,14 +288,13 @@ pub(super) fn animated(
     key.is_some_and(|k| ENDED.with_borrow(|e| e.get(&pos) != Some(&k)))
 }
 
-/// `Direction.toYRot`.
+/// `Direction.toYRot`; up and down answer 270 as well.
 fn y_rot(d: Dir) -> f32 {
     match d {
         Dir::South => 0.0,
         Dir::West => 90.0,
         Dir::North => 180.0,
-        Dir::East => 270.0,
-        _ => 0.0,
+        Dir::East | Dir::Up | Dir::Down => 270.0,
     }
 }
 

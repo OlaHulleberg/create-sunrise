@@ -362,6 +362,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
     /// The states with no collision shape; every other state is a full cube.
     pub(in crate::glue) hollow: HashSet<BlockState>,
+    /// The states that are full, occluding cubes.
+    pub(in crate::glue) solid: HashSet<BlockState>,
     /// The destroy speed of the states a test gave one (`getDestroySpeed`); every other state
     /// breaks as stone does.
     pub(in crate::glue) destroy_speeds: HashMap<BlockState, f32>,
@@ -567,6 +569,10 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
+    /// Permission levels; 0 for who isn't here.
+    pub(in crate::glue) levels: HashMap<u128, u8>,
+    /// Whose single-player world this is.
+    pub(in crate::glue) owner: Option<u128>,
     /// The blocks an adventure player's item can be placed on (`can_place_on`).
     pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
@@ -664,6 +670,7 @@ impl TestServer {
             writes: Vec::new(),
             destroyed: Vec::new(),
             hollow: HashSet::new(),
+            solid: HashSet::new(),
             destroy_speeds: HashMap::new(),
             cracks: HashMap::new(),
             push_reactions: HashMap::new(),
@@ -764,6 +771,8 @@ impl TestServer {
             signals: HashSet::new(),
             dim: 0,
             fakes: HashMap::new(),
+            levels: HashMap::new(),
+            owner: None,
             places_on: Vec::new(),
             sneaking: false,
             border: None,
@@ -1998,6 +2007,16 @@ impl ResourcesHost for TestServer {
             .cloned()
             .unwrap_or_default()
     }
+
+    /// No client resources: nothing is joined.
+    fn list_resources(
+        &self,
+        _: crate::platform::PackType,
+        _: &str,
+        _: &str,
+    ) -> Vec<crate::platform::Identifier> {
+        Vec::new()
+    }
 }
 
 /// The fake level's tags are the SDK fake's, with the blocks a test tagged.
@@ -2364,6 +2383,18 @@ impl EntityStanceBackend for TestServer {
 impl PlayerSessionBackend for TestServer {
     fn player_persistent_data(&self, _: PlayerRef) -> Option<&Compound> {
         Some(&self.player_data)
+    }
+
+    fn player_permission_level(&self, player: PlayerRef) -> Option<u8> {
+        Some(self.levels.get(&player.uuid()).copied().unwrap_or(0))
+    }
+
+    fn player_is_singleplayer_owner(&self, player: PlayerRef) -> bool {
+        self.owner == Some(player.uuid())
+    }
+
+    fn player_name(&self, _: PlayerRef) -> Option<&str> {
+        Some("Tester")
     }
 }
 
@@ -2876,8 +2907,8 @@ impl BlockStatesBackend for TestServer {
         Some(false)
     }
 
-    fn block_state_is_solid_render(&self, _: BlockState) -> Option<bool> {
-        Some(false)
+    fn block_state_is_solid_render(&self, state: BlockState) -> Option<bool> {
+        Some(self.solid.contains(&state))
     }
 
     /// Every state but air and the hollow ones conducts redstone.

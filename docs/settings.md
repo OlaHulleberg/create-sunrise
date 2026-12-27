@@ -16,7 +16,19 @@ be taken along. Each value has its default, its range and Create's comment in th
   large for a number, counts as Create's default. So does one that is missing: an empty or half-written file brings
   Create's values until it is whole again.
   Both, and names the port doesn't know, are named in the log (on a server, `logs/latest.log`). The file isn't rewritten.
-- There is no screen for the settings yet.
+
+## The settings' screen
+
+Create's own screen opens from the Create button in the main and the pause menu, from Create's page in the game's mod
+list, and with `/create overlay` for the place of the goggle overlay. It lists each setting with its comment, range,
+default, a reset button and a search, and says when changes aren't saved. It saves into the files above: only the lines
+of what was changed are written, the rest stays as its owner wrote it.
+
+- A player's own settings count at once. The server's can be changed in a world only: by the player who opened it, and on
+  a server by who has permission level 2. The server checks each change itself. Everyone else sees them locked.
+- `mainMenuConfigButtonRow`, `ingameMenuConfigButtonRow` and their `OffsetX` move the button, or take it away (row 0).
+- Create has a third part, "common", with one setting, `disableWorldGen`. The port keeps it with the server's.
+- `disableWorldGen` counts for chunks made from then on. What is there stays.
 
 ## What the port has no rule for
 
@@ -24,16 +36,12 @@ These settings of Create are not in the port's files, and are passed over in a f
 
 | Setting | Why |
 |---|---|
-| `bulkPressing`, `bulkCutting` | The port's press and saw take one item of a stack at a time |
 | `vaultCapacity` | A container's slots are fixed as its block is registered ([API_GAPS.md](../API_GAPS.md)) |
 | `poweredTrainTopSpeed`, `poweredTrainTurningTopSpeed`, `poweredTrainAcceleration` | The port's trains take no fuel |
-| `ignoreDeployerAttacks` | The port doesn't choose which mobs turn on a deployer |
+| `ignoreDeployerAttacks` | No mob turns on a deployer: the game takes no fake player as a target ([API_GAPS.md](../API_GAPS.md)) |
 | `stabiliseStableContraptions` | The port keeps a bearing upright only on what turns, and on carts |
 | `syncPlayerPickupHitboxWithContraptionHitbox` | A mixin of Create's into how players pick items up |
-| `disableWorldGen` | Not done yet: the ores come without Create's `config_filter` step, which a placement modifier of the port could be |
-| `filterItemRenderDistance` | A slot's item is drawn as far as its block's other parts |
 | `honey`, `chocolate` | The port's honey and chocolate have no fog |
-| `mainMenuConfigButtonRow` and `OffsetX`, `ingameMenuConfigButtonRow` and `OffsetX` | No button in the menus yet |
 | `showTrackGraphOnF3`, `showExtendedTrackGraphOnF3` | No debug drawing of the track graph |
 | `ignoreFabulousWarning`, `explainRenderErrors` | Warnings about drawing the port doesn't do |
 | `allowCastingBySpout`, `displayLogStrippingRecipes`, `syncRecipeViewerSearch`, `showTrainMapOverlay`, `trainMapColorTheme` | For other mods |
@@ -47,8 +55,7 @@ registers the files (`Registrar::register_config`) and keeps who goes by what:
 | Call | Answers |
 |---|---|
 | `config::rules()` | On the server: the rules of the open world |
-| `config::told()` | On the client: what its server said it goes by, in single player too |
-| `config::in_force()` | Either, where the code runs on both sides |
+| `config::told()` | On the client: what its server said it goes by, in single player too. Where a server runs the same code: that server's own |
 | `config::client()` | The player's own choices |
 
 A joining player is told all that differs from Create's defaults, and again after each change. Read a rule where it is

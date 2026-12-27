@@ -9,6 +9,193 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: settings picked from a list (branch `feat/api-setting-options`), in game on Dev `814d486`
+
+`create::api::settings::ScrollValueSpec::options` is Create's setting with named options and icons (`ScrollOptionBehaviour`). Played on
+main `e5537a3` with a throwaway addon (not committed): a block with three options that starts on the second, one with five under Create's
+own `RotationMode` clipboard key, one with a single option that only a wrench shows, and a kinetic part whose direction is picked. A
+mechanical bearing stood beside them.
+
+- **Single player.** The box shows the picked option's icon and the board the icon and name under the cursor, as the bearing's do.
+  Wheeling to either end stops there, letting go without moving changes nothing, and each change runs the callback once. The part turns its
+  shaft the other way at once.
+- **Clipboard.** The fifth option pasted onto the bearing gives its last mode, and that pasted back gives the third. A block with another key
+  isn't touched.
+- **Saved data that fits no option**: 99 shows the last option, a pick from there goes on from it; -7 and a text count as the first.
+- **Refused**: no options, an icon off the sheet, a range that isn't one value for each option.
+- **Saved and reopened**: the part had its pick.
+- **Dedicated server, one joined client.** Picks, icons, the part and the clipboard the same. All picks and the shaft's speed were there after a
+  restart.
+- **Unit tests** cover the refusals, the board and the icons. Six deliberate breaks each fail one.
+
+### Played again for the review, and with translated names (branch `fix/setting-options`)
+
+On the PR before its rebase onto `1a7c26b`, in survival with 20 health, creative only to build:
+
+- **Single player**: a real mouse from four sides, GUI scales 1 to 3, 1 to 255 options, a printed schematic (values kept, no callback), a
+  callback that panics (one error naming the mod, its box is gone, other settings work), saved and reopened.
+- **Dedicated server**: two clients at one block. Picks count in the order they are let go, and an open board that hasn't been moved
+  follows the other player's pick.
+- **With names and label that may be translation keys**: the same values in single player and on the server. In German, keys show translated
+  and plain text as given.
+
+Not played: GUI scale 4, the value of a block after it landed from a bearing, spawn protection, a published addon.
+
+## Looks: moving structures, pipes, belts, packages, heads (#921, #925, #1155, #1163), in game on Dev `814d486`
+
+Screenshots of main and this branch from the same places, day and night. S: survival, 20 health, no damage resistance,
+creative only to build. C: looked at in creative or spectator. SP: single player; SRV: a server with a joined client.
+
+| On a moving structure | main | This branch | Seen |
+| --- | --- | --- | --- |
+| Casings, glass, panes, windows, tanks, vaults, roofs, crafters; brass tunnels | each block shows its border | joined as they stand, two vaults that touch as two | S on a train and C on a bearing; tunnels C |
+| Mechanical crafters | no cog, arrow, belt, lid or items | all of them | C, SP and SRV |
+| Belt in andesite casing | brass | andesite | C, SP |
+| Placard; item hatch with a filter | drawn small, beside their place | as they stand | S, SP and SRV; hatch C, SP |
+| Blaze burner | no large smoke; faces its front on a clock's hands | smokes while it stands; looks at the player | S, SP and SRV |
+
+| Standing | main | This branch | Seen |
+| --- | --- | --- | --- |
+| Water and lava in glass pipes; coils of rope, hose and elevator pulleys | still | run | C, SP |
+| Basin and item drain filled by bucket | the level jumps | it rises | C, SP |
+| Curved track by a lamp, at night | one brightness | brighter by the lamp; one set or taken away by the middle of a 27-block curve shows within 1 s | S, SP and SRV |
+| Empty basin put where a full one stood | empty | empty at once | S, SP and SRV |
+| Sticker switched by redstone, looked at or not (6 times each); a drawn-in one put where an extended one stood (8 times) | as the block stands | as the block stands | S, SP and SRV |
+| Filter item on a brass funnel, a smart chute and a creative crate | not looked at | seen to 9.4 blocks, gone from 10.8 | S, SP and SRV |
+| Packages on chains; thrown by an ejector; on a saw | rigid; tiny; tiny | sway; full size; full size | S, SP and SRV (saw: C, ejector: S) |
+| Frogport letting a package go | no strings | strings; both packages arrive with their 5 ingots | S, SP and SRV |
+| Cart coupling on a slope | ends level | ends tilt with the carts; one of 4 couplings used | S, SP and SRV |
+| Sticker's head; button of contraption controls; belt of a crafter handing on | snaps; never moves; still | slides; presses in and comes back; runs | C; S; S, SP |
+| Items on belts; upright items on a drain; items in chutes and filter slots in the dark | no shadow; one direction; glow | shadow; face the camera; dark | C, SP |
+| Lit bulb of a factory gauge | flat | glows | S, SP and SRV |
+| Drill; packager and deployer up and down | extra half shaft; a quarter turn off | as in Create | C, SP |
+| Iron ingot with another model under a press | iron crumbs | crumbs of that model; 8 ingots make 8 sheets | S, SP and SRV |
+| Player heads the client hasn't loaded yet, on a server | default face on a table cloth | their own | C, SP and SRV |
+
+Vaults of 1 block, 9x3x3 (three of them, two touching) with counted items, 264 blocks in all, on a bearing, a cart and a
+train (S, SP and SRV; built and moved by commands, the cart picked up and set down by hand): items per structure 5, 567, 9 and 33
+while riding, after saving and reopening, after `kill -9` (once with the cart as an item), set down again, taken apart and
+reopened. Every block had its own stacks back, 13 of 13 checks on both sides. Worlds taken from 0.2.11 to this branch (9 of 9)
+and from this branch to 0.2.11 and back (10 of 10) kept them too. The chunk of a cart with these vaults grows from 22.1 to 29.1 KB before
+compression.
+
+With `bulkPressing` on a press takes 8 ingots at once, off one at a time; both make 8 sheets, on a depot and on the ground, with the
+crumbs of the item's own model (S, SP and SRV).
+
+CPU time a frame in ms (SP, least of four readings, three rounds in turn, machine fairly quiet):
+
+| | main | This branch |
+| --- | --- | --- |
+| 30 curves in view | 1.46, 1.29, 1.30 | 1.31, 1.37, 1.40 |
+| Cage with three 9x3x3 vaults, turning | 1.39, 1.43, 1.49 | 1.01, 1.03, 1.03 |
+| Cage of 900 joined blocks, turning | 1.16, 1.09, 1.10 | 0.76, 0.76, 0.76 |
+| Longest frame as the cage with vaults starts | 7.5, 8.0, 11.4 | 25.3, 25.0, 27.5 |
+| Longest frame as the cage of 900 starts | 5.4 to 6.2 | 7.3 to 8.1 |
+
+Standing they cost the same. Before that, with other programs running: 72 table cloths, half of them with heads, 0.72 and 1.09 in the first
+minute, while the skins may still come, then 0.72 and 0.74.
+
+`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass: 2,199 + 9 doctests in `create/`, 2,405 + 1 in the engine, 80 in
+`tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`. 24 pieces of it
+were taken out one at a time, and a test failed for each. Only seen in pictures, without a test of their own: placard,
+hatch, ejector, saw, packager, gauge bulb, dark chutes.
+
+The lamp, basin, stickers, filter items and pressing were played on the final code; the vaults and frame times before its last two changes, to
+stickers and to which light changes a curve follows. The other rows (trains, clock, doors, couplings, frogports, gauge, placards, heads,
+packages, belts) were seen before the vaults' and curves' cure and the merge with #1540, and not again.
+
+Not played: a spout's level (tests only), the crumbs of crushing wheels, the sound of a door shutting, vaults through a portal or
+printed from a schematic (by reading only). Left out and in `API_GAPS.md`: the rocking of a coupling on a cart that was hit, casings
+joining encased blocks, a kept drawing that follows its light by itself.
+
+## Addon API: faces that push nothing (branch `feat/api-unsupportive-faces`), in game on Dev `814d486`
+
+`create::api::contraptions::register_unsupportive` says which faces of an addon's block push nothing
+(`BlockMovementChecks.registerNotSupportiveCheck`), as the front of Create's drill. Played on main `b70d4a2` with a throwaway addon (not
+committed): three blocks acting as Create's drill, one that registers its front, one that registers nothing and one whose check
+panics, and a plain block that registers every face. Each structure was started in the world, then the blocks left standing were read.
+
+- **Slime and honey** on a mechanical bearing leave the registered drill where its front faces them, and take it turned the other way.
+  The drill that registers nothing is taken either way, as upstream's subclass is. The one that panics too, with one line in the log
+  that names its mod.
+- **Linear and radial chassis** take the registered drill and the block with no pushing face, and not the stone behind; without the
+  registration they take both.
+- **Sticker** facing the drill's front: left with the registration, taken without. **Piston**: the stone ahead stays, as with Create's drill.
+- **Super glue** between a stone and the drill's front: "Selected blocks must be connected", as with Create's drill; it goes on without the
+  registration, or with the drill turned round.
+- **What the search did unlike Create**, fixed here: slime took Create's own drill, sails and carpets by faces that push nothing or though
+  brittle, and a chassis took a wool carpet, which only a piston does.
+- **Dedicated server, one joined client**: slime, drill at a sticker, both chassis, pistons and glue the same. Restarted with a structure turning, it had
+  its blocks and put them down again.
+- **Unit tests** cover the faces, the panic, what is brittle and the carpet's exception. Nine deliberate breaks each fail one.
+
+Played in review, single player and a dedicated server, the player in survival: 119 blocks beside, on or under slime and honey on a
+bearing, addon drills, saws and storage interfaces among them, each as Create's rules say; and one structure held by slime out and
+back on a bearing, piston, rope pulley, gantry, elevator, minecart and train. A chassis also leaves a sliding door in its line now,
+as Create's does: doors are in `create:brittle`.
+
+## Addon API: schedule conditions that read a train's cargo (branch `feat/api-condition-carriages-2`), in game on Dev `814d486`
+
+`ConditionContext::blocks`, `items` and `fluids` read what the train's carriages carry, for a condition such as "wait until the
+batteries are charged". Played on main `a40f370` with a throwaway addon (not committed): a block that charges as it rides
+(`set_block_data`), a block whose items its mod keeps (`register_mounted_items`, which asks `create::api::trains` for them), and a
+condition that waits for the energy and logs all it reads. A train of two carriages with a villager as its conductor.
+
+- **Single player.** Each tick's energy is read from both carriages (2 more a tick). A chest's 9 coal, a vault's 40 iron, the mod's own 100
+  diamonds and a tank's 2,000 mB are counted, a dispenser's arrows aren't. `create::api::trains` answers the mod's items, and `None` to the
+  condition itself. The train left Beta in the tick the energy reached the 1,500 it waited for, and Alpha at once.
+- **Saved and reopened** in the middle of the wait: it went on from the energy and the ticks it had.
+- **Cost.** One look at the items and fluids took about 30 µs.
+- **Dedicated server, one joined client.** The same reads; a tank left empty isn't listed. Restarted 40 ticks into the wait, the server went on
+  at the next tick with the energy that belongs to it (464 at tick 60), with nobody joined, and the train left at 1,500.
+- **Unit tests** cover another train's cargo, a block with no block entity and one it doesn't carry. Five deliberate breaks each fail one.
+
+Played in review, single player and a dedicated server, with an addon of its own: a train that goes through a portal and waits in the
+Nether, with nobody near too, reads the same cargo; Create's own item condition and the addon's count alike while a portable
+interface loads the train; a condition that panics pauses its train and a schedule of Create's runs after it; a mounted items handler
+that takes a station away while it is asked does no harm. With two clients joined on the server.
+
+## A moving seat puts its rider off at a solid block (branch `feat/api-seat-passengers-2`), in game on Dev `814d486`
+
+`SeatMovementBehaviour.visitNewPosition`: a seat that moves into a block that occludes, or into a lower slab, puts its rider off on
+top of it. Until now riders went through. Played on main `ecd02cc9` with a throwaway addon (not committed): a block registered
+with `register_seat`, and one that is only in `#create:seats` and so, as in Create, never puts anyone off. Beside them a white seat.
+Villagers were seated with `/create passenger`.
+
+- **Single player, mechanical bearing** at 16 rpm, a ring of blocks in the seats' way. Off at stone, lower and upper slabs, stairs, a
+  fence gate, a carpet, a chest, farmland, snow layers and an andesite casing; still riding at glass, leaves and grass. The rider of
+  the seat known by its tag alone rode through all of them. A player was put off the same way, and a villager who sat down before
+  the bearing was assembled got off at the first stone.
+- **Contraption controls** turned off for the white seat: its rider stays, the other seat's gets off. For everything: all stay. For
+  stone: no difference.
+- **A minecart contraption and a train** with a villager as its conductor: off at the stone and on its top, or on through glass (cart). The train, its
+  conductor gone, stops before its station.
+- **Saved and reopened** with a player and villagers on the bearing and villagers on the train under way: they ride on, and get off at stone set
+  down after that.
+- **Dedicated server, one joined client.** The bearing, the controls (the addon's seat turned off too), the cart and the train the same; client and
+  server agree on where the player lands. After a restart with the train's riders seated they ride on and get off at the stone.
+- **Unit tests** cover each kind of block, the controls, a seat that sets off in a solid block, a rider who sat down a tick before
+  the seat reached one, and a carriage partly through a portal, which puts nobody off. Five deliberate breaks each fail one.
+
+#1533 and #1534 went in after that and only the checks were run again on them.
+
+**In review**, in survival with 20 health, single player and a dedicated server; the bend, slope, portal and
+where mobs land in single player only, unloading and the last point on the server only:
+
+- **Nobody is put off on the way.** Four trips by piston, pulley and gantry, eight by an elevator with three floors, a minute on a
+  mechanical bearing, a minecart, a train through a tunnel as narrow as it, past platforms, round a bend and up a slope; four crossings of a
+  portal; unloaded and met again; saved and reopened. The clockwork bearing's seats left no block.
+- **Off** at the game's and Create's own blocks that occlude and fill no cube, which riders first went through: a lectern, a
+  composter, a heavy core, a copper chest, a seat, shaft, cogwheel, depot, basin,
+  millstone and pulse repeater. Still riding at a fluid tank, chute, sail and track, and through stone on a seat known by
+  its tag alone.
+- **Where they land.** Golem, ravager, horse, cat and a leashed cow stand on the block, under a ceiling too. In a stack they are put into the
+  next block and suffocate there, as in Create.
+- **Two clients on one train**: the one whose seat meets the stone is put on it, the other rides on to the station.
+- **Server killed** right after riders were put off a train: each is there once.
+
+A rider stays on at another mod's block that occludes and fills no cube (`API_GAPS.md`). Not played: a package.
+
 ## Addon API: drawing blocks on moving structures (branch `feat/api-moving-draw-2`), in game on Dev `814d486`
 
 `create::api::contraptions::render::register_movement_renderer` draws an addon's block while it moves
@@ -42,6 +229,66 @@ burner acting as Create's, and one whose renderer panics. All built and driven b
 - Two clients at a bearing, a minecart and a train are told the same.
 
 Not played: a client that has no camera yet, a block whose render shape is `INVISIBLE`.
+
+## The settings' screen, bulk pressing and cutting, filter items by distance, no ore (#896, #1529), in game on Dev `814d486`
+
+Single player, and a server with a joined client; main beside this branch where the table says so. The screen was looked at in
+single player at GUI scales 1 to 4 and auto, 1280x720 and 1920x1080, in a creative world.
+
+| Tried | Seen |
+|---|---|
+| Ways in: main menu, pause menu, the game's mod list, `/create overlay` | The screen; the pause menu's button at each row, on both sides and with offsets lies on no other |
+| Search, sections, tooltips with long texts, colours, choices, wrong numbers, reset, Tab, Enter, Ctrl+A, Ctrl+F, Backspace | As they should; a wrong number or colour turns red and is not taken |
+| Escape with changes not saved | Asks: Save, Don't Save, Cancel. Don't Save leaves the file alone |
+| Opened from the pause menu in single player | The game stays paused |
+| The overlay dragged, then `/create overlay reset` | Its offsets saved, then 20 and 0 |
+| Server: an op with 20 health in survival sets `maxBeltLength` 9, the file with a comment and a key of its owner's | Only that line of the file differs; the server's log names who changed what |
+| Server: the op has a change open, the console takes the op away | The lock turns red, Save is off; the file is the same |
+
+| Rule, put to | Main and this branch at Create's values | Changed, single player and server |
+|---|---|---|
+| `bulkPressing`: 64 iron on a depot, after 4 s | 4 pressed on both | 64, and 64 in the client's inventory |
+| 64 of a recipe with a chance of a half | - | 64 results, 29 and 31 of the chance |
+| 40 become half-made (stack size 1) | - | 9 on the depot, 31 beside it, five times |
+| Two stacks, 40 and 25, on the ground | 5 pressed on main, 4 or 5 here | 40 and 25 |
+| 64 and 32 on a belt | 3 or 4 of the 32 on both | 64 and 32 |
+| `bulkCutting`: 64 logs on a saw, after 8 s | 10 cut on both | 64 |
+| A half-made item on the ground under a press, `bulkPressing` off | Main leaves it; here it is pressed on, as in Create (`tryProcessInWorld`) | - |
+| `filterItemRenderDistance` | Main shows filter items at any distance | None past 10 blocks; at 40 again from 35 off; at 3 none from 6 |
+| `disableWorldGen` | 2,928, 2,764 and 3,023 zinc ores in three areas of 36 chunks, seed 77: the same on main and here | 0 in new chunks; the old keep theirs, also with the world opened again; 0 in a new world from its first chunk. The same on a server |
+
+- The distance was also looked at on a smart chute and a redstone link: shown at 9 blocks, not at 14. A deployer's held item and a table cloth's price
+  item still show at 14. Hatch, creative crate, smart pipe, basin, saw and tunnel ask the same function and weren't looked at.
+- 400 brass funnels with a filter in view, 4 s each, main and this branch in turn: main 3.2 to 4.6 ms of CPU a frame, here 4.7 to 6.3, and in one
+  run 5.2 to 11.2 (`API_GAPS.md`, kept draws). The machine was busy with other work.
+- `disableWorldGen` switched on in the screen: only its line in the file differs.
+- Creeper, zombie and piglin hit by punching deployers: none turns on the deployer (`API_GAPS.md`), so `ignoreDeployerAttacks` stays out.
+- On the server with `bulkCutting`: a hopper's 20 logs and a belt's 64 come out as 20 and 64 stripped ones. An arm wasn't played.
+- Items were put down by command.
+- The last game ran the final code but for two assertions in tests. The checks ran on the final one: `check`, fmt, clippy, 2,145 mod, 2,365 engine, 80
+  create-data and 173 fuzz tests.
+
+**In review**, in survival with 20 health, on a server with two clients: a guest sees the server's rules locked, an op's save shows on the
+other's open screen, two ops saving at once both land, a refused save puts the real value back in its field, and a file its owner made
+read-only isn't written, with the reason in chat. An arm feeds a bulk saw. With `bulkPressing` and `bulkCutting` on and off nothing
+was lost or doubled when the saw, press or depot was broken at work, the setting changed at work, the depots beside were full, or after a kill.
+
+Not played: a forged message (a test sends them); the screen with a gamepad.
+
+## No structure begins with a brittle block (#1248), in game on Dev `814d486`
+
+Main (`e5537a32`) beside the fix, each in single player and on a server with one joined client, the player in survival with 20 health.
+
+| Scene | Main | Fixed |
+|---|---|---|
+| Mechanical and clockwork bearing with only a torch, lever, rail, white carpet or oak door in front | All ten start and take the block | None starts, the block stays, nothing drops |
+| Windmill bearing with such a block in the middle of a ring of sails | All five start | None starts |
+| Stone in front with a torch or carpet on it, on all three; slime with a carpet on it | Rides and lands | The same |
+| Rope pulley and elevator coming down on a carpet or torch; a piston with a carpet ahead; a gantry, minecart and train with torches and carpets on them | - | As on main |
+| Outlines of super glue (stone to carpet, stone to stone) and of a chassis with a carpet in its line | - | As on main; the chassis' ends before the carpet |
+
+Not played: redstone wire and buttons, a restart, two clients. A rope pulley with a torch on the side of the stone it carries gave no
+clear reading on either build.
 
 ## Create's settings (#896), in game on Dev `814d486`
 

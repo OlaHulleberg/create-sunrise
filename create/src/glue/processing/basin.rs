@@ -3266,6 +3266,16 @@ mod addon_basin_tests {
                     s.put_slot(mill, 0, Some(wheat));
                     millstone_turn(&mut s.level(), mill);
                     assert_eq!(shown(&s), Some(Tag::String(WHEAT.into())));
+                    // Its whole stack where it has components.
+                    let mut dyed = s.stack(WHEAT, 4);
+                    let tint =
+                        Compound::from([("minecraft:dyed_color".into(), Tag::Int(0xFF_0000))]);
+                    dyed.set_components(tint).unwrap();
+                    let name = stack_names::key_of(&s, &dyed);
+                    assert!(name.contains('#'));
+                    s.put_slot(mill, 0, Some(dyed));
+                    millstone_turn(&mut s.level(), mill);
+                    assert_eq!(shown(&s), Some(Tag::String(name.as_str().into())));
                     s.put_slot(mill, 0, None);
                     millstone_turn(&mut s.level(), mill);
                     assert_eq!(shown(&s), None);

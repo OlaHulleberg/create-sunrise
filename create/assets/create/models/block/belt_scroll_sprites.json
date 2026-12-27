@@ -35,6 +35,9 @@
     "s32": "create:block/belt/black_scroll",
     "s33": "create:block/belt/black_diagonal_scroll",
     "s34": "create:block/belt/andesite_belt_casing",
+    "s35": "create:block/rope_pulley_coil_scroll",
+    "s36": "create:block/elevator_pulley_coil_scroll",
+    "s37": "create:block/hose_pulley_coil_scroll",
     "particle": "create:block/belt_scroll"
   },
   "elements": [
@@ -840,6 +843,75 @@
             16
           ],
           "texture": "#s34"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s35"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s36"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s37"
         }
       }
     }

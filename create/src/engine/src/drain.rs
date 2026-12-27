@@ -4,7 +4,7 @@
 //! the tank has no room) and goes on as what is left of it; at the far side the stack is handed
 //! on (`DirectBeltInputBehaviour`) or thrown off.
 
-use crate::kinetics::Dir;
+use crate::kinetics::{Axis, Dir};
 use crate::processing::Output;
 use crate::spout::FILLING_TIME;
 use crate::tank::{BUCKET, Fluid};
@@ -14,6 +14,22 @@ pub const CAPACITY: u32 = 1500;
 
 /// `itemMovementPerTick`.
 pub const SPEED: f32 = 1.0 / 8.0;
+
+/// How an upright stack on a drain turns about the vertical, in degrees, to face the camera
+/// (`ItemDrainRenderer`): `from_eye` is the stack less the camera, `angle` how far it has rolled on
+/// its way along `along`.
+pub fn facing_turn(from_eye: [f32; 3], along: Axis, angle: f32) -> f32 {
+    let [mut x, mut y, mut z] = from_eye;
+    if along != Axis::X {
+        let (s, c) = angle.to_radians().sin_cos();
+        (y, z) = (y * c - z * s, z * c + y * s);
+    }
+    if along != Axis::Z {
+        let (s, c) = (-angle).to_radians().sin_cos();
+        x = x * c - y * s;
+    }
+    z.atan2(-x).to_degrees() - 90.0
+}
 
 /// The stack on a drain (`heldItem`, a `TransportedItemStack`).
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +211,18 @@ pub fn moving(d: &Drain) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upright_stack_on_a_drain_faces_the_camera() {
+        // Unrolled, its front (+z turned by the angle) points at a camera on each side.
+        let near = |a: f32, b: f32| ((a - b).rem_euclid(360.0) - 180.0).abs() > 179.99;
+        assert!(near(facing_turn([0.0, 0.0, -2.0], Axis::X, 0.0), 180.0));
+        assert!(near(facing_turn([0.0, 0.0, 2.0], Axis::X, 0.0), 0.0));
+        assert!(near(facing_turn([2.0, 0.0, 0.0], Axis::Z, 0.0), 90.0));
+        // In the middle it is upside down, and its pose mirrors z or x with it.
+        assert!(near(facing_turn([0.0, 0.0, 2.0], Axis::Z, 180.0), 180.0));
+        assert!(near(facing_turn([2.0, 0.0, 0.0], Axis::X, 180.0), -90.0));
+    }
 
     #[test]
     fn the_stream_runs_while_the_cycle_counts_down_and_not_while_it_waits() {

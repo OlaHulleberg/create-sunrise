@@ -3,7 +3,7 @@
 //! and the game time its cycle started (`SPOUT_START`).
 
 use super::super::states;
-use super::client::fluid_box;
+use super::client::{fluid_box, only_tank, segments, segments_move};
 use super::{SPOUT_START, TANK};
 use crate::platform::{BlockEntityDrawContext, Compound, Tag};
 use create_engine::spout::{FILLING_TIME, stream_radius};
@@ -32,27 +32,19 @@ pub(super) fn pouring(nbt: &Compound) -> Option<(i64, create_engine::tank::Fluid
     }
 }
 
-/// Whether a spout moves this frame (its cycle runs).
-pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
-    start(entity.nbt()).is_some()
+/// Whether a spout moves this frame: its cycle runs or its fluid rises or falls.
+pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
+    start(entity.nbt()).is_some() || segments_move(pos, only_tank(entity.nbt()).as_slice())
 }
 
-pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) {
-    let tank = match nbt.get(&TANK.into()) {
-        Some(Tag::IntArray(v)) => match v.as_slice() {
-            &[fluid, amount, capacity] if amount > 0 && capacity > 0 => {
-                let keys = super::fluid_keys(nbt, TANK);
-                Codes::fluid(&keys, fluid).map(|f| (f, amount, capacity))
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some((fluid, amount, capacity)) = tank {
-        let level = (amount as f32 / capacity as f32).clamp(0.175, 1.0);
+pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], nbt: &Compound) {
+    let tank = segments(pos, 1, only_tank(nbt).as_slice(), draw.animation_time())
+        .first()
+        .copied();
+    if let Some((fluid, level)) = tank {
         let (min, max) = (2.5 / 16.0, 2.5 / 16.0 + 11.0 / 16.0);
-        let top = min + 11.0 / 16.0 * level;
-        fluid_box(draw, fluid, amount as u32, [min, min, min], [max, top, max]);
+        let top = min + 11.0 / 16.0 * level.max(0.175);
+        fluid_box(draw, fluid, 1, [min, min, min], [max, top, max]);
     }
     // `processingTicks` and the frame's part of a tick.
     let pt = start(nbt).map(|s| {
@@ -65,13 +57,13 @@ pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) {
     } else {
         0.0
     };
-    if let (Some((fluid, amount, _)), Some(_)) = (tank, pt) {
+    if let (Some((fluid, _)), Some(_)) = (tank, pt) {
         let r = stream_radius(pt.unwrap_or(0.0));
         if r > 0.0 {
             fluid_box(
                 draw,
                 fluid,
-                amount as u32,
+                1,
                 [0.5 - r, -1.2, 0.5 - r],
                 [0.5 + r, 0.0, 0.5 + r],
             );
