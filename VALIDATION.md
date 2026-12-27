@@ -68,6 +68,10 @@ minute, while the skins may still come, then 0.72 and 0.74.
 were taken out one at a time, and a test failed for each. Only seen in pictures, without a test of their own: placard,
 hatch, ejector, saw, packager, gauge bulb, dark chutes.
 
+The lamp, basin, stickers, filter items and pressing were played on the final code; the vaults and frame times before its last two changes, to
+stickers and to which light changes a curve follows. The other rows (trains, clock, doors, couplings, frogports, gauge, placards, heads,
+packages, belts) were seen before the vaults' and curves' cure and the merge with #1540, and not again.
+
 Not played: a spout's level (tests only), the crumbs of crushing wheels, the sound of a door shutting, vaults through a portal or
 printed from a schematic (by reading only). Left out and in `API_GAPS.md`: the rocking of a coupling on a cart that was hit, casings
 joining encased blocks, a kept drawing that follows its light by itself.
