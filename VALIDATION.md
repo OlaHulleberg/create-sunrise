@@ -16,7 +16,7 @@ creative only to build. C: looked at in creative or spectator. SP: single player
 
 | On a moving structure | main | This branch | Seen |
 | --- | --- | --- | --- |
-| Casings, glass, panes, windows, tanks, vaults, roofs, crafters | each block shows its border | joined as they stand | S on a train and C on a bearing |
+| Casings, glass, panes, windows, tanks, vaults, roofs, crafters; brass tunnels | each block shows its border | joined as they stand, two vaults that touch as two | S on a train and C on a bearing; tunnels C |
 | Mechanical crafters | no cog, arrow, belt, lid or items | all of them | C, SP and SRV |
 | Belt in andesite casing | brass | andesite | C, SP |
 | Placard; item hatch with a filter | drawn small, beside their place | as they stand | S, SP and SRV; hatch C, SP |
@@ -26,7 +26,10 @@ creative only to build. C: looked at in creative or spectator. SP: single player
 | --- | --- | --- | --- |
 | Water and lava in glass pipes; coils of rope, hose and elevator pulleys | still | run | C, SP |
 | Basin and item drain filled by bucket | the level jumps | it rises | C, SP |
-| Curved track by a lamp, at night | one brightness | brighter by the lamp | S, SP |
+| Curved track by a lamp, at night | one brightness | brighter by the lamp; one set or taken away by the middle of a 27-block curve shows within 1 s | S, SP and SRV |
+| Empty basin put where a full one stood | empty | empty at once | S, SP and SRV |
+| Sticker switched by redstone, looked at or not (6 times each); a drawn-in one put where an extended one stood (8 times) | as the block stands | as the block stands | S, SP and SRV |
+| Filter item on a brass funnel, a smart chute and a creative crate | not looked at | seen to 9.4 blocks, gone from 10.8 | S, SP and SRV |
 | Packages on chains; thrown by an ejector; on a saw | rigid; tiny; tiny | sway; full size; full size | S, SP and SRV (saw: C, ejector: S) |
 | Frogport letting a package go | no strings | strings; both packages arrive with their 5 ingots | S, SP and SRV |
 | Cart coupling on a slope | ends level | ends tilt with the carts; one of 4 couplings used | S, SP and SRV |
@@ -37,22 +40,37 @@ creative only to build. C: looked at in creative or spectator. SP: single player
 | Iron ingot with another model under a press | iron crumbs | crumbs of that model; 8 ingots make 8 sheets | S, SP and SRV |
 | Player heads the client hasn't loaded yet, on a server | default face on a table cloth | their own | C, SP and SRV |
 
-CPU time a frame in ms, best of six readings, with other programs running, so rough: a turning cage of about 900 joined
-blocks 1.21 before and 0.86 now (standing 0.56 and 0.60); 8 belts with items 1.73 and 1.70; curves 0.71 and 0.70; 72
-table cloths, half of them with heads, 0.72 and 1.09 in the first minute, while the skins may still come, then 0.72 and 0.74.
+Vaults of 1 block, 9x3x3 (three of them, two touching) with counted items, 264 blocks in all, on a bearing, a cart and a
+train (S, SP and SRV; built and moved by commands, the cart picked up and set down by hand): items per structure 5, 567, 9 and 33
+while riding, after saving and reopening, after `kill -9` (once with the cart as an item), set down again, taken apart and
+reopened. Every block had its own stacks back, 13 of 13 checks on both sides. Worlds taken from 0.2.11 to this branch (9 of 9)
+and from this branch to 0.2.11 and back (10 of 10) kept them too. The chunk of a cart with these vaults grows from 22.1 to 29.1 KB before
+compression.
 
-`fmt`, `clippy -D warnings` and all tests pass: 2,175 + 9 doctests in `create/`, 2,381 + 1 in the engine, 80 in
-`tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`. The new tests were each seen to
-fail with their fix taken out. Only seen in pictures, without a test of their own: placard, hatch, curve light, ejector, saw,
-packager, deployer pole, controls button, gauge bulb, dark chutes.
+With `bulkPressing` on a press takes 8 ingots at once, off one at a time; both make 8 sheets, on a depot and on the ground, with the
+crumbs of the item's own model (S, SP and SRV).
 
-After the rebase on #1528 and #1531 to #1534 played again: doors (shut by #1532, their panels slide), clock, train, press,
-gauge, carts, frogport, ejector and placards in survival on both sides, the curve in survival in single player; crafters, belts
-and hatch in single player. The rest was played before it, the frame times too.
+CPU time a frame in ms (SP, least of four readings, three rounds in turn, machine fairly quiet):
 
-Not played: joined brass tunnels on a structure and a spout's level (tests only), the crumbs of a millstone, crushing wheels
-and a saw, the sound of a door shutting, a curve on a server, train levers let go. Left out and in `API_GAPS.md`: the rocking of a
-coupling on a cart that was hit, casings joining encased blocks.
+| | main | This branch |
+| --- | --- | --- |
+| 30 curves in view | 1.46, 1.29, 1.30 | 1.31, 1.37, 1.40 |
+| Cage with three 9x3x3 vaults, turning | 1.39, 1.43, 1.49 | 1.01, 1.03, 1.03 |
+| Cage of 900 joined blocks, turning | 1.16, 1.09, 1.10 | 0.76, 0.76, 0.76 |
+| Longest frame as the cage with vaults starts | 7.5, 8.0, 11.4 | 25.3, 25.0, 27.5 |
+| Longest frame as the cage of 900 starts | 5.4 to 6.2 | 7.3 to 8.1 |
+
+Standing they cost the same. Before that, with other programs running: 72 table cloths, half of them with heads, 0.72 and 1.09 in the first
+minute, while the skins may still come, then 0.72 and 0.74.
+
+`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass: 2,198 + 9 doctests in `create/`, 2,402 + 1 in the engine, 80 in
+`tools/create-data`, 173 + 1 in `tools/create-fuzz/rust`. 24 pieces of it
+were taken out one at a time, and a test failed for each. Only seen in pictures, without a test of their own: placard,
+hatch, ejector, saw, packager, gauge bulb, dark chutes.
+
+Not played: a spout's level (tests only), the crumbs of crushing wheels, the sound of a door shutting, vaults through a portal or
+printed from a schematic (by reading only). Left out and in `API_GAPS.md`: the rocking of a coupling on a cart that was hit, casings
+joining encased blocks, a kept drawing that follows its light by itself.
 
 ## Addon API: schedule conditions that read a train's cargo (branch `feat/api-condition-carriages-2`), in game on Dev `814d486`
 

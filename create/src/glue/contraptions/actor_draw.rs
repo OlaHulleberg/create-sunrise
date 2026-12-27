@@ -583,7 +583,7 @@ fn interface_timer(nbt: &Compound, game_time: i64) -> Option<(i32, i32, f32)> {
 // Placed actors
 
 /// Whether the placed block draws something that moves each frame: an interface while its timer
-/// runs.
+/// runs. A sticker's draw is kept by its own part, once its piston arrived.
 pub fn animated(
     block: Block,
     pos: [i32; 3],
@@ -595,13 +595,15 @@ pub fn animated(
             Some(Tag::Compound(c)) if matches!(c.get(&"Timer".into()), Some(Tag::Int(t)) if *t > 0)
         ),
         Block::ContraptionControls => PRESSED.with_borrow(|p| p.contains_key(&pos)),
+        Block::Sticker => true,
         _ => false,
     }
 }
 
 thread_local! {
-    /// Stickers' pistons (`StickerBlockEntity.piston`) by the position their draw is given.
-    static PISTONS: RefCell<HashMap<[i32; 3], LinearChase>> = RefCell::new(HashMap::new());
+    /// Stickers' pistons (`StickerBlockEntity.piston`) by the position their draw is given, and
+    /// since when they have been drawn.
+    static PISTONS: RefCell<HashMap<[i32; 3], (LinearChase, f64)>> = RefCell::new(HashMap::new());
     /// Contraption controls this client pressed (`ContraptionControlsBlockEntity.pressButton`), and
     /// since when they have been drawn so.
     static PRESSED: RefCell<HashMap<[i32; 3], Option<f64>>> = RefCell::new(HashMap::new());
@@ -626,6 +628,20 @@ pub(crate) fn placed_button(pos: [i32; 3], now: f64) -> f32 {
             return 0.0;
         }
         button
+    })
+}
+
+/// The piston of the sticker at `pos` at animation time `now`, and whether it may be kept so: it
+/// arrived, and was drawn for longer than the tick in which another block entity's coming may
+/// still be told (`forget_placed`).
+fn piston(pos: [i32; 3], extended: bool, now: f64) -> (f32, bool) {
+    let target = if extended { 1.0 } else { 0.0 };
+    PISTONS.with_borrow_mut(|p| {
+        let (chase, since) = p
+            .entry(pos)
+            .or_insert_with(|| (LinearChase::starting_at(target, 0.4), now));
+        let at = chase.at(target, now);
+        (at, !chase.moves(now) && now - *since >= 2.0)
     })
 }
 
@@ -696,13 +712,7 @@ impl PlacedActors {
             Block::Sticker => {
                 let text = host.block_state_string(event.state).unwrap_or_default();
                 let extended = states::split(&text).1.contains(&("extended", "true"));
-                let target = if extended { 1.0 } else { 0.0 };
-                let now = draw.animation_time();
-                let piston = PISTONS.with_borrow_mut(|p| {
-                    p.entry(event.pos)
-                        .or_insert_with(|| LinearChase::starting_at(target, 0.4))
-                        .at(target, now)
-                });
+                let (piston, rests) = piston(event.pos, extended, draw.animation_time());
                 let out = piston * piston * 4.0 / 16.0;
                 let vertical = match facing {
                     Dir::Up => -90.0,
@@ -715,6 +725,9 @@ impl PlacedActors {
                 draw.translate([0.0, out, 0.0]);
                 Drawing(draw).part("part_sticker_head", "up");
                 draw.pop();
+                if rests && event.riding.is_none() && crate::glue::nearby::known(event.pos) {
+                    event.keep();
+                }
             }
             // ContraptionControlsRenderer: the button and the indicator, its half turn while the
             // controls are off.
@@ -1694,6 +1707,21 @@ mod tests {
         assert_eq!(approach(0.0, 1.0, 0.25), 0.25);
         assert_eq!(approach(0.9, 1.0, 0.25), 1.0);
         assert_eq!(approach(1.0, 0.0, 0.5), 0.5);
+    }
+
+    /// `StickerBlockEntity.piston`: it moves in two and a half ticks and is not kept before it
+    /// arrived, nor in the frames before the game tells of a sticker put in another's place.
+    #[test]
+    fn a_sticker_s_piston_is_kept_only_once_it_arrived() {
+        let at = [4, 70, 4];
+        assert_eq!(piston(at, true, 10.0), (1.0, false));
+        assert_eq!(piston(at, true, 12.0), (1.0, true));
+        assert_eq!(piston(at, false, 100.0), (1.0, false));
+        assert_eq!(piston(at, false, 101.0), (0.6, false));
+        assert_eq!(piston(at, false, 103.0), (0.0, true));
+        assert_eq!(piston(at, true, 200.0), (0.0, false));
+        forget_placed(at);
+        assert_eq!(piston(at, true, 200.5), (1.0, false));
     }
 
     /// `ContraptionControlsBlockEntity`: the button eases back by an eighth of its way a tick.
