@@ -1097,7 +1097,7 @@ pub mod schedule {
         Ok(())
     }
 
-    pub(super) fn addon_id(id: &str) -> Result<(), RegisterError> {
+    fn addon_id(id: &str) -> Result<(), RegisterError> {
         if !crate::api::is_id(id) {
             return Err(RegisterError::InvalidId { id: id.to_owned() });
         }
@@ -1718,7 +1718,29 @@ pub mod fuel {
     use crate::platform::{FluidStack, ServerHost};
     use std::sync::RwLock;
 
-    pub use super::schedule::RegisterError;
+    /// Why [`register_fuel`] refused.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RegisterError {
+        /// Not a `namespace:path` resource location.
+        InvalidId { id: String },
+        /// In `create:` or `minecraft:`, which addons can't register fuels in.
+        ReservedNamespace { id: String },
+    }
+
+    impl std::fmt::Display for RegisterError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
+                Self::ReservedNamespace { id } => write!(
+                    f,
+                    "`{id}` is in a namespace another mod can't register train fuels in"
+                ),
+            }
+        }
+    }
+
+    impl std::error::Error for RegisterError {}
 
     /// A train that looks for fuel, and the tanks its carriages carry.
     pub struct FuelSearch<'a> {
@@ -1789,7 +1811,12 @@ pub mod fuel {
     /// callback keeps no count of its own. Ids in `create:` or `minecraft:` and malformed ids are
     /// refused.
     pub fn register_fuel(id: &str, callback: FuelFn) -> Result<(), RegisterError> {
-        super::schedule::addon_id(id)?;
+        if !crate::api::is_id(id) {
+            return Err(RegisterError::InvalidId { id: id.to_owned() });
+        }
+        if id.starts_with("create:") || id.starts_with("minecraft:") {
+            return Err(RegisterError::ReservedNamespace { id: id.to_owned() });
+        }
         let mut list = FUELS.write().unwrap_or_else(|e| e.into_inner());
         match list.iter_mut().find(|(existing, _)| existing == id) {
             Some(fuel) => fuel.1 = callback,

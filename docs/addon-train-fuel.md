@@ -26,7 +26,8 @@ register_fuel("mymod:liquid_fuel", burn)?;
 ```
 
 - **When it is asked:** on the server, in a tick a train may burn fuel, has none left and carries no item that burns. A train looks
-  for fuel on its way to a station and while its driver holds forward or back, not while it stands or coasts. The registered fuels
+  for fuel on its way to a station, also while it waits at a red signal or an actor holds it up, and while its driver holds
+  forward or back. It doesn't at a station or as it coasts. The registered fuels
   are asked in the order they were registered, until one gives some.
 - **What it gives:** the ticks its fuel lasts. The train is faster from that same tick on. The ticks count down only while the train
   burns, and are saved with it. How fast it runs is Create's setting, whatever the fuel, as `fuelTicks` has it in Java.

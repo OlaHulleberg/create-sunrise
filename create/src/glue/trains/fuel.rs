@@ -424,12 +424,10 @@ mod tests {
             || {
                 use crate::api::trains::fuel::{RegisterError, register_fuel};
                 use crate::glue::contraptions::mounted_fluids::fixture;
-                assert_eq!(
-                    register_fuel("create:lava", lava),
-                    Err(RegisterError::ReservedNamespace {
-                        id: "create:lava".into()
-                    })
-                );
+                let refused = register_fuel("create:lava", lava).unwrap_err();
+                let id = "create:lava".into();
+                assert_eq!(refused, RegisterError::ReservedNamespace { id });
+                assert!(refused.to_string().contains("train fuels"));
                 register_fuel("mymod:lava", lava).unwrap();
                 let (mut s, world) = fixture::server();
                 with_test_world(world, || {
@@ -511,10 +509,20 @@ mod tests {
                     assert_eq!((offers[0].ticks, held()), (200, 3_000));
                     burn(&mut s.level(), offers);
                     assert_eq!(held(), 3_000);
+                    // Clients are told of the tanks, and it is cargo that moved.
+                    with_world(|w| w.railway.trains[0].idle = 40);
+                    let sent = actors::dirty_serial(0, key);
                     s.server_tick(true, &[OVERWORLD]);
                     assert_eq!(held(), 2_000);
-                    let fuel = with_world(|w| w.railway.trains[0].train.fuel.left);
-                    assert_eq!(fuel, Some(200));
+                    assert!(actors::dirty_serial(0, key) > sent);
+                    with_world(|w| assert!(w.railway.trains[0].idle < 40));
+                    super::super::railway_loaded_for_test();
+                    assert_eq!(crate::api::trains::trains().unwrap()[0].fuel_ticks, 200);
+                    // Registered again, the one that panicked is asked again, and still first.
+                    register_fuel("mymod:panics", other).unwrap();
+                    assert_eq!(offer(&mut s.level()).len(), 0);
+                    with_world(|w| w.railway.trains[0].train.fuel.left = 0);
+                    assert_eq!(offer(&mut s.level())[0].ticks, 7);
                 });
             },
         );
@@ -602,6 +610,54 @@ mod tests {
                     // One without fuel leaves it to the other.
                     fill(keys[0], None);
                     assert_eq!(offered(&mut s, 0.5), keys[1]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addon_s_fuel_drains_the_carriage_in_front_first() {
+        isolated_assembly(
+            "glue::trains::fuel::tests::an_addon_s_fuel_drains_the_carriage_in_front_first",
+            || {
+                use crate::api::trains::fuel::register_fuel;
+                use crate::glue::contraptions::mounted_fluids::fixture;
+                fn front(search: &mut FuelSearch<'_>) -> Option<i32> {
+                    let car = search.carriages().next()?;
+                    let held = search.fluids(car, None).into_iter().next()?;
+                    let some = FluidStack {
+                        amount: 100,
+                        ..held
+                    };
+                    (search.drain(car, None, &some) == 100).then_some(50)
+                }
+                register_fuel("mymod:front", front).unwrap();
+                let (mut s, world) = fixture::server();
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let keys = [0, 1].map(|car| cargo::key(id, car));
+                    for key in keys {
+                        let carried = fixture::mixed_carried(1_000, 0);
+                        actors::storage_from_nbt(&s.level(), key, Some(&carried));
+                    }
+                    let mut taken = |speed| {
+                        with_world(|w| {
+                            let t = &mut w.railway.trains[0];
+                            t.cars.resize(2, Vec::new());
+                            t.train.speed = speed;
+                            t.train.manual = Some(Manual {
+                                throttle: 1.0,
+                                steer: 0,
+                                inverted: false,
+                            });
+                        });
+                        let offers = offer(&mut s.level());
+                        with_world(|w| w.railway.trains[0].train.fuel.look = Refuelled::Burnt);
+                        burn(&mut s.level(), offers);
+                        keys.map(|key| actors::carried_tanks(0, key)[0].mounted().tank.amount)
+                    };
+                    assert_eq!(taken(0.5), [900, 1_000]);
+                    assert_eq!(taken(-0.5), [900, 900]);
                 });
             },
         );
