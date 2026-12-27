@@ -79,6 +79,7 @@ pub enum Part {
     GantryShaft(Dir),
     MechanicalBearing(Dir),
     WindmillBearing(Dir),
+    CartAssembler,
     /// Half a double chest, and the way to the other (`ChestBlock.getConnectedDirection`).
     Chest(Dir),
     /// A bogey, by its axis.
@@ -155,6 +156,7 @@ fn brings(
             .collect(),
         Part::Chest(other) => vec![other],
         Part::Bogey(axis) => along(axis).collect(),
+        Part::CartAssembler => Vec::new(),
         Part::MechanicalBearing(facing) if steadies.holds(pos, facing) => Vec::new(),
         Part::MechanicalBearing(facing) | Part::WindmillBearing(facing) => vec![facing],
         Part::Piston {
@@ -824,6 +826,12 @@ pub(crate) fn search_loaded(
                 }
             }
             frontier.extend(under);
+        }
+        // "Cart assemblers attach themselves" to the block above.
+        let below = add(pos, Dir::Down.offset());
+        let assembler = |f: Found| f.part == Some(Part::CartAssembler);
+        if !visited.contains(&below) && !skip(below) && at(below).is_some_and(assembler) {
+            frontier.push_back(below);
         }
         for d in Dir::ALL {
             let next = add(pos, d.offset());

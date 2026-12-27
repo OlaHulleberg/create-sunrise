@@ -553,6 +553,18 @@ pub(super) fn take_apart(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -
     true
 }
 
+/// `WindmillBearingBlockEntity.disassembleForMovement`: the sails of the running windmill at `pos`
+/// go back, and it assembles at its next turn (`queuedReassembly`).
+/// Whether it came apart.
+pub(super) fn disassemble_for_movement(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    let facing = super::anchor_facing(lv, pos);
+    let apart = facing.is_some_and(|facing| take_apart(lv, pos, facing));
+    if apart {
+        with_world(|w| w.dims[lv.dim].request_assembly(Block::WindmillBearing, pos));
+    }
+    apart
+}
+
 /// `MechanicalBearingBlockEntity.remove` of a bearing that went while it turned.
 pub(super) fn land_removed(
     lv: &mut ServerLevel<'_>,
@@ -809,6 +821,11 @@ pub(super) fn show_windmill_changes(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// Where `blocks`, offsets from `origin`, are.
+pub(crate) fn cells_of(origin: [i32; 3], blocks: &[([i32; 3], u32)]) -> Vec<[i32; 3]> {
+    blocks.iter().map(|(o, _)| add(origin, *o)).collect()
+}
+
 /// `WindmillBearingBlockEntity.tick` with `assembleNextTick` set by a click, at the bearing's
 /// turn: its sails leave the world and turn at the speed they generate (`assemble`).
 pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
@@ -818,13 +835,17 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(facing) = facing_of(lv, pos, Block::WindmillBearing) else {
         return;
     };
-    let gathered = contraption::gather_windmill_loaded(
+    let gather = |lv: &ServerLevel<'_>| {
+        contraption::gather_windmill_loaded(
         &config::rules(),
         pos,
         facing,
         |p| super::reach(lv, p),
         |p| found(lv, p),
-    );
+        )
+    };
+    let cells = |(blocks, _): &contraption::Gathered| cells_of(pos, blocks);
+    let gathered = super::gather_with_windmills(lv, gather, cells);
     let (mut blocks, mut sails) = match gathered {
         Ok(g) => g,
         Err(r) => {
@@ -1097,14 +1118,18 @@ pub(super) fn bearing_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// it leaves the world and turns with it from angle 0 (`write`'s `Angle`).
 fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32, now: i64) {
     let dim = lv.dim;
-    let gathered = contraption::gather_bearing_loaded(
+    let gather = |lv: &ServerLevel<'_>| {
+        contraption::gather_bearing_loaded(
         &config::rules(),
         pos,
         facing,
         0,
         |p| super::reach(lv, p),
         |p| found(lv, p),
-    );
+        )
+    };
+    let cells = |(blocks, _): &contraption::Gathered| cells_of(pos, blocks);
+    let gathered = super::gather_with_windmills(lv, gather, cells);
     let (mut blocks, mut sails) = match gathered {
         Ok(g) => g,
         Err(r) => {
@@ -1557,14 +1582,17 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     let moving_dir = if v > 0.0 { sf } else { sf.opposite() };
     // `GantryCarriageBlockEntity.tryAssemble` forgets the last failure before it tries.
     set_exception(lv, c, None);
-    let gathered = contraption::gather_gantry_loaded(
+    let gather = |lv: &ServerLevel<'_>| {
+        contraption::gather_gantry_loaded(
         &config::rules(),
         c,
         cf,
         moving_dir,
         |p| super::reach(lv, p),
         |p| found(lv, p),
-    );
+        )
+    };
+    let gathered = super::gather_with_windmills(lv, gather, |blocks| cells_of(c, blocks));
     let mut blocks = match gathered {
         Ok(b) => b,
         Err(r) => {
@@ -2101,7 +2129,8 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         .collect();
     let mut exclude = pole_worlds;
     exclude.push(pos);
-    let gathered = piston::gather_piston_loaded(
+    let gather = |lv: &ServerLevel<'_>| {
+        piston::gather_piston_loaded(
         &config::rules(),
         c.anchor,
         facing,
@@ -2110,7 +2139,10 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         &exclude,
         |p| super::reach(lv, p),
         |p| found(lv, p),
-    );
+        )
+    };
+    let cells = |blocks: &Vec<([i32; 3], u32)>| cells_of(c.anchor, blocks);
+    let gathered = super::gather_with_windmills(lv, gather, cells);
     let structure = match gathered {
         Ok(s) => s,
         Err(r) => {

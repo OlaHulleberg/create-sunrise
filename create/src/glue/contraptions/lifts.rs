@@ -758,13 +758,21 @@ pub(super) fn clock_hands_set(lv: &mut ServerLevel<'_>, pos: [i32; 3], index: u8
 /// `ClockworkBearingBlockEntity.assemble`: the hour hand and the minute hand leave the world.
 fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) {
     let dim = lv.dim;
-    let mut hands = match create_engine::clock::gather_loaded(
+    let gather = |lv: &ServerLevel<'_>| {
+        create_engine::clock::gather_loaded(
         &config::rules(),
         pos,
         facing,
         |p| super::reach(lv, p),
         |p| found(lv, p),
-    ) {
+        )
+    };
+    let cells = |hands: &Option<create_engine::clock::Arms>| {
+        let hands = hands.iter();
+        let all = hands.flat_map(|h| h.hour.iter().chain(h.minute.iter().flat_map(|m| &m.1)));
+        all.map(|(o, _)| add(pos, *o)).collect()
+    };
+    let mut hands = match super::gather_with_windmills(lv, gather, cells) {
         Ok(Some(hands)) => hands,
         Ok(None) => {
             // `ClockworkBearingBlockEntity.assemble` cleared it after `assembleClockworkAt`
@@ -991,14 +999,23 @@ pub(super) fn pulley_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// What hangs at `anchor` under `offset` blocks of rope.
 fn gather_under(
-    lv: &ServerLevel<'_>,
+    lv: &mut ServerLevel<'_>,
     anchor: [i32; 3],
     offset: i32,
 ) -> Result<Vec<([i32; 3], u32)>, create_engine::contraption::Refused> {
-    let brittle = super::brittle_at(lv, anchor);
-    let reach = |p| super::reach(lv, p);
-    let rules = config::rules();
-    create_engine::pulley::gather_loaded(&rules, anchor, offset, brittle, reach, |p| found(lv, p))
+    let gather = |lv: &ServerLevel<'_>| {
+        create_engine::pulley::gather_loaded(
+            &config::rules(),
+            anchor,
+            offset,
+            super::brittle_at(lv, anchor),
+            |p| super::reach(lv, p),
+            |p| found(lv, p),
+        )
+    };
+    super::gather_with_windmills(lv, gather, |blocks| {
+        super::bearings::cells_of(anchor, blocks)
+    })
 }
 
 /// `PulleyBlockEntity.assemble`: the rope and magnet under the pulley set its offset; the

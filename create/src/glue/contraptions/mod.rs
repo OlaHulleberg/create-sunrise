@@ -155,7 +155,7 @@ use crate::platform::{
     LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
 use create_engine::Block;
-use create_engine::contraption::{Found, Part, Sticky};
+use create_engine::contraption::{Found, Part, Refused, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
 use create_engine::pos::saturating_add as add;
@@ -382,6 +382,12 @@ impl Subsystem for Contraptions {
         {
             out.insert(CONTACTS[0].1.into(), contact);
         }
+        // `WindmillBearingBlockEntity.write`'s `QueueAssembly`.
+        if b == Block::WindmillBearing
+            && with_world(|w| w.dims[dim].answer_assembly(b, pos)) == Some(true)
+        {
+            out.insert(ASSEMBLE.into(), crate::platform::Tag::Byte(1));
+        }
         let (option, range) = with_world(|w| {
             let d = &mut w.dims[dim];
             (d.scroll_options.remove(&pos), d.chassis_range.remove(&pos))
@@ -414,6 +420,9 @@ impl Subsystem for Contraptions {
         if b == Block::ElevatorContact && data.contains_key(&CONTACTS[0].1.into()) {
             lifts::contacts_load(lv, &super::entity_data::join(data, pos, "Pos", &CONTACTS));
             with_world(|w| w.dims[dim].lifts.contacts_changed.push(pos));
+        }
+        if data.contains_key(&ASSEMBLE.into()) {
+            with_world(|w| w.dims[dim].request_assembly(b, pos));
         }
         let int = |k: &str| match data.get(&k.into()) {
             Some(crate::platform::Tag::Int(v)) => Some(*v),
@@ -1985,6 +1994,36 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     })
 }
 
+/// What `gather` finds, with the sails of the windmills on it: each running one comes apart first
+/// (`Contraption.moveBlock`), and assembles again where it lands or, on a structure that didn't
+/// go, where it stands. `cells` are the blocks found.
+pub(crate) fn gather_with_windmills<T>(
+    lv: &mut ServerLevel<'_>,
+    gather: impl Fn(&ServerLevel<'_>) -> Result<T, Refused>,
+    cells: impl Fn(&T) -> Vec<[i32; 3]>,
+) -> Result<T, Refused> {
+    loop {
+        let found = gather(lv)?;
+        let running = with_world(|w| {
+            let turning = &w.dims[lv.dim].windmills;
+            let mut cells = cells(&found);
+            cells.retain(|p| {
+                let on_it = turning.get(p);
+                on_it.is_some_and(|m| m.kind == create_engine::world::BearingKind::Windmill)
+            });
+            cells
+        });
+        let running = running.unwrap_or_default();
+        let mut apart = false;
+        for pos in running {
+            apart |= bearings::disassemble_for_movement(lv, pos);
+        }
+        if !apart {
+            return Ok(found);
+        }
+    }
+}
+
 /// The name `BlockMovementChecks`' class rules read for the block of `state` named `name`.
 /// Another mod's harvester, plough or roller is an `AttachedActorBlock`, its whistle is a
 /// `WhistleBlock` and its rope pulley is a `RopePulleyBlock`, as upstream's subclasses are
@@ -2319,6 +2358,8 @@ mod hinge_tests;
 mod log_tests;
 #[cfg(test)]
 mod removed_tests;
+#[cfg(test)]
+mod stacked_tests;
 #[cfg(test)]
 mod working_tests;
 #[cfg(test)]

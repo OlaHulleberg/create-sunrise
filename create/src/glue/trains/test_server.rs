@@ -40,7 +40,7 @@ pub(in crate::glue) const WOOL: &str = "minecraft:red_wool";
 pub(in crate::glue) const SPAWNER: &str = "minecraft:spawner";
 pub(in crate::glue) const ASSEMBLER: &str = "create:cart_assembler";
 /// Assemblers on a regular rail: along x, along z, and along x pointing the other way.
-pub(super) const ASSEMBLER_EAST_WEST: &str =
+pub(in crate::glue) const ASSEMBLER_EAST_WEST: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=east_west]";
 pub(in crate::glue) const ASSEMBLER_NORTH_SOUTH: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=north_south]";

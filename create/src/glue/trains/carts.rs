@@ -32,7 +32,7 @@ use crate::glue::contraptions::actors::{
     Mounted as CarriedStorage, Stored, restore_storage, take_storage_at,
 };
 use crate::glue::contraptions::colliders;
-use crate::glue::contraptions::found;
+use crate::glue::contraptions::{bearings::cells_of, found, gather_with_windmills};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
@@ -1900,8 +1900,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         return;
     };
     let anchor_id = super::car_id(anchor);
-    let gathered = {
-        let lv_ref = &*lv;
+    let gather = |lv_ref: &ServerLevel<'_>| {
         cart::gather(&config::rules(), pos, anchor_id, |p| {
             // The contraptions' search (storage blocks ride), the state in this module's
             // numbering.
@@ -1910,14 +1909,6 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
                 &*lv_ref.host,
                 lv_ref.block_state(p)?,
             ));
-            // `Contraption.moveBlock`: "cart assemblers attach themselves" to the block above.
-            let below = [p[0], p[1] - 1, p[2]];
-            if lv_ref
-                .block_state(below)
-                .is_some_and(|s| assembler(super::car_id(s)).is_some())
-            {
-                f.glued |= Dir::Down.bit();
-            }
             if assembler(f.state).is_some() {
                 // `movementAllowed`: another assembler moves only as a second anchor; whether
                 // it holds a cart is tested below.
@@ -1926,7 +1917,10 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             Some(f)
         })
     };
-    let mut blocks = match gathered {
+    let cells = |blocks: &Option<cart::Blocks>| {
+        cells_of(pos, blocks.as_deref().unwrap_or_default())
+    };
+    let mut blocks = match gather_with_windmills(lv, gather, cells) {
         Ok(Some(blocks)) => blocks,
         Ok(None) => return,
         Err(r) => {

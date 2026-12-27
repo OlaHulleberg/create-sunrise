@@ -671,14 +671,18 @@ pub(crate) fn assemble(
 /// `MechanicalBearingBlockEntity.assemble` for the hinge at `pos` facing `facing`.
 fn gather(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> Result<(), AssemblyRefused> {
     let dim = lv.dim;
-    let gathered = contraption::gather_bearing_loaded(
+    let gather = |lv: &ServerLevel<'_>| {
+        contraption::gather_bearing_loaded(
         &crate::glue::config::rules(),
         pos,
         facing,
         0,
         |p| super::reach(lv, p),
         |p| super::found(lv, p),
-    );
+        )
+    };
+    let cells = |(blocks, _): &contraption::Gathered| bearings::cells_of(pos, blocks);
+    let gathered = super::gather_with_windmills(lv, gather, cells);
     let (mut blocks, sails) = match gathered {
         Ok(g) => g,
         Err(r) => {
