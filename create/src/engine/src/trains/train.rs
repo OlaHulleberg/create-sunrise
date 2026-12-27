@@ -391,15 +391,15 @@ impl Train {
         self.fuel.keyed || self.manual.is_some_and(|m| m.throttle != 0.0)
     }
 
-    /// It has left for its station and isn't there or at a signal yet, as `Navigation.tick` burns
-    /// fuel.
+    /// It has left for its station and isn't there yet, as `Navigation.tick` burns fuel: also where
+    /// it waits at a signal.
     fn under_way(&self) -> bool {
         let Some(nav) = self.nav.as_ref().filter(|_| self.at_station.is_none()) else {
             return false;
         };
         let stop = nav.signal.map(|d| d - SHORT_OF_SIGNAL);
-        stop.is_none_or(|s| s > 0.0)
-            && stop.unwrap_or(nav.distance) + 0.25 - self.speed.abs() >= 1.0 / 32.0
+        stop.is_some_and(|s| s <= 0.0)
+            || stop.unwrap_or(nav.distance) + 0.25 - self.speed.abs() >= 1.0 / 32.0
     }
 
     /// Whether its next tick may look for fuel, for the glue to say what it carries
@@ -803,6 +803,10 @@ impl Train {
             && s <= 0.0
         {
             nav.ticks_waiting += 1;
+            // `Navigation.tick` burns on at the signal, but not at a station before one.
+            if self.at_station.is_none() {
+                self.burn_fuel();
+            }
             self.speed = 0.0;
             self.nav = Some(nav);
             return Run::Still;
@@ -1025,6 +1029,7 @@ impl TrainOnTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::SignalType;
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::railway::Railway;
@@ -1339,6 +1344,7 @@ mod tests {
         let train = &r.trains[i].train;
         assert_eq!((train.fuel.left, train.fuel.look), (300, Refuelled::Burnt));
         assert_eq!(train.pace(), powered);
+        assert!(r.trains[i].motion(&r.net, 0, false, 0).powered);
         assert_eq!((powered.top, powered.turn), (2.0, 1.0));
         for left in (0..300).rev() {
             r.tick(&mut events);
@@ -1406,17 +1412,81 @@ mod tests {
             r.tick(&mut Vec::new());
             r.trains[i].train.fuel.left
         };
-        // Not where it waits for a signal, stands at a station, or has arrived.
+        // Also where it waits for a signal, but not at a station or where it has arrived.
         let nav = |t: &mut Train, f: &dyn Fn(&mut Nav)| f(t.nav.as_mut().unwrap());
-        assert_eq!(left(&mut r, &|t| nav(t, &|n| n.signal = Some(0.1))), 47);
-        assert_eq!(left(&mut r, &|t| nav(t, &|n| n.signal = Some(30.0))), 46);
-        assert_eq!(left(&mut r, &|t| nav(t, &|n| n.signal = None)), 45);
-        assert_eq!(left(&mut r, &|t| t.at_station = Some(at([9, 64, 1]))), 45);
+        assert_eq!(left(&mut r, &|t| nav(t, &|n| n.signal = Some(0.1))), 46);
+        assert_eq!(left(&mut r, &|t| nav(t, &|n| n.signal = Some(30.0))), 45);
+        assert_eq!(left(&mut r, &|t| nav(t, &|n| n.signal = None)), 44);
+        assert_eq!(left(&mut r, &|t| t.at_station = Some(at([9, 64, 1]))), 44);
         let away = |t: &mut Train| {
             t.at_station = None;
             nav(t, &|n| n.distance = -0.25);
         };
-        assert_eq!(left(&mut r, &away), 45);
+        assert_eq!(left(&mut r, &away), 44);
+    }
+
+    #[test]
+    fn with_fuel_a_train_has_the_powered_pace_by_hand_and_in_a_curve() {
+        for by_hand in [true, false] {
+            let mut r = l_shape();
+            r.add_station(at([11, 64, 40]));
+            r.ensure(std::iter::once((0, &l_curves())));
+            let i = assemble(&mut r, &[[-20, 64, 0]], [1.0, 0.0, 0.0]);
+            r.paces.powered.acceleration = 0.4;
+            let powered = r.paces.powered;
+            r.trains[i].train.fuel.left = 5000;
+            if by_hand {
+                r.trains[i].train.manual = Some(Manual {
+                    throttle: 1.0,
+                    steer: -1,
+                    inverted: false,
+                });
+            } else {
+                assert!(r.navigate(i, &[0]));
+            }
+            let (mut top, mut first, mut turning) = (0.0f64, None, None);
+            for _ in 0..45 {
+                r.tick(&mut Vec::new());
+                let t = &r.trains[i].train;
+                first = first.or(Some(t.speed));
+                top = top.max(t.speed);
+                if r.net.graph.edges[t.points[0].edge].turn.is_some() {
+                    turning = Some(t.speed);
+                }
+            }
+            let share = if by_hand { powered.manual } else { 1.0 };
+            assert_eq!(first, Some(powered.acceleration), "{by_hand}");
+            assert!((top - powered.top * share).abs() < 1e-9, "{by_hand} {top}");
+            assert_eq!(turning, Some(powered.turn), "{by_hand}");
+        }
+    }
+
+    #[test]
+    fn a_train_waiting_at_a_red_signal_burns_on_but_not_at_a_station_before_one() {
+        let mut r = straight(300);
+        r.add_signal(at([100, 64, 1]), SignalType::Entry, true);
+        r.add_station(at([98, 64, 1]));
+        r.add_station(at([280, 64, 1]));
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let i = assemble(&mut r, &[[12, 64, 0]], [1.0, 0.0, 0.0]);
+        let to = |r: &mut Railway, x| {
+            let s = r.station_index(at([x, 64, 1])).unwrap();
+            assert!(r.navigate(i, &[s]));
+        };
+        let mut events = Vec::new();
+        to(&mut r, 280);
+        r.trains[i].train.fuel.left = 5000;
+        for _ in 0..1000 {
+            r.tick(&mut events);
+        }
+        let was = r.trains[i].train.fuel.left;
+        assert!(r.trains[i].train.nav.as_ref().unwrap().ticks_waiting > 0);
+        r.tick(&mut events);
+        assert_eq!(r.trains[i].train.speed, 0.0);
+        assert_eq!(r.trains[i].train.fuel.left, was - 1);
+        r.trains[i].train.at_station = Some(at([98, 64, 1]));
+        r.tick(&mut events);
+        assert_eq!(r.trains[i].train.fuel.left, was - 1);
     }
 
     #[test]

@@ -30,7 +30,20 @@ two stations.
 - **Unit tests** cover the order of burning and speeding up, the last tick of fuel, braking, a train held by an actor, keys held with and
   without jump, depots, vaults, saving and what clients are told. Twelve deliberate breaks each fail one.
 
-Not played: a powered train through a curve or a portal, a train held by a drill, two drivers.
+### Played again for the review (branch `fix/fuel-at-signals`)
+
+A train waiting at a red signal on its way burns on, as in `Navigation.tick`; before, it burnt none. At a station before a red signal it
+still burns none. In survival with 20 health, or looking on as a spectator:
+
+- **Single player and a server with a joined client**: a powered train through a curve (20, 14 without fuel) and through a portal and back,
+  driving by hand, standing, walking and sitting on a train at 40 blocks/s, `kill -9` on the way (32 times, fuel and cargo together each time).
+- **Single player**: a signal turning red 260, 100, 30, 6 and 1.5 blocks ahead.
+- **Server**: held by a drill in obsidian, two drivers, fuel ending in a curve, a client that joins while a powered train runs.
+- **The signal's rule** itself in both: at three signals it burnt all but one of the ticks it waited, at the station none of 121.
+- **Cost**, 100 running trains with 24 full barrels each and no fuel: 5.2 ms a tick, 2.6 before trains burnt fuel. The machine was busy.
+
+Not played: a toolbox with fuel, a display board's times with fuel, a world from before this, fuel whose burn time is set on the stack (not seen,
+the mod API tells it by item).
 
 ## Addon API: settings picked from a list (branch `feat/api-setting-options`), in game on Dev `814d486`
 
