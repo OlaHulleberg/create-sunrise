@@ -209,16 +209,17 @@ fn rules(host: &dyn ClientHost) -> Rc<Rules> {
 }
 
 /// The rules by the block they are for; none whose sheet isn't `there`, which a resource pack can
-/// take away: its blocks stay as they are.
+/// take away: its blocks stay as they are. In the order of their names, however they were listed.
 fn gather(
     tables: Vec<(String, Value)>,
-    rules: Vec<(String, Value)>,
+    mut rules: Vec<(String, Value)>,
     there: impl Fn(&str) -> bool,
 ) -> Rules {
     let tables: HashMap<String, Rc<Table>> = tables
         .into_iter()
         .filter_map(|(name, v)| Some((name, Rc::new(table(&v)?))))
         .collect();
+    rules.sort_by(|a, b| a.0.cmp(&b.0));
     let mut all = Rules::new();
     for (name, v) in rules {
         let known = v
