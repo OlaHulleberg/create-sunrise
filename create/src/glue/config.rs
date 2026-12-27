@@ -109,13 +109,13 @@ impl Subsystem for Config {
         tell(host, &[player]);
     }
 
-    fn server_message(&self, _host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+    fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         if channel != CHANNEL {
             return false;
         }
         if let Ok(text) = std::str::from_utf8(data) {
             TOLD.with_borrow_mut(|t| *t = Arc::new(Server::read(text).0));
-            settings_screen::server_answered();
+            settings_screen::server_answered(&*host);
         }
         true
     }
@@ -220,21 +220,31 @@ fn write<S: Settings>(file: Option<&Path>, new: &S, changes: &[Change]) -> io::R
     let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
     let (text, old) = match std::fs::read(&file) {
         Ok(bytes) => {
+            // Renaming over it would pass by its owner's word that it isn't to be written.
+            let old = file.metadata()?.permissions();
+            if old.readonly() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let text = String::from_utf8(bytes).map_err(io::Error::other)?;
-            (new.write_into(&text, changes), Some(file.metadata()?))
+            (new.write_into(&text, changes), Some(old))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (new.file(), None),
         Err(e) => return Err(e),
     };
     let mut staged = file.clone().into_os_string();
     staged.push(".new");
-    let mut out = std::fs::File::create(&staged)?;
-    out.write_all(text.as_bytes())?;
-    if let Some(old) = old {
-        out.set_permissions(old.permissions())?;
-    }
-    out.sync_all()?;
-    std::fs::rename(staged, file)?;
+    let put = || {
+        let mut out = std::fs::File::create(&staged)?;
+        out.write_all(text.as_bytes())?;
+        if let Some(old) = old {
+            out.set_permissions(old)?;
+        }
+        out.sync_all()?;
+        std::fs::rename(&staged, &file)
+    };
+    put().inspect_err(|_| {
+        let _ = std::fs::remove_file(&staged);
+    })?;
     Ok(S::read(&text).0)
 }
 
@@ -399,11 +409,23 @@ mod tests {
                 ask(&mut s, PLAYER, "[kinetics]\nmaxBeltLength = 12\n");
                 assert_eq!(*rules(), now(12));
 
-                // A file that can't be written: the rules stay, and the player hears why.
+                // A file its owner made read-only stays as it is, and the player hears why.
+                let writable = std::fs::metadata(&path).unwrap().permissions();
+                let mut locked = writable.clone();
+                locked.set_readonly(true);
+                let before = text();
+                std::fs::set_permissions(&path, locked).unwrap();
+                ask(&mut s, PLAYER, longer);
+                assert_eq!((text(), &*rules()), (before, &now(12)));
+                assert_eq!(s.told.len(), 1);
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+                std::fs::set_permissions(&path, writable).unwrap();
+
+                // One that can't be written: the same.
                 std::fs::remove_dir_all(&dir).unwrap();
                 ask(&mut s, PLAYER, longer);
                 assert_eq!(*rules(), now(12));
-                assert_eq!(s.told.len(), 1);
+                assert_eq!(s.told.len(), 2);
             });
         });
     }

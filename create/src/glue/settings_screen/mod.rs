@@ -271,8 +271,18 @@ fn ours(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Option<Shown> {
 }
 
 /// The server said what its rules are, maybe an answer to changes asked for.
-pub(in crate::glue) fn server_answered() {
-    with(|s| s.screen.answered(Part::Server));
+pub(in crate::glue) fn server_answered(host: &dyn ClientHost) {
+    answered(host, Part::Server);
+}
+
+fn answered(host: &dyn ClientHost, part: Part) {
+    if with(|s| s.shown) == Some(Shown::Settings) {
+        refresh(host);
+    }
+    with(|s| {
+        s.screen.answered(part);
+        s.show_typed();
+    });
 }
 
 /// `page` is what the mod's screen shows once it is open.
@@ -348,10 +358,10 @@ fn carry_out(host: &mut dyn ClientHost) {
                     }
                     Part::Client => config::save_client(&changes),
                 };
-                if part == Part::Client {
-                    with(|s| s.screen.answered(part));
+                match part {
+                    Part::Server => refresh(&*host),
+                    Part::Client => answered(&*host, part),
                 }
-                refresh(&*host);
                 match saved {
                     Ok(()) if leave => close(host, true),
                     Ok(()) => {}

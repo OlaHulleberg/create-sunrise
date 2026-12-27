@@ -220,6 +220,7 @@ fn a_change_is_kept_until_it_is_saved_or_is_none() {
     // The server didn't take it.
     s.answered(Part::Server);
     assert_eq!(*s.value(belt), Datum::Int(20));
+    assert_eq!(s.number(belt), "20", "nor does the field say otherwise");
 }
 
 fn change(section: &str, name: &str, value: Datum) -> Change {

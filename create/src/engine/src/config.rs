@@ -585,7 +585,7 @@ table! {
                 "Offset the Create config button in the in-game menu by this many pixels on the X axis",
                 "The sign (-/+) of this value determines what side of the row the button appears on (left/right)",
             ];
-                        rotate_when_seated: bool = true, ANY, "rotateWhenSeated", [
+            rotate_when_seated: bool = true, ANY, "rotateWhenSeated", [
                 "Disable to prevent being rotated while seated on a Moving Contraption",
             ];
         }

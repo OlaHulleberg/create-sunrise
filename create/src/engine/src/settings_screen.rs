@@ -5,7 +5,7 @@
 use crate::config::toml::Datum;
 use crate::config::{Change, Client, Entry, Range, Server, Settings};
 
-/// A file of settings. Create's third, `common`, has one value, which the port has no rule for.
+/// A file of settings. Create's third, `common`, has one value (`disableWorldGen`), here the server's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Client,
@@ -226,6 +226,9 @@ impl Screen {
     /// The server answered: what it didn't take is as it was.
     pub fn answered(&mut self, part: Part) {
         self.sent[part as usize].clear();
+        if self.part() == Some(part) {
+            self.keep_typed();
+        }
     }
 
     /// The world is left: its server's changes go with it.

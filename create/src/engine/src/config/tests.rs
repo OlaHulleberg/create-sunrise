@@ -287,6 +287,14 @@ fn every_setting_is_written_into_the_file_it_is_read_from() {
         assert_eq!(written.lines().count(), file.lines().count());
         (server, file) = (new, written);
     }
+    // A client may ask for all of them at once.
+    let all = server
+        .entries()
+        .into_iter()
+        .map(|e| change(e.section, e.name, e.value));
+    let all: Vec<Change> = all.collect();
+    let asked = write_changes(&all);
+    assert_eq!(read_changes(asked.as_bytes()), Some(all), "{}", asked.len());
 }
 
 #[test]

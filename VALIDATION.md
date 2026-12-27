@@ -143,8 +143,12 @@ single player at GUI scales 1 to 4 and auto, 1280x720 and 1920x1080, in a creati
 - The last game ran the final code but for two assertions in tests. The checks ran on the final one: `check`, fmt, clippy, 2,145 mod, 2,365 engine, 80
   create-data and 173 fuzz tests.
 
-Not played: two clients hearing a change made in the screen (it is the same message as a changed
-file's, which two clients heard); a forged message (a test sends them); the screen with a gamepad.
+**In review**, in survival with 20 health, on a server with two clients: a guest sees the server's rules locked, an op's save shows on the
+other's open screen, two ops saving at once both land, a refused save puts the real value back in its field, and a file its owner made
+read-only isn't written, with the reason in chat. An arm feeds a bulk saw. With `bulkPressing` and `bulkCutting` on and off nothing
+was lost or doubled when the saw, press or depot was broken at work, the setting changed at work, the depots beside were full, or after a kill.
+
+Not played: a forged message (a test sends them); the screen with a gamepad.
 
 ## Create's settings (#896), in game on Dev `814d486`
 
