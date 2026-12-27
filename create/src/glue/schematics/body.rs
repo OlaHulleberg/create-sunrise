@@ -287,17 +287,18 @@ pub(super) fn preview_structure(
     file: &str,
 ) -> Option<Structure> {
     let instance = host.instance_dir();
+    let keep = |p: &PaletteState| super::shows_data(host, p);
     if let Some(owner) = owner
         && integrated_owner(host).as_deref() == Some(owner)
         && let Ok(target) = Uploaded::existing(owner, file)
-        && let Some(structure) = read_uploaded(&instance, target, |_| false, |_, _, _| {})
+        && let Some(structure) = read_uploaded(&instance, target, keep, |_, _, _| {})
     {
         return Some(structure);
     }
     read_structure(
         &folder(&instance, false).ok()?,
         existing_leaf(file).ok()?,
-        |_| false,
+        keep,
         |_, _, _| {},
     )
 }

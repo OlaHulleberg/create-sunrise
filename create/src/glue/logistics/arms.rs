@@ -2287,6 +2287,15 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
     Some((pos, e))
 }
 
+/// An arm that has done nothing yet, with the goggles its block entity data has.
+pub(super) fn resting(data: &Compound, ceiling: bool) -> arm::Arm {
+    let mut a = arm::Arm::new(ceiling);
+    if let Some(Tag::Compound(saved)) = data.get(&ARM_STATE.into()) {
+        a.goggles = matches!(saved.get(&"Goggles".into()), Some(Tag::Byte(1)));
+    }
+    a
+}
+
 /// What [`arm_to_tag`] wrote: the arm's position and the arm.
 pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     let text = |t: Option<&Tag>| match t {
@@ -2938,6 +2947,16 @@ pub(super) fn turn_placed_ejectors(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod ejector_save_tests {
     use super::*;
+
+    /// An arm of a schematic's ghost (`ArmBlockEntity.read`, before it ticks).
+    #[test]
+    fn a_ghost_s_arm_rests_and_keeps_its_goggles() {
+        let saved = Compound::from([("Goggles".into(), Tag::Byte(1))]);
+        let data = Compound::from([(ARM_STATE.into(), Tag::Compound(saved))]);
+        let a = resting(&data, true);
+        assert!(a.goggles && a.ceiling && a.held.is_none());
+        assert!(!resting(&Compound::new(), false).goggles);
+    }
 
     /// A carried ejector and a saved one read their distances and stack size through one bound.
     #[test]

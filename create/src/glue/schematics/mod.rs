@@ -44,6 +44,8 @@ mod renderer;
 mod saved_data;
 mod screens;
 mod settings;
+mod sheets;
+mod shots;
 pub(crate) use quill::leave;
 pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in};
 mod tools;
@@ -131,8 +133,14 @@ fn place_flags() -> BlockUpdateFlags {
     BlockUpdateFlags::CLIENTS | BlockUpdateFlags::KNOWN_SHAPE
 }
 
-/// What a cannon's clients are told of it: its aim, its missing item and the rest of its screen.
-type Shown = (Option<[i32; 3]>, Option<cn::Held>, Vec<i32>);
+/// What a cannon's clients are told of it: its aim, its missing item, the rest of its screen
+/// and its last shot.
+type Shown = (
+    Option<[i32; 3]>,
+    Option<cn::Held>,
+    Vec<i32>,
+    Option<([i32; 3], u64)>,
+);
 
 /// A level's cannons and when each wants its next tick.
 #[derive(Default)]
@@ -345,6 +353,7 @@ impl Subsystem for Schematics {
         deploy::tick(host);
         tools::tick(host);
         upload::client_tick(host);
+        shots::client_tick(host);
     }
 
     fn client_logging_out(&self) {
@@ -356,6 +365,7 @@ impl Subsystem for Schematics {
         deploy::reset();
         tools::reset();
         screens::reset();
+        shots::reset();
     }
 
     fn interaction_key(
@@ -481,6 +491,7 @@ impl Subsystem for Schematics {
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         tools::register(r);
+        shots::register(r);
         let cannon = r
             .block_entity_type("create:schematicannon")
             .blocks(&["create:schematicannon"])
@@ -666,7 +677,7 @@ impl Subsystem for Schematics {
     ) -> bool {
         if block == Block::Schematicannon {
             let (_, yaw) = decode_aim(&ints(event.entity.nbt().get(&AIM.into())));
-            draw_barrel(&mut *event.draw, cn::aim(event.pos, None, yaw));
+            draw_barrel(&mut *event.draw, cn::aim(event.pos, None, yaw), 0.0);
         }
         false
     }
@@ -1849,6 +1860,12 @@ fn keeps_data(host: &dyn Host, p: &PaletteState) -> bool {
             .is_some_and(|state| safe_nbt(host, state))
 }
 
+/// The states whose block entity data a ghost shows ([`saved_data::shown`]), on a client.
+fn shows_data(host: &dyn Host, p: &PaletteState) -> bool {
+    host.block_state_id(p.name())
+        .is_some_and(|state| crate::glue::client_state(host, state).is_some())
+}
+
 /// Gathers into `cells` what a file read hands on ([`body::decode_structure_with`]): the block
 /// entity data of the addons' blocks whose callbacks read it to price them, as the file has it and
 /// only for the load, as a small file may hold 32 MiB.
@@ -2399,6 +2416,7 @@ fn send_shown(lv: &mut ServerLevel<'_>, c: &Cannon) {
     data.insert(AIM.into(), Tag::IntArray(aim));
     data.insert(MISSING.into(), missing);
     data.insert(SCREEN.into(), Tag::IntArray(screens::cannon_data(c)));
+    data.insert(shots::FLIGHTS.into(), shots::flights(&*lv.host, c));
     OWN_WRITE.set(true);
     let _ = be.replace_data(&mut *lv.host, data);
     OWN_WRITE.set(false);
@@ -2589,7 +2607,12 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             continue;
         }
         let next = c.next_wake(now);
-        let shown = (c.target(), c.missing.clone(), screens::cannon_data(&c));
+        let shown = (
+            c.target(),
+            c.missing.clone(),
+            screens::cannon_data(&c),
+            shots::last_fired(&c),
+        );
         let changed = with(dim, |d| {
             if let Some(t) = next {
                 d.wake(pos, t);
@@ -2609,8 +2632,12 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// The barrel of a cannon turned to `yaw` and `pitch`.
-fn draw_barrel(draw: &mut dyn crate::platform::BlockEntityDrawContext, (yaw, pitch): (f32, f32)) {
+/// The barrel of a cannon turned to `yaw` and `pitch`, pushed back by `recoil` hundredths.
+fn draw_barrel(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    (yaw, pitch): (f32, f32),
+    recoil: f32,
+) {
     let Some(&(connector, pipe)) = BARREL.get() else {
         return;
     };
@@ -2620,6 +2647,7 @@ fn draw_barrel(draw: &mut dyn crate::platform::BlockEntityDrawContext, (yaw, pit
     draw.rotate_about([0.0, 1.0, 0.0], turn, [0.5, 0.0, 0.5]);
     crate::glue::states::draw_block(&mut *draw, connector, &up);
     draw.rotate_about([0.0, 0.0, 1.0], pitch, [0.5, 15.0 / 16.0, 0.5]);
+    draw.translate([0.0, -recoil / 100.0, 0.0]);
     crate::glue::states::draw_block(&mut *draw, pipe, &up);
     draw.pop();
 }
@@ -2653,13 +2681,13 @@ impl BlockEntityPart for SchematicEntity {
         crate::glue::told::update_tag(
             event.pos,
             event.entity.nbt(),
-            [AIM, MISSING, SCREEN].into_iter(),
+            [AIM, MISSING, SCREEN, shots::FLIGHTS].into_iter(),
         )
     }
 
     fn block_entity_submit(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let Some(event) = &mut crate::glue::Submit::of(event) else {
@@ -2669,8 +2697,40 @@ impl BlockEntityPart for SchematicEntity {
             return;
         }
         let (target, default_yaw) = decode_aim(&ints(event.entity.nbt().get(&AIM.into())));
-        draw_barrel(&mut *event.draw, cn::aim(event.pos, target, default_yaw));
-        event.draw.keep();
+        let (recoil, busy) = shots::draw(host, event);
+        let aim = cn::aim(event.pos, target, default_yaw);
+        draw_barrel(&mut *event.draw, aim, recoil);
+        if !busy {
+            event.draw.keep();
+        }
+    }
+
+    /// `shouldRenderOffScreen`: what it shoots is seen where the cannon isn't.
+    fn block_entity_render_bounding_box(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntityRenderBoundingBoxEvent<'_>,
+    ) {
+        if event.entity.nbt().contains_key(&shots::FLIGHTS.into()) {
+            *event.bounds = [
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::INFINITY,
+            ];
+        }
+    }
+
+    fn block_entity_view_distance(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntityViewDistanceEvent<'_>,
+    ) {
+        if event.block == "create:schematicannon" {
+            event.distance = event.distance.max(shots::VIEW_DISTANCE);
+        }
     }
 
     /// `SchematicannonMenu.quickMoveStack` and `SchematicTableMenu`'s: from the player's
@@ -4340,7 +4400,7 @@ mod hardening_tests {
             for pos in [inside, outside] {
                 d.cannons.insert(pos, Cannon::new(pos, Options::default()));
                 d.wake(pos, 1);
-                d.sent.insert(pos, (None, None, vec![1, 2]));
+                d.sent.insert(pos, (None, None, vec![1, 2], None));
             }
         });
 
@@ -5765,8 +5825,39 @@ mod hardening_tests {
                         let told = crate::glue::told::update_tag(pos, data, [SCREEN].into_iter());
                         assert_eq!(told.unwrap().get(&SCREEN.into()), Some(&screen));
                     }
+                    // What it has in the air, a shaft for a belt.
+                    let state = s.state(CANNON);
+                    let shot = |state, belt_to, land_at| cn::Flying {
+                        target: [4, 64, 0],
+                        state,
+                        belt_to,
+                        casings: Vec::new(),
+                        stack: None,
+                        data: None,
+                        entity: None,
+                        total: 10,
+                        land_at,
+                    };
+                    c.flying = vec![
+                        shot(intern(state), None, 31),
+                        shot(intern(state), Some([6, 64, 0]), 41),
+                    ];
+                    assert_eq!(shots::last_fired(&c), Some(([4, 64, 0], 41)));
                     c.missing = None;
                     send_shown(&mut s.level(), &c);
+                    let data = &s.entity_data[&pos];
+                    let told =
+                        crate::glue::told::update_tag(pos, data, [shots::FLIGHTS].into_iter());
+                    let flight = |block: &str, lands| {
+                        Tag::compound([
+                            ("Way", Tag::IntArray(vec![4, 64, 0, 10])),
+                            ("Lands", Tag::Long(lands)),
+                            ("Block", Tag::String(block.into())),
+                        ])
+                    };
+                    let own = s.level().host.block_state_string(state).unwrap();
+                    let flights = Tag::List(vec![flight(&own, 31), flight("create:shaft", 41)]);
+                    assert_eq!(told.unwrap().get(&shots::FLIGHTS.into()), Some(&flights));
                     let none = Some(&Tag::String("".into()));
                     assert_eq!(s.entity_data[&pos].get(&MISSING.into()), none);
                 });
@@ -6190,6 +6281,44 @@ mod hardening_tests {
         assert_eq!(
             keys(true, Block::CopycatStep, &file),
             ["CopycatItem", "CopycatMaterial", "theirs"]
+        );
+    }
+
+    /// What a ghost is told of a Java file's bracket and copycat, turned with the schematic.
+    #[test]
+    fn a_ghost_shows_the_bracket_and_material_its_file_has() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const SHAFT: &str = "create:shaft[axis=y,waterlogged=false]";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_ghost_shows_the_bracket_and_material_its_file_has",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(SHAFT, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                crate::glue::world::with_test_world(world, || {
+                    let lv = s.level();
+                    let host: &dyn Host = &*lv.host;
+                    let mirrored = (Mirror::FrontBack, Rotation::None);
+                    let own = sch::Nbt::compound([
+                        ("Wooden", sch::Nbt::Byte(1)),
+                        ("AlongFirst", sch::Nbt::Byte(1)),
+                        ("Facing", sch::Nbt::Int(5)),
+                        ("Kind", sch::Nbt::Int(2)),
+                    ]);
+                    let file = sch::Nbt::compound([("BracketState", own)]);
+                    let told = saved_data::shown(host, lv.level, Block::Shaft, mirrored, file);
+                    let bracket =
+                        "create:wooden_bracket[axis_along_first=true,facing=west,type=shaft]";
+                    let bracket = Tag::String(bracket.into());
+                    assert_eq!(told.get(&"Bracket".into()), Some(&bracket));
+                    let bare = sch::Nbt::compound([]);
+                    let told =
+                        saved_data::shown(host, lv.level, Block::CopycatStep, mirrored, bare);
+                    assert_eq!(told.get(&"Material".into()), Some(&Tag::String("".into())));
+                });
+            },
         );
     }
 
