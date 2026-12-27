@@ -35,6 +35,7 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:models/armor/copper_diving_layer_1",
     "create:models/armor/netherite_diving_layer_1",
     "create:models/armor/netherite_diving_layer_2",
+    "create:models/armor/netherite_diving_arm",
 ];
 
 pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [

@@ -1558,6 +1558,7 @@ pub(super) fn screen_mouse_scrolled(
         let r = rects(x, y, w);
         if inside(r.promise, mouse) {
             let input = ScrollInput::new(-1, 31);
+            let shift = crate::glue::keys::shift(host);
             if let Some(next) = gadget_gui::scroll(host, input, c.clearing, event.scroll[1], shift)
             {
                 c.clearing = next;

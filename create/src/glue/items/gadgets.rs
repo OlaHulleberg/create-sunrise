@@ -1,0 +1,288 @@
+//! The potato cannon and the worldshaper in the hands (`create_engine::gadget`): a shot, told by
+//! the server (`ShootGadgetPacket`), kicks the shooter's own first-person arm and tool
+//! (`ShootableGadgetRenderHandler`), and a worldshaper's sends its beam to everyone near
+//! (`ZapperBeamPacket`). Whoever holds one aims it like a crossbow (`CustomArmPoseItem`).
+
+use crate::glue::net;
+use crate::glue::outline::argb;
+use crate::glue::owned::LevelLists as _;
+use crate::glue::pipelines;
+use crate::glue::processing::fx;
+use crate::platform::{
+    ArmPose, ClientHost, Flow, GetArmPoseEvent, Hand, HandDrawContext, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, ItemDisplayContext, ItemKey, ItemStack, MainHand,
+    ParticleKey, ParticleOptions, PipelineQuad, PlayerRef, Registrar, RenderHandEvent, ServerHost,
+    SubmitCustomGeometryEvent,
+};
+use create_engine::gadget::{Beam, Gadget, Held, Recoil, Step};
+use create_engine::track_preview::{Line, cuboid};
+use std::cell::RefCell;
+use std::sync::OnceLock;
+
+/// Server to client: a shot (`ShootGadgetPacket`).
+const SHOT: &str = "create:shoot_gadget";
+/// How far off a shot is still told (`ShootGadgetPacket.handle`).
+const TOLD_WITHIN: f64 = 100.0;
+const WHITE: u32 = 0xFF_FFFF;
+
+/// The two gadgets' items, in [`Gadget`]'s order.
+static ITEMS: OnceLock<[ItemKey; 2]> = OnceLock::new();
+static SPARKS: OnceLock<[ParticleKey; 2]> = OnceLock::new();
+
+thread_local! {
+    static RECOIL: RefCell<[Recoil; 2]> = RefCell::default();
+    static BEAMS: RefCell<Vec<Beam>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn register(r: &mut dyn Registrar) {
+    let _ =
+        ITEMS.set(["create:potato_cannon", "create:handheld_worldshaper"].map(|i| r.item_key(i)));
+    let _ = SPARKS.set(["minecraft:end_rod", "minecraft:firework"].map(|p| r.particle_key(p)));
+}
+
+fn gadget(stack: &ItemStack) -> Option<Gadget> {
+    let [cannon, shaper] = *ITEMS.get()?;
+    match stack.item() {
+        i if i == cannon => Some(Gadget::PotatoCannon),
+        i if i == shaper => Some(Gadget::Worldshaper),
+        _ => None,
+    }
+}
+
+/// `ShootableGadgetItemMethods.sendPackets`: the shot, to its shooter and, with a beam from its
+/// muzzle to what it hit, to the players near.
+pub(super) fn shot(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    hand: Hand,
+    beam: Option<[[f64; 3]; 2]>,
+) {
+    let message = |own: bool| {
+        let mut data = vec![u8::from(own), u8::from(hand == Hand::Off)];
+        for v in beam.iter().flatten().flatten() {
+            data.extend(v.to_le_bytes());
+        }
+        data
+    };
+    net::send_to_player(host, player, SHOT, &message(true));
+    let Some([from, _]) = beam else { return };
+    let level = player.level(&*host);
+    let mut near = level
+        .and_then(|l| l.online_players(&*host))
+        .unwrap_or_default();
+    near.retain(|p| {
+        let at = p.entity().position(&*host);
+        p.uuid() != player.uuid()
+            && at.is_some_and(|at| {
+                let d = [0, 1, 2].map(|i| at[i] - from[i]);
+                d.iter().map(|v| v * v).sum::<f64>().sqrt() <= TOLD_WITHIN
+            })
+    });
+    net::send_to_players(host, &near, SHOT, &message(false));
+}
+
+/// A shot as told: whether it is this player's own, its hand and its beam.
+type Shot = (bool, Hand, Option<[[f64; 3]; 2]>);
+
+fn decode(data: &[u8]) -> Option<Shot> {
+    let (&[own, off], rest) = data.split_first_chunk::<2>()?;
+    let hand = if off == 1 { Hand::Off } else { Hand::Main };
+    let beam = match rest {
+        [] => None,
+        ends => {
+            let (v, []) = ends.as_chunks::<8>() else {
+                return None;
+            };
+            let v: [f64; 6] = v
+                .iter()
+                .map(|b| f64::from_le_bytes(*b))
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()?;
+            v.iter()
+                .all(|v| v.is_finite())
+                .then_some([[v[0], v[1], v[2]], [v[3], v[4], v[5]]])
+                .map(Some)?
+        }
+    };
+    Some((own == 1, hand, beam))
+}
+
+/// `ShootGadgetPacket.handle`.
+pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+    if channel != SHOT {
+        return false;
+    }
+    let Some((own, hand, beam)) = decode(data) else {
+        return true;
+    };
+    if own {
+        let right = right_side(&*host, hand);
+        let kind = beam.map_or(Gadget::PotatoCannon, |_| Gadget::Worldshaper);
+        RECOIL.with_borrow_mut(|r| r[kind as usize].shoot(right));
+    }
+    if let Some([from, to]) = beam {
+        add_beam(host, from, to);
+    }
+    true
+}
+
+/// `ZapperRenderHandler.addBeam`: the beam, and sparks where it hits.
+fn add_beam(host: &mut dyn ClientHost, from: [f64; 3], to: [f64; 3]) {
+    BEAMS.with_borrow_mut(|b| b.push(Beam::new(from, to)));
+    let Some(&[rod, firework]) = SPARKS.get() else {
+        return;
+    };
+    let near = || std::array::from_fn::<f64, 3, _>(|_| (f64::from(fx::random()) - 0.5) * 0.2);
+    for _ in 0..10 {
+        host.add_particle(&ParticleOptions::simple(rod), to, near());
+        let off = near();
+        let at = [0, 1, 2].map(|i| to[i] + off[i]);
+        host.add_particle(&ParticleOptions::simple(firework), at, [0.0; 3]);
+    }
+}
+
+/// Whether the local player holds in its right hand what is in `hand`.
+fn right_side(host: &dyn ClientHost, hand: Hand) -> bool {
+    let left_handed = host
+        .local_player()
+        .is_some_and(|p| p.entity().main_arm(host) == Some(MainHand::Left));
+    (hand == Hand::Main) != left_handed
+}
+
+/// `ShootableGadgetRenderHandler.dontAnimateItem`: the use of `stack` was predicted.
+pub(super) fn used(host: &dyn ClientHost, stack: &ItemStack, hand: Hand) {
+    if let Some(g) = gadget(stack) {
+        let right = right_side(host, hand);
+        RECOIL.with_borrow_mut(|r| r[g as usize].hold_up(right));
+    }
+}
+
+/// How far the last shot has the moving part of a gadget turned, in the physical hand it is drawn
+/// in (`getAnimationProgress`).
+pub(super) fn progress(gadget: Gadget, right: bool, partial: f32) -> f32 {
+    RECOIL.with_borrow(|r| r[gadget as usize].progress(right, partial))
+}
+
+pub(super) fn tick() {
+    RECOIL.with_borrow_mut(|r| r.iter_mut().for_each(Recoil::tick));
+    BEAMS.with_borrow_mut(|b| b.retain_mut(Beam::tick));
+}
+
+pub(super) fn reset() {
+    RECOIL.take();
+    BEAMS.take();
+}
+
+/// The beams, as catnip's `LineOutline` draws them.
+pub(super) fn submit_custom_geometry(
+    host: &dyn ClientHost,
+    event: &mut SubmitCustomGeometryEvent<'_>,
+) {
+    let partial = event.view.partial_tick;
+    let quads: Vec<PipelineQuad> = BEAMS.with_borrow(|beams| {
+        let faces = beams.iter().flat_map(|b| {
+            let (from, to, width) = b.line(partial);
+            cuboid(&Line { from, to, width }, width)
+        });
+        faces
+            .map(|q| PipelineQuad::new(q, [[0.0; 2]; 4], argb(WHITE, 1.0)))
+            .collect()
+    });
+    if !quads.is_empty()
+        && let Some(pipeline) = pipelines::solid(host)
+    {
+        let _ = event.draw.pipeline_quads(pipeline, &quads);
+    }
+}
+
+/// `ShootableGadgetRenderHandler.onRenderPlayerHand`: the arm and the gadget, instead of the
+/// game's.
+pub(crate) fn render_hand(host: &dyn ClientHost, event: &mut RenderHandEvent<'_, '_>) -> Flow {
+    let Some((stack, gadget)) = event.render.stack.and_then(|s| Some((s, gadget(s)?))) else {
+        return Flow::Continue;
+    };
+    let render = &*event.render;
+    let right = right_side(host, render.hand);
+    let recoil = RECOIL.with_borrow(|r| r[gadget as usize]);
+    let held = Held {
+        right,
+        swing: render.swing,
+        lowered: recoil.lowered(right, render.equip),
+        recoil: recoil.at(right, render.partial),
+    };
+    let draw = &mut *event.draw;
+    let (arm, display) = if right {
+        (MainHand::Right, ItemDisplayContext::FirstPersonRightHand)
+    } else {
+        (MainHand::Left, ItemDisplayContext::FirstPersonLeftHand)
+    };
+    posed(draw, &held.arm(gadget), |draw| {
+        if crate::glue::worn::render_arm(host, !right, draw) == Flow::Continue {
+            draw.render_arm(arm);
+        }
+    });
+    posed(draw, &held.tool(gadget), |draw| {
+        draw.item(stack, display, None, 0);
+    });
+    Flow::Cancel
+}
+
+fn posed(
+    draw: &mut dyn HandDrawContext,
+    steps: &[Step],
+    then: impl FnOnce(&mut dyn HandDrawContext),
+) {
+    const AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    draw.push();
+    for step in steps {
+        match *step {
+            Step::Move(by) => draw.translate(by),
+            Step::Turn(axis, degrees) => draw.rotate_about(AXES[axis], degrees, [0.0; 3]),
+            Step::Scale(by) => draw.scale([by; 3]),
+        }
+    }
+    then(draw);
+    draw.pop();
+}
+
+/// `getArmPose` of both items: aimed like a crossbow, but for a swing.
+pub(crate) fn get_arm_pose(event: &GetArmPoseEvent<'_>) -> Option<ArmPose> {
+    (!event.humanoid.is_swinging && gadget(event.stack).is_some()).then_some(ArmPose::CrossbowHold)
+}
+
+/// `onEntitySwing` of both items: a left click doesn't swing them.
+pub(super) fn interaction_key(
+    host: &dyn ClientHost,
+    event: &mut InteractionKeyMappingTriggeredEvent,
+) {
+    if event.key == InteractionKey::Attack
+        && host
+            .local_player()
+            .and_then(|p| super::held(host, p, Hand::Main))
+            .is_some_and(|s| gadget(&s).is_some())
+    {
+        event.swing_hand = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shot_crosses_the_wire_with_its_beam() {
+        assert_eq!(decode(&[1, 0]), Some((true, Hand::Main, None)));
+        let mut data = vec![0, 1];
+        for v in [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0] {
+            data.extend(v.to_le_bytes());
+        }
+        let beam = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+        assert_eq!(decode(&data), Some((false, Hand::Off, Some(beam))));
+        assert_eq!(decode(&data[..20]), None);
+        assert_eq!(decode(&[1]), None);
+        let nan = data.len() - 8;
+        data[nan..].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert_eq!(decode(&data), None);
+    }
+}

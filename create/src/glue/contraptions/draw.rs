@@ -3875,6 +3875,7 @@ mod carried_draw_tests {
     crate::platform::__mod_api_impl_client_host_areas!(
         TestServer,
         except(
+            client_input,
             client_text,
             client_view,
             draw,

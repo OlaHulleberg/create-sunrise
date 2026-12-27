@@ -920,8 +920,7 @@ pub(super) fn screen_mouse_scrolled(
     }
     let up = event.scroll[1] > 0.0;
     let mouse = event.screen.mouse;
-    // GLFW's shift modifier.
-    let shift = event.modifiers & 1 != 0;
+    let shift = crate::glue::keys::shift(host);
     let stepped = OPEN.with_borrow_mut(|o| {
         o.as_mut()
             .and_then(|o| step(&mut o.settings, mouse, o.size, up, shift))

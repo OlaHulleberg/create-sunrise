@@ -1,6 +1,7 @@
 //! Wrenches on Create's blocks: its own use, and another mod's known by its tag alone.
 
 use crate::glue::deployer_clicks::{PLAYER, POS, clear, middle, place, run, wrench_on};
+use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::TestServer;
 use crate::platform::{GameMode, InteractionResult};
 use create_engine::kinetics::Dir;
@@ -107,6 +108,73 @@ fn a_wrench_known_by_its_tag_toggles_a_link() {
                 assert_eq!(result, InteractionResult::Success);
                 assert!(stands(s, to), "{to}");
             }
+        },
+    );
+}
+
+/// `RadialWrenchMenuSubmitPacket`, and what Create takes from it that a wheel doesn't offer.
+#[test]
+fn the_rotation_wheel_turns_only_what_it_offers() {
+    const OUT: &str = "create:mechanical_piston[axis_along_first=true,facing=up,state=extended]";
+    const DRY: &str = LYING;
+    const WRENCH: &str = "create:wrench";
+    /// In reach of the player, who stands at the origin.
+    const NEAR: [i32; 3] = [1, 1, 1];
+    let stands = |s: &mut TestServer, pos: [i32; 3], state: &str| {
+        let want = s.state(state);
+        s.level().block_state(pos) == Some(want)
+    };
+    let mut states = vec![
+        (DRY, 0),
+        (STANDING, 1),
+        ("create:shaft[axis=z,waterlogged=false]", 2),
+        ("create:shaft[axis=x,waterlogged=true]", 3),
+        ("create:shaft[axis=y,waterlogged=true]", 4),
+        ("create:shaft[axis=z,waterlogged=true]", 5),
+    ];
+    const PISTON: &str = "create:mechanical_piston[axis_along_first=true,facing=";
+    let pistons = ["up", "down", "north", "east", "south", "west"]
+        .map(|f| &*format!("{PISTON}{f},state=extended]").leak());
+    states.extend(pistons.into_iter().zip(0..));
+    run(
+        "glue::items::wrench_tests::the_rotation_wheel_turns_only_what_it_offers",
+        states.leak(),
+        &[WRENCH, "minecraft:stick"],
+        move |s| {
+            let ask = |s: &mut TestServer, held: &str, pos: [i32; 3], picked: &str| {
+                let stack = s.stack(held, 1);
+                s.act(PLAYER, Some(&stack));
+                let mut data: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+                data.extend(picked.bytes());
+                let player = crate::glue::player_of(&*s, PLAYER).unwrap();
+                let channel = super::wrench_wheel::CHANNEL;
+                assert!(super::Items.client_message(s, player, channel, &data));
+            };
+            place(s, NEAR, DRY);
+            let far = [NEAR[0], NEAR[1] + 20, NEAR[2]];
+            place(s, far, DRY);
+            for (held, pos, picked) in [
+                ("minecraft:stick", NEAR, "create:shaft axis y"),
+                (WRENCH, far, "create:shaft axis y"),
+                (WRENCH, NEAR, "create:cogwheel axis y"),
+                (WRENCH, NEAR, "create:shaft axis w"),
+                (WRENCH, NEAR, "create:shaft waterlogged true"),
+                (WRENCH, NEAR, "create:shaft axis"),
+            ] {
+                ask(s, held, pos, picked);
+                assert!(stands(s, pos, DRY), "{held} {pos:?} {picked}");
+            }
+            s.set_game_mode(PLAYER, GameMode::Adventure);
+            ask(s, WRENCH, NEAR, "create:shaft axis y");
+            assert!(stands(s, NEAR, DRY));
+            s.set_game_mode(PLAYER, GameMode::Survival);
+            ask(s, WRENCH, NEAR, "create:shaft axis y");
+            assert!(stands(s, NEAR, STANDING));
+
+            clear(s, NEAR);
+            place(s, NEAR, OUT);
+            ask(s, WRENCH, NEAR, "create:mechanical_piston facing north");
+            assert!(stands(s, NEAR, OUT));
         },
     );
 }

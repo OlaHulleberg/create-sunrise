@@ -575,6 +575,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
     pub(in crate::glue) sneaking: bool,
+    /// Its client holds shift, or whatever Create's modifiers are bound to.
+    pub(in crate::glue) shift: bool,
     /// The world border: its least and greatest x and z.
     pub(in crate::glue) border: Option<[f64; 4]>,
     /// What a ray meets in the level (`BlockGetter.clip`); None: unreadable.
@@ -772,6 +774,7 @@ impl TestServer {
             owner: None,
             places_on: Vec::new(),
             sneaking: false,
+            shift: false,
             border: None,
             clip: None,
             acted: Vec::new(),
@@ -1727,6 +1730,7 @@ crate::platform::__mod_api_impl_server_host_areas!(
 crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
     except(
+        client_input,
         entity_air_fluids,
         block_entities,
         block_states,
@@ -3909,6 +3913,31 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
 
     fn mod_screen(&self) -> Option<&str> {
         None
+    }
+
+    fn is_key_down(&self, _: &str) -> bool {
+        self.shift
+    }
+}
+
+/// Create's own keys, all bound to one.
+impl crate::platform::prelude::ClientInputClientHost for TestServer {
+    fn mod_key_mapping(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<crate::platform::ModKeyMappingRef, crate::platform::ModKeyRefusal> {
+        let one = std::num::NonZeroU64::MIN;
+        Ok(crate::platform::__private::mod_key_mapping_ref(one, 0))
+    }
+}
+
+impl crate::platform::prelude::ClientInputClientBackend for TestServer {
+    fn mod_key_mapping_binding(
+        &self,
+        _: crate::platform::ModKeyMappingRef,
+    ) -> Result<(&str, crate::platform::ClientModifiers), crate::platform::ModKeyRefusal> {
+        Ok(("key.keyboard.left.shift", Default::default()))
     }
 }
 

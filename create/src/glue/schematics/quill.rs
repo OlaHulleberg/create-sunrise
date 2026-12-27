@@ -183,7 +183,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     let Some((eye, look)) = view(&*host) else {
         return;
     };
-    let ctrl = host.modifiers().control();
+    let ctrl = crate::glue::keys::ctrl(&*host);
     let range = SELECTION.with_borrow(|s| s.range);
     let selected = if ctrl {
         Some([0, 1, 2].map(|i| (eye[i] + look[i] * f64::from(range)).floor() as i32))
@@ -318,7 +318,7 @@ pub(super) fn interaction_key(
 /// `mouseScrolled` with Ctrl held: the reach before the second corner, then the face looked at
 /// pushed out or pulled in.
 pub(super) fn mouse_scrolling(host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
-    if !active(&*host) || !host.modifiers().control() || event.scroll[1] == 0.0 {
+    if !active(&*host) || !crate::glue::keys::ctrl(&*host) || event.scroll[1] == 0.0 {
         return Flow::Continue;
     }
     let mut delta = event.scroll[1];

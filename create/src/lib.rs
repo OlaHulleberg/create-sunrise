@@ -677,11 +677,27 @@ impl Hooks for Create {
 
     fn render_hand(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut crate::platform::RenderHandEvent<'_, '_>,
     ) -> Flow {
         glue::equipment::grip_hand(event.render);
-        Flow::Continue
+        glue::items::gadgets::render_hand(host, event)
+    }
+
+    fn render_arm(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderArmEvent<'_>,
+    ) -> Flow {
+        glue::worn::render_arm(host, event.left, event.draw)
+    }
+
+    fn left_click_empty(
+        &self,
+        host: &mut dyn ClientHost,
+        _event: &mut crate::platform::LeftClickEmptyEvent,
+    ) {
+        glue::items::client_left_click_empty(host);
     }
 
     fn register_special_model_renderer(
@@ -959,6 +975,7 @@ impl Hooks for Create {
         event: &mut crate::platform::GetArmPoseEvent<'_>,
     ) -> Option<crate::platform::ArmPose> {
         glue::packages::riding::get_arm_pose(host, event)
+            .or_else(|| glue::items::gadgets::get_arm_pose(event))
     }
 
     fn arm_pose_transform(

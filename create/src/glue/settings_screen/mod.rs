@@ -23,6 +23,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(in crate::glue) use draw::streak;
 pub(in crate::glue) use overlay::{CHANNEL as OVERLAY, Order};
 
 const MOD: &str = "create";

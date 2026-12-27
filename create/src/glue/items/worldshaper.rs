@@ -38,7 +38,7 @@ impl ItemPart for Shaper {
         match host {
             HostSide::Client(host) if client_sneaking(&*host) => {
                 screen::request(event.stack.clone(), event.hand);
-                Some(InteractionResult::Success)
+                Some(InteractionResult::Consume)
             }
             HostSide::Server(host) if server_sneaking(&*host, event.player) => {
                 if let Some(p) = crate::glue::player_of(&*host, event.player) {
@@ -59,10 +59,29 @@ impl ItemPart for Shaper {
             HostSide::Client(host) => {
                 if client_sneaking(&*host) {
                     screen::request(event.stack.clone(), event.hand);
+                } else if refusal(event.stack).is_none() && host.raycast(ws::RANGE as f32).is_some()
+                {
+                    super::gadgets::used(&*host, event.stack, event.hand);
                 }
+                return Some(InteractionResult::Consume);
             }
         }
         Some(InteractionResult::Success)
+    }
+
+    /// `ZapperItem.shouldCauseReequipAnimation`.
+    fn should_cause_reequip_animation(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::ShouldCauseReequipAnimationEvent<'_>,
+    ) {
+        let block = |s: &ItemStack| shaper(s).1;
+        event.reequip = event.slot_changed
+            || event.old.is_none_or(|old| old.item() != event.stack.item())
+            || matches!(
+                (event.old.and_then(block), block(event.stack)),
+                (Some(old), Some(new)) if old != new
+            );
     }
 }
 
@@ -76,6 +95,18 @@ fn client_sneaking(host: &dyn ClientHost) -> bool {
 
 fn server_sneaking(host: &dyn ServerHost, uuid: u128) -> bool {
     crate::glue::player_of(host, uuid).is_some_and(|p| sneaking(host, p))
+}
+
+/// `validateUsage`: why it can't be used yet.
+fn refusal(stack: &ItemStack) -> Option<&'static str> {
+    let (settings, block) = shaper(stack);
+    if settings.params.is_none() {
+        Some("create.terrainzapper.shiftRightClickToSet")
+    } else if settings.tool.requires_block() && block.is_none() {
+        Some("create.terrainzapper.leftClickToSet")
+    } else {
+        None
+    }
 }
 
 fn text(t: Option<&Tag>) -> Option<String> {
@@ -157,13 +188,13 @@ fn dir_of(face: BlockFace) -> Option<Dir> {
 }
 
 /// The block the player looks at within 128 blocks (`Level.clip` with `Block.OUTLINE`, no
-/// fluids): its position and the face entered.
-fn aimed(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<([i32; 3], Dir)> {
+/// fluids): its position, the face entered and where.
+fn aimed(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<([i32; 3], Dir, [f64; 3])> {
     let entity = player.entity();
     let eye = entity.eye_position(&*lv.host)?;
     let look = entity.view_vector(&*lv.host)?;
     let hit = clip_far(&*lv.host, lv.level, entity, eye, look)?;
-    Some((hit.block, dir_of(hit.face)?))
+    Some((hit.block, dir_of(hit.face)?, hit.location))
 }
 
 /// `Level.clip` from `eye` along `look` for `ws::RANGE` blocks (`Block.OUTLINE`, no fluids, the
@@ -227,7 +258,7 @@ fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
     if !is(Some(&stack), Item::Worldshaper) || sneaking(&*lv.host, player) {
         return None;
     }
-    let (hit, _) = aimed(lv, player)?;
+    let (hit, ..) = aimed(lv, player)?;
     let state = lv.block_state(hit)?;
     if own_item(&*lv.host, state).is_none() || !block_entity_allows(&*lv.host, state) {
         return None;
@@ -265,15 +296,7 @@ fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()>
         return None;
     }
     let (settings, block) = shaper(event.stack);
-    // `validateUsage`.
-    let key = if settings.params.is_none() {
-        Some("create.terrainzapper.shiftRightClickToSet")
-    } else if settings.tool.requires_block() && block.is_none() {
-        Some("create.terrainzapper.leftClickToSet")
-    } else {
-        None
-    };
-    if let Some(key) = key {
+    if let Some(key) = refusal(event.stack) {
         action_bar(host, player, key);
         return None;
     }
@@ -293,7 +316,7 @@ fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()>
         "create:handheld_worldshaper",
         if two { 1 } else { 2 },
     );
-    let (hit, face) = aim?;
+    let (hit, face, spot) = aim?;
     if lv.block_state(hit).is_none_or(|s| is_air(&*lv.host, s)) {
         return None;
     }
@@ -310,6 +333,22 @@ fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()>
             pitch,
             None,
         );
+    }
+    let muzzle = lv.host.living(player.entity()).and_then(|_| {
+        let e = player.entity();
+        let [yaw, pitch] = e.rotation(&*lv.host)?;
+        let right = super::potato::holds_right(player, event.hand);
+        let eye = e.eye_position(&*lv.host)?;
+        Some(create_engine::potato::barrel(
+            eye,
+            yaw,
+            pitch,
+            right,
+            [0.35, -0.1, 1.0],
+        ))
+    });
+    if let Some(muzzle) = muzzle {
+        super::gadgets::shot(lv.host, player, event.hand, Some([muzzle, spot]));
     }
     let paint = match &block {
         Some(b) => lv.host.block_state_id(b)?,

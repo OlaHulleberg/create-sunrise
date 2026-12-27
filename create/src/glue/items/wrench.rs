@@ -192,7 +192,7 @@ fn predict(
 }
 
 /// `MechanicalPistonBlock.onWrenched` answering PASS: the piston's head is out.
-fn held_by_head(
+pub(super) fn held_by_head(
     host: &dyn crate::platform::Host,
     block: Block,
     state: crate::platform::BlockState,

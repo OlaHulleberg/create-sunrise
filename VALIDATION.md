@@ -9,6 +9,32 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Tools in the hand, and the wrench's wheel (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Firing the potato cannon | the arm swings as with a sword | the cannon kicks back and its cog turns; held in a hand you see |
+| Firing the worldshaper | the same swing, nothing else | it kicks, a white beam runs to the block with sparks there; the other player sees it |
+| Holding either | hanging down | aimed like a crossbow, for others and in third person |
+| Left click with the worldshaper on a block out of reach | nothing | picks the block |
+| "Open Block Rotation Menu" in Controls, unbound | missing | a wheel of the block's directions; letting go or a left click turns it, Escape or a right click doesn't |
+| "Shift Modifier", "Ctrl Modifier", "Alt Modifier" | missing | there and not marked as conflicts; Shift Modifier on G makes G, and no longer Shift, scroll faster |
+| Netherite backtank, first person | a bare arm | its sleeve, also behind the cannon |
+
+- **The wheel** was opened on a shaft, deployer, hopper, sequenced gearshift, log, gearbox, bearing and an extended piston, with GUI scales 1
+  to 4. It turned each but the piston, whose head would be left behind. Not on stone, without a wrench, or in adventure.
+- **Unlike Create**: Create's server sets any state a client names, on any loaded block, for anyone. Here it takes one of the wheel's own
+  properties, in reach, from a player who may build and holds a wrench.
+- **The cannon wears out** on main already: ten shots cost ten potatoes and ten durability, the hundredth breaks it, creative costs
+  neither. The same here on both sides. The symmetry wand's trail of sparks was there too.
+- **The left hand as main hand** was looked at with both tools and the sleeve. Sneaking and sprinting still work.
+- **Messages**: three new ones (`create:shoot_gadget`, `create:left_click`, `create:radial_wrench`); none changed its form.
+- **Unit tests** cover recoil, beam, wheel and what the server takes; seventeen deliberate breaks each fail one.
+
+Not played: two cannons at once, the wheel on a belt or a bogey, and the Ctrl modifier on another key.
+
 ## Backtanks on the back, and how long the air lasts (branch `fix/equipment-24`), in game on Dev `814d486`
 
 Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.

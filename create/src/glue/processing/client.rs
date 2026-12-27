@@ -763,6 +763,12 @@ impl MachineDraw {
                     draw_press_head(event.draw, event.pos, f, speed);
                 }
             }
+            // In a screen's scene there is none to be told about: its hand rests.
+            Block::Deployer if !DEPLOYERS.with_borrow(|d| d.contains_key(&event.pos)) => {
+                use crate::glue::contraptions::actor_draw::{Doing, Drawing, actor_parts};
+                let mut parts = Drawing(&mut *event.draw);
+                actor_parts(&mut parts, block, &info, &Doing::default());
+            }
             Block::Deployer => {
                 let rpm = kinetics::speeds_of(event.entity.nbt())[0];
                 draw_deployer(host, event.draw, event.pos, rpm, info.along_first);

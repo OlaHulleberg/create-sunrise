@@ -2,13 +2,14 @@
 //! .getArmorTexture`), which lie where the game doesn't look for an armour's, and the backtank on
 //! the back (`BacktankArmorLayer`).
 
+use super::owned::OwnedEquipment as _;
 use super::pipelines::Pose;
 use crate::platform::{
     ArmorLayerSlot, ArmorModelRef, ArmorTextureRef, BlockEntityDrawContext, ClientHost,
     ClientItemExtensions, ClientItemExtensionsRegistrar, Compound, CubeDeformation,
     CubeListBuilder, EntityLayers, EntityRenderLayer, EntityRenderState, EquipmentLayer,
-    EquipmentLayerType, FrameModel, Identifier, ItemDisplayContext, ItemKey, ItemStack,
-    ItemStackView, LayerDefinition, LayerTarget, MeshDefinition, ModelPart, PartPose,
+    EquipmentLayerType, EquipmentSlot, Flow, FrameModel, Identifier, ItemDisplayContext, ItemKey,
+    ItemStack, ItemStackView, LayerDefinition, LayerTarget, MeshDefinition, ModelPart, PartPose,
     SpecialModelBakeContext, SpecialModelCollector, SpecialModelContext, SpecialModelFactory,
     SpecialModelGeometry, SpecialModelRenderer, SpecialModelRenderers, SpecialModelStack,
     SpecialModelSubmitOptions, SpecialModelTints, StockLayer, StockLayerDraw, Tag, serde_json,
@@ -251,6 +252,62 @@ pub(crate) fn layers(layers: &mut dyn EntityLayers) {
         // The game logs a refusal itself.
         let _ = layers.add(target, layer.clone());
     }
+}
+
+/// `NetheriteBacktankFirstPersonRenderer`: the netherite backtank's sleeve in place of the bare
+/// arm, drawn from the arm model's origin.
+pub(crate) fn render_arm(
+    host: &dyn ClientHost,
+    left: bool,
+    draw: &mut dyn BlockEntityDrawContext,
+) -> Flow {
+    let Some(player) = host.local_player() else {
+        return Flow::Continue;
+    };
+    let chest = host
+        .living(player.entity())
+        .and_then(|l| l.equipment(host, EquipmentSlot::Chest));
+    if chest.is_none_or(|c| Some(&c.item()) != NETHERITE_TANK.get()) {
+        return Flow::Continue;
+    }
+    let slim = host
+        .client_session()
+        .client_player_skins()
+        .is_some_and(|skins| (skins.entries.iter()).any(|s| s.uuid == player.uuid() && s.slim));
+    static SLEEVES: OnceLock<[ModelPart; 4]> = OnceLock::new();
+    let sleeves = SLEEVES.get_or_init(|| {
+        [(false, false), (false, true), (true, false), (true, true)]
+            .map(|(left, slim)| sleeve(left, slim))
+    });
+    let light = draw.light();
+    draw.set_light(0xF0_00F0);
+    let part = &sleeves[usize::from(left) * 2 + usize::from(slim)];
+    draw.model_part(part, "create:models/armor/netherite_diving_arm", 0xFF_FFFF);
+    draw.set_light(light);
+    Flow::Cancel
+}
+
+/// A player model's sleeve at rest (`PlayerModel.createMesh`).
+fn sleeve(left: bool, slim: bool) -> ModelPart {
+    let mut mesh = MeshDefinition::new();
+    let root = mesh.root();
+    let (side, at) = if left {
+        (1.0, [48, 48])
+    } else {
+        (-1.0, [40, 32])
+    };
+    let width = if slim { 3.0 } else { 4.0 };
+    let from = if left { -1.0 } else { 1.0 - width };
+    let cubes = CubeListBuilder::create()
+        .tex_offs(at[0], at[1])
+        .add_box_with(
+            [from, -2.0, -2.0],
+            [width, 12.0, 4.0],
+            CubeDeformation::NONE.extend(0.25),
+        );
+    let pose = PartPose::offset_and_rotation(side * 5.0, 2.0, 0.0, 0.0, 0.0, side * -0.1);
+    mesh.add_or_replace_child(root, "sleeve", cubes, pose);
+    LayerDefinition::create(mesh, 64, 64).bake_root()
 }
 
 /// The parts of a worn backtank (`BacktankRenderer.getCogsModel`, `getShaftModel`).

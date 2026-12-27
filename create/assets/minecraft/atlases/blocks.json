@@ -154,6 +154,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:models/armor/netherite_diving_arm"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/andesite_casing_connected"
     },
     {
