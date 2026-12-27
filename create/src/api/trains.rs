@@ -138,6 +138,8 @@ pub struct Train {
     pub derailed: bool,
     /// Blocks a tick along the track, signed by direction (`speed`).
     pub speed: f64,
+    /// For how many more ticks it burns what it burns now (`fuelTicks`); 0 without fuel.
+    pub fuel_ticks: i32,
     pub schedule: Option<Schedule>,
     /// The station it stands at (`getCurrentStation`), `None` when off the track or crashed.
     pub station: Option<Station>,
@@ -188,6 +190,7 @@ pub fn trains() -> Option<Vec<Train>> {
                 } else {
                     0.0
                 },
+                fuel_ticks: t.train.fuel.left,
                 schedule: t.schedule.as_ref().map(|sc| schedule(sc, &t.runtime)),
                 station: at(t.train.current_station()),
                 destination: at((t.train.bound && !t.train.crashed)
@@ -1094,7 +1097,7 @@ pub mod schedule {
         Ok(())
     }
 
-    fn addon_id(id: &str) -> Result<(), RegisterError> {
+    pub(super) fn addon_id(id: &str) -> Result<(), RegisterError> {
         if !crate::api::is_id(id) {
             return Err(RegisterError::InvalidId { id: id.to_owned() });
         }
@@ -1700,6 +1703,105 @@ pub mod conductors {
             is_valid,
             on_schedule_update,
         )
+    }
+}
+
+/// Fuel of an addon's own for trains, such as fluid from its tanks (`Train.burnFuel`).
+///
+/// A running train burns the furnace fuel its carriages carry and is faster meanwhile
+/// ([`Train::fuel_ticks`]). A fuel registered here is asked when it looks for some and carries no
+/// such item.
+pub mod fuel {
+    use super::TrainKey;
+    use crate::glue::addon_calls::Role;
+    use crate::glue::trains::fuel::Tanks;
+    use crate::platform::{FluidStack, ServerHost};
+    use std::sync::RwLock;
+
+    pub use super::schedule::RegisterError;
+
+    /// A train that looks for fuel, and the tanks its carriages carry.
+    pub struct FuelSearch<'a> {
+        host: &'a dyn ServerHost,
+        tanks: Tanks,
+        key: TrainKey,
+        back: bool,
+    }
+
+    impl<'a> FuelSearch<'a> {
+        pub(crate) fn new(host: &'a dyn ServerHost, tanks: Tanks, key: u128, back: bool) -> Self {
+            Self {
+                host,
+                tanks,
+                key: TrainKey(key),
+                back,
+            }
+        }
+
+        pub(crate) fn into_tanks(self) -> Tanks {
+            self.tanks
+        }
+
+        /// The server.
+        pub fn host(&self) -> &'a dyn ServerHost {
+            self.host
+        }
+
+        /// The train, as [`Train::key`](super::Train::key).
+        pub fn key(&self) -> TrainKey {
+            self.key
+        }
+
+        /// Its carriages in the order Create looks for fuel in: from the front, or from the back
+        /// while it runs backwards.
+        pub fn carriages(&self) -> impl Iterator<Item = usize> + use<> {
+            let (cars, back) = (self.tanks.carriages(), self.back);
+            (0..cars).map(move |i| if back { cars - 1 - i } else { i })
+        }
+
+        /// The fluid in each tank of carriage `carriage` that isn't empty. With `kind` `None`,
+        /// Create's tanks and the
+        /// [registered ones](super::fluids::register_mounted_fluid) without a storage kind of
+        /// their own; else those of that kind.
+        pub fn fluids(&mut self, carriage: usize, kind: Option<&str>) -> Vec<FluidStack> {
+            self.tanks.fluids(self.host, carriage, kind)
+        }
+
+        /// Takes up to `fluid.amount` of `fluid`, components and all, out of the tanks
+        /// [`fluids`](Self::fluids) reads. Returns how much. It is gone only if the train burns
+        /// what the callback answers.
+        pub fn drain(&mut self, carriage: usize, kind: Option<&str>, fluid: &FluidStack) -> u32 {
+            self.tanks.drain(self.host, carriage, kind, fluid)
+        }
+    }
+
+    /// Drains what a train is to burn and returns for how many ticks that lasts. With `None` or
+    /// no ticks, nothing it drained is taken. If it panics, it is dropped ([`crate::api`]).
+    pub type FuelFn = fn(&mut FuelSearch<'_>) -> Option<i32>;
+
+    static FUELS: RwLock<Vec<(String, FuelFn)>> = RwLock::new(Vec::new());
+
+    /// Registers a fuel for trains under `id` (`mymod:liquid_fuel`), or replaces it.
+    ///
+    /// It is asked on the server, in a tick a train may burn fuel, has none left and carries no
+    /// item that burns, until one of the registered fuels gives some. The train may turn out not
+    /// to burn in that tick (it arrives, say): then nothing is taken and it is asked again, so a
+    /// callback keeps no count of its own. Ids in `create:` or `minecraft:` and malformed ids are
+    /// refused.
+    pub fn register_fuel(id: &str, callback: FuelFn) -> Result<(), RegisterError> {
+        super::schedule::addon_id(id)?;
+        let mut list = FUELS.write().unwrap_or_else(|e| e.into_inner());
+        match list.iter_mut().find(|(existing, _)| existing == id) {
+            Some(fuel) => fuel.1 = callback,
+            None => list.push((id.to_owned(), callback)),
+        }
+        Role::TrainFuel.registered(id);
+        Ok(())
+    }
+
+    /// The registered fuels.
+    pub(crate) fn registered() -> Vec<(String, FuelFn)> {
+        FUELS.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
