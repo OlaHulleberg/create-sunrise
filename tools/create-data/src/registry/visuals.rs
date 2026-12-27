@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 const COUPLING: &str = "assets/create/models/block/minecart_coupling/";
 const CHAIN: &str = "assets/create/models/block/chain_conveyor/chain_";
 const BLOCK_ATLAS: &str = "assets/minecraft/atlases/blocks.json";
-pub(crate) const CARDBOARD_ARMOR: &str = "assets/create/equipment/cardboard.json";
+const EQUIPMENT: &str = "assets/create/equipment/";
+const WORN_TANK: &str = "assets/create/items/worn_";
 const SHADER: &str = "assets/create/shaders/core/textured.fsh";
 const SOLID: &str = "assets/create/shaders/core/solid.fsh";
 const CONNECTED: &str = "assets/create/sunrise/connected/";
@@ -31,6 +32,9 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:item/linked_controller_powered",
     "create:models/armor/cardboard_layer_1",
     "create:models/armor/cardboard_layer_2",
+    "create:models/armor/copper_diving_layer_1",
+    "create:models/armor/netherite_diving_layer_1",
+    "create:models/armor/netherite_diving_layer_2",
 ];
 
 pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [
@@ -51,22 +55,53 @@ pub(crate) fn spinner_definition(item: &str) -> Value {
     } })
 }
 
-/// The layers of worn cardboard. The game looks for their textures where Create doesn't keep them,
-/// so these name the game's leather and the glue picks Create's (`worn.rs`).
-pub(crate) fn cardboard_armor() -> Value {
-    let layer = json!([{ "texture": "minecraft:leather" }]);
-    json!({ "layers": {
-        "humanoid": layer, "humanoid_leggings": layer, "humanoid_baby": layer
+/// The layers of Create's own worn looks: cardboard, and the netherite backtank's two
+/// (`LayeredArmorItem`; the glue tells them apart by name). The game looks for their textures where
+/// Create doesn't keep them, so these name the game's and the glue picks Create's (`worn.rs`).
+pub(crate) fn worn_looks() -> [(&'static str, Value); 2] {
+    let one = |t: &str| json!([{ "texture": t }]);
+    let (leather, netherite) = ("minecraft:leather", "minecraft:netherite");
+    [
+        (
+            "cardboard",
+            json!({ "layers": {
+                "humanoid": one(leather),
+                "humanoid_leggings": one(leather),
+                "humanoid_baby": one(leather)
+            } }),
+        ),
+        (
+            "netherite_diving",
+            json!({ "layers": { "humanoid": [{ "texture": "minecraft:iron" }, { "texture": netherite }], "humanoid_baby": one(netherite) } }),
+        ),
+    ]
+}
+
+/// The backtanks as their wearers carry them (`BacktankArmorLayer`), whose parts the glue names.
+pub(crate) const WORN_TANKS: [&str; 2] = ["copper_backtank", "netherite_backtank"];
+
+pub(crate) fn worn_tank_definition(tank: &str) -> Value {
+    json!({ "model": {
+        "type": "minecraft:special",
+        "base": format!("create:block/{tank}/block"),
+        "model": { "type": "create:worn_backtank", "tank": tank },
     } })
 }
 
 /// The asset paths this generator owns, including obsolete generated frames.
 pub(super) fn owns(path: &str) -> bool {
-    matches!(path, BLOCK_ATLAS | CARDBOARD_ARMOR | SHADER | SOLID)
+    matches!(path, BLOCK_ATLAS | SHADER | SOLID)
         || (path.ends_with(".json")
-            && [COUPLING, CHAIN, CONNECTED, CONNECTED_TABLES]
-                .iter()
-                .any(|dir| path.starts_with(dir)))
+            && [
+                COUPLING,
+                CHAIN,
+                CONNECTED,
+                CONNECTED_TABLES,
+                EQUIPMENT,
+                WORN_TANK,
+            ]
+            .iter()
+            .any(|dir| path.starts_with(dir)))
 }
 
 /// The jar supplies the coupling and spinning tools' models and the block atlas's sprites.
@@ -122,7 +157,21 @@ pub(super) fn assets(contains: impl Fn(&str) -> bool) -> Result<BTreeMap<String,
         BLOCK_ATLAS.into(),
         crate::pretty(&json!({ "sources": sources })),
     );
-    out.insert(CARDBOARD_ARMOR.into(), crate::pretty(&cardboard_armor()));
+    for (look, layers) in worn_looks() {
+        out.insert(format!("{EQUIPMENT}{look}.json"), crate::pretty(&layers));
+    }
+    for tank in WORN_TANKS {
+        for part in ["block", "block_cogs", "block_shaft_input"] {
+            let target = format!("assets/create/models/block/{tank}/{part}.json");
+            if !contains(&target) {
+                return Err(format!("{target}: missing backtank part in the pinned jar"));
+            }
+        }
+        out.insert(
+            format!("{WORN_TANK}{tank}.json"),
+            crate::pretty(&worn_tank_definition(tank)),
+        );
+    }
     out.insert(SHADER.into(), TEXTURED_SHADER.as_bytes().to_vec());
     out.insert(SOLID.into(), SOLID_SHADER.as_bytes().to_vec());
     for k in 1..16 {

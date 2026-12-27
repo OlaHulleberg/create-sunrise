@@ -1,0 +1,10 @@
+{
+  "model": {
+    "type": "minecraft:special",
+    "base": "create:block/copper_backtank/block",
+    "model": {
+      "type": "create:worn_backtank",
+      "tank": "copper_backtank"
+    }
+  }
+}

@@ -45,7 +45,7 @@ pub fn backtank_item(name: &str) -> Option<Value> {
             "minecraft:max_stack_size": 1,
             "minecraft:equippable": { "slot": "chest",
                                       "equip_sound": "minecraft:item.armor.equip_netherite",
-                                      "asset_id": "minecraft:netherite" },
+                                      "asset_id": "create:netherite_diving" },
             "minecraft:attribute_modifiers":
                 armor("chest", "chestplate", 8.0, 3.0, f64::from(0.1f32)),
             "minecraft:enchantable": { "value": 15 },

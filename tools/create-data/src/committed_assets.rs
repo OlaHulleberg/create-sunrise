@@ -9,7 +9,9 @@
 //! path, with keys added, counts as a copy).
 
 use crate::registry::items::custom_definition;
-use crate::registry::visuals::{SPINNING_TOOLS, cardboard_armor, spinner_definition};
+use crate::registry::visuals::{
+    SPINNING_TOOLS, WORN_TANKS, spinner_definition, worn_looks, worn_tank_definition,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
@@ -50,6 +52,9 @@ fn only_approved_asset_types_are_committed() {
                 if SPINNING_TOOLS.iter().any(|(item, _)| *item == name) {
                     return doc != spinner_definition(name);
                 }
+                if let Some(tank) = name.strip_prefix("worn_") {
+                    return !WORN_TANKS.contains(&tank) || doc != worn_tank_definition(tank);
+                }
                 if let Some(custom) = custom_definition(name) {
                     return doc != custom;
                 }
@@ -57,9 +62,9 @@ fn only_approved_asset_types_are_committed() {
                     doc == serde_json::json!({ "model": { "type": "minecraft:model", "model": format!("create:{kind}/{name}") } })
                 });
             }
-            if f.as_str() == "create/equipment/cardboard.json" {
-                return std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice(&b).ok())
-                    != Some(cardboard_armor());
+            if let Some(name) = f.strip_prefix("create/equipment/").and_then(|n| n.strip_suffix(".json")) {
+                let doc = std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                return !worn_looks().into_iter().any(|(look, layers)| look == name && doc == Some(layers));
             }
             !(f.starts_with("create/blockstates/") && f.ends_with(".json")
                 || f.starts_with("create/models/block/") && f.ends_with(".json")

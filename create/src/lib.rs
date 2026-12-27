@@ -620,6 +620,14 @@ impl Hooks for Create {
         glue::cardboard::render_state_modifiers(event.modifiers);
     }
 
+    fn register_entity_layers(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut crate::platform::RegisterEntityLayersEvent<'_>,
+    ) {
+        glue::worn::layers(event.layers);
+    }
+
     fn register_client_item_extensions(
         &self,
         _context: &RegistrationContext,
@@ -999,6 +1007,11 @@ impl Hooks for Create {
         event: &mut crate::platform::RegisterGuiLayersEvent<'_>,
     ) {
         glue::cardboard::gui_layers(event.layers);
+        event.layers.register(
+            "create:remaining_air".into(),
+            crate::platform::GuiLayerPlacement::Above("minecraft:air_level".into()),
+            Box::new(glue::equipment::air_layer),
+        );
     }
 
     fn living_travel_moved(

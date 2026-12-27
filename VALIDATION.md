@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Backtanks on the back, and how long the air lasts (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Copper and netherite backtank worn | nothing on the back | the tank with its turning cogs, on you, on other players, armour stands and mobs; it follows crouching, scale and babies, and glints when enchanted |
+| Diving gear worn | drawn in the game's copper and netherite | in Create's textures, the netherite backtank in its two layers |
+| Under water with helmet and tank | no word of the air left | the tank and the time left by the hotbar: 04:56 with 300 air, flashing red in the last minute |
+
+- **The time** is not shown out of the water, without helmet or air, with water breathing, in creative, with F1 or in a bubble column. In lava only
+  the netherite set shows it. Looked at with GUI scales 1 to 4.
+- **Server**: the same times on a joined client, and the other player sees the tank.
+- **Unit tests** cover the time and its colour; eight deliberate breaks each fail one.
+
+Not played: a sleeping wearer seen by others, and a tank together with an elytra or a cape.
+
 ## Cardboard armour hides you (branch `fix/equipment-24`), in game on Dev `814d486`
 
 Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
