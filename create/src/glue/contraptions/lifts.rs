@@ -39,6 +39,7 @@ use create_engine::actors::Carried;
 use create_engine::bearing::Assembly;
 use create_engine::block_use;
 use create_engine::collider::Pose;
+use create_engine::contraption::Steadies;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
 use create_engine::pos::saturating_sub;
@@ -760,11 +761,11 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     let dim = lv.dim;
     let gather = |lv: &ServerLevel<'_>| {
         create_engine::clock::gather_loaded(
-        &config::rules(),
-        pos,
-        facing,
-        |p| super::reach(lv, p),
-        |p| found(lv, p),
+            &config::rules(),
+            pos,
+            facing,
+            |p| super::reach(lv, p),
+            |p| found(lv, p),
         )
     };
     let cells = |hands: &Option<create_engine::clock::Arms>| {
@@ -840,9 +841,18 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
         hour: hands.hour,
         minute: hands.minute,
     };
+    let reach = c.minute.as_ref().map(|(n, _)| *n);
+    let minute_anchor = reach.map(|n| add(pos, facing.offset().map(|v| v * (n + 1))));
     with_world(|w| {
         w.dims[dim].lifts.clocks.insert(pos, c);
     });
+    let anchors = [(0, Some(add(pos, facing.offset()))), (1, minute_anchor)];
+    for (hand, anchor) in anchors {
+        if let Some(anchor) = anchor {
+            let steadies = Steadies::Clock { facing, anchor };
+            super::cabins::ride(lv, Owner::Anchor(pos, hand), pos, steadies);
+        }
+    }
     super::log::touch(dim, [pos]);
     show_clock(lv, pos);
     mark_unsaved(lv, pos);
@@ -1102,6 +1112,8 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     }
     crate::glue::advancements::assembled(lv, pos, &p.blocks);
     with_world(|w| w.dims[dim].lifts.pulleys.insert(pos, p));
+    let steadies = Steadies::sliding(&config::rules());
+    super::cabins::ride(lv, Owner::Anchor(pos, 0), anchor, steadies);
     super::log::touch(dim, [pos]);
     show_pulley(lv, pos);
     mark_unsaved(lv, pos);
@@ -2007,6 +2019,8 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if let Some(v) = visiting {
         VISITED.with_borrow_mut(|m| m.insert((dim, pos), v));
     }
+    let steadies = Steadies::sliding(&config::rules());
+    super::cabins::ride(lv, Owner::Anchor(pos, 0), anchor, steadies);
     super::log::touch(dim, [pos]);
     broadcast_floor(lv, column, here);
     show_elevator(lv, pos);
@@ -2515,6 +2529,7 @@ pub(super) fn lift_to_nbt(
     if let Some(t) = actors::storage_to_nbt(lv, pos) {
         c.insert("storage".into(), t);
     }
+    super::cabins::save(lv, pos, &mut c);
     PULLEY_CARRIED.with_borrow(|m| {
         if let Some(k) = m.get(&key) {
             actors::extras_to_nbt(&mut c, k);
@@ -2822,6 +2837,7 @@ pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
         return None;
     }
     actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+    super::cabins::load(lv, pos, c);
     if c.contains_key(&"moved".into()) {
         ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));
     }

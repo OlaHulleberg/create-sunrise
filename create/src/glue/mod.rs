@@ -1027,6 +1027,7 @@ pub fn drop_before_save(host: &mut dyn crate::platform::ServerHost) {
             continue;
         };
         if lv.level.in_place(&*lv.host) {
+            contraptions::cabins::land_waiting(&mut lv);
             load_entities(&mut lv);
             drop_gone(&mut lv);
         }

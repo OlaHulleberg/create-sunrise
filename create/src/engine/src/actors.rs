@@ -71,6 +71,9 @@ pub enum Kind {
     /// A sliding door (`SlidingDoorMovementBehaviour`) of a structure without a door control: it
     /// shuts as the structure starts. An elevator's and a train's are not run as actors.
     Door,
+    /// A mechanical bearing (`StabilizedBearingMovementBehaviour`): what it does is the cabin's on it
+    /// ([`crate::cabin`]). No controls turn it off.
+    Bearing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +119,7 @@ impl Kind {
             },
             crate::Block::Basin => Kind::Basin,
             crate::Block::BlazeBurner => Kind::Burner { lit: false },
+            crate::Block::MechanicalBearing => Kind::Bearing,
             b if crate::dye::is_sliding_door(b) => Kind::Door,
             _ => return None,
         })
@@ -155,7 +159,8 @@ impl Kind {
             | Kind::Dispenser { .. }
             | Kind::Basin
             | Kind::Burner { .. }
-            | Kind::Door => 0.0,
+            | Kind::Door
+            | Kind::Bearing => 0.0,
         }
     }
 
@@ -184,7 +189,7 @@ impl Kind {
             Kind::Funnel { brass: true, .. } => "create:brass_funnel",
             Kind::Basin => "create:basin",
             Kind::Burner { .. } => "create:blaze_burner",
-            Kind::Door => "",
+            Kind::Door | Kind::Bearing => "",
         }
     }
 
@@ -794,7 +799,7 @@ pub fn turned_facing(facing: Dir, axis: crate::kinetics::Axis, deg: f64) -> Dir 
 impl Actor {
     /// Whether contraption controls can turn it off (`canBeDisabledVia` is not null).
     pub fn controllable(&self) -> bool {
-        !self.always_on && !matches!(self.kind, Kind::Burner { .. })
+        !self.always_on && !matches!(self.kind, Kind::Burner { .. } | Kind::Bearing)
     }
 
     /// `shouldActorTrigger`: the motion since the last tick; a new block reached, or the first
@@ -862,7 +867,7 @@ impl Actor {
             | Kind::Funnel { .. }
             | Kind::Basin => !self.disabled,
             // `mustTickWhileDisabled`; a burner is never turned off.
-            Kind::Door | Kind::Burner { .. } => true,
+            Kind::Door | Kind::Burner { .. } | Kind::Bearing => true,
         }
     }
 
@@ -1091,6 +1096,9 @@ impl Actor {
         probe: &impl Probe,
         effects: &mut Vec<Effect>,
     ) -> bool {
+        if self.kind == Kind::Bearing {
+            return false;
+        }
         let grid = position.map(|v| v.floor() as i32);
         let before = self.motion;
         let visit = !self.stall && self.trigger(position, grid);
@@ -1210,7 +1218,7 @@ impl Actor {
                 });
                 return;
             }
-            Kind::Basin | Kind::Burner { .. } | Kind::Door => return,
+            Kind::Basin | Kind::Burner { .. } | Kind::Door | Kind::Bearing => return,
             _ => {}
         }
         if self.kind == Kind::Contact {

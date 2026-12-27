@@ -3003,7 +3003,8 @@ pub(crate) fn release_storage(
     let stored = STORAGE
         .with_borrow_mut(|m| m.remove(&home(lv.dim, key)))
         .unwrap_or_default();
-    release_stored(&mut ServerStorage(lv), slots_of(stored), place, placed);
+    release_stored(&mut ServerStorage(lv), slots_of(stored), &place, placed);
+    super::cabins::land(lv, key, place);
 }
 
 /// Each block's offset and its bare slots.
@@ -4721,7 +4722,7 @@ fn tick_each(
         }
         stalled |= stall;
     }
-    stalled
+    stalled || super::cabins::stall(lv.dim, key)
 }
 
 /// What an actor's effect does in the world; a deployer's says whether it stalls now.
@@ -4890,9 +4891,18 @@ pub fn on_vehicle<R>(ids: &[u32], carrier: Carrier, f: impl FnOnce() -> R) -> R 
     r
 }
 
+/// Runs `f` for the actors of a cabin on a structure that rides `cart`, if it does: they leave that
+/// alone (`isPassengerOfSameVehicle`), and ride no vehicle themselves (`StabilizedContraption`).
+pub(super) fn sparing<R>(cart: Option<u32>, f: impl FnOnce() -> R) -> R {
+    EXEMPT.with_borrow_mut(|e| e.extend(cart));
+    let r = f();
+    EXEMPT.with_borrow_mut(|e| e.truncate(e.len().saturating_sub(usize::from(cart.is_some()))));
+    r
+}
+
 /// Whether the actors ticking now ride a cart (`DeployerFakePlayer.onMinecartContraption`).
 pub(crate) fn on_minecart() -> bool {
-    EXEMPT.with_borrow(|e| !e.is_empty())
+    ON_VEHICLE.get() && EXEMPT.with_borrow(|e| !e.is_empty())
 }
 
 /// The entities that stand for moving structures and seats (`AbstractContraptionEntity`, which
@@ -6810,7 +6820,8 @@ fn with_structure_blocks<R>(
                 None => f(&mut [&mut c.hour]),
             });
         }
-        None
+        let cabin = d.cabins.iter_mut().find(|c| c.key == key)?;
+        Some(f(&mut [&mut cabin.blocks]))
     })
     .flatten()
 }
@@ -7420,6 +7431,7 @@ enum Holder {
     Gantry,
     Bearing,
     Lift(super::lifts::Hand),
+    Cabin,
     Cart(crate::platform::EntityRef),
     Carriage,
 }
@@ -7457,6 +7469,9 @@ fn take_carried(
     if let Some((hand, carried, place)) = super::lifts::take_lift(lv, key, local) {
         return Some((Holder::Lift(hand), carried, place));
     }
+    if let Some((carried, place)) = super::cabins::take_carried(dim, key) {
+        return Some((Holder::Cabin, carried, place));
+    }
     if let Some((carried, place)) = crate::glue::trains::take_carriage_carried(lv, key) {
         return Some((Holder::Carriage, carried, place));
     }
@@ -7485,6 +7500,7 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
         }
         Holder::Bearing => super::bearings::put_turning(lv, key, carried),
         Holder::Lift(hand) => super::lifts::put_lift(lv, key, hand, carried),
+        Holder::Cabin => super::cabins::put_carried(dim, key, carried),
         Holder::Cart(rider) => crate::glue::trains::put_cart_carried(lv, rider, carried),
         Holder::Carriage => crate::glue::trains::put_carriage_carried(lv, key, carried),
     }

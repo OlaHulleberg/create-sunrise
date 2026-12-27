@@ -125,8 +125,9 @@ pub(in crate::glue) use carts::register_attachments as register_riders;
 pub use carts::{CONTRAPTION, Carts, assembler_mode, assembler_turn, set_assembler_mode};
 pub(crate) use carts::{
     cart_blocks, cart_by_uuid, cart_item_accesses, cart_key_of, cart_lent, cart_rider, cart_states,
-    cart_structure, cart_tanks, cart_uuid, is_cart_key, put_cart_carried, set_cart_states,
-    set_cart_storage, set_cart_tanks, take_cart_carried, with_cart_held, with_cart_storage,
+    cart_structure, cart_tanks, cart_uuid, is_cart_key, keep_cabins, lost_its_structure,
+    put_cart_carried, set_cart_states, set_cart_storage, set_cart_tanks, take_cart_carried,
+    with_cart_held, with_cart_storage,
 };
 pub(crate) use carts::{command_couple, couplings_of, uncouple};
 pub(crate) use carts::{held_move, hold_stalled, rider_logged_out};
@@ -141,7 +142,7 @@ pub use railway::Trains;
 pub(crate) use railway::{send_coming, set_carriage_states};
 pub use riding::seats_of;
 pub(crate) use structure::turned_state;
-pub(crate) use structure_renderer::{carriage_anchor, cart_facing};
+pub(crate) use structure_renderer::{carriage_anchor, cart_between, cart_facing, turn_carts};
 pub(crate) use tracks::signal_state_of;
 
 pub(crate) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {

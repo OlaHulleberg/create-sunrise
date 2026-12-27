@@ -837,11 +837,11 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     let gather = |lv: &ServerLevel<'_>| {
         contraption::gather_windmill_loaded(
-        &config::rules(),
-        pos,
-        facing,
-        |p| super::reach(lv, p),
-        |p| found(lv, p),
+            &config::rules(),
+            pos,
+            facing,
+            |p| super::reach(lv, p),
+            |p| found(lv, p),
         )
     };
     let cells = |(blocks, _): &contraption::Gathered| cells_of(pos, blocks);
@@ -905,6 +905,11 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         world.windmill_assembled(dim, pos, state, w);
         world.bearing_ticked(dim, pos, now);
     });
+    let steadies = contraption::Steadies::Bearing {
+        facing,
+        anchor: add(pos, facing.offset()),
+    };
+    super::cabins::ride(lv, Owner::Anchor(pos, 0), pos, steadies);
     super::log::touch(dim, [pos]);
     show_windmill_changes(lv);
 }
@@ -1120,12 +1125,12 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
     let dim = lv.dim;
     let gather = |lv: &ServerLevel<'_>| {
         contraption::gather_bearing_loaded(
-        &config::rules(),
-        pos,
-        facing,
-        0,
-        |p| super::reach(lv, p),
-        |p| found(lv, p),
+            &config::rules(),
+            pos,
+            facing,
+            0,
+            |p| super::reach(lv, p),
+            |p| found(lv, p),
         )
     };
     let cells = |(blocks, _): &contraption::Gathered| cells_of(pos, blocks);
@@ -1178,6 +1183,11 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
         hinge: None,
     };
     with_world(|world| world.bearing_assembled(dim, pos, w));
+    let steadies = contraption::Steadies::Bearing {
+        facing,
+        anchor: add(pos, facing.offset()),
+    };
+    super::cabins::ride(lv, Owner::Anchor(pos, 0), pos, steadies);
     super::log::touch(dim, [pos]);
 }
 
@@ -1584,12 +1594,12 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     set_exception(lv, c, None);
     let gather = |lv: &ServerLevel<'_>| {
         contraption::gather_gantry_loaded(
-        &config::rules(),
-        c,
-        cf,
-        moving_dir,
-        |p| super::reach(lv, p),
-        |p| found(lv, p),
+            &config::rules(),
+            c,
+            cf,
+            moving_dir,
+            |p| super::reach(lv, p),
+            |p| found(lv, p),
         )
     };
     let gathered = super::gather_with_windmills(lv, gather, |blocks| cells_of(c, blocks));
@@ -1653,6 +1663,8 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     show_gantry(lv, &g);
     super::super::persist::mark_pos_unsaved(dim, c);
     with_world(|w| w.dims[dim].gantries.push(g));
+    let steadies = contraption::Steadies::sliding(&config::rules());
+    super::cabins::ride(lv, Owner::Gantry(key), c, steadies);
     super::log::touch(dim, [c]);
 }
 
@@ -2131,14 +2143,14 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     exclude.push(pos);
     let gather = |lv: &ServerLevel<'_>| {
         piston::gather_piston_loaded(
-        &config::rules(),
-        c.anchor,
-        facing,
-        m < 0.0,
-        sticky,
-        &exclude,
-        |p| super::reach(lv, p),
-        |p| found(lv, p),
+            &config::rules(),
+            c.anchor,
+            facing,
+            m < 0.0,
+            sticky,
+            &exclude,
+            |p| super::reach(lv, p),
+            |p| found(lv, p),
         )
     };
     let cells = |blocks: &Vec<([i32; 3], u32)>| cells_of(c.anchor, blocks);
@@ -2241,6 +2253,8 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     };
     show_moving_piston(lv, pos, &moving, facing);
     with_world(|w| w.dims[dim].pistons.insert(pos, moving));
+    let steadies = contraption::Steadies::sliding(&config::rules());
+    super::cabins::ride(lv, Owner::Anchor(pos, 0), origin, steadies);
     super::log::touch(dim, [pos]);
 }
 
@@ -2529,6 +2543,7 @@ pub(super) fn windmills_to_nbt(
                 if let Some(t) = actors::storage_to_nbt(lv, *p) {
                     c.insert("storage".into(), t);
                 }
+                super::cabins::save(lv, *p, &mut c);
                 actors::extras_to_nbt(&mut c, &w.extras);
                 turning_actors(&mut c, lv.dim(), *p);
                 structure_to_nbt(lv, &mut c, &w.blocks);
@@ -2582,7 +2597,7 @@ pub(super) fn live_turn(dim: usize, pos: [i32; 3], c: &mut Compound) {
 }
 
 /// Blocks (offsets and states) as a save keeps them: `blocks` offsets, `states` texts.
-fn structure_to_nbt(lv: &dyn Names, c: &mut Compound, blocks: &[([i32; 3], u32)]) {
+pub(super) fn structure_to_nbt(lv: &dyn Names, c: &mut Compound, blocks: &[([i32; 3], u32)]) {
     c.insert(
         "blocks".into(),
         Tag::IntArray(blocks.iter().flat_map(|(o, _)| *o).collect()),
@@ -2597,7 +2612,10 @@ fn structure_to_nbt(lv: &dyn Names, c: &mut Compound, blocks: &[([i32; 3], u32)]
 /// What [`structure_to_nbt`] wrote. None for offsets that are not whole positions, for a state
 /// per block that is not there for each of them, or for a state that is no text; a state this
 /// game no longer has leaves only its block out.
-fn structure_from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<Vec<([i32; 3], u32)>> {
+pub(super) fn structure_from_nbt(
+    lv: &ServerLevel<'_>,
+    c: &Compound,
+) -> Option<Vec<([i32; 3], u32)>> {
     let Some(Tag::IntArray(offsets)) = c.get(&"blocks".into()) else {
         return None;
     };
@@ -2635,6 +2653,7 @@ pub(super) fn pistons_to_nbt(
                 if let Some(t) = actors::storage_to_nbt(lv, *p) {
                     c.insert("storage".into(), t);
                 }
+                super::cabins::save(lv, *p, &mut c);
                 structure_to_nbt(lv, &mut c, &m.blocks);
                 actors::extras_to_nbt(&mut c, &m.carried);
                 piston_numbers(&mut c, m, facing);
@@ -2710,6 +2729,7 @@ pub(super) fn pistons_from_nbt(
                 &actors::extras_from_nbt(&*lv.host, c),
             );
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+            super::cabins::load(lv, pos, c);
             let limit = super::saved_limit(c);
             Some((
                 pos,
@@ -2745,6 +2765,7 @@ fn gantries_to_nbt(lv: &ServerLevel<'_>, all: &[create_engine::gantry::Moving]) 
                 if let Some(t) = actors::storage_to_nbt(lv, g.key()) {
                     c.insert("storage".into(), t);
                 }
+                super::cabins::save(lv, g.key(), &mut c);
                 structure_to_nbt(lv, &mut c, &g.blocks);
                 actors::extras_to_nbt(&mut c, &g.carried);
                 gantry_numbers(&mut c, g);
@@ -2841,6 +2862,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
             }
             let storage = c.get(&"storage".into()).filter(|_| storage);
             actors::storage_from_nbt(lv, key, storage);
+            super::cabins::load(lv, key, c);
             Some(create_engine::gantry::Moving {
                 start,
                 nth,
@@ -2895,6 +2917,7 @@ pub(super) fn windmills_from_nbt(
             // One that turns takes only its turn (`read_windmill`).
             if !super::anchor_moves(lv.dim, pos) {
                 actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+                super::cabins::load(lv, pos, c);
             }
             let limit = super::saved_limit(c);
             // Which bearing it turns on (`isWindmill`), or an addon hinge (2) with the facing

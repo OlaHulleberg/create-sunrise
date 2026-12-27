@@ -28,7 +28,6 @@ These settings of Create are not in the port's files, and are passed over in a f
 | `vaultCapacity` | A container's slots are fixed as its block is registered ([API_GAPS.md](../API_GAPS.md)) |
 | `poweredTrainTopSpeed`, `poweredTrainTurningTopSpeed`, `poweredTrainAcceleration` | The port's trains take no fuel |
 | `ignoreDeployerAttacks` | The port doesn't choose which mobs turn on a deployer |
-| `stabiliseStableContraptions` | The port keeps a bearing upright only on what turns, and on carts |
 | `syncPlayerPickupHitboxWithContraptionHitbox` | A mixin of Create's into how players pick items up |
 | `disableWorldGen` | Not done yet: the ores come without Create's `config_filter` step, which a placement modifier of the port could be |
 | `filterItemRenderDistance` | A slot's item is drawn as far as its block's other parts |

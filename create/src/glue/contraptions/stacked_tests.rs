@@ -1,5 +1,5 @@
 //! Structures on structures: windmills that ride along (`disassembleForMovement`), cart assemblers
-//! under a structure.
+//! under a structure, and what a carried bearing holds upright (`StabilizedContraption`).
 
 use super::log;
 use super::log_tests::{Kinds, OWN_KIND, came};
@@ -11,6 +11,7 @@ use crate::glue::trains::test_server::{
 };
 use crate::glue::world::{note_level, with_test_world, with_world};
 use crate::platform::{ModEntry, dispatch_chunk_load};
+use create_engine::glue::Glue;
 use create_engine::kinetics::Dir;
 use create_engine::world::BearingKind;
 
@@ -163,4 +164,78 @@ fn a_structure_on_a_cart_assembler_stays_where_it_is() {
         }
         assert_eq!(riding(s, BEARING, STONE), 1, "it goes without");
     });
+}
+
+/// The cells `name` stands at.
+fn cells(s: &TestServer, name: &str) -> Vec<[i32; 3]> {
+    let state = s.state(name);
+    let all = s.blocks.iter().filter(|(_, b)| **b == state);
+    let mut all: Vec<_> = all.map(|(p, _)| *p).collect();
+    all.sort_unstable();
+    all
+}
+
+const CARRIED: [i32; 3] = [9, 65, 8];
+
+fn wheel(s: &mut TestServer) {
+    set(s, BEARING, BEARING_UP);
+    set(s, HUB, SLIME);
+    set(s, CARRIED, BEARING_UP);
+    set(s, [9, 66, 8], STONE);
+    set(s, [10, 66, 8], SAIL);
+    with_world(|w| w.dims[0].glue.push(Glue::span([9, 66, 8], [10, 66, 8])));
+}
+
+#[test]
+fn what_a_carried_bearing_holds_rides_round_without_turning() {
+    run(
+        "what_a_carried_bearing_holds_rides_round_without_turning",
+        |s| {
+            wheel(s);
+            set(s, MOTOR_AT, MOTOR_UP);
+            ticks(s, 3);
+            let blocks = |s: &TestServer| [STONE, SAIL].map(|b| standing(s, b));
+            assert_eq!(blocks(s), [0, 0]);
+            assert_eq!(riding(s, BEARING, STONE), 0);
+            let held = with_world(|w| w.dims[0].cabins[0].blocks.clone()).unwrap();
+            assert_eq!(held.len(), 2);
+            let turned = |s: &TestServer| {
+                let now = s.game_time;
+                let angle = with_world(|w| {
+                    w.dims[0]
+                        .windmills
+                        .get(&BEARING)
+                        .map(|m| m.turn.angle_at(now))
+                });
+                f64::from(angle.flatten().unwrap()).abs()
+            };
+            while turned(s) < 88.0 {
+                ticks(s, 1);
+            }
+            set(s, MOTOR_AT, AIR);
+            ticks(s, 3);
+            assert_eq!(blocks(s), [1, 1]);
+            let bearing = cells(s, BEARING_UP).into_iter().find(|p| *p != BEARING);
+            let [x, y, z] = bearing.unwrap();
+            assert_eq!((x, (z - 8).abs()), (8, 1), "a quarter round");
+            assert_eq!(cells(s, STONE), [[x, y + 1, z]]);
+            assert_eq!(cells(s, SAIL), [[x + 1, y + 1, z]], "it still points east");
+        },
+    );
+}
+
+#[test]
+fn a_cabin_whose_structure_is_gone_comes_down_where_it_is() {
+    run(
+        "a_cabin_whose_structure_is_gone_comes_down_where_it_is",
+        |s| {
+            wheel(s);
+            set(s, MOTOR_AT, MOTOR_UP);
+            ticks(s, 3);
+            with_world(|w| w.dims[0].windmills.remove(&BEARING));
+            ticks(s, 2);
+            assert_eq!([STONE, SAIL].map(|b| standing(s, b)), [1, 1]);
+            assert_eq!(with_world(|w| w.dims[0].cabins.len()), Some(0));
+        },
+    );
 }

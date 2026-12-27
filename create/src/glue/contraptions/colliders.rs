@@ -218,6 +218,14 @@ pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.pose))
 }
 
+/// [`pose`] of one that was placed at tick `now`.
+pub(super) fn pose_at(dim: usize, owner: Owner, now: i64) -> Option<Pose> {
+    PLACED.with_borrow(|m| {
+        let placed = m.get(&(dim, owner)).filter(|p| p.tick == now);
+        placed.map(|p| p.pose)
+    })
+}
+
 /// Where a player `[half their width, height]` who had the place `at` (in its blocks' space) on
 /// structure `owner` has it now ([`create_engine::rejoin::fits`]). Nobody is put on one turned on
 /// its side.
@@ -439,6 +447,7 @@ impl Subsystem for Colliders {
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         place_anchored(lv);
+        super::cabins::tick(lv);
         let (dim, now) = (lv.dim, lv.game_time());
         let gone: Vec<Placed> = PLACED.with_borrow_mut(|m| {
             let keys: Vec<(usize, Owner)> = m
@@ -477,6 +486,7 @@ impl Subsystem for Colliders {
                 .collect()
         });
         super::bearings::tell_away(lv);
+        super::cabins::tell(lv);
         contacts::publish_carriers(lv, sources(dim));
         contacts::server_pass(lv, &placing);
         super::footing::tick(lv, &placing);
@@ -718,7 +728,7 @@ fn place_anchored(lv: &mut ServerLevel<'_>) {
     }
 }
 
-fn anchored_blocks(dim: usize, owner: Owner) -> Vec<([i32; 3], u32)> {
+pub(super) fn anchored_blocks(dim: usize, owner: Owner) -> Vec<([i32; 3], u32)> {
     with_world(|w| {
         let d = &w.dims[dim];
         let l = &d.lifts;
@@ -731,6 +741,7 @@ fn anchored_blocks(dim: usize, owner: Owner) -> Vec<([i32; 3], u32)> {
                 .or_else(|| l.pulleys.get(&p).map(|m| &m.blocks))
                 .or_else(|| l.elevators.get(&p).map(|m| &m.blocks))
                 .or_else(|| l.clocks.get(&p).map(|m| &m.hour))
+                .or_else(|| d.cabins.iter().find(|c| c.key == p).map(|c| &c.blocks))
                 .cloned(),
             Owner::Anchor(p, _) => l
                 .clocks

@@ -31,6 +31,7 @@ use crate::glue::config;
 use crate::glue::contraptions::actors::{
     Mounted as CarriedStorage, Stored, restore_storage, take_storage_at,
 };
+use crate::glue::contraptions::cabins;
 use crate::glue::contraptions::colliders;
 use crate::glue::contraptions::{bearings::cells_of, found, gather_with_windmills};
 use crate::glue::names::Named as _;
@@ -48,6 +49,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::actors::{Actor, Kind};
 use create_engine::cart::{self, Assembler, RailType};
+use create_engine::contraption::Steadies;
 use create_engine::coupling::{self, Body, Couplings, Stall};
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
@@ -337,6 +339,8 @@ struct OnCart {
     /// How its cart was when its actors stalled it (`setStalledExternally`'s `StallData`), while
     /// they do.
     stall: Option<Stall>,
+    /// What the bearings on it hold upright, as saved; the live ones are the level's (`cabins`).
+    cabins: Option<Tag>,
 }
 
 impl OnCart {
@@ -736,6 +740,35 @@ pub(crate) fn cart_rider(dim: usize, key: [i32; 3]) -> Option<EntityRef> {
     })
 }
 
+/// Whether the cart of contraption `key`, which had cabins, is in the level and carries no
+/// contraption any more.
+pub(crate) fn lost_its_structure(lv: &ServerLevel<'_>, key: [i32; 3]) -> bool {
+    let host = &*lv.host;
+    let uuid = CARTS.with_borrow_mut(|c| c.with_cabins.remove(&key));
+    let cart = uuid.and_then(|uuid| lv.level.entity_by_uuid(host, EntityUuid(uuid)));
+    cart.is_some_and(|cart| {
+        let contraption = |e: &EntityRef| e.kind(host).is_some_and(|k| k.name(host) == CONTRAPTION);
+        cart.is_alive(host) == Some(true)
+            && !crate::glue::passengers(cart, host)
+                .unwrap_or_default()
+                .iter()
+                .any(contraption)
+    })
+}
+
+/// The rider of contraption `key` keeps its cabins as they are now.
+pub(crate) fn keep_cabins(lv: &mut ServerLevel<'_>, key: [i32; 3]) {
+    let cabins = cabins::to_nbt(lv, key);
+    if let Some(rider) = cart_rider(lv.dim, key)
+        && let Some(mut on) = payload(lv.host, rider)
+        && on.cabins != cabins
+    {
+        CARTS.with_borrow_mut(|c| c.with_cabins.insert(key, on.cart));
+        Arc::make_mut(&mut on).cabins = cabins;
+        save_rider(lv.host, rider, on);
+    }
+}
+
 /// The items [`with_cart_storage`] gives of the contraption `rider` carries, kept on it.
 pub(crate) fn set_cart_storage(
     host: &mut dyn ServerHost,
@@ -777,6 +810,9 @@ const CART_KEY: i32 = i32::MIN + 2;
 fn held_key(uuid: u128) -> [i32; 3] {
     [CART_KEY, (uuid >> 32) as i32, uuid as i32]
 }
+
+/// The key of its cabins in a rider's saved structure.
+const CABINS: &str = "Cabins";
 
 /// The key a cart assembler saves its movement mode under.
 const MODE: &str = "ScrollOption";
@@ -827,6 +863,8 @@ struct State {
     parted: HashMap<u128, i64>,
     /// The ones that did, by level, and the ticks the portal behind them stays shut to them.
     arrived: Vec<(usize, EntityRef, u32)>,
+    /// The carts whose contraptions have cabins, by those' keys.
+    with_cabins: HashMap<[i32; 3], u128>,
     /// The saved data was read.
     loaded: bool,
     dirty: bool,
@@ -1917,9 +1955,8 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             Some(f)
         })
     };
-    let cells = |blocks: &Option<cart::Blocks>| {
-        cells_of(pos, blocks.as_deref().unwrap_or_default())
-    };
+    let cells =
+        |blocks: &Option<cart::Blocks>| cells_of(pos, blocks.as_deref().unwrap_or_default());
     let mut blocks = match gather_with_windmills(lv, gather, cells) {
         Ok(Some(blocks)) => blocks,
         Ok(None) => return,
@@ -2091,6 +2128,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         held,
         carried,
         stall,
+        cabins: None,
     };
     if !save_rider(lv.host, rider, Arc::new(on.clone())) {
         // The blocks left the world around `pos`, so they return there, whatever the cart's
@@ -2115,6 +2153,13 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             },
         );
     });
+    let numbered: Vec<_> =
+        on.m.blocks
+            .iter()
+            .filter_map(|(o, s)| Some((*o, crate::glue::contraptions::num(super::car_state(*s)?))))
+            .collect();
+    cabins::ride_on(lv, (key, 0), pos, Steadies::Everything, &numbered);
+    keep_cabins(lv, key);
     // The carts' own level tick is over: the new contraption stands solid and is drawn from this
     // tick on, as the entity Create adds here is.
     if let Some(nc) = Cart::read(lv.host, nc.entity) {
@@ -2291,6 +2336,8 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     let key = held_key(on.cart);
     let world_pos = |o: [i32; 3]| create_engine::pos::saturating_add(origin, o);
     let place = |o| world_pos(create_engine::contraption::rotate(o, quarter, Axis::Y));
+    cabins::from_nbt(lv, key, on.cabins.as_ref());
+    cabins::land_later(lv.dim, key, quarter, place);
     let planned: HashSet<_> = blocks
         .iter()
         .filter(|(_, state)| !is_anchor(*state))
@@ -2537,6 +2584,9 @@ fn encode_payload(
     if let Some(held) = &on.held {
         c.insert("Held".into(), held.clone());
     }
+    if let Some(cabins) = &on.cabins {
+        c.insert(CABINS.into(), cabins.clone());
+    }
     let glue: Vec<Tag> = on
         .glue
         .iter()
@@ -2685,6 +2735,7 @@ fn contraption_of(
         held: get(c, "Held").cloned(),
         carried,
         stall: None,
+        cabins: get(c, CABINS).cloned(),
     })
 }
 
@@ -2952,6 +3003,8 @@ fn packed(host: &dyn Host, item: &str, on: &OnCart, name: Option<Text>) -> Optio
     );
     data.remove(&"Cart".into());
     data.remove(&"StallData".into());
+    // Picked up, its bearings let go of what they held (`stopRiding` as the entity is discarded).
+    data.remove(&CABINS.into());
     let mut stack = item_stack(host, item, 1)?;
     let entry = (mounted::DATA_KEY, Some(Tag::Compound(data)));
     crate::glue::items::set_custom(&mut stack, &[entry]);
@@ -3068,6 +3121,8 @@ fn take_up(
         c.known.remove(&nc.uuid);
     });
     moving_seats::gone(lv, colliders::Owner::Cart(nc.entity.id()));
+    cabins::from_nbt(lv, key, on.cabins.as_ref());
+    cabins::picked_up(lv, key, mounted::pose(nc.pos, on.m.initial, &on.m.turn));
     rider.stop_riding(lv.host);
     rider.remove(lv.host, RemovalReason::Discarded);
     nc.entity.discard(lv.host);
@@ -3647,6 +3702,10 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         } else {
             [None, None]
         };
+        if before.cabins.is_some() {
+            CARTS.with_borrow_mut(|c| c.with_cabins.insert(held_key(uuid), uuid));
+            cabins::from_nbt(lv, held_key(uuid), before.cabins.as_ref());
+        }
         let pose = mounted::pose(nc.pos, before.m.initial, &turn);
         colliders::place(
             lv,
@@ -5260,6 +5319,7 @@ mod tests {
                         ..Default::default()
                     },
                     stall: None,
+                    cabins: None,
                 };
 
                 with_test_world(world, || {
@@ -5532,6 +5592,7 @@ mod tests {
             held: Some(Tag::List(Vec::new())),
             carried: Default::default(),
             stall: Some(stall([0.25, 0.0, -0.5])),
+            cabins: Some(Tag::List(vec![Tag::Int(4)])),
         };
         let body = encode_payload(
             &on,
@@ -5573,6 +5634,7 @@ mod tests {
         );
         assert_eq!(decoded.glue, on.glue);
         assert_eq!(decoded.held, on.held);
+        assert_eq!(decoded.cabins, on.cabins, "what its bearings hold");
         assert_eq!(decoded.stall, on.stall, "a stalled cart's motion is kept");
         let mut wrong_rider = body.clone();
         wrong_rider.insert("Cart".into(), Tag::IntArray(vec![0, 0, 0, 25]));
@@ -5861,6 +5923,7 @@ mod tests {
                         ..Default::default()
                     },
                     stall: None,
+                    cabins: None,
                 };
                 with_test_world(world, || {
                     let tick = |lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart| {
@@ -6070,6 +6133,7 @@ mod tests {
                     held: None,
                     carried: Default::default(),
                     stall,
+                    cabins: None,
                 })
             };
             s.velocity = [0.3, 0.0, 0.0];
@@ -6213,6 +6277,7 @@ mod tests {
                     held: None,
                     carried: Default::default(),
                     stall: None,
+                    cabins: None,
                 };
                 with_test_world(world, || {
                     let mut lv = s.level();
@@ -6269,6 +6334,7 @@ mod tests {
                     held: crate::glue::contraptions::actors::held_to_nbt(&s.level(), key),
                     carried: Default::default(),
                     stall: None,
+                    cabins: None,
                 };
                 for (cart_fuel, answer, left, fuel) in [
                     (Some(0), Some(3600), 3, Some(0)),

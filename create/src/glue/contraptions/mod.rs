@@ -83,9 +83,9 @@
 //! Actors' moving parts are drawn as Create's actor visuals draw them (`actor_draw`): drill heads
 //! turn, harvester blades and roller wheels roll, saw blades run, deployers stroke and punch,
 //! interfaces reach out when they dock, from the structure's motion and what the server tells of
-//! its stall, its actors turned off and its interfaces. A carried mechanical bearing's top stays
-//! at rest on the structure, as Create's does when nothing is stabilized on it
-//! (`StabilizedBearingMovementBehaviour`).
+//! its stall, its actors turned off and its interfaces. What a carried mechanical bearing holds
+//! is a structure of its own that stays upright, and the bearing's top turns back with it (`cabins`,
+//! `StabilizedBearingMovementBehaviour`).
 //!
 //! Every structure takes the glue that holds it out of the world (`Contraption.superglue`) and
 //! puts it back where its blocks land, turned with them, and carries its contraption controls'
@@ -112,6 +112,7 @@ pub(crate) fn draw_key() -> &'static str {
     draw::KEY
 }
 mod blast;
+pub(crate) mod cabins;
 pub(crate) mod carried;
 pub(crate) mod chassis;
 pub mod controller;
@@ -223,6 +224,7 @@ impl Subsystem for Contraptions {
         hinge::forget();
         log::forget();
         lost_hands::forget();
+        cabins::forget();
     }
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {

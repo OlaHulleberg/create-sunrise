@@ -72,7 +72,16 @@ pub fn gather_loaded(
             && p[1] > anchor[1]
             && p[1] <= anchor[1] + initial + 1
     };
-    Ok(gather_from_loaded(rules, anchor, anchor, Steadies::Nothing, rope, chunk, at)?.0)
+    Ok(gather_from_loaded(
+        rules,
+        anchor,
+        anchor,
+        Steadies::sliding(rules),
+        rope,
+        chunk,
+        at,
+    )?
+    .0)
 }
 
 /// A running pulley (`running`, `offset`) and the structure it moves (`movedContraption`).

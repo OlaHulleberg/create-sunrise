@@ -549,6 +549,26 @@ pub(crate) fn cart_facing(
     ))
 }
 
+/// Where the structure on the cart's rider `rider` stands in the last client tick and in this one,
+/// between which it is drawn.
+pub(crate) fn cart_between(
+    host: &mut dyn ClientHost,
+    rider: u32,
+) -> Option<[create_engine::collider::Pose; 2]> {
+    let pose = cart_pose(host, rider)?.turned(&mut shared(), rider);
+    let entity = host.entity(rider)?;
+    let at = |i: usize| {
+        let feet = entity.position_at(&*host, i as f32)?;
+        Some(mounted::posed_at(
+            std::array::from_fn(|k| feet[k] + f64::from(pose.offset[k])),
+            f64::from(pose.initial),
+            f64::from(pose.yaw[i]),
+            f64::from(pose.pitch[i]),
+        ))
+    };
+    Some([at(0)?, at(1)?])
+}
+
 fn cart_pose(host: &mut dyn ClientHost, rider: u32) -> Option<CartPose> {
     issued_pose()?
         .get_existing(host, Holder::Entity(rider), |p| p.copied().flatten())
@@ -557,7 +577,7 @@ fn cart_pose(host: &mut dyn ClientHost, rider: u32) -> Option<CartPose> {
 }
 
 /// Each client tick, before anything reads them: the carts' turns go on to what was last heard.
-fn turn_carts(host: &mut dyn ClientHost) {
+pub(crate) fn turn_carts(host: &mut dyn ClientHost) {
     let riders: Vec<u32> = shared().turns.keys().copied().collect();
     for rider in riders {
         let pose = cart_pose(host, rider);
@@ -610,7 +630,6 @@ pub fn reset() {
 /// Each client tick: stand-ins that came or changed have their blocks taken up, and what
 /// moves is recorded again (`renderBlockEntities`, `ActorVisual`s).
 pub fn client_tick(host: &mut dyn ClientHost) {
-    turn_carts(host);
     let host = &*host;
     let (queued, stale) = {
         let mut s = shared();
@@ -719,6 +738,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                         || b.create.is_some_and(|(block, _)| {
                             block == create_engine::Block::Controls
                                 || block == create_engine::Block::BlazeBurner
+                                || block == create_engine::Block::MechanicalBearing
                                 || actor_draw::draws(block)
                         })
                 });

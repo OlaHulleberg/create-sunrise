@@ -18,6 +18,7 @@ pub mod block_use;
 pub mod blueprint;
 pub mod board;
 pub mod burner;
+pub mod cabin;
 pub mod camera_angle;
 pub mod cart;
 pub mod chain;

@@ -44,7 +44,7 @@ impl Hooks for Kinds {
     }
 }
 
-type Columns = [[i32; 2]; 2];
+pub(super) type Columns = [[i32; 2]; 2];
 /// The bearing's column and the one its structure reaches into.
 const COLUMNS: Columns = [[0, 0], [0, 1]];
 /// Where a gantry started and where it lands.
@@ -188,13 +188,13 @@ pub(super) fn dies(s: &mut TestServer, columns: Columns, disk: &[&Column; 2]) {
 }
 
 /// The file and the world's time as they are on disk.
-type Left = (i64, Option<Vec<u8>>);
+pub(super) type Left = (i64, Option<Vec<u8>>);
 
-fn left(s: &TestServer) -> Left {
+pub(super) fn left(s: &TestServer) -> Left {
     (s.game_time, std::fs::read(file(s)).ok())
 }
 
-fn put_back(s: &mut TestServer, (time, bytes): &Left) {
+pub(super) fn put_back(s: &mut TestServer, (time, bytes): &Left) {
     s.game_time = *time;
     let _ = std::fs::remove_file(file(s));
     if let Some(bytes) = bytes {
@@ -223,11 +223,14 @@ fn count(s: &TestServer) -> [Count; 2] {
             }
         }
         let gantries = d.gantries.iter().flat_map(|g| g.blocks.clone());
-        let glue = moving.iter().map(|w| w.extras.glue.len()).sum();
+        let cabins = d.cabins.iter().map(|c| c.carried.glue.len());
+        let glue = moving.iter().map(|w| w.extras.glue.len());
+        let glue = glue.chain(cabins).sum();
         let blocks: Vec<u32> = moving
             .into_iter()
             .flat_map(|w| w.blocks)
             .chain(gantries)
+            .chain(d.cabins.iter().flat_map(|c| c.blocks.clone()))
             .map(|b| b.1)
             .collect();
         (d.glue.len(), (blocks, glue))
@@ -350,6 +353,63 @@ fn an_assembly_torn_between_two_columns_loses_and_doubles_nothing() {
     run(
         "an_assembly_torn_between_two_columns_loses_and_doubles_nothing",
         |s| every_mix(s, COLUMNS, assemble, land),
+    );
+}
+
+/// A bearing on the structure holds two stones up, glued together, one in each column.
+fn cabin_stands(s: &mut TestServer) {
+    let stones = [[5, 66, 15], [5, 66, 16]];
+    set(s, [5, 65, 15], BEARING_UP);
+    for at in stones {
+        set(s, at, STONE);
+    }
+    with_world(|w| w.dims[0].glue.push(Glue::span(stones[0], stones[1])));
+    persist::mark_unsaved(0, COLUMNS[1]);
+    persist::publish(&mut s.level());
+}
+
+fn cabins() -> usize {
+    with_world(|w| w.dims[0].cabins.len()).unwrap()
+}
+
+fn cabin_assembles(s: &mut TestServer) {
+    set(s, MOTOR, MOTOR_UP);
+    for _ in 0..3 {
+        tick(s);
+    }
+    assert_eq!((count(s)[0].stone, cabins()), (0, 1));
+}
+
+fn cabin_lands(s: &mut TestServer) {
+    if s.blocks.get(&MOTOR) == Some(&s.state(MOTOR_UP)) {
+        set(s, MOTOR, AIR);
+    }
+    for _ in 0..3 {
+        tick(s);
+    }
+    assert_eq!((count(s)[0].stone, cabins()), (2, 0));
+}
+
+#[test]
+fn a_cabin_s_assembly_torn_between_two_columns_loses_and_doubles_nothing() {
+    run(
+        "a_cabin_s_assembly_torn_between_two_columns_loses_and_doubles_nothing",
+        |s| {
+            cabin_stands(s);
+            every_mix(s, COLUMNS, cabin_assembles, cabin_lands);
+        },
+    );
+}
+
+#[test]
+fn a_cabin_s_landing_torn_between_two_columns_loses_and_doubles_nothing() {
+    run(
+        "a_cabin_s_landing_torn_between_two_columns_loses_and_doubles_nothing",
+        |s| {
+            cabin_stands(s);
+            cabin_assembles(s);
+            every_mix(s, COLUMNS, cabin_lands, cabin_lands);
+        },
     );
 }
 
