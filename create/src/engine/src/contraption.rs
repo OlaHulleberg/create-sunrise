@@ -678,7 +678,8 @@ pub fn gather_bearing_loaded(
 
 /// `Contraption.searchMovedStructure` from `start` with no forced direction: the block there
 /// and what holds on to it (slime, honey, sails in their plane, chassis), never a block `skip`
-/// names (`isAnchoringBlockAt`, a clock's other hand). Offsets from `origin`, and the sails.
+/// names (`isAnchoringBlockAt`, a clock's other hand); nothing from a brittle block. Offsets from
+/// `origin`, and the sails.
 pub fn gather_from(
     start: [i32; 3],
     origin: [i32; 3],
@@ -713,7 +714,9 @@ pub fn gather_from_loaded(
         pushes: false,
         steadies,
     };
-    search_loaded(rules, [start], carrier, skip, chunk, at)
+    let brittle = matches!(chunk(start), Reach::Loaded) && at(start).is_some_and(|f| f.brittle);
+    let starts = (!brittle).then_some(start);
+    search_loaded(rules, starts, carrier, skip, chunk, at)
 }
 
 /// `GantryContraption.assemble` (`searchMovedStructure` from the carriage): the carriage and what
@@ -1461,6 +1464,36 @@ mod tests {
             ..carpet.clone()
         };
         assert!(taken(plain.clone(), hangs_on));
+    }
+
+    /// `searchMovedStructure` doesn't begin with a brittle block, a carpet neither, though a bearing
+    /// takes one that hangs on to what it does begin with.
+    #[test]
+    fn no_structure_begins_with_a_brittle_block() {
+        let torch = Found {
+            brittle: true,
+            unsupportive: 0x3F,
+            attached: Dir::Down.bit(),
+            ..Found::default()
+        };
+        let carpet = Found {
+            carpet: true,
+            unsupportive: Dir::Up.bit(),
+            ..torch.clone()
+        };
+        let bearing = |line: [Found; 2]| {
+            let at = |p: [i32; 3]| match p {
+                [0, y @ 1..=2, 0] => Some(line[y as usize - 1].clone()),
+                _ => None,
+            };
+            gather_bearing([0; 3], Dir::Up, 0, at).map(|(blocks, _)| blocks.len())
+        };
+        let stone = Found::default;
+        for brittle in [torch, carpet] {
+            assert_eq!(bearing([brittle.clone(), stone()]), Err(Refused::Empty));
+            assert_eq!(bearing([stone(), brittle]), Ok(2));
+        }
+        assert_eq!(bearing([stone(), stone()]), Ok(1));
     }
 
     /// `getIncludedBlockPositions`: a chassis' reach ends before what is brittle, a carpet too, and

@@ -537,7 +537,8 @@ pub fn register_moving_interaction(
     Ok(())
 }
 
-/// Add faces to `BlockMovementChecks.isBlockAttachedTowards` during assembly.
+/// Add faces to `BlockMovementChecks.isBlockAttachedTowards` during assembly. Register on both sides:
+/// super glue's outline asks it on the client.
 pub fn register_attachment(
     _: &mut dyn Registrar,
     block: &str,
@@ -553,7 +554,7 @@ pub fn register_attachment(
 /// [acts as](crate::api::blocks::acts_as) Create's drill, saw or storage interface is not Create's
 /// own to that rule and pushes what it faces unless this says otherwise.
 ///
-/// Register on both sides: super glue's outline asks it on the client.
+/// Register on both sides: the outlines of super glue and of a chassis' range ask it on the client.
 pub fn register_unsupportive(
     _: &mut dyn Registrar,
     block: &str,

@@ -995,10 +995,9 @@ fn gather_under(
     anchor: [i32; 3],
     offset: i32,
 ) -> Result<Vec<([i32; 3], u32)>, create_engine::contraption::Refused> {
-    let brittle = super::brittle_at(lv, anchor);
     let reach = |p| super::reach(lv, p);
     let rules = config::rules();
-    create_engine::pulley::gather_loaded(&rules, anchor, offset, brittle, reach, |p| found(lv, p))
+    create_engine::pulley::gather_loaded(&rules, anchor, offset, reach, |p| found(lv, p))
 }
 
 /// `PulleyBlockEntity.assemble`: the rope and magnet under the pulley set its offset; the

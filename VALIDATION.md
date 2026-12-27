@@ -30,7 +30,10 @@ panics, and a plain block that registers every face. Each structure was started 
   its blocks and put them down again.
 - **Unit tests** cover the faces, the panic, what is brittle and the carpet's exception. Nine deliberate breaks each fail one.
 
-Not played: a pulley, gantry or minecart (the same search), and addon saws and portable storage interfaces.
+Played in review, single player and a dedicated server, the player in survival: 119 blocks beside, on or under slime and honey on a
+bearing, addon drills, saws and storage interfaces among them, each as Create's rules say; and one structure held by slime out and
+back on a bearing, piston, rope pulley, gantry, elevator, minecart and train. A chassis also leaves a sliding door in its line now,
+as Create's does: doors are in `create:brittle`.
 
 ## Addon API: schedule conditions that read a train's cargo (branch `feat/api-condition-carriages-2`), in game on Dev `814d486`
 
@@ -172,6 +175,21 @@ read-only isn't written, with the reason in chat. An arm feeds a bulk saw. With 
 was lost or doubled when the saw, press or depot was broken at work, the setting changed at work, the depots beside were full, or after a kill.
 
 Not played: a forged message (a test sends them); the screen with a gamepad.
+
+## No structure begins with a brittle block (#1248), in game on Dev `814d486`
+
+Main (`e5537a32`) beside the fix, each in single player and on a server with one joined client, the player in survival with 20 health.
+
+| Scene | Main | Fixed |
+|---|---|---|
+| Mechanical and clockwork bearing with only a torch, lever, rail, white carpet or oak door in front | All ten start and take the block | None starts, the block stays, nothing drops |
+| Windmill bearing with such a block in the middle of a ring of sails | All five start | None starts |
+| Stone in front with a torch or carpet on it, on all three; slime with a carpet on it | Rides and lands | The same |
+| Rope pulley and elevator coming down on a carpet or torch; a piston with a carpet ahead; a gantry, minecart and train with torches and carpets on them | - | As on main |
+| Outlines of super glue (stone to carpet, stone to stone) and of a chassis with a carpet in its line | - | As on main; the chassis' ends before the carpet |
+
+Not played: redstone wire and buttons, a restart, two clients. A rope pulley with a torch on the side of the stone it carries gave no
+clear reading on either build.
 
 ## Create's settings (#896), in game on Dev `814d486`
 
