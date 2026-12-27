@@ -284,6 +284,63 @@ pub(crate) fn carriage_states(key: [i32; 3]) -> Option<Vec<([i32; 3], BlockState
     )
 }
 
+/// `ConditionContext::blocks` of train `train`.
+pub(crate) fn carried_blocks(
+    cargo: crate::api::trains::schedule::Cargo<'_>,
+    train: u32,
+    block: &str,
+) -> Vec<crate::api::trains::schedule::CarriedBlock> {
+    use crate::api::trains::schedule::CarriedBlock;
+    cargo.read(|host| {
+        let host: &dyn Host = &*host;
+        let named = |s: BlockState| crate::glue::names::Named::name(s.block(), host) == block;
+        let found: Vec<(usize, [i32; 3], BlockState)> = super::world::with_world(|w| {
+            let t = w.railway.trains.iter().find(|t| t.id == train)?;
+            let cars = t.cars.iter().enumerate();
+            Some(
+                cars.flat_map(|(c, blocks)| blocks.iter().map(move |&(at, s)| (c, at, s)))
+                    .filter_map(|(c, at, s)| Some((c, at, car_state(s)?)))
+                    .filter(|(_, _, s)| named(*s))
+                    .collect(),
+            )
+        })
+        .flatten()
+        .unwrap_or_default();
+        let block = |(carriage, local, state)| CarriedBlock {
+            carriage,
+            local,
+            state,
+            data: crate::glue::contraptions::actors::carried_data(
+                host,
+                0,
+                cargo_key(train, carriage),
+                local,
+            ),
+        };
+        found.into_iter().map(block).collect()
+    })
+}
+
+/// `ConditionContext::items` of train `train`.
+pub(crate) fn carried_stacks(
+    cargo: crate::api::trains::schedule::Cargo<'_>,
+    train: u32,
+) -> Vec<crate::platform::ItemStack> {
+    cargo.read(|host| cargo::stacks(host, 0, train, cargo.cars))
+}
+
+/// `ConditionContext::fluids` of train `train`.
+pub(crate) fn carried_fluids(
+    cargo: crate::api::trains::schedule::Cargo<'_>,
+    train: u32,
+) -> Vec<crate::platform::FluidStack> {
+    let fluids = cargo::fluids(0, train, cargo.cars);
+    cargo.read(|host| {
+        let stack = |(f, n)| crate::glue::fluids::handler::stack_of(&*host, f, n);
+        fluids.into_iter().filter_map(stack).collect()
+    })
+}
+
 /// The state numbered `id` on this side.
 pub fn car_state(id: u32) -> Option<BlockState> {
     if id >= states::FIRST {

@@ -24,6 +24,8 @@ thread_local! {
     /// under `/tick freeze`, except for a `/tick step`.
     static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static TICKS: RefCell<Ticks> = const { RefCell::new(Ticks::NONE) };
+    /// Another mod's callback runs that must not see the world ([`hidden`]).
+    static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The levels that had their turn in this server tick, those of them the game ticked, and those
@@ -156,7 +158,29 @@ pub fn is_open() -> bool {
 /// Whether one of Create's own changes holds the world now (an API call from inside one of its
 /// callbacks): [`is_open`] and [`with_world`] would panic.
 pub fn is_busy() -> bool {
-    WORLD.with(|w| w.try_borrow_mut().is_err())
+    HIDDEN.get() || WORLD.with(|w| w.try_borrow_mut().is_err())
+}
+
+/// Runs `f`, another mod's callback, with the world hidden from it as if one of Create's own
+/// changes held it ([`is_busy`]), but free for what the callback asks of Create ([`shown`]).
+pub fn hidden<R>(f: impl FnOnce() -> R) -> R {
+    hiding(true, f)
+}
+
+/// Runs `f` on the world a [`hidden`] callback doesn't see.
+pub fn shown<R>(f: impl FnOnce() -> R) -> R {
+    hiding(false, f)
+}
+
+fn hiding<R>(hide: bool, f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            HIDDEN.set(self.0);
+        }
+    }
+    let _back = Back(HIDDEN.replace(hide));
+    f()
 }
 
 /// Runs `f` on the open world; `None` when there is none (no world, or Create's content off).
@@ -169,12 +193,18 @@ pub fn with_world<R>(f: impl FnOnce(&mut CreateWorld) -> R) -> Option<R> {
 /// signal, asked while a `with_world` caller changes the level): `None` then, as when no world
 /// is open.
 pub fn try_with_world<R>(f: impl FnOnce(&CreateWorld) -> R) -> Option<R> {
+    if HIDDEN.get() {
+        return None;
+    }
     WORLD.with(|w| w.try_borrow().ok()?.as_ref().map(f))
 }
 
 /// [`with_world`], answering `None` instead of panicking when called inside it (from one of
 /// Create's own callbacks).
 pub fn try_with_world_mut<R>(f: impl FnOnce(&mut CreateWorld) -> R) -> Option<R> {
+    if HIDDEN.get() {
+        return None;
+    }
     WORLD.with(|w| w.try_borrow_mut().ok()?.as_mut().map(f))
 }
 

@@ -2047,6 +2047,25 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
     })
 }
 
+/// What the block entity of the block at `local` of contraption `key` holds, as a save keeps it
+/// with its type under `id`; None for a block without one.
+pub(crate) fn carried_data(
+    host: &dyn Host,
+    dim: usize,
+    key: [i32; 3],
+    local: [i32; 3],
+) -> Option<Compound> {
+    STORAGE.with_borrow(|m| {
+        with_held(dim, key, local, |d| {
+            (d.block.is_some() || d.data.is_some()).then(|| {
+                let slots = held_slots(m.get(&home(dim, key)), local, d);
+                held_data(host, d, &slots)
+            })
+        })
+        .flatten()
+    })
+}
+
 /// One carried block entity's shown data: a Create block's own fields, its slots (`Items`) and
 /// what the engine kept for it (`Carried`); another's whole saved data and the type its renderer
 /// is found by (`id`).
@@ -3392,6 +3411,26 @@ pub(crate) fn set_carried_data(key: [i32; 3], data: Tag) {
         ..BlockData::default()
     };
     HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![([0, 2, 0], held)]));
+}
+
+/// The structure keyed at `key` carries `block`, whose items its mod keeps (`register_mounted_items`).
+#[cfg(test)]
+pub(crate) fn set_carried_items(key: [i32; 3], block: &str) {
+    let held = BlockData {
+        items_of: Some(block.to_owned()),
+        ..BlockData::default()
+    };
+    HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![([0, 4, 0], held)]));
+}
+
+/// The structure keyed at `key` carries `tank`.
+#[cfg(test)]
+pub(crate) fn set_carried_tank(key: [i32; 3], tank: create_engine::tank::Multi) {
+    let held = BlockData {
+        tank: Some(tank),
+        ..BlockData::default()
+    };
+    HELD.with_borrow_mut(|m| m.insert(home(0, key), vec![([0, 3, 0], held)]));
 }
 
 /// What a contraption carried, to tell whether [`storage_to_nbt`] would still say the same.
@@ -5160,14 +5199,7 @@ pub(crate) fn api_block_data(
     host: &dyn Host,
     query: &crate::api::contraptions::MovementContext,
 ) -> Option<Compound> {
-    let stored = carried_storage(query.dim, query.key);
-    with_held(query.dim, query.key, query.local, |d| {
-        (d.block.is_some() || d.data.is_some()).then(|| {
-            let slots = held_slots(stored.as_ref(), query.local, d);
-            held_data(host, d, &slots)
-        })
-    })
-    .flatten()
+    carried_data(host, query.dim, query.key, query.local)
 }
 
 /// `MovementContext::items`.
@@ -7096,14 +7128,7 @@ pub(crate) fn api_clicked_data(
     host: &mut dyn ServerHost,
     query: &crate::api::contraptions::MovingInteraction,
 ) -> Option<Compound> {
-    let read = |host: &dyn Host, key| {
-        let stored = carried_storage(query.dim, key);
-        with_held(query.dim, key, query.local, |d| {
-            let slots = held_slots(stored.as_ref(), query.local, d);
-            (d.block.is_some() || d.data.is_some()).then(|| held_data(host, d, &slots))
-        })
-        .flatten()
-    };
+    let read = |host: &dyn Host, key| carried_data(host, query.dim, key, query.local);
     match query.clicked {
         Clicked::Cart { rider, .. } => in_level(host, query.level, query.dim, |lv| {
             crate::glue::trains::with_cart_held(lv, rider, |lv, key| read(&*lv.host, key))
