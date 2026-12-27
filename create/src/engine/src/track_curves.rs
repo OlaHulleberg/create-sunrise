@@ -256,12 +256,14 @@ pub struct Curves {
 /// How long the light may take to spread and reach the players, in ticks.
 const RELIT_AFTER: u8 = 10;
 
-/// Whether light in the chunk section `section` can reach the curve between the tracks at `a` and
-/// `b`.
-fn lights(section: [i32; 3], a: [i32; 3], b: [i32; 3]) -> bool {
+/// Whether light in the chunk section `section` can reach `curve`, which lies between its ends and
+/// its handles' far points.
+fn lights(section: [i32; 3], curve: &Curve) -> bool {
+    let points = [curve.starts, curve.finishes].concat();
     (0..3).all(|i| {
-        let low = section[i] << 4;
-        low + 15 + 15 >= a[i].min(b[i]) && low - 15 <= a[i].max(b[i])
+        let low = f64::from(section[i] << 4);
+        let along = || points.iter().map(|p| p[i]);
+        along().any(|v| v <= low + 31.0) && along().any(|v| v >= low - 15.0)
     })
 }
 
@@ -547,12 +549,12 @@ impl Curves {
     }
 
     /// The tracks to draw anew this tick, as a block near a curve of theirs gives or stops another
-    /// light than it did: `TrackVisual.updateLight`.
+    /// light than it did (`TrackVisual.collectLightSections`).
     pub fn relit(&mut self) -> Vec<[i32; 3]> {
         let lit = std::mem::take(&mut self.lit);
         if !lit.is_empty() {
             for (pos, list) in &self.at {
-                let reached = |c: &Connection| lit.iter().any(|s| lights(*s, *pos, c.to));
+                let reached = |c: &Connection| lit.iter().any(|s| lights(*s, &c.curve));
                 if list.iter().any(|c| c.primary && reached(c)) {
                     let wait = self.relit.entry(*pos).or_insert((RELIT_AFTER + 1, false));
                     wait.1 = wait.0 <= RELIT_AFTER;
@@ -707,7 +709,7 @@ mod tests {
         let mut c = Curves::default();
         c.add(turn());
         let run = |c: &mut Curves, ticks: u8| (0..ticks).flat_map(|_| c.relit()).count();
-        c.lit.insert([3, 0, 0]);
+        c.lit.extend([[2, 0, 0], [0, -2, 0]]);
         assert_eq!(run(&mut c, 50), 0, "too far to reach it");
         c.lit.insert([1, -1, 0]);
         assert_eq!(run(&mut c, RELIT_AFTER), 0);

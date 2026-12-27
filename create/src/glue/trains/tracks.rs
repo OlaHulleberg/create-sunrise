@@ -2896,7 +2896,7 @@ pub(super) fn draw_curves(
     track: [Option<BlockState>; 3],
     girders: [Option<BlockState>; 3],
 ) {
-    // `TrackVisual.relight`: each piece by the light where it lies, read as the track is drawn anew.
+    // `ShaderLightVisual`: each piece by the light where it lies, read as the track is drawn anew.
     // Under a spin that stands still it would be read each frame: 30 curves took 1 to 2 ms.
     draw.level_light();
     for s in curves {
@@ -3642,7 +3642,7 @@ mod tests {
         );
     }
 
-    /// `TrackVisual.updateLight`: a lamp beside a curve, its light spread.
+    /// `TrackVisual.collectLightSections`: a lamp beside a curve, its light spread.
     #[test]
     fn a_curve_s_track_is_sent_again_after_the_light_near_it_changed() {
         run(
