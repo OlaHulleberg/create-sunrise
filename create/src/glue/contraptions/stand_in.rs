@@ -292,6 +292,11 @@ pub(super) fn come_into_view(
     }
 }
 
+/// Whether this client keeps the stand-in before its camera, where its structure is not.
+pub(super) fn is_before_camera(stand_in: u32) -> bool {
+    BEFORE.with_borrow(|b| b.values().any(|id| *id == stand_in))
+}
+
 pub struct Renderer;
 
 impl EntityRenderer for Renderer {

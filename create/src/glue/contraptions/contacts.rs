@@ -1828,7 +1828,7 @@ type ShapeKey = AttachmentKey<Option<Arc<Shape>>>;
 type TurnKey = AttachmentKey<Option<[f32; 4]>>;
 
 /// Where the client has a structure in this tick, `last` being how its last tick left it, and whether
-/// it draws it there: else it is at its carrier.
+/// it draws it there: else it is at its carrier, unless that is only kept before the camera.
 fn place(
     host: &mut dyn ClientHost,
     (shape, turn): (&ShapeKey, &TurnKey),
@@ -1846,6 +1846,7 @@ fn place(
     let drawn = pose(1.0);
     let (at, rotation) = match drawn {
         Some(pose) => pose,
+        None if super::stand_in::is_before_camera(carrier.id()) => return None,
         None => {
             let turn = turn.get_existing(&mut *host, holder, |v| v.copied().flatten());
             let turn = turn.ok().flatten().unwrap_or([0.0, 0.0, 0.0, 1.0]);
@@ -2256,6 +2257,31 @@ mod tests {
         client_pass(&mut s);
         let up = s.standing[0].1[1] - on_the_front(0.0)[1];
         (HELD.get() == Some(ids[0]), up > 0.2)
+    }
+
+    #[test]
+    fn a_structure_no_one_can_place_yet_is_not_met_before_the_camera() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_structure_no_one_can_place_yet_is_not_met_before_the_camera",
+            || {
+                let (mut s, ids) = aboard([0.0, 0.0], [0.0; 3]);
+                let (.., carriers, _, _, _) = super::keys().unwrap();
+                let key = [1, 2, 3];
+                let list = vec![(ids[0], Source::Anchor(key, 0))];
+                carriers.set(&mut s, Holder::Level, Carriers(list)).unwrap();
+                let at @ [x, y, z] = s.standing[1].1;
+                let inside = [x + 1.4, y - 0.1, z];
+                let mut goes = |before: HashMap<[i32; 3], u32>| {
+                    super::super::stand_in::come_into_view(&mut s, before, |_| None);
+                    STOOD.take();
+                    (s.standing[0].1, s.standing[1].1) = (inside, at);
+                    client_pass(&mut s);
+                    s.standing[0].1 != inside
+                };
+                assert!(goes(HashMap::new()), "it is where its carrier is");
+                assert!(!goes(HashMap::from([(key, ids[0])])));
+            },
+        );
     }
 
     #[test]
