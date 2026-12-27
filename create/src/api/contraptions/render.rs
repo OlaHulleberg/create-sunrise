@@ -42,17 +42,18 @@ pub struct MovingRender<'a> {
 pub type MovementRenderFn = fn(&dyn ClientHost, &mut dyn BlockEntityDrawContext, &MovingRender<'_>);
 
 /// Draws `block` on moving structures (`MovementBehaviour.renderInContraption`), over the model
-/// of its state, which Create draws as always (none for a block whose render shape is invisible).
+/// of its state, which Create draws as always.
 ///
 /// `block_entity` is whether its block entity's own renderer draws it too, as in Create unless
 /// `MovementBehaviour.disableBlockEntityRendering` says otherwise. A block that acts as one of
-/// Create's and keeps its own renderer
-/// ([`AliasOptions::keep_own_renderer`](crate::api::blocks::AliasOptions::keep_own_renderer)) is
-/// then drawn by these alone, without the parts Create draws for its own block.
+/// Create's is drawn without the parts Create draws for its own block if `block_entity` is false
+/// or it keeps its own renderer
+/// ([`AliasOptions::keep_own_renderer`](crate::api::blocks::AliasOptions::keep_own_renderer)).
 ///
 /// Called on clients only: every frame on anchored structures, and once a tick on trains and
-/// minecart contraptions, whose blocks Create keeps between ticks. It needs no movement
-/// behaviour. If it panics it is dropped ([`crate::api`]).
+/// minecart contraptions, whose blocks Create keeps between ticks: there the draw's `view` is the
+/// tick's, with no partial tick. It needs no movement behaviour. If it panics it is dropped
+/// ([`crate::api`]).
 pub fn register_movement_renderer(
     _: &mut dyn Registrar,
     block: &str,

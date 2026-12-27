@@ -300,8 +300,8 @@ register_movement_renderer(r, "example:fan", draw_fan, false).unwrap();
   `getAnimationSpeed`, and whether it is `disabled` by controls or the structure `stalled`.
 - The last argument is whether the block entity's own renderer draws it too
   (`disableBlockEntityRendering` is its opposite).
-- An `acts_as` block that keeps its own renderer is drawn by this one (and by its block entity's,
-  as above) without the parts Create draws for its own block.
+- An `acts_as` block is drawn without the parts Create draws for its own block if it keeps its own
+  renderer or the last argument is `false`.
 - It needs no movement behaviour, though controls turn off only blocks that have one.
 - Transforms and lights left on the draw are taken off again. A renderer that panics is
   [dropped](addon-api.md#a-callback-that-panics).

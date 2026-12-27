@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: drawing blocks on moving structures (branch `feat/api-moving-draw-2`), in game on Dev `814d486`
+
+`create::api::contraptions::render::register_movement_renderer` draws an addon's block while it moves
+(`MovementBehaviour.renderInContraption`). Played on main `cea9da29` with a throwaway addon (not committed): a block with a
+movement behaviour whose renderer leaves the draw moved and turned, two with a block entity renderer (kept, and turned
+off), encased shafts that act as Create's and keep their own renderer (one with a movement renderer, one without), a blaze
+burner acting as Create's, and one whose renderer panics. All built and driven by commands, in creative.
+
+- **Single player.** On a mechanical bearing, a rope pulley, a clockwork bearing, a minecart and a train running a schedule
+  between two stations: each block's drawing on its block and turning with the structure, the next block's where it belongs, the
+  block entity's own only where it is asked for, and no blaze of Create's on the addon's burner. After a save and reopen the
+  bearing, train, clockwork bearing and stalled pulley are drawn the same.
+- **What it is told.** At 16 rpm 0.084 blocks a tick one block out and 0.419 five out; 0.031 on the pulley; up to 0.307 on the
+  train, 0 at its station; 0.4 on the minecart, and more or less by how far out a block is while the cart's structure turns.
+  Contraption controls set to all: `disabled`, speed 0. A drill at work on obsidian: `stalled`, speed 700.
+- **The panicking renderer** is called once, logged with its mod and block, and dropped; the block's model and the blocks after it
+  are still drawn.
+- **Dedicated server, one joined client.** Bearing, pulley, minecart and train the same. After a server restart and a rejoin the
+  bearing and the train were looked at again.
+- **Found on the way.** A minecart's blocks took their motion from the cart's velocity, which powered rails raise past what it
+  moves: 1.5 blocks a tick for a cart going 0.4, and without its structure's turning. It is now how far the block went that
+  tick, as Create has it, for carts and trains; the speed of Create's own drills there follows from the same figure.
+
+**In review**, in survival with 20 health, single player and most of it on a dedicated server, with another throwaway addon:
+
+- A renderer that leaves full bright on lights only its own drawing; `view()` and `item_tinted` draw on trains and minecarts;
+  a block on a bearing's axis is told the motion along it; a block with a renderer only is told its motion on a gantry far
+  from its shaft's start.
+- A train round a curve, up a slope, back from its station and through a portal; a minecart on powered rails, up and down
+  a slope, round a bend, backwards, against a wall, coupled and through a portal; both left behind and met again.
+- Two clients at a bearing, a minecart and a train are told the same.
+
+Not played: a client that has no camera yet, a block whose render shape is `INVISIBLE`.
+
 ## Create's settings (#896), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a server with a joined client; main (`cea9da29`) beside this
@@ -18894,28 +18928,3 @@ only the checks were run again on it.
   `Data`), and what the schedule already held, which stays as it was.
 
 Not played: `Input::integer` (unit tests), a schedule cut because of big items beside an addon's condition, two addons at once.
-
-## Addon API: drawing blocks on moving structures (branch `feat/api-moving-draw-2`), in game on Dev `814d486`
-
-`create::api::contraptions::render::register_movement_renderer` draws an addon's block while it moves
-(`MovementBehaviour.renderInContraption`). Played on main `cea9da29` with a throwaway addon (not committed): a block with a
-movement behaviour whose renderer leaves the draw moved and turned, two with a block entity renderer (kept, and turned
-off), encased shafts that act as Create's and keep their own renderer (one with a movement renderer, one without), a blaze
-burner acting as Create's, and one whose renderer panics. All built and driven by commands, in creative.
-
-- **Single player.** On a mechanical bearing, a rope pulley, a clockwork bearing, a minecart and a train running a schedule
-  between two stations: each block's drawing on its block and turning with the structure, the next block's where it belongs, the
-  block entity's own only where it is asked for, and no blaze of Create's on the addon's burner. After a save and reopen the
-  bearing, train, clockwork bearing and stalled pulley are drawn the same.
-- **What it is told.** At 16 rpm 0.084 blocks a tick one block out and 0.419 five out; 0.031 on the pulley; up to 0.307 on the
-  train, 0 at its station; 0.4 on the minecart, and more or less by how far out a block is while the cart's structure turns.
-  Contraption controls set to all: `disabled`, speed 0. A drill at work on obsidian: `stalled`, speed 700.
-- **The panicking renderer** is called once, logged with its mod and block, and dropped; the block's model and the blocks after it
-  are still drawn.
-- **Dedicated server, one joined client.** Bearing, pulley, minecart and train the same. After a server restart and a rejoin the
-  bearing and the train were looked at again.
-- **Found on the way.** A minecart's blocks took their motion from the cart's velocity, which powered rails raise past what it
-  moves: 1.5 blocks a tick for a cart going 0.4, and without its structure's turning. It is now how far the block went that
-  tick, as Create has it, for carts and trains; the speed of Create's own drills there follows from the same figure.
-
-Not played: a train on a curve or slope (unit tests turn a carriage), a cart on a slope or a coupling, two clients at once.

@@ -16,7 +16,7 @@ use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
     BlockState, ClientHost, Compound, Hand, Host, HostBlockStates, LevelRef, Registrar,
-    RegistrationContext, StateConstraint, Tag,
+    RegistrationContext, StateConstraint, Tag, WorldRenderView,
 };
 use create_engine::Block;
 use create_engine::bearing::Turn;
@@ -600,9 +600,13 @@ impl Drawn {
         self.render.is_some()
     }
 
-    /// Whether it is drawn by its mod alone, though it acts as one of Create's.
+    /// Whether it is drawn by its mod alone, though it acts as one of Create's: it keeps its own
+    /// renderer, or wants none of a block entity's (`disableBlockEntityRendering`), which
+    /// Create's parts are.
     fn own_alone(&self) -> bool {
-        self.renders() && states::keeps_renderer(self.state)
+        self.render
+            .as_ref()
+            .is_some_and(|(r, _)| !r.block_entity || states::keeps_renderer(self.state))
     }
 }
 
@@ -1094,10 +1098,11 @@ fn take_stand_ins(host: &mut dyn ClientHost) {
 
 /// Records what the stand-ins draw of their structures this tick.
 fn record_away(host: &dyn ClientHost) {
+    // Nothing is drawn before the first frame.
+    let Some(seen) = host.camera() else { return };
     let level = host.level(host.dimension());
     let ticks = level.and_then(|l| l.game_time(host)).unwrap_or(0);
     let now = ticks as f64;
-    let camera = host.camera().map(|c| c.position);
     let mut standing = HashMap::new();
     SHOWN.with_borrow_mut(|s| {
         for (key, shown) in s {
@@ -1129,8 +1134,8 @@ fn record_away(host: &dyn ClientHost) {
             let from = world(shift);
             shown.drawn_at = Some(from);
             let resting = actor_draw::View::default();
-            let burns = blocks.iter().any(blaze);
-            let view = shown.view.as_ref().or(burns.then_some(&resting));
+            let alive = blocks.iter().any(|b| blaze(b) || b.renders());
+            let view = shown.view.as_ref().or(alive.then_some(&resting));
             let step = if moves { *per_tick } else { 0.0 };
             let frame = view.map(|view| Frame {
                 anchor: pos,
@@ -1142,10 +1147,11 @@ fn record_away(host: &dyn ClientHost) {
                 },
                 now,
                 partial: 0.0,
-                camera,
+                camera: Some(seen.position),
                 elevator: None,
             });
-            let mut recorder = super::recorded::Recorder::new(host, 0, ticks, now);
+            let frame_view = WorldRenderView::new(&seen, None, 0.0, ticks, now, false, &[]);
+            let mut recorder = super::recorded::Recorder::new(host, 0, ticks, now).seen(frame_view);
             let lighting = Lighting::Sampled(WorldPose::translated(pos, shift));
             draw_blocks(host, &mut recorder, *key, blocks, frame.as_ref(), lighting);
             standing.insert(
@@ -1312,12 +1318,10 @@ fn draw_addon(
         disabled: doing.disabled,
         stalled: doing.stalled,
     };
-    let mut inner = Unkept(draw, false, 0);
-    let done = Role::MovementRenderer.call(name, "render", || render(host, &mut inner, &query));
+    let mut inner = Unkept(draw, None, 0);
+    Role::MovementRenderer.call(name, "render", || render(host, &mut inner, &query));
     drop(inner);
-    if done.is_none() {
-        draw.unlit(false);
-    }
+    draw.unlit(false);
 }
 
 /// Whether `b` is a burner holding a blaze, which moves in each frame.
@@ -1478,7 +1482,7 @@ fn draw_carried(
     let pos = carried_pos(anchor, b);
     let name = format!("create:{}", block.name());
     let data = crate::platform::DetachedBlockEntityData::new(&name, nbt);
-    let mut inner = Unkept(draw, false, 0);
+    let mut inner = Unkept(draw, None, 0);
     let block_at = |p: [i32; 3]| {
         let at = p.map(|v| v as f32);
         blocks.iter().find(|b| b.at == at).map(|b| b.state)
@@ -1545,14 +1549,15 @@ const CARRIED_UP: i32 = 1 << 20;
 /// the draw's spin, which a spin inside it would replace (and a riding block entity's kinetic
 /// parts stand still, as its speed is not carried).
 ///
-/// Holds whether a spin's pose is pushed and how many of the caller's own are. Those left are
-/// popped with it, as after a panic, and a pop without a push does nothing: what is drawn next
-/// starts where it would have.
-struct Unkept<'a>(&'a mut dyn BlockEntityDrawContext, bool, usize);
+/// Holds under how many of the caller's poses a spin's own is pushed, if one is, and how many of
+/// the caller's there are. Those left are popped with it, as after a panic, and a pop without a push
+/// does nothing: what is drawn next starts where it would have. A pop under a spin ends the spin
+/// with its pose.
+struct Unkept<'a>(&'a mut dyn BlockEntityDrawContext, Option<usize>, usize);
 
 impl Drop for Unkept<'_> {
     fn drop(&mut self) {
-        for _ in 0..self.2 + usize::from(self.1) {
+        for _ in 0..self.2 + usize::from(self.1.is_some()) {
             self.0.pop();
         }
     }
@@ -1565,6 +1570,9 @@ impl BlockEntityDrawContext for Unkept<'_> {
     }
     fn pop(&mut self) {
         if let Some(left) = self.2.checked_sub(1) {
+            if self.1 == Some(self.2) {
+                self.still();
+            }
             self.0.pop();
             self.2 = left;
         }
@@ -1622,17 +1630,14 @@ impl BlockEntityDrawContext for Unkept<'_> {
         self.0.item(stack, display, owner_yaw, seed)
     }
     fn spin(&mut self, axis: [f32; 3], pivot: [f32; 3], _degrees_per_tick: f32, phase: f32) {
-        if self.1 {
-            self.0.pop();
-        }
+        self.still();
         self.0.push();
         self.0.rotate_about(axis, phase, pivot);
-        self.1 = true;
+        self.1 = Some(self.2);
     }
     fn still(&mut self) {
-        if self.1 {
+        if self.1.take().is_some() {
             self.0.pop();
-            self.1 = false;
         }
     }
     fn model(
@@ -3976,9 +3981,15 @@ mod carried_draw_tests {
         ]);
         let blocks = drawn_blocks(s, &c, "");
         assert_eq!(blocks.len(), names.len());
-        let mut r = Recorder::new(s, 0, now, now as f64);
+        let camera = (s as &dyn ClientHost).camera().unwrap();
+        let view = WorldRenderView::new(&camera, None, 0.0, now, now as f64, false, &[]);
+        let mut r = Recorder::new(s, 0, now, now as f64).seen(view);
         let moving = draw_blocks(s, &mut r, key, &blocks, None, Lighting::Host);
-        (r.finish().lines(), moving)
+        let first = r.finish();
+        let mut again = Recorder::new(s, 0, now, now as f64);
+        first.replay(&mut again);
+        assert_eq!(again.finish().lines(), first.lines());
+        (first.lines(), moving)
     }
 
     /// An addon rope pulley draws its own rope and magnet models while running, without Create's
@@ -4425,9 +4436,59 @@ mod carried_draw_tests {
                         let count = |l: &str| lines.iter().filter(|x| *x == l).count();
                         assert_eq!(count("push"), count("pop"), "{lines:?}");
                         assert_eq!(count("unlit true"), usize::from(asked));
-                        assert_eq!(count("unlit false"), usize::from(asked));
+                        assert_eq!(count("unlit false"), 1 + usize::from(asked));
                         assert_eq!(SEEN.take().len(), 1, "the next block is drawn");
                     }
+                });
+            },
+        );
+    }
+
+    /// What another mod's renderer may leave or do besides: full bright, a spin ended by its pop
+    /// (as in the world, where a spin is not on the pose), a tinted item and the frame's view, on
+    /// trains too.
+    #[test]
+    fn another_mod_s_renderer_draws_on_a_train_as_on_a_bearing() {
+        use crate::api::contraptions::render::{MovingRender, register_movement_renderer};
+        use crate::platform::{ItemDisplayContext, ItemStack};
+        thread_local! {
+            static STACK: RefCell<Option<ItemStack>> = const { RefCell::new(None) };
+        }
+        fn render(_: &dyn ClientHost, d: &mut dyn BlockEntityDrawContext, _: &MovingRender<'_>) {
+            assert_eq!(d.view().game_time, 7);
+            let stack = STACK.with_borrow(|s| s.clone()).unwrap();
+            d.item_tinted(&stack, ItemDisplayContext::Ground, None, 0, 0x80FF_FFFF);
+            d.push();
+            d.translate([5.0, 0.0, 0.0]);
+            d.spin([0.0, 1.0, 0.0], [0.5; 3], 9.0, 30.0);
+            d.pop();
+            d.scale([3.0; 3]);
+            d.still();
+            d.unlit(true);
+        }
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::another_mod_s_renderer_draws_on_a_train_as_on_a_bearing",
+            || {
+                let (s, world) = TestServer::with_extra_states(&[], &[("test:holo", 0)], |r| {
+                    r.block_key("test:holo");
+                    register_movement_renderer(r, "test:holo", render, false).unwrap();
+                });
+                STACK.set(Some(s.stack("minecraft:stone", 1)));
+                with_test_world(world, || {
+                    let (lines, _) = drawn(&s, &[("test:holo", [0; 3])], 7);
+                    let ours = [
+                        "item 0x80ffffff",
+                        "push",
+                        "translate [5.0, 0.0, 0.0]",
+                        "push",
+                        "rotate [0.0, 1.0, 0.0] 30 [0.5, 0.5, 0.5]",
+                        "pop",
+                        "pop",
+                        "scale [3.0, 3.0, 3.0]",
+                        "unlit true",
+                        "unlit false",
+                    ];
+                    assert!(lines.windows(10).any(|w| w == ours), "{lines:?}");
                 });
             },
         );
@@ -4461,8 +4522,8 @@ mod carried_draw_tests {
             ([0.0, 0.5, 0.0], false, false)
         );
         assert!(up.animation_speed < 0.0);
-        // About its anchor's middle: faster further out, none on the axis; the same however far
-        // it has turned.
+        // About its anchor's middle: faster further out, the same however far it has turned; on
+        // the axis along it, away from the bearing (`ControlledContraptionEntity.shouldActorTrigger`).
         let turn = |angle, local| {
             let motion = Motion::Turn {
                 axis: Axis::Y,
@@ -4473,7 +4534,8 @@ mod carried_draw_tests {
         };
         let arc = std::f64::consts::FRAC_PI_2;
         for angle in [0.0, 60.0] {
-            assert_eq!(turn(angle, [0, 3, 0]), [0.0; 3]);
+            assert_eq!(turn(angle, [0, 3, 0]), [0.0, 0.25, 0.0]);
+            assert_eq!(turn(angle, [0, -3, 0]), [0.0, -0.25, 0.0]);
             let [x, y, z] = turn(angle, [2, 0, 0]);
             assert_eq!((x, y), (0.0, 0.0));
             assert!((z.abs() - 2.0 * arc).abs() < 1e-5, "{z}");
@@ -4486,8 +4548,9 @@ mod carried_draw_tests {
                 pitch: 0.0,
                 heading: [1, 0],
             };
+            // The client tick's frame is where it stood a tick ago (`carriage_now` at 0).
             Motion::Carriage {
-                frame: at(5.0, 90.0),
+                frame: at(5.0, was),
                 per_tick: [0.0, 0.0, z],
                 step: [at(5.0, was), at(5.0 + z, 90.0)],
                 backwards: false,
@@ -4508,6 +4571,12 @@ mod carried_draw_tests {
         let chord = 2.0 * 2f64.to_radians().sin();
         assert!(swing(carriage(0.0, 86.0), 0) < 1e-5);
         assert!((swing(carriage(0.0, 86.0), 3) - 3.0 * chord).abs() < 1e-5);
+        // A quarter turn, told as it stands after it.
+        let [x, _, z] = told(carriage(0.0, 0.0), &still, [3, 0, 0]).motion;
+        assert!(
+            (x - 3.0).abs() < 1e-5 && (z.abs() - 3.0).abs() < 1e-5,
+            "{x} {z}"
+        );
         let cart = |x: f64, yaw: f64| {
             let posed = |x, yaw| create_engine::mounted::posed_at([x, 64.5, 0.5], 0.0, yaw, 0.0);
             Motion::Cart {
@@ -4542,6 +4611,7 @@ mod carried_draw_tests {
                     ("test:shared[axis=x]", 0),
                     ("test:bare[axis=x]", 0),
                     ("test:alone[axis=x]", 0),
+                    ("test:none[axis=x]", 0),
                     ("test:burner[blaze=kindled,facing=north]", 0),
                     ("create:blaze_burner[blaze=kindled,facing=north]", 0),
                     ("create:andesite_encased_shaft[axis=x]", 0),
@@ -4551,7 +4621,13 @@ mod carried_draw_tests {
                     crate::glue::kinetics::register_kinetics(r);
                     let kind = r
                         .block_entity_type("test:shafts")
-                        .blocks(&["test:own", "test:shared", "test:bare", "test:alone"])
+                        .blocks(&[
+                            "test:own",
+                            "test:shared",
+                            "test:bare",
+                            "test:alone",
+                            "test:none",
+                        ])
                         .build();
                     let burners = r
                         .block_entity_type("test:burners")
@@ -4563,6 +4639,7 @@ mod carried_draw_tests {
                         ("test:shared", AliasOptions::new()),
                         ("test:bare", own()),
                         ("test:alone", own()),
+                        ("test:none", AliasOptions::new()),
                     ] {
                         acts_as_with(r, block, &kind, "create:andesite_encased_shaft", options)
                             .unwrap();
@@ -4572,6 +4649,7 @@ mod carried_draw_tests {
                         ("test:own", true),
                         ("test:shared", true),
                         ("test:alone", false),
+                        ("test:none", false),
                         ("test:burner", false),
                     ] {
                         register_movement_renderer(r, block, |_, d, _| d.scale([2.0; 3]), entity)
@@ -4599,7 +4677,67 @@ mod carried_draw_tests {
                     let stock = lines(&format!("create:blaze_burner{burner}"));
                     assert!(stock.len() > alone.len(), "{stock:?}");
                     assert_eq!(draws("test:shared[axis=x]"), (2, 1));
+                    assert_eq!(draws("test:none[axis=x]"), (1, 1), "nor Create's shaft");
                     assert_eq!(draws("test:bare[axis=x]"), (2, 0));
+                });
+            },
+        );
+    }
+
+    /// A block with nothing but a renderer is told its motion on a stand-in too, and has the
+    /// frame's view.
+    #[test]
+    fn another_mod_s_block_is_told_how_its_stand_in_moves() {
+        use crate::api::contraptions::render::{MovingRender, register_movement_renderer};
+        thread_local! {
+            static TOLD: RefCell<Vec<[f64; 3]>> = const { RefCell::new(Vec::new()) };
+        }
+        fn render(_: &dyn ClientHost, d: &mut dyn BlockEntityDrawContext, q: &MovingRender<'_>) {
+            assert_eq!(d.view().partial_tick, 0.0);
+            TOLD.with_borrow_mut(|t| t.push(q.motion));
+        }
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::another_mod_s_block_is_told_how_its_stand_in_moves",
+            || {
+                let (s, world) = TestServer::with_extra_states(&[], &[("test:holo", 0)], |r| {
+                    r.block_key("test:holo");
+                    register_movement_renderer(r, "test:holo", render, false).unwrap();
+                });
+                with_test_world(world, || {
+                    let c = Compound::from([
+                        ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+                        (
+                            "States".into(),
+                            Tag::List(vec![Tag::String("test:holo".into())]),
+                        ),
+                    ]);
+                    let shown = Shown {
+                        at: [0, 70, 0],
+                        rev: 1,
+                        shape: Shape::Glide {
+                            blocks: drawn_blocks(&s, &c, ""),
+                            origin: [0.0; 3],
+                            dir: [1.0, 0.0, 0.0],
+                            offset: 0.0,
+                            per_tick: 0.25,
+                            since: 0.0,
+                            clamp: None,
+                            rope: false,
+                            eased: Eased::default(),
+                        },
+                        drawn_at: None,
+                        turned: None,
+                        spun: Vec::new(),
+                        animated: true,
+                        floors: Vec::new(),
+                        synced: None,
+                        carries_board: false,
+                        view: None,
+                        stand_in: Some(5),
+                    };
+                    SHOWN.with_borrow_mut(|m| m.insert([0, 70, 0], shown));
+                    record_away(&s);
+                    assert_eq!(TOLD.take(), [[0.25, 0.0, 0.0]]);
                 });
             },
         );

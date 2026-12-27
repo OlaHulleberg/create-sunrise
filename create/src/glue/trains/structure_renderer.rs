@@ -31,7 +31,7 @@ use super::client::{self, Standing};
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
     BlockEntityDrawContext, ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer,
-    Holder, Registrar, Tag,
+    Holder, Registrar, Tag, WorldRenderView,
 };
 use create_engine::math::{Mat4, Vec3};
 use create_engine::mounted::{self, ClientTurn, Orientation, StorageSync};
@@ -629,7 +629,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
     };
     let level = host.level(host.dimension());
     let game_time = level.as_ref().map_or(0, |l| l.game_time(host).unwrap_or(0));
-    let camera = host.camera().map(|c| c.position);
+    let seen = host.camera();
     PARSED.with_borrow_mut(|parsed| {
         for id in stale {
             if let Some(p) = parsed.remove(&id) {
@@ -652,6 +652,8 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                 },
             );
         }
+        // Nothing is drawn before the first frame.
+        let Some(seen) = &seen else { return };
         for (id, p) in parsed.iter_mut() {
             let (range, heading, pivot, motion) = match p.shown.subject {
                 Subject::Carriage { train, car } => {
@@ -733,7 +735,9 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             }
             let cell = pivot.map(|v| v.floor() as i32);
             let light = WorldPose::translated(cell, [0.0; 3]).light(host, level.as_ref(), [0.0; 3]);
-            let mut recorder = Recorder::new(host, light, game_time, game_time as f64);
+            let clock = game_time as f64;
+            let frame_view = WorldRenderView::new(seen, None, 0.0, game_time, clock, false, &[]);
+            let mut recorder = Recorder::new(host, light, game_time, clock).seen(frame_view);
             let view = actor_draw::carriage_view(&p.shown.data);
             let frame = actor_draw::Frame {
                 anchor: p.anchor,
@@ -742,7 +746,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                 motion,
                 now: game_time as f64,
                 partial: 0.0,
-                camera,
+                camera: Some(seen.position),
                 elevator: None,
             };
             p.easing = draw::draw_blocks(
@@ -1278,6 +1282,75 @@ mod tests {
         assert_eq!(
             (POSE_CODEC.decode)(&data, &ctx).expect("decodes"),
             Some(pose)
+        );
+    }
+
+    /// Another mod's block on a cart is drawn anew each tick, told how far it went and with the
+    /// frame's view.
+    #[test]
+    fn another_mod_s_block_is_recorded_each_tick_on_a_cart() {
+        use crate::api::contraptions::render::{MovingRender, register_movement_renderer};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        thread_local! {
+            static TOLD: RefCell<Vec<[f64; 3]>> = const { RefCell::new(Vec::new()) };
+        }
+        fn render(_: &dyn ClientHost, d: &mut dyn BlockEntityDrawContext, q: &MovingRender<'_>) {
+            assert_eq!(d.view().partial_tick, 0.0);
+            TOLD.with_borrow_mut(|t| t.push(q.motion));
+        }
+        isolated_assembly(
+            "glue::trains::structure_renderer::tests::another_mod_s_block_is_recorded_each_tick_on_a_cart",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[("test:holo", 0)], |r| {
+                    r.block_key("test:holo");
+                    register_movement_renderer(r, "test:holo", render, false).unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let pose = CartPose {
+                        offset: [0.0; 3],
+                        yaw: [0.0; 2],
+                        pitch: [0.0; 2],
+                        initial: 0.0,
+                        motion: [0.25, 0.0, 0.0],
+                    };
+                    let data = Compound::from([
+                        ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+                        (
+                            "States".into(),
+                            Tag::List(vec![Tag::String("test:holo".into())]),
+                        ),
+                    ]);
+                    {
+                        let mut all = shared();
+                        let seen = all.tick;
+                        all.entries.insert(
+                            5,
+                            Entry {
+                                rev: Some(1),
+                                seen,
+                                recording: None,
+                                stood: Some(([0.5, 64.5, 0.5], pose)),
+                            },
+                        );
+                        let subject = Subject::Cart;
+                        all.queued.insert(
+                            5,
+                            Arc::new(Shown {
+                                subject,
+                                rev: 1,
+                                data,
+                            }),
+                        );
+                    }
+                    client_tick(&mut s);
+                    client_tick(&mut s);
+                    let told = TOLD.take();
+                    assert_eq!(told.len(), 2, "each tick");
+                    for [x, y, z] in told {
+                        assert!((x.hypot(z) - 0.25).abs() < 1e-6 && y == 0.0, "{x} {y} {z}");
+                    }
+                });
+            },
         );
     }
 
