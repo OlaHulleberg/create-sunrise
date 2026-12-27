@@ -9,6 +9,33 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Requests, hats, basins and hoses seen (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| A redstone requester's request that goes out | nothing | waves and a sound over it and over the stock link used, whose bulb flashes; on the floor, on a wall and under a block |
+| An order at a stock ticker's own screen | nothing | the same over the ticker and the link |
+| One that can't be filled | nothing | a blue spark over it and the "no" sound |
+| Whoever drives a train by schedule, a player at the controls' seat | bare | a conductor's cap |
+| Whoever sits beside one stock ticker | bare | the green cap; none beside two, none over a helmet, none after standing up |
+| Water and lava together in a basin | the fluids lie still | drops of each come and go on them; under a turning mixer they run outward |
+| A hose pulley drawing or pouring | the sound only | bits of the fluid fly where a block goes or comes |
+| A lit blaze burner behind you as the world opens | burns only once you turn to it | burns already as you turn |
+
+- **Caps** were looked at on a player, villagers grown and baby, cow, pig, sheep, iron golem, wolf, cat, goat and fox. Other players see them.
+- **Particles** set to Decreased and Minimal: burner, millstone, saw and basin show fewer, and nothing else goes.
+- **Drops** lie on the fluid as it is drawn. Create puts them where an evenly filled basin would have its surface, mostly under the fluid. As there, none appear further than 32 blocks
+  from the camera.
+- **Frame time** of the main thread, best of five on a quiet machine: 50 villagers with caps 2.9 ms on both; 50 basins with two fluids
+  4.2 ms against 2.8 on main, and 2.9 against 2.6 from 40 blocks off, as such a basin is now drawn anew each frame.
+- **The haunted bell's edge** is as in Create: the rings ask never to overlap, and only overlapping ones would draw it.
+- **Messages**: one new (`create:hats`) and three new kinds in the machines' particle message; none changed its form.
+- **Unit tests** cover who wears a cap and where it sits, who hears a request, the drops, waves and bulb; twenty-nine deliberate breaks each fail one.
+
+Not played: a cap on a snow golem, and other mods' mobs.
+
 ## Tools in the hand, and the wrench's wheel (branch `fix/equipment-24`), in game on Dev `814d486`
 
 Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.

@@ -163,6 +163,39 @@ const TANKS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Has a layer's `draw` go on in the space of part `at` of `model`: from the wearer's feet, up and
+/// forward, to down from the neck and backward, then by the part and those over it. Their names,
+/// the root's first.
+pub(super) fn onto_part<'m>(
+    draw: &mut dyn BlockEntityDrawContext,
+    scale: f32,
+    model: &'m dyn FrameModel,
+    at: usize,
+) -> Vec<&'m str> {
+    let mut path = Vec::new();
+    let mut part = model.part_at(at);
+    while let Some(p) = part {
+        path.push((p.name, *p.local_pose));
+        part = p.parent.and_then(|i| model.part_at(i));
+    }
+    path.reverse();
+    draw.scale([scale; 3]);
+    draw.translate([0.0, 1.501, 0.0]);
+    draw.rotate_about([1.0, 0.0, 0.0], 180.0, [0.0; 3]);
+    for (_, [x, y, z, x_rot, y_rot, z_rot, sx, sy, sz]) in &path {
+        draw.translate([x / 16.0, y / 16.0, z / 16.0]);
+        for (axis, by) in [
+            ([0.0, 0.0, 1.0], z_rot),
+            ([0.0, 1.0, 0.0], y_rot),
+            ([1.0, 0.0, 0.0], x_rot),
+        ] {
+            draw.rotate_about(axis, by.to_degrees(), [0.0; 3]);
+        }
+        draw.scale([*sx, *sy, *sz]);
+    }
+    path.into_iter().map(|p| p.0).collect()
+}
+
 /// `BacktankArmorLayer`: the backtank on its wearer's back, enchanted as it is.
 struct Backtank;
 
@@ -190,31 +223,12 @@ impl EntityRenderLayer for Backtank {
         let Some(model) = model else {
             return Ok(());
         };
-        let mut part = model.part("body");
-        let mut poses = Vec::new();
-        while let Some(p) = part {
-            poses.push(*p.local_pose);
-            part = p.parent.and_then(|i| model.part_at(i));
-        }
         let Some(mut stack) = worn_as(worn, shown) else {
             return Ok(());
         };
         let _ = stack.set_count(1);
-        // From the feet, up and forward, to the model's space: down from the neck, and backward.
-        draw.scale([living.scale; 3]);
-        draw.translate([0.0, 1.501, 0.0]);
-        draw.rotate_about([1.0, 0.0, 0.0], 180.0, [0.0; 3]);
-        for [x, y, z, x_rot, y_rot, z_rot, sx, sy, sz] in poses.into_iter().rev() {
-            draw.translate([x / 16.0, y / 16.0, z / 16.0]);
-            for (axis, by) in [
-                ([0.0, 0.0, 1.0], z_rot),
-                ([0.0, 1.0, 0.0], y_rot),
-                ([1.0, 0.0, 0.0], x_rot),
-            ] {
-                draw.rotate_about(axis, by.to_degrees(), [0.0; 3]);
-            }
-            draw.scale([sx, sy, sz]);
-        }
+        let body = model.part("body").map_or(0, |p| p.index);
+        onto_part(draw, living.scale, model, body);
         // Create draws a baby's as large as a grown one's, off its back.
         if living.is_baby {
             draw.scale([0.5; 3]);

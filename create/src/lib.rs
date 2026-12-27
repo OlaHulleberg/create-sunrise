@@ -626,6 +626,7 @@ impl Hooks for Create {
         event: &mut crate::platform::RegisterEntityLayersEvent<'_>,
     ) {
         glue::worn::layers(event.layers);
+        glue::hats::layers(event.layers);
     }
 
     fn register_client_item_extensions(

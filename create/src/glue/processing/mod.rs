@@ -985,6 +985,7 @@ impl Subsystem for Processing {
         if let Some(&ty) = air::AIR_FLOW_TYPE.get() {
             providers.register_sprite_set(ty, |_sprites| air::AirFlow);
         }
+        fx::particle_providers(providers);
     }
 
     fn client_reset(&self) {

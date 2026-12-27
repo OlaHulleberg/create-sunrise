@@ -4,7 +4,8 @@
 //! model (`DISPLAY_LINK_GLOW`, read by `models`) added over it in a fading grey: world quads of
 //! the glue's additive pipeline (`pipelines`), placed as the block entity's pose would place
 //! them, as a block entity's own drawing has no additive layer. The server puts the tick of each pulse in
-//! the link's block entity data (`Pulse`).
+//! the link's block entity data (`Pulse`). A stock link flashes the same way each time it is told to
+//! show a request ([`flash`], `PackagerLinkBlockEntity.playEffect`).
 
 use super::super::pipelines::{Pose, Textured};
 use super::super::server::ServerLevel;
@@ -24,6 +25,8 @@ const FULL_BRIGHT: u32 = 0x00F0_00F0;
 thread_local! {
     /// Each link's pulse a client has drawn to its end, by position.
     static DONE: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
+    /// The stock links flashing now, by the tick their request came.
+    static FLASHED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
     /// The links flashing now: their pulse's tick and the pose their bulb is drawn in.
     static GLOWING: RefCell<HashMap<[i32; 3], (i64, Pose)>> = RefCell::new(HashMap::new());
 }
@@ -31,6 +34,7 @@ thread_local! {
 pub(super) fn forget() {
     DONE.with_borrow_mut(HashMap::clear);
     GLOWING.with_borrow_mut(HashMap::clear);
+    FLASHED.with_borrow_mut(HashMap::clear);
 }
 
 /// `getGlow`: 2 at the pulse, halved each tick.
@@ -57,8 +61,7 @@ pub(super) fn submit_custom_geometry(
                 .level(host.dimension())
                 .and_then(|l| l.block_state(host, *pos))
                 .and_then(|state| super::super::client_state(host, state))
-                .map(|(block, _)| block)
-                == Some(Block::DisplayLink);
+                .is_some_and(|(block, _)| matches!(block, Block::DisplayLink | Block::StockLink));
             let glow = glow_at((now - *t0) as f32 + partial);
             if !still || glow < 0.125 {
                 return false;
@@ -93,6 +96,19 @@ fn pulse_of(nbt: &Compound) -> Option<i64> {
     }
 }
 
+/// The stock link at `pos` was told of a request now (`pulse`).
+pub(in crate::glue) fn flash(host: &dyn ClientHost, pos: [i32; 3]) {
+    let level = host.level(host.dimension());
+    if let Some(now) = level.and_then(|l| l.game_time(host)) {
+        FLASHED.with_borrow_mut(|f| f.insert(pos, now));
+    }
+}
+
+/// Whether the stock link at `pos` still flashes.
+pub(super) fn flashes(pos: [i32; 3]) -> bool {
+    FLASHED.with_borrow(|f| f.contains_key(&pos))
+}
+
 /// Whether the link at `pos` still flashes.
 pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     pulse_of(entity.nbt()).is_some_and(|t| DONE.with_borrow(|d| d.get(&pos) != Some(&t)))
@@ -113,22 +129,43 @@ impl BlockEntityPart for BulbDraw {
         let Some(event) = &mut crate::glue::Submit::of(event) else {
             return;
         };
-        if event.state.block() != states::key(Block::DisplayLink) {
+        let stock = event.state.block() == states::key(Block::StockLink);
+        if !stock && event.state.block() != states::key(Block::DisplayLink) {
             return;
         }
-        let Some(t0) = pulse_of(event.entity.nbt()) else {
+        let t0 = if stock {
+            FLASHED.with_borrow(|f| f.get(&event.pos).copied())
+        } else {
+            pulse_of(event.entity.nbt())
+        };
+        let Some(t0) = t0 else {
             return;
         };
         let draw = &mut *event.draw;
         let since = (draw.game_time() - t0) as f32 + draw.partial();
         let glow = glow_at(since);
         if glow < 0.125 {
-            DONE.with_borrow_mut(|d| d.insert(event.pos, t0));
+            if stock {
+                FLASHED.with_borrow_mut(|f| f.remove(&event.pos));
+            } else {
+                DONE.with_borrow_mut(|d| d.insert(event.pos, t0));
+            }
             return;
         }
-        let face = super::super::client_state(host, event.state)
-            .and_then(|(_, info)| info.facing)
-            .unwrap_or(Dir::Up);
+        let info = super::super::client_state(host, event.state).map(|(_, info)| info);
+        let facing = info.as_ref().and_then(|i| i.facing);
+        let on = info.and_then(|i| i.face);
+        // `getBulbFacing`, `getBulbOffset`.
+        let (face, offset) = match (stock, on, facing) {
+            (true, Some(on), Some(facing)) => create_engine::stock::link_bulb(on, facing),
+            (_, _, Some(face)) if face.axis() != create_engine::kinetics::Axis::Y => {
+                (face, [11.0, 7.0, 5.0].map(|v| v / 16.0))
+            }
+            _ => (
+                facing.unwrap_or(Dir::Up),
+                [5.0, 7.0, 11.0].map(|v| v / 16.0),
+            ),
+        };
         let Some(tube) = states::partial("part_display_link_tube") else {
             return;
         };
@@ -137,13 +174,6 @@ impl BlockEntityPart for BulbDraw {
             Dir::Down => 90.0,
             _ => 0.0,
         };
-        // `getBulbOffset`.
-        let offset = if face.axis() == create_engine::kinetics::Axis::Y {
-            [5.0, 7.0, 11.0]
-        } else {
-            [11.0, 7.0, 5.0]
-        }
-        .map(|v: f32| v / 16.0);
         draw.push();
         draw.rotate_about(
             [0.0, 1.0, 0.0],

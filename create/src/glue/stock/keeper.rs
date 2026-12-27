@@ -573,6 +573,7 @@ fn order(
         None,
     );
     crate::glue::advancements::award(lv.host, player, "stock_ticker");
+    super::waves(lv, pos);
     let Some(net) = network_at(dim, pos) else {
         return;
     };

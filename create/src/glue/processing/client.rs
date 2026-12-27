@@ -23,6 +23,7 @@ use crate::platform::{
     BlockKey, BlockPart, BlockSoundTypeIdentity, BlockState, ClientHost, Compound, Identifier,
     ItemDisplayContext, ItemStack, PreparedItemRef, Registrar, SoundSource, Tag,
 };
+use create_engine::basin_drops::Drops;
 use create_engine::client::{self as parts, Model};
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
@@ -32,6 +33,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// The drops on a basin's fluids, and the level's tick they are at.
+type DropsAt = (Drops<Fluid>, i64);
+
 thread_local! {
     /// Running presses: their cycle, run on from the server's last word, and whether the head
     /// waits at its lowest point for the server to say it pressed.
@@ -40,6 +44,7 @@ thread_local! {
     static DEPLOYERS: RefCell<Kept<deployer::Shown>> = RefCell::new(Kept::default());
     /// Each basin's ingredient swirl: angle, speed, and the client tick they are at.
     static SPINS: RefCell<HashMap<[i32; 3], (f32, f32, u64)>> = RefCell::new(HashMap::new());
+    static DROPS: RefCell<HashMap<[i32; 3], DropsAt>> = RefCell::new(HashMap::new());
     /// This client's ticks, for the basins' swirls.
     static TICKS: Cell<u64> = const { Cell::new(0) };
     /// Each crafter's stacks, decoded from its block entity's data once after it came
@@ -349,8 +354,10 @@ pub fn animated(
             Some(Tag::Compound(c)) if c.contains_key(&"T".into())
         ),
         Block::Basin => {
-            // Items bob on fluid or swirl under a mixer; the fluid rises and falls.
+            // Items bob on fluid or swirl under a mixer; the fluid rises and falls; drops lie on
+            // two fluids or more.
             !basin_items(entity.nbt()).is_empty()
+                || basin_fluids(entity.nbt()).len() > 1
                 || crate::glue::fluids::client::segments_move(pos, &basin_levels(entity.nbt()))
                 || !super::spoutput::visualized(entity.nbt()).is_empty()
         }
@@ -409,17 +416,11 @@ fn basin_levels(nbt: &Compound) -> Vec<(Fluid, f32)> {
         .collect()
 }
 
-/// `BasinBlockEntity.ingredientRotation`: the items in a basin swirl while its mixer works the
-/// bottom (`setAreFluidsMoving`: running, at most 20 running ticks), their speed chasing 20°
-/// (or 0) a tick by a tenth of the gap each tick; this frame's angle.
-fn ingredient_rotation(
-    host: &dyn ClientHost,
-    draw: &dyn BlockEntityDrawContext,
-    pos: [i32; 3],
-) -> f32 {
+/// `setAreFluidsMoving`: the mixer over the basin at `pos` works its bottom (running, at most 20
+/// running ticks).
+fn stirred(host: &dyn ClientHost, draw: &dyn BlockEntityDrawContext, pos: [i32; 3]) -> bool {
     let mixer = [pos[0], pos[1] + 2, pos[2]];
-    let moving = host
-        .local_player()
+    host.local_player()
         .and_then(|p| p.level(host))
         .and_then(|l| host.block_entity(l, mixer))
         .and_then(|e| e.data(host))
@@ -431,7 +432,63 @@ fn ingredient_rotation(
                 _ => false,
             },
             _ => false,
-        });
+        })
+}
+
+/// `BasinBlockEntity.createFluidParticles` and `BasinFluidParticle`: the drops on the fluids of the
+/// basin at `pos`, filled to `top`. They lie on the fluid as it is drawn; Create puts them where a
+/// basin filled evenly by height would have it, mostly under the fluid it draws.
+fn draw_basin_drops(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    pos: [i32; 3],
+    fluids: &[Fluid],
+    top: f32,
+    stirred: bool,
+) {
+    let near = |c: crate::platform::Camera| create_engine::basin_drops::seen(c.position, pos);
+    let fluids = if host.camera().is_some_and(near) {
+        fluids
+    } else {
+        &[]
+    };
+    let now = draw.game_time();
+    let drops = DROPS.with_borrow_mut(|all| {
+        if fluids.len() < 2 && !all.contains_key(&pos) {
+            return Vec::new();
+        }
+        let particles = host.graphics_options().particles;
+        let (drops, last) = all.entry(pos).or_insert_with(|| (Drops::default(), now));
+        // Out of sight for longer than a drop lasts, it starts anew.
+        for t in (*last).max(now - 61)..now {
+            drops.tick(fluids, stirred, t, particles, &mut super::fx::random);
+        }
+        *last = now;
+        let left = drops.drops.clone();
+        if left.is_empty() && fluids.len() < 2 {
+            all.remove(&pos);
+        }
+        left
+    });
+    for d in drops {
+        let half = d.half_width();
+        let [x, z] = d.middle(draw.partial());
+        if half <= 0.0 {
+            continue;
+        }
+        let y = top + 1.0 / 256.0 + d.lift;
+        let (min, max) = (
+            [x - half, y, z - half],
+            [x + half, y + 1.0 / 1024.0, z + half],
+        );
+        crate::glue::fluids::client::fluid_drop(draw, d.fluid, min, max);
+    }
+}
+
+/// `BasinBlockEntity.ingredientRotation`: the items in a basin swirl while its mixer works the
+/// bottom (`setAreFluidsMoving`: running, at most 20 running ticks), their speed chasing 20°
+/// (or 0) a tick by a tenth of the gap each tick; this frame's angle.
+fn ingredient_rotation(draw: &dyn BlockEntityDrawContext, pos: [i32; 3], moving: bool) -> f32 {
     let target = if moving { 20.0 } else { 0.0 };
     let now = TICKS.get();
     SPINS.with_borrow_mut(|s| {
@@ -495,7 +552,10 @@ fn draw_basin(
     nbt: &Compound,
 ) {
     let fluid_top = draw_basin_fluids(draw, pos, nbt);
-    let rotation = ingredient_rotation(host, draw, pos);
+    let moving = stirred(host, draw, pos);
+    let fluids: Vec<Fluid> = basin_fluids(nbt).into_iter().map(|f| f.0).collect();
+    draw_basin_drops(host, draw, pos, &fluids, fluid_top, moving);
+    let rotation = ingredient_rotation(draw, pos, moving);
     draw_basin_items(host, draw, pos, nbt, fluid_top, rotation);
 }
 
@@ -636,6 +696,7 @@ pub fn reset() {
     PRESSES.with_borrow_mut(Kept::clear);
     DEPLOYERS.with_borrow_mut(Kept::clear);
     SPINS.with_borrow_mut(HashMap::clear);
+    DROPS.with_borrow_mut(HashMap::clear);
     SAW_APPLIED.with_borrow_mut(HashMap::clear);
     MIXING.with_borrow_mut(HashMap::clear);
     let gone = CRAFTER_STACKS.with_borrow_mut(std::mem::take);
@@ -730,6 +791,23 @@ impl BlockEntityPart for MachineDraw {
         }
     }
 
+    fn block_entity_on_load(&self, event: &mut crate::platform::BlockEntityOnLoadEvent<'_>) {
+        let crate::platform::BlockEntitySideScope::Client(scope) = &mut event.subject else {
+            return;
+        };
+        let Some(pos) = scope.with_view(|v| v.position()) else {
+            return;
+        };
+        let host = &*scope.host();
+        let state = host
+            .level(host.dimension())
+            .and_then(|l| l.block_state(host, pos));
+        let seen = state.and_then(|s| crate::glue::client_state(host, s));
+        if let Some((Block::BlazeBurner, info)) = seen {
+            super::burner_draw::came(pos, info.facing.unwrap_or(Dir::South));
+        }
+    }
+
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
         crafter_data_received(event);
         told_sounds(event);
@@ -746,6 +824,7 @@ impl BlockEntityPart for MachineDraw {
             MIXING.with_borrow_mut(|m| m.remove(&event.pos));
             forget_crafter_stacks(&*host, event.pos);
             super::fx::forget(event.pos);
+            DROPS.with_borrow_mut(|d| d.remove(&event.pos));
         }
     }
 }

@@ -4,6 +4,7 @@
 pub mod actors;
 pub mod arm;
 pub mod basin;
+pub mod basin_drops;
 pub mod basin_operator;
 pub mod bearing;
 pub mod belt;
@@ -75,6 +76,7 @@ pub mod ghost_menu;
 pub mod glue;
 pub mod graph;
 pub mod gzip;
+pub mod hats;
 pub mod hose;
 pub mod hover;
 pub mod item_use_overrides;

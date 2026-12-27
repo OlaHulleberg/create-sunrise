@@ -37,9 +37,12 @@ struct Keys {
     crit: ParticleKey,
     lava: ParticleKey,
     soul: ParticleKey,
+    enchanted_hit: ParticleKey,
 }
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
+/// `WiFiParticle`'s type.
+static WIFI: OnceLock<crate::platform::ParticleType<()>> = OnceLock::new();
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let _ = KEYS.set(Keys {
@@ -49,9 +52,17 @@ pub(super) fn register(r: &mut dyn Registrar) {
         crit: r.particle_key("minecraft:crit"),
         lava: r.particle_key("minecraft:lava"),
         soul: r.particle_key("minecraft:soul"),
+        enchanted_hit: r.particle_key("minecraft:enchanted_hit"),
     });
+    let _ = WIFI.set(crate::glue::particle_type(r, "create:wifi"));
     crate::glue::states::block_part(r, Block::LitBlazeBurner, LitFlame);
     crate::glue::states::block_part(r, Block::BlazeBurner, Crackle);
+}
+
+pub(super) fn particle_providers(providers: &mut dyn crate::platform::ParticleProviders) {
+    if let Some(&ty) = WIFI.get() {
+        providers.register_sprite_set(ty, |_| WiFi);
+    }
 }
 
 /// A campfire's crackle in the middle of the block at `pos`, heard by this client alone.
@@ -679,6 +690,25 @@ pub(super) fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
                 }
             }
         }
+        Told::Waves { pos } => waves(host, pos),
+        Told::Asked { pos, denied } => asked(host, pos, denied),
+        Told::Sploosh { pos, fluid } => {
+            // The game's own bits of water are grey.
+            let water = create_engine::tank::Fluid::of_key(&fluid)
+                .filter(|f| *f == create_engine::tank::Fluid::Water)
+                .and_then(crate::glue::fluids::fluid_crumb);
+            let block = (host.fluid_key(&fluid))
+                .and_then(|key| crate::glue::fluids::source_block(&*host, key));
+            if let Some(o) = water {
+                for s in fx::sploosh(pos, &mut random) {
+                    add(host, &o, s);
+                }
+            } else if let Some(state) = block {
+                for s in fx::sploosh(pos, &mut random) {
+                    add_crumb(host, &Crumb::Block(state), s);
+                }
+            }
+        }
         Told::Burst { pos, soul } => {
             if let Some(keys) = KEYS.get() {
                 let key = if soul {
@@ -691,6 +721,115 @@ pub(super) fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
                 }
             }
         }
+    }
+}
+
+/// `CatnipServices.NETWORK.sendToClientsAround`: `told` to the players within `range` of `pos`.
+pub(crate) fn tell_around(
+    lv: &mut crate::glue::server::ServerLevel<'_>,
+    pos: [i32; 3],
+    range: f64,
+    told: &Told,
+) {
+    let near: Vec<_> = (lv.players().into_iter())
+        .filter(|p| {
+            p.entity().position(&*lv.host).is_some_and(|at| {
+                let d = [0, 1, 2].map(|i| at[i] - f64::from(pos[i]));
+                d.iter().map(|v| v * v).sum::<f64>() < range * range
+            })
+        })
+        .collect();
+    crate::glue::net::send_to_players(lv.host, &near, fx::CHANNEL, &fx::encode(told));
+}
+
+/// A sound of this client's alone in the middle of the block at `pos` (`playAt`).
+fn sound(host: &dyn ClientHost, pos: [i32; 3], id: &'static str, volume: f32, pitch: f32) {
+    let source = crate::platform::SoundSource::Blocks;
+    super::play_locally(host, fx::centre(pos), source, &[(id, volume, pitch)]);
+}
+
+/// `WiFiParticle`'s waves from `at`, going down with `down`.
+fn waves_from(host: &mut dyn ClientHost, at: [f64; 3], down: bool) {
+    if let Some(ty) = WIFI.get() {
+        let motion = [1.0, if down { -1.0 } else { 1.0 }, 1.0];
+        add(host, &ty.options(()), Spawn { at, motion });
+    }
+}
+
+/// `PackagerLinkBlockEntity.playEffect` and `StockTickerBlockEntity.playEffect`.
+fn waves(host: &mut dyn ClientHost, pos: [i32; 3]) {
+    let found = level(host).and_then(|level| block_at(host, level, pos));
+    match found {
+        Some((Block::StockLink, info)) => {
+            sound(host, pos, "create:stock_link", 0.75, 1.25);
+            crate::glue::display::bulb::flash(host, pos);
+            let face = info.face.unwrap_or(create_engine::steam::Face::Floor);
+            let facing = info.facing.unwrap_or(Dir::South);
+            let (at, down) = create_engine::stock::link_waves(pos, face, facing);
+            waves_from(host, at, down);
+        }
+        Some((Block::StockTicker, _)) => {
+            sound(host, pos, "create:stock_link", 1.0, 1.0);
+            waves_from(host, fx::centre(pos), false);
+        }
+        _ => {}
+    }
+}
+
+/// `RedstoneRequesterBlockEntity.playEffect`.
+fn asked(host: &mut dyn ClientHost, pos: [i32; 3], denied: bool) {
+    let at = fx::centre(pos);
+    if !denied {
+        sound(host, pos, "create:confirm", 0.5, 1.5);
+        sound(host, pos, "create:stock_link", 1.0, 1.0);
+        waves_from(host, at, false);
+    } else if let Some(keys) = KEYS.get() {
+        sound(host, pos, "create:deny", 0.5, 1.0);
+        let s = Spawn {
+            at: [at[0], at[1] + 1.0, at[2]],
+            motion: [0.0; 3],
+        };
+        add(host, &ParticleOptions::simple(keys.enchanted_hit), s);
+    }
+}
+
+/// `WiFiParticle`: 16 pictures in 16 ticks a block over where it starts, or under it upside down,
+/// turned to the camera's yaw.
+pub(super) struct WiFi;
+
+impl crate::platform::ParticleProvider for WiFi {
+    fn create_particle(
+        &self,
+        spawn: &mut crate::platform::ParticleSpawn<'_, ()>,
+        particle: &mut dyn crate::platform::ParticleTickView,
+    ) -> Option<Box<dyn crate::platform::CustomParticle>> {
+        let down = spawn.velocity[1] < 0.0;
+        let [x, y, z] = spawn.position;
+        let at = [x, if down { y - 1.0 } else { y + 1.0 }, z];
+        particle.set_position(at);
+        particle.set_previous_position(at);
+        particle.set_velocity([0.0; 3]);
+        particle.set_size(0.5);
+        particle.set_lifetime(16);
+        particle.set_facing(crate::platform::ParticleFacing::AroundY);
+        if down {
+            particle.set_roll(std::f32::consts::PI);
+        }
+        particle.set_sprite_from_age();
+        Some(Box::new(Waves))
+    }
+}
+
+struct Waves;
+
+impl crate::platform::CustomParticle for Waves {
+    fn tick(
+        &mut self,
+        particle: &mut dyn crate::platform::ParticleTickView,
+        _level: &dyn crate::platform::ParticleLevelView,
+    ) {
+        particle.set_sprite_from_age();
+        particle.advance_age();
     }
 }
 

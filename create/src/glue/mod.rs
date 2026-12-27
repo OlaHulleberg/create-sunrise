@@ -31,6 +31,7 @@ pub mod equipment;
 pub mod fluids;
 pub mod gauges;
 pub mod goggles;
+pub(crate) mod hats;
 mod heads;
 pub mod interaction;
 pub mod items;
@@ -264,6 +265,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &schematics::Schematics,
     &decor::Decor,
     &contraptions::seats::Seats,
+    &hats::Hats,
     &copycat::Copycats,
     &items::Items,
     &redstone::Comparators,
