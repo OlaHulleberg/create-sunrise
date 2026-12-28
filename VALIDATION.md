@@ -9,6 +9,25 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Release 6.0.11-0.2.12, played before the tag, on Dev `814d486`
+
+Built as released but for the version number. Building in creative, playing in survival with 20 health, some long runs watched as a
+spectator; single player and a dedicated server with a joined client.
+
+- **Updating**: worlds of 0.2.11 and 0.2.10 with 2,962 blocks of 123 kinds, trains and structures saved while moving or digging: no block,
+  speed, fluid or thing of a player's lost, through restarts, a kill and back to 0.2.11 once. Only hung Crafting Blueprints go there.
+- **Glass pipes**: in the first cut milk in them was invisible and other fluids about half as bright as before. Fixed with #1565 and
+  played again with seven fluids in both modes; the rest below was played on the first cut, which differs only in how fluids look.
+- **Minecarts' machines after a kill**: none lost of 72, where 0.2.11 lost 16. Two of the 72 had another fault: one item twice, one casing short.
+- **Trains** burn what burns in their chests, also items with a name of their own. Loaded dispensers and funnels on trains from 0.2.11
+  empty themselves after the update. Both are in the notes.
+- **Also played**: settings files (Create's own, broken, empty) and the settings screen, the notes' lines but those for addons, trips to the
+  Nether and the End, eight structures ridden for half an hour.
+- Ten minutes on a server with two clients: ticks, frames and memory as with 0.2.11.
+
+Not played: a dropper on a train, sounds, `/create overlay`, settings files written by a real Create, the drains once more on the last cut
+by the testers (they were with the fix).
+
 ## Addon API: particles in a fan type's air (branch `feat/api-fan-extra-particles`), in game on Dev `814d486`
 
 An addon's fan type lets particles of its own out of the air it treats (`AirFlowParticleAccess.spawnExtraParticle`). Played on main
