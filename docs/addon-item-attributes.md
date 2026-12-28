@@ -50,9 +50,11 @@ every attribute's name (`ItemAttribute.format`). Put both in your lang file, wit
 - **Both sides:** the server decides, and answers what the screen offers and shows. A client translates the names, so it
   needs your lang file; it asks `applies` only if an addon tests a filter there.
 - **Gone:** a filter that saved an attribute whose mod is no longer installed is tested without it, as Create leaves
-  out an attribute it can't read. The item keeps it until the filter's screen is next used. A deny list or one that asks
+  out an attribute it can't read. The item keeps it until the filter's screen is
+  next opened: closing it saves the filter without that attribute, for good, also after a panic. A deny list or one that asks
   for all its attributes, with nothing left to test, passes everything. A callback that panics
   [drops its attribute](addon-api.md#a-callback-that-panics), with the same effect.
 - **Limits:** the screen offers the first 256 values of an attribute (`MAX_VALUES`), without those over 1024 bytes
-  (`MAX_VALUE`); what `shown_as` answers is cut there.
+  (`MAX_VALUE`); what `shown_as` answers is cut there. All of one item's options
+  together are at most 1 MB; those past it aren't offered. Keep values short.
 - **Ids** are `namespace:path`, outside `create:` and `minecraft:`; registering one again replaces it.

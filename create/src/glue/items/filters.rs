@@ -2125,9 +2125,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 kind,
                 value,
             } if attribute => {
-                if s.options.iter().any(|(k, v)| *k == kind && *v == value) {
-                    s.chosen.push((kind, value, inverted));
-                }
+                choose(&s.options, &mut s.chosen, (kind, value, inverted));
             }
             M::Add { .. } => {}
             M::Clear if attribute => s.chosen.clear(),
@@ -2140,6 +2138,19 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     );
     if cleared {
         clear_list(host, player);
+    }
+}
+
+/// Adds an attribute the screen offered and that isn't chosen yet, as the screen's buttons allow
+/// (`AttributeFilterScreen.referenceItemChanged`): a client may send it again and again.
+fn choose(
+    options: &[(String, Option<String>)],
+    chosen: &mut Vec<(String, Option<String>, bool)>,
+    (kind, value, inverted): (String, Option<String>, bool),
+) {
+    let offered = options.iter().any(|(k, v)| *k == kind && *v == value);
+    if offered && !chosen.iter().any(|(k, v, _)| *k == kind && *v == value) {
+        chosen.push((kind, value, inverted));
     }
 }
 
@@ -2555,6 +2566,11 @@ mod tests {
                 assert_eq!([&dirt, &dirt].map(|d| late.test(&s, d)), [false, false]);
                 // Neither does the filter's screen list it.
                 assert_eq!(super::spec(&s, &stack).attributes, Some(Vec::new()));
+                // Registered again, it is tested again.
+                let mended = AttributeType::flag("late", |_, _| false);
+                register_attribute("test:late", mended).unwrap();
+                let late = CompiledFilter::compile(&s, &stack);
+                assert_eq!([&dirt, &dirt].map(|d| late.test(&s, d)), [true, true]);
 
                 // Registered again, it is another where it stood.
                 let twig = AttributeType::flag("twig", |_, _| true);
@@ -2570,6 +2586,28 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn an_attribute_is_chosen_once_and_only_if_offered() {
+        let own = |kind: &str, value: &str| (kind.to_owned(), Some(value.to_owned()));
+        let options = [own("mymod:a", "1"), own("mymod:a", "2")];
+        let mut chosen = Vec::new();
+        for (value, inverted) in [
+            ("1", false),
+            ("1", false),
+            ("1", true),
+            ("2", true),
+            ("3", false),
+        ] {
+            let (kind, value) = own("mymod:a", value);
+            super::choose(&options, &mut chosen, (kind, value, inverted));
+        }
+        let kept: Vec<_> = chosen
+            .iter()
+            .map(|c| (c.1.as_deref().unwrap(), c.2))
+            .collect();
+        assert_eq!(kept, [("1", false), ("2", true)]);
     }
 
     /// #1202: what the menu saves once every item is taken out of a deny list.
