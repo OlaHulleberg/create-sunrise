@@ -1192,6 +1192,36 @@ mod deployer_tests {
         );
     }
 
+    /// #1376: a burner made from an empty one, with no room for it and its toss cancelled by a mod,
+    /// in creative too.
+    #[test]
+    fn a_burner_nobody_can_throw_falls_where_the_player_stands() {
+        use crate::platform::{GameMode, prelude::ServicesServerHost as _};
+        run(
+            "glue::decor::clicks::deployer_tests::a_burner_nobody_can_throw_falls_where_the_player_stands",
+            &[],
+            &["create:blaze_burner"],
+            |s| {
+                let coal = s.stack(COAL, 64);
+                for mode in [GameMode::Survival, GameMode::Creative] {
+                    s.act(PLAYER, None);
+                    s.set_game_mode(PLAYER, mode);
+                    let player = s.players().acting_player().unwrap();
+                    for slot in 0..36 {
+                        player
+                            .set_inventory_slot(s, slot, Some(coal.clone()))
+                            .unwrap();
+                    }
+                    s.tosses_cancelled = true;
+                    s.dropped.clear();
+                    crate::glue::decor::give(s, player, "create:blaze_burner");
+                    let dropped: Vec<u32> = s.dropped.iter().map(|d| d.1).collect();
+                    assert_eq!(dropped, [1], "{mode:?}");
+                }
+            },
+        );
+    }
+
     #[test]
     fn a_crate_s_supply_and_a_hatch_s_filter() {
         const CRATE: &str = "create:creative_crate";

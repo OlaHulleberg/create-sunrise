@@ -714,13 +714,14 @@ impl arm::World for ArmWorld<'_, '_> {
     }
 
     /// `isValid`: still a block of its type (`canCreatePoint`).
-    fn valid(&mut self, p: &Point) -> bool {
+    fn valid(&mut self, p: &mut Point) -> bool {
         let Some(now) = arm_point(self.lv, p.pos) else {
             return false;
         };
         if now.kind != p.kind {
             return false;
         }
+        p.facing = now.facing;
         match p.kind {
             // BeltType: a belt that carries items, with no tunnel over it.
             Kind::Belt => {
@@ -2389,27 +2390,6 @@ pub(in crate::glue) fn printed_arm(
     arm_to_tag([0; 3], &a)
 }
 
-/// The points a printed arm's `ArmState` has without a facing, which Java's file doesn't say, take
-/// that of the block standing there.
-pub(in crate::glue) fn face_printed(lv: &ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
-    let Some(Tag::Compound(saved)) = data.get_mut(&ARM_STATE.into()) else {
-        return;
-    };
-    let Some((was, mut a)) = arm_from_tag(saved) else {
-        return;
-    };
-    for p in a.inputs.iter_mut().chain(&mut a.outputs) {
-        let offset = std::array::from_fn(|i| p.pos[i].wrapping_sub(was[i]));
-        if p.facing.is_none()
-            && let Some(at) = checked_add(pos, offset)
-            && let Some(now) = arm_point(lv, at).filter(|now| now.kind == p.kind)
-        {
-            p.facing = now.facing;
-        }
-    }
-    *saved = arm_to_tag(was, &a);
-}
-
 /// What a print keeps of an ejector's `EjectorState` (`EjectorBlockEntity.writeSafe`).
 pub(in crate::glue) fn printed_ejector(saved: &Compound) -> Compound {
     let e = ejector_from_tag(saved).map(|(_, e)| e).unwrap_or_default();
@@ -3132,7 +3112,7 @@ mod hardening_tests {
                         !ArmWorld {
                             lv: &mut server.level()
                         }
-                        .valid(&input)
+                        .valid(&mut input.clone())
                     );
                     server.place(pot, extra[0].0);
                     let mut level = server.level();
@@ -4027,9 +4007,9 @@ mod hardening_tests {
                     assert_eq!(world.extract(&point(1), 0, 5, false), None);
                     assert_eq!(world.slots(&point(2)), 0);
                     for x in 0..3 {
-                        assert!(!world.valid(&point(x)), "{x}");
+                        assert!(!world.valid(&mut point(x)), "{x}");
                     }
-                    assert!(world.valid(&point(4)));
+                    assert!(world.valid(&mut point(4)));
                     assert_eq!(world.insert(&point(4), "minecraft:carrot", 5, false), None);
                     // A saved arm still has its points, for the next start of the game.
                     let (_, loaded) = arm_from_tag(&arm_to_tag([2, 64, 3], &machine)).unwrap();

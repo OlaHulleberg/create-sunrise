@@ -413,6 +413,18 @@ fn lists(data: Option<&Packed>, entry: &Packed) -> bool {
     matches!(data.get(CONNECTIONS), Some(Nbt::List(l)) if l.contains(&entry.unpack()))
 }
 
+/// A track's `data` without the curve `entry`.
+fn without_curve(data: Option<Packed>, entry: &Packed) -> Option<Packed> {
+    let mut data = data?.unpack();
+    if let Nbt::Compound(c) = &mut data
+        && let Some(Nbt::List(list)) = c.get_mut(CONNECTIONS)
+    {
+        let entry = entry.unpack();
+        list.retain(|e| *e != entry);
+    }
+    Some(Packed::new(&data))
+}
+
 /// `items` and then `more`, each item once.
 fn together(items: &[(String, u32)], more: &[(String, u32)]) -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
@@ -1545,6 +1557,7 @@ impl Cannon {
                         f.data.as_ref(),
                     ),
                 }
+                self.laid_by(&f, w);
             } else {
                 i += 1;
             }
@@ -1843,6 +1856,29 @@ impl Cannon {
             return key(other) < key(rel);
         }
         w.loaded(curve.curve.to) && self.joins(w, entry, curve)
+    }
+
+    /// `track` landed: a curve it laid to the track that stands at the other end isn't laid again by
+    /// the one on its way there, in case somebody breaks it until then.
+    fn laid_by(&mut self, track: &Flying, w: &mut impl CannonWorld) {
+        let Some(l) = &self.loaded else { return };
+        let rel = [0, 1, 2].map(|i| track.target[i].wrapping_sub(l.printer.anchor[i]));
+        for c in l.printer.curves.get(&rel).into_iter().flatten() {
+            let to = c.curve.to;
+            let coming = |f: &&mut Flying| f.target == to && lists(f.data.as_ref(), &c.other);
+            let Some(f) = self.flying.iter_mut().find(coming) else {
+                continue;
+            };
+            // What a world reads of the landed track's data may come a tick later.
+            let (here, there) = (w.spot(track.target).state, w.spot(to).state);
+            if w.same_block(here, track.state)
+                && w.same_block(there, f.state)
+                && w.takes_curve(here, c.curve.axes[0])
+                && w.takes_curve(there, c.curve.axes[1])
+            {
+                f.data = without_curve(f.data.take(), &c.other);
+            }
+        }
     }
 
     /// The curves that the track `entry` at `rel` lays when it is shot now: their places in its
@@ -4325,6 +4361,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two tracks are printed over standing ones, and the first has laid their curve before the
+    /// second lands. Somebody breaks it off and puts a track back: the second doesn't bring it.
+    #[test]
+    fn a_curve_broken_off_before_its_other_track_lands_is_not_laid_again() {
+        let mut broken = 0;
+        for at in 0..60 {
+            let mut f = fake_curves(90);
+            f.blocks
+                .extend([10, 11, 12].map(|x| ([x, 0, 0], TURNED + 5)));
+            let mut c = played(&mut f, mode(REPLACE_ANY), 2 + at);
+            let cost = |f: &Fake| {
+                let far = |ends: &[[i32; 3]; 2]| if ends[1][0] == 11 { 7 } else { 12 };
+                f.laid.iter().map(far).sum::<u32>()
+            };
+            let off = cost(&f);
+            broken = broken.max(off);
+            f.laid.clear();
+            run(&mut c, &mut f, 3 + at, 300);
+            assert_eq!(c.status, Status::Finished);
+            let spent = f.landed.len() as u32 + off + cost(&f);
+            assert_eq!((90 - f.items["item5"], f.dropped), (spent, 0), "at {at}");
+        }
+        assert_eq!(broken, 7 + 12);
     }
 
     /// #1376: a track of exact stacks and its curve ask for the same tracks.

@@ -1650,9 +1650,6 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         let of = (tagged == Some(true), state.block() != states::key(block));
         let fluid = |id: &str| host.fluid_key(id).is_some();
         saved_data::keep_printed(block, of, &mut data, fluid);
-        if block == Block::MechanicalArm {
-            super::logistics::arms::face_printed(lv, pos, &mut data);
-        }
         super::entity_data::merged(lv, pos, block, &data);
         persist::mark_pos_unsaved(lv.dim, pos);
     } else if super::addon_parts::has_type(&key) {
