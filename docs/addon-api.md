@@ -19,7 +19,8 @@ materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
-[settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
+[settings widgets](addon-settings.md), [threshold switch readings](addon-threshold.md),
+[filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -946,6 +947,7 @@ Crafts & Additions' liquid blaze burner does. A block that only needs passive he
 |---|---|
 | `register_heater(block, fn(&HeaterQuery) -> f32)` | `BoilerHeater.REGISTRY.register` |
 | `find_heat(host, level, pos) -> f32` | `BoilerHeater.findHeat` |
+| `boiler(level, pos) -> Option<Boiler>` | `FluidTankBlockEntity.boiler` (`BoilerData`) |
 | `HeaterQuery`: `state`, `properties`, `property(name)`, `host()`, `level()`, `pos()` | `BoilerHeater.getHeat(Level, BlockPos, BlockState)` |
 | `NO_HEAT` (`-1.0`), `PASSIVE_HEAT` (`0.0`) | `BoilerHeater.NO_HEAT`, `PASSIVE_HEAT` |
 | `blaze_burner` | `BoilerHeater.BLAZE_BURNER` |
@@ -973,6 +975,21 @@ boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
   including another mod's heater. It calls the heater now, not a boiler's cached total. Unloaded
   positions, missing heaters, cycles and calls beyond 32 nested registered heaters give `NO_HEAT`.
   Compare against zero, not just `NO_HEAT`: a registered heater may return any negative value.
+- **Reading a boiler:** from the release after `6.0.11-0.2.12`, `boiler::boiler(level, pos)` reads the boiler of the
+  tank any of whose blocks is at `pos`: its `controller`, `size`, `water_supply`, `active_heat`, `passive_heat`,
+  `engines` and `whistles`, and from those `level()`, `is_passive()`, `max_heat_for_size()`, `max_heat_for_water()` and
+  `engine_efficiency()` as Create works them out. It is a copy, read on the server thread: read it again for the next
+  tick. A display source, a threshold switch reading, a heater or a movement behaviour may read it too.
+  - A tank with nothing on it gives one whose `is_active()` is false. So can, until Create's next tick, a tank that
+    just grew, split or joined another, whatever stands on it (in Java one that grows counts again at once). Its
+    water and heat then start over, as in Java. A gauge that must not flicker waits a few ticks before it shows "no engines".
+  - `None` is "no answer", not "no engines": no tank there, a tank whose `controller` isn't loaded, a level Create
+    hasn't opened (as just after the world opens), or a call from inside one of Create's own changes, a schedule's wait
+    condition among them. A creative tank gives it too, which steam engines
+    don't run on here yet as they do in Java.
+  - A client always gets `None`, a goggles callback in single player too: send what it shows in your block entity's
+    update tag.
+  - `engine_efficiency()` is infinite for a passive boiler with whistles and no engine, as in Java.
 - **What counts:** for each block under a boiler, a negative heat is none and `0.0` is passive. A positive heat adds to
   the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
   anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under
@@ -1459,3 +1476,9 @@ From the release after `6.0.11-0.2.12`, `attributes::register_attribute("mymod:h
 `Hooks::register` on both sides adds an attribute to Create's attribute filter (`ItemAttributeType`): a flag a stack has
 or not, or one with a value. The filter's screen offers it after Create's own, and every attribute filter tests it. See
 [Item attributes](addon-item-attributes.md).
+
+## 26. Threshold switch readings (`create::api::threshold`)
+
+From the release after `6.0.11-0.2.12`, `threshold::register_observable("mymod:battery", read, format)` from
+`Hooks::register` on both sides gives a threshold switch a value of a block's own to compare, as a battery's charge
+(`ThresholdSwitchObservable`). See [Threshold switch readings](addon-threshold.md).

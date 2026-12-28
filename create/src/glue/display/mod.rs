@@ -952,11 +952,11 @@ fn read_source(
                     .collect(),
             )
         }
-        // FillLevelDisplaySource.getProgress: `max(0, (level - min) / (max - min))`.
+        // FillLevelDisplaySource.getProgress.
         Source::FillLevel => Reading::Fill(
             with_world(|w| {
                 let s = w.dims[dim].detectors.switches.get(&at)?;
-                Some(((s.level - s.min) as f32 / (s.max - s.min) as f32).max(0.0))
+                Some(s.progress())
             })
             .flatten(),
         ),

@@ -462,7 +462,8 @@ fn capability_tanks(
 
 /// What a threshold switch finds at `target` (`updateCurrentLevel`), and how it is watched: a
 /// rope pulley is a `ThresholdSwitchObservable` (its rope's end from the bottom of the world
-/// up to the pulley), read every `lazyTick` as it moves; a belt segment's item handler
+/// up to the pulley), read every `lazyTick` as it moves, and so is a block another mod
+/// [registered](super::observables); a belt segment's item handler
 /// (`ItemHandlerBeltSegment`) is one slot holding the stack over that segment, also read every
 /// `lazyTick` (it has no inventory version); else what a smart observer sees.
 pub(crate) fn switch_seen(lv: &mut ServerLevel<'_>, target: [i32; 3]) -> (Seen, Watch) {
@@ -521,12 +522,15 @@ pub(crate) fn switch_seen(lv: &mut ServerLevel<'_>, target: [i32; 3]) -> (Seen, 
             (seen, Watch::Lazy)
         }
         _ => {
-            let (seen, watch) = seen_at(lv, target, false);
+            let (mut seen, watch) = seen_at(lv, target, false);
+            seen.custom = super::observables::reading(lv, target);
             // `lazyTick`: what a portable interface hands on can be a whole vault.
             let watch = match lv.create_block(target) {
                 Some(Block::PortableStorageInterface | Block::PortableFluidInterface) => {
                     Watch::Lazy
                 }
+                // Nothing tells of its data changing, a value it has yet to give included.
+                _ if super::observables::is_registered(lv, target) => Watch::Lazy,
                 _ => watch,
             };
             (seen.map_inventory(|stack| item_id(lv, &stack)), watch)
@@ -966,6 +970,70 @@ mod tests {
                         assert!(matches!(watch, Watch::Lazy), "{interface}");
                     }
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_switch_reads_the_value_a_registered_block_has() {
+        use crate::api::threshold::{ObservableQuery, Reading, RegisterError, register_observable};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::{Compound, Tag, Text};
+        const BATTERY: &str = "mymod:battery";
+        fn read(query: &ObservableQuery<'_>) -> Option<Reading> {
+            let Some(Tag::Int(current)) = query.data.get(&"Charge".into()) else {
+                return None;
+            };
+            Some(Reading::new(*current, 100).with_min(-5))
+        }
+        isolated_assembly(
+            "glue::redstone::detectors::tests::a_switch_reads_the_value_a_registered_block_has",
+            || {
+                thread_local!(static KIND: std::cell::Cell<Option<crate::platform::BlockEntityTypeKey>> =
+                    const { std::cell::Cell::new(None) });
+                let refused = register_observable("create:battery", read, |_| Text::literal(""));
+                assert!(matches!(
+                    refused,
+                    Err(RegisterError::ReservedNamespace { .. })
+                ));
+                register_observable(BATTERY, read, |v| {
+                    assert!(v < 1000, "boom");
+                    Text::literal(format!("{v} FE"))
+                })
+                .unwrap();
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(BATTERY, 0)], |r| {
+                    r.block_key(BATTERY);
+                    KIND.set(Some(
+                        r.block_entity_type(BATTERY).blocks(&[BATTERY]).build(),
+                    ));
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let at = [5, 64, 5];
+                    for (charge, want) in [
+                        (Some(40), Some((-5, 40, 100))),
+                        (Some(400), Some((-5, 400, 100))),
+                        (None, None),
+                    ] {
+                        let data = charge.map(|c| ("Charge".into(), Tag::Int(c)));
+                        s.with_entity(at, BATTERY, KIND.get().unwrap(), Compound::from_iter(data));
+                        let (seen, watch) = switch_seen(&mut s.level(), at);
+                        assert_eq!(seen.custom, want);
+                        // Without a value too: it may have one the next time.
+                        assert!(matches!(watch, Watch::Lazy));
+                    }
+                    // Showing no items either, it would otherwise be waited on for word of a change.
+                    let at = [6, 64, 5];
+                    s.place(at, BATTERY);
+                    assert!(container_slots(&mut s.level(), at).is_none());
+                    let (seen, watch) = switch_seen(&mut s.level(), at);
+                    assert_eq!((seen.custom, watch), (None, Watch::Lazy));
+                });
+                let shown = super::super::observables::format;
+                assert_eq!(shown(BATTERY, 7), Some(Text::literal("7 FE")));
+                assert_eq!(shown("mymod:other", 7), None);
+                // Dropped for its panic: a bare number, and no reading from then on.
+                assert_eq!(shown(BATTERY, 1000), Some(Text::literal("1000")));
+                assert_eq!(shown(BATTERY, 7), Some(Text::literal("7")));
             },
         );
     }

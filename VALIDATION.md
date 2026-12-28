@@ -34,6 +34,64 @@ and world on both sides after each click. Main `eddf34ed` was played with the sa
 
 Not played: a factory gauge and a shop's price tag in spawn protection, Create itself beside it, an addon's attributes in a tooltip, a mod that panics while a wand asks (tested), the deny sound by ear.
 
+## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
+
+A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
+committed) that logs every change of the boilers at a few positions and has a gauge block and a heater that read one. What was read was
+compared with the boiler's saved data.
+
+- **A 2x2x3 tank** (single player): no engine, then one, water from a pump (38.4, then 64 mB a tick), magma under it, blaze burners, a
+  heater of the addon's, a second engine and a whistle. Heat, water, engines, whistles, level and efficiency followed, the same from any
+  block of it.
+- **A corner taken out and put back**: a smaller boiler with its own size, no answer where the corner was, and the whole boiler again.
+- **From inside callbacks**: a display source writing it to a sign, a threshold switch reading its level, and a heater that heats more
+  while the boiler over it has two engines.
+- **In the Nether** beside one in the Overworld, each with its own.
+- **Saved and reopened**, and **on a dedicated server with a joined client**, before and after a restart (one engine and the sign there).
+
+A creative tank gives none: a steam engine doesn't run on one in the port, though it does in Java. That is not new with this.
+
+**After review**, in survival with 20 health, in single player and on a server with a joined client:
+
+- **The largest boiler** (3x3x9, 18 engines) read level 18; one that ran dry and got wet again, a tank grown under a running engine, cut and
+  mended, and a restart read as `BoilerData` and the goggles do. Passive heat was read in single player.
+- **A boiler over a chunk border went cold for good** when its controller's chunk loaded before its engines' (main too): heat 4 became 0 and the
+  engine idled until a block under it changed. It keeps its heat now: a tank across the border in both modes, a tank with only its engine
+  across in single player. The chunks were loaded one side at a time with `forceload`; nobody walked up to it.
+
+Not played: a tank that stands in for Create's, one carried by a structure.
+
+## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
+
+A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
+addon (not committed): blocks that read their value and range from their data, one of them with an item slot too, one whose reading
+panics on a given value and one whose text does.
+
+- **Reading** (single player and server): 0 to 1000, -50 to 50, 0 to the most an int holds and all of an int's range. A lamp behind the
+  switch went on at 128 and off at 64, and stayed as it was between; values past the range counted as its end.
+- **The screen** (single player and server) shows the thresholds and the current value with the addon's translated unit, and the range with
+  its bottom when that isn't 0. Scrolling steps by 1, or by 10 with shift, one threshold pushes the other, and inverting swaps the lamp.
+- **A block that has no value now** shows its items instead; without items it is an "Incompatible block". Its value came first again when
+  it was back, with "Items" as the screen's unit, as Create's.
+- **Taken away and put back** under the switch: off with nothing to read, and reading again.
+- **Display links** (server) wrote the share to signs: 40%, 30% of -50 to 50, and 25% and 75% after a change. All of an int's range showed
+  100% halfway, as Create's own arithmetic overflows there; it is now 50% (played again in single player).
+- **The ones that panic** are each reported once with the mod's name and dropped, and the other blocks read on. On a server a client whose
+  text panicked shows the bare number.
+- **Saved and reopened**, and after a server restart, the switches kept their values and thresholds.
+- **Refused**: blocks of `create:` and `minecraft:` and a malformed id.
+
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- **Thresholds below zero** became -1 when a world was opened again, for the rope pulley too: a battery of -50 to 50 that switched on at
+  -30 and off at -40 lost both, and its lamp. They are kept now, in both modes.
+- **A switch last set to count stacks** showed 40,000 as 625; it shows the value whole now. A client without the registration shows the
+  bare number (server).
+- **Also played**: a filter on the switch, German, a value that moves each tick, two switches at one block, the block mined and put back, and
+  Create's own chest, tank, vault, belt and pulley, which read as on main.
+
+Not played: switches on moving structures and in schematics with such a value.
+
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 
 An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon
