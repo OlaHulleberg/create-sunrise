@@ -9,6 +9,33 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Faults found by playing (branch `fix/played-first`), in game on Dev `814d486`
+
+Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, real key
+presses, main (`91298913`, `585e801c`) beside this branch with the same scripts.
+
+- **A schedule goes on after somebody drove the train** (#1594): 10 of 10 in single player, 8 of 8 on a server, and 4 of 4 with one player driving and
+  another pressing the driver. Main: 0 of 3. A world of 0.2.12 with a train stuck that way (single player, one world each): it leaves by itself when
+  the driver had been pressed, or after one press.
+- **Wide curve onto an existing track** (#1545): 31 tracks shown, laid and taken; with exactly 31 it is laid, with 30 refused and none lost; plain
+  36 and 35. The tip on the hotbar shows the count and the bound key. Also an S bend, bare ground, sprint on R, "Toggle sprint", and paving over a gap (planks counted, single player).
+- **An addon's turning part on a structure** (#1041), with a test addon using `client::spin`: mechanical bearing and rope pulley in both modes;
+  windmill, clockwork, piston, gantry, train and minecart in single player. An addon calling `draw.spin` or `draw.keep` itself is still wrong (API_GAPS.md).
+- **Tanks filled by a command** (#1011), 1x1x1 to 3x3x8: the fluid shows at once, also after a change, from afar and after joining again. 200 resting
+  tanks: none drawn anew. Basin, drain and spout looked at in single player.
+- **The key over the schematic tools** (#1595): Left Alt, G, 5, left mouse button, not bound, and in German.
+- **A cannon waiting for a banner of 100 KB** (#1187): its open screen runs at 9.2 frames a second, main 4.1 (server: 9.1 and 5.4), and
+  looking at it costs under 1 ms a frame, main 18 to 25. Status, bar and item change while the screen is open, and a second cannon shows its own. Goggles still tell of shafts, belts, chain drives and crushing wheels, overstressed or not. A
+  creative print of 16,000 banners or clipboards, twice each: 1.0 and 1.7 s, main 1.1 and 2.0 s.
+
+**After review**: with the schedule resumed by somebody else, a train no longer drives on against the player at the controls. Two players on a
+server: before, it sped up while the driver held S; now they brake and back up, and it goes on once they let go. In Create the two pull against each
+other. And `client::still`, so that what an addon draws after its turning part rides along on a bearing. Also played in review: the schedule after a hand
+drive at a red signal, in a station's wait and under way (19 of 19 on a server); wide curves clicked with 150 ms delay (17 of 17, tracks counted);
+a boiler's needle; addon parts on a windmill, gantry, piston, train and cart on a server; tanks filled by pumps.
+
+Not played: Create itself beside it, and these last two changes in single player.
+
 ## Stack sizes, switches, engines, fluid items, F1 and languages (branch `fix/items-e2`), in game on Dev `814d486`
 
 Survival with 20 health and no effects, scenes built with commands; single player and a dedicated server with a joined client, main `e5eed314` beside

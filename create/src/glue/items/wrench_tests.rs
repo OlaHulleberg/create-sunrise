@@ -434,12 +434,12 @@ fn the_cannon_and_the_worldshaper_mine_nothing() {
                     crate::platform::dispatch_client_mining_predict(s, dig, &mut cancelled);
                     let refused = !mines && progress == 1.0;
                     assert_eq!(cancelled, refused, "{held} {progress}");
-                    let before = s.asked_to_send;
+                    let before = s.asked_to_send.len();
                     super::gadgets::tick(s);
                     let told = refused
                         && ["create:handheld_worldshaper", "create:weighted_ejector"]
                             .contains(&held);
-                    assert_eq!(s.asked_to_send - before, usize::from(told), "{held}");
+                    assert_eq!(s.asked_to_send.len() - before, usize::from(told), "{held}");
                 }
                 s.me = None;
             }

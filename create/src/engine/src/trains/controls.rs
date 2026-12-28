@@ -57,9 +57,8 @@ impl Railway {
     pub fn drive(&mut self, id: u32, manual: Manual) -> Option<()> {
         let t = self.trains.iter_mut().find(|t| t.id == id)?;
         t.train.manual = Some(manual);
-        if manual.throttle != 0.0 && t.train.nav.is_some() {
-            t.train.nav = None;
-            t.runtime.interrupted();
+        if manual.throttle != 0.0 {
+            t.cancel_navigation();
         }
         Some(())
     }
@@ -75,8 +74,7 @@ impl Railway {
         else {
             return false;
         };
-        t.train.nav = None;
-        t.train.reserved.clear();
+        t.cancel_navigation();
         if t.schedule.is_some() && !t.runtime.paused {
             t.train.status.manual_controls();
         }
@@ -148,7 +146,7 @@ impl Railway {
                     self.trains[i].train.manual = None;
                     return Some(Prompt::Progress(progress));
                 }
-                self.trains[i].train.nav = None;
+                self.trains[i].cancel_navigation();
             }
             let t = &self.trains[i].train;
             let directed = if speed != 0 {
@@ -192,8 +190,7 @@ impl Railway {
             inverted,
         });
         if speed != 0 {
-            t.train.nav = None;
-            t.train.reserved.clear();
+            t.cancel_navigation();
         }
         Some(prompt)
     }
@@ -296,6 +293,127 @@ mod tests {
                 assert_eq!(z > 2.0, south, "{front} {key:?} {z}");
             }
         }
+    }
+
+    /// A line with a train at x 20, a station "Near" at x 300 and "Far" at x 500, and the
+    /// schedule that sends it to the latter.
+    fn to_far() -> (Railway, Schedule) {
+        use crate::schedule::Entry;
+        let mut r = straight(600);
+        for (x, name) in [(300, "Near"), (500, "Far")] {
+            r.add_station(at([x, 64, 1]));
+            r.stations.insert(at([x, 64, 1]), name.into());
+        }
+        r.ensure(std::iter::once((0, &Curves::default())));
+        assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[0].conductors = vec![[true, true]];
+        let schedule = Schedule {
+            entries: vec![Entry::station("Far", Vec::new())],
+            cyclic: false,
+            saved_progress: 0,
+        };
+        (r, schedule)
+    }
+
+    fn arrives(r: &mut Railway) -> bool {
+        let mut events = Vec::new();
+        (0..2000).any(|_| {
+            r.tick(&mut events);
+            r.trains[0].train.at_station == Some(at([500, 64, 1]))
+        })
+    }
+
+    /// Driven on until the next station is offered.
+    fn until_offered(r: &mut Railway, d: &mut crate::train_controls::Driving) {
+        use crate::train_controls::{FORWARD, Prompt};
+        let id = r.trains[0].id;
+        let mut offered = |r: &mut Railway| {
+            let prompt = r.control(id, 1 << FORWARD, false, d);
+            r.tick(&mut Vec::new());
+            matches!(prompt, Some(Prompt::Approach(_)))
+        };
+        assert!((0..1000).any(|_| offered(r)));
+    }
+
+    #[test]
+    fn a_schedule_goes_on_after_its_train_was_driven() {
+        use crate::schedule::State;
+        use crate::train_controls::{Driving, FORWARD, JUMP};
+        // Let coast, driven on, and brought to another station by the jump key.
+        for keys in [0, 1 << FORWARD, 1 << JUMP] {
+            let (mut r, schedule) = to_far();
+            let id = r.trains[0].id;
+            r.trains[0].set_schedule(schedule, false);
+            let (mut d, mut events) = (Driving::default(), Vec::new());
+            for _ in 0..60 {
+                r.tick(&mut events);
+            }
+            assert_eq!(r.trains[0].runtime.state, State::InTransit);
+            assert!(r.start_controlling(id));
+            assert_eq!(r.trains[0].runtime.state, State::PreTransit);
+            until_offered(&mut r, &mut d);
+            for _ in 0..200 {
+                r.control(id, keys, false, &mut d);
+                r.tick(&mut events);
+            }
+            let brought = (keys == 1 << JUMP).then(|| at([300, 64, 1]));
+            assert_eq!(r.trains[0].train.at_station, brought);
+            r.release(id);
+            for _ in 0..200 {
+                r.tick(&mut events);
+            }
+            let t = &mut r.trains[0];
+            assert_eq!((t.train.speed, t.train.nav.is_none()), (0.0, true));
+            t.runtime.paused = false;
+            assert!(arrives(&mut r), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_given_while_somebody_drives_goes_on_once_they_let_go() {
+        use crate::train_controls::{Driving, FORWARD, JUMP};
+        for keys in [0, 1 << FORWARD, 1 << JUMP] {
+            let (mut r, schedule) = to_far();
+            let id = r.trains[0].id;
+            let (mut d, mut events) = (Driving::default(), Vec::new());
+            assert!(r.start_controlling(id));
+            until_offered(&mut r, &mut d);
+            for i in 0..100 {
+                if i == 20 {
+                    // A way the driver is on stays (`setSchedule` cancels none).
+                    let under_way = r.trains[0].train.nav.is_some();
+                    assert_eq!(under_way, keys == 1 << JUMP);
+                    r.trains[0].set_schedule(schedule.clone(), false);
+                    assert_eq!(r.trains[0].train.nav.is_some(), under_way);
+                }
+                r.control(id, keys, false, &mut d);
+                r.tick(&mut events);
+            }
+            r.release(id);
+            assert!(arrives(&mut r), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_resumed_while_somebody_brakes_leaves_the_train_to_them() {
+        use crate::train_controls::{BACK, Driving};
+        let (mut r, schedule) = to_far();
+        let id = r.trains[0].id;
+        r.trains[0].set_schedule(schedule, false);
+        let (mut d, mut events) = (Driving::default(), Vec::new());
+        for _ in 0..60 {
+            r.tick(&mut events);
+        }
+        assert!(r.start_controlling(id));
+        r.trains[0].runtime.paused = false;
+        for _ in 0..60 {
+            r.control(id, 1 << BACK, false, &mut d);
+            r.tick(&mut events);
+        }
+        let t = &r.trains[0].train;
+        assert!(t.speed <= 0.0 && t.nav.is_none(), "{}", t.speed);
+        r.release(id);
+        assert!(arrives(&mut r));
     }
 
     #[test]

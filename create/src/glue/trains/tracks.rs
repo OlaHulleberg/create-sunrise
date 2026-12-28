@@ -29,8 +29,8 @@ use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockPart, BlockState,
     ClientHost, Compound, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    LevelHost, LevelRef, OnBlockPlacedByEvent, Registrar, ServerHost, StateForPlacementEvent, Tag,
-    Text, UseItemEvent, UseOnEvent,
+    LevelHost, LevelRef, OnBlockPlacedByEvent, Registrar, RightClickBlockEvent, ServerHost,
+    StateForPlacementEvent, Tag, Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -157,9 +157,6 @@ impl ItemPart for TrackItem {
                 {
                     play_clear_sound(host, player);
                     return Some(InteractionResult::Success);
-                }
-                if picked && crate::glue::keys::down(&*host, "key.sprint") {
-                    crate::glue::net::send_to_server(host, EXTEND, &[]);
                 }
                 let on_track = host
                     .level(host.dimension())
@@ -366,8 +363,22 @@ fn end_to_nbt(end: &End) -> Compound {
     c
 }
 
-/// The channel of `PlaceExtendedCurvePacket`: sprint was held as the second end was clicked.
+/// The channel of `PlaceExtendedCurvePacket`: whether sprint is held as a block is clicked with a
+/// pick in hand.
 pub const EXTEND: &str = "create:place_extended_curve";
+
+/// `TrackBlockItem.sendExtenderPacket`, before the block clicked is asked: a track takes the click on
+/// the client (`TrackBlock.useItemOn`). Create sends it with sprint held only, so a click that a door
+/// took widens the next one; the preview doesn't show that.
+pub(super) fn extend_click(host: &mut dyn ClientHost, event: &RightClickBlockEvent<'_>) {
+    let picked = |s: &crate::platform::ItemStack| {
+        is_track_item(&*host, s) && items::custom(s).contains_key(&SELECTION.into())
+    };
+    if event.click.hand == Hand::Main && event.click.stack.is_some_and(picked) {
+        let wide = crate::glue::keys::down(&*host, "key.sprint");
+        crate::glue::net::send_to_server(host, EXTEND, &[u8::from(wide)]);
+    }
+}
 
 /// `PlaceExtendedCurvePacket.handle`: `player`'s click to come lays its turn as wide as it fits
 /// (`TRACK_EXTENDED_CURVE`).
@@ -375,8 +386,10 @@ pub fn extend_message(host: &dyn Host, player: crate::platform::PlayerRef, data:
     let picking = |s: crate::platform::ItemStack| {
         is_track_item(host, &s) && items::custom(&s).contains_key(&SELECTION.into())
     };
-    if data.is_empty() && items::held(host, player, Hand::Main).is_some_and(picking) {
+    if data == [1] && items::held(host, player, Hand::Main).is_some_and(picking) {
         EXTENDED.with(|e| e.set(player, ()));
+    } else {
+        EXTENDED.with(|e| e.remove(player.uuid()));
     }
 }
 
@@ -3543,6 +3556,92 @@ mod tests {
                         .count()
                 };
                 assert_eq!([click(false), click(true)], [0, 1]);
+            },
+        );
+    }
+
+    #[test]
+    fn a_click_on_a_track_with_sprint_held_lays_the_wide_curve_the_preview_shows() {
+        run(
+            "glue::trains::tracks::tests::a_click_on_a_track_with_sprint_held_lays_the_wide_curve_the_preview_shows",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                use crate::platform::{Hand, HostSide, InteractionResult};
+                let player = s.player(PLAYER).unwrap();
+                s.me = Some(PLAYER);
+                let click = |s: &mut TestServer, pos: [i32; 3], sprint: bool| {
+                    s.sprint = sprint;
+                    let stack = crate::glue::items::held(s, player, Hand::Main).unwrap();
+                    let click = crate::platform::__private::parts_installation::block_click(
+                        crate::platform::LogicalSide::Client,
+                        crate::platform::LevelDimension::Overworld,
+                        pos,
+                        crate::platform::BlockHit::new([0.0; 3], [0, 1, 0], false),
+                        Hand::Main,
+                        Some(&stack),
+                        (PLAYER, 0),
+                    );
+                    let (mut block, mut item) = Default::default();
+                    crate::platform::dispatch_right_click_block(
+                        HostSide::Client(s),
+                        &click,
+                        &mut block,
+                        &mut item,
+                        &mut InteractionResult::Pass,
+                        &mut false,
+                    );
+                    for (channel, data) in std::mem::take(&mut s.asked_to_send) {
+                        assert_eq!(channel, super::EXTEND);
+                        super::extend_message(s, player, &data);
+                    }
+                    stack
+                };
+                let mut paid = Vec::new();
+                // Plain, wide, and plain after a click with sprint held that a door took.
+                for (n, (door, sprint)) in [(false, false), (false, true), (true, false)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let z = 100 * n as i32;
+                    let (a, b) = ([0, 64, z], [20, 64, z + 20]);
+                    place(s, a, &track("xo", false));
+                    place(s, b, &track("zo", false));
+                    let mut held = s.stack(TRACK, 64);
+                    let from = End::select(a, TrackShape::Xo, [1.0, 0.0, 0.0]);
+                    s.act(PLAYER, Some(&held));
+                    super::mark_selection(&mut s.level(), player, Hand::Main, Some(from));
+                    if door {
+                        click(s, a, true);
+                    }
+                    held = click(s, b, sprint);
+                    let look = player.entity().view_vector(s).unwrap();
+                    let second = super::Second {
+                        pos: b,
+                        state: s.state(&track("zo", false)),
+                        look,
+                        player,
+                        item: held.item(),
+                        material: create_engine::track::STOCK_MATERIAL.to_owned(),
+                        extended: sprint,
+                        preview: true,
+                        joined: &|_, _| false,
+                        tilted: false,
+                    };
+                    let level = s.level().level;
+                    let shown = super::join(s, level, from, &second, 32).unwrap().tracks;
+                    assert!(super::use_track(
+                        &mut s.level(),
+                        player,
+                        b,
+                        [0, 1, 0],
+                        &held
+                    ));
+                    let left = s.carried(PLAYER)[0].1;
+                    assert_eq!(shown, 64 - left as i32);
+                    paid.push(shown);
+                }
+                assert!(paid[1] < paid[0] && paid[2] == paid[0], "{paid:?}");
             },
         );
     }
