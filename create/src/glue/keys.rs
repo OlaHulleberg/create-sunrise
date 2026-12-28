@@ -60,6 +60,12 @@ pub fn mod_binding(host: &dyn ClientHost, owner: &str, id: &str) -> Option<Strin
     mapping.binding(host).ok().map(|(key, _)| key.to_owned())
 }
 
+/// `KeyMapping.getTranslatedKeyMessage` of the mod's mapping `id`.
+pub fn mod_label(host: &dyn ClientHost, owner: &str, id: &str) -> Option<Text> {
+    let mapping = host.mod_key_mapping(owner, id).ok()?;
+    mapping.translated_key_message(host).ok()
+}
+
 /// Whether the mod's mapping `id` is held.
 pub fn mod_down(host: &dyn ClientHost, owner: &str, id: &str) -> bool {
     host.mod_key_mapping(owner, id)

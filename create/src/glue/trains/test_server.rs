@@ -4084,6 +4084,13 @@ impl crate::platform::prelude::ClientInputClientBackend for TestServer {
     ) -> Result<(&str, crate::platform::ClientModifiers), crate::platform::ModKeyRefusal> {
         Ok(("key.keyboard.left.shift", Default::default()))
     }
+
+    fn mod_key_mapping_translated_key_message(
+        &self,
+        _: crate::platform::ModKeyMappingRef,
+    ) -> Result<crate::platform::Text, crate::platform::MappingError> {
+        Ok(crate::platform::Text::literal("Button 4"))
+    }
 }
 
 /// Its client's particles are kept for the test; the rest of its effects do nothing.
