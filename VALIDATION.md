@@ -9,6 +9,67 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riding on moving structures (#1421, #1470, #1457, #1462, #1317, #1469), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. Main (`bef713e6`) beside this branch with the
+same scripts. "Frozen" is the game's process stopped for that long. The machine did other work meanwhile (load 1 to 20).
+
+**An elevator after a freeze (#1421)**, the player standing on it, 90 blocks up and down. Rides that ended on it with 20
+health:
+
+| On a server | Main | Now |
+|---|---|---|
+| 256 rpm, client frozen 0.5 to 5 s about every 2 s | 3 of 6 | 76 of 78 |
+| 256 rpm, both frozen 0.5 to 5 s, 150 ms delay | 13 of 16 | 44 of 48 |
+| 256 rpm, both frozen 0.5 to 3 s, 150 ms delay | 3 of 4 | 18 of 18 |
+| 32 rpm, client frozen 0.5 to 5 s | 0 of 2 | 6 of 6 |
+| 32 rpm, walking to and fro, client frozen 0.5 to 2 s | 0 of 2 | 6 of 6 |
+| 8 rpm, client frozen 0.5 to 5 s | 0 of 2 | 2 of 2 |
+
+- "Now" adds up the builds of this branch. The last one alone: 10 of 10 with the client frozen, 8 of 8 with both frozen
+  0.5 to 3 s. The scripts for two players on a train and for a refused assembly were last run on an earlier build, those
+  for teleporting on the one but two before the last.
+- Of the six lost now one fell and five were kicked for floating. Two of the kicks were looked into: the game froze for
+  3.6 and 4.4 seconds just after the server had put the player back (API_GAPS, `allow-flight`).
+- Single player, 32 rpm with freezes: 4 of 4 now, 2 of 2 on main. Jumping at 32 rpm, and the server alone frozen at 256
+  rpm: on it in both builds.
+- Single player at 256 rpm with freezes, elevator, rope pulley and gantry: 18 of 18 now; not run on main.
+- Rope pulley, piston and gantry, up and sideways, at 64 and 256 rpm, the client frozen now and then: 20 of 20 on both.
+- The same three up and down at 256 rpm on a server, frozen for 1 to 5 s with only 0.5 to 2 s between: 27 of 32 on them
+  with 20 health now, 18 of 32 on main. The five lost now were all kicked for floating; in the build before the last
+  change, 15 kicks of 64 rides were read in the log, each after the client had been silent for 3.6 to 4.05 s.
+- With only 0.25 to 0.7 s between freezes of 1 to 3 s, gantry and pulley: 15 of 20. Two were kicked and three fell off the
+  pulley. Not run on main, and why those three fell is not known.
+- Bearings at 8
+  and 64 rpm: at the same place in 6 of 6 on both. The train with freezes of 2.5 s: 4 of 4 on both.
+
+**Two players on a train (#1470)**, one behind the other on the slopes. Without freezes nobody was pushed in
+12 rides (one stood 0.65 blocks back), before 0.7 to 2.5 blocks in 7 of 10. With each client frozen for 0.3 to 0.7 s again and again 1 of 12, on main 8 of 12, and the server's
+"moved wrongly!" 0 times, on main 2. What is left is players who do overlap for a moment; Create doesn't turn that push
+off either.
+
+**What comes off on slopes (#1457)**: a minecart left on a train where the way goes from flat to downhill (3 of 3), and
+boats at the end of a car and on the last one (10 of 10 each), the same on main. Create's own Java collider, fed with the
+logged ticks, answers alike up to the loss (cart 40 of 40 ticks, boat 56 of 56). No change.
+
+**A refused assembly (#1462)**: the player and a villager keep their seats, 3 of 3 each; on main the player stood on the
+seat after each, in both modes, and the villager was thrown off and fell back on the server.
+
+**Teleported onto a structure (#1469)** from the Nether, 4,000 and 400 blocks away, a stone floor beside it: with 150 ms
+delay 15 of 18 fell past the elevator on main and 0 of 18 now, past the stone 0 of 18 on both. Without delay 0 of 18 on
+a server and in single player on main; now 0 of 12 in single player.
+
+**Coming back, and lost health (#1317)**: back on a bearing at 4 rpm at the same place in 18 of 18, on main 10 of 10. Two
+players on a lift at 256 rpm: 238 rides without freezes and 94 with, none lost, none hurt; on main 126 and 92, the same. The
+health point lost after a kill on a train (0 in 16 earlier rounds, by the issue) was not tried again.
+
+The ride scripts of the older versions (standing, walking and jumping on a train, also with 150 ms delay, with hitches
+and in single player): standing and jumping are the same to 0.1 blocks and to a jump's scatter. Walkers left the train
+in 8 of 32, on main in 7 of 16.
+
+Not played: a real connection between two machines, a train through a portal while frozen, and an elevator with other
+mods' floors.
+
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main
