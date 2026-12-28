@@ -57,6 +57,32 @@ mod tests {
     const ENTRY: &str = "create:track_signal[powered=false,type=entry_signal]";
     const CROSS: &str = "create:track_signal[powered=false,type=cross_signal]";
 
+    /// A signal placed in the world starts out invalid, its first green held as any other; one the
+    /// saved railway already had is left as it is.
+    #[test]
+    fn a_placed_signal_starts_out_invalid() {
+        isolated_assembly(
+            "glue::trains::signal::tests::a_placed_signal_starts_out_invalid",
+            || {
+                let (mut s, mut world) = TestServer::with_extra_states(&[], &[(ENTRY, 0)], |_| {});
+                let at = |pos| Place { dim: 0, pos };
+                let (placed, saved) = ([5, 64, 1], [5, 64, 9]);
+                world
+                    .railway
+                    .add_signal(at(saved), SignalType::Entry, false);
+                with_test_world(world, || {
+                    let entry = s.state(ENTRY);
+                    for p in [placed, saved] {
+                        assert!(s.level().set_state(p, entry, update_all()));
+                    }
+                    let light = |p| with_world(|w| w.railway.lights.get(&at(p)).copied()).flatten();
+                    let invalid = create_engine::trains::SignalState::Invalid;
+                    assert_eq!((light(placed), light(saved)), (Some(invalid), None));
+                });
+            },
+        );
+    }
+
     #[test]
     fn the_wrench_switches_a_signal_and_says_so() {
         isolated_assembly(
