@@ -210,6 +210,19 @@ pub(crate) fn rider_on(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef>
     crate::glue::passengers(stand, &*lv.host)?.first().copied()
 }
 
+/// The rider of the seat at the block went onto a train: its stand-in goes now, not at the end of
+/// the tick, so they can sit there again if the train comes apart at once.
+pub(crate) fn vacated(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    if rider_on(lv, pos).is_some() {
+        return;
+    }
+    if let Some(seat) = SEATS.with_borrow_mut(|s| s.remove(&(lv.dim, pos)))
+        && let Some(stand) = lv.host.entity(seat.id)
+    {
+        stand.discard(&mut *lv.host);
+    }
+}
+
 pub(crate) fn is_seat(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     lv.create_block(pos).is_some_and(dye::is_seat)
         || lv
