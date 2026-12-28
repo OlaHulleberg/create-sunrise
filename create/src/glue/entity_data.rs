@@ -171,9 +171,14 @@ impl BlockEntityPart for SavedFields {
         {
             super::logistics::chute::forget_at(dim, pos);
         }
+        // Data without the marker isn't the port's own: a structure file of Create for Java, say.
+        let java = (!event.tag.contains_key(&MARKER.into()))
+            .then(|| super::schematics::from_java(block, event.tag))
+            .flatten();
+        let tag = java.as_ref().unwrap_or(event.tag);
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
-        if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) {
-            came(at, pos, Record { block, fields }, sure, event.tag);
+        if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, tag, known) {
+            came(at, pos, Record { block, fields }, sure, tag);
         }
     }
 }

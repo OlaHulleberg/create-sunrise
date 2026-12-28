@@ -588,7 +588,8 @@ fn compile(create: &Path, repo: &Path) {
         writeln!(rs, "        Block::{},", camel(&b.name)).unwrap();
     }
     let names: Vec<String> = all.iter().map(|b| b.name.clone()).collect();
-    let entities = java::block_entity_blocks(&java_root, &names);
+    let types = java::block_entity_types(&java_root, &names);
+    let entities: std::collections::BTreeSet<_> = types.values().flatten().collect();
     rs.push_str(
         "    ];\n\n    /// The blocks with a block entity (`EntityBlock`: the blocks `AllBlockEntityTypes`\n    \
          /// registers one for), sorted.\n",
@@ -601,6 +602,19 @@ fn compile(create: &Path, repo: &Path) {
     .unwrap();
     for n in &entities {
         writeln!(rs, "        Block::{},", camel(n)).unwrap();
+    }
+    rs.push_str(
+        "    ];\n\n    /// Create's block entity types (without `create:`), sorted, and the blocks with each.\n",
+    );
+    writeln!(
+        rs,
+        "    pub const ENTITY_TYPES: [(&str, &[Block]); {}] = [",
+        types.len()
+    )
+    .unwrap();
+    for (id, blocks) in &types {
+        let blocks: Vec<_> = (blocks.iter().map(|n| format!("Block::{}", camel(n)))).collect();
+        writeln!(rs, "        ({id:?}, &[{}]),", blocks.join(", ")).unwrap();
     }
     let safe = generated.join("data/create/tags/block/safe_nbt.json");
     let safe = safe_nbt(&fs::read(&safe).unwrap_or_else(|e| panic!("{}: {e}", safe.display())));

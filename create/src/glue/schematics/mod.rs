@@ -103,6 +103,7 @@ use create_engine::schematicannon::{
 };
 use create_engine::structure_log::Taken;
 use saved_data::Access;
+pub(in crate::glue) use saved_data::from_java;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -2597,8 +2598,8 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     quill::run_saves(lv);
     settings::answer(lv);
     let dim = lv.dim;
-    let now = now(lv);
     collect(lv, &changes::owed(dim));
+    let now = now(lv);
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
         return;
     }
