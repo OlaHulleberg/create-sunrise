@@ -16,7 +16,7 @@ use crate::platform::{
     BlockClick, BlockEntityTypeKey, BlockState, ClientHost, Compound, Direction, Hand, Host,
     HostSide, InteractionResult, LevelRef, PlayerRef, Registrar, ServerHost, Tag,
 };
-use create_engine::board::{Board, Settings};
+use create_engine::board::{Board, Label, Settings};
 use create_engine::kinetics::Dir;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -787,13 +787,17 @@ impl Registered {
         if self.spec.kinetic {
             return Board {
                 milestone: self.spec.milestone,
-                ..create_engine::board::kinetic("")
+                ..create_engine::board::kinetic(Label::Literal(""))
             };
         }
         if !self.spec.options.is_empty() {
-            return create_engine::board::options("", self.columns + 1);
+            return create_engine::board::options(Label::Literal(""), self.columns + 1);
         }
-        create_engine::board::scroll_value_with("", self.columns, self.spec.milestone)
+        create_engine::board::scroll_value_with(
+            Label::Literal(""),
+            self.columns,
+            self.spec.milestone,
+        )
     }
 
     /// The icon of the option `value` picks (`getIconForSelected`): its top left in

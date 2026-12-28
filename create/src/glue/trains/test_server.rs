@@ -4050,6 +4050,13 @@ impl crate::platform::prelude::ClientInputClientHost for TestServer {
         let one = std::num::NonZeroU64::MIN;
         Ok(crate::platform::__private::mod_key_mapping_ref(one, 0))
     }
+
+    fn vanilla_key_mapping(
+        &self,
+        _: &str,
+    ) -> Result<crate::platform::VanillaKeyMappingRef, crate::platform::MappingError> {
+        Err(crate::platform::MappingError::Unavailable)
+    }
 }
 
 impl crate::platform::prelude::ClientInputClientBackend for TestServer {

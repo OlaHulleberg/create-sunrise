@@ -11,6 +11,7 @@ use super::addon_filters;
 use super::addon_settings;
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
 use crate::glue::config;
+use crate::glue::lang::Shown;
 use crate::glue::names::Named as _;
 use crate::glue::stock::gauge_client as gauge;
 use crate::platform::{
@@ -18,7 +19,7 @@ use crate::platform::{
     RightClickBlockEvent,
 };
 use create_engine::Block as B;
-use create_engine::board::{self, Board, Hold, Layout, Settings, Step};
+use create_engine::board::{self, Board, Hold, Label, Layout, Settings, Step};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ struct OpenBoard {
     pos: [i32; 3],
     board: Board,
     /// An icons board's option names, and their icons' cells in `create:gui/icons`.
-    names: &'static [&'static str],
+    names: &'static [Label],
     icons: &'static [[f32; 2]],
     /// An addon block's scroll value setting, whose board title and formatting are dynamic.
     addon: Option<Arc<addon_settings::Registered>>,
@@ -138,10 +139,8 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
     if !may_use_value_box(host, player) {
         return None;
     }
-    let hint = || {
-        host.translate("create.gui.value_settings.hold_to_edit")
-            .unwrap_or_else(|| board::HOLD_TO_EDIT.into())
-    };
+    let lang = &Shown(host);
+    let hint = || board::HOLD_TO_EDIT.text(lang);
     if let Some(box_) =
         addon_settings::client_box_under(host, pos, hit.face, hit.point, holds_wrench(host, player))
     {
@@ -158,7 +157,7 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
     }
     Some((
         pos,
-        vec![board_of(host, pos, false)?.board.title.to_owned(), hint()],
+        vec![board_of(host, pos, false)?.board.title.text(lang), hint()],
     ))
 }
 
@@ -364,8 +363,8 @@ pub(super) fn interaction_key(
 }
 
 /// The titles of the linear chassis' range board and of the radial chassis' radius board.
-const CHASSIS: &str = "Range of Sticky Sides";
-const RADIAL_CHASSIS: &str = "Radius when Sticky";
+const CHASSIS: Label = Label::Key("contraptions.chassis.range");
+const RADIAL_CHASSIS: Label = Label::Key("contraptions.chassis.radius");
 
 fn is_chassis(b: Board) -> bool {
     b.title == CHASSIS || b.title == RADIAL_CHASSIS
@@ -779,7 +778,9 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
     };
     let [width, height] = draw.size();
     let tw = |draw: &dyn DrawContext, s: &str| draw.text_width(s) as i32;
-    let label = b.rows.iter().map(|r| tw(draw, r)).max().unwrap_or(0);
+    let lang = &Shown(host);
+    let row_names: Vec<String> = b.rows.iter().map(|r| r.text(lang)).collect();
+    let label = row_names.iter().map(|r| tw(draw, r)).max().unwrap_or(0);
     let l = Layout::new(b, label, [width as i32, height as i32]);
     // The cursor starts on the pick; once the mouse moves it, the pick is the nearest row and
     // column to it (`getClosestCoordinate`, milestones only with shift held).
@@ -815,24 +816,23 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
         .map(|label| host.text_string(&label))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Use".to_owned());
-    let tip = board::release_to_confirm(&key);
+    let tip = board::release_to_confirm(&key, lang);
     let text = |s: Settings| {
         if let Some(entry) = &addon {
             entry.shown(host, s)
         } else if b.icons {
             names
                 .get(s.value.clamp(0, names.len() as i32 - 1) as usize)
-                .copied()
+                .map(|name| name.text(lang))
                 .unwrap_or_default()
-                .to_owned()
         } else if b == board::EJECTOR {
             board::ejector_text(s)
         } else if is_chassis(b) {
             board::chassis_text(s)
         } else if b == board::FACTORY {
-            board::factory_text(s)
+            board::factory_text(s, lang)
         } else if b.title == board::FILTER_TITLE {
-            board::filter_text(s, b.max)
+            board::filter_text(s, b.max, lang)
         } else if b == board::DIODE {
             board::diode_text(s)
         } else if b == board::VALVE_HANDLE {
@@ -842,8 +842,11 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
         }
     };
     // An addon board's title is its setting's label (`Registered::title`).
-    let title = addon.as_ref().map(|entry| entry.title(host));
-    let title = title.as_deref().unwrap_or(b.title);
+    let title = match &addon {
+        Some(entry) => entry.title(host),
+        None => b.title.text(lang),
+    };
+    let title = title.as_str();
     let mut fattest = tw(draw, &tip).max(tw(draw, title));
     if b.icons {
         for value in 0..=b.max {
@@ -892,7 +895,7 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
             f(rows * 11 - 1),
         ],
     );
-    for (i, row) in b.rows.iter().enumerate() {
+    for (i, row) in row_names.iter().enumerate() {
         let y = l.top + i as i32 * 11;
         if !b.icons {
             cropped(
@@ -1061,6 +1064,61 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_board_s_texts_are_create_s_own_keys() {
+        isolated_assembly(
+            "glue::interaction::board::tests::a_board_s_texts_are_create_s_own_keys",
+            || {
+                let (s, _world) = TestServer::with_extra_states(&[], &[], |_| {});
+                let texts = |board: Board, names| {
+                    BOARD.with_borrow_mut(|b| {
+                        *b = Some(OpenBoard {
+                            pos: [0; 3],
+                            board,
+                            names,
+                            icons: &[[0.0; 2]; 3],
+                            addon: None,
+                            pick: Settings { row: 0, value: 2 },
+                            ticks: 20,
+                            known: true,
+                            moved: false,
+                            slot: None,
+                            frozen: None,
+                            cursor: None,
+                            cursor_moved: false,
+                            hovered: None,
+                        });
+                    });
+                    let mut drawn = Drawn::default();
+                    assert!(draw(&s, &mut drawn));
+                    BOARD.take();
+                    drawn.texts
+                };
+                let confirm = "create.gui.value_settings.release_to_confirm";
+                assert_eq!(
+                    texts(board::DIODE, &[]),
+                    [
+                        "create.logistics.redstone_interval",
+                        confirm,
+                        "create.generic.unit.ticks",
+                        "create.generic.unit.seconds",
+                        "create.generic.unit.minutes",
+                        "2t",
+                    ]
+                );
+                let (title, names) = values::option_names(B::MechanicalBearing).unwrap();
+                assert_eq!(
+                    texts(board::options(title, names.len() as i32), names),
+                    [
+                        "create.contraptions.movement_mode",
+                        confirm,
+                        "create.contraptions.movement_mode.rotate_never_place",
+                    ]
+                );
+            },
+        );
+    }
+
+    #[test]
     fn addon_board_hover_tip_outline_and_value_sync() {
         isolated_assembly(
             "glue::interaction::board::tests::addon_board_hover_tip_outline_and_value_sync",
@@ -1145,7 +1203,7 @@ pub(super) mod tests {
                     let (at, tip) = hovered_box(&client).unwrap();
                     assert_eq!(at, pos);
                     assert_eq!(tip[0], "Gauge");
-                    assert_eq!(tip[1], board::HOLD_TO_EDIT);
+                    assert_eq!(tip[1], board::HOLD_TO_EDIT.text(&Shown(&client)));
                     // Outline slot and the addon scale.
                     let (at, side, hit_slot, scale) = hovered_slot(&client).unwrap();
                     assert_eq!((at, side), (pos, Dir::South));
