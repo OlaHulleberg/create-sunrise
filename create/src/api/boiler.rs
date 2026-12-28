@@ -73,7 +73,8 @@ impl Boiler {
     }
 
     /// `getEngineEfficiency`: how much of its full power each engine gives, 0 to 1. Create asks
-    /// it for an engine on the boiler; without one a passive boiler divides by zero, as there.
+    /// it for an engine on the boiler: with only whistles a passive boiler gives infinity, as
+    /// there.
     pub fn engine_efficiency(&self) -> f32 {
         self.data().engine_efficiency(self.size)
     }
@@ -95,9 +96,14 @@ impl Boiler {
 /// Create's tank answers too. A tank without engines or whistles gives one that isn't
 /// [active](Boiler::is_active).
 ///
-/// Server thread only. `None` for a position without a tank, a creative tank (steam engines don't
-/// run on one here yet, as they do in Java), a level Create hasn't opened, or when called while
-/// Create is changing the world. A display source, a threshold reading and a heater may call it.
+/// Server thread only: on a client, as in a goggles callback, it is always `None`. `None` too for
+/// a position without a tank, a tank whose controller isn't loaded, a creative tank (steam engines
+/// don't run on one here yet, as they do in Java), a level Create hasn't opened (as just after the
+/// world opens), or when called while Create is changing the world. A display source, a threshold
+/// reading, a heater and a movement behaviour may call it; a schedule's wait condition gets `None`.
+///
+/// A tank that just grew, split or joined another can start over: until Create's next tick it then
+/// isn't active, whatever stands on it, and its water and heat come back over the ticks after.
 pub fn boiler(level: LevelRef, pos: [i32; 3]) -> Option<Boiler> {
     let dim = level_of(level).or_else(|| level_index_for_key(level.dimension()))?;
     try_with_world(|w| {
@@ -269,6 +275,21 @@ mod tests {
         assert_eq!((b.level(), b.engine_efficiency()), (4, 0.5));
         let few = Boiler { engines: 2, ..b };
         assert_eq!(few.engine_efficiency(), 1.0);
+        let small = Boiler { size: 8, ..b };
+        assert_eq!((small.level(), small.engine_efficiency()), (2, 0.25));
+        let whistle = Boiler {
+            engines: 0,
+            whistles: 1,
+            ..b
+        };
+        assert!(
+            whistle.is_active()
+                && !Boiler {
+                    whistles: 0,
+                    ..whistle
+                }
+                .is_active()
+        );
         let passive = Boiler {
             active_heat: 0,
             passive_heat: true,
@@ -282,6 +303,12 @@ mod tests {
         };
         assert!(!dry.is_passive());
         assert_eq!(dry.engine_efficiency(), 0.0);
+        let sounding = Boiler {
+            engines: 0,
+            whistles: 1,
+            ..passive
+        };
+        assert_eq!(sounding.engine_efficiency(), f32::INFINITY);
     }
 
     #[test]

@@ -788,8 +788,12 @@ pub(in crate::glue) mod tests {
                     build_boiler(&mut s);
                     let at = TANK_AT;
                     let level = s.level().level;
+                    // By the level's key until a host named it.
+                    crate::glue::world::note_level_key(level.dimension(), 0);
+                    let by_key = boiler(level, at);
                     crate::glue::world::note_level(level, 0);
                     let b = boiler(level, at).unwrap();
+                    assert_eq!(by_key, Some(b));
                     assert_eq!((b.controller, b.size), (at, 1));
                     assert_eq!((b.engines, b.whistles), (1, 0));
                     assert!(b.is_active() && !b.is_passive());
@@ -811,6 +815,20 @@ pub(in crate::glue) mod tests {
                     });
                     let b = boiler(level, at).unwrap();
                     assert_eq!((b.active_heat, b.water_supply), (3, 25.5));
+                    with_world(|w| {
+                        let data = &mut w.dims[0].boilers.get_mut(&at).unwrap().data;
+                        (data.active_heat, data.passive_heat) = (0, true);
+                    });
+                    assert!(boiler(level, at).unwrap().passive_heat);
+                    // A tank with nothing on it, two blocks wide.
+                    for p in [[4, 64, 0], [5, 64, 0], [4, 64, 1], [5, 64, 1]] {
+                        let tank = s.state(TANK);
+                        assert!(s.level().set_state(p, tank, update_all()));
+                    }
+                    super::tick_boilers(&mut s.level());
+                    let b = boiler(level, [5, 64, 1]).unwrap();
+                    assert_eq!((b.controller, b.size), ([4, 64, 0], 4));
+                    assert!(!b.is_active());
                     // Create's callbacks run inside its world: no answer there, and no panic.
                     let inside = with_world(|_| boiler(level, at));
                     assert_eq!(inside, Some(None));
