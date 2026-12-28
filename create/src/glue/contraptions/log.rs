@@ -738,13 +738,17 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     crate::glue::trains::changes::put_back(dim);
     let owed = torn.into_values().flat_map(|left| left.taken);
     let owed: Vec<_> = owed.map(|t| t.1).collect();
-    if !owed.is_empty() {
-        OWED.with_borrow_mut(|o| o.entry(dim).or_default().extend(owed));
+    // Now, as the game may unload a column within the tick, and it names the change already.
+    let (late, now): (Vec<_>, _) =
+        (owed.into_iter()).partition(|t| crate::glue::schematics::unready(lv, t.at));
+    crate::glue::schematics::collect(lv, &now);
+    if !late.is_empty() {
+        OWED.with_borrow_mut(|o| o.entry(dim).or_default().extend(late));
     }
 }
 
-/// What is still to go from the stores of level `dim`, once: a vault has no slots before its first
-/// tick.
+/// What is still to go from the stores of level `dim`, once: those a mod answers for, which may do
+/// so only after their first tick.
 pub(crate) fn owed(dim: usize) -> Vec<Taken<Compound>> {
     OWED.with_borrow_mut(|o| o.remove(&dim)).unwrap_or_default()
 }

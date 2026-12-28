@@ -33,8 +33,13 @@ paid but not built, free is built but not paid; what main never printed counts a
 
 - The log of torn saves noted what the store held after each shot, so whatever came in since was lost or doubled. It notes what the cannon took now,
   and a store on disk from before the shot gives up that much.
-- **Left:** a chest that is filled only as fast as the cannon uses it (8 items free in 12 kills in single player). An item still in the hopper as the game
-  wrote the chest can't be collected there.
+- **Left:** what is put into a chest after the game last wrote it, by a hopper or a player, isn't there to be charged when the cannon used it before the
+  kill (8 items free in 12 kills in single player; one track free with a second player filling the chest by hand on the server).
+- **After review:** the bill is collected as the world opens, before the game can unload the store's chunk again. Until then 2 of 7 stores weren't
+  charged in single player (31 blocks built, nothing taken). Now 9 of 9 are right in single player, near and far, and on a server killed twice in a
+  row; an addon's track with a curve beside a 3x3x9 vault over a chunk border too. A store that another mod answers for is still charged at the end
+  of that tick, and missed if its chunk is unloaded within it. A file with all 643 of Create's blocks was placed on a server: nothing missing beside
+  main.
 - The log has a new list (`taken`) in its columns. 0.2.12 opens such a world and ignores it: only after a kill followed by a downgrade, what the cannon
   placed since the last save isn't charged. Logs of 0.2.12 are read as before.
 

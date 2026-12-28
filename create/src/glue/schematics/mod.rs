@@ -998,7 +998,7 @@ fn cells_of(lv: &mut ServerLevel<'_>, at: [i32; 3], items: &Items) -> Vec<[i32; 
 
 /// What cannons took is on disk again, as the stores are from before that: it goes. What isn't there
 /// came into the store later, and is still where it came from.
-fn collect(lv: &mut ServerLevel<'_>, taken: &[Taken<Compound>]) {
+pub(in crate::glue) fn collect(lv: &mut ServerLevel<'_>, taken: &[Taken<Compound>]) {
     let mut gone: HashMap<([i32; 3], ItemKey), u32> = HashMap::new();
     for Taken { at, item, count } in taken {
         let item = ItemStack::from_nbt(&*lv.host, item);
@@ -1025,6 +1025,9 @@ fn collected(
     most: u32,
     back: bool,
 ) -> u32 {
+    if let Some(n) = collected_unready(lv, at, item, most, back) {
+        return n;
+    }
     let mut left = most;
     for (_, face) in SIDES {
         let Some(store) = lv.level.capability(&mut *lv.host, &ITEMS, at, Some(face)) else {
@@ -1046,6 +1049,77 @@ fn collected(
         }
     }
     most - left
+}
+
+/// Whether the store at `at` has no item slots of its own: a mod answers for it.
+fn slotless(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
+    let entity = lv.host.block_entity(lv.level, at);
+    entity.is_some_and(|e| {
+        let slot = e.item_slot(&*lv.host, 0);
+        matches!(
+            slot,
+            Err(crate::platform::BlockEntityItemError::Unavailable)
+        )
+    })
+}
+
+/// Whether the store at `at` may give nothing before its first tick. A vault does ([`collected`]).
+pub(in crate::glue) fn unready(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
+    lv.create_block(at) != Some(Block::ItemVault) && slotless(lv, at)
+}
+
+/// [`collected`] from a vault before its first tick: it has no slots yet, but what it was saved
+/// with. None for any other store.
+fn collected_unready(
+    lv: &mut ServerLevel<'_>,
+    at: [i32; 3],
+    item: &ItemResource,
+    most: u32,
+    back: bool,
+) -> Option<u32> {
+    if lv.create_block(at) != Some(Block::ItemVault) || !slotless(lv, at) {
+        return None;
+    }
+    let host = &mut *lv.host;
+    let entity = host.block_entity(lv.level, at)?;
+    let mut data = entity.data(host)?;
+    let Some(Tag::List(items)) = data.get_mut(&"Items".into()) else {
+        return Some(0);
+    };
+    let mut left = most;
+    if back {
+        let slot = |t: &Tag| match t {
+            Tag::Compound(c) => c.get(&"Slot".into()).cloned(),
+            _ => None,
+        };
+        let taken: Vec<Tag> = items.iter().filter_map(slot).collect();
+        let free = (0..create_engine::vault::SLOTS as i8)
+            .map(Tag::Byte)
+            .find(|s| !taken.contains(s))?;
+        let stack = item.to_stack(most)?;
+        let mut stack = stack.to_nbt(host)?;
+        stack.insert("Slot".into(), free);
+        items.push(Tag::Compound(stack));
+        left = 0;
+    } else {
+        items.retain_mut(|t| {
+            let Tag::Compound(saved) = t else { return true };
+            let Some(stack) = ItemStack::from_nbt(host, saved) else {
+                return true;
+            };
+            if left == 0 || ItemResource::of(&stack) != *item {
+                return true;
+            }
+            let n = stack.count().min(left);
+            left -= n;
+            saved.insert("count".into(), Tag::Int((stack.count() - n) as i32));
+            stack.count() > n
+        });
+    }
+    if left < most {
+        entity.replace_data(host, data).ok()?;
+    }
+    Some(most - left)
 }
 
 impl World<'_, '_> {
@@ -7207,7 +7281,10 @@ mod hardening_tests {
     /// opens, from what was in it then.
     #[test]
     fn what_a_cannon_took_goes_from_the_chest_on_disk() {
+        use crate::glue::kinetics::TYPE;
         use crate::glue::trains::test_server::{SLIME, TestServer, isolated_assembly};
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        const VAULT: &str = "create:item_vault[axis=x,large=false]";
         const CANNON: [i32; 3] = [4, 64, 14];
         const CHEST: [i32; 3] = [4, 64, 15];
         const FAR: [i32; 3] = [4, 64, 17];
@@ -7215,7 +7292,7 @@ mod hardening_tests {
             "glue::schematics::hardening_tests::what_a_cannon_took_goes_from_the_chest_on_disk",
             || {
                 let (mut s, world) = TestServer::with_create(
-                    &[("create:schematicannon", 0)],
+                    &[("create:schematicannon", 0), (VAULT, 0)],
                     &["minecraft:diamond"],
                 );
                 crate::glue::world::with_test_world(world, || {
@@ -7225,7 +7302,7 @@ mod hardening_tests {
                         d.cannons
                             .insert(CANNON, Cannon::new(CANNON, Options::default()))
                     });
-                    let mut left = 9;
+                    let mut left = 9i32;
                     // Each time something else changed the chest since the last shot.
                     for other in [0, 5, -3] {
                         left += other;
@@ -7290,6 +7367,57 @@ mod hardening_tests {
                         collect(&mut s.level(), &one);
                         assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), stays);
                     }
+                    // It goes as the column is brought up to the change; from a store a mod answers
+                    // for at the end of the tick.
+                    s.saves_apart = true;
+                    let key = crate::glue::persist::column_key().unwrap();
+                    let names = |s: &mut TestServer, chunk, name| {
+                        let chunk = crate::platform::Holder::Chunk(chunk);
+                        let data = Compound::from([("changed".into(), Tag::Long(name))]);
+                        key.set(s, chunk, data).unwrap();
+                    };
+                    names(&mut s, [0, 1], 1 << 62);
+                    for (late, then) in [(true, 9), (false, 6)] {
+                        if !late {
+                            s.container(CHEST, "minecraft:barrel", 1);
+                            changes::reopened();
+                        }
+                        names(&mut s, [0, 0], 0);
+                        let stack = s.stack("minecraft:diamond", 9);
+                        s.put_slot(CHEST, 0, Some(stack));
+                        crate::glue::contraptions::log::put_right(&mut s.level());
+                        assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), Some(then));
+                        let owed = changes::owed(0);
+                        assert_eq!(owed.len(), usize::from(late));
+                        collect(&mut s.level(), &owed);
+                        assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), Some(6));
+                    }
+                    // A vault before its first tick has no slots, only what it was saved with.
+                    let saved = |s: &TestServer, slot: i8, count: u32| {
+                        let mut c = s.stack("minecraft:diamond", count).to_nbt(s).unwrap();
+                        c.insert("Slot".into(), Tag::Byte(slot));
+                        Tag::Compound(c)
+                    };
+                    resolve_block_entity_types([TYPE], |_| Some(())).unwrap();
+                    let kind = block_entity_type_key(TYPE).unwrap();
+                    let at = [5, 64, 15];
+                    let owed = Taken {
+                        at,
+                        ..taken[0].clone()
+                    };
+                    let items = vec![saved(&s, 0, 2), saved(&s, 4, 9)];
+                    let data = Compound::from([("Items".into(), Tag::List(items))]);
+                    s.with_entity(at, VAULT, kind, data);
+                    let holds = |s: &TestServer| s.entity_data[&at].get(&"Items".into()).cloned();
+                    collect(&mut s.level(), std::slice::from_ref(&owed));
+                    assert_eq!(holds(&s), Some(Tag::List(vec![saved(&s, 4, 8)])));
+                    let back = Taken {
+                        count: -1,
+                        ..owed.clone()
+                    };
+                    collect(&mut s.level(), &[owed, back]);
+                    let left = vec![saved(&s, 4, 5), saved(&s, 0, 1)];
+                    assert_eq!(holds(&s), Some(Tag::List(left)));
                 });
             },
         );

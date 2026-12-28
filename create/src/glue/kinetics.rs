@@ -3160,7 +3160,8 @@ mod saved_state_tests {
                         entity.kind(&*lv.host)
                     };
                     assert_eq!(kind(&mut s), Some(creates));
-                    super::CREATES.with_borrow_mut(|c| c.insert((0, at), data.clone()));
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::told::tests::load(&s, at, creates, &data);
                     super::own_types(&mut s.level());
                     assert_eq!(kind(&mut s), Some(kinetic));
                     assert_eq!(s.entity_data[&at], data);
