@@ -394,11 +394,12 @@ fn draw_nixie(
 }
 
 /// `DisplayLinkBlockItem.getSelectionBounds`: the box of the target at `pos` a link item outlines,
-/// a display board's or nixie row's whole.
+/// a display board's or nixie row's whole, and whether it is known: a board's size is told after
+/// its blocks.
 pub(super) fn target_bounds(
     host: &dyn ClientHost,
     pos: [i32; 3],
-) -> Option<create_engine::outline::Corners> {
+) -> Option<(create_engine::outline::Corners, bool)> {
     let shape = crate::glue::outline::block_bounds(host, pos)?;
     let level = host.level(host.dimension())?;
     let block_at = |p| {
@@ -409,7 +410,7 @@ pub(super) fn target_bounds(
     };
     let (block, facing, ..) = match block_at(pos) {
         Some(found) => found,
-        None => return Some(shape),
+        None => return Some((shape, true)),
     };
     if display::is_nixie(block) {
         let row = display::walk_nixies(pos, |p| {
@@ -421,10 +422,10 @@ pub(super) fn target_bounds(
                 waterlogged,
             })
         });
-        return Some(display::row_bounds(shape, pos, &row));
+        return Some((display::row_bounds(shape, pos, &row), true));
     }
     if block != Block::DisplayBoard {
-        return Some(shape);
+        return Some((shape, true));
     }
     let controller = display::controller_pos(pos, facing, |p| {
         let (block, facing, waterlogged, property) = block_at(p)?;
@@ -439,7 +440,7 @@ pub(super) fn target_bounds(
         let size = DISPLAYS.with_borrow(|d| d.boards.get(&at).map(|b| [b.x_size, b.y_size]))?;
         Some(display::board_bounds(shape, pos, at, facing, size))
     });
-    Some(whole.unwrap_or(shape))
+    Some((whole.unwrap_or(shape), whole.is_some()))
 }
 
 /// `NixieTubeBlockEntity.tick` on a client (`signalState`): the state of the train signal the

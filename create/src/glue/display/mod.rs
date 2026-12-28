@@ -3804,7 +3804,7 @@ mod tests {
                 for pos in [[0, 64, 3], [5, 64, 0]] {
                     let own = shape(&s, pos);
                     assert!(own.is_some());
-                    assert_eq!(target_bounds(&s, pos), own);
+                    assert_eq!(target_bounds(&s, pos), own.map(|b| (b, true)));
                 }
                 let (from, to) = (
                     shape(&s, [0, 64, 0]).unwrap(),
@@ -3812,7 +3812,7 @@ mod tests {
                 );
                 for z in 0..3 {
                     let whole = target_bounds(&s, [0, 64, z]);
-                    assert_eq!(whole, Some((from.0, to.1)), "{z}");
+                    assert_eq!(whole, Some(((from.0, to.1), true)), "{z}");
                 }
 
                 for x in 0..3 {
@@ -3820,7 +3820,8 @@ mod tests {
                     s.place([x, 70, 8], LOWER);
                 }
                 let at = [1, 70, 8];
-                assert_eq!(target_bounds(&s, at), shape(&s, at), "not told of yet");
+                let own = shape(&s, at).map(|b| (b, false));
+                assert_eq!(target_bounds(&s, at), own, "not told of yet");
                 let told = [Shown::Board {
                     pos: [2, 71, 8],
                     x_size: 3,
@@ -3835,7 +3836,8 @@ mod tests {
                     shape(&s, [2, 71, 8]).unwrap(),
                 );
                 for pos in [[0, 71, 8], [1, 71, 8], [2, 71, 8], at, [2, 70, 8]] {
-                    assert_eq!(target_bounds(&s, pos), Some((low.0, high.1)), "{pos:?}");
+                    let whole = Some(((low.0, high.1), true));
+                    assert_eq!(target_bounds(&s, pos), whole, "{pos:?}");
                 }
             },
         );
