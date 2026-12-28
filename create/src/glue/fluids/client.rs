@@ -905,8 +905,10 @@ mod tests {
                 Tag::IntArray(vec![1, amount, 1, 1, 1]),
             )])
         };
-        let moves =
-            |nbt: &Compound| tank_moves(at, DetachedBlockEntityData::new("t:t", nbt).view());
+        let moves = |nbt: &Compound| {
+            let entity = DetachedBlockEntityData::new("t:t", nbt);
+            animated(Block::FluidTank, at, entity.view())
+        };
         let (empty, full) = (told(0), told(8000));
         assert!(!moves(&empty), "drawn first at its fill");
         tank_level(at, (1, 1), 0, 0.0, 100.0);

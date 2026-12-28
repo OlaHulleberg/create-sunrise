@@ -1720,6 +1720,16 @@ pub(crate) fn carried_spin(
     true
 }
 
+/// Ends [`carried_spin`]: what is drawn next rides with the structure again. Whether one carries it.
+pub(crate) fn carried_still(draw: &mut dyn BlockEntityDrawContext) -> bool {
+    let Some(mut carried) = CARRIED.get() else {
+        return false;
+    };
+    carried.settle(draw);
+    CARRIED.set(Some(carried));
+    true
+}
+
 /// [`draw_block_entity`] on a structure. The game lends the other mod's renderer this very draw,
 /// whose `spin` and `still` end the structure's own turn: it goes on after.
 fn carry(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compound) {
@@ -4517,11 +4527,12 @@ mod carried_draw_tests {
                         under: Some(turning),
                         turned: false,
                     }));
-                    for phase in [22.5, 0.0] {
-                        let y = crate::api::kinetics::Axis::Y;
-                        crate::api::kinetics::client::spin_phase(&mut r, y, 32.0, phase);
-                        r.still();
-                    }
+                    let y = crate::api::kinetics::Axis::Y;
+                    crate::api::kinetics::client::spin_phase(&mut r, y, 32.0, 22.5);
+                    r.still();
+                    crate::api::kinetics::client::spin_phase(&mut r, y, 32.0, 0.0);
+                    // What comes after turns with the structure again.
+                    crate::api::kinetics::client::still(&mut r);
                     assert!(carries(), "client::keep leaves it to the structure");
                     CARRIED.take().unwrap().settle(&mut r);
                     let turn = |by: &str| format!("rotate [0.0, 1.0, 0.0] {by} [0.5, 0.5, 0.5]");
@@ -4536,8 +4547,8 @@ mod carried_draw_tests {
                             spin,
                             "push",
                             &turn("0"),
-                            "still",
                             "pop",
+                            spin,
                             spin
                         ]
                     );

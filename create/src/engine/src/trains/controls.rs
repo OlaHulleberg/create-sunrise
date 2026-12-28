@@ -395,6 +395,28 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_resumed_while_somebody_brakes_leaves_the_train_to_them() {
+        use crate::train_controls::{BACK, Driving};
+        let (mut r, schedule) = to_far();
+        let id = r.trains[0].id;
+        r.trains[0].set_schedule(schedule, false);
+        let (mut d, mut events) = (Driving::default(), Vec::new());
+        for _ in 0..60 {
+            r.tick(&mut events);
+        }
+        assert!(r.start_controlling(id));
+        r.trains[0].runtime.paused = false;
+        for _ in 0..60 {
+            r.control(id, 1 << BACK, false, &mut d);
+            r.tick(&mut events);
+        }
+        let t = &r.trains[0].train;
+        assert!(t.speed <= 0.0 && t.nav.is_none(), "{}", t.speed);
+        r.release(id);
+        assert!(arrives(&mut r));
+    }
+
+    #[test]
     fn the_hud_s_throttle_caps_the_speed_by_hand() {
         use crate::train_controls::{Driving, FORWARD};
         let mut r = straight(600);

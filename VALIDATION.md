@@ -28,8 +28,13 @@ presses, main (`91298913`, `585e801c`) beside this branch with the same scripts.
   looking at it costs under 1 ms a frame, main 18 to 25. Status, bar and item change while the screen is open, and a second cannon shows its own. Goggles still tell of shafts, belts, chain drives and crushing wheels, overstressed or not. A
   creative print of 16,000 banners or clipboards, twice each: 1.0 and 1.7 s, main 1.1 and 2.0 s.
 
-Not played: Create itself beside it, a boiler's needle moving (the gauge at rest is as on main), the windmill, gantry and piston with an addon's part on a
-server.
+**After review**: with the schedule resumed by somebody else, a train no longer drives on against the player at the controls. Two players on a
+server: before, it sped up while the driver held S; now they brake and back up, and it goes on once they let go. In Create the two pull against each
+other. And `client::still`, so that what an addon draws after its turning part rides along on a bearing. Also played in review: the schedule after a hand
+drive at a red signal, in a station's wait and under way (19 of 19 on a server); wide curves clicked with 150 ms delay (17 of 17, tracks counted);
+a boiler's needle; addon parts on a windmill, gantry, piston, train and cart on a server; tanks filled by pumps.
+
+Not played: Create itself beside it, and these last two changes in single player.
 
 ## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
 

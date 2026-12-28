@@ -368,8 +368,8 @@ API, and remove it once the API has it and the port uses it.
   carried block entity's renderer the caller's own draw. Its `spin` takes the place of the caller's and turns about the
   caller's block, whatever the pose; its `still` ends the caller's spin; its `keep` keeps all the caller drew. Create draws a
   moving structure's blocks so (`BlockEntityRenderHelper.renderBlockEntities`), each in a pose of its own. The port turns the
-  structure on after each one, and has `client::spin` and `client::keep` for addons, but one that calls `draw.spin` has its part beside
-  its block, and one that calls `draw.keep` stops a bearing with a drill, or a pulley, in the picture (the blocks move). Needed: a nested
+  structure on after each one, and has `client::spin`, `client::still` and `client::keep` for addons, but one that calls
+  `draw.spin` has its part beside its block, and one that calls `draw.keep` stops a bearing with a drill, or a pulley, in the picture (the blocks move). Needed: a nested
   draw whose `spin` counts from its own pose and adds to the caller's, whose `still` ends only its own, and whose `keep` does
   nothing or only says that it doesn't mind.
   sunrise-org/sunrise#8839.
