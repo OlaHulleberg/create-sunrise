@@ -113,8 +113,12 @@ light.
 **After review** (branch `fix/signal-states`): a red cross signal went green for 15 ticks when track was laid 80 blocks away, its
 comparator with it, 3 of 3 times. A side of a signal now keeps its state over a new graph (`SignalBoundary.cachedStates`), and the light
 didn't change at all. Played in survival in single player and on a server with a joined client: red and yellow cross signals with track
-laid far away, track taken up and back, a train of three carriages through three signals. As before, a cross signal is green for its first
-tick when a world opens.
+laid far away, track taken up and back, a train of three carriages through three signals. 
+**When a world opens** (branch `fix/signal-load`): a red or yellow cross signal showed green for the first tick, the outer one of two in a row for two.
+The states are now worked out until they settle before a light shows them. In survival, three times each in single player and on a server
+with a joined client, logged each tick: a red one, a yellow one and two red ones in a row had their colour from the first tick. Track, a
+station and a signal placed and broken 80 blocks away, 36 times, changed no light. A train of three carriages passed two signals and a cross
+signal to its station on the server; each turned red once. Not played: a closed ring of cross signals.
 
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
