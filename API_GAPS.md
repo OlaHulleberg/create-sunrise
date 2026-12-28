@@ -372,6 +372,7 @@ API, and remove it once the API has it and the port uses it.
   its block, and one that calls `draw.keep` stops a bearing with a drill, or a pulley, in the picture (the blocks move). Needed: a nested
   draw whose `spin` counts from its own pose and adds to the caller's, whose `still` ends only its own, and whose `keep` does
   nothing or only says that it doesn't mind.
+  sunrise-org/sunrise#8839.
 - **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until the block's own
   light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2 ms a frame). A curved track of 30
   blocks lies far beyond its own block's light, so a lamp by its middle wouldn't show on it. The port has the server send the track again half a
@@ -727,6 +728,7 @@ API, and remove it once the API has it and the port uses it.
 - **An item with a lot of data drawn in the GUI**: `item_stack` costs about 100 ms a frame for a banner of 100 KB (Dev `814d486`), though
   the same stack is drawn each frame. The schematicannon's screen shows the item it waits for, so it falls to 9 frames a second.
   To ask for: a stack made ready once and drawn from that, or a cost that doesn't grow with data the item's model doesn't read.
+  sunrise-org/sunrise#8840.
   Create uses: `GuiGameElement.of(be.missingItem)` in
   [`SchematicannonScreen.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/schematics/cannon/SchematicannonScreen.java).
 - **Writing a config file**: `register_config` reads a file and tells of a change, and has no call to write one (the mod settings
