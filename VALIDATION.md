@@ -12,8 +12,8 @@ running server was not. Earlier in-game results below are historical, from the b
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main
-(`e250a3ca`) beside this branch. Scenes were built with commands; blocks and items were counted before, on the way and
-after.
+beside this branch (`e250a3ca`, for the last rounds `efe6ee18`). Scenes were built with commands; blocks and items were
+counted before, on the way and after.
 
 **Cabins (#882).** What a carried mechanical bearing holds rides along, stays level, and lands on the grid with every
 block and item; on main it stays behind in the air:
@@ -27,9 +27,25 @@ block and item; on main it stays behind in the air:
   cabin holds is part of that cabin: one level, as in Create.
 - Saved and opened again, unloaded and met again, the server killed with -9 on the way, the wheel's bearing broken, the
   cart killed or picked up with a wrench, and a cabin landing where blocks are in the way: nothing lost or doubled.
+- On a rope pulley and an elevator they ride rigidly and land right, a tank of 9,000 mB lava, a mob and a player in them.
+- Joined casings, a three-long vault, a tank and framed glass look the same in a cabin as beside it, day and night, on
+  the way, after a kill and landed.
+- Killed with -9 at random, on a server 80 times on a wheel (a mob in a cabin's seat in 58), 30 on carts (in all), 7 on a
+  clock and on a piston, 5 on a gantry and 10 on a pulley, and 13 half-saved states put together by hand; in single
+  player 19 on a wheel, 12 on carts and 3 each on a clock, piston and pulley. Every block and item was there once. Of
+  these, 38 were on the final code, the others one or two fixes before it.
+- Two clients on one server saw the same wheel and cart; one sat in a cabin through a kill and kept 20 health.
+- A world of 0.2.11 opened here lost nothing. **One saved here with cabins on the way and opened in 0.2.11 loses what is
+  in them**; the wheel, its bearings and the windmill's sails stay.
+- Found by playing and fixed: a cart that an interface in its cabin holds drove off after the world was opened again, and
+  a player looking on was pushed a third of a block as a wheel started (0 of 20 starts now, 2 to 6 of 20 before).
 - Tick time on the server, `tick sprint 1500` five times in two rounds: a wheel with 20 cabins 0.84 to 0.94 ms a tick,
   the same wheel without them 0.82 to 1.23 ms, on main 0.86 to 1.14 ms. Twenty bearings of their own that each turn what
-  a cabin holds: 0.78 to 1.04 ms, on main 0.83 to 1.05 ms.
+  a cabin holds: 0.78 to 1.04 ms, on main 0.83 to 1.05 ms. Measured before main
+  was merged in.
+- Frame time, processor time of the client's main thread, three runs in turn, other work on the machine (load 3 to 8):
+  that wheel without cabins about 3 ms a frame on both; with 20 cabins of 200 blocks 6.4 to 8.6 ms, with 100 deployers in
+  them 9.3 to 13.6 ms. On main those blocks stand still in the world: 2.3 to 3.8 ms.
 
 **Windmills, assemblers and saws (#1240).** On a piston, bearing, minecart, gantry and train the windmill's 25 sails
 ride along and it runs again after landing; on main the sails stay behind and it stands. A piston's platform on a cart
@@ -43,9 +59,14 @@ depot, or free with a creative crate on board. No items, too few planks, a schem
 are taken: what lacks its price or its place isn't printed and costs nothing. Killed with -9 on the way: every item is
 in the world or on board once.
 
-Not played: cabins on a rope pulley or an elevator, a protection mod refusing a printed block and a printed curve of
-track (both tested without the game), and storage of other mods on board. On minecarts and trains the storage and the
-printed block are saved apart, as with everything that rides them, so a crash between the two saves isn't covered there.
+**Not right yet:** a mob in a moving seat can fall, and die, when the server is killed right after the start and nothing
+was saved since: 5 of 28 died in cabins on a server, 1 of 14 in plain seats, 2 of 14 in plain seats on main. With a
+longer way before the kill it was 1 of 22. An interface that empties a cart can leave one item too many after a kill
+between two saves (once in 26, from a cabin), and so can a printing deployer on a cart (once in 9). Cart and world are
+saved apart.
+
+Not played: a protection mod refusing a printed block and a printed curve of track (both tested without the game),
+storage of other mods on board, and a cart with cabins broken by hand.
 
 ## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
 
