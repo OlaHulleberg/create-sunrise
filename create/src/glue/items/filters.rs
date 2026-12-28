@@ -43,10 +43,10 @@ use crate::glue::owned::OwnedPlace as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::HostTransaction;
 use crate::platform::{
-    CommandArgumentValue, CommandSource, Compound, CreativeModeTabs, CreativeTabPermissions, Hand,
-    Host, HostBlockStates as _, HostSide, Identifier, InteractionResult, ItemPart, ItemStack,
-    MenuContainer, MenuPickAllEvent, PlayerRef, ServerHost, SoundSource, Tag, Text, UseItemEvent,
-    UseOnEvent,
+    ClientHost, CommandArgumentValue, CommandSource, Compound, CreativeModeTabs,
+    CreativeTabPermissions, Hand, Host, HostBlockStates as _, HostSide, Identifier,
+    InteractionResult, ItemPart, ItemStack, MenuContainer, MenuPickAllEvent, PlayerRef, ServerHost,
+    SoundSource, Tag, Text, TooltipEvent, UseItemEvent, UseOnEvent,
 };
 use create_engine::filter::{
     self, ATTRIBUTES_KEY, Attribute, BLACKLIST_KEY, Empties, Filter, ITEMS_KEY, LIST_SLOTS,
@@ -863,7 +863,7 @@ pub(crate) fn deny(lv: &mut ServerLevel<'_>, player: PlayerRef) {
             &mut *lv.host,
             "create:deny",
             at.map(|v| v.floor() + 0.5),
-            SoundSource::Blocks,
+            SoundSource::Players,
             1.0,
             1.0,
             None,
@@ -1089,6 +1089,101 @@ impl ItemPart for FilterPart {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         used(host, event.player, event.hand)
     }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {
+        append_summary(host, event);
+    }
+}
+
+/// `FilterItem.appendHoverText`: what the filter is set to, unless Shift shows its description.
+pub(crate) fn append_summary(host: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {
+    if crate::glue::keys::shift(host) {
+        return;
+    }
+    let lines = summary(host, event.stack);
+    if lines.is_empty() {
+        return;
+    }
+    for line in std::iter::once(Text::literal(" ")).chain(lines) {
+        let _ = event.lines.push((line, u32::MAX));
+    }
+}
+
+/// How many of a filter's items or attributes its tooltip names.
+const NAMED: usize = 4;
+
+/// `makeSummary` of the three filters: the rule and the first items or attributes, or the
+/// address; nothing for a blank one.
+fn summary(host: &dyn ClientHost, stack: &ItemStack) -> Vec<Text> {
+    let colored = |text: String, color: &str| {
+        let mut style = crate::platform::text::TextStyle::default();
+        style.color = Some(color.to_owned());
+        Text::literal(text).with_style(style)
+    };
+    let rule = |key: &str| {
+        let key = format!("create.gui.{key}");
+        colored(host.translate(&key).unwrap_or(key), "gold")
+    };
+    let c = custom(stack);
+    let (rule, mut named, more) = match filter::FilterItem::of(&stack.item().name(host)) {
+        Some(filter::FilterItem::List) => {
+            let slots = decode_items(host, c.get(&ITEMS_KEY.into()), LIST_SLOTS);
+            let mut named = Vec::new();
+            let mut more = false;
+            for item in &slots {
+                if named.len() == NAMED {
+                    more = true;
+                    break;
+                }
+                if let Some(item) = item {
+                    let name = host.hover_name(item).unwrap_or_default();
+                    named.push(colored("- ".to_owned(), "gray").append(name));
+                }
+            }
+            let deny = flag(c.get(&BLACKLIST_KEY.into()));
+            let rule = rule(["filter.allow_list", "filter.deny_list"][usize::from(deny)]);
+            (rule, named, more)
+        }
+        Some(filter::FilterItem::Attribute) => {
+            let set = spec(host, stack);
+            let mode = set.mode.as_deref().and_then(Mode::parse);
+            let rule = rule(match mode {
+                Some(Mode::WhitelistConj) => "attribute_filter.allow_list_conjunctive",
+                Some(Mode::WhitelistDisj) => "attribute_filter.allow_list_disjunctive",
+                _ => "attribute_filter.deny_list",
+            });
+            let all = set.attributes.unwrap_or_default();
+            let more = all.len() > NAMED;
+            let named = all
+                .into_iter()
+                .take(NAMED)
+                .map(|(kind, value, inverted)| {
+                    let line = attr_line(host, &kind, value);
+                    Text::literal(format!(
+                        "- {}",
+                        filter_screen::format(host, &line, inverted)
+                    ))
+                })
+                .collect();
+            (rule, named, more)
+        }
+        Some(filter::FilterItem::Package) => {
+            let address = address(stack);
+            if address.trim().is_empty() {
+                return Vec::new();
+            }
+            return vec![colored("-> ".to_owned(), "gray").append(colored(address, "gold"))];
+        }
+        None => return Vec::new(),
+    };
+    if named.is_empty() {
+        return Vec::new();
+    }
+    named.insert(0, rule);
+    if more {
+        named.push(colored("- ...".to_owned(), "dark_gray"));
+    }
+    named
 }
 
 /// `FilterItem.use`: success (and the screen, on the server) for the main hand when not
@@ -2684,6 +2779,53 @@ mod tests {
                 let blank = s.stack("create:filter", 1);
                 let held = list(blank.clone(), false);
                 assert!(passes(&held, &blank) && !passes(&held, &dirt));
+            },
+        );
+    }
+
+    /// `makeSummary` of `FilterItem`, `ListFilterItem`, `AttributeFilterItem` and
+    /// `PackageFilterItem`.
+    #[test]
+    fn a_filters_tooltip_names_its_first_four() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::text::TextContent;
+
+        isolated_assembly(
+            "glue::items::filters::tests::a_filters_tooltip_names_its_first_four",
+            || {
+                let (s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["create:filter", "create:attribute_filter", "minecraft:dirt"],
+                    |_| {},
+                );
+                let lines = |stack: &ItemStack| {
+                    let plain = |line: &Text| match &line.content {
+                        TextContent::Literal(text) => text.clone(),
+                        other => panic!("{other:?}"),
+                    };
+                    let lines = super::summary(&s, stack).into_iter();
+                    let whole = lines
+                        .map(|l| plain(&l) + &l.children.iter().map(plain).collect::<String>());
+                    whole.collect::<Vec<_>>()
+                };
+                let list = |held: usize, gap: usize, deny| {
+                    let mut slots = vec![None; gap];
+                    slots.extend(vec![Some(s.stack("minecraft:dirt", 1)); held]);
+                    let slots = super::encode_items(&s, &slots);
+                    let deny = Tag::Byte(i8::from(deny));
+                    custom_filter(&s, &[(ITEMS_KEY, Some(slots)), (BLACKLIST_KEY, Some(deny))])
+                };
+                let (allow, deny) = (
+                    "create.gui.filter.allow_list",
+                    "create.gui.filter.deny_list",
+                );
+                let (dirt, more) = ("- minecraft:dirt", "- ...");
+                assert!(lines(&s.stack("create:filter", 1)).is_empty());
+                assert_eq!(lines(&list(2, 3, false)), [allow, dirt, dirt]);
+                assert_eq!(
+                    lines(&list(5, 0, true)),
+                    [deny, dirt, dirt, dirt, dirt, more]
+                );
             },
         );
     }

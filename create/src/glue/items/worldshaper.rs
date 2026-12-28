@@ -11,7 +11,7 @@
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::worldshaper_screen::{self as screen, Configure};
-use super::{CustomData, Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
+use super::{CustomData, Item, custom, held, is, set_custom, set_held, sneaking};
 use crate::glue::block_in_tag;
 use crate::glue::contraptions::own_item;
 use crate::glue::decor::has_block_entity;
@@ -22,7 +22,8 @@ use crate::glue::pipelines::Textured;
 use crate::platform::{
     BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext, Hand,
     Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, LevelRef, PlayerRef,
-    ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag, UseItemEvent, UseOnEvent,
+    ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag, Text, UseItemEvent,
+    UseOnEvent,
 };
 use create_engine::kinetics::Dir;
 use create_engine::outline::{Cluster, cluster};
@@ -53,20 +54,29 @@ impl ItemPart for Shaper {
     /// `ZapperItem.use`: sneaking opens the screen on the client; otherwise it shapes.
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         match host {
-            HostSide::Server(host) => {
-                use_shaper(host, event);
-            }
+            HostSide::Server(host) => use_shaper(host, event),
             HostSide::Client(host) => {
                 if client_sneaking(&*host) {
                     screen::request(event.stack.clone(), event.hand);
-                } else if refusal(event.stack).is_none() && host.raycast(ws::RANGE as f32).is_some()
+                    return Some(InteractionResult::Consume);
+                }
+                let two = host.player(event.player).is_some_and(|p| {
+                    is(
+                        held(&*host, p, other(event.hand)).as_ref(),
+                        Item::Worldshaper,
+                    )
+                });
+                if super::gadgets::client_swaps(event.stack, event.hand, two)
+                    || refusal(event.stack).is_some()
                 {
+                    return Some(InteractionResult::Fail);
+                }
+                if host.raycast(ws::RANGE as f32).is_some() {
                     super::gadgets::used(&*host, event.stack, event.hand);
                 }
-                return Some(InteractionResult::Consume);
+                Some(InteractionResult::Consume)
             }
         }
-        Some(InteractionResult::Success)
     }
 
     /// `ZapperItem.shouldCauseReequipAnimation`.
@@ -86,6 +96,13 @@ impl ItemPart for Shaper {
 }
 
 const SHAPER: &str = "create:handheld_worldshaper";
+
+fn other(hand: Hand) -> Hand {
+    match hand {
+        Hand::Main => Hand::Off,
+        _ => Hand::Main,
+    }
+}
 
 fn client_sneaking(host: &dyn ClientHost) -> bool {
     host.local_player()
@@ -296,31 +313,45 @@ fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
     Some(())
 }
 
-/// `ZapperItem.use` (not sneaking) for the worldshaper: the block it looks at within 128
-/// blocks is shaped by its brush and tool (`WorldshaperItem.activate`).
-fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()> {
+/// `ZapperItem.use` for the worldshaper: with one in each hand they take turns, one that can't be
+/// used says why, else it shapes.
+fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<InteractionResult> {
     let player = crate::glue::player_of(&*host, event.player)?;
     if sneaking(&*host, player) {
         // The screen opens on the client, with a 10-tick cooldown.
         player.set_item_cooldown(host, SHAPER, 10);
-        return None;
+        return Some(InteractionResult::Success);
     }
-    let (settings, block) = shaper(event.stack);
+    let two = held(&*host, player, other(event.hand)).filter(|s| is(Some(s), Item::Worldshaper));
+    if super::gadgets::swaps(host, player, event.stack, event.hand, two.as_ref()) {
+        return Some(InteractionResult::Fail);
+    }
     if let Some(key) = refusal(event.stack) {
-        action_bar(host, player, key);
-        return None;
+        let dimension = player.dimension(&*host)?.to_string();
+        super::filters::deny(&mut ServerLevel::new(host, &dimension)?, player);
+        let mut red = crate::platform::text::TextStyle::default();
+        red.color = Some("red".to_owned());
+        let _ = player.action_bar(host, Text::translate(key, Vec::new()).with_style(red));
+        return Some(InteractionResult::Fail);
     }
+    shape(host, event, player, two.is_some());
+    Some(InteractionResult::Success)
+}
+
+/// The block it looks at within 128 blocks is shaped by its brush and tool
+/// (`WorldshaperItem.activate`).
+fn shape(
+    host: &mut dyn ServerHost,
+    event: &UseItemEvent<'_>,
+    player: PlayerRef,
+    two: bool,
+) -> Option<()> {
+    let (settings, block) = shaper(event.stack);
     let dimension = player.dimension(&*host)?.to_string();
     let mut lv = ServerLevel::new(host, &dimension)?;
     let aim = aimed(&lv, player);
     // `ShootableGadgetItemMethods.applyCooldown`: `getCooldownDelay` (2), two thirds of it with
     // another worldshaper in the other hand; after a miss too.
-    let other = if event.hand == Hand::Main {
-        Hand::Off
-    } else {
-        Hand::Main
-    };
-    let two = is(held(&*lv.host, player, other).as_ref(), Item::Worldshaper);
     player.set_item_cooldown(
         lv.host,
         "create:handheld_worldshaper",
@@ -639,6 +670,74 @@ mod tests {
                 for (state, picks) in [(SHAFT, false), (MOTOR, true), (CASING, true)] {
                     assert_eq!(block_entity_allows(&s, s.state(state)), picks, "{state}");
                 }
+            },
+        );
+    }
+
+    /// `ShootableGadgetItemMethods.shouldSwap` and `ZapperItem.use`.
+    #[test]
+    fn two_worldshapers_take_turns_and_a_blank_one_says_why() {
+        use crate::glue::deployer_clicks::{PLAYER, run};
+        run(
+            "glue::items::worldshaper::tests::two_worldshapers_take_turns_and_a_blank_one_says_why",
+            &[],
+            &[SHAPER],
+            |s| {
+                let mut set = s.stack(SHAPER, 1);
+                let params = Tag::IntArray(vec![1, 1, 1]);
+                set_custom(
+                    &mut set,
+                    &[
+                        (ws::PARAMS_KEY, Some(params)),
+                        (ws::BLOCK_KEY, Some(Tag::String("minecraft:stone".into()))),
+                    ],
+                );
+                let blank = s.stack(SHAPER, 1);
+                let holds = |s: &mut TestServer, main: &ItemStack, off: Option<&ItemStack>| {
+                    s.act(PLAYER, Some(main));
+                    let player = crate::glue::player_of(&*s, PLAYER).unwrap();
+                    assert!(set_held(s, player, Hand::Off, off.cloned()));
+                };
+                // The game's: the off hand when the main hand's use fails.
+                let used = |s: &mut TestServer| {
+                    let player = crate::glue::player_of(&*s, PLAYER).unwrap();
+                    [Hand::Main, Hand::Off].into_iter().find(|hand| {
+                        let stack = held(&*s, player, *hand);
+                        stack.is_some_and(|stack| {
+                            let mut result = None;
+                            crate::platform::dispatch_use_item(
+                                HostSide::Server(s),
+                                crate::platform::__private::UseItemCall {
+                                    stack: &stack,
+                                    hand: *hand,
+                                    player: PLAYER,
+                                    player_entity_id: 0,
+                                    result: &mut result,
+                                },
+                            );
+                            result == Some(InteractionResult::Success)
+                        })
+                    })
+                };
+                holds(s, &set, Some(&set));
+                for hand in [Hand::Main, Hand::Off, Hand::Main, Hand::Off] {
+                    assert_eq!(used(s), Some(hand));
+                }
+                holds(s, &set, None);
+                assert_eq!([used(s), used(s)], [Some(Hand::Main); 2]);
+                assert!(s.action_bars.is_empty() && s.sounds.is_empty());
+
+                holds(s, &blank, None);
+                assert_eq!(used(s), None);
+                assert_eq!(s.sounds, ["create:deny"]);
+                let [(PLAYER, said)] = &s.action_bars[..] else {
+                    panic!("{:?}", s.action_bars);
+                };
+                let said = format!("{said:?}");
+                assert!(
+                    said.contains("shiftRightClickToSet") && said.contains("red"),
+                    "{said}"
+                );
             },
         );
     }

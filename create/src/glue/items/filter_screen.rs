@@ -793,7 +793,7 @@ fn tr1(host: &dyn ClientHost, key: &str, arg: &str) -> String {
 }
 
 /// `ItemAttribute.format(inverted)`.
-fn format(host: &dyn ClientHost, a: &AttrLine, inverted: bool) -> String {
+pub(super) fn format(host: &dyn ClientHost, a: &AttrLine, inverted: bool) -> String {
     let key = format!(
         "create.item_attributes.{}{}",
         a.key,

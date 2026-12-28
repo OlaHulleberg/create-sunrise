@@ -4132,6 +4132,7 @@ mod carried_draw_tests {
             client_input,
             client_text,
             client_view,
+            config,
             draw,
             effects,
             item_particles,

@@ -1084,21 +1084,16 @@ pub fn activate(
         .held
         .as_ref()
         .is_some_and(|(i, _)| i == "minecraft:flint_and_steel");
-    let (clicked, hit) = if flint {
-        let air = lv.block_name(reached).as_deref() == Some("minecraft:air");
-        let (at, face) = d.look.fire(reached, facing, air);
-        let o = face.offset();
-        let point = std::array::from_fn(|i| f64::from(at[i]) + 0.5 + f64::from(o[i]) * 0.5);
-        (at, BlockHit::new(point, o, false))
+    let (outcome, mut other) = if flint {
+        light(lv, pos, facing, d, reached)
     } else {
-        (reached, hit)
+        let action = PlayerAction::UseOn {
+            hand: Hand::Main,
+            pos: reached,
+            hit,
+        };
+        act_with(lv, pos, facing, d, action)
     };
-    let action = PlayerAction::UseOn {
-        hand: Hand::Main,
-        pos: clicked,
-        hit,
-    };
-    let (outcome, mut other) = act_with(lv, pos, facing, d, action);
     // Nothing used it: the held item's own use (`item.use`: buckets, bottles, snowballs...),
     // but an ender pearl's.
     let used = matches!(
@@ -1516,13 +1511,55 @@ fn act_with(
     d: &mut Deployer,
     action: PlayerAction,
 ) -> (Option<crate::platform::ActionOutcome>, Vec<ItemStack>) {
+    act(lv, pos, facing, d, action, false)
+}
+
+/// Flint and steel on the block `reached` or, that being air, on the one behind it (`Look::fire`),
+/// which is not used itself: only the item is (`stack.useOn`).
+fn light(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    d: &mut Deployer,
+    reached: [i32; 3],
+) -> (Option<crate::platform::ActionOutcome>, Vec<ItemStack>) {
+    let air = lv.is_air(reached);
+    let (at, faces) = d.look.fire(reached, facing, air);
+    let (mut outcome, mut other) = (None, Vec::new());
+    for face in faces {
+        let o = face.offset();
+        let point = std::array::from_fn(|i| f64::from(at[i]) + 0.5 + f64::from(o[i]) * 0.5);
+        let action = PlayerAction::UseOn {
+            hand: Hand::Main,
+            pos: at,
+            hit: BlockHit::new(point, o, false),
+        };
+        let (now, more) = act(lv, pos, facing, d, action, air);
+        outcome = now;
+        other.extend(more);
+        if outcome != Some(crate::platform::ActionOutcome::Passed) {
+            break;
+        }
+    }
+    (outcome, other)
+}
+
+/// [`act_with`], or with `item_only` as when sneaking, which skips the block's own use.
+fn act(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    d: &mut Deployer,
+    action: PlayerAction,
+    item_only: bool,
+) -> (Option<crate::platform::ActionOutcome>, Vec<ItemStack>) {
     let Some(fake) = fake_player(lv) else {
         return (None, Vec::new());
     };
     let stack = held_of(lv, d);
     let use_item = matches!(action, PlayerAction::UseItem { .. });
     let (eye, yaw, pitch) = fake_pose(pos, facing, &d.look, use_item);
-    let setup = PlayerActionSetup::new(stack, eye, yaw, pitch, false);
+    let setup = PlayerActionSetup::new(stack, eye, yaw, pitch, item_only);
     let result = {
         let _acting = Acting::of(d);
         fake.perform_action_scoped(&mut *lv.host, action, setup)

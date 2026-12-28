@@ -583,6 +583,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) protected: HashSet<[i32; 3]>,
     /// The placements the listeners were asked about.
     pub(in crate::glue) asked_to_place: Vec<([i32; 3], BlockState)>,
+    /// Another mod's handler panics when asked about a placement.
+    pub(in crate::glue) placing_panics: bool,
     /// The connection groups published.
     pub(in crate::glue) groups: HashMap<[i32; 3], u64>,
     /// The statistics counted for players, in order: the key and by how much.
@@ -615,6 +617,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) clip: Option<crate::platform::ClipOutcome>,
     /// The fake players told to act and who each acted for, in order.
     pub(in crate::glue) acted: Vec<(u128, u128)>,
+    /// Where a block's neighbours were told of it (`update_neighbors`), in order.
+    pub(in crate::glue) neighbors_told: Vec<[i32; 3]>,
     /// The players the level has (`online_players`).
     pub(in crate::glue) online: Vec<u128>,
     /// The chunks a player has in view, for those a test gave some; the others see every chunk.
@@ -803,6 +807,7 @@ impl TestServer {
             in_the_way_of: Vec::new(),
             protected: HashSet::new(),
             asked_to_place: Vec::new(),
+            placing_panics: false,
             groups: HashMap::new(),
             stats: Vec::new(),
             spectators: Vec::new(),
@@ -819,6 +824,7 @@ impl TestServer {
             border: None,
             clip: None,
             acted: Vec::new(),
+            neighbors_told: Vec::new(),
             online: Vec::new(),
             views: HashMap::new(),
             thrown: Vec::new(),
@@ -2877,10 +2883,11 @@ impl LevelBlockUpdatesBackendMut for TestServer {
     fn level_update_neighbors(
         &mut self,
         _: LevelRef,
-        _: [i32; 3],
+        pos: [i32; 3],
         _: BlockState,
         _: NeighbourUpdate,
     ) -> Result<bool, LevelWriteError> {
+        self.neighbors_told.push(pos);
         Ok(true)
     }
 }
@@ -3727,6 +3734,10 @@ fn merge_compound(into: &mut Compound, from: Compound) {
 }
 
 impl ItemsBackend for TestServer {
+    fn item_resource_use_duration(&self, _: &ItemStack) -> Option<i32> {
+        Some(0)
+    }
+
     fn item_equippable_slot(&self, _: &ItemStack) -> Option<String> {
         None
     }
@@ -3990,6 +4001,13 @@ impl crate::platform::prelude::PayloadsClientHost for TestServer {
     ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
         self.asked_to_send += 1;
         Err(crate::platform::PayloadSendError::Disconnected)
+    }
+}
+
+/// Its client has no language: a text shows its key.
+impl crate::platform::prelude::ConfigClientHost for TestServer {
+    fn translate(&self, _: &str) -> Option<String> {
+        None
     }
 }
 
@@ -5237,6 +5255,7 @@ impl crate::platform::prelude::PlayerInteractionBackendMut for TestServer {
         state: BlockState,
     ) -> Option<bool> {
         self.asked_to_place.push((pos, state));
+        assert!(!self.placing_panics, "a handler's own");
         Some(self.protected.contains(&pos))
     }
 

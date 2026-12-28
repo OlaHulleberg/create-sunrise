@@ -182,7 +182,7 @@ fn predict(
             .then_some(InteractionResult::Success);
     }
     let back = sneaking(&*host, player);
-    Some(if block == Block::Nozzle && !back {
+    Some(if create_engine::wrench::refuses(block.name()) && !back {
         InteractionResult::Fail
     } else if !back && held_by_head(&*host, block, state) {
         InteractionResult::Pass
@@ -260,8 +260,7 @@ fn wrenched(
     block: Block,
     clicked: Dir,
 ) -> InteractionResult {
-    // `NozzleBlock.onWrenched`: FAIL (it is only picked up).
-    if block == Block::Nozzle {
+    if create_engine::wrench::refuses(block.name()) {
         return InteractionResult::Fail;
     }
     // `LargeWaterWheelBlock.onWrenched` and `WaterWheelStructuralBlock.onWrenched`: PASS.
@@ -464,14 +463,19 @@ fn turned(
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
     let facts = lv.host.block_states();
+    if create_engine::wrench::faces_nowhere(block.name()) {
+        return None;
+    }
     // A `facing` that never points up is a horizontal one (HORIZONTAL_FACING).
-    let horizontal = props.contains_key("facing") && state.with(&facts, "facing", "up").is_err();
+    let horizontal = create_engine::wrench::faces_sideways(block.name())
+        || props.contains_key("facing") && state.with(&facts, "facing", "up").is_err();
     let turned = match block {
         // `PumpBlock.getRotatedBlockState`: a pump turns around, whichever face is clicked, and
         // so does another mod's pump acting as Create's (a class extending `PumpBlock`).
         Block::MechanicalPump => create_engine::wrench::reversed(&props),
         Block::RoseQuartzLamp => create_engine::wrench::switched(&props),
         Block::ItemVault => create_engine::wrench::turned_vault(&props, clicked),
+        Block::MechanicalSaw => create_engine::wrench::turned_saw(&props, clicked),
         Block::ContentObserver | Block::StockpileSwitch if clicked.axis() != Axis::Y => {
             create_engine::wrench::directed(&props, clicked)
         }

@@ -172,8 +172,6 @@ const FLIGHT_CODEC: AttachmentCodec<Flight> = AttachmentCodec {
 };
 
 static ITEM_PARTICLE: OnceLock<ParticleKey> = OnceLock::new();
-/// `AllDataComponents.SHAPER_SWAP`: the main hand's cannon lets the off hand's fire next.
-const SWAP: &str = "create:shaper_swap";
 
 thread_local! {
     /// The players whose main arm is the left (`Player.getMainArm`, from their client's
@@ -185,10 +183,6 @@ thread_local! {
 /// `Inventory.EQUIPMENT_SLOT_MAPPING`: this is the physical offhand slot in the
 /// player's inventory view, not `ItemPlace`'s slot number.
 const OFFHAND_SLOT: u32 = 40;
-
-fn marked_for_swap(stack: &ItemStack) -> bool {
-    matches!(custom(stack).get(&SWAP.into()), Some(Tag::Byte(b)) if *b != 0)
-}
 
 /// The air particle (`AirParticle` with `AirParticleData(1, 1/4)`): from where it spawns to its
 /// velocity's end, twirling, 4 ticks a block (at most 60), a quarter visible.
@@ -500,7 +494,7 @@ impl ItemPart for CannonPart {
             HostSide::Client(host) => {
                 let player = host.player(event.player)?;
                 if event.hand == Hand::Main
-                    && marked_for_swap(event.stack)
+                    && super::gadgets::marked_for_swap(event.stack)
                     && held(host, player, Hand::Off).is_some_and(|s| s.item() == event.stack.item())
                 {
                     return None;
@@ -690,7 +684,7 @@ fn pay(host: &mut dyn ServerHost, player: PlayerRef, paid: &Use<'_>) -> bool {
                 .edit(host, tx, |stack| {
                     if stack.original().project().as_ref() == Some(expected) {
                         matched = true;
-                        super::edit_custom(stack, &[(SWAP, value)]);
+                        super::edit_custom(stack, &[(super::gadgets::SWAP, value)]);
                     }
                 })
                 .map_err(|_| ())?;
@@ -699,11 +693,11 @@ fn pay(host: &mut dyn ServerHost, player: PlayerRef, paid: &Use<'_>) -> bool {
         if main && other_cannon.is_some() {
             marker(host, selected_slot as i32, cannon, Some(Tag::Byte(1)))?;
         } else if !main {
-            if custom(cannon).contains_key(&SWAP.into()) {
+            if custom(cannon).contains_key(&super::gadgets::SWAP.into()) {
                 marker(host, -106, cannon, None)?;
             }
             if let Some(other) = other_cannon
-                && custom(other).contains_key(&SWAP.into())
+                && custom(other).contains_key(&super::gadgets::SWAP.into())
             {
                 marker(host, selected_slot as i32, other, None)?;
             }
@@ -752,7 +746,7 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
     let other_hand = if main { Hand::Off } else { Hand::Main };
     let cannon = event.stack;
     let other_cannon = held(host, player, other_hand).filter(|stack| stack.same_item(cannon));
-    if main && other_cannon.is_some() && marked_for_swap(cannon) {
+    if main && other_cannon.is_some() && super::gadgets::marked_for_swap(cannon) {
         return false;
     }
     let Some(selected_slot) = player.selected_slot(host).map(|slot| slot as u32) else {

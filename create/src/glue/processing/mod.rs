@@ -1142,10 +1142,14 @@ fn predict_machine(
     }
     let pos = click.pos;
     match block {
-        // `BasinBlock.useItemOn`: an empty hand, or an item that gives or takes a fluid.
+        // `BasinBlock.useItemOn`: an empty hand, an item that gives or takes a fluid, or a sponge
+        // while there is any.
         Block::Basin => click
             .stack
-            .is_none_or(|s| crate::glue::fluids::clicks::client_takes(host, s))
+            .is_none_or(|s| {
+                crate::glue::fluids::clicks::client_takes(host, s)
+                    || stacks::id(host, s) == basin::SPONGE && client::basin_wet(host, pos)
+            })
             .then_some(create_engine::block_use::Answer::Success),
         Block::Deployer => {
             let wrench = crate::glue::items::is_wrench_stack(host, click.stack);

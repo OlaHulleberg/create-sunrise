@@ -175,8 +175,10 @@ API, and remove it once the API has it and the port uses it.
   sunrise-org/sunrise#8009
 - **An entity click handed on to the off hand**: whatever a client answers in `entity_interact` (`Pass` and `Fail` tried on
   Dev `814d486`), the game's own cart interaction still takes a main-hand click, so the off hand's is never sent. The
-  server acts for an off-hand wrench or coupling while the main hand is empty or holds a block or a cart; with a stick or
-  sword there the off hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
+  server acts for an off-hand wrench or coupling while the main hand is empty or holds an item of the game or of Create
+  that does nothing in the air (named by id, so a new one of the game must be added). With another mod's item there, unless
+  it is a block, or one of the game's that finds nothing to do (a bow without arrows, food when full, a brush), the off
+  hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
@@ -229,10 +231,12 @@ API, and remove it once the API has it and the port uses it.
   sets the vanilla `Entity` pose to another and back
   ([`CardboardArmorHandler.java:62`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/armor/CardboardArmorHandler.java#L62)). sunrise-org/sunrise#8764.
 - **An item that mines nothing** (`Item.canAttackBlock`): no item can say so. The port refuses the dig with three hooks for
-  the potato cannon and the worldshaper (`client_mining_predict`, `player_break_speed`, `break_block`). A dig the client
+  the potato cannon, the worldshaper, the super glue, the mechanical arm's item on a block an arm uses and the weighted
+  ejector's while sneaking (`client_mining_predict`, `player_break_speed`, `break_block`). A dig the client
   refuses is never told to the server, so for a block that would break at once, as every block does in creative, other
   mods' `left_click_block` doesn't hear the click (Dev `814d486`, checked in game with the worldshaper's own pick, which
-  now goes by a message). Without that refusal the block is gone from the client's view for a moment. Create uses:
+  now goes by a message). Without that refusal the block is gone from the client's view for a moment. The block shows
+  crumbs but no cracks; the game's own debug stick, which mines nothing either, shows both. Create uses:
   ([`PotatoCannonItem.java:226`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoCannonItem.java#L226),
   [`ZapperItem.java:195`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/zapper/ZapperItem.java#L195)).
   sunrise-org/sunrise#8778.
@@ -692,7 +696,8 @@ API, and remove it once the API has it and the port uses it.
   from the one it last sent: writing the same stack again leaves the client's count as it is, another count corrects it
   (tried with `/item replace` on Dev `814d486`, 14 shown for 16). A click refused by `spawn-protection` leaves it wrong
   for the game's own blocks too (stone on stone: 15 shown, 16 held), and no hook tells the port of that refusal. The
-  port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left.
+  port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left,
+  and what looks like the same: another player's block was in that cell first (two clients, 8 of 8 times without any mod).
   sunrise-org/sunrise#8356.
 - **Whether an entity stands in a block's way, on a client**: `LevelRef::is_unobstructed` answers `Unavailable` on every
   client. The server refuses a track joined onto a cell somebody stands in, but the preview before the click still says
