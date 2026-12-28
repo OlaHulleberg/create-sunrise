@@ -3734,6 +3734,10 @@ fn merge_compound(into: &mut Compound, from: Compound) {
 }
 
 impl ItemsBackend for TestServer {
+    fn item_resource_use_duration(&self, _: &ItemStack) -> Option<i32> {
+        Some(0)
+    }
+
     fn item_equippable_slot(&self, _: &ItemStack) -> Option<String> {
         None
     }

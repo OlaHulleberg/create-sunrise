@@ -181,6 +181,73 @@ pub fn placed_on(
     ))
 }
 
+/// Whether an `item` of the game or of Create may do something when used in the air (`Item.use`) at
+/// once, by a player who isn't sneaking: thrown, put on, opened, filled, emptied or placed on what
+/// is looked at. Those held for a while, such as a bow, have a use duration. `None` for another
+/// mod's.
+pub fn used_in_the_air(item: &str) -> Option<bool> {
+    const ENDS: [&str; 15] = [
+        "bucket",
+        "bundle",
+        "_boat",
+        "_raft",
+        "_spawn_egg",
+        "_helmet",
+        "_chestplate",
+        "_leggings",
+        "_boots",
+        "_potion",
+        "_on_a_stick",
+        "_backtank",
+        "_package",
+        "filter",
+        "sand_paper",
+    ];
+    let (name_space, name) = item.split_once(':')?;
+    let ends = ENDS.iter().any(|end| name.ends_with(end));
+    match name_space {
+        "minecraft" => Some(
+            ends || matches!(
+                name,
+                "egg"
+                    | "blue_egg"
+                    | "brown_egg"
+                    | "snowball"
+                    | "ender_pearl"
+                    | "ender_eye"
+                    | "experience_bottle"
+                    | "glass_bottle"
+                    | "wind_charge"
+                    | "firework_rocket"
+                    | "fishing_rod"
+                    | "elytra"
+                    | "map"
+                    | "writable_book"
+                    | "written_book"
+                    | "knowledge_book"
+                    | "lily_pad"
+                    | "frogspawn"
+            ),
+        ),
+        "create" => Some(
+            ends || name.starts_with("cardboard_package")
+                || matches!(
+                    name,
+                    "goggles"
+                        | "clipboard"
+                        | "experience_nugget"
+                        | "handheld_worldshaper"
+                        | "linked_controller"
+                        | "potato_cannon"
+                        | "schedule"
+                        | "schematic_and_quill"
+                        | "wand_of_symmetry"
+                ),
+        ),
+        _ => None,
+    }
+}
+
 /// `CartAssemblerBlock.canAssembleTo`: rideable, furnace and chest minecarts.
 pub fn can_assemble_to(kind: &str) -> bool {
     matches!(
@@ -281,6 +348,28 @@ pub fn gather(
 mod tests {
     use super::*;
     use crate::contraption::Found;
+
+    #[test]
+    fn what_is_used_in_the_air_keeps_its_click() {
+        for (item, used) in [
+            ("minecraft:stick", Some(false)),
+            ("minecraft:diamond_pickaxe", Some(false)),
+            ("minecraft:egg", Some(true)),
+            ("minecraft:water_bucket", Some(true)),
+            ("minecraft:diamond_helmet", Some(true)),
+            ("create:wheat_flour", Some(false)),
+            ("create:andesite_alloy", Some(false)),
+            ("create:super_glue", Some(false)),
+            ("create:schematic", Some(false)),
+            ("create:linked_controller", Some(true)),
+            ("create:goggles", Some(true)),
+            ("create:package_filter", Some(true)),
+            ("create:cardboard_package_10x12", Some(true)),
+            ("addon:wand", None),
+        ] {
+            assert_eq!(used_in_the_air(item), used, "{item}");
+        }
+    }
 
     #[test]
     fn each_rail_type_acts_by_its_power() {

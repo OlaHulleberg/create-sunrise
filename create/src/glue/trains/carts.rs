@@ -3229,8 +3229,8 @@ fn on_its_way(host: &mut dyn ServerHost, kind: &str, rider: u32, cart: u32) -> b
 
 /// The hand and the wrench or coupling a click on `cart` is made with. `Minecart.interact` passes
 /// on a cart that carries something, so there the click is the off hand's when the main hand is
-/// empty or holds what does nothing in the air (a block, a cart to place); the client doesn't
-/// send that one, unless it sneaks.
+/// empty or holds what does nothing in the air (a block, a cart to place, a stick, a sword); the
+/// client doesn't send that one, unless it sneaks.
 fn clicked_with(
     host: &mut dyn ServerHost,
     player: crate::platform::PlayerRef,
@@ -3247,7 +3247,11 @@ fn clicked_with(
     }
     let idle = stack.is_none_or(|stack| {
         let item = stack.item();
-        cart::item_cart(&item.name(host)).is_some() || host.item_block(item).is_some()
+        let name = item.name(host);
+        let block = host.item_block(item).is_some();
+        let at_once = || crate::platform::ItemResource::of(stack).use_duration(host) == Some(0);
+        cart::item_cart(&name).is_some()
+            || cart::used_in_the_air(&name).map_or(block, |used| !used && (block || at_once()))
     });
     if !idle
         || hand != Hand::Main
@@ -7702,12 +7706,17 @@ mod tests {
                     let on = |kind| (kind, nc.entity);
                     let (main, off) = (Hand::Main, Hand::Off);
                     let with = |hand| Some((hand, COUPLING_ITEM.to_owned()));
-                    let click = |s: &mut TestServer, kind, hand, stack| {
+                    let click = |s: &mut TestServer, kind, hand, stack: Option<&ItemStack>| {
                         clicked_with(s, player, on(kind), hand, stack)
                     };
                     assert_eq!(click(s, MINECART, main, Some(&coupling)), with(main));
                     assert_eq!(click(s, MINECART, off, Some(&coupling)), with(off));
-                    assert_eq!(click(s, MINECART, main, Some(&other)), None);
+                    assert_eq!(click(s, MINECART, main, Some(&other)), with(off));
+                    for used in ["minecraft:water_bucket", "create:goggles"].map(|i| s.stack(i, 1))
+                    {
+                        let used = Some(&used);
+                        assert_eq!(click(s, MINECART, main, used), None, "{used:?}");
+                    }
                     assert_eq!(click(s, MINECART, main, None), with(off));
                     let picked = s.stack(ITEM, 1);
                     assert_eq!(click(s, MINECART, main, Some(&picked)), with(off));
