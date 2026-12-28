@@ -462,9 +462,9 @@ fn capability_tanks(
 pub(crate) fn switch_seen(lv: &mut ServerLevel<'_>, target: [i32; 3]) -> (Seen, Watch) {
     let dim = lv.dim;
     match block_at(lv, target) {
-        Some((Block::RopePulley, _)) => {
+        Some((block @ (Block::RopePulley | Block::ElevatorPulley), _)) => {
             let seen = Seen {
-                custom: Some(pulley_reading(lv, target)),
+                custom: Some(pulley_reading(lv, target, block)),
                 ..Seen::default()
             };
             (seen, Watch::Lazy)
@@ -533,15 +533,23 @@ pub(crate) fn switch_seen(lv: &mut ServerLevel<'_>, target: [i32; 3]) -> (Seen, 
 
 /// `PulleyBlockEntity` as a `ThresholdSwitchObservable`: (the level's lowest y, the pulley's y
 /// less its offset, the pulley's y). A running pulley's offset is where it is
-/// (`getInterpolatedOffset(.5)`), a still one's its own rope and magnet hanging from it.
-fn pulley_reading(lv: &ServerLevel<'_>, pos: [i32; 3]) -> (i32, i32, i32) {
+/// (`getInterpolatedOffset(.5)`), a still one's its own rope and magnet hanging from it, or none
+/// where it is an elevator's (`ElevatorPulleyBlockEntity.disassemble`).
+fn pulley_reading(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> (i32, i32, i32) {
     let dim = lv.dim;
     let min = lv.level.height(&*lv.host).map_or(-64, |h| h.0);
-    let running = with_world(|w| w.dims[dim].lifts.pulleys.get(&pos).map(|p| p.offset)).flatten();
-    let offset = running.map_or_else(
-        || crate::glue::contraptions::hanging_rope(lv, pos),
-        |o| o as i32,
-    );
+    let running = with_world(|w| {
+        let lifts = &w.dims[dim].lifts;
+        match block {
+            Block::ElevatorPulley => lifts.elevators.get(&pos).map(|e| e.offset),
+            _ => lifts.pulleys.get(&pos).map(|p| p.offset),
+        }
+    });
+    let offset = match running.flatten() {
+        Some(offset) => offset as i32,
+        None if block == Block::ElevatorPulley => 0,
+        None => crate::glue::contraptions::hanging_rope(lv, pos),
+    };
     (min, pos[1] - offset, pos[1])
 }
 
@@ -556,14 +564,15 @@ fn look(lv: &mut ServerLevel<'_>, pos: [i32; 3], now: i64) {
         return;
     };
     let target = observe::target_pos(pos, t, f);
+    if !lv.is_loaded(target) {
+        // It stays as it is until its target is there to look at, which no notice tells: Create's
+        // switch loads it (`updateCurrentLevel`'s `getBlockEntity`).
+        with_world(|w| w.dims[dim].detectors.watch(pos, Watch::Lazy, now));
+        return;
+    }
     let filter = with_world(|w| w.dims[dim].detectors.filter(pos).cloned()).flatten();
     match block {
         Block::ContentObserver => {
-            if !lv.is_loaded(target) {
-                // It stays as it is until its target is there to look at, which no notice tells.
-                with_world(|w| w.dims[dim].detectors.watch(pos, Watch::Lazy, now));
-                return;
-            }
             let (seen, watch) = seen_at(lv, target, filter.is_some());
             let passes = filters::Detector {
                 host: &*lv.host,
@@ -1061,6 +1070,81 @@ mod tests {
                         .unwrap()
                     };
                     assert!(!s.level().is_loaded(target) && again(&mut s));
+                });
+            },
+        );
+    }
+
+    /// Create's switch loads the chunk of its block, so it never reads it as none.
+    #[test]
+    fn a_switch_keeps_its_level_while_its_target_is_not_loaded() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::redstone::detectors::tests::a_switch_keeps_its_level_while_its_target_is_not_loaded",
+            || {
+                let name = "create:stockpile_switch[facing=north,level=3,target=wall]";
+                let (mut s, world) = TestServer::with_create(&[(name, 0)], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [5, 64, 0];
+                    s.place(pos, name);
+                    let (_, info) = block_at(&s.level(), pos).unwrap();
+                    let target =
+                        observe::target_pos(pos, info.target.unwrap(), info.facing.unwrap());
+                    s.unloaded.insert([target[0] >> 4, target[2] >> 4]);
+                    assert!(!s.level().is_loaded(target));
+                    let was = with_world(|w| {
+                        let d = &mut w.dims[0].detectors;
+                        d.placed(pos, true, target);
+                        let s = d.switches.get_mut(&pos).unwrap();
+                        (s.level, s.max, s.state, s.powered) = (150, 320, true, true);
+                        d.take_checks(0);
+                        s_of(d, pos)
+                    })
+                    .unwrap();
+                    look(&mut s.level(), pos, 0);
+                    let (now, again) = with_world(|w| {
+                        let d = &mut w.dims[0].detectors;
+                        let now = s_of(d, pos);
+                        (now, (1..=100).any(|t| !d.take_checks(t).is_empty()))
+                    })
+                    .unwrap();
+                    assert_eq!((now, again), (was, true));
+                });
+            },
+        );
+    }
+
+    fn s_of(d: &create_engine::observe::Detectors, pos: [i32; 3]) -> (i32, i32, bool, bool) {
+        let s = &d.switches[&pos];
+        (s.level, s.max, s.state, s.powered)
+    }
+
+    #[test]
+    fn a_switch_reads_the_height_of_an_elevator() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use create_engine::elevator::{ColumnKey, Elevator};
+        const PULLEY: &str = "create:elevator_pulley[facing=north]";
+        isolated_assembly(
+            "glue::redstone::detectors::tests::a_switch_reads_the_height_of_an_elevator",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(PULLEY, 0)], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let at = [0, 70, 0];
+                    s.place(at, PULLEY);
+                    let min = s.level().level.height(&s).map_or(-64, |h| h.0);
+                    let read = |s: &mut TestServer| {
+                        let (seen, watch) = switch_seen(&mut s.level(), at);
+                        (seen.custom, watch)
+                    };
+                    assert_eq!(read(&mut s), (Some((min, 70, 70)), Watch::Lazy));
+                    let column = ColumnKey {
+                        x: 1,
+                        z: 0,
+                        side: Dir::West,
+                    };
+                    let e = Elevator::new(70, [0, 66, 0], 3, 20, column, 0, vec![], 384);
+                    with_world(|w| w.dims[0].lifts.elevators.insert(at, e));
+                    assert_eq!(read(&mut s), (Some((min, 67, 70)), Watch::Lazy));
                 });
             },
         );
