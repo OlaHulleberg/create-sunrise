@@ -425,6 +425,12 @@ pub(super) fn client_tick(host: &mut dyn ClientHost, now: i64, pos: [i32; 3], in
     // The tank behind it, as a working boiler (`isValid`, `engineEfficiency`).
     let o = facing.opposite().offset();
     let tank = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+    // `isValid`: an engine on a creative tank does nothing, though its boiler counts it.
+    let block = (host.level(host.dimension()))
+        .and_then(|l| crate::glue::client_state(&*host, l.block_state(&*host, tank)?));
+    if block.is_none_or(|(b, _)| b != Block::FluidTank) {
+        return;
+    }
     let Some((controller, m)) = super::goggles::tank_controller(&*host, tank) else {
         return;
     };

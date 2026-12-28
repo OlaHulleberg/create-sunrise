@@ -646,7 +646,7 @@ fn send_shown(lv: &mut ServerLevel<'_>) {
             .iter()
             .map(|(p, s)| (*p, TANK, fluid(s.fluid, create_engine::drain::CAPACITY)));
         let boilers = d.boilers.iter().map(|(p, b)| {
-            let width = d.tanks.multis.get(p).map_or(1, |m| i32::from(m.width));
+            let width = d.led_tank(*p).map_or(1, |m| i32::from(m.width));
             let b = &b.data;
             let v = vec![
                 b.active_heat,

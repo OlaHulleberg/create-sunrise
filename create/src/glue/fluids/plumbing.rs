@@ -70,7 +70,8 @@ pub(super) fn source(
         return Some(offer);
     }
     // CreativeSmartFluidTank.drain: always full of its fluid, never emptied.
-    if let Some(fluid) = with_world(|w| w.dims[dim].plumbing.creative_fluid(pos)).flatten() {
+    // A boiler's tank is no source of its own: it gives as its handler does, nothing.
+    if let Some(fluid) = with_world(|w| w.creative_store(dim, pos)).flatten() {
         return Some(fluid.map(|f| (f, amount)));
     }
     let mut hose = with_world(|w| w.dims[dim].plumbing.hoses.remove(&pos)).flatten()?;
@@ -84,7 +85,7 @@ pub(super) fn source(
 /// real).
 pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], moved: u32, fluid: Fluid) -> u32 {
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].plumbing.creative_fluid(pos))
+    if with_world(|w| w.creative_store(dim, pos))
         .flatten()
         .flatten()
         == Some(fluid)
@@ -116,7 +117,7 @@ pub(super) fn sink(
     if let Some(took) = crate::glue::contraptions::actors::pfi_fill(lv, pos, fluid, amount) {
         return Some(took);
     }
-    if with_world(|w| w.dims[dim].plumbing.creative.contains_key(&pos)) == Some(true) {
+    if with_world(|w| w.creative_store(dim, pos).is_some()) == Some(true) {
         return Some(amount);
     }
     let mut hose = with_world(|w| w.dims[dim].plumbing.hoses.remove(&pos)).flatten()?;
@@ -147,7 +148,7 @@ pub(super) fn simulate_sink(
         return Some(took);
     }
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].plumbing.creative.contains_key(&pos)) == Some(true) {
+    if with_world(|w| w.creative_store(dim, pos).is_some()) == Some(true) {
         return Some(amount);
     }
     let mut hose = with_world(|w| w.dims[dim].plumbing.hoses.remove(&pos)).flatten()?;

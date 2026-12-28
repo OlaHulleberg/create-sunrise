@@ -151,6 +151,26 @@ didn't change at all. Played in survival in single player and on a server with a
 laid far away, track taken up and back, a train of three carriages through three signals. As before, a cross signal is green for its first
 tick when a world opens.
 
+## A creative tank is a boiler (branch `fix/creative-tank-boiler`), in game on Dev `814d486`
+
+`CreativeFluidTankBlockEntity` is a `FluidTankBlockEntity`, so an engine or a whistle makes a boiler of it, with 200 mB of water a tick.
+`SteamEngineBlockEntity.isValid` asks for a fluid tank, so an engine on one turns nothing in Java, and here. Played on main `049408f4` with
+the throwaway addon of "Addon API: reading a boiler", in single player and on a dedicated server with a joined client.
+
+- **Before** (main `da333cf8`, single player): a 2x2x3 tank of lava with an engine, a powered whistle and burners kept its windows, had no
+  boiler and the whistle was silent. That world opened with the fix: gauges, no windows, heat read, the whistle sounding, the shaft still.
+- **Heat and redstone**: 8 and level 3 over the addon's coils, none over stone, passive over unfed burners; the whistle followed both.
+- **Clicks** (creative and survival): lava, water and empty buckets left the fluid and the bucket as they were; a wrench opened no window.
+- **Pipes** (single player): a pump drew nothing from the boiler. With the engine and the whistle gone the lava flowed and windows opened;
+  with an engine back both stopped.
+- **Swapped with fluid tanks**: with water from a pump (single player) the shaft turned at 64 RPM, and stopped once the tank was creative
+  again. On the server the fluid tanks had no water, so only the boiler was seen to change over.
+- **Broken in part, placed by hand and moved** (single player): the boiler followed the blocks left; blocks placed one by one with a
+  whistle joined into one boiler; a 2x2x2 tank with both landed from a mechanical bearing a quarter turn round, still a boiler.
+- **Saved and reopened**, and the **server restarted**: heat, water and the whistle came back.
+
+Not played: the schematicannon.
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
@@ -166,7 +186,7 @@ compared with the boiler's saved data.
 - **In the Nether** beside one in the Overworld, each with its own.
 - **Saved and reopened**, and **on a dedicated server with a joined client**, before and after a restart (one engine and the sign there).
 
-A creative tank gives none: a steam engine doesn't run on one in the port, though it does in Java. That is not new with this.
+A creative tank gave none here; it does since `fix/creative-tank-boiler`, above. No steam engine turns a shaft on one, as in Java.
 
 **After review**, in survival with 20 health, in single player and on a server with a joined client:
 

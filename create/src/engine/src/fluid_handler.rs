@@ -259,14 +259,18 @@ impl CreateWorld {
     /// another block (a hose pulley's is the glue's).
     pub fn reach_fluids(&self, dim: usize, pos: [i32; 3]) -> Option<Reached> {
         let d = &self.dims[dim];
-        Some(match self.block_at(dim, pos)? {
+        let block = self.block_at(dim, pos)?;
+        // `FluidTankBlockEntity.handlerForCapability`, a creative tank's too.
+        if matches!(block, Block::FluidTank | Block::CreativeFluidTank)
+            && let Some(c) = d.tank_controller(pos)
+            && d.boilers.contains_key(&c)
+        {
+            return Some(Reached::Boiler(c));
+        }
+        Some(match block {
             Block::FluidTank => {
                 let (c, m) = d.tanks.get(pos)?;
-                if d.boilers.contains_key(&c) {
-                    Reached::Boiler(c)
-                } else {
-                    Reached::Tank(c, m.tank, m.capacity(d.tanks.a_block))
-                }
+                Reached::Tank(c, m.tank, m.capacity(d.tanks.a_block))
             }
             Block::CreativeFluidTank => {
                 let capacity = d
