@@ -188,12 +188,24 @@ thread_local! {
 /// again.
 pub(crate) fn relearn() {
     RELEARN.store(true, std::sync::atomic::Ordering::Relaxed);
+    CLIENT_RELEARN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 static RELEARN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CLIENT_RELEARN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A client knows the buckets too: it says which clicks a block answers before the server does.
+pub(super) fn client_tick(host: &dyn Host) {
+    if CLIENT_RELEARN.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        learn_buckets(host);
+    }
+}
 
 pub(crate) fn learn_others(host: &dyn Host) {
     let again = RELEARN.swap(false, std::sync::atomic::Ordering::Relaxed);
+    if again {
+        learn_buckets(host);
+    }
     let n = create_engine::tank::others_count();
     if !again && LEARNED.get() == n {
         return;
@@ -206,6 +218,17 @@ pub(crate) fn learn_others(host: &dyn Host) {
         }
     }
     LEARNED.set(n);
+}
+
+/// Every fluid that fills a bucket, met before anyone has held it: an item drain empties any
+/// mod's (`Capabilities.FluidHandler.ITEM`).
+fn learn_buckets(host: &dyn Host) {
+    let states = host.block_states();
+    for item in host.item_keys() {
+        if let Some(fluid) = item.bucket_fluid(&states) {
+            learn(host, &fluid.name(host));
+        }
+    }
 }
 
 /// `amount` of the engine's `fluid` as the game's stack (`PotionFluid.of` for a potion, another

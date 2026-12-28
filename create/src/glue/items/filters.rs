@@ -41,13 +41,13 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::owned::OwnedPlace as _;
 use crate::glue::subsystem::CommandCall;
-use crate::platform::HostTransaction;
 use crate::platform::{
     ClientHost, CommandArgumentValue, CommandSource, Compound, CreativeModeTabs,
     CreativeTabPermissions, Hand, Host, HostBlockStates as _, HostSide, Identifier,
     InteractionResult, ItemPart, ItemStack, MenuContainer, MenuPickAllEvent, PlayerRef, ServerHost,
     SoundSource, Tag, Text, TooltipEvent, UseItemEvent, UseOnEvent,
 };
+use crate::platform::{HostTransaction as _, ITEM_FLUIDS, ScratchError};
 use create_engine::filter::{
     self, ATTRIBUTES_KEY, Attribute, BLACKLIST_KEY, Empties, Filter, ITEMS_KEY, LIST_SLOTS,
     MODE_KEY, Mode, Passes, Probe, RESPECT_NBT_KEY, Spec,
@@ -56,7 +56,7 @@ use create_engine::ghost_menu;
 use create_engine::tank::Fluid;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 thread_local! {
     static ITEM_GROUPS_DIRTY: Cell<bool> = const { Cell::new(true) };
@@ -175,11 +175,17 @@ pub(crate) fn spec(host: &dyn Host, stack: &ItemStack) -> Spec {
     let item = stack.item().name(host);
     let typed = filter::FilterItem::of(&item).is_some() && has_components(stack);
     if !typed {
+        let potion = crate::glue::logistics::items::potion_name(host, stack)
+            .and_then(|n| create_engine::tank::potion_fluid(&n));
+        let held = filter::Held::default();
+        if potion.is_none() && held_fluid(host, &item).is_none() {
+            ask_later(stack, &held);
+        }
         return Spec {
             item,
             components: components(stack),
-            potion: crate::glue::logistics::items::potion_name(host, stack)
-                .and_then(|n| create_engine::tank::potion_fluid(&n)),
+            potion,
+            held,
             ..Spec::default()
         };
     }
@@ -406,6 +412,53 @@ fn held_fluid(host: &dyn Host, id: &str) -> Option<Fluid> {
         Fluid::of_registry_id(&fluid)
     };
     game().or_else(|| Fluid::of_bucket(id))
+}
+
+/// Items in filters whose own fluid handler is still to be asked: that takes the server.
+static TO_ASK: Mutex<Vec<(filter::Held, ItemStack)>> = Mutex::new(Vec::new());
+
+fn ask_later(stack: &ItemStack, held: &filter::Held) {
+    let mut list = TO_ASK.lock().unwrap_or_else(PoisonError::into_inner);
+    // A client compiles filters too, with no server to ask for them.
+    if list.len() >= 256 {
+        list.retain(|(held, _)| held.wanted());
+    }
+    list.push((held.clone(), stack.clone()));
+}
+
+/// `FilterItemStack.resolveFluid` for the filters made since the last call: what their items'
+/// fluid handlers (`Capabilities.FluidHandler.ITEM`) give.
+pub(crate) fn ask_items(host: &mut dyn ServerHost) {
+    let list = std::mem::take(&mut *TO_ASK.lock().unwrap_or_else(PoisonError::into_inner));
+    for (held, stack) in list {
+        if held.wanted() {
+            held.tell(drained(host, stack));
+        }
+    }
+}
+
+/// `GenericItemEmptying.emptyItem`, simulated, of an item with a fluid handler: the first fluid
+/// that `drain(1000)` gives.
+fn drained(host: &mut dyn ServerHost, mut stack: ItemStack) -> Option<Fluid> {
+    stack.set_count(1).ok()?;
+    let found = host.scratch_stack(stack, |host, tx, place| {
+        let Some(handler) = place.capability(host, &ITEM_FLUIDS) else {
+            return Err(None);
+        };
+        let fluid = (0..handler.size(host)).find_map(|i| {
+            let resource = handler.resource(host, i)?;
+            let out = handler.extract(host, tx, &resource, 1000).ok()?;
+            (out > 0).then_some(resource)
+        });
+        // Only a look: whatever left the copy is rolled back.
+        Err::<(), _>(fluid)
+    });
+    match found {
+        Err(ScratchError::Aborted(Some(resource))) => {
+            crate::glue::fluids::handler::fluid_of(&*host, &resource)
+        }
+        _ => None,
+    }
 }
 
 /// `DyeColor.byFireworkColor`'s colours: the colour each dye gives a firework star, a vanilla fact
@@ -2533,6 +2586,67 @@ mod tests {
                 assert!(bottle.test_fluid(&s, &honey) && !bottle.test_fluid(&s, &oil));
                 recipes::install_emptying(&[]);
                 assert!(!bottle.test_fluid(&s, &honey));
+            },
+        );
+    }
+
+    /// #1213: another mod's canister, no bucket and in no recipe, tells its fluid through its own
+    /// handler, by itself and in a list.
+    #[test]
+    fn a_filter_finds_the_fluid_in_an_item_that_is_no_bucket() {
+        use crate::api::filter::CompiledFilter;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::{FluidStack, ItemComponentFluidTank};
+        const CANISTER: &str = "filterprobe:canister";
+        isolated_assembly(
+            "glue::items::filters::tests::a_filter_finds_the_fluid_in_an_item_that_is_no_bucket",
+            || {
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &[filter::FILTER, CANISTER, "minecraft:stone"],
+                    |r| {
+                        r.item_capability(&ITEM_FLUIDS, CANISTER, |_, place| {
+                            let tank = crate::platform::ComponentId::new("minecraft:custom_data")?;
+                            Some(Box::new(ItemComponentFluidTank::new(
+                                place.clone(),
+                                tank,
+                                4000,
+                            )))
+                        });
+                    },
+                );
+                s.resolve_fluids(&["minecraft:water", "minecraft:lava"]);
+                let [water, lava] = ["minecraft:water", "minecraft:lava"]
+                    .map(|id| FluidStack::new(s.fluid_key(id).unwrap(), 1));
+                let mut full = s.stack(CANISTER, 1);
+                set_custom(
+                    &mut full,
+                    &[
+                        ("id", Some(Tag::String("minecraft:lava".into()))),
+                        ("amount", Some(Tag::Int(300))),
+                    ],
+                );
+                let empty = s.stack(CANISTER, 1);
+                let encoded = super::encode_items(&s, &[Some(empty.clone()), Some(full.clone())]);
+                let deny = custom_filter(
+                    &s,
+                    &[
+                        (ITEMS_KEY, Some(encoded)),
+                        (BLACKLIST_KEY, Some(Tag::Byte(1))),
+                    ],
+                );
+                let [full, empty, stone, deny] = [full, empty, s.stack("minecraft:stone", 1), deny]
+                    .map(|stack| CompiledFilter::compile(&s, &stack));
+                // A copy made before the item is asked hears the answer too.
+                let copy = full.clone();
+                super::ask_items(&mut s);
+                for f in [&full, &copy] {
+                    assert!(f.test_fluid(&s, &lava) && !f.test_fluid(&s, &water));
+                }
+                assert!(!deny.test_fluid(&s, &lava) && deny.test_fluid(&s, &water));
+                for f in [&empty, &stone] {
+                    assert!(!f.test_fluid(&s, &lava) && !f.test_fluid(&s, &water));
+                }
             },
         );
     }

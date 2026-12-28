@@ -538,6 +538,31 @@ mod tests {
     use crate::glue::states::tests::{ENCASED_PIPE, PIPE, every_state};
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 
+    /// #1213: an item drain empties another mod's bucket whose fluid nobody has met yet.
+    #[test]
+    fn a_drain_knows_every_bucket_once_the_data_is_loaded() {
+        use crate::glue::fluids::handler;
+        const BUCKET: &str = "drainprobe:oil_bucket";
+        isolated_assembly(
+            "glue::fluids::clicks::tests::a_drain_knows_every_bucket_once_the_data_is_loaded",
+            || {
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &[BUCKET, "minecraft:stick"],
+                    |_| {},
+                );
+                s.fake.registries.fluid_bucket("drainprobe:oil", BUCKET);
+                s.resolve_fluids(&["drainprobe:oil"]);
+                assert_eq!(emptying(BUCKET), None);
+                handler::relearn();
+                handler::learn_others(&s);
+                let e = emptying(BUCKET).unwrap();
+                assert_eq!((e.fluid.id(), e.amount), ("drainprobe:oil", 1000));
+                assert_eq!(emptying("minecraft:stick"), None);
+            },
+        );
+    }
+
     /// The client answers for an item only a `create:emptying` recipe empties once the server told
     /// it, so the same click does not also throw or drink it.
     #[test]
