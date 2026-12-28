@@ -34,7 +34,7 @@ pub type Entities = BTreeMap<[i32; 3], Compound>;
 /// filter's id, say) is not read as them, so its column's data stands. Data without it is read
 /// unless it came with a column an older version saved (placing with data, `/data` and cloning
 /// give a block entity Create's own keys alone, as `loadWithComponents` reads them).
-const MARKER: &str = "create:fields";
+pub(super) const MARKER: &str = "create:fields";
 
 /// A block entity's fields as last published or loaded, and the block they were written for.
 #[derive(Clone, Debug, PartialEq)]
