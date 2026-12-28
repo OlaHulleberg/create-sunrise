@@ -1414,7 +1414,7 @@ pub(crate) fn draw_blocks(
     super::joined::prepare(host, blocks);
     let own = draw.light();
     // The level once for the whole structure: each block reads its light from it.
-    let level = matches!(lighting, Lighting::Sampled(_))
+    let level = (!matches!(lighting, Lighting::Host(Some(_))))
         .then(|| host.level(host.dimension()))
         .flatten();
     for b in blocks {
@@ -1422,6 +1422,12 @@ pub(crate) fn draw_blocks(
             Lighting::Sampled(pose) => Some(pose.light(host, level.as_ref(), b.at)),
             Lighting::Host(_) => None,
         };
+        // Fluids and items take a fixed light, not the level's.
+        if let (Lighting::Host(None), Some(frame)) = (lighting, actors) {
+            let cell = frame.centre(b.at.map(|v| v.round() as i32));
+            let pose = WorldPose::translated(cell.map(|v| v.floor() as i32), [0.0; 3]);
+            draw.set_light(pose.light(host, level.as_ref(), [0.0; 3]));
+        }
         let stands = || Stands::of(host, actors, lighting, b.at);
         // Parts with a light of their own leave it set, for what follows them too.
         let relight = |draw: &mut dyn BlockEntityDrawContext| match light {
@@ -4988,10 +4994,12 @@ mod carried_draw_tests {
                         camera: None,
                         elevator: None,
                     };
-                    let mut r = Recorder::new(&s, 0, 0, 0.0);
+                    let mut r = Recorder::new(&s, 0xF0_00F0, 0, 0.0);
                     let frame = Some(&frame);
                     draw_blocks(&s, &mut r, [0; 3], &blocks, frame, Lighting::Host(None));
                     let lines = r.finish().lines();
+                    // What takes a fixed light has the world's where the block is.
+                    assert_eq!(lines[..2], ["light 0xf0", "level_light"]);
                     let ahead = "rotate [0.0, 1.0, 0.0] -90 [0.5, 0.5, 0.5]".to_owned();
                     let other = lines.iter().filter(|l| *l == "other").count();
                     // The two blocks, the head, its goggles and hat, and two rods.
