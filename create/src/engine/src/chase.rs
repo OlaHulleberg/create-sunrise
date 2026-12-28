@@ -52,6 +52,11 @@ impl ExpChase {
         if self.settled { self.target } else { value }
     }
 
+    /// Whether it has yet to arrive at `target`, which it may not chase yet.
+    pub fn moves_to(&self, target: f32) -> bool {
+        !self.settled || self.target != target
+    }
+
     /// Whether the last [`shown`](Self::shown) had arrived.
     pub fn settled(&self) -> bool {
         self.settled
@@ -134,6 +139,11 @@ impl TankLevel {
     /// Whether the last [`at`](Self::at) had arrived.
     pub fn settled(&self) -> bool {
         self.chase.settled()
+    }
+
+    /// Whether the next [`at`](Self::at) of the same leaves it on its way.
+    pub fn moves(&self, size: (u8, u8), forced: i32, fill: f32) -> bool {
+        (self.size, self.forced) == (size, forced) && self.chase.moves_to(fill)
     }
 }
 
@@ -267,6 +277,24 @@ mod tests {
         assert_eq!(level.at((2, 3), 1, 0.5, 204.0), (0.5, true));
         assert!(level.settled());
     }
+
+    /// Issue #1011: a level at rest is on its way as soon as a new fill is told, before it is
+    /// next asked where it is.
+    #[test]
+    fn a_tank_told_of_a_new_fill_moves_before_it_is_shown() {
+        let mut level = TankLevel::new((1, 1), 0, 0.0, 100.0);
+        level.at((1, 1), 0, 0.0, 100.0);
+        assert!(!level.moves((1, 1), 0, 0.0));
+        assert!(level.moves((1, 1), 0, 1.0));
+        // One resized or forced is at its fill at once.
+        assert!(!level.moves((2, 2), 0, 1.0));
+        assert!(!level.moves((1, 1), 1, 1.0));
+        level.at((1, 1), 0, 1.0, 101.0);
+        assert!(level.moves((1, 1), 0, 1.0));
+        level.at((1, 1), 0, 1.0, 120.0);
+        assert!(!level.moves((1, 1), 0, 1.0));
+    }
+
     #[test]
     fn a_stickers_piston_goes_out_and_back_at_two_fifths_a_tick() {
         let mut p = LinearChase::starting_at(0.0, 0.4);

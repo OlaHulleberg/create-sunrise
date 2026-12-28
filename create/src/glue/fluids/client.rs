@@ -209,7 +209,7 @@ pub fn animated(
         Block::SteamEngine => true,
         Block::Spout => super::spouted::animated(pos, entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
-        Block::FluidTank | Block::CreativeFluidTank => easing(pos),
+        Block::FluidTank | Block::CreativeFluidTank => tank_moves(pos, entity),
         Block::GlassFluidPipe => super::flows::animated(entity),
         _ => false,
     }
@@ -411,20 +411,41 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
         }
         return;
     }
-    let forced = match event.entity.nbt().get(&super::FORCE_LEVEL_KEY.into()) {
-        Some(Tag::Int(n)) => *n,
-        _ => 0,
-    };
-    let (level, settled) = tank_level(
-        event.pos,
-        (m.width, m.height),
-        forced,
-        create_engine::tank::fill_state(&m, create_engine::tank::block_capacity(&config::told())),
-        event.draw.animation_time(),
-    );
+    let (size, forced, fill) = level_told(event.entity, &m);
+    let now = event.draw.animation_time();
+    let (level, settled) = tank_level(event.pos, size, forced, fill, now);
     if draw_tank_fluid(&mut *event.draw, &m, level) && settled {
         event.draw.keep();
     }
+}
+
+/// What the level of the tank `m` goes by: its size, the last level forced on it and its fill.
+fn level_told(
+    entity: crate::platform::BlockEntityDataView<'_>,
+    m: &create_engine::tank::Multi,
+) -> ((u8, u8), i32, f32) {
+    let forced = match entity.nbt().get(&super::FORCE_LEVEL_KEY.into()) {
+        Some(Tag::Int(n)) => *n,
+        _ => 0,
+    };
+    let capacity = create_engine::tank::block_capacity(&config::told());
+    let fill = create_engine::tank::fill_state(m, capacity);
+    ((m.width, m.height), forced, fill)
+}
+
+/// Whether the tank or boiler at `pos` has yet to arrive at what `entity` tells, which it may not
+/// have been drawn with: the first frame after a change isn't kept.
+fn tank_moves(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
+    let Some(m) = shown_tank(entity) else {
+        return false;
+    };
+    if m.window {
+        let (size, forced, fill) = level_told(entity, &m);
+        return LEVELS.with_borrow(|l| l.get(&pos).is_some_and(|l| l.moves(size, forced, fill)));
+    }
+    boiler_told(entity, &m).is_some_and(|(progress, _)| {
+        GAUGES.with_borrow(|g| g.get(&pos).is_none_or(|g| g.moves_to(progress)))
+    })
 }
 
 /// `FluidTankBlockEntity.fluidLevel` of the tank drawn at `pos` at animation time `now`, and
@@ -706,17 +727,17 @@ fn draw_whistle(event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
     }
 }
 
-/// `FluidTankRenderer.renderAsBoiler`: on each side its gauge is not hidden on, the gauge and its
-/// dial at the middle of the bottom layer, the dial turned by the boiler's level (a passive
-/// boiler an eighth, else its heat over the most its size allows), swinging to it as the data
-/// comes (`gauge.chase(target, .125, EXP)`). Whether it stands still (it may be kept).
-fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Multi) -> bool {
-    let Some(Tag::IntArray(v)) = event.entity.nbt().get(&super::BOILER.into()) else {
-        GAUGES.with_borrow_mut(|g| g.remove(&event.pos));
-        return true;
+/// Where the gauges of the boiler `m` go (`gauge.chase`'s target) and the sides they are hidden on;
+/// none for a tank that is no working boiler.
+fn boiler_told(
+    entity: crate::platform::BlockEntityDataView<'_>,
+    m: &create_engine::tank::Multi,
+) -> Option<(f32, i32)> {
+    let Some(Tag::IntArray(v)) = entity.nbt().get(&super::BOILER.into()) else {
+        return None;
     };
     let &[heat, passive, water, engines, whistles, occluded] = v.as_slice() else {
-        return true;
+        return None;
     };
     let boiler = create_engine::steam::Boiler {
         active_heat: heat,
@@ -726,24 +747,34 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
         attached_whistles: whistles,
         ..Default::default()
     };
-    if !boiler.is_active() {
+    let size = i32::from(m.width) * i32::from(m.width) * i32::from(m.height);
+    let for_size = create_engine::steam::max_heat_for_size(size);
+    boiler.is_active().then(|| {
+        let progress = if boiler.is_passive(size) {
+            1.0 / 8.0
+        } else if for_size == 0 {
+            0.0
+        } else {
+            boiler.level(size) as f32 / for_size as f32
+        };
+        (progress, occluded)
+    })
+}
+
+/// `FluidTankRenderer.renderAsBoiler`: on each side its gauge is not hidden on, the gauge and its
+/// dial at the middle of the bottom layer, the dial turned by the boiler's level (a passive
+/// boiler an eighth, else its heat over the most its size allows), swinging to it as the data
+/// comes (`gauge.chase(target, .125, EXP)`). Whether it stands still (it may be kept).
+fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Multi) -> bool {
+    let Some((progress, occluded)) = boiler_told(event.entity, m) else {
         GAUGES.with_borrow_mut(|g| g.remove(&event.pos));
         return true;
-    }
+    };
     let (Some(gauge), Some(dial)) = (
         states::partial("part_boiler_gauge"),
         states::partial("part_boiler_gauge_dial"),
     ) else {
         return true;
-    };
-    let size = i32::from(m.width) * i32::from(m.width) * i32::from(m.height);
-    let for_size = create_engine::steam::max_heat_for_size(size);
-    let progress = if boiler.is_passive(size) {
-        1.0 / 8.0
-    } else if for_size == 0 {
-        0.0
-    } else {
-        boiler.level(size) as f32 / for_size as f32
     };
     let now = event.draw.animation_time();
     let (progress, settled) = GAUGES.with_borrow_mut(|g| {
@@ -860,6 +891,31 @@ mod tests {
         let carried = [9, 1 << 20, 0];
         tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
         assert_eq!(tank_level(carried, (1, 1), 0, 0.5, 100.0), (0.5, true));
+    }
+
+    /// Issue #1011: the first frame a tank is told of a new fill still shows the old one, so it
+    /// isn't kept; one at rest is.
+    #[test]
+    fn a_tank_told_of_a_new_fill_is_not_kept_as_it_was() {
+        use crate::platform::{Compound, DetachedBlockEntityData};
+        let at = [10, 1 << 20, 0];
+        let told = |amount: i32| {
+            Compound::from([(
+                super::super::TANK.into(),
+                Tag::IntArray(vec![1, amount, 1, 1, 1]),
+            )])
+        };
+        let moves =
+            |nbt: &Compound| tank_moves(at, DetachedBlockEntityData::new("t:t", nbt).view());
+        let (empty, full) = (told(0), told(8000));
+        assert!(!moves(&empty), "drawn first at its fill");
+        tank_level(at, (1, 1), 0, 0.0, 100.0);
+        assert!(!moves(&empty));
+        assert!(moves(&full));
+        tank_level(at, (1, 1), 0, 1.0, 101.0);
+        tank_level(at, (1, 1), 0, 1.0, 130.0);
+        assert!(!moves(&full), "a full tank rests");
+        assert!(moves(&empty));
     }
 
     #[test]
