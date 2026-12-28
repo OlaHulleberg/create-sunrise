@@ -521,7 +521,8 @@ pub mod signals {
         }
 
         /// Whether the red lamp is lit at `render_time`, in ticks (`isRedLight`): always when
-        /// red, 3 ticks in 40 when invalid.
+        /// red, 3 ticks in 40 when invalid. A renderer passes its draw's `animation_time`, the
+        /// clock Create's own lamp blinks by.
         pub fn is_red_light(self, render_time: f64) -> bool {
             let state = match self {
                 Self::Red => SignalState::Red,
@@ -536,14 +537,17 @@ pub mod signals {
     /// changes in the railway's tick, and nothing tells of it: a block that follows a signal asks
     /// again each tick, as Java's does with the block entity.
     ///
-    /// Server thread only. `None` for a position without a train signal, and as for
-    /// [`stations`](super::stations).
+    /// Server thread only; a client always gets `None`, a goggles callback in single player too:
+    /// it asks [`client_state`]. `None` for a position without a train signal, and as for
+    /// [`stations`](super::stations). It answers for a signal in an unloaded chunk as well, for the
+    /// railway runs on there.
     pub fn state(level: LevelRef, pos: [i32; 3]) -> Option<State> {
         crate::glue::trains::signal_state(level, pos).map(State::of)
     }
 
     /// [`state`] on a client, from what the signal's block entity was last sent, for a renderer.
-    /// `None` for a position without a train signal, or one not in a loaded chunk.
+    /// `None` for a position without a train signal, or one not in a loaded chunk. It follows
+    /// [`state`] a tick or two later, and one just placed is `Invalid` until then.
     pub fn client_state(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<State> {
         crate::glue::trains::client_signal_state(host, level, pos).map(State::of)
     }
