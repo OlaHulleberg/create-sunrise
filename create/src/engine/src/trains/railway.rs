@@ -330,6 +330,7 @@ impl Railway {
             t.train.remember(&self.net);
             t.way.forget();
         }
+        let known = self.known_states();
         let mut stations: Vec<Place> = self.stations.keys().copied().collect();
         stations.sort_unstable();
         let mut signals: Vec<(Place, SignalType)> =
@@ -369,7 +370,7 @@ impl Railway {
             }
             self.curves_seen[dim] = c.revision;
         }
-        self.states = vec![[SignalState::Invalid; 2]; self.net.signals.len()];
+        self.keep_states(&known);
         self.follow_signal_types();
         self.refresh_forced();
         self.occupancy.fill(&self.net, &[]);

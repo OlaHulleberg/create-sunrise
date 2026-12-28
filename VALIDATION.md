@@ -24,6 +24,12 @@ repeating command block counted the ticks the light was green.
 The railway ticks while the game is frozen (`/tick freeze`), as in Create, and so does the wait; a frozen signal block in Java keeps its
 light.
 
+**After review** (branch `fix/signal-states`): a red cross signal went green for 15 ticks when track was laid 80 blocks away, its
+comparator with it, 3 of 3 times. A side of a signal now keeps its state over a new graph (`SignalBoundary.cachedStates`), and the light
+didn't change at all. Played in survival in single player and on a server with a joined client: red and yellow cross signals with track
+laid far away, track taken up and back, a train of three carriages through three signals. As before, a cross signal is green for its first
+tick when a world opens.
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
