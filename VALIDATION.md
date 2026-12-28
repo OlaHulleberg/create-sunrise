@@ -190,8 +190,8 @@ player and on a dedicated server with a joined client:
   back. After a server restart with 16 still set, the answer and the client's goggles followed it.
 - **Speed particles** as the block was placed by hand with goggles on: close around it by default, two blocks out with radii 2.0 and 2.5.
 
-In single player also: a block at rest is too slow without a warning, unless it needs no speed; radii of NaN and 1e9 drew nothing nearby
-and broke nothing. Not played: an overstressed network, and reopening a single player world (the restart was on the server).
+In single player also: a block at rest is too slow without a warning, unless it needs no speed; radii of NaN drew a dot at the block's centre, 1e9 nothing nearby,
+and neither broke anything. Not played: an overstressed network, and reopening a single player world (the restart was on the server).
 
 ## A creative tank is a boiler (branch `fix/creative-tank-boiler`), in game on Dev `814d486`
 
@@ -203,7 +203,7 @@ the throwaway addon of "Addon API: reading a boiler", in single player and on a 
   boiler and the whistle was silent. That world opened with the fix: gauges, no windows, heat read, the whistle sounding, the shaft still.
 - **Heat and redstone**: 8 and level 3 over the addon's coils, none over stone, passive over unfed burners; the whistle followed both.
 - **Clicks** (creative and survival): lava, water and empty buckets left the fluid and the bucket as they were; a wrench opened no window.
-- **Pipes** (single player): a pump drew nothing from the boiler. With the engine and the whistle gone the lava flowed and windows opened;
+- **Pipes** (single player): a pump drew nothing from the boiler. With the engine and the whistle gone the lava flowed and windows could be opened again;
   with an engine back both stopped.
 - **Swapped with fluid tanks**: with water from a pump (single player) the shaft turned at 64 RPM, and stopped once the tank was creative
   again. On the server the fluid tanks had no water, so only the boiler was seen to change over.
@@ -211,7 +211,12 @@ the throwaway addon of "Addon API: reading a boiler", in single player and on a 
   whistle joined into one boiler; a 2x2x2 tank with both landed from a mechanical bearing a quarter turn round, still a boiler.
 - **Saved and reopened**, and the **server restarted**: heat, water and the whistle came back.
 
-Not played: the schematicannon.
+**After review** (branch `fix/creative-border`), in survival, in single player and on a server with a joined client. A 3x3x2 creative tank with
+whistles over a chunk border came back in two pieces: its far block, loaded alone before, had been saved as a boiler of its own. The tank
+takes such a block back now, whichever side loads first, also from a world saved that way. A tank saved before it was a boiler read
+the heat of 6 of its 9 burners (single player); it waits for all its chunks now and reads 9. Also played: 1x1x1, 2x2x3 and 3x3x3, the last whistle
+taken off while a pump ran, a train there and back, a schematicannon with a file of Java's keys, straight and turned, and a world of 0.2.12
+opened here and again there with its lava. Not played: the sound by ear, the advancement for a pipe organ.
 
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
