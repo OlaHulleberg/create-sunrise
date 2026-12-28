@@ -208,8 +208,8 @@ pub(crate) fn placing() -> bool {
 
 /// `PlacementOffset.placeInWorld`: `state` at `at`, holding the water there, by `player` as any
 /// block they place (other mods may refuse it); its place sound, one used up outside creative.
-/// `Fail` when it can't stand there, so that the click puts it nowhere else; `Pass` outside the
-/// world border (`mayInteract`), the click going on as usual.
+/// `Fail` when it is refused, `Pass` outside the world border (`mayInteract`). The game goes on to
+/// the item's own use after either, as in Java, which may put the block on the face clicked.
 pub(crate) fn place_in_world(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,

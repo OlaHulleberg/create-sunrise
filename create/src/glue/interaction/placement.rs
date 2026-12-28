@@ -49,7 +49,7 @@ struct Sent {
     from: [i32; 3],
     /// The ghost's block state.
     ghost: String,
-    /// The held item it is for.
+    /// The held item it is for; empty where the place is taken, so that the click is the game's.
     item: String,
 }
 
@@ -132,18 +132,18 @@ fn target_on(
         .or_else(|| super::super::copycat::helper_target(lv, player, pos, point, &id))
         .or_else(|| super::super::display::helper_target(lv, pos, point, &id))
         .or_else(|| super::super::decor::helper_target(lv, player, pos, point, item));
-    let (at, ghost) = match own {
-        Some((at, props)) => (at, ghost_state(&*lv.host, item, &props)),
+    let (at, ghost, free) = match own {
+        Some((at, props)) => (at, ghost_state(&*lv.host, item, &props), true),
         None => {
             let (at, state) = super::addon_helpers::target(lv, player, pos, hit, stack)?;
-            (at, lv.host.block_state_string(state))
+            (at, lv.host.block_state_string(state), lv.free(at))
         }
     };
     Some(Sent {
         at,
         from: pos,
         ghost: ghost.unwrap_or_default(),
-        item: id,
+        item: if free { id } else { String::new() },
     })
 }
 
@@ -348,16 +348,13 @@ pub(super) fn draw_ghost(
     });
 }
 
-/// The place and the ghost's state of [`target_on`].
+/// The place, the ghost's state and the item of [`target`].
 #[cfg(test)]
 pub(super) fn target_for_tests(
-    lv: &ServerLevel<'_>,
+    host: &mut dyn ServerHost,
     player: PlayerRef,
-    pos: [i32; 3],
-    hit: BlockHit,
-    stack: &ItemStack,
-) -> Option<([i32; 3], String)> {
-    target_on(lv, player, pos, hit, stack).map(|sent| (sent.at, sent.ghost))
+) -> Option<([i32; 3], String, String)> {
+    target(host, player).map(|sent| (sent.at, sent.ghost, sent.item))
 }
 
 #[cfg(test)]

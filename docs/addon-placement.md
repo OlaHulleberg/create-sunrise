@@ -45,6 +45,8 @@ register_placement_helper(
 Registering only shows the ghost, as in Java. The block's own click places it:
 
 ```rust
+// Attached in Hooks::register: `let rod = r.block_key("mymod:rod"); r.block_part(rod, Rod);`
+#[mod_api::sunrise_part]
 impl BlockPart for Rod {
     fn use_item_on(&self, host: HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
         match host {
@@ -59,13 +61,17 @@ impl BlockPart for Rod {
 may not build, the helper doesn't take the item or the block, or it finds no place that is free and inside the world
 border. Otherwise the block is placed as by the player: water there is kept by a state with `waterlogged`, its sound
 plays, and one item is used up outside creative. When another mod refuses it the answer is `Fail`, and nothing is used
-up. A deployer's click places too, but as in Java a deployer never uses a block's item on that same block.
+up for it. As in Java the game then goes on to the item's own use, which may put the block on the face clicked; answer
+`Success` in its place to keep the click. A deployer's click places too, but as in Java a deployer never uses a block's
+item on that same block.
 
 A helper that follows a line, as Create's shafts do (`PoleHelper`), counts the blocks from the one looked at and stops
 at `assist_range(host, look.player)`: the server's `placementAssistRange`, and 4 more with an extendo grip in a hand.
 
 ## Limits
 
+- While the ghost shows over a free place, the client leaves the click to the server. A block that doesn't hand it to
+  `use_helper` is still placed as usual, but the player who clicked doesn't hear its sound.
 - The ghost is the state that will be placed. A ghost or a hint of the addon's own (`displayGhost`, `renderAt`) isn't
   offered.
 - The placed block's `set_placed_by` gets neither the player nor the stack (in Java it gets both), and a helper used
