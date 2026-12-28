@@ -33,7 +33,7 @@ block and item; on main it stays behind in the air:
 - Killed with -9 at random, on a server 80 times on a wheel (a mob in a cabin's seat in 58), 30 on carts (in all), 7 on a
   clock and on a piston, 5 on a gantry and 10 on a pulley, and 13 half-saved states put together by hand; in single
   player 19 on a wheel, 12 on carts and 3 each on a clock, piston and pulley. Every block and item was there once. Of
-  these, 38 were on the final code, the others one or two fixes before it.
+  these, 38 were on the final code, the others before the last fix, which is in the client alone.
 - Two clients on one server saw the same wheel and cart; one sat in a cabin through a kill and kept 20 health.
 - A world of 0.2.11 opened here lost nothing. **One saved here with cabins on the way and opened in 0.2.11 loses what is
   in them**; the wheel, its bearings and the windmill's sails stay.
