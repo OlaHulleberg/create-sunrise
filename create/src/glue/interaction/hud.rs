@@ -293,12 +293,12 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         let (block, info) = t.get(block_at(host, pos))?;
         // A powered shaft tells nothing itself; its engine does (`addToEngineTooltip`).
         if block == create_engine::Block::PoweredShaft {
-            return Some((Some(block), 0.0, 0.0));
+            return Some((Some(block), 0.0, 0.0, true));
         }
         let stress = &config::told().stress;
         let part = create_engine::parts::parts_with(block, info, &Default::default(), stress);
-        Some(part.map_or((Some(block), 0.0, 0.0), |p| {
-            (Some(block), p.impact, p.capacity)
+        Some(part.map_or((Some(block), 0.0, 0.0, false), |p| {
+            (Some(block), p.impact, p.capacity, true)
         }))
     })
     .flatten()
@@ -306,7 +306,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         // Another mod's registered part: what it says it is.
         let level = host.level(host.dimension())?;
         let p = super::super::addon_parts::client_part(host, level, pos)?;
-        Some((None, p.impact, p.capacity))
+        Some((None, p.impact, p.capacity, true))
     });
     let addon_tooltip = if goggles {
         super::super::goggles::tooltip_of(host, state)
@@ -351,7 +351,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
     };
     let rules = config::told();
     // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
-    let (speed, overstressed) = if kinetic.is_some() {
+    let (speed, overstressed) = if kinetic.is_some_and(|(.., turns)| turns) {
         host.level(host.dimension()).map_or((0.0, false), |l| {
             super::super::kinetics::shown_theory(host, l, pos)
         })
@@ -370,7 +370,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             .into_iter()
             .map(OverlayLine::Runs)
     };
-    if let Some((block, impact, capacity)) = kinetic
+    if let Some((block, impact, capacity, _)) = kinetic
         && goggles
     {
         // `DeployerBlockEntity.addToGoggleTooltip`: its own header, a blank line, its stress.
@@ -425,7 +425,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
         );
         lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
     }
-    if let Some((block, _, _)) = kinetic {
+    if let Some((block, ..)) = kinetic {
         // `KineticBlockEntity.addToTooltip` (shown with or without goggles): an overstressed
         // network's warning, after a blank line.
         let before = lines.len();
@@ -511,7 +511,7 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
         }
     }
-    if let Some((block, _, _)) = kinetic {
+    if let Some((block, ..)) = kinetic {
         // `IDisplayAssemblyExceptions.addExceptionToTooltip`: why its last assembly failed.
         if block.is_none_or(assembles)
             && let Some(text) = assembly_exception(host, pos)

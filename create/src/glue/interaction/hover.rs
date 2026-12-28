@@ -461,6 +461,42 @@ mod tests {
     }
 
     #[test]
+    fn every_overstressed_part_says_so_and_a_block_without_one_is_not_asked() {
+        use crate::glue::kinetics::{OVER, THEORY};
+        use crate::glue::trains::test_server::{BELT, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::Tag;
+        let test = "glue::interaction::hover::tests::every_overstressed_part_says_so_and_a_block_without_one_is_not_asked";
+        isolated_assembly(test, || {
+            const DRIVE: &str =
+                "create:encased_chain_drive[axis=y,axis_along_first=false,part=start]";
+            let blocks = [
+                (BELT, true),
+                (DRIVE, true),
+                (WHEEL, true),
+                ("create:schematicannon", false),
+            ];
+            let (mut s, world) =
+                TestServer::with_create(&blocks.map(|(b, _)| (b, 0)), &["create:goggles"]);
+            with_test_world(world, || {
+                s.join(PLAYER);
+                let kind = crate::glue::kinetics::kind().unwrap();
+                for (block, warns) in blocks {
+                    let data = crate::platform::Compound::from([
+                        (THEORY.into(), Tag::Float(16.0f32.to_bits())),
+                        (OVER.into(), Tag::Byte(1)),
+                    ]);
+                    s.with_entity(POS, block, kind, data);
+                    let lines;
+                    (lines, s) = overlay(s, POS, block);
+                    let over = "    create.gui.stressometer.overstressed";
+                    assert_eq!(lines.iter().any(|l| l == over), warns, "{block}: {lines:?}");
+                }
+            });
+        });
+    }
+
+    #[test]
     fn the_overlay_puts_a_deployer_s_hand_over_its_stress_and_a_frame_tells_of_its_wheel() {
         use crate::glue::trains::test_server::isolated_assembly;
         use crate::glue::world::with_test_world;
