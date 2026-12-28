@@ -2189,7 +2189,7 @@ pub(crate) fn render_gui_post(
     let Some(player) = host.local_player() else {
         return;
     };
-    if player.game_mode(host) == Some(crate::platform::GameMode::Spectator) {
+    if crate::glue::overlay::hud_hidden_or_spectating(host) {
         return;
     }
     let at = player.entity().position(host).unwrap_or([0.0; 3]);

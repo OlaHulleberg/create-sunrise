@@ -963,7 +963,7 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::glue::interaction::addon_settings::{self, ScrollValueSpec};
     use crate::glue::interaction::hud::tests::TestClient;
@@ -973,11 +973,12 @@ mod tests {
     use crate::platform::{BlockEntityTypeKey, BlockPos, BlockState, Compound, Tag};
     use std::sync::OnceLock;
 
-    /// The icons and texts drawn.
+    /// The icons and texts drawn, and the tooltips' boxes.
     #[derive(Default)]
-    struct Drawn {
+    pub(in crate::glue::interaction) struct Drawn {
         icons: Vec<[f32; 4]>,
         texts: Vec<String>,
+        pub(in crate::glue::interaction) boxes: usize,
     }
 
     impl DrawContext for Drawn {
@@ -985,6 +986,12 @@ mod tests {
             [427.0, 240.0]
         }
         fn fill(&mut self, _: [f32; 4], _: u32) {}
+        fn fill_gradient(&mut self, _: [f32; 4], _: u32, _: u32) {
+            self.boxes += 1;
+        }
+        fn item(&mut self, _: crate::platform::ItemKey, _: [f32; 2], _: f32) -> bool {
+            true
+        }
         fn sprite(&mut self, name: &str, src: [f32; 4], _: [f32; 4], _: Option<u32>) -> bool {
             if name == "create:gui/icons" {
                 self.icons.push(src);
