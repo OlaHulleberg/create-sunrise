@@ -140,6 +140,12 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         }
     })
     .flatten();
+    if matches!(filled, Some(spout::OnBelt::Pass)) && held_empty(lv, pos, &s, || held_stack.clone())
+    {
+        let held = spout::OnBelt::Hold;
+        spout::apply_to_depot(&mut held_state, &held);
+        filled = Some(held);
+    }
     let mut dynamic_output: Option<ItemStack> = None;
     if matches!(filled, Some(spout::OnBelt::Pass))
         && let Some(stack) = held_stack.as_ref()
@@ -309,6 +315,13 @@ pub(super) fn spout_on_belt(
         }
         None => spout::on_belt(&mut s, &asked, &r.filling, locked, || lv.random_float()),
     })?;
+    if result == OnBelt::Pass
+        && held_empty(lv, above, &s, || {
+            crate::glue::logistics::belt_stack(lv, item)
+        })
+    {
+        result = OnBelt::Hold;
+    }
     // The stack is built only when an addon can be asked about it.
     if result == OnBelt::Pass
         && super::spouting::has_item_fillers()
@@ -386,6 +399,20 @@ fn well_formed(host: &dyn crate::platform::Host, result: &ItemFillResult) -> boo
     result.drain > 0
         && result.output.count() == 1
         && crate::glue::logistics::items::id_of(host, &result.output) != "minecraft:air"
+}
+
+/// `SpoutBlockEntity` with an empty tank: it holds an item that can be filled
+/// (`FillingBySpout.canItemBeFilled`) until it has fluid. For an item Create's own filling
+/// passed, asks the addons' `create::api::spouting::register_fillable_item`.
+fn held_empty(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    s: &spout::Spout,
+    stack: impl FnOnce() -> Option<ItemStack>,
+) -> bool {
+    s.fluid.is_none_or(|(_, available)| available == 0)
+        && super::spouting::has_fillable()
+        && stack().is_some_and(|stack| super::spouting::fillable(lv, pos, &stack))
 }
 
 /// Asks the registered dynamic item-filling callbacks about `stack` under the spout `s` when
@@ -1298,6 +1325,88 @@ mod addon_fill_tests {
                     );
                     assert_eq!(COMMIT.load(Ordering::Relaxed), 1);
                     assert_eq!(s.sounds, ["create:spout"]);
+                });
+            },
+        );
+    }
+
+    /// `SpoutBlockEntity.onItemReceived`, `whenItemHeld`: an empty spout holds what an addon says
+    /// can be filled, on a belt and on a depot, and lets the rest pass; with fluid only the
+    /// filling callbacks are asked. A callback that panics counts as no.
+    #[test]
+    fn an_empty_spout_holds_an_addons_fillable_item() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::an_empty_spout_holds_an_addons_fillable_item",
+            || {
+                use crate::api::spouting::{Fillable, register_fillable_item};
+                static ASKED: AtomicU32 = AtomicU32::new(0);
+                fn bread(ask: &Fillable<'_>) -> bool {
+                    assert_eq!(ask.level.dimension_id(), "minecraft:overworld");
+                    assert_eq!(ask.spout, SPOUT);
+                    ASKED.fetch_add(1, Ordering::Relaxed);
+                    named(ask.stack).as_deref() == Some("Bread")
+                }
+                fn boom(_: &Fillable<'_>) -> bool {
+                    panic!("boom");
+                }
+                fn stone(ask: &Fillable<'_>) -> bool {
+                    named(ask.stack).as_deref() == Some("Stone")
+                }
+                register_fillable_item("mymod:boom", boom).unwrap();
+                register_fillable_item("mymod:bread", bread).unwrap();
+                assert!(register_fillable_item("create:bread", bread).is_err());
+                assert!(register_fillable_item("bread", bread).is_err());
+                let (mut s, world) = TestServer::with_create(
+                    &[("create:spout", 0), ("create:depot", 0)],
+                    &["minecraft:diamond"],
+                );
+                with_test_world(world, || {
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    let fluid = |fluid| {
+                        let spout = spout::Spout {
+                            fluid,
+                            ..Default::default()
+                        };
+                        with_world(|w| w.dims[0].spouts.insert(SPOUT, spout));
+                    };
+                    let on_belt = |s: &mut TestServer, name: &str| {
+                        let input = named_stack(s, "minecraft:diamond", name);
+                        let key = crate::glue::logistics::items::key_of(&*s, &input);
+                        let mut item = belt::Item::new(key, 3, 90, false);
+                        [false, true].map(|locked| {
+                            spout_on_belt(&mut s.level(), SPOUT, &mut item, locked)
+                                .unwrap_or(belt::Process::Pass)
+                        })
+                    };
+                    fluid(None);
+                    let hold = [belt::Process::Hold, belt::Process::Hold];
+                    let pass = [belt::Process::Pass, belt::Process::Pass];
+                    assert_eq!(on_belt(&mut s, "Bread"), hold);
+                    assert_eq!(on_belt(&mut s, "Stone"), pass);
+                    // With fluid no filling callback answers: it passes, unasked.
+                    fluid(Some((Fluid::Water, 1000)));
+                    let asked = ASKED.load(Ordering::Relaxed);
+                    assert_eq!(on_belt(&mut s, "Bread"), pass);
+                    assert_eq!(ASKED.load(Ordering::Relaxed), asked);
+
+                    fluid(None);
+                    s.place(DEPOT, "create:depot");
+                    s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
+                    for (name, locked) in [("Bread", true), ("Stone", false)] {
+                        let bread = named_stack(&s, "minecraft:diamond", name);
+                        s.put_slot(DEPOT, 0, Some(bread));
+                        with_world(|w| {
+                            let held = create_engine::depot::Held::new(0, false);
+                            w.dims[0].depots.insert(DEPOT, Some(held));
+                        });
+                        spout_on_depot(&mut s.level(), DEPOT);
+                        let held = with_world(|w| w.dims[0].depots[&DEPOT]).flatten();
+                        assert_eq!(held.unwrap().locked, locked, "{name}");
+                    }
+                    // The one that panicked, registered again.
+                    register_fillable_item("mymod:boom", stone).unwrap();
+                    assert_eq!(on_belt(&mut s, "Stone"), hold);
                 });
             },
         );

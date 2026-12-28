@@ -121,6 +121,30 @@ Create's spout path applies the answer to one item, leaving the rest of a stack 
 As with Create's filling, the spout plays its sound when the cycle starts, splashes and updates
 its comparator when it drains, and awards the spout advancement for the produced item.
 
+## Holding items under an empty spout
+
+Create holds an item it can fill under a spout with an empty tank until fluid comes
+(`FillingBySpout.canItemBeFilled` asks without a fluid). From the release after `6.0.11-0.2.12`,
+`register_fillable_item(id, callback)` answers that question for an addon's items:
+
+```rust
+use create::api::spouting::register_fillable_item;
+
+register_fillable_item("mymod:bread_soup_fill", |ask| {
+    ask.stack.item().id(ask.host) == Some("mymod:bread")
+})?;
+```
+
+It is asked only while the tank is empty, for an item Create's own filling passes, on belts and
+depots. As soon as the spout holds any fluid the filling callbacks alone decide, so an item they
+don't take with that fluid passes on. It runs on the server thread each tick the item waits and must
+change nothing; its `id` follows the same rules, may be the one the filling callback has, and a
+panic counts as `false` and drops the registration. Clicking a basin or tank with such an item isn't
+part of this.
+
+`Fillable` gives the `host`, the `level`, the `spout`'s position and the `stack`, as `ItemFill`
+does; there is no fluid.
+
 ## Precedence and limits
 
 - **Create first:** `create:filling` recipes, sequenced assembly filling steps, glass bottles
@@ -139,13 +163,9 @@ its comparator when it drains, and awards the spout advancement for the produced
   drain; it cannot change blocks or block entities itself.
 - **No client side:** callbacks run only on the server. Registering on a client is harmless but
   never asked.
-- **An empty spout lets addon items pass:** Create holds an item it can fill under a spout with
-  an empty tank (`FillingBySpout.canItemBeFilled` asks without a fluid). A callback is always
-  asked with a fluid, so with nothing in the spout there is no callback to ask and an item only a
-  callback can fill passes along the belt (or is left unlocked on a depot). Holding it there
-  would need a second, fluid-free question ("can this item be filled at all?") in the API; that
-  is left out until an addon needs it. As soon as the spout holds any fluid the callbacks are
-  asked and the item is held as above.
+- **An empty spout** has no fluid to ask the callbacks about, so with nothing else an item only a
+  callback can fill passes along the belt (or is left unlocked on a depot). See
+  [Holding items under an empty spout](#holding-items-under-an-empty-spout).
 - **Saved as Create saves it:** only the spout's `ProcessingTicks` is saved; the callbacks are
   asked again at the commit tick (above). A spout moved by a contraption starts idle.
 - **No registration removal:** replacing an `id` is the only way to change a callback; the
