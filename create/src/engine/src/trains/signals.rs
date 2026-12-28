@@ -428,6 +428,7 @@ mod tests {
             present: &present,
             occupancy: &r.occupancy,
             ticks_waiting: 0,
+            routes: &[None],
         };
         search(
             &r.net,

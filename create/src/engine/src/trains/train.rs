@@ -630,7 +630,7 @@ impl Train {
         // before any carriage moves.
         let mut max_stress = stress.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
         if distance == 0.0 || self.waiting {
-            return (0.0, false, max_stress);
+            return (0.0, self.on_other_track(g), max_stress);
         }
         let (leading_mod, trailing_mod) = if approaching {
             (0.75, 0.0)
@@ -663,7 +663,7 @@ impl Train {
                 behind,
                 control,
             );
-            blocked |= stopped;
+            blocked |= stopped || self.carriage_on_other_track(g, i);
             max_stress = max_stress.max(self.carriage_stress(g, i));
             if index == 0 {
                 distance = moved;

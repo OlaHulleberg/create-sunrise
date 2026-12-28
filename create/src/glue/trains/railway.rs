@@ -116,6 +116,7 @@ impl Subsystem for Trains {
     /// known: which are active here, and which of their curve model blocks can be drawn.
     fn world_opened(&self, host: &mut dyn ServerHost) {
         let _ = super::track_materials::check(&*host);
+        super::track_materials::tell_railway();
     }
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {

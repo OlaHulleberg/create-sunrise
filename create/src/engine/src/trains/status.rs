@@ -215,6 +215,23 @@ mod tests {
         assert_ne!(k[0].network, k[1].network);
     }
 
+    /// `Train.tick` asks `isOnIncompatibleTrack` of a train that stands, too.
+    #[test]
+    fn a_train_standing_on_track_it_doesn_t_run_on_says_so_once() {
+        let mut r = straight(40);
+        let narrow = crate::track::track_type("mymod:narrow");
+        r.set_materials([("mymod:thin".into(), narrow)].into());
+        for x in 0..40 {
+            let thin = Some("mymod:thin".into());
+            r.lay_track(at([x, 64, 0]), crate::track::TrackShape::Xo, thin);
+        }
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let i = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[i].train.status = Status::of(Some(OWNER));
+        assert_eq!(run(&mut r, 40), [Said::Bad("end_of_track")]);
+        assert!(r.trains[i].train.speed == 0.0 && !r.trains[i].train.derailed);
+    }
+
     #[test]
     fn a_trip_that_fails_is_told_of_once_and_when_it_works_again() {
         let mut r = line("Nowhere", [true, true]);

@@ -548,6 +548,47 @@ pub mod bogeys {
         pub coupling: [f64; 2],
         /// Whether a carriage may stand on it alone (`allowsSingleBogeyCarriage`).
         pub single: bool,
+        /// The track it runs on in any style that names none of its own; Create's own type alone
+        /// unless [`Geometry::with_tracks`] says otherwise.
+        pub tracks: TrackTypes,
+    }
+
+    /// The types of track a bogey runs on (`AbstractBogeyBlock.getTrackType`,
+    /// `getValidPathfindingTypes`), each as a material names it
+    /// ([`Material::with_track_type`](super::track::Material::with_track_type)) or
+    /// [`STANDARD_TRACK_TYPE`](super::track::STANDARD_TRACK_TYPE).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct TrackTypes {
+        /// The type under its wheels: on any other its train stops, as at the end of a track.
+        pub on: String,
+        /// The types a train with this bogey looks for its way over. It takes those every one of
+        /// its bogeys names, and finds no way when there is none.
+        pub routes: Vec<String>,
+    }
+
+    impl TrackTypes {
+        /// Track of type `on`, which is also the one its train looks for its way over.
+        pub fn new(on: impl Into<String>) -> Self {
+            let on = on.into();
+            Self {
+                routes: vec![on.clone()],
+                on,
+            }
+        }
+
+        /// These with the types its train looks for its way over, in place of the one it runs on.
+        /// A way over another type than [`TrackTypes::on`] is found, but the train stops there.
+        pub fn with_routes(mut self, routes: Vec<String>) -> Self {
+            self.routes = routes;
+            self
+        }
+    }
+
+    impl Default for TrackTypes {
+        fn default() -> Self {
+            Self::new(super::track::STANDARD_TRACK_TYPE)
+        }
     }
 
     impl Geometry {
@@ -560,6 +601,7 @@ pub mod bogeys {
                 default_style: default_style.into(),
                 coupling: [7.0 / 32.0, 1.0],
                 single: true,
+                tracks: TrackTypes::default(),
             }
         }
 
@@ -574,6 +616,12 @@ pub mod bogeys {
         /// assemble one, saying so.
         pub fn in_pairs(mut self) -> Self {
             self.single = false;
+            self
+        }
+
+        /// This geometry on `tracks`.
+        pub fn with_tracks(mut self, tracks: TrackTypes) -> Self {
+            self.tracks = tracks;
             self
         }
     }
@@ -593,6 +641,9 @@ pub mod bogeys {
         /// told, and the one of its steam (`smokeParticle`), `minecraft:poof`. Particles without
         /// options only, and ones that exist: the game doesn't load with an unknown one.
         pub particles: [String; 2],
+        /// The track a bogey in this style runs on (`getTrackType` is asked with the style);
+        /// `None` for its block's own ([`Geometry::tracks`]).
+        pub tracks: Option<TrackTypes>,
     }
 
     impl Style {
@@ -603,6 +654,7 @@ pub mod bogeys {
                 cycle_group: cycle_group.into(),
                 sound: "create:train2".into(),
                 particles: ["minecraft:crit".into(), "minecraft:poof".into()],
+                tracks: None,
             }
         }
 
@@ -624,6 +676,12 @@ pub mod bogeys {
             self
         }
 
+        /// This style with its bogeys on `tracks`, whatever their blocks run on.
+        pub fn with_tracks(mut self, tracks: TrackTypes) -> Self {
+            self.tracks = Some(tracks);
+            self
+        }
+
         /// Its block for `size`.
         pub fn block(&self, size: Size) -> Option<&str> {
             self.blocks
@@ -637,11 +695,11 @@ pub mod bogeys {
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum RegisterError {
-        /// Not a `namespace:path` id: the block, the style, a style's block, its cycle group or
-        /// the bogey's default style.
+        /// Not a `namespace:path` id: the block, the style, a style's block, its cycle group,
+        /// the bogey's default style or a track type.
         InvalidId { id: String },
-        /// A block, default style, style or style block in `create:` or `minecraft:`, which
-        /// addons can't register bogeys or styles in.
+        /// A block, default style, style, style block or track type (but `create:standard`) in
+        /// `create:` or `minecraft:`, which addons can't register bogeys or styles in.
         ReservedNamespace { id: String },
         /// Already registered as a bogey, or the style already registered; the first stands.
         Duplicate { id: String },
@@ -834,7 +892,10 @@ pub mod bogeys {
 pub mod track {
     use crate::platform::{BlockEntityTypeKey, LevelRef, Registrar, ServerHost};
 
-    /// A standard-gauge track material's block, placing/refund item and, optionally, the blocks
+    /// The type of Create's own track, and of a material that names none (`TrackType.STANDARD`).
+    pub const STANDARD_TRACK_TYPE: &str = create_engine::track::STANDARD_TRACK_TYPE;
+
+    /// A track material's block, placing/refund item, track type and, optionally, the blocks
     /// drawn for its curves' pieces (`TrackMaterial`, its `TrackModelHolder`).
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
@@ -858,6 +919,10 @@ pub mod track {
         /// `part_track_segment_right` (`TrackModelHolder.segment_right`); Create's own when
         /// `None` or unusable.
         pub right_rail: Option<String>,
+        /// The id of its type (`TrackMaterial.trackType`), which bogeys name to run on it
+        /// ([`TrackTypes`](super::bogeys::TrackTypes)). Only that: the track's shape, its curves
+        /// and its models are Create's whatever the type.
+        pub track_type: String,
     }
 
     impl Material {
@@ -870,7 +935,15 @@ pub mod track {
                 tie: None,
                 left_rail: None,
                 right_rail: None,
+                track_type: STANDARD_TRACK_TYPE.to_owned(),
             }
+        }
+
+        /// This material as track of type `track_type` (`mymod:narrow`), which only bogeys that
+        /// name it run on: Create's own, and those that don't, stop on it and find no way over it.
+        pub fn with_track_type(mut self, track_type: impl Into<String>) -> Self {
+            self.track_type = track_type.into();
+            self
         }
 
         /// This material with its curves drawn from the blocks `tie`, `left_rail` and
@@ -904,12 +977,12 @@ pub mod track {
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum RegisterError {
-        /// The material id, block or item id, or a curve model block id, is not a
+        /// The material id, block or item id, track type or a curve model block id is not a
         /// `namespace:path` id, or the material id is longer than a curve keeps
         /// (1024 bytes, `create_engine::track::MATERIAL_MAX`).
         InvalidId { id: String },
-        /// The material id, block or item id is in `create:` or `minecraft:`, which addons
-        /// can't register track materials in.
+        /// The material id, block or item id, or a track type but `create:standard`, is in
+        /// `create:` or `minecraft:`, which addons can't register track materials in.
         ReservedNamespace { id: String },
         /// The material id, block or item is registered already; or the block or its block
         /// entity type already has another Create role (an addon acting as one of Create's
