@@ -21,7 +21,7 @@ and world on both sides after each click. Main `eddf34ed` was played with the sa
 - **The wrench** on 95 kinds of blocks, every side that can be seen (over 1,400 clicks on the server), against Create's rule. Stock links turn, and
   ploughs, harvesters, rollers, ejectors and millstones no longer turn where Create's don't; the saw goes through four ways.
 - **Coupling and wrench in the off hand** on two minecarts carrying a block, with 14 things in the main hand. Bow, egg, goggles
-  and a linked controller keep the click, as they are used in the air.
+  and a linked controller keep the click, as they are used in the air (Create passes on a bow without arrows).
 - **Cart assembler** on bare floor: 8 shown and 8 held; on a rail 7 and 7.
 - **A first cart chosen**, then leaving and joining the server: forgotten.
 - **Worldshapers**: two take turns, one fires every time, a blank one and one without a block say so in red.
@@ -32,7 +32,17 @@ and world on both sides after each click. Main `eddf34ed` was played with the sa
   that pushes, and a value box can be set, as Create's code allows; 16 other slots refuse, and take the item 24 blocks away.
 - **Two clients clicking one cell** leave the slower one's count one short, also in the game without mods.
 
-Not played: a factory gauge and a shop's price tag in spawn protection, Create itself beside it, an addon's attributes in a tooltip, a mod that panics while a wand asks (tested), the deny sound by ear.
+**After review**, in survival, in single player and on a server with a joined client:
+
+- A shop's price tag takes settings only once it has a price. Without one, its owner could set it inside spawn protection when not an operator;
+  now that is refused, and allowed outside. An empty factory gauge is refused inside too. A filled one opens its screen.
+- About 35 things in the main hand before a cart, both hands coupling, a held click, another mod's item (keeps the click): never two actions from one
+  click, and nothing used up for nothing.
+- A deployer riding a contraption sideways lights netherrack, or the air before a wall, as well (single player; main lit nothing).
+- Tooltips with an addon's attributes, 18 items, a name of 1,000 letters, and in German.
+
+Not played: Create itself beside it, a sponge deployer and flint and steel on a server after review, a schematic with wrench-turned blocks, the deny
+sound by ear.
 
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 

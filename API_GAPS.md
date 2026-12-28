@@ -177,7 +177,8 @@ API, and remove it once the API has it and the port uses it.
   Dev `814d486`), the game's own cart interaction still takes a main-hand click, so the off hand's is never sent. The
   server acts for an off-hand wrench or coupling while the main hand is empty or holds an item of the game or of Create
   that does nothing in the air (named by id, so a new one of the game must be added). With another mod's item there, unless
-  it is a block, the off hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
+  it is a block, or one of the game's that finds nothing to do (a bow without arrows, food when full, a brush), the off
+  hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234

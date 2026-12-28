@@ -650,10 +650,14 @@ pub(crate) fn settings_at(
             }
             Some(Some(scroll_option(lv, pos, block)))
         }
-        // `TableClothFilteringBehaviour`: a shop's price tag.
-        b if crate::glue::stock::shop::is_cloth(b) => Some(
-            crate::glue::stock::shop::value_settings(lv, pos, player, pick, short.is_some()),
-        ),
+        // `TableClothFilteringBehaviour`: a shop's price tag, which takes settings with a price only
+        // (`acceptsValueSettings`).
+        b if crate::glue::stock::shop::is_cloth(b) => {
+            use crate::glue::stock::shop;
+            let priced = shop::price_of(lv.dim, pos).is_some();
+            let (pick, short) = (pick.filter(|_| priced), priced && short.is_some());
+            Some(shop::value_settings(lv, pos, player, pick, short))
+        }
         // `FilteringBehaviour`: a short click sets the filter, a pick its amount.
         B::BrassFunnel | B::BrassBeltFunnel | B::SmartChute => Some(
             crate::glue::logistics::amount::value_settings(lv, pos, player, pick, short.is_some()),
