@@ -11,16 +11,16 @@ use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
 use crate::platform::HostBlockStates;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
-    BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound,
-    Registrar, RegistrationContext, Tag,
+    BlockEntityDrawContext, BlockEntityLoadAdditionalEvent, BlockEntityOnLoadEvent,
+    BlockEntityPart, BlockEntityRef, BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockKey,
+    BlockPart, ClientHost, Compound, Registrar, RegistrationContext, Tag,
 };
 use create_engine::Block;
 use create_engine::client::{self, Draw, Model};
 use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
 use create_engine::pos::checked_add;
 use create_engine::world::keeps_state;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 /// The type's id: every Create block the world keeps state for.
@@ -182,41 +182,87 @@ pub(super) fn take_written_now(dim: usize) -> Vec<([i32; 3], u32)> {
 
 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 
-/// A display board and the block entity type Create itself has for it. What Create saved names
-/// it, and the game drops the data of a type it doesn't know.
-static CREATE_BOARD: OnceLock<(BlockEntityTypeKey, BlockKey)> = OnceLock::new();
+/// Create's own block entity types for the blocks that have [`TYPE`] here, with those blocks. What
+/// Create saved (a structure file) names them, and the game drops the data of a type it doesn't know.
+static CREATE_TYPES: OnceLock<Vec<(BlockEntityTypeKey, Vec<BlockKey>)>> = OnceLock::new();
 
 thread_local! {
-    /// Boards that came with Create's own type since the last tick.
-    static CREATE_BOARDS: std::cell::RefCell<Vec<(usize, [i32; 3])>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The block entities that came with one of [`CREATE_TYPES`] since the last tick, by level and
+    /// place, with the data they came with.
+    static CREATES: std::cell::RefCell<BTreeMap<(usize, [i32; 3]), Compound>> = const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
-/// Lets a display board hold a block entity of Create's own type, until [`own_boards`].
+/// Lets Create's blocks hold a block entity of Create's own types, until [`own_types`].
 pub(crate) fn add_blocks(event: &mut crate::platform::BlockEntityTypeAddBlocksEvent<'_>) {
-    if let Some((kind, block)) = CREATE_BOARD.get() {
-        event.modify(*kind, &[*block]);
+    for (kind, blocks) in CREATE_TYPES.get().into_iter().flatten() {
+        event.modify(*kind, blocks);
     }
 }
 
-/// Gives the boards that came with Create's own block entity type the kinetic one, with their
-/// data: clients make a block's own type only.
-fn own_boards(lv: &mut ServerLevel<'_>) {
+fn register_create_types(r: &mut dyn Registrar) {
+    let ours = Block::ENTITY_TYPES
+        .iter()
+        .filter(|(_, blocks)| blocks.iter().any(|&b| keeps_state(b)));
+    let types = ours
+        .map(|(id, blocks)| {
+            let kind = r.block_entity_type(&format!("create:{id}")).build();
+            if let Err(e) = r.block_entity_part(&kind, CreateEntity) {
+                crate::create_log!("[create] the part of create:{id} was refused: {e:?}");
+            }
+            let key = |b: &Block| r.block_key(&format!("create:{}", b.name()));
+            (kind, blocks.iter().map(key).collect())
+        })
+        .collect();
+    let _ = CREATE_TYPES.set(types);
+}
+
+/// A block entity of one of [`CREATE_TYPES`].
+struct CreateEntity;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for CreateEntity {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for CreateEntity {
+    fn block_entity_load_additional(&self, event: &mut BlockEntityLoadAdditionalEvent<'_>) {
+        if let Some((level, pos)) = event.subject.with_view(|v| (v.level(), v.position()))
+            && let Some(dim) = super::world::level_of(level)
+        {
+            CREATES.with_borrow_mut(|c| c.insert((dim, pos), event.tag.clone()));
+        }
+    }
+
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        if let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject)
+            && let Some(dim) = entity.level(&*host).and_then(super::world::level_of)
+            && let Some(pos) = entity.position(&*host)
+        {
+            CREATES.with_borrow_mut(|c| {
+                c.entry((dim, pos)).or_default();
+            });
+        }
+    }
+}
+
+/// Gives the blocks that came with a block entity of Create's own types the kinetic one, with
+/// their data: clients make a block's own type only.
+fn own_types(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mine: Vec<_> =
-        CREATE_BOARDS.with_borrow_mut(|b| b.extract_if(.., |b| b.0 == dim).collect());
-    for (_, pos) in mine {
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
-            continue;
-        };
-        if entity.kind(&*lv.host) != CREATE_BOARD.get().map(|b| b.0) {
+        CREATES.with_borrow_mut(|c| c.extract_if(.., |(at, _), _| *at == dim).collect());
+    for ((_, pos), data) in mine {
+        let kind = (lv.host.block_entity(lv.level, pos)).and_then(|e| e.kind(&*lv.host));
+        if !(CREATE_TYPES.get().into_iter().flatten()).any(|(k, _)| Some(*k) == kind) {
             continue;
         }
-        let Some(data) = entity.data(&*lv.host) else {
+        let Some((block, ..)) = super::blocks::block_at(lv, pos) else {
             continue;
         };
-        if super::entityless::give(lv, pos, Block::DisplayBoard)
+        if super::entityless::give(lv, pos, block)
             && let Some(own) = lv.host.block_entity(lv.level, pos)
         {
+            let data = super::schematics::from_java(block, &data).unwrap_or(data);
+            super::entity_data::merged(lv, pos, block, &data);
             let _ = own.replace_data(&mut *lv.host, data);
         }
     }
@@ -302,9 +348,7 @@ pub(crate) fn register_kinetics(r: &mut dyn Registrar) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    let board = r.block_entity_type("create:flap_display").build();
-    let _ = CREATE_BOARD.set((board, r.block_key("create:display_board")));
-    attach_to_alias(r, &board);
+    register_create_types(r);
     on_kind(r, super::entity_data::attach);
     on_kind(r, |r, kind| {
         if let Err(e) = r.block_entity_part(kind, KineticEntity) {
@@ -526,7 +570,7 @@ impl Subsystem for Kinetics {
     /// turning down, water wheels, split shafts following redstone, chain drives and sequenced
     /// gearshifts. The solve is `Solve`'s, later.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        own_boards(lv);
+        own_types(lv);
         super::addon_parts::discover_forwarders(lv);
         tick_inputs(lv);
     }
@@ -1503,6 +1547,7 @@ fn with_came<R>(
 /// The world closed.
 pub(crate) fn clear() {
     CAME.with_borrow_mut(Vec::clear);
+    CREATES.take();
 }
 
 /// The block entity at `pos` of level `dim` does not hold what it came with any more.
@@ -1861,10 +1906,6 @@ pub(crate) fn entity_came(
     let Some(dim) = level_index(&dimension) else {
         return;
     };
-    let kind = entity.kind(&*host);
-    if kind.is_some() && kind == CREATE_BOARD.get().map(|b| b.0) {
-        CREATE_BOARDS.with_borrow_mut(|b| b.push((dim, pos)));
-    }
     let Some(state) = level.block_state(&*host, pos).and_then(states::id) else {
         return;
     };
@@ -3088,7 +3129,27 @@ mod saved_state_tests {
                 let (mut s, world) =
                     TestServer::with_extra_states(&[], &[(BOARD, 0)], super::register_kinetics);
                 let (at, kinetic) = ([0, 64, 0], super::kind().unwrap());
-                let creates = super::CREATE_BOARD.get().unwrap().0;
+                let ours =
+                    |t: &&(&str, &[super::Block])| t.1.iter().any(|b| super::keeps_state(*b));
+                let mut names = super::Block::ENTITY_TYPES.iter().filter(ours).map(|t| t.0);
+                let owns = [
+                    "bogey",
+                    "clipboard",
+                    "copycat",
+                    "creative_crate",
+                    "item_hatch",
+                    "placard",
+                    "schematic_table",
+                    "schematicannon",
+                    "sliding_door",
+                    "table_cloth",
+                    "toolbox",
+                ];
+                for own in owns {
+                    assert!(names.clone().all(|name| name != own), "{own}");
+                }
+                let board = names.position(|name| name == "flap_display").unwrap();
+                let creates = super::CREATE_TYPES.get().unwrap()[board].0;
                 let data = Compound::from([("XSize".into(), Tag::Int(2))]);
                 s.with_entity(at, BOARD, kinetic, data.clone());
                 s.set_entity_kind(at, creates);
@@ -3096,16 +3157,16 @@ mod saved_state_tests {
                     let kind = |s: &mut TestServer| {
                         let lv = s.level();
                         let entity = lv.host.block_entity(lv.level, at).unwrap();
-                        (entity, entity.kind(&*lv.host))
+                        entity.kind(&*lv.host)
                     };
-                    let (entity, before) = kind(&mut s);
-                    assert_eq!(before, Some(creates));
-                    super::entity_came(&mut *s.level().host, entity);
-                    super::own_boards(&mut s.level());
-                    assert_eq!(kind(&mut s).1, Some(kinetic));
+                    assert_eq!(kind(&mut s), Some(creates));
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::told::tests::load(&s, at, creates, &data);
+                    super::own_types(&mut s.level());
+                    assert_eq!(kind(&mut s), Some(kinetic));
                     assert_eq!(s.entity_data[&at], data);
                     let writes = s.writes.len();
-                    super::own_boards(&mut s.level());
+                    super::own_types(&mut s.level());
                     assert_eq!(s.writes.len(), writes, "once");
                 });
             },

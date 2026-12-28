@@ -588,7 +588,8 @@ fn compile(create: &Path, repo: &Path) {
         writeln!(rs, "        Block::{},", camel(&b.name)).unwrap();
     }
     let names: Vec<String> = all.iter().map(|b| b.name.clone()).collect();
-    let entities = java::block_entity_blocks(&java_root, &names);
+    let types = java::block_entity_types(&java_root, &names);
+    let entities: std::collections::BTreeSet<_> = types.values().flatten().collect();
     rs.push_str(
         "    ];\n\n    /// The blocks with a block entity (`EntityBlock`: the blocks `AllBlockEntityTypes`\n    \
          /// registers one for), sorted.\n",
@@ -603,6 +604,27 @@ fn compile(create: &Path, repo: &Path) {
         writeln!(rs, "        Block::{},", camel(n)).unwrap();
     }
     rs.push_str(
+        "    ];\n\n    /// Create's block entity types (without `create:`), sorted, and the blocks with each.\n",
+    );
+    writeln!(
+        rs,
+        "    pub const ENTITY_TYPES: [(&str, &[Block]); {}] = [",
+        types.len()
+    )
+    .unwrap();
+    for (id, blocks) in &types {
+        let blocks: Vec<_> = (blocks.iter().map(|n| format!("Block::{}", camel(n)))).collect();
+        writeln!(rs, "        ({id:?}, &[{}]),", blocks.join(", ")).unwrap();
+    }
+    let safe = generated.join("data/create/tags/block/safe_nbt.json");
+    let safe = safe_nbt(&fs::read(&safe).unwrap_or_else(|e| panic!("{}: {e}", safe.display())));
+    rs.push_str("    ];\n\n    /// Create's own blocks in its tag `create:safe_nbt`, sorted.\n");
+    writeln!(rs, "    pub const SAFE_NBT: [Block; {}] = [", safe.len()).unwrap();
+    for n in &safe {
+        assert!(names.contains(n), "create:safe_nbt names no block {n}");
+        writeln!(rs, "        Block::{},", camel(n)).unwrap();
+    }
+    rs.push_str(
         "    ];\n\n    /// The block named `name` (without `create:`); a binary search, done once per state\n    \
          /// when a world opens, never in a tick.\n    \
          pub fn from_name(name: &str) -> Option<Block> {\n        \
@@ -612,7 +634,10 @@ fn compile(create: &Path, repo: &Path) {
          pub fn capacity(self) -> f32 {\n        Self::CAPACITY[self as usize]\n    }\n\n    \
          /// Whether Create gives the block a block entity.\n    \
          pub fn has_block_entity(self) -> bool {\n        \
-         Self::WITH_ENTITY.binary_search(&self).is_ok()\n    }\n}\n",
+         Self::WITH_ENTITY.binary_search(&self).is_ok()\n    }\n\n    \
+         /// Whether Create tags the block `create:safe_nbt`.\n    \
+         pub fn has_safe_nbt(self) -> bool {\n        \
+         Self::SAFE_NBT.binary_search(&self).is_ok()\n    }\n}\n",
     );
     let generated = out.join("src/engine/src/generated.rs");
     write(&generated, rs.as_bytes());
@@ -639,6 +664,25 @@ fn compile(create: &Path, repo: &Path) {
             names[..names.len().min(4)].join(", ")
         );
     }
+}
+
+/// The blocks of Create's that its block tag `safe_nbt` lists, sorted, without `create:`. The game's
+/// tags in it have none of them; one of Create's own would have to be looked into.
+fn safe_nbt(json: &[u8]) -> Vec<String> {
+    let tag: Value = serde_json::from_slice(json).unwrap();
+    let mut names: Vec<String> = (tag["values"].as_array().unwrap().iter())
+        .filter_map(|v| {
+            let id = v.as_str().or_else(|| v["id"].as_str()).unwrap();
+            assert!(
+                !id.starts_with("#create:"),
+                "create:safe_nbt has {id} in it"
+            );
+            id.strip_prefix("create:").map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn camel(name: &str) -> String {
@@ -703,6 +747,13 @@ fn food(name: &str) -> Option<(u32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_blocks_of_create_s_safe_nbt_come_sorted_without_the_game_s_tags() {
+        let tag = r##"{"values": ["create:placard", "#minecraft:banners",
+            {"id": "create:clipboard", "required": false}, "create:placard"]}"##;
+        assert_eq!(safe_nbt(tag.as_bytes()), ["clipboard", "placard"]);
+    }
 
     #[test]
     fn packages_take_create_s_shared_name_keys() {

@@ -9,6 +9,70 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Schematics and structure files (#1448, #1377, #1478, #1455, #1376), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance (scenes built with commands), single player and a dedicated server with a joined client, main `71e59d9c`
+beside this branch with the same scripts. The files called Java's here were **made from Java Create's save code, not saved by a real Java
+Create**.
+
+**A cannon's bill after a kill (#1448).** Nine cannons print a farm (63 blocks each) and pay from stores that something else fills too. Killed twice
+a round at random moments, half of them with a save going on, then printed to the end; items and blocks counted. 12 kills each. Lost is
+paid but not built, free is built but not paid; what main never printed counts as neither:
+
+| Store | Main, single player | This branch, single player | Main, server | This branch, server |
+| --- | --- | --- | --- | --- |
+| A chest nobody else uses | right | right | right | right |
+| A chest a player fills by hand | 3 of 6 rounds off: 11 lost, 8 free | right | 3 of 6 rounds off: 2 lost, 2 free | right |
+| A vault over a chunk border | right | right | right | right |
+| A chest shared by two cannons | 5 of 6 rounds off: 21 lost, 28 free | right | 3 of 6 rounds off: 9 lost, 11 free | right |
+| A chest under a hopper | 5 of 6 rounds off: 15 lost, 22 free | right | 3 of 6 rounds off: 0 lost, 4 free | right |
+| A chest behind a belt and a funnel | 4 of 6 rounds off: 24 lost, 18 free | right | 3 of 6 rounds off: 4 lost, 1 free | right |
+| A chest a hopper fills only as fast as the cannon uses it | 4 of 6 rounds off: 3 lost, 15 free | 2 of 6 rounds off: 0 lost, 8 free | 2 of 6 rounds off: 0 lost, 2 free | right |
+| A double chest over a chunk border | right | right | right | right |
+| Blocks missing at the end | 80 | 0 | 2 | 0 |
+
+- The log of torn saves noted what the store held after each shot, so whatever came in since was lost or doubled. It notes what the cannon took now,
+  and a store on disk from before the shot gives up that much.
+- **Left:** what is put into a chest after the game last wrote it, by a hopper or a player, isn't there to be charged when the cannon used it before the
+  kill (8 items free in 12 kills in single player; one track free with a second player filling the chest by hand on the server).
+- **After review:** the bill is collected as the world opens, before the game can unload the store's chunk again. Until then 2 of 7 stores weren't
+  charged in single player (31 blocks built, nothing taken). Now 9 of 9 are right in single player, near and far, and on a server killed twice in a
+  row; an addon's track with a curve beside a 3x3x9 vault over a chunk border too. A store that another mod answers for is still charged at the end
+  of that tick, and missed if its chunk is unloaded within it. A file with all 643 of Create's blocks was placed on a server: nothing missing beside
+  main.
+- The log has a new list (`taken`) in its columns. 0.2.12 opens such a world and ignores it: only after a kill followed by a downgrade, what the cannon
+  placed since the last save isn't charged. Logs of 0.2.12 are read as before.
+
+**Structure files of Java Create (#1377).** Placed by `/place template` and by a structure block:
+
+| In the file | Main | This branch |
+| --- | --- | --- |
+| Tracks with a curve (`create:track`) | no block entity, no curve | the curve is there, also after a kill; a train ran over it to its station |
+| Motor speed, analog lever, arm's targets, display link, bracket, pipe filter, copycat, creative crate, placard | lost | kept |
+| What a vault, depot or tank holds | lost | lost |
+| The curve in a structure placed turned or mirrored | none | none, as in Create, which doesn't turn it (`TrackBlockEntity.validateConnections`) |
+
+The game drops the data of a block entity type it doesn't know, and Java's names weren't known. `/place template` with the port's own files is as before.
+Tracks saved by a structure block in game and loaded by others: the curve is there straight, also after a kill, and not where turned or mirrored.
+
+**Java schematics from a cannon (#1478, #1376):**
+
+- A display link's throughput comes along with its rate, and goes on measuring from it over a running tunnel; also with the earliest time a file can hold.
+- An arm printed before its funnel and crafter fills both. It aims at a target as that block faces now (`ArmInteractionPoint.updateCachedState`).
+- Two tracks sharing a curve, printed over standing ones, the first broken off before the second lands, tick by tick: on main the curve came back for
+  nothing in 2 of 4 tries, here in none of 4; left alone it is laid once and paid once, is there after a kill, and gives its 13 tracks back once.
+- Tested only: a throughput with any time and amount, a blaze burner made with a full inventory while another mod cancels the throw (falls at the player's
+  feet, on main too), exact stacks for an addon's track (right since #1454).
+
+**An ordinary print** (belt, tracks with a curve, a tank, a vault, chest, barrel, stairs, shafts, an armour stand and an item frame with a clock): straight
+through, closed and opened on the way, and killed right after a save. Same 229 blocks, same entities and same bill on main and here, in both modes.
+
+`create:safe_nbt` (#1455) comes from Create's own tag: the same 25 blocks as before.
+
+With its fix taken out each new test fails, but for the ones of the blaze burner and the exact stacks, which were right on main. That a block with a
+Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon killed while an addon's track is printed, a second
+player filling the chest.
+
 ## Addon API: a train signal's state (branch `feat/api-signal-state`), in game on Dev `814d486`
 
 What a train signal shows, for an addon's semaphore (`SignalBlockEntity.getState`). Played on main `da333cf8` with a throwaway addon (not

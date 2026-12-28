@@ -256,6 +256,19 @@ fn display(data: &Nbt) -> Option<Nbt> {
     };
     let id = all.remove("Id").filter(|id| id.text().is_some());
     all.extend(id.map(|id| ("Source".to_owned(), id)));
+    // `ItemThroughputDisplaySource`'s own, which the port keeps together.
+    let rate = [
+        "LastReceived",
+        "LastReceivedAmount",
+        "PrevRates",
+        "Index",
+        "Rate",
+        "Inactive",
+    ];
+    let rate: BTreeMap<_, _> = rate.iter().filter_map(|k| all.remove_entry(*k)).collect();
+    if !rate.is_empty() {
+        all.insert("Throughput".into(), Nbt::Compound(rate));
+    }
     all.insert("TargetOffset".into(), Nbt::IntArray(target.to_vec()));
     let line = data.get("TargetLine").and_then(Nbt::int).unwrap_or(0);
     all.insert("TargetLine".into(), Nbt::Int(line));
@@ -776,6 +789,36 @@ mod tests {
                 ("Source", text("create:time_of_day")),
                 ("Label", text("Now")),
                 ("Cycle", Nbt::Int(1)),
+            ]))
+        );
+        let rate = [
+            ("LastReceived", Nbt::Long(i64::MIN)),
+            ("LastReceivedAmount", Nbt::Int(4)),
+            (
+                "PrevRates",
+                Nbt::List(vec![Nbt::Float(0.2f32.to_bits()); 10]),
+            ),
+            ("Index", Nbt::Int(3)),
+            ("Rate", Nbt::Float(0.2f32.to_bits())),
+            ("Inactive", Nbt::Byte(1)),
+        ];
+        let source = ("Id", text("create:item_throughput"));
+        let source = rate
+            .iter()
+            .cloned()
+            .chain([source, ("Interval", Nbt::Int(1))]);
+        let link = vec![
+            ("TargetOffset", ints(&[0, 3, 1])),
+            ("Source", Nbt::compound(source)),
+        ];
+        assert_eq!(
+            adopted(Block::DisplayLink, "DisplayLink", link),
+            Some(Nbt::compound([
+                ("TargetOffset", ints(&[0, 3, 1])),
+                ("TargetLine", Nbt::Int(0)),
+                ("Source", text("create:item_throughput")),
+                ("Interval", Nbt::Int(1)),
+                ("Throughput", Nbt::compound(rate)),
             ]))
         );
         let at = |x| Nbt::compound([("X", Nbt::Int(x)), ("Y", Nbt::Int(0)), ("Z", Nbt::Int(1))]);
