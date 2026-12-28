@@ -362,6 +362,15 @@ pub(crate) fn bound(level: LevelRef, pos: [i32; 3]) -> Option<bool> {
     try_with_world(|w| w.railway.point_bound(Place { dim, pos }))
 }
 
+/// `create::api::trains::points::train_over`: the train's key.
+pub(crate) fn train_over(level: LevelRef, pos: [i32; 3]) -> Option<u128> {
+    if !super::railway_loaded() {
+        return None;
+    }
+    let dim = level_dim(level)?;
+    try_with_world(|w| w.railway.train_over(Place { dim, pos })).flatten()
+}
+
 /// Create's part on a registered edge point's block entity type.
 struct PointEntity;
 
@@ -979,6 +988,49 @@ mod tests {
                     set(&mut s, a, STONE, None);
                     ready();
                     assert_eq!(bound(level, b), Some(true));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_train_over_a_point_is_named_and_known_at_once_after_a_restart() {
+        isolated_assembly(
+            "glue::trains::points::tests::the_train_over_a_point_is_named_and_known_at_once_after_a_restart",
+            || {
+                use super::super::railway_data;
+                use crate::api::trains::{points::train_over, trains};
+                let (mut s, world) = TestServer::with_extra_states(&[], &STATES, |r| {
+                    setup(r);
+                    railway_data::register(r);
+                });
+                with_test_world(world, || {
+                    let level = s.fake.level.level();
+                    // Under the train, and far from it.
+                    let (under, away) = ([-20, 64, 1], [20, 64, 1]);
+                    assert_eq!(train_over(level, under), None, "not read yet");
+                    assert!(railway_data::open(&mut s.level()));
+                    line();
+                    for p in [under, away] {
+                        set(&mut s, p, ANCHOR_LOW, Some(Compound::new()));
+                    }
+                    super::super::railway::tick_trains(&mut s.level());
+                    let key = trains().map(|t| t[0].key);
+                    assert!(key.is_some());
+                    assert_eq!(train_over(level, under), key);
+                    assert_eq!(train_over(level, away), None);
+                    assert_eq!(train_over(level, [-20, 64, 0]), None, "the track itself");
+                    railway_data::mark_unsaved();
+                    assert!(railway_data::flush(&mut s.level()));
+                    with_world(|w| w.railway = Railway::default());
+                    railway_data::forget();
+                    assert_eq!(train_over(level, under), None, "not read yet");
+                    assert!(railway_data::open(&mut s.level()));
+                    // Before the railway's first tick, and through it.
+                    assert_eq!(train_over(level, under), key);
+                    super::super::railway::tick_trains(&mut s.level());
+                    assert_eq!(train_over(level, under), key);
+                    assert_eq!(train_over(level, away), None);
                 });
             },
         );
