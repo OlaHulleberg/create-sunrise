@@ -1,8 +1,8 @@
 //! What Create's blocks drop besides their loot table (`create_engine::drops`), given to every way
 //! of breaking them: the game's breaks and the mod's own ([`block_drops`]), explosions
 //! ([`loot_drops`]) and what takes a block's drops without breaking it, as the wrench does
-//! ([`of_block`]). The tables of Create's own belt, cart assembler and clipboard have their part of
-//! it themselves ([`loot_table_load`]), so `/loot … mine`, which tells no hook, gives it too.
+//! ([`of_block`]). The tables of Create's own belt, cart assembler, clipboard and table cloths have
+//! their part of it themselves ([`loot_table_load`]), so `/loot … mine`, which tells no hook, gives it too.
 
 use super::server::ServerLevel;
 use super::{decor, logistics, states, stock, world};
@@ -78,14 +78,31 @@ impl Keeps {
 }
 
 const CLIPBOARD_PAGES: &str = "create:placed_clipboard";
+const SHOP_CLOTH: &str = "create:placed_shop_cloth";
 
 /// What `getDrops` of Create's own blocks adds to their loot: the shaft's and the rail's own
-/// tables, and the clipboard with its pages.
+/// tables, the clipboard with its pages, and a shop's settings on its table cloth.
 pub(crate) fn loot_table_load(event: &mut LootTableLoadEvent<'_>) {
     add_pools(event.id, event.table);
 }
 
 pub(in crate::glue) fn add_pools(id: &str, table: &mut Value) {
+    if let Some(name) = id.strip_prefix("create:blocks/")
+        && Block::from_name(name).is_some_and(stock::shop::is_cloth)
+    {
+        let cloth = format!("create:{name}");
+        let pools = table["pools"].as_array_mut().into_iter().flatten();
+        let entries = pools.flat_map(|p| p["entries"].as_array_mut().into_iter().flatten());
+        for entry in entries.filter(|e| e["name"] == cloth.as_str()) {
+            let shop = json!({ "type": SHOP_CLOTH });
+            match &mut entry["modifier"] {
+                Value::Array(all) => all.push(shop),
+                Value::Null => entry["modifier"] = json!([shop]),
+                one => *one = json!([one.take(), shop]),
+            }
+        }
+        return;
+    }
     let nested = |table: String, block: &str, property: &str, value: &str| {
         json!({
             "rolls": 1.0,
@@ -159,6 +176,40 @@ impl ModLootFunction for ClipboardPages {
                 .map(|(id, value)| (id.to_string_lossy(), Some(value.clone()))),
         );
         stack.replace(whole).map_err(|e| format!("{e:?}"))
+    }
+}
+
+/// `TableClothBlock.getDrops`, of the saved block entity.
+struct ShopCloth;
+
+impl ModLootFunctionCodec for ShopCloth {
+    fn decode(&self, _: &Value) -> Result<Arc<dyn ModLootFunction>, String> {
+        Ok(Arc::new(ShopCloth))
+    }
+}
+
+impl ModLootFunction for ShopCloth {
+    fn apply(
+        &self,
+        stack: &mut LootStackEditor<'_>,
+        context: &mut dyn LootTypeContext,
+    ) -> Result<(), String> {
+        let Some(Tag::Compound(entity)) = context.params().block_entity() else {
+            return Ok(());
+        };
+        let Some(mut cloth) = stack.view().item().map(ItemStack::of) else {
+            return Ok(());
+        };
+        if !stock::shop::program_as_saved(&mut cloth, entity) {
+            return Ok(());
+        }
+        let shop = cloth.components().into_iter().flat_map(|c| c.as_nbt());
+        for (id, value) in shop {
+            stack
+                .push_component(&id.to_string_lossy(), value.clone())
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -345,6 +396,8 @@ impl BlockPart for Exploded {
 pub(crate) fn register(r: &mut dyn Registrar) {
     let id = Identifier::parse(CLIPBOARD_PAGES).expect("a valid id");
     r.register_loot_function_type(&id, ClipboardPages);
+    let id = Identifier::parse(SHOP_CLOTH).expect("a valid id");
+    r.register_loot_function_type(&id, ShopCloth);
     states::block_part(r, Block::Belt, Exploded);
 }
 
@@ -470,6 +523,14 @@ mod tests {
         let entry = &clipboard["pools"][1]["entries"][0];
         assert_eq!(entry["name"], "create:clipboard");
         assert_eq!(entry["modifier"][0]["type"], CLIPBOARD_PAGES);
+        let mut cloth = json!({ "pools": [{ "entries": [
+            { "type": "minecraft:item", "name": ITEMS[0] },
+            { "type": "minecraft:item", "name": "minecraft:stick" },
+        ] }] });
+        add_pools("create:blocks/red_table_cloth", &mut cloth);
+        let entries = &cloth["pools"][0]["entries"];
+        assert_eq!(entries[0]["modifier"], json!([{ "type": SHOP_CLOTH }]));
+        assert_eq!(entries[1].get("modifier"), None);
         let other = table("mymod:blocks/copper_belt");
         assert_eq!(other["pools"].as_array().unwrap().len(), 1);
     }

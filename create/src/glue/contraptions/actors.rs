@@ -2568,6 +2568,10 @@ fn restore_engine_data(
                 drops.extend(s.carry_drops(lv, engine).into_iter().map(|i| (p, i)));
                 s.carry_lost(engine);
             }
+            if b == Block::Clipboard {
+                let clipboard = crate::glue::decor::unlanded_clipboard(lv, p, engine, data.staged);
+                drops.extend(clipboard.map(|i| (p, i)));
+            }
         }
     }
     drops
@@ -2609,7 +2613,8 @@ fn stage_held(
 ) {
     use create_engine::tank;
     let (dim, now) = (lv.dim, lv.game_time());
-    // Only what staging reads is copied out: each offset, the deployer of a free cell, the tank.
+    // Only what staging reads is copied out: each offset, the deployer or the clipboard of a free
+    // cell, the tank.
     let Some(list) = HELD.with_borrow_mut(|m| {
         let list = m.get_mut(&home(dim, key))?;
         Some(
@@ -2617,16 +2622,23 @@ fn stage_held(
                 .map(|(o, data)| {
                     data.staged = free(place(*o));
                     let deployer = data.deployer.clone().filter(|_| data.staged);
-                    (*o, deployer, data.tank)
+                    let clipboard = data.block == Some(Block::Clipboard) && data.staged;
+                    let clipboard = data.engine.clone().filter(|_| clipboard);
+                    (*o, deployer, clipboard, data.tank)
                 })
                 .collect::<Vec<_>>(),
         )
     }) else {
         return;
     };
+    for (o, _, clipboard, _) in &list {
+        if let Some(engine) = clipboard {
+            crate::glue::decor::stage_clipboard(lv, place(*o), engine);
+        }
+    }
     with_world(|w| {
         let d = &mut w.dims[dim];
-        for (o, deployer, tank) in list {
+        for (o, deployer, _, tank) in list {
             let at = place(o);
             if let Some(mut dp) = deployer {
                 dp.breaking = None;
