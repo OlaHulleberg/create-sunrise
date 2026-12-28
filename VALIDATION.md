@@ -283,6 +283,12 @@ deployer put another block on the peg. It never uses a block's item on that same
 
 Not played: a mod that refuses the block, spawn protection, and two helpers for one item.
 
+**After review** (branch `fix/placement-taken`): where a helper points at a place that is taken, the ghost shows and the block goes on the face
+clicked, but the player who clicked heard no sound; now they do. Played in survival, single player and a server with a joined client: that, a
+mod that refuses the block (it then lands on the face clicked, as with Create's shaft), two helpers for one item, a line of 12, both
+hands, quick clicks and creative; on the server also spawn protection and 150 ms delay. Create's own helpers were clicked beside main in both hands: the
+same blocks, cost and sounds. Not played: Create's own helpers in creative, scaffolding, two clients at once.
+
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 
 A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway

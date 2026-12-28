@@ -157,11 +157,13 @@ pub fn register_placement_helper(
 /// The block is placed as by the player, so other mods may refuse it; its sound plays and one
 /// item is used up outside creative.
 ///
-/// `Some(Success)` once it is placed, and `Some(Fail)` when it was refused, so that the click puts
-/// it nowhere else. `None` when the click isn't the helper's and goes on: no helper is registered
-/// as `id` (or it panicked), the hand is empty, the player sneaks or may not build, the helper
-/// doesn't take the item or the block, finds no place, or finds one that is taken or outside the
-/// world border.
+/// `Some(Success)` once it is placed, and `Some(Fail)` when it was refused. As in Java the game
+/// goes on to the item's own use after a `Fail`, which may put the block on the face clicked:
+/// answer `Success` in its place to keep the click.
+///
+/// `None` when the click isn't the helper's and goes on: no helper is registered as `id` (or it
+/// panicked), the hand is empty, the player sneaks or may not build, the helper doesn't take the
+/// item or the block, finds no place, or finds one that is taken or outside the world border.
 pub fn use_helper(
     host: &mut dyn ServerHost,
     id: &str,

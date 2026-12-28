@@ -138,7 +138,8 @@ mod tests {
     use crate::glue::world::with_test_world;
     use crate::platform::prelude::*;
     use crate::platform::{
-        Hand, Hooks, LevelDimension, LogicalSide, ModEntry, Registrar, RegistrationContext,
+        BlockFace, ClipHit, GameMode, Hand, Hooks, LevelDimension, LogicalSide, ModEntry,
+        Registrar, RegistrationContext,
     };
     use create_engine::kinetics::Dir;
 
@@ -196,9 +197,20 @@ mod tests {
 
     fn ghost(s: &mut TestServer, item: &str) -> Option<([i32; 3], String)> {
         let stack = s.stack(item, 1);
+        s.act(PLAYER, Some(&stack));
         let player = crate::glue::player_of(&*s, PLAYER).unwrap();
-        let hit = BlockHit::new(FACE.2, FACE.1.offset(), false);
-        placement::target_for_tests(&s.level(), player, POS, hit, &stack)
+        s.picked = Some(ClipHit {
+            miss: false,
+            block: POS,
+            face: BlockFace::North,
+            location: FACE.2,
+            inside: false,
+            world_border: false,
+        });
+        let (at, ghost, told) = placement::target_for_tests(s, player)?;
+        let free = s.level().free(at);
+        assert_eq!(told, if free { item } else { "" }, "who has the click");
+        Some((at, ghost))
     }
 
     fn at(s: &TestServer, pos: [i32; 3]) -> Option<String> {
@@ -247,6 +259,11 @@ mod tests {
                 assert!(use_helper(s, "mymod:rod", &asked).is_some());
                 clear(s, ABOVE);
 
+                s.set_game_mode(PLAYER, GameMode::Adventure);
+                assert_eq!(ghost(s, "mymod:rod"), None);
+                assert_eq!(use_helper(s, "mymod:rod", &asked), None);
+                s.set_game_mode(PLAYER, GameMode::Survival);
+
                 place(s, POS, "minecraft:stone");
                 assert_eq!(ghost(s, "mymod:rod"), None);
                 assert_eq!(click(s, "mymod:rod"), InteractionResult::Pass);
@@ -271,6 +288,9 @@ mod tests {
                 assert_eq!(ghost(s, "mymod:rod"), Some((ABOVE, ROD.to_owned())));
                 assert_eq!(click(s, "mymod:rod"), InteractionResult::Success);
                 assert_eq!(at(s, ABOVE).as_deref(), Some(ROD));
+                // The ghost stays where the place is taken, and the click is the game's.
+                assert_eq!(ghost(s, "mymod:rod"), Some((ABOVE, ROD.to_owned())));
+                assert_eq!(click(s, "mymod:rod"), InteractionResult::Pass);
             },
         );
     }
