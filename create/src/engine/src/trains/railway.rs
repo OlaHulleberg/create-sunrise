@@ -5,7 +5,7 @@ use super::assembly::AssemblyLength;
 use super::collision::Crash;
 use super::motion::Event;
 use super::navigation::Nav;
-use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
+use super::observers::ObserverBlock;
 use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
 use super::train::{Paces, Run, TrainOnTrack};
@@ -103,6 +103,9 @@ pub struct Railway {
     /// the save keeps them), with the cost each charges; their picks are in `targets`. Each binds
     /// as a track observer when the graph is built.
     pub points: HashMap<Place, EdgePoint>,
+    /// The addon edge points a train stands over, or did until 3 ticks ago, as track observers
+    /// know theirs (`TrackObserver.currentTrain`).
+    pub(super) passed: HashMap<Place, super::points::Passed>,
     pub(super) observers_active: bool,
     pub(super) dirty: bool,
     pub(super) signals_dirty: bool,
@@ -191,6 +194,7 @@ impl Railway {
         }
         let observer = self.observers.remove(&pos).is_some();
         let point = self.points.remove(&pos).is_some();
+        self.passed.remove(&pos);
         self.net.set_point_penalty(pos, None);
         self.assembling.remove(&pos);
         self.prev_train_names.remove(&pos);
@@ -243,6 +247,15 @@ impl Railway {
     /// Whether the schedule kept here for the station at `pos` is still to go into its slot.
     pub fn schedule_waits(&self, pos: Place) -> bool {
         self.auto_schedules.contains_key(&pos) && !self.moved_schedules.contains_key(&pos)
+    }
+
+    /// A train just assembled: what it stands over is looked at (`StationBlockEntity.assemble`'s
+    /// `collectInitiallyOccupiedSignalBlocks`), so that a track observer or an addon edge point
+    /// under it knows it before it first moves.
+    pub fn add_train(&mut self, train: TrainOnTrack) {
+        let id = train.id;
+        self.trains.push(train);
+        self.occupy_observers(|t| t.id == id);
     }
 
     /// `Train.invalid`: train `id` goes. The next tick runs even with no train left, so that the
@@ -587,24 +600,10 @@ impl Railway {
         self.signals_dirty = false;
         // Observers: `tickPoints(true)`, then each train keeps those it stands over alive
         // (`tickOccupiedObservers` in `earlyTick`, before it moves).
-        if !self.observers.is_empty() {
+        let watched = !self.observers.is_empty() || !self.points.is_empty();
+        if watched {
             self.tick_observers();
-            let trains = &self.trains;
-            self.occupied.retain(|id, _| {
-                trains
-                    .iter()
-                    .any(|t| t.id == *id && t.train.bound && !t.train.crashed)
-            });
-            for (id, over) in &self.occupied {
-                for p in over {
-                    if let Some(o) = self.observers.get_mut(p)
-                        && !o.filtered
-                    {
-                        o.activated = OBSERVER_KEEP_ALIVE;
-                        o.train = Some(*id);
-                    }
-                }
-            }
+            self.keep_observers_alive();
         }
         for t in &mut self.trains {
             t.train.paces = self.paces;
@@ -744,7 +743,7 @@ impl Railway {
         }
         self.queue_turns(&turns);
         self.collide();
-        if !self.observers.is_empty() {
+        if watched {
             // The listeners as each moving train ran, then `tickPoints(false)`; the blocks
             // whose light changed are told (`TrackObserverBlockEntity.tick`).
             let moved: Vec<u32> = events.iter().map(|e| e.id).collect();

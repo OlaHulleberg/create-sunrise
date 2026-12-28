@@ -487,6 +487,19 @@ pub mod points {
     pub fn bound(level: LevelRef, pos: [i32; 3]) -> Option<bool> {
         crate::glue::trains::points::bound(level, pos)
     }
+
+    /// The train over the edge point at `pos` of `level` (`TrackObserver.getCurrentTrain`), as a
+    /// track observer knows it: from when its first wheels reach the point until 3 ticks after its
+    /// last left it, whichever way it runs and wherever it stops. A train taken apart there is
+    /// known for those 3 ticks too, though [`trains`](super::trains) no longer lists it.
+    ///
+    /// Server thread only. `None` without a train, for a block that is no bound point ([`bound`]),
+    /// on a client, and while the railway can't be read or Create is in the middle of a change, as
+    /// in some of its callbacks. Nothing tells of a change: ask it each tick, as `TrackObserverBlockEntity.tick` does, to give a redstone signal while a train
+    /// passes.
+    pub fn train_over(level: LevelRef, pos: [i32; 3]) -> Option<super::TrainKey> {
+        crate::glue::trains::points::train_over(level, pos).map(super::TrainKey)
+    }
 }
 
 /// What Create's train signals show (`SignalBlockEntity.getState`), for a block that follows one,

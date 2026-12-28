@@ -1,5 +1,6 @@
 //! Track observers (`TrackObserver`, `TrackObserverBlockEntity`).
 
+use super::points::Passed;
 use super::railway::Railway;
 use super::train::TrainOnTrack;
 use crate::network::Place;
@@ -71,15 +72,47 @@ impl Railway {
             if !t.train.bound || !which(t) {
                 continue;
             }
-            // Create's own observers: an addon's edge point lights nothing.
+            // Create's own observers, and addon edge points (`Railway::passed`).
             let over: Vec<Place> = self
                 .net
                 .observers
                 .iter()
-                .filter(|o| self.observers.contains_key(&o.owner))
+                .filter(|o| {
+                    self.observers.contains_key(&o.owner) || self.points.contains_key(&o.owner)
+                })
                 .filter(|o| self.net.covers(&t.train.points, o.at))
                 .map(|o| o.owner)
                 .collect();
+            self.occupied.insert(t.id, over);
+        }
+    }
+
+    /// `tickOccupiedObservers`: each train keeps the observers and addon edge points it stands
+    /// over alive, but for one off the track or crashed (`graph` null).
+    pub(super) fn keep_observers_alive(&mut self) {
+        let mut occupied = std::mem::take(&mut self.occupied);
+        // In the trains' order: of two over one point the later is always the one it knows.
+        for t in &self.trains {
+            if !t.train.bound || t.train.crashed {
+                continue;
+            }
+            let Some(over) = occupied.remove(&t.id) else {
+                continue;
+            };
+            for p in &over {
+                if let Some(o) = self.observers.get_mut(p) {
+                    if !o.filtered {
+                        o.activated = OBSERVER_KEEP_ALIVE;
+                        o.train = Some(t.id);
+                    }
+                } else if self.points.contains_key(p) {
+                    let passed = Passed {
+                        activated: OBSERVER_KEEP_ALIVE,
+                        key: t.key,
+                    };
+                    self.passed.insert(*p, passed);
+                }
+            }
             self.occupied.insert(t.id, over);
         }
     }
@@ -91,7 +124,11 @@ impl Railway {
             o.tick();
             active |= o.activated > 0;
         }
-        active
+        self.passed.retain(|_, p| {
+            p.activated -= 1;
+            p.activated > 0
+        });
+        active || !self.passed.is_empty()
     }
 }
 
@@ -146,6 +183,37 @@ mod tests {
         r.trains.clear();
         r.tick(&mut events);
         assert!(r.idle(std::iter::once((0, &Curves::default()))));
+    }
+
+    #[test]
+    fn a_train_just_assembled_is_known_before_it_moves() {
+        let mut r = straight(100);
+        let (observer, point) = (at([20, 64, 1]), at([20, 64, -1]));
+        r.add_observer(observer, false);
+        let cost = crate::network::PointPenalty {
+            penalty: 0,
+            directional: false,
+        };
+        let elsewhere = at([19, 64, -1]);
+        r.set_point(elsewhere, "mymod:anchor", None, cost);
+        r.set_point(point, "mymod:anchor", None, cost);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let i = assemble(&mut r, &[[22, 64, 0], [18, 64, 0]], [1.0, 0.0, 0.0]);
+        let train = r.trains.remove(i);
+        let key = train.key;
+        r.add_train(train);
+        for _ in 0..5 {
+            r.tick(&mut Vec::new());
+            assert!(r.observers[&observer].lit);
+            assert_eq!(r.train_over(elsewhere), Some(key));
+        }
+        // Of two there, always the one that came later.
+        let mut other = r.trains[0].clone();
+        (other.id, other.key) = (r.next_id(), r.next_key(1));
+        let second = other.key;
+        r.add_train(other);
+        r.tick(&mut Vec::new());
+        assert_eq!(r.train_over(elsewhere), Some(second));
     }
 
     #[test]
