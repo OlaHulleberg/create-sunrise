@@ -716,11 +716,25 @@ pub mod client {
     /// `draw.still()`, turns about `axis` through the block's centre at `rpm`, starting from the
     /// exact angle `phase` in degrees (rather than computing [`rotation_offset`], e.g.
     /// `rotation_offset(pos, axis, cog) + 180.0` for a powered shaft, or an explicit resting
-    /// angle). Non-finite `rpm` and `phase` count as `0.0`.
+    /// angle). Non-finite `rpm` and `phase` count as `0.0`. On a moving structure it stands still at
+    /// `phase`, as Create's own parts do; `draw.spin` itself turns about the wrong place there.
+    /// Draw what doesn't turn first: after `draw.still()` it wouldn't ride along.
     pub fn spin_phase(draw: &mut dyn BlockEntityDrawContext, axis: Axis, rpm: f32, phase: f32) {
         let rpm = if rpm.is_finite() { rpm } else { 0.0 };
         let phase = if phase.is_finite() { phase } else { 0.0 };
-        draw.spin(axis_vector(engine_axis(axis)), [0.5; 3], rpm * 0.3, phase);
+        let axis = axis_vector(engine_axis(axis));
+        if !crate::glue::contraptions::draw::carried_spin(draw, axis, phase) {
+            draw.spin(axis, [0.5; 3], rpm * 0.3, phase);
+        }
+    }
+
+    /// `draw.keep()` for a block that may ride: a moving structure keeps what its blocks draw itself,
+    /// or draws it anew each frame, and a `draw.keep()` from one of them would stop all of it where
+    /// it is.
+    pub fn keep(draw: &mut dyn BlockEntityDrawContext) {
+        if !crate::glue::contraptions::draw::carries() {
+            draw.keep();
+        }
     }
 
     /// `KineticBlockEntityRenderer.kineticRotationTransform`'s colour, as ARGB: for a few ticks

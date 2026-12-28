@@ -26,7 +26,7 @@ use create_engine::collider::Pose;
 use create_engine::contact::ticks_turned;
 use create_engine::elevator::{ColumnKey, Elevator};
 use create_engine::kinetics::{Axis, Dir};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -1481,10 +1481,10 @@ pub(crate) fn draw_blocks(
             }
         } else if b.create.is_none() {
             if let Some(entity) = entity {
-                draw_block_entity(draw, b.state, entity);
+                carry(draw, b.state, entity);
             }
         } else if let Some(entity) = own_entity(host, b) {
-            draw_block_entity(draw, b.state, &entity);
+            carry(draw, b.state, &entity);
         }
         if let Some((renderer, name)) = &b.render {
             draw_addon(host, draw, actors, b, renderer.render, name);
@@ -1643,6 +1643,101 @@ fn draw_burner(
     let heat = info.heat.unwrap_or(create_engine::fan::Heat::None);
     burner_draw::draw_moving(draw, heat, angle, goggles, conductor, hash);
     true
+}
+
+/// A structure's own turn, as given to `spin` about the middle of its anchor.
+#[derive(Clone, Copy)]
+struct Turning {
+    axis: [f32; 3],
+    rate: f32,
+    phase: f32,
+}
+
+/// A block entity another mod is drawing on a structure: the structure's turn, and whether a part
+/// of it is turned ([`carried_spin`]) and the pose it had is to come back.
+#[derive(Clone, Copy)]
+struct Carried {
+    under: Option<Turning>,
+    turned: bool,
+}
+
+thread_local! {
+    static TURNING: Cell<Option<Turning>> = const { Cell::new(None) };
+    static CARRIED: Cell<Option<Carried>> = const { Cell::new(None) };
+}
+
+impl Turning {
+    /// What is drawn next turns so, until [`Turning::end`].
+    fn start(self, draw: &mut dyn BlockEntityDrawContext) {
+        TURNING.set(Some(self));
+        self.spin(draw);
+    }
+
+    fn spin(self, draw: &mut dyn BlockEntityDrawContext) {
+        draw.spin(self.axis, [0.5; 3], self.rate, self.phase);
+    }
+
+    fn end(draw: &mut dyn BlockEntityDrawContext) {
+        TURNING.set(None);
+        draw.still();
+    }
+}
+
+impl Carried {
+    /// Back to the structure's turn and the pose the block is drawn at.
+    fn settle(&mut self, draw: &mut dyn BlockEntityDrawContext) {
+        if std::mem::take(&mut self.turned) {
+            draw.pop();
+        }
+        match self.under {
+            Some(turning) => turning.spin(draw),
+            None => draw.still(),
+        }
+    }
+}
+
+/// Whether a structure is having another mod's block entity drawn.
+pub(crate) fn carries() -> bool {
+    CARRIED.get().is_some()
+}
+
+/// What the block entity being drawn draws next is turned to `phase` about `axis` through its
+/// block's middle and stands still in its block, as [`Unkept`] has it for Create's own: whether a
+/// structure carries it.
+pub(crate) fn carried_spin(
+    draw: &mut dyn BlockEntityDrawContext,
+    axis: [f32; 3],
+    phase: f32,
+) -> bool {
+    let Some(mut carried) = CARRIED.get() else {
+        return false;
+    };
+    carried.settle(draw);
+    draw.push();
+    draw.rotate_about(axis, phase, [0.5; 3]);
+    carried.turned = true;
+    CARRIED.set(Some(carried));
+    true
+}
+
+/// [`draw_block_entity`] on a structure. The game lends the other mod's renderer this very draw,
+/// whose `spin` and `still` end the structure's own turn: it goes on after.
+fn carry(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compound) {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            CARRIED.set(None);
+        }
+    }
+    let _done = Done;
+    CARRIED.set(Some(Carried {
+        under: TURNING.get(),
+        turned: false,
+    }));
+    draw_block_entity(draw, state, nbt);
+    if let Some(mut carried) = CARRIED.get() {
+        carried.settle(draw);
+    }
 }
 
 /// A carried block entity that is not Create's, drawn by the game's own renderer for its type
@@ -2607,11 +2702,16 @@ fn submit(
                     // A steady turn is kept and spun by the game, which lights it where it turns.
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
                     shown.spun = vec![phase];
-                    draw.spin(*axis, [0.5; 3], rate, phase as f32);
+                    let turning = Turning {
+                        axis: *axis,
+                        rate,
+                        phase: phase as f32,
+                    };
+                    turning.start(draw);
                     draw_bearing_top(host, draw, top);
                     let lighting = Lighting::Host(Some(world_pose));
                     shown.animated = draw_blocks(host, draw, key, blocks, None, lighting);
-                    draw.still();
+                    Turning::end(draw);
                     if !shown.animated {
                         draw.keep();
                     }
@@ -2673,13 +2773,18 @@ fn submit(
                         animated = true;
                         continue;
                     }
-                    draw.spin(*axis, [0.5; 3], rate, phase as f32);
+                    let turning = Turning {
+                        axis: *axis,
+                        rate,
+                        phase: phase as f32,
+                    };
+                    turning.start(draw);
                     if is_hour {
                         draw_bearing_top(host, draw, top);
                     }
                     let lighting = Lighting::Host(Some(WorldPose::turned(pos, *axis, here)));
                     animated |= draw_blocks(host, draw, key, blocks, None, lighting);
-                    draw.still();
+                    Turning::end(draw);
                 }
                 shown.animated = animated;
                 if !animated {
@@ -4365,6 +4470,80 @@ mod carried_draw_tests {
         first.replay(&mut again);
         assert_eq!(again.finish().lines(), first.lines());
         (first.lines(), moving)
+    }
+
+    /// Issue #1041: an addon's part is turned in its own block, and what follows it on a turning
+    /// structure goes on turning with that.
+    #[test]
+    fn an_addon_s_part_stands_in_its_block_and_leaves_the_structure_turning() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::an_addon_s_part_stands_in_its_block_and_leaves_the_structure_turning",
+            || {
+                let extra = [("test:spinner", 0), ("test:plain", 0)];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    for id in ["test:spinner", "test:plain"] {
+                        r.block_key(id);
+                    }
+                });
+                with_test_world(world, || {
+                    let nbt = Compound::from([("id".into(), Tag::String("test:spinner".into()))]);
+                    let block = |name: &str, nbt, x: f32| {
+                        Drawn::new(&s, [x, 0.0, 0.0], s.state(name), nbt, None, &[])
+                    };
+                    let blocks = [
+                        block("test:spinner", Some(nbt), 2.0),
+                        block("test:plain", None, 3.0),
+                    ];
+                    let mut r = Recorder::new(&s, 0, 0, 0.0);
+                    let turning = Turning {
+                        axis: [0.0, 1.0, 0.0],
+                        rate: 9.6,
+                        phase: 30.0,
+                    };
+                    let spin = "spin [0.0, 1.0, 0.0] [0.5, 0.5, 0.5] 9.6 30";
+                    turning.start(&mut r);
+                    draw_blocks(&s, &mut r, [0; 3], &blocks, None, Lighting::Host(None));
+                    Turning::end(&mut r);
+                    let lines = r.finish().lines();
+                    let spins: Vec<_> = lines
+                        .iter()
+                        .filter(|l| l.starts_with("spin") || *l == "still")
+                        .collect();
+                    assert_eq!(spins, [spin, spin, "still"], "{lines:?}");
+
+                    let mut r = Recorder::new(&s, 0, 0, 0.0);
+                    CARRIED.set(Some(Carried {
+                        under: Some(turning),
+                        turned: false,
+                    }));
+                    for phase in [22.5, 0.0] {
+                        let y = crate::api::kinetics::Axis::Y;
+                        crate::api::kinetics::client::spin_phase(&mut r, y, 32.0, phase);
+                        r.still();
+                    }
+                    assert!(carries(), "client::keep leaves it to the structure");
+                    CARRIED.take().unwrap().settle(&mut r);
+                    let turn = |by: &str| format!("rotate [0.0, 1.0, 0.0] {by} [0.5, 0.5, 0.5]");
+                    assert_eq!(
+                        r.finish().lines(),
+                        [
+                            spin,
+                            "push",
+                            &turn("22.5"),
+                            "still",
+                            "pop",
+                            spin,
+                            "push",
+                            &turn("0"),
+                            "still",
+                            "pop",
+                            spin
+                        ]
+                    );
+                });
+            },
+        );
     }
 
     /// An addon rope pulley draws its own rope and magnet models while running, without Create's

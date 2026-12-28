@@ -292,6 +292,7 @@ See [alias options](addon-alias-options.md) to choose an exact phase or supply y
 |---|---|
 | `client::rotation_offset(pos, axis, cog) -> f32` | Starting phase in degrees (`KineticBlockEntityVisual.rotationOffset`) so shafts and cogs mesh with Create's |
 | `client::spin(draw, pos, axis, cog, rpm)` | Rotates subsequent draws around `axis` through `[0.5; 3]` at `rpm * 0.3` deg/tick from `rotation_offset`, until `draw.still()` |
+| `client::keep(draw)` | `draw.keep()`, except while a moving structure carries the block |
 | `client::flash_color(pos) -> Option<u32>` | Overstress (red) or recovery (green) ARGB tint fading back to white; `None` when not flashing |
 
 ```rust
@@ -313,12 +314,18 @@ fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubm
     event.draw.still();
     // Keep the draw on the animation clock when idle; redraw each frame while flashing.
     if tinted.is_none() {
-        event.draw.keep();
+        ck::client::keep(event.draw);
     }
 }
 ```
 
-Because `synced_keys` includes `Freezes`, kept draws (`event.draw.keep()`) stop cleanly on `/tick freeze` and re-submit
+A moving structure (a bearing's, a piston's, a train) draws the block entities it carries with your renderer. Your part
+then stands still at its phase in its block, as Create's own do, if you turn it with `client::spin` or `spin_phase` and keep
+it with `client::keep`. The game lends your renderer the structure's own draw, so there `draw.spin` turns a part about the
+wrong place, and `draw.keep()` stops a structure that is drawn anew each frame. Draw what doesn't turn before the first
+`client::spin`: after `draw.still()` it wouldn't ride along on a bearing.
+
+Because `synced_keys` includes `Freezes`, kept draws (`client::keep`) stop cleanly on `/tick freeze` and re-submit
 automatically on `/tick unfreeze`, including when a player first sees the block while frozen.
 
 ---

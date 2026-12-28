@@ -364,6 +364,14 @@ API, and remove it once the API has it and the port uses it.
   sunrise-org/sunrise#8669.
   Create uses: `FilteringBehaviour.getRenderDistance` in
   [`FilteringRenderer.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/blockEntity/behaviour/filtering/FilteringRenderer.java).
+- **Another mod's block entity drawn inside a draw, without touching that draw**: `BlockEntityDrawContext::block_entity` lends the
+  carried block entity's renderer the caller's own draw. Its `spin` takes the place of the caller's and turns about the
+  caller's block, whatever the pose; its `still` ends the caller's spin; its `keep` keeps all the caller drew. Create draws a
+  moving structure's blocks so (`BlockEntityRenderHelper.renderBlockEntities`), each in a pose of its own. The port turns the
+  structure on after each one, and has `client::spin` and `client::keep` for addons, but one that calls `draw.spin` has its part beside
+  its block, and one that calls `draw.keep` stops a bearing with a drill, or a pulley, in the picture (the blocks move). Needed: a nested
+  draw whose `spin` counts from its own pose and adds to the caller's, whose `still` ends only its own, and whose `keep` does
+  nothing or only says that it doesn't mind.
 - **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until the block's own
   light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2 ms a frame). A curved track of 30
   blocks lies far beyond its own block's light, so a lamp by its middle wouldn't show on it. The port has the server send the track again half a
