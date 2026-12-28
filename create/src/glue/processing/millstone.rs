@@ -179,7 +179,7 @@ pub(super) fn millstone_put(
     if !can_process(&item) {
         return;
     }
-    let max = stacks::limit(host, &item);
+    let max = crate::glue::logistics::items::slot_limit(host, s) as u8;
     let mut input = stacks::beside(host, held, s);
     let count = s.count().min(255) as u8;
     let left = processing::insert_stacked(&mut input, &item, count, max);

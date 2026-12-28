@@ -321,7 +321,7 @@ pub(crate) fn stacks(host: &mut dyn ServerHost, handlers: &[Carried]) -> Vec<Ite
                 continue;
             };
             // A slot may hold more than a stack can say.
-            let max = host.max_stack_size(resource.item()).unwrap_or(64).max(1);
+            let max = items::max_stack(host, resource.as_stack());
             while left > 0 {
                 let n = left.min(max);
                 out.extend(resource.to_stack(n));

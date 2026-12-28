@@ -1017,7 +1017,7 @@ fn deposit_all(event: &mut crate::platform::MenuButtonEvent<'_>) {
         let mut changed = vec![false; items.len()];
         for (slot, stack) in slots {
             let mut left = stack.count();
-            let max = host.max_stack_size(stack.item()).unwrap_or(64);
+            let max = crate::glue::logistics::items::max_stack(&*host, &stack);
             for c in 0..STORED / STACKS_PER_COMPARTMENT {
                 let range = c * STACKS_PER_COMPARTMENT..(c + 1) * STACKS_PER_COMPARTMENT;
                 if range.clone().any(|i| unknown.get(i) == Some(&true)) {

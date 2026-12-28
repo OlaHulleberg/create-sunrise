@@ -70,6 +70,34 @@ in 8 of 32, on main in 7 of 16.
 Not played: a real connection between two machines, a train through a portal while frozen, and an elevator with other
 mods' floors.
 
+## Stack sizes, switches, engines, fluid items, F1 and languages (branch `fix/items-e2`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built with commands; single player and a dedicated server with a joined client, main `e5eed314` beside
+this branch with the same scripts.
+
+- **An item with its own stack size (#1360)**, a stone limited to 16 and a potion raised to 16, through a row of machines: main puts 64 of a
+  stack of 16 in one slot, this branch 16. Nothing was lost or doubled.
+- **Threshold switches (#1577)** on a chest, a barrel and a hopper across a chunk border, leaving and coming back: main wrong 12 of 96 times, this branch
+  0 of 96, in both modes. At an elevator pulley the switch reads its height; main reads nothing.
+- **A shaft at a steam engine (#1359)**: with the engine set first and the shaft right after, main powered it 12 of 24 times in single player and never on the server, this branch never,
+  as Create's code does. Shaft first: 24 of 24 on both. Structures that land 40 of 40, a schematicannon 12 of 12, by hand 6 of 6.
+- **A line behind a sequenced gearshift and a creative motor set over another (#1503)**, on main only: both do what Create's code does.
+- **Another mod's fluids (#1213)**, with a small test mod's oil, bucket and canister in a fresh world: the drain takes 1,000 mB from the bucket, thrown on
+  and by hand, and gives one empty bucket back; main does nothing. Nine smart pipes with the canister or bucket as a filter or in lists: main 4 wrong, this branch
+  0, also after a restart.
+- **F1 (#1527)** hides the goggles, a setting's tip, the toolbelt, the train HUD and the schematic HUD; on main all five stay. In spectator there are no
+  goggles or toolbelt.
+- **Languages (#1519)**: eleven settings boards in German at GUI scale 2, some at 1, 3 and 4 and in Portuguese and Russian; three of them on the
+  server. Display boards show fluids and items in the client's German; a name a player gave stays. A language Create lacks shows English.
+
+**After review**: a shop no longer takes a payment its register has no room for (99 emeralds raised to stack to 99, one slot free: 35 were lost); a stack
+thrown on a depot goes by its own size; a train's fluid condition knows what another mod's canister holds. Each played before and after on the
+server. Also played in review: seven shop purchases, a brass funnel's amount, packagers, crafters and vaults with stacks of 1, 16, 64 and 99, all counts equal; a
+German and a French client at one display board, also on a piston; steam engines of a world made by 0.2.12, all that turned still turn.
+
+Not played: Create itself beside it, an order in the stock keeper's own screen, nixie tubes with names, a display that scrolls, and a roller's
+and a factory gauge's board in another language.
+
 ## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
 
 Playing in survival with 20 health, building in creative; single player and a dedicated server with a joined client, items counted in hand
@@ -279,6 +307,26 @@ the heat of 6 of its 9 burners (single player); it waits for all its chunks now 
 taken off while a pump ran, a train there and back, a schematicannon with a file of Java's keys, straight and turned, and a world of 0.2.12
 opened here and again there with its lava. Not played: the sound by ear, the advancement for a pipe organ.
 
+## Addon API: the train over an edge point (branch `feat/api-point-trains`), in game on Dev `814d486`
+
+What `TrackObserver.getCurrentTrain` is for an addon's edge point. Played on main `400b49b0` with a throwaway addon (not committed) whose
+anchor takes a powered state while a train is over it, on a line of 320 tracks with a scheduled train, in single player and on a dedicated
+server with a joined client:
+
+- **Passing**: anchors named the train for 6 or 7 ticks as it passed either way. Create's own track observer was lit for 6 beside them.
+- **Standing**: known for as long as the train stood at its station, and at once after the world was reopened or the server restarted.
+- **Taken apart** over the anchor: its key stayed 3 ticks more, though `trains()` no longer listed it.
+
+In single player also: the anchor broken and put back under the standing train knew it again. On the server also: the track taken from
+under a passing train gave `None` at once, and binding again followed the track; with nobody near and no chunk loaded there, the anchors
+went on naming the train. A client was never answered. Not played: a crash over an anchor, portals, and an anchor on a curve.
+
+**After review** (branch `fix/assembled-over`): a train just assembled over an anchor or over Create's own track observer wasn't known to
+either until it moved or the graph was built again; now both know it from the first tick. Played in survival, single player and a server with a
+joined client, before and after. Also played there on the branch as it was: a crash with an anchor under each train (both named 3 ticks more, then
+`None`, also after reopening), an anchor on a curve, a train going out through a portal, an anchor broken and put back by hand. Not played: the way
+back through the portal, a train held at a slow speed, one turning round in the middle of the line, relocation, an anchor moved by a contraption.
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
@@ -305,6 +353,30 @@ A creative tank gave none here; it does since `fix/creative-tank-boiler`, above.
   across in single player. The chunks were loaded one side at a time with `forceload`; nobody walked up to it.
 
 Not played: a tank that stands in for Create's, one carried by a structure.
+
+## Addon API: placement helpers (branch `feat/api-placement-helpers`), in game on Dev `814d486`
+
+Catnip's `PlacementHelpers` for an addon's blocks. Played on main `0295f330` in survival with a throwaway addon (not committed): a rod
+that extends a line of rods, a peg that goes on a peg, and a helper that panics. In single player and on a dedicated server with a
+joined client:
+
+- **Ghost and arrow** at the end of the rods nearer to the crosshair, and above the peg. A click put the block there with the line's axis.
+- **Sneaking**: no ghost (looked at in single player), and the helper left the click alone.
+- **A helper that panics**: one line in the log names the addon, and its block was placed as any other.
+- **Create's own shaft** kept its ghost and went on the end of the line.
+
+In single player also: one item used a block; the other end once a peg stood in the way; the off hand; a rod put into water kept it; no
+ghost and no block in adventure mode; 12 blocks and no further, 4 more with an extendo grip, and 3 with `placementAssistRange` set to 3
+while running; a block that never hands its click over was placed as usual. On the server also: nothing past the world border, and a
+deployer put another block on the peg. It never uses a block's item on that same block, as in Java, and waited over Create's shaft too.
+
+Not played: a mod that refuses the block, spawn protection, and two helpers for one item.
+
+**After review** (branch `fix/placement-taken`): where a helper points at a place that is taken, the ghost shows and the block goes on the face
+clicked, but the player who clicked heard no sound; now they do. Played in survival, single player and a server with a joined client: that, a
+mod that refuses the block (it then lands on the face clicked, as with Create's shaft), two helpers for one item, a line of 12, both
+hands, quick clicks and creative; on the server also spawn protection and 150 ms delay. Create's own helpers were clicked beside main in both hands: the
+same blocks, cost and sounds. Not played: Create's own helpers in creative, scaffolding, two clients at once.
 
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 

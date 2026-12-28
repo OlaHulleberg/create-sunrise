@@ -84,8 +84,13 @@ fn gripping(host: &dyn Host, player: PlayerRef) -> bool {
 
 /// How far `player`'s helpers follow a line (`PoleHelper.getOffset`).
 pub(crate) fn assist_range(lv: &ServerLevel<'_>, player: PlayerRef) -> usize {
+    range_of(&*lv.host, player)
+}
+
+/// [`assist_range`] by the host alone.
+pub(crate) fn range_of(host: &dyn ServerHost, player: PlayerRef) -> usize {
     let most = config::rules().placement_assist_range;
-    create_engine::place::assist_range(most, gripping(&*lv.host, player))
+    create_engine::place::assist_range(most, gripping(host, player))
 }
 
 /// `getOffset` of `h` clicked at `point` on the block at `pos`: where its block goes and the
@@ -203,8 +208,8 @@ pub(crate) fn placing() -> bool {
 
 /// `PlacementOffset.placeInWorld`: `state` at `at`, holding the water there, by `player` as any
 /// block they place (other mods may refuse it); its place sound, one used up outside creative.
-/// `Fail` when it can't stand there, so that the click puts it nowhere else; `Pass` outside the
-/// world border (`mayInteract`), the click going on as usual.
+/// `Fail` when it is refused, `Pass` outside the world border (`mayInteract`). The game goes on to
+/// the item's own use after either, as in Java, which may put the block on the face clicked.
 pub(crate) fn place_in_world(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,

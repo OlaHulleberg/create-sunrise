@@ -15,6 +15,7 @@
 //! `create:gui/icons`).
 
 pub(crate) mod addon_filters;
+pub(crate) mod addon_helpers;
 pub(crate) mod addon_settings;
 mod board;
 mod commands;
@@ -183,6 +184,10 @@ impl Subsystem for Interaction {
     /// The board when one is open, else the value tip and the goggles' tooltip.
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
         if board::draw(host, event.draw) {
+            return;
+        }
+        // F1 hides the crosshair and the tip as well (`ValueSettingsClient.render`).
+        if crate::glue::overlay::hud_hidden(host) {
             return;
         }
         // `PlacementClient.onRenderCrosshairOverlay`, with the crosshair.

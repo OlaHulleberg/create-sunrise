@@ -832,7 +832,7 @@ fn commit_assembly(
         // `lastDisassembledTrainName`.
         let name = r.prev_train_names.remove(&place).unwrap_or_default();
         let key = r.next_key(key_salt);
-        r.trains.push(TrainOnTrack {
+        r.add_train(TrainOnTrack {
             id,
             key,
             train,
@@ -1821,6 +1821,29 @@ pub(super) mod tests {
                 let text = seen[0].as_ref().and_then(|d| d.get(&"front_text".into()));
                 assert_eq!(text, sign_text().get(&"front_text".into()));
                 assert_eq!(s.entity_data[&SIGN_AT], sign_text());
+            },
+        );
+    }
+
+    /// `StationBlockEntity.assemble`'s `collectInitiallyOccupiedSignalBlocks`.
+    #[test]
+    fn a_track_observer_under_a_train_just_assembled_is_lit() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::assembly::tests::a_track_observer_under_a_train_just_assembled_is_lit",
+            || {
+                let (mut s, mut world) = kept_rig();
+                let observer = at([15, 64, 1]);
+                world.railway.add_observer(observer, false);
+                world.ensure_railway();
+                with_test_world(world, || {
+                    assert!(assemble(&mut s.level(), TARGET.station));
+                    let lit = with_world(|w| {
+                        w.railway.tick(&mut Vec::new());
+                        w.railway.observers[&observer].lit
+                    });
+                    assert_eq!(lit, Some(true));
+                });
             },
         );
     }

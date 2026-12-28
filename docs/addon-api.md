@@ -20,7 +20,7 @@ materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
 [settings widgets](addon-settings.md), [threshold switch readings](addon-threshold.md),
-[filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
+[placement helpers](addon-placement.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -751,6 +751,7 @@ an empty railway.
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
 | `signals::state(level, pos)` / `signals::client_state(host, level, pos)` | `Option<signals::State>` | `SignalBlockEntity.getState` — `Red`, `Yellow`, `Green` or `Invalid` of the train signal at `pos`. `state` is the server's, and `None` on a client; `client_state` is for a renderer or a goggles callback. Nothing tells of a change: ask again each tick (from the release after `6.0.11-0.2.12`) |
+| `points::train_over(level, pos)` | `Option<TrainKey>` | `TrackObserver.getCurrentTrain` — the train over the point. Server only; nothing tells of a change: ask again each tick (from the release after `6.0.11-0.2.12`) |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
 | `bogeys::register_renderer(r, style, Size, BogeyRenderFn)` | `Result<(), RegisterError>` | `BogeyRenderer`, `BogeyStyle.Builder.size` — draws a style's bogeys on moving carriages, their wheels turning |
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
@@ -924,7 +925,7 @@ processing::register_belt_processing("mymod:energiser", energise)?;
   output) stays on it, locked, and the other outputs go into its output slots. The stacks are copied
   as the press copies them: fan processing cleared, the outputs at a new angle. A stack too big for one
   place is split, not cut: on a belt into stacks of 255 (the most one belt item holds), each piece of
-  `held` put back as `held` is and asked again; on a depot into stacks of the item's stack size (the most
+  `held` put back as `held` is and asked again; on a depot into stacks of its own stack size (the most
   its slots hold, where Java's depot holds any count), the pieces of `held` past the first going
   with the outputs. `Convert` is built with `Process::convert`,
   so it can grow fields.
@@ -1495,3 +1496,11 @@ or not, or one with a value. The filter's screen offers it after Create's own, a
 From the release after `6.0.11-0.2.12`, `threshold::register_observable("mymod:battery", read, format)` from
 `Hooks::register` on both sides gives a threshold switch a value of a block's own to compare, as a battery's charge
 (`ThresholdSwitchObservable`). See [Threshold switch readings](addon-threshold.md).
+
+## 27. Placement helpers (`create::api::placement`)
+
+From the release after `6.0.11-0.2.12`,
+`placement::register_placement_helper("mymod:rod", PlacementHelper::new(item, state, offset))` from `Hooks::register`
+has Create show the ghost and the arrow for a held block (`PlacementHelpers.register`), and
+`placement::use_helper(host, "mymod:rod", click)` in the block's `use_item_on` places it there. See [Placement
+helpers](addon-placement.md).

@@ -18,7 +18,8 @@ use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    ClientHost, DrawContext, Hand, Host, HostBlockStates, ItemKey, PlayerRef, ServerHost,
+    BlockFace, BlockHit, ClientHost, DrawContext, Hand, Host, HostBlockStates, ItemKey, ItemStack,
+    PlayerRef, ServerHost,
 };
 use std::cell::{Cell, RefCell};
 
@@ -48,6 +49,8 @@ struct Sent {
     from: [i32; 3],
     /// The ghost's block state.
     ghost: String,
+    /// The held item it is for; empty where the place is taken, so that the click is the game's.
+    item: String,
 }
 
 thread_local! {
@@ -78,6 +81,7 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
             helped(&id)
                 || super::helpers::has_helper(&id)
                 || super::super::transmission::simple_shaft_item(&*host, s.item()).is_some()
+                || super::addon_helpers::helps(&*host, s)
         })
         .collect();
     if stacks.is_empty() {
@@ -96,20 +100,50 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
     }
     let dimension = player.dimension(&*host)?.to_string();
     let lv = ServerLevel::new(host, &dimension)?;
-    let (pos, point) = (hit.block, hit.location);
-    stacks.iter().find_map(|s| {
-        let item = s.item();
-        let id = item.name(&*lv.host);
-        let (at, props) = super::super::transmission::helper_target(&lv, player, pos, point, item)
-            .or_else(|| super::helpers::target(&lv, player, pos, point, item))
-            .or_else(|| super::super::copycat::helper_target(&lv, player, pos, point, &id))
-            .or_else(|| super::super::display::helper_target(&lv, pos, point, &id))
-            .or_else(|| super::super::decor::helper_target(&lv, player, pos, point, item))?;
-        Some(Sent {
-            at,
-            from: pos,
-            ghost: ghost_state(&*lv.host, item, &props).unwrap_or_default(),
-        })
+    let on = BlockHit::new(hit.location, offset_of(hit.face), hit.inside);
+    stacks
+        .iter()
+        .find_map(|s| target_on(&lv, player, hit.block, on, s))
+}
+
+fn offset_of(face: BlockFace) -> [i32; 3] {
+    match face {
+        BlockFace::Down => [0, -1, 0],
+        BlockFace::Up => [0, 1, 0],
+        BlockFace::North => [0, 0, -1],
+        BlockFace::South => [0, 0, 1],
+        BlockFace::West => [-1, 0, 0],
+        _ => [1, 0, 0],
+    }
+}
+
+/// The first helper's target for `stack` at `hit` on the block at `pos`: Create's, then addons'.
+fn target_on(
+    lv: &ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    hit: BlockHit,
+    stack: &ItemStack,
+) -> Option<Sent> {
+    let (item, point) = (stack.item(), hit.point);
+    let id = item.name(&*lv.host);
+    let own = super::super::transmission::helper_target(lv, player, pos, point, item)
+        .or_else(|| super::helpers::target(lv, player, pos, point, item))
+        .or_else(|| super::super::copycat::helper_target(lv, player, pos, point, &id))
+        .or_else(|| super::super::display::helper_target(lv, pos, point, &id))
+        .or_else(|| super::super::decor::helper_target(lv, player, pos, point, item));
+    let (at, ghost, free) = match own {
+        Some((at, props)) => (at, ghost_state(&*lv.host, item, &props), true),
+        None => {
+            let (at, state) = super::addon_helpers::target(lv, player, pos, hit, stack)?;
+            (at, lv.host.block_state_string(state), lv.free(at))
+        }
+    };
+    Some(Sent {
+        at,
+        from: pos,
+        ghost: ghost.unwrap_or_default(),
+        item: if free { id } else { String::new() },
     })
 }
 
@@ -133,6 +167,8 @@ fn message(now: Option<Sent>) -> Vec<u8> {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(sent.ghost.as_bytes());
+        out.push(b'\n');
+        out.extend_from_slice(sent.item.as_bytes());
     }
     out
 }
@@ -155,6 +191,8 @@ thread_local! {
     static FROM: Cell<[i32; 3]> = const { Cell::new([0; 3]) };
     /// The ghost's block state at the target.
     static GHOST: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The item it is for.
+    static ITEM: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 pub(super) fn reset() {
@@ -162,6 +200,7 @@ pub(super) fn reset() {
     LAST.set(None);
     ANIMATION.set(0);
     GHOST.with_borrow_mut(String::clear);
+    ITEM.with_borrow_mut(String::clear);
 }
 
 pub(super) fn from_server(data: &[u8]) {
@@ -178,11 +217,13 @@ pub(super) fn from_server(data: &[u8]) {
         LAST.set(Some(at));
         FROM.set(from);
     }
-    let ghost = data
+    let text = data
         .get(25..)
         .map(String::from_utf8_lossy)
         .unwrap_or_default();
-    GHOST.with_borrow_mut(|g| *g = ghost.into_owned());
+    let (ghost, item) = text.split_once('\n').unwrap_or((&*text, ""));
+    GHOST.with_borrow_mut(|g| *g = ghost.to_owned());
+    ITEM.with_borrow_mut(|i| *i = item.to_owned());
 }
 
 /// Whether `click` is the placement helper's whose target the server last told: the client answers
@@ -195,8 +236,7 @@ pub(super) fn takes_click(host: &dyn ClientHost, click: &crate::platform::BlockC
     let (Some(stack), Some(player)) = (click.stack, host.player(click.player)) else {
         return false;
     };
-    let ghost = GHOST.with_borrow(|g| host.block_state_id(g));
-    ghost.is_some_and(|g| host.item_block(stack.item()) == Some(g.block()))
+    ITEM.with_borrow(|i| stack.item().id(host) == Some(i.as_str()))
         && !super::super::items::sneaking(host, player)
         && player.may_build(host) == Some(true)
 }
@@ -308,18 +348,28 @@ pub(super) fn draw_ghost(
     });
 }
 
+/// The place, the ghost's state and the item of [`target`].
+#[cfg(test)]
+pub(super) fn target_for_tests(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+) -> Option<([i32; 3], String, String)> {
+    target(host, player).map(|sent| (sent.at, sent.ghost, sent.item))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::glue::interaction::TestClient;
     use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
-    use crate::platform::{BlockHit, LevelDimension, LogicalSide};
+    use crate::platform::{LevelDimension, LogicalSide};
 
     fn sent() -> Sent {
         Sent {
             at: [2, 64, 1],
             from: [1, 64, 1],
             ghost: SHAFT_X.to_owned(),
+            item: "create:shaft".to_owned(),
         }
     }
 
@@ -337,9 +387,6 @@ mod tests {
                 let (shaft, stone) = ("create:shaft", "minecraft:stone");
                 let (mut server, _) = TestServer::with_create(&[], &[shaft, stone]);
                 server.fake.join(1, 1);
-                let shaft_block = server.state(SHAFT_X).block();
-                let shaft_item = server.stack_of(shaft, 1).item();
-                server.block_items.push((shaft_block, shaft_item));
                 let player = crate::glue::player_of(&server, 1).unwrap();
                 let mut client = TestClient {
                     server,

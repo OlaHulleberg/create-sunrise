@@ -208,14 +208,19 @@ fn holds_fluid(id: &str) -> bool {
     id == "minecraft:bucket" || create_engine::tank::Fluid::of_bucket(id).is_some()
 }
 
-/// A stack's limit (at most 64).
-pub fn stack_limit(host: &dyn Host, id: &str) -> u8 {
-    Identifier::parse(base(id))
-        .ok()
-        .and_then(|i| host.item_key(&i))
-        .and_then(|k| host.max_stack_size(k))
-        .unwrap_or(64)
-        .clamp(1, 64) as u8
+/// [`slot_limit`] of the stack `name` names ([`key_of`]).
+pub fn stack_limit(host: &dyn Host, name: &str) -> u8 {
+    static MARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut hex = String::new();
+        super::names::push_hex(&mut hex, MAX_STACK_SIZE.as_bytes());
+        hex
+    });
+    // Few stacks have a size of their own, and a name can hold megabytes.
+    let own = name
+        .split_once('#')
+        .is_some_and(|(_, c)| c.contains(&*MARK));
+    let stack = stack_of(host, if own { name } else { base(name) }, 1);
+    stack.map_or(64, |s| slot_limit(host, &s)) as u8
 }
 
 /// Whether `id` is a block's item (`instanceof BlockItem`). A client's drawing asks the item's
@@ -300,17 +305,30 @@ pub fn full_stacks(host: &dyn Host, stack: &ItemStack) -> Vec<ItemStack> {
     pieces(stack, max_stack(host, stack))
 }
 
-/// `ItemStack.getMaxStackSize`.
+const MAX_STACK_SIZE: &str = "minecraft:max_stack_size";
+
+/// `ItemStack.getMaxStackSize`: the stack's own `max_stack_size`, else its item's. Whatever asks
+/// how high a stack goes asks here.
 pub fn max_stack(host: &dyn Host, stack: &ItemStack) -> u32 {
-    let own = match stack
-        .components()
-        .and_then(|c| c.as_nbt().get(&"minecraft:max_stack_size".into()))
-    {
-        Some(crate::platform::Tag::Int(n)) => u32::try_from(*n).ok(),
-        _ => None,
+    max_stack_or(stack, || host.max_stack_size(stack.item()))
+}
+
+/// [`max_stack`] with the item's own from `of_item`.
+pub fn max_stack_or(stack: &ItemStack, of_item: impl FnOnce() -> Option<u32>) -> u32 {
+    let own = |c: &Compound| match c.get(&MAX_STACK_SIZE.into()) {
+        Some(Tag::Int(n)) => u32::try_from(*n).ok(),
+        // Taken off the stack: `getOrDefault(MAX_STACK_SIZE, 1)`.
+        _ => c
+            .contains_key(&"!minecraft:max_stack_size".into())
+            .then_some(1),
     };
-    own.or_else(|| host.max_stack_size(stack.item()))
-        .unwrap_or(64)
+    let own = stack.components().and_then(|c| own(c.as_nbt()));
+    own.or_else(of_item).unwrap_or(64).max(1)
+}
+
+/// How many of `stack` a slot of 64 holds.
+pub fn slot_limit(host: &dyn Host, stack: &ItemStack) -> u32 {
+    max_stack(host, stack).min(64)
 }
 
 /// The `ITEMS` handler of the block at `pos` reached through `side`.
@@ -362,7 +380,7 @@ pub fn insert_item(
     };
     let resource = ItemResource::of(&stack);
     let count = stack.count();
-    let limit = u32::from(stack_limit(&*lv.host, &id_of(&*lv.host, &stack)));
+    let limit = slot_limit(&*lv.host, &stack);
     let went = lv
         .host
         .transaction(|host, tx| insert_stacked(host, tx, &to, &resource, count, limit))
@@ -409,7 +427,7 @@ pub fn insert_room(
     }
     let to = items_at(lv, pos, Some(side))?;
     let resource = ItemResource::of(stack);
-    let limit = u32::from(stack_limit(&*lv.host, &id_of(&*lv.host, stack)));
+    let limit = slot_limit(&*lv.host, stack);
     let count = stack.count();
     // Tried, then aborted: the answer comes out in the error.
     let room = lv.host.transaction(|host, tx| {
@@ -484,8 +502,7 @@ pub fn offers(
     let offer = |i| {
         let r = from.resource(host, i).filter(|r| test(host, r))?;
         let n = from.amount(host, i);
-        let id = r.item().name(&*host);
-        let max = u32::from(stack_limit(&*host, &id));
+        let max = slot_limit(&*host, r.as_stack());
         (n > 0).then_some((Kind(r), n, max))
     };
     (0..size).map(offer).collect()

@@ -73,9 +73,9 @@ as Dragons Plus's ending and freezing or Dreams & Desires' sanding, seething and
 without installing any of those recipes or effects.
 
 Return `None` for no conversion, `Some(vec![])` to consume the input, or valid output stacks
-split to their limits. Each stack must fit both its own limit (its `max_stack_size` component,
-if it has one) and its item's default limit: 32 ender pearls are refused even with a component
-that allows 64, because ender pearls stack to 16. An oversized output refuses the whole
+split to their limits. Each stack must fit its own limit, which is its `max_stack_size` component
+if it has one and its item's else: 32 ender pearls are refused unless a component raises their 16.
+An oversized output refuses the whole
 conversion and is logged. A refused conversion or a `None` is not tried again while the item
 stays in that type's air. On a depot the first result stays in place, the rest go into output
 slots and overflow drops. On a belt the new stacks ride on. A loose item's first result rides on

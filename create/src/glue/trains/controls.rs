@@ -309,7 +309,7 @@ fn client_tick(host: &mut dyn ClientHost) {
 /// hotbar and the prompt box above them, from Create's `widgets` texture, at the latest tick's
 /// values (no partial tick here), and the direction arrow over its plate.
 fn hud(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-    if !DRIVING.get() {
+    if !DRIVING.get() || crate::glue::overlay::hud_hidden_or_spectating(host) {
         return;
     }
     let draw = &mut *event.draw;

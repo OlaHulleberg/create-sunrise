@@ -11,6 +11,7 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::carried::{self, Source};
 use super::colliders::{self, Owner};
+use crate::glue::logistics::items::slot_limit;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockState, EntityRef, ItemResource, ItemStack, MenuRef, MenuSlotBackRefusal, MenuSlotPlace,
@@ -299,10 +300,6 @@ impl CarriedItems {
     }
 }
 
-fn max_stack(host: &dyn ServerHost, stack: &ItemStack) -> u32 {
-    host.max_stack_size(stack.item()).unwrap_or(64).min(64)
-}
-
 impl ResourceHandler<ItemResource> for CarriedItems {
     fn size(&self, host: &mut dyn ServerHost) -> usize {
         self.view(host).map_or(0, |(exposed, storage)| {
@@ -325,7 +322,7 @@ impl ResourceHandler<ItemResource> for CarriedItems {
         if index >= self.size(host) {
             return 0;
         }
-        resource.map_or(64, |r| max_stack(&*host, r.as_stack()))
+        resource.map_or(64, |r| slot_limit(&*host, r.as_stack()))
     }
     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, _resource: &ItemResource) -> bool {
         index < self.size(host)
@@ -349,7 +346,7 @@ impl ResourceHandler<ItemResource> for CarriedItems {
             return Ok(0);
         }
         let have = held.as_ref().map_or(0, ItemStack::count);
-        let n = amount.min(max_stack(&*host, resource.as_stack()).saturating_sub(have));
+        let n = amount.min(slot_limit(&*host, resource.as_stack()).saturating_sub(have));
         if n == 0 {
             return Ok(0);
         }

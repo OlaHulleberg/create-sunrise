@@ -741,7 +741,7 @@ impl Remainder {
                 past: Vec::new(),
             };
         };
-        let max = u32::from(limit(host, &id(host, &s)));
+        let max = items::slot_limit(host, &s);
         let count = s.count();
         let mut kept = s.clone();
         let _ = kept.set_count(count.min(max));

@@ -1146,7 +1146,7 @@ impl World<'_, '_> {
         let there = there.map(|s| (packages::body::item_id(host, &s), s.count()));
         let there = there.as_ref().map(|(id, n)| (id.as_str(), *n));
         let one = packages::body::new_stack(host, &empty, 1);
-        let most = (one.as_ref()).map_or(1, |s| packages::body::stack_limit(host, s));
+        let most = (one.as_ref()).map_or(1, |s| crate::glue::logistics::items::max_stack(host, s));
         let blanks = cn::blanks(there, &empty, finished, most);
         let out = packages::body::new_stack(host, &empty, blanks.unwrap_or(1));
         // Refused, the schematic stays where it is.
@@ -1455,7 +1455,7 @@ impl CannonWorld for World<'_, '_> {
     fn book_output_full(&mut self) -> bool {
         let host = &*self.lv.host;
         match self.item(3) {
-            Some(s) => s.count() >= host.max_stack_size(s.item()).unwrap_or(64).min(64),
+            Some(s) => s.count() >= crate::glue::logistics::items::slot_limit(host, &s),
             None => !self.lv.slot_free(self.pos, 3),
         }
     }
@@ -2876,7 +2876,7 @@ impl BlockEntityPart for SchematicEntity {
             ("create:schematic_table", EMPTY_SCHEMATIC | QUILL | SCHEMATIC) => 0,
             _ => return Flow::Cancel,
         };
-        let max = host.max_stack_size(stack.item()).unwrap_or(64);
+        let max = crate::glue::logistics::items::max_stack(&*host, &stack);
         let room = |s: &Option<ItemStack>| match s {
             None => max,
             Some(t) if t.is_stackable_with(&stack) => max.saturating_sub(t.count()),

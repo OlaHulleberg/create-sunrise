@@ -177,6 +177,9 @@ pub(in crate::glue) fn overlay_box(
 /// tooltips (`IHaveHoveringInformation.addToTooltip`) show with or without goggles, and an addon
 /// overlay icon (`IHaveCustomOverlayIcon.getIcon`) replaces the corner goggles item.
 pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
+    if crate::glue::overlay::hud_hidden_or_spectating(host) {
+        return;
+    }
     let Some((pos, lines, icon)) = collect_overlay(host, &|s| draw.text_width(s)) else {
         HOVER.set(None);
         return;
@@ -1016,14 +1019,17 @@ pub(super) mod tests {
         register_goggle_tooltip,
     };
     use crate::api::kinetics::{KineticPart, register_part};
+    use crate::glue::interaction::board::tests::Drawn;
     use crate::glue::trains::test_server::{TestServer, game_kinds, isolated_assembly};
     use crate::platform::__private::game::BackendRefOf;
+    use crate::platform::HudMode;
     use crate::platform::prelude::*;
     use crate::platform::{
         BackendRef, BlockEntityRef, BlockEntityTypeKey, BlockHit, BlockKey, BlockPos, BlockState,
         BlockStateError, BlockStateRange, Compound, EntityRef, EquipmentSlot, FluidKey, Hand,
         Identifier, ItemKey, ItemStack, ItemStackView, LevelRef, LivingRef, PlayerRef, Tag, Text,
     };
+    use std::cell::Cell;
 
     pub(in crate::glue) struct TestClient {
         pub(in crate::glue) server: TestServer,
@@ -1060,6 +1066,7 @@ pub(super) mod tests {
             entity_stance,
             keys,
             level_blocks,
+            level_time,
             living,
             player_modes,
             player_world
@@ -1294,7 +1301,15 @@ pub(super) mod tests {
         }
     }
     impl LivingClientBackend for TestClient {}
+    impl LevelTimeBackend for TestClient {
+        fn level_game_time(&self, level: LevelRef) -> Option<i64> {
+            self.server.level_game_time(level)
+        }
+    }
     impl PlayerModesBackend for TestClient {
+        fn player_game_mode(&self, player: PlayerRef) -> Option<crate::platform::GameMode> {
+            self.server.player_game_mode(player)
+        }
         fn player_is_spectator(&self, player: PlayerRef) -> Option<bool> {
             self.server.player_is_spectator(player)
         }
@@ -1311,12 +1326,18 @@ pub(super) mod tests {
             self.server.player_is_secondary_use_active(player)
         }
     }
+    thread_local! {
+        static HUD: Cell<HudMode> = const { Cell::new(HudMode::AllVisible) };
+    }
     impl MenusClientHost for TestClient {
         fn local_player(&self) -> Option<PlayerRef> {
             Some(self.player)
         }
     }
     impl ClientViewClientHost for TestClient {
+        fn hud_mode(&self) -> HudMode {
+            HUD.get()
+        }
         fn crosshair_target(&self) -> Option<CrosshairTarget> {
             self.target
         }
@@ -1843,6 +1864,15 @@ pub(super) mod tests {
                 let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
                 assert_eq!(text_strings(&lines), vec!["    Hovering only"]);
                 assert!(icon.is_none());
+
+                let shown = |client: &TestClient| {
+                    let mut drawn = Drawn::default();
+                    goggle_overlay(client, &mut drawn);
+                    drawn.boxes > 0
+                };
+                assert!(shown(&client));
+                HUD.set(HudMode::AllHidden);
+                assert!(!shown(&client));
             },
         );
     }

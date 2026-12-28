@@ -398,7 +398,7 @@ pub(super) fn basin_put(
         return;
     };
     let item = stacks::id(&*lv.host, s);
-    let max = stacks::limit(&*lv.host, &item);
+    let max = crate::glue::logistics::items::slot_limit(&*lv.host, s) as u8;
     let count = s.count().min(255) as u8;
     let before = stacks::beside(&*lv.host, held, s);
     let mut inputs = before.clone();

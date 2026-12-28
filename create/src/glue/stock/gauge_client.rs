@@ -1155,7 +1155,7 @@ pub(crate) fn hover_lines(host: &dyn ClientHost) -> Option<Vec<(String, u32)>> {
         let per = if p.up_to {
             1
         } else {
-            super::body::stack_limit(host, f).max(1) as i32
+            crate::glue::logistics::items::max_stack(host, f) as i32
         };
         let have = if p.waiting {
             "?".to_owned()

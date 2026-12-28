@@ -1276,7 +1276,9 @@ fn analog(dim: usize, pos: [i32; 3]) -> Option<i32> {
             create_engine::comparator::inventory(
                 port.items.iter().map(|s| {
                     s.as_ref().map(|p| {
-                        let max = m.get(&p.stack.item()).copied().unwrap_or(64);
+                        let max = crate::glue::logistics::items::max_stack_or(&p.stack, || {
+                            m.get(&p.stack.item()).copied()
+                        });
                         (p.stack.count(), max)
                     })
                 }),
@@ -1503,7 +1505,7 @@ fn slots_of<'a, K>(
                 package::Slot {
                     key: key(s),
                     count: s.count(),
-                    max: body::stack_limit(&*lv.host, s),
+                    max: crate::glue::logistics::items::max_stack(&*lv.host, s),
                     bulky: !create_engine::toolbox::fits_inside_container_items(
                         &id,
                         &config::rules(),
@@ -1858,7 +1860,7 @@ fn attempt_repackage(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) {
     let boxes = create_engine::stock::repack(
         &frags,
         id,
-        |k| body::stack_limit(host, &k.0),
+        |k| crate::glue::logistics::items::max_stack(host, &k.0),
         || stock::next_int(time),
     );
     // Every fragment of the order leaves the inventory.
@@ -3722,6 +3724,31 @@ mod tests {
                 s.place([5, 64, 6], PORTABLE_STORAGE_INTERFACE);
                 assert!(is_chain_conveyor(&s, s.blocks[&[5, 64, 5]]));
                 assert!(!is_chain_conveyor(&s, s.blocks[&[5, 64, 6]]));
+            },
+        );
+    }
+
+    /// `PackagerBlockEntity.attemptToSend`: a package's slot holds the stack's own size.
+    #[test]
+    fn a_package_holds_stacks_of_their_own_size() {
+        isolated_assembly(
+            "glue::packages::tests::a_package_holds_stacks_of_their_own_size",
+            || {
+                let items = ["minecraft:stone", "minecraft:potion"];
+                let (mut s, world) = TestServer::with_create(&[], &items);
+                with_test_world(world, || {
+                    for id in items {
+                        let mut stack = s.stack(id, 16);
+                        let size = [("minecraft:max_stack_size".into(), Tag::Int(16))];
+                        stack.set_components(Compound::from(size)).unwrap();
+                        let view = vec![Some(stack); 10];
+                        let slots = slots_of(&s.level(), &view, Same);
+                        let packed = package::pack(&slots).unwrap();
+                        let counts: Vec<u32> =
+                            packed.contents.iter().map(|c| c.unwrap().1).collect();
+                        assert_eq!(counts, [16; 9], "{id}");
+                    }
+                });
             },
         );
     }

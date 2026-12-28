@@ -77,9 +77,9 @@ pub trait FanProcessingType: Send + Sync {
     /// [`Catalyst::block_tagged`] and [`Catalyst::fluid_tagged`].
     fn is_valid_at(&self, catalyst: &Catalyst<'_>) -> bool;
     fn can_process(&self, input: &FanItem<'_>) -> bool;
-    /// `None` leaves the stack alone; an empty vector consumes it. Each stack must fit both its
-    /// own limit and its item's default limit, or the whole conversion is refused. A refused
-    /// conversion or a `None` is not tried again while the item stays in this type's air.
+    /// `None` leaves the stack alone; an empty vector consumes it. Each stack must fit its
+    /// own limit (its `max_stack_size`, else its item's), or the whole conversion is refused. A
+    /// refused conversion or a `None` is not tried again while the item stays in this type's air.
     fn process(&self, input: &FanItem<'_>) -> Option<Vec<ItemStack>>;
     fn affect_entity(&self, _host: &mut dyn ServerHost, _level: LevelRef, _entity: EntityRef) {}
     /// Once per affected current cell and fan tick, including the catalyst itself.

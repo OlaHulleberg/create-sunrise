@@ -18,6 +18,7 @@
 
 use super::takes_from_side;
 use super::{press, recipes, stacks};
+use crate::glue::logistics::items;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::server::ServerLevel;
@@ -511,7 +512,7 @@ fn place(
     mut put: impl FnMut(Stack, u8) -> Option<Stack>,
 ) {
     for s in stacks_in {
-        let max = lv.host.max_stack_size(s.item()).unwrap_or(64).min(64) as u8;
+        let max = items::slot_limit(&*lv.host, &s) as u8;
         let st = engine_stack(&*lv.host, &s);
         if let Some(left) = put(st, max)
             && let Some(left) = item_stack(&left, |id, n| stacks::stack(&*lv.host, id, n))
@@ -546,7 +547,7 @@ pub(crate) fn hand_insert(
     };
     let host = &*lv.host;
     let valid = filter_test(host, dim, pos, stack) != Some(false);
-    let max = stacks::limit(host, &stacks::id(host, stack));
+    let max = items::slot_limit(host, stack) as u8;
     let took = d.insert_held(&engine_stack(host, stack), max, valid, simulate);
     if took > 0 && !simulate {
         with_world(|w| w.set_deployer(dim, pos, d));
@@ -692,7 +693,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
         let stack = resource
             .map(|r| r.as_stack().clone())
             .or_else(|| self.slot(&*host, index));
-        stack.map_or(64, |s| host.max_stack_size(s.item()).unwrap_or(64))
+        stack.map_or(64, |s| items::max_stack(&*host, &s))
     }
     fn is_valid(
         &self,
@@ -720,7 +721,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
             return Ok(0);
         };
         let st = engine_stack(&*host, &stack);
-        let max = host.max_stack_size(stack.item()).unwrap_or(64).min(64) as u8;
+        let max = items::slot_limit(&*host, &stack) as u8;
         let valid = self.passes(&*host, &stack) != Some(false);
         let n = d.insert_held(&st, max, valid, false);
         if n > 0 {

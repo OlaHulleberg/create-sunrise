@@ -4,6 +4,7 @@
 //! motion as clients draw it (one part model gliding and turning on the GPU, sent again only
 //! when the cart's motion leaves the prediction).
 
+use crate::board::Label;
 use crate::kinetics::Dir;
 
 /// `CartAssemblerBlockEntity.CartMovementMode`, the assembler's value box
@@ -18,10 +19,10 @@ pub enum Mode {
 
 /// The modes' names in Create's lang (`create.contraptions.cart_movement_mode.*`), the board's
 /// options in order.
-pub const MODE_OPTIONS: [&str; 3] = [
-    "Always face toward motion",
-    "Pause actors while rotating",
-    "Lock rotation",
+pub const MODE_OPTIONS: [Label; 3] = [
+    Label::Key("contraptions.cart_movement_mode.rotate"),
+    Label::Key("contraptions.cart_movement_mode.rotate_paused"),
+    Label::Key("contraptions.cart_movement_mode.rotation_locked"),
 ];
 
 impl Mode {

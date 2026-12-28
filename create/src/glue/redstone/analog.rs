@@ -11,10 +11,11 @@
 //! Packagers, repackagers, redstone requesters, frogports and postboxes keep their packages
 //! typed: their output is the packages port's.
 
-use super::detectors::{max_stack, slot_stack};
+use super::detectors::slot_stack;
 use super::info;
 use super::parts::dim_of;
 use crate::glue::config;
+use crate::glue::logistics::items::max_stack;
 use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::glue::subsystem::Subsystem;
@@ -177,7 +178,7 @@ fn slots_level(
     let dim = lv.dim;
     let read = |lv: &ServerLevel<'_>, pos, range: std::ops::Range<usize>| -> Slots {
         range
-            .map(|i| slot_stack(lv, pos, i as u32).map(|s| (s.count(), max_stack(lv, &s))))
+            .map(|i| slot_stack(lv, pos, i as u32).map(|s| (s.count(), max_stack(&*lv.host, &s))))
             .collect()
     };
     // `calcRedstoneFromInventory` over the slots `range`, 64 to a slot.
@@ -211,7 +212,7 @@ fn slots_level(
         }
         // A depot: its items over the held stack's max stack size, 64 when it holds none.
         Block::Depot => {
-            let held = slot_stack(lv, pos, 0).map_or(64, |s| max_stack(lv, &s));
+            let held = slot_stack(lv, pos, 0).map_or(64, |s| max_stack(&*lv.host, &s));
             cmp::depot(present(lv), held)
         }
         Block::Basin => inventory(lv, create_engine::basin::INPUTS),
@@ -222,7 +223,7 @@ fn slots_level(
 
 /// The output of the Create block at `pos` of `lv` that has one, as its class computes it,
 /// reading its slots (`again`: [`vault_level`]); None for any other block.
-fn analog_level(
+pub(in crate::glue) fn analog_level(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     again: impl FnMut([i32; 3]) -> bool,

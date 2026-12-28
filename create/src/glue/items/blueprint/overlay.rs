@@ -93,7 +93,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
 
 /// `insertItemStacked` one item at a time: like stacks grow together.
 fn add(host: &dyn Host, to: &mut Vec<ItemStack>, stack: &ItemStack) {
-    let max = host.max_stack_size(stack.item()).unwrap_or(64);
+    let max = crate::glue::logistics::items::max_stack(host, stack);
     let like = to
         .iter_mut()
         .find(|s| s.is_stackable_with(stack) && s.count() < max);
