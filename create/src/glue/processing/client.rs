@@ -407,6 +407,13 @@ fn basin_fluids(nbt: &Compound) -> Vec<(Fluid, u32)> {
         .collect()
 }
 
+/// Whether the client's basin at `pos` holds any fluid.
+pub(super) fn basin_wet(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
+    host.level(host.dimension())
+        .and_then(|l| host.block_entity(l, pos)?.data(host))
+        .is_some_and(|d| !basin_fluids(&d).is_empty())
+}
+
 /// The same as parts of a tank.
 fn basin_levels(nbt: &Compound) -> Vec<(Fluid, f32)> {
     let tank = create_engine::basin::TANK as f32;
