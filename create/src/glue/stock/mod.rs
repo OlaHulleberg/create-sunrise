@@ -3418,7 +3418,10 @@ pub(crate) fn gauge_status(lv: &ServerLevel<'_>, link: [i32; 3]) -> Vec<(i64, St
             with(dim, |n| {
                 let g = n.gauges.get(&pp)?;
                 let (id, max) = match &g.filter {
-                    Some(k) => (k.0.item().name(host), body::stack_limit(host, &k.0)),
+                    Some(k) => (
+                        k.0.item().name(host),
+                        crate::glue::logistics::items::max_stack(host, &k.0),
+                    ),
                     None => ("minecraft:air".to_owned(), 64),
                 };
                 let mark = if g.demand(max) == 0 {

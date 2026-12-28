@@ -1388,9 +1388,9 @@ impl TestServer {
             .slots[slot] = stack;
     }
 
-    /// Refuses a stack over its item's stack size, as the game does.
+    /// Refuses a stack over its own size, as the game does.
     fn in_stack_size(&self, stack: &ItemStack) -> Result<(), StackWriteError> {
-        let maximum = self.fake.max_stack_size(stack.item()).unwrap_or(64);
+        let maximum = crate::glue::logistics::items::max_stack(self, stack);
         if stack.count() > maximum {
             return Err(StackWriteError::CountExceeded { maximum });
         }

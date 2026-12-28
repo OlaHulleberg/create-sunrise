@@ -261,7 +261,7 @@ fn convert_on_depot(
     let name = |s: &ItemStack| (items::key_of(host, s), s.count().min(255) as u8);
     // Pieces of at most the item's stack size, the most the depot's slots hold (Java's depot
     // holds any count). Past its first piece, `held` goes with the outputs.
-    let slot = |s: &ItemStack| items::pieces(s, host.max_stack_size(s.item()).unwrap_or(64));
+    let slot = |s: &ItemStack| items::full_stacks(host, s);
     let mut held = held.iter().flat_map(slot);
     let first = held.next();
     let outputs: Vec<_> = held

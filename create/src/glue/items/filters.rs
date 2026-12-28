@@ -520,9 +520,9 @@ fn shulker_level(host: &dyn Host, stack: &ItemStack, id: &str) -> Option<i32> {
     let full = (0..27).all(|i| {
         filled.iter().any(|(s, st)| {
             *s == i
-                && st
-                    .as_ref()
-                    .is_some_and(|st| st.count() == host.max_stack_size(st.item()).unwrap_or(64))
+                && st.as_ref().is_some_and(|st| {
+                    st.count() == crate::glue::logistics::items::max_stack(host, st)
+                })
         })
     });
     Some(if full { i32::MAX } else { size })
@@ -638,7 +638,7 @@ impl Probe for Looked<'_> {
             Attribute::Damaged => max_damage > 0 && stack.damage() > 0,
             Attribute::BadlyDamaged => filter::badly_damaged(stack.damage(), max_damage),
             Attribute::NotStackable => filter::not_stackable(
-                host.max_stack_size(item).unwrap_or(64),
+                crate::glue::logistics::items::max_stack(host, stack),
                 max_damage,
                 stack.damage(),
             ),
@@ -1221,7 +1221,7 @@ struct Held {
 
 impl Held {
     fn of(host: &dyn Host, stack: ItemStack) -> Held {
-        let max = host.max_stack_size(stack.item()).unwrap_or(64).max(1);
+        let max = crate::glue::logistics::items::max_stack(host, &stack);
         Held {
             count: stack.count(),
             stack,

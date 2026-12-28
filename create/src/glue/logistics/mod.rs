@@ -666,6 +666,10 @@ pub struct Entities;
 /// (an empty string: none), synced for its clients to draw.
 pub(crate) const FILTER_SHOWN: &str = "FilterShown";
 
+/// A block entity key holding the stack size of the filter [`FILTER_SHOWN`] names, where it has one
+/// of its own: the most its amount can be set to.
+pub(crate) const FILTER_MAX: &str = "FilterMax";
+
 /// A block entity key holding a belt segment's dye (`BeltBlockEntity.color`: a `DyeColor` name,
 /// an empty string or none for an undyed belt), synced for its clients to draw.
 pub(crate) const BELT_COLOR: &str = "Dye";
@@ -717,11 +721,23 @@ pub(crate) fn show_filter(
     pos: [i32; 3],
     filter: Option<&create_engine::filter::Filter>,
 ) {
-    let id = filter
-        .and_then(|f| filters::filter_stack(&*lv.host, f))
-        .map(|s| items::id_of(&*lv.host, &s))
-        .unwrap_or_default();
-    show_filter_id(lv, pos, &id);
+    let (id, max) = filter_shown(&*lv.host, filter);
+    write_filter(lv, pos, &id, max);
+}
+
+/// What clients are told of `filter`: its item's id (empty: none), and the stack's own size where
+/// it isn't its item's (0: it is).
+fn filter_shown(
+    host: &dyn crate::platform::Host,
+    filter: Option<&create_engine::filter::Filter>,
+) -> (String, u32) {
+    let Some(stack) = filter.and_then(|f| filters::filter_stack(host, f)) else {
+        return Default::default();
+    };
+    let id = items::id_of(host, &stack);
+    let max = items::slot_limit(host, &stack);
+    let own = max != u32::from(items::stack_limit(host, &id));
+    (id, if own { max } else { 0 })
 }
 
 /// The filter a content observer, threshold switch or creative crate keeps in its saved
@@ -753,7 +769,7 @@ pub(crate) fn show_saved_filter(
     fields: &Compound,
 ) {
     if let Some(id) = saved_filter(block, fields) {
-        show_changed_filter(lv, pos, &id);
+        show_changed_filter(lv, pos, &id, 0);
     }
 }
 
@@ -783,7 +799,7 @@ pub(crate) fn show_held_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         }
     });
     let id = filter.flatten().map(|f| f.id().to_owned());
-    show_changed_filter(lv, pos, &id.unwrap_or_default());
+    show_changed_filter(lv, pos, &id.unwrap_or_default(), 0);
 }
 
 /// Shows the filter the world holds in the filter slot of the `block` at `pos` (a brass funnel's,
@@ -798,15 +814,12 @@ pub(crate) fn show_slot_filter(
         return;
     }
     let dim = lv.dim;
-    let id = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned())
-        .flatten()
-        .and_then(|f| filters::filter_stack(&*lv.host, &f))
-        .map(|s| items::id_of(&*lv.host, &s))
-        .unwrap_or_default();
-    show_changed_filter(lv, pos, &id);
+    let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
+    let (id, max) = filter_shown(&*lv.host, filter.as_ref());
+    show_changed_filter(lv, pos, &id, max);
 }
 
-fn show_changed_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
+fn show_changed_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, max: u32) {
     let shown = lv
         .host
         .block_entity(lv.level, pos)
@@ -815,16 +828,29 @@ fn show_changed_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
         Some(Tag::String(s)) => s.to_string_lossy() == id,
         _ => id.is_empty(),
     };
-    if !same {
-        show_filter_id(lv, pos, id);
+    if !same || shown.as_ref().map_or(0, filter_max_shown) != max {
+        write_filter(lv, pos, id, max);
     }
 }
 
-fn show_filter_id(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
-    if let Some(entity) = lv.host.block_entity(lv.level, pos) {
-        let data = Compound::from([(FILTER_SHOWN.into(), Tag::String(id.into()))]);
-        let _ = entity.merge_data(&mut *lv.host, data);
+/// The filter's own stack size `data` tells of ([`FILTER_MAX`]); 0 for its item's.
+pub(crate) fn filter_max_shown(data: &Compound) -> u32 {
+    match data.get(&FILTER_MAX.into()) {
+        Some(Tag::Int(n)) => u32::try_from(*n).unwrap_or(0),
+        _ => 0,
     }
+}
+
+fn write_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, max: u32) {
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let mut data = Compound::from([(FILTER_SHOWN.into(), Tag::String(id.into()))]);
+    let shown = entity.data(&*lv.host).as_ref().map_or(0, filter_max_shown);
+    if shown != max {
+        data.insert(FILTER_MAX.into(), Tag::Int(max as i32));
+    }
+    let _ = entity.merge_data(&mut *lv.host, data);
 }
 
 impl Subsystem for Entities {
@@ -863,6 +889,7 @@ impl Subsystem for Entities {
         &[
             super::drawn::SHOWN,
             FILTER_SHOWN,
+            FILTER_MAX,
             BELT_COLOR,
             BELT_CASING,
             BELT_COVERED,
@@ -2135,6 +2162,9 @@ fn brass_from_packed(c: &Compound) -> Vec<([i32; 3], create_engine::tunnel::Save
 
 #[cfg(test)]
 mod refused_tests;
+
+#[cfg(test)]
+mod stack_size_tests;
 
 #[cfg(test)]
 mod belt_save_tests {

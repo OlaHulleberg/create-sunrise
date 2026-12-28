@@ -41,7 +41,7 @@ pub(crate) mod crusher;
 pub(crate) mod crusher_client;
 #[cfg(test)]
 mod data_tests;
-mod deployer;
+pub(super) mod deployer;
 mod fan;
 mod grid_stacks;
 #[cfg(test)]
@@ -50,7 +50,7 @@ pub(crate) use fan::flow_limit_from;
 pub(crate) mod filtering;
 mod fist;
 pub(crate) mod fx;
-mod millstone;
+pub(super) mod millstone;
 mod operator;
 pub(crate) mod persist;
 pub(in crate::glue) mod press;
@@ -1744,7 +1744,12 @@ fn belt_input_room(
             return count;
         };
         let mut slots = stacks::beside(host, &held, &stack);
-        insert(&mut slots, id, count, stacks::limit(host, id))
+        insert(
+            &mut slots,
+            id,
+            count,
+            crate::glue::logistics::items::slot_limit(host, &stack) as u8,
+        )
     };
     match block {
         Block::MechanicalSaw => {

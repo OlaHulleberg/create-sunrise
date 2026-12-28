@@ -1109,7 +1109,7 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         .by_count()
         .iter()
         .map(|(k, n)| {
-            let max = host.max_stack_size(k.0.item()).unwrap_or(64).max(1) as i32;
+            let max = crate::glue::logistics::items::max_stack(host, &k.0) as i32;
             (n + max - 1) / max
         })
         .sum();
@@ -1192,7 +1192,7 @@ fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
     let host = &*lv.host;
     let maxes: Vec<u32> = taken
         .iter()
-        .map(|s| host.max_stack_size(s.item()).unwrap_or(64).clamp(1, 64))
+        .map(|s| crate::glue::logistics::items::slot_limit(host, s))
         .collect();
     with(lv.dim, |n| {
         let Some(t) = n.tickers.get_mut(&ticker) else {

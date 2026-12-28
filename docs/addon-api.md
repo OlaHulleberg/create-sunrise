@@ -924,7 +924,7 @@ processing::register_belt_processing("mymod:energiser", energise)?;
   output) stays on it, locked, and the other outputs go into its output slots. The stacks are copied
   as the press copies them: fan processing cleared, the outputs at a new angle. A stack too big for one
   place is split, not cut: on a belt into stacks of 255 (the most one belt item holds), each piece of
-  `held` put back as `held` is and asked again; on a depot into stacks of the item's stack size (the most
+  `held` put back as `held` is and asked again; on a depot into stacks of its own stack size (the most
   its slots hold, where Java's depot holds any count), the pieces of `held` past the first going
   with the outputs. `Convert` is built with `Process::convert`,
   so it can grow fields.

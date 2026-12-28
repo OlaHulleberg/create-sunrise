@@ -1530,7 +1530,7 @@ fn probe_schedules(
                         })
                         .map(|s| {
                             if *full {
-                                let max = lv.host.max_stack_size(s.item()).unwrap_or(64);
+                                let max = crate::glue::logistics::items::max_stack(&*lv.host, s);
                                 i32::from(s.count() == max)
                             } else {
                                 s.count() as i32

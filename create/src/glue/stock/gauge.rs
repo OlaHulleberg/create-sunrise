@@ -271,7 +271,7 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
         return;
     };
     let pos = pp.0;
-    let max = body::stack_limit(&*lv.host, &item.0);
+    let max = crate::glue::logistics::items::max_stack(&*lv.host, &item.0);
     let packager = if panel.restocker {
         restocked(lv, pos)
     } else {

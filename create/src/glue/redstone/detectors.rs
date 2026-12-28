@@ -4,6 +4,7 @@
 
 use super::block_at;
 use crate::glue::items::filters;
+use crate::glue::logistics::items::{max_stack, slot_limit};
 use crate::glue::names::Named as _;
 use crate::glue::persist;
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS, update_all};
@@ -264,11 +265,6 @@ pub(crate) fn item_id(lv: &ServerLevel<'_>, stack: &ItemStack) -> String {
     stack.item().name(&*lv.host)
 }
 
-/// `getMaxStackSize` of `stack`'s item.
-pub(crate) fn max_stack(lv: &ServerLevel<'_>, stack: &ItemStack) -> u32 {
-    lv.host.max_stack_size(stack.item()).unwrap_or(64)
-}
-
 /// Every slot of the item handler at `pos`, whatever its sides (`bypassSidedness`): each one's
 /// item, count and largest stack there. None when there is none.
 fn container_slots(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Slot<ItemStack>>> {
@@ -283,10 +279,7 @@ fn container_slots(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Slot<I
             Some(r) if amount > 0 => Slot {
                 item: Some(r.as_stack().clone()),
                 count: amount,
-                max_stack: lv
-                    .host
-                    .max_stack_size(r.item())
-                    .unwrap_or(64)
+                max_stack: max_stack(&*lv.host, r.as_stack())
                     .min(handler.capacity(&mut *lv.host, i, Some(&r)).max(1)),
             },
             _ => Slot {
@@ -362,7 +355,7 @@ fn seen_at(
                     for i in 0..create_engine::vault::SLOTS as u32 {
                         slots.push(match slot_stack(lv, p, i) {
                             Some(s) => Slot {
-                                max_stack: max_stack(lv, &s).clamp(1, 64),
+                                max_stack: slot_limit(&*lv.host, &s),
                                 count: s.count(),
                                 item: Some(s),
                             },

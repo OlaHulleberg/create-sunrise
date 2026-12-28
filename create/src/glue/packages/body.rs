@@ -67,11 +67,6 @@ pub fn new_stack(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
     ItemStack::new(item_key(host, id)?, count)
 }
 
-/// `getMaxStackSize` (64 when the game cannot say).
-pub fn stack_limit(host: &dyn Host, stack: &ItemStack) -> u32 {
-    host.max_stack_size(stack.item()).unwrap_or(64)
-}
-
 /// `stack` with `count` items (`copyWithCount`); none for 0.
 pub fn with_count(stack: &ItemStack, count: u32) -> Option<ItemStack> {
     let mut s = stack.clone();

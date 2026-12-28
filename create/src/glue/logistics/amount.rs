@@ -22,9 +22,7 @@ use create_engine::kinetics::Dir;
 pub(crate) fn filter_max(host: &dyn Host, filter: Option<&Filter>) -> i32 {
     filter
         .and_then(|f| filters::filter_stack(host, f))
-        .map_or(64, |s| {
-            i32::from(items::stack_limit(host, &items::id_of(host, &s)))
-        })
+        .map_or(64, |s| items::slot_limit(host, &s) as i32)
 }
 
 /// The amount set on the filter slot at `pos` (up to a stack without one).
@@ -201,16 +199,23 @@ fn client_info(
 
 /// The filter slot's stack size as this client sees it (the filter its block entity shows).
 fn client_filter_max(host: &dyn ClientHost, pos: [i32; 3]) -> i32 {
-    let id = host
+    let data = host
         .level(host.dimension())
         .and_then(|l| host.block_entity(l, pos))
-        .and_then(|e| e.data(host))
-        .and_then(|d| match d.get(&super::FILTER_SHOWN.into()) {
-            Some(Tag::String(s)) => Some(s.to_string_lossy()),
-            _ => None,
-        })
-        .filter(|s| !s.is_empty());
-    id.map_or(64, |id| i32::from(items::stack_limit(host, &id)))
+        .and_then(|e| e.data(host));
+    data.map_or(64, |d| shown_max(host, &d))
+}
+
+/// The filter slot's stack size by what its block entity `data` shows.
+pub(super) fn shown_max(host: &dyn Host, data: &crate::platform::Compound) -> i32 {
+    let own = super::filter_max_shown(data);
+    match data.get(&super::FILTER_SHOWN.into()) {
+        _ if own > 0 => own as i32,
+        Some(Tag::String(s)) if !s.0.is_empty() => {
+            i32::from(items::stack_limit(host, &s.to_string_lossy()))
+        }
+        _ => 64,
+    }
 }
 
 /// `isCountVisible` as this client sees it: the board's top value when it shows (`shown`; a
