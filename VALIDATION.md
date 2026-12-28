@@ -27,7 +27,14 @@ that panics on a diamond.
 - **Dedicated server, one joined client**: the screen, and sorting before and after a restart.
 - **Refused**: ids in `create:` and `minecraft:` and a malformed one.
 
-Not played: belts, funnels, arms and deployers (they test the same compiled filter), and values past the limits (unit tested).
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- A brass funnel, a tunnel on a belt, an arm and a deployer with eight filters and five items each: 32 of 32 right in both modes, also with
+  the attribute filter in a list filter. On the server the addon was taken out and put back: the funnel sorted again.
+- Two attributes with 256 values of 1024 bytes passed the largest message, and the screen kept the options of the item before. What fits is
+  sent now; played in both modes. An attribute already chosen isn't added again when a client asks (unit tested).
+
+Not played: basins, saws, stock keepers, trains and contraptions with such a filter; a client without the addon.
 
 ## Release 6.0.11-0.2.12, played before the tag, on Dev `814d486`
 

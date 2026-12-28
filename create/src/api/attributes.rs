@@ -115,9 +115,10 @@ static TYPES: RwLock<Vec<(String, AttributeType)>> = RwLock::new(Vec::new());
 /// Create's own in the order of registration. `id` is what a filter saves, beside the value.
 ///
 /// Call it from `Hooks::register`, on both sides: the server names and tests the attributes, and a
-/// client that tests a filter tests them too. Registering `id` again replaces its type where it stands. The callbacks must change
-/// nothing and be cheap: a filter on a belt tests every item that passes. They may be asked while
-/// Create holds its world, where the other `create::api` reads answer `None`.
+/// client that tests a filter tests them too. Registering `id` again replaces its type where it
+/// stands. The callbacks must change nothing and be cheap: a filter on a belt tests every item
+/// that passes. They may be asked while Create holds its world, where the other `create::api`
+/// reads answer `None`.
 ///
 /// A filter that saved an attribute no longer registered, or one whose callback panicked, is
 /// tested without it, as Create leaves out an attribute it can't read.
