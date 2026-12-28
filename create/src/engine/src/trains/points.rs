@@ -311,6 +311,35 @@ mod tests {
         assert!(r.train_over(point).is_none());
     }
 
+    /// Broken and put back, or set on another spot, a point doesn't name the train it saw before.
+    #[test]
+    fn a_point_that_goes_or_moves_forgets_its_train() {
+        let mut r = straight(40);
+        let point = at([12, 64, -1]);
+        let elsewhere = Target {
+            track: [30, 64, 0],
+            front: false,
+            bezier: None,
+        };
+        let went: [fn(&mut Railway, Place, Target); 3] = [
+            |r, p, _| assert!(r.remove_point(p)),
+            |r, p, _| r.remove(p),
+            |r, p, to| assert!(r.set_point(p, BLOCK, Some(to), cost(0, false))),
+        ];
+        for go in went {
+            r.set_point(point, BLOCK, None, cost(0, false));
+            r.ensure(none());
+            let seen = Passed {
+                activated: 5,
+                key: 7,
+            };
+            r.passed.insert(point, seen);
+            assert_eq!(r.train_over(point), Some(7));
+            go(&mut r, point, elsewhere);
+            assert!(!r.passed.contains_key(&point));
+        }
+    }
+
     fn observer_of(r: &Railway, pos: Place) -> usize {
         r.net
             .observers

@@ -494,8 +494,8 @@ pub mod points {
     /// known for those 3 ticks too, though [`trains`](super::trains) no longer lists it.
     ///
     /// Server thread only. `None` without a train, for a block that is no bound point ([`bound`]),
-    /// on a client, and while the railway can't be read. Nothing tells of a change: ask it each
-    /// tick, as `TrackObserverBlockEntity.tick` does, to give a redstone signal while a train
+    /// on a client, and while the railway can't be read or Create is in the middle of a change, as
+    /// in some of its callbacks. Nothing tells of a change: ask it each tick, as `TrackObserverBlockEntity.tick` does, to give a redstone signal while a train
     /// passes.
     pub fn train_over(level: LevelRef, pos: [i32; 3]) -> Option<super::TrainKey> {
         crate::glue::trains::points::train_over(level, pos).map(super::TrainKey)
