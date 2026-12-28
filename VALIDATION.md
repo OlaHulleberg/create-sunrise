@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: a train signal's state (branch `feat/api-signal-state`), in game on Dev `814d486`
+
+What a train signal shows, for an addon's semaphore (`SignalBlockEntity.getState`). Played on main `da333cf8` with a throwaway addon (not
+committed) that logs what it reads at a few positions on the server and on the client, and writes one signal's state to a sign.
+
+- **Entry signals**: a new one, one on a free track and one held by redstone, with the red lamp's answer for each.
+- **A cross signal** before a junction: green, yellow with either branch red, red with both, and green again.
+- **No signal**: no answer, also after one was broken.
+- **Track taken up under a signal**: `Invalid` on the server, and green again once it was back. The client is only sent the light, and that
+  main kept the last one there, so its answer stayed green. `fix/signal-lights` below sends it `Invalid`.
+- **The sign**: `Some(Red)`, `Some(Green)`, and `Some(Invalid)` with the track gone.
+- **Saved and reopened** in single player, and **on a dedicated server with a joined client**, before and after a restart.
+
+On the dedicated server the sign was only seen with `Some(Red)`. After a load a yellow cross signal was green on the server for
+its first tick, then yellow: Create saves the states it reads ahead, the port works them out again. That is not new with this. Not
+played: a passing train, and another dimension.
+
 ## A signal's light waits before red and goes out with its track (branch `fix/signal-lights`), in game on Dev `814d486`
 
 `SignalBlockEntity.enterState` and `tick`. Played on main `bf2856e3`, in single player and on a dedicated server with a joined client; a

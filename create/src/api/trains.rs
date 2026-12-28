@@ -489,6 +489,89 @@ pub mod points {
     }
 }
 
+/// What Create's train signals show (`SignalBlockEntity.getState`), for a block that follows one,
+/// as a semaphore does.
+pub mod signals {
+    use crate::platform::{ClientHost, LevelRef};
+    use create_engine::trains::SignalState;
+
+    /// A signal's state (`SignalBlockEntity.SignalState`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[non_exhaustive]
+    pub enum State {
+        /// The section beyond is taken or reserved, or redstone holds the signal.
+        Red,
+        /// A cross signal some of whose signals ahead are free, not all.
+        Yellow,
+        /// The section beyond is free.
+        Green,
+        /// The signal stands on no track, or both its sides lead into one section: its red lamp
+        /// blinks.
+        Invalid,
+    }
+
+    impl State {
+        fn of(state: SignalState) -> Self {
+            match state {
+                SignalState::Red => Self::Red,
+                SignalState::Yellow => Self::Yellow,
+                SignalState::Green => Self::Green,
+                SignalState::Invalid => Self::Invalid,
+            }
+        }
+
+        /// Whether the red lamp is lit at `render_time`, in ticks (`isRedLight`): always when
+        /// red, 3 ticks in 40 when invalid.
+        pub fn is_red_light(self, render_time: f64) -> bool {
+            let state = match self {
+                Self::Red => SignalState::Red,
+                Self::Invalid => SignalState::Invalid,
+                Self::Yellow | Self::Green => return false,
+            };
+            state.red_light_at(render_time)
+        }
+    }
+
+    /// The state Create's train signal at `pos` shows, for the track on the signal's own side. It
+    /// changes in the railway's tick, and nothing tells of it: a block that follows a signal asks
+    /// again each tick, as Java's does with the block entity.
+    ///
+    /// Server thread only. `None` for a position without a train signal, and as for
+    /// [`stations`](super::stations).
+    pub fn state(level: LevelRef, pos: [i32; 3]) -> Option<State> {
+        crate::glue::trains::signal_state(level, pos).map(State::of)
+    }
+
+    /// [`state`] on a client, from what the signal's block entity was last sent, for a renderer.
+    /// `None` for a position without a train signal, or one not in a loaded chunk.
+    pub fn client_state(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<State> {
+        crate::glue::trains::client_signal_state(host, level, pos).map(State::of)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_state_is_creates_and_an_invalid_ones_red_lamp_blinks() {
+            use SignalState::*;
+            let all = [Red, Yellow, Green, Invalid].map(State::of);
+            let named = [State::Red, State::Yellow, State::Green, State::Invalid];
+            assert_eq!(all, named);
+            assert_eq!(
+                named.map(|s| s.is_red_light(1.0)),
+                [true, false, false, true]
+            );
+            let lit = |s: State| [0.0, 2.9, 3.0, 39.0, 41.0].map(|t| s.is_red_light(t));
+            assert_eq!(lit(State::of(SignalState::Red)), [true; 5]);
+            let blinks = [true, true, false, false, true];
+            assert_eq!(lit(State::of(SignalState::Invalid)), blinks);
+            assert_eq!(lit(State::of(SignalState::Yellow)), [false; 5]);
+            assert_eq!(lit(State::of(SignalState::Green)), [false; 5]);
+        }
+    }
+}
+
 /// Another mod's bogey blocks and bogey styles (`AbstractBogeyBlock`, `BogeyStyle`,
 /// `BogeySizes`, `AbstractBogeyBlockEntity`'s `BogeyData`): blocks a station assembles into a
 /// train as it does Create's bogeys, each with its own wheel radius and wheel point spacing, and
