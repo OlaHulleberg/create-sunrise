@@ -514,6 +514,29 @@ both. A line of 300 blocks between two stations, driven by schedule.
 
 Not played: driving by hand, curves and trains with bogeys of two types (unit tested).
 
+## Addon API: display targets' shared lines, outline and line names (branch `feat/api-display-target-lines`), in game on Dev `814d486`
+
+A probe with a target of four lines that reserves as Create's sign does, is outlined three blocks wide and names its lines
+"Platform 1" and on; a plain one, one of a single named line, one whose outline and one whose names panic.
+
+Single player:
+
+- **Lines:** two links on one board, from line 1 and line 2: the first stops at the second's line. It takes all three once
+  the second is broken, and two when that one starts at line 3. A link whose chunk is unloaded keeps its lines, and so does
+  one after the world is reopened.
+- **Outline:** with the link item in hand the box is three wide. A target that answers `None` and one that panics have the
+  block's own; the panic is logged once and drops that target.
+- **Names:** "Platform 3" in the link's screen, "Platform 4" once scrolled, and the link then writes line 4. "The only
+  line" on the target of one row. "Line 1" where the name panics, and on a sign.
+
+- **Freed:** the second link broken, the world reopened and a new link put on its place, for another board: the first
+  still has all three lines.
+
+Dedicated server with a separate client: two links on one board before and after a restart, the outline and the names.
+That was before the rebase onto #1608 to #1610; single player was played again after it.
+
+Not played: an addon board of several blocks with a controller, and links on contraptions.
+
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main
