@@ -1010,6 +1010,71 @@ impl Loaded {
     }
 }
 
+/// What a deployer riding a structure prints in a cell of a schematic.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub state: u32,
+    /// What it costs, each to be taken whole.
+    pub takes: Vec<Held>,
+    /// The stack it is placed with (`contextStack`).
+    pub stack: Option<(String, u32)>,
+    pub data: Option<Packed>,
+    /// The other cell a two-block state fills.
+    pub other: Option<[i32; 3]>,
+}
+
+impl Loaded {
+    /// The entry of this schematic in the cell `pos`, and where that is from its anchor; None
+    /// outside its bounds and where it has nothing.
+    pub fn entry_at(&self, pos: [i32; 3]) -> Option<([i32; 3], &Entry)> {
+        let rel = [0, 1, 2].map(|i| pos[i].wrapping_sub(self.printer.anchor[i]));
+        let entry = self.printer.at(rel)?;
+        Some((rel, self.entries.get(entry as usize)?))
+    }
+
+    /// `DeployerMovementBehaviour.activateAsSchematicPrinter`: what goes in the cell `pos` that can
+    /// be replaced. Nothing that is free, that no item places, no belt and no half another block
+    /// places. `joins` says whether a track laid there meets the other end of a curve, which is
+    /// then charged and laid with it; Create charges for each curve and drops those with one end.
+    /// What the block's data holds is charged too, as the cannon does.
+    pub fn piece(&self, pos: [i32; 3], joins: impl Fn(&Entry, &Saved) -> bool) -> Option<Piece> {
+        let (rel, entry) = self.entry_at(pos)?;
+        if entry.belt.is_some() || self.printer.ignores(rel, entry) {
+            return None;
+        }
+        let requirement = self.printer.requirement(rel, entry);
+        let curves = self.printer.curves.get(&rel).into_iter().flatten();
+        let curves: Vec<_> = curves.filter(|c| joins(entry, &c.curve)).collect();
+        let more = curves
+            .iter()
+            .fold(Vec::new(), |all, c| together(&all, &c.cost));
+        let (mut takes, items) = match requirement {
+            Requirement::Items(items) => (Vec::new(), together(items, &more)),
+            Requirement::Stacks(stacks) => (stacks.clone(), more),
+            Requirement::Empty | Requirement::Invalid | Requirement::Damage(_) => return None,
+        };
+        for (item, mut count) in items {
+            while count > 0 {
+                let n = count.min(64);
+                takes.push(Held::any(&item, n));
+                count -= n;
+            }
+        }
+        takes.extend(self.printer.held.get(&rel).into_iter().flatten().cloned());
+        let stack = requirement.first_stack();
+        Some(Piece {
+            state: entry.placed,
+            takes,
+            stack: stack.map(|(item, count)| (item.to_owned(), count)),
+            data: with_curves(
+                self.printer.own_data(rel, entry),
+                curves.iter().map(|c| &c.entry),
+            ),
+            other: entry.other.and_then(|o| checked_add(pos, o)),
+        })
+    }
+}
+
 /// `launchBlockOrBelt`: what is shot at `target` (`rel` from the anchor) for `entry`: a belt's
 /// end that doesn't lay the belt goes as a shaft; the one that does lays the whole belt
 /// (`beltLength` segments, found along the schematic's belt, at most a belt's
@@ -3220,6 +3285,13 @@ mod tests {
         }))
     }
 
+    fn loaded(f: &mut Fake) -> Loaded {
+        let Blueprint::Item(Some(data)) = deployed() else {
+            unreachable!()
+        };
+        f.load(&data)
+    }
+
     fn fake(blocks: usize) -> Fake {
         let s = structure(
             [blocks as i32, 1, 1],
@@ -3715,6 +3787,82 @@ mod tests {
             c.tick(now, &mut f);
         }
         assert_eq!(f.items["item5"], 0);
+    }
+
+    /// `DeployerMovementBehaviour.activateAsSchematicPrinter`.
+    #[test]
+    fn a_riding_deployer_prints_the_block_its_schematic_has_where_it_is() {
+        let mut f = fake(3);
+        f.entries[0].safe_nbt = true;
+        let gem = Held::any("gem", 2);
+        let holds = Packed::new(&Nbt::Int(1));
+        let load = |f: &mut Fake| {
+            let mut l = loaded(f);
+            l.printer.held.insert([1, 0, 0], vec![gem.clone()]);
+            l.printer.data.insert([1, 0, 0], holds.clone());
+            l
+        };
+        let l = load(&mut f);
+        let alone = |l: &Loaded, x| l.piece([x, 0, 0], |_, _| false);
+        let plain = Piece {
+            state: 5,
+            takes: vec![Held::any("item5", 1)],
+            stack: Some(("item5".to_owned(), 1)),
+            data: None,
+            other: None,
+        };
+        assert_eq!(alone(&l, 10), Some(plain.clone()));
+        let filled = Piece {
+            takes: vec![Held::any("item5", 1), gem.clone()],
+            data: Some(holds.clone()),
+            ..plain.clone()
+        };
+        assert_eq!(alone(&l, 11), Some(filled));
+        for outside in [[9, 0, 0], [13, 0, 0], [10, 1, 0], [10, 0, -1]] {
+            assert_eq!(l.piece(outside, |_, _| false), None);
+        }
+        // More than a stack is taken by stacks; what can't be paid for, a belt and the half
+        // another block places are left.
+        let many = |n| Requirement::Items(vec![("item5".to_owned(), n)]);
+        for (requirement, takes) in [
+            (many(100), Some(vec![64, 36])),
+            (Requirement::Empty, None),
+            (Requirement::Invalid, None),
+        ] {
+            f.entries[0].requirement = requirement;
+            let piece = alone(&load(&mut f), 10);
+            let counts = piece.map(|p| p.takes.iter().map(|h| h.count).collect::<Vec<_>>());
+            assert_eq!(counts, takes);
+        }
+        f.entries[0].requirement = many(1);
+        f.entries[0].ignore = true;
+        assert_eq!(alone(&load(&mut f), 10), None);
+        f.entries[0].ignore = false;
+        f.entries[0].belt = Some(BeltPiece {
+            facing: [1, 0, 0],
+            slope: BeltSlope::Horizontal,
+            part: BeltPart::Start,
+            shaft: 9,
+        });
+        assert_eq!(alone(&load(&mut f), 10), None);
+    }
+
+    #[test]
+    fn a_riding_deployer_is_charged_for_the_curves_it_lays_alone() {
+        let mut f = fake_curves(0);
+        let l = loaded(&mut f);
+        for (there, cost, laid) in [(vec![], 1, 0), (vec![11], 8, 1), (vec![11, 12], 20, 2)] {
+            let joins = |_: &Entry, c: &Saved| there.contains(&c.to[0]);
+            let piece = l.piece([10, 0, 0], joins).unwrap();
+            assert_eq!(piece.takes, [Held::any("item5", cost)]);
+            let list = piece.data.map(|d| d.unpack());
+            let list = list.as_ref().and_then(|d| d.get(CONNECTIONS)).cloned();
+            let list = list.map_or(0, |l| match l {
+                Nbt::List(l) => l.len(),
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(list, laid);
+        }
     }
 
     #[test]

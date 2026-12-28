@@ -202,7 +202,8 @@ impl Place {
         };
         let at = cart.and_then(|c| c.position(&*lv.host)).unwrap_or(left);
         let cell = match self.on {
-            On::Anchor(at, _) => at,
+            // A cabin's key is no place.
+            On::Anchor(at, _) if !create_engine::cabin::is_key(at) => at,
             _ => at.map(|v| v.floor() as i32),
         };
         let ticking = lv.level.entity_ticking(&*lv.host, cell) == Some(true);
@@ -988,9 +989,9 @@ fn put_down(lv: &mut ServerLevel<'_>, player: PlayerRef, at: [f64; 3], refused: 
     false
 }
 
-/// Where a player at `at` in level `lv` stands: on the ground below, out of harm and of the way
+/// Where a player or mob at `at` in level `lv` stands: on the ground below, out of harm and of the way
 /// of trains ([`rejoin::ground`]).
-fn ground(lv: &mut ServerLevel<'_>, at: [f64; 3]) -> Option<[f64; 3]> {
+pub(super) fn ground(lv: &mut ServerLevel<'_>, at: [f64; 3]) -> Option<[f64; 3]> {
     let lanes = with_world(|w| {
         let r = &w.railway;
         let reach = f64::from(rejoin::AROUND) + 1.0;

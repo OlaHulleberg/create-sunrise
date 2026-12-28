@@ -942,6 +942,11 @@ pub(super) fn hide_actors(lv: &mut ServerLevel<'_>, anchor: Anchor) {
     }
 }
 
+/// What was told of the actors of structure `key`, which is gone, is forgotten.
+pub(super) fn forget_told(dim: usize, key: [i32; 3]) {
+    SENT.with_borrow_mut(|m| m.remove(&(dim, key)));
+}
+
 fn with_world_distance(dim: usize, at: [i32; 3]) -> Option<f32> {
     super::super::world::with_world(|w| w.dims[dim].psis.get(&at).map(|s| s.distance)).flatten()
 }
@@ -1033,7 +1038,13 @@ pub enum Motion {
     Glide { shift: [f32; 3], velocity: [f32; 3] },
     /// About `axis` through the anchor's centre, at `angle` degrees now, turning `rate` degrees a
     /// tick.
-    Turn { axis: Axis, angle: f32, rate: f32 },
+    Turn {
+        axis: Axis,
+        angle: f32,
+        rate: f32,
+        /// The offset of its first block, for a clock's hand.
+        hand: Option<[i32; 3]>,
+    },
     /// As a carriage stands (`CarriageContraptionEntity`): its blocks' offsets are in its own
     /// space, `frame` poses them in the world (absolute, not from an anchor's corner), and it
     /// moves `per_tick` blocks a tick, from the first of `step` to the second.
@@ -1166,7 +1177,9 @@ impl Frame<'_> {
     /// Whether `block` is an actor this frame draws: train controls only on a carriage
     /// (`ControlsMovementBehaviour.renderInContraption`).
     pub fn draws(&self, block: Block) -> bool {
-        draws(block) || (block == Block::Controls && matches!(self.motion, Motion::Carriage { .. }))
+        draws(block)
+            || block == Block::MechanicalBearing
+            || (block == Block::Controls && matches!(self.motion, Motion::Carriage { .. }))
     }
 }
 
@@ -1472,6 +1485,47 @@ fn mix(a: u32, b: u32, w: f32) -> u32 {
     })
 }
 
+/// `StabilizedBearingMovementBehaviour`'s visual: the top of a mechanical bearing on the structure
+/// keeps upright with what it holds.
+fn draw_held_top(
+    host: &dyn crate::platform::ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    frame: &Frame<'_>,
+    info: &StateInfo,
+    local: [i32; 3],
+) {
+    use create_engine::cabin;
+    let Some(facing) = info.facing else {
+        return;
+    };
+    let degrees = match frame.motion {
+        Motion::Turn {
+            axis,
+            angle,
+            hand: None,
+            ..
+        } => cabin::top_on_wheel(local, facing, axis, f64::from(angle)),
+        Motion::Turn {
+            axis,
+            angle,
+            hand: Some(first),
+            ..
+        } => cabin::top_on_clock(first, local, facing, axis, f64::from(angle)),
+        Motion::Cart { pose, .. } if !cabin::is_key(frame.key) => {
+            cabin::top_on_cart(facing, &pose.turns)
+        }
+        Motion::Cart { .. } | Motion::Glide { .. } | Motion::Carriage { .. } => 0.0,
+    };
+    draw.push();
+    if degrees != 0.0 {
+        let axis = super::super::kinetics::axis_vector(facing.axis());
+        draw.rotate_about(axis, degrees as f32, [0.5; 3]);
+    }
+    let top = create_engine::client::bearing_top(Block::MechanicalBearing, facing);
+    super::draw::draw_bearing_top(host, draw, top.map(|top| (Block::MechanicalBearing, top)));
+    draw.pop();
+}
+
 /// Draws actor `block` (state facts `info`) at block `local` of the structure, under the pose of
 /// its block: its moving parts as Create's actor visuals draw them this frame.
 pub fn draw_moving(
@@ -1489,6 +1543,10 @@ pub fn draw_moving(
     }
     if block == Block::Controls {
         draw_moving_train_controls(draw, frame, info, local);
+        return;
+    }
+    if block == Block::MechanicalBearing {
+        draw_held_top(host, draw, frame, info, local);
         return;
     }
     let Some(kind) = Kind::of(block) else {

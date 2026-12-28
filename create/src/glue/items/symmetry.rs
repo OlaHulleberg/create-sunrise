@@ -475,14 +475,25 @@ fn image(
     }
     let (to, paid) = buy(lv.host, player, to)?;
     // `EventHooks.onBlockPlace`: a refusal keeps the items (Create takes them).
-    IMAGE.set(true);
-    let refused = player.place_canceled(lv.host, pos, BlockFace::Up, to);
-    IMAGE.set(false);
-    if refused == Some(false) && lv.replace_state(pos, to, update_all()) {
+    if may_place(lv.host, player, pos, to) && lv.replace_state(pos, to, update_all()) {
         return Some(to);
     }
     refund(lv.host, player, paid);
     None
+}
+
+/// `EventHooks.onBlockPlace`, asked before `state` is there: whether every mod lets `player` place it
+/// at `pos`. Create's blocks aren't told that a player placed them (`setPlacedBy`).
+pub(crate) fn may_place(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    pos: [i32; 3],
+    state: BlockState,
+) -> bool {
+    IMAGE.set(true);
+    let refused = player.place_canceled(host, pos, BlockFace::Up, state);
+    IMAGE.set(false);
+    refused == Some(false)
 }
 
 /// `Level.isUnobstructed` denied: an entity that blocks building meets the collision shape

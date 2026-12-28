@@ -40,7 +40,7 @@ pub(in crate::glue) const WOOL: &str = "minecraft:red_wool";
 pub(in crate::glue) const SPAWNER: &str = "minecraft:spawner";
 pub(in crate::glue) const ASSEMBLER: &str = "create:cart_assembler";
 /// Assemblers on a regular rail: along x, along z, and along x pointing the other way.
-pub(super) const ASSEMBLER_EAST_WEST: &str =
+pub(in crate::glue) const ASSEMBLER_EAST_WEST: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=east_west]";
 pub(in crate::glue) const ASSEMBLER_NORTH_SOUTH: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=north_south]";
@@ -231,6 +231,7 @@ fn plain_blocks(r: &mut dyn Registrar) {
         "minecraft:lectern",
         "minecraft:nether_portal",
         "minecraft:iron_chain",
+        "minecraft:snow",
     ] {
         r.block_key(name);
     }
@@ -4193,6 +4194,15 @@ impl LevelBlocksBackend for TestServer {
 }
 
 impl LevelBlocksBackendMut for TestServer {
+    fn level_set_placed_by(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: Option<&ItemStack>,
+    ) -> Result<bool, crate::platform::LevelWriteError> {
+        Ok(true)
+    }
+
     fn level_dispense_default(
         &mut self,
         _: LevelRef,

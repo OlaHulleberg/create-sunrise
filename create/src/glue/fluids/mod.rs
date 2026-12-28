@@ -273,11 +273,13 @@ impl Subsystem for Fluids {
 
     fn models_baked(&self, host: &mut dyn crate::platform::ClientHost) {
         client::models_baked(&*host);
+        flows::models_baked(&*host);
     }
 
-    /// The tea's and the potion's sprites in one model, so the block sprites hold them.
+    /// The fluids' sprites in one model, what runs in a glass pipe, and milk's box.
     fn standalone_models(&self, models: &mut Vec<String>) {
         models.push("create:block/fluid_sprites".to_owned());
+        models.extend(flows::MODELS.map(str::to_owned));
     }
 
     fn carry_out(

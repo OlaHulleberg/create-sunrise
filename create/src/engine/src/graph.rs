@@ -36,6 +36,8 @@ pub struct Edge {
     /// Its nodes are in different levels (`TrackEdge.interDimensional`): a portal link, no
     /// length, which any edge goes on to and from.
     pub interdimensional: bool,
+    /// The type of the track it runs on (`TrackEdge.getTrackMaterial().trackType`).
+    pub track: crate::track::TrackType,
 }
 
 /// The nodes (their positions) and the edges leaving each (both ways of a piece of track are
@@ -89,6 +91,7 @@ impl Graph {
             to: b,
             turn,
             interdimensional,
+            track: None,
         });
         self.out[b].push(self.edges.len());
         self.edges.push(Edge {
@@ -96,6 +99,7 @@ impl Graph {
             to: a,
             turn: back,
             interdimensional,
+            track: None,
         });
     }
 

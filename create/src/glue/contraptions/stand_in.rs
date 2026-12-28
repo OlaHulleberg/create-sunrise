@@ -123,6 +123,11 @@ pub(super) fn tell(
     });
 }
 
+/// Whether anything is told of structure `key`.
+pub(super) fn knows(dim: usize, key: [i32; 3]) -> bool {
+    TOLD.with_borrow(|t| t.contains_key(&(dim, key)))
+}
+
 /// Structure `key` is no more.
 pub(super) fn gone(dim: usize, key: [i32; 3]) {
     TOLD.with_borrow_mut(|all| all.remove(&(dim, key)));
@@ -195,6 +200,8 @@ pub(super) fn sync(
 pub struct Standing {
     pub from: [f64; 3],
     pub to: [f64; 3],
+    /// How far it is turned about up through the middle of its first block, in both.
+    pub yaw: [f32; 2],
     pub blocks: Recording,
 }
 
@@ -285,6 +292,11 @@ pub(super) fn come_into_view(
     }
 }
 
+/// Whether this client keeps the stand-in before its camera, where its structure is not.
+pub(super) fn is_before_camera(stand_in: u32) -> bool {
+    BEFORE.with_borrow(|b| b.values().any(|id| *id == stand_in))
+}
+
 pub struct Renderer;
 
 impl EntityRenderer for Renderer {
@@ -309,6 +321,10 @@ fn replay(s: &Standing, position: [f64; 3], partial: f32, draw: &mut dyn BlockEn
         let at = s.from[i] + (s.to[i] - s.from[i]) * partial;
         (at - position[i]) as f32
     }));
+    if s.yaw != [0.0; 2] {
+        let yaw = s.yaw[0] + (s.yaw[1] - s.yaw[0]) * partial as f32;
+        draw.rotate_about([0.0, 1.0, 0.0], yaw, [0.5; 3]);
+    }
     s.blocks.replay(draw);
     draw.pop();
 }
@@ -441,6 +457,7 @@ mod tests {
         let s = Standing {
             from: [100.0, 64.0, 8.0],
             to: [101.0, 64.0, 8.0],
+            yaw: [0.0; 2],
             blocks: r.finish(),
         };
         let mut out = Recorder::new(&host, 0, 0, 0.0);

@@ -46,6 +46,8 @@ Core glue modules:
 | `glue/addon_calls.rs` | The one way to call another mod's callback (`Role::call`): a panic in it is caught, logged once with the mod, and drops that registration; `Role::commit` also undoes what it wrote ([addon-api.md](addon-api.md#a-callback-that-panics)). Every new callback in `create::api` goes through it. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
 | `glue/contraptions/hinge.rs` | Other mods' blocks registered with `create::api::contraptions::hinge::register`: assembling a bearing's structure, turning it to a target (`create_engine::bearing::Turn::head_for`, `create_engine::world::BearingKind::Hinge`), disassembly, `HingeContraption` save and load, the update tag beside a kinetic part, and landing when the block goes. |
+| `glue/contraptions/cabins.rs` | What a mechanical bearing on a structure holds, as a structure of its own that stays level (`StabilizedContraption`, `OrientedContraptionEntity`): split off as the outer one starts, posed after it each tick, saved with it, and landed right after it. Which bearings do so on what, and the turn that keeps one level, are `create_engine::cabin`. |
+| `glue/schematics/riding.rs` | What a deployer on a structure prints from the schematic in its filter slot (`activateAsSchematicPrinter`). What a block costs and what of its data is placed are the schematicannon's (`create_engine::schematicannon::Loaded::piece`). |
 | `glue/contraptions/superglue.rs`, `glue_client.rs` | Super glue on the server (its areas, and glue in the off hand as a block is put down) and on the client (`SuperGlueSelectionHandler`: the selection, its hints and outlines, the area a hit takes off). |
 | `glue/interaction/helpers.rs` | Create's placement helpers that set a block beside, above or in line with the one clicked. The ghost and the click read the same table, `create_engine::placement_helpers`; every helper, those with rules of their own too, puts its block down through `place_in_world`. |
 | `glue/packages/chain_preview.rs` | Joining two chain conveyors (`ChainConveyorConnectionHandler`): the client keeps the first one, shows whether the second can be joined and what it costs, and asks the server, which checks it again (`create_engine::chain_preview`). |
@@ -171,6 +173,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    touched. A store whose columns came in the last second is on disk as it is. Until a store is, the cannon's changes are only
    gathered, and a crash finds what the game wrote. Item frames and other entities a schematic has are in the entities'
    files, so they aren't covered.
+   A deployer that prints on a structure pays from its storage: the structure's column and the printed cells go in the log as
+   one change.
    Kinetic parts keep their speed in their own columns. Two columns that load from different moments can disagree about a
    line. The engine then takes the speed of the side its source is on (`join_moments` in
    `engine/src/kinetics/propagation.rs`), and stress, the speed limit and other motors on it count as after any change. Create's rules, which break a part, hold between parts of one moment. A

@@ -38,7 +38,6 @@ These settings of Create are not in the port's files, and are passed over in a f
 |---|---|
 | `vaultCapacity` | A container's slots are fixed as its block is registered ([API_GAPS.md](../API_GAPS.md)) |
 | `ignoreDeployerAttacks` | No mob turns on a deployer: the game takes no fake player as a target ([API_GAPS.md](../API_GAPS.md)) |
-| `stabiliseStableContraptions` | The port keeps a bearing upright only on what turns, and on carts |
 | `syncPlayerPickupHitboxWithContraptionHitbox` | A mixin of Create's into how players pick items up |
 | `honey`, `chocolate` | The port's honey and chocolate have no fog |
 | `showTrackGraphOnF3`, `showExtendedTrackGraphOnF3` | No debug drawing of the track graph |

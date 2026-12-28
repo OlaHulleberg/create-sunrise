@@ -841,11 +841,13 @@ blocks at its axle's ends in a structure, as Create's do. From the release after
 `bogeys::register_renderer` draws a style's bogeys of a size on moving carriages in place of the block's model, told
 how far the wheels have turned and the bogey's data (`BogeyRenderer`); `Style::with_sound` and `with_particles` give its
 rolling sound and its wheels' particles; `Geometry::with_coupling` places the coupling's end and `Geometry::in_pairs`
-keeps a carriage from standing on the bogey alone. Upside-down bogeys, track types, the wrench's style cycling, size
-change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask for are not
-ported. See [Railway bogeys](addon-bogeys.md).
+keeps a carriage from standing on the bogey alone. From the release after `6.0.11-0.2.12`,
+`Geometry::with_tracks` and `Style::with_tracks` name the track types it runs on (`create:standard` otherwise): its
+train stops on any other, and looks for its way over those all its bogeys take. Upside-down bogeys, the wrench's style
+cycling, size change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask
+for are not ported. See [Railway bogeys](addon-bogeys.md).
 
-`track::register_material` makes an addon block a standard-gauge track material acting as `create:track`, with its
+`track::register_material` makes an addon block a track material acting as `create:track`, with its
 placing and refunding item (`Material::new(block, item)`) and, optionally, the blocks drawn for its curves' tie, left
 rail and right rail (`with_curve_models`). The block must declare Create's `shape`, `turn` and `waterlogged` track
 states with all their values, and its item must place the block; synchronous refusals are malformed ids (curve model
@@ -861,8 +863,9 @@ Mixed-material joins keep each endpoint's block. Untyped legacy curves read as s
 a saved `Material` that is not a `namespace:path` id or is over 1024 bytes. A curve whose
 material is unknown or inactive keeps its id in saves and otherwise works as Create's own track, as Create falls back
 to andesite: trains cross it, Create's pieces draw it and it is charged, dropped and refunded in `create:track`.
-`material_at` reports the loaded block's material, not every curve crossing the cell. Gauges and bogey physical
-compatibility are not part of this slice. See [Railway track materials](addon-track-materials.md).
+`material_at` reports the loaded block's material, not every curve crossing the cell. From the release after
+`6.0.11-0.2.12`, `with_track_type` gives its track a type (`mymod:narrow`) that only bogeys naming it run on; the
+track's geometry stays Create's. See [Railway track materials](addon-track-materials.md).
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {

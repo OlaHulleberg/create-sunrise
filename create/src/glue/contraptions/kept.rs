@@ -409,6 +409,8 @@ pub(super) fn landing(lv: &mut ServerLevel<'_>, r: &mut RemovedAnchor) {
     };
     let cells = lists.iter().flat_map(|l| l.iter());
     let cells: Vec<_> = cells.map(|(o, s)| (place(*o), *s)).collect();
+    let on_it = super::cabins::cells(dim, r.pos, &place);
+    let cells: Vec<_> = cells.into_iter().chain(on_it).collect();
     super::load_columns(lv, &cells);
     let columns: BTreeSet<[i32; 2]> = cells.iter().map(|(p, _)| column(*p)).collect();
     let there: BTreeSet<[i32; 2]> = with_world(|w| {
@@ -423,6 +425,7 @@ pub(super) fn landing(lv: &mut ServerLevel<'_>, r: &mut RemovedAnchor) {
             l.retain(|(o, _)| !gone(*o));
         }
         actors::forget_carried(dim, r.pos, gone);
+        super::cabins::landed_before(dim, r.pos, &place, |p| there.contains(&column(p)));
         let extras = |c: &mut Carried| {
             let glues = |g: &Glue| !there.contains(&<[i32; 2]>::from(g.column()));
             keep_only(c, &place, |p| !there.contains(&column(p)), glues);

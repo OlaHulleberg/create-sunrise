@@ -819,6 +819,71 @@ fn a_column_written_after_the_landing_gets_nothing_twice() {
     );
 }
 
+/// The same of what a bearing on the structure held upright: here all in the anchor's column but a
+/// block, a storage and a glue area.
+#[test]
+fn a_cabin_whose_other_column_was_written_after_the_landing_gets_nothing_twice() {
+    use create_engine::cabin::{Cabin, Mount};
+    run(
+        "a_cabin_whose_other_column_was_written_after_the_landing_gets_nothing_twice",
+        |s| {
+            let none = Compound::new();
+            let glue = |o| create_engine::glue::Glue::span(o, o);
+            let cells = [[15, 65, 4], [15, 66, 4], [16, 66, 4]];
+            set(s, START, WINDMILL);
+            let stone = num(s.state(STONE));
+            let w = Windmill {
+                blocks: vec![([0, 1, 0], stone)],
+                sails: 8,
+                clockwise: true,
+                kind: BearingKind::Windmill,
+                turn: Turn::default(),
+                stalled: false,
+                extras: Default::default(),
+                hinge: None,
+            };
+            let on = Mount {
+                parent: START,
+                hand: 0,
+                front: [0, 2, 0],
+                facing: Dir::Up,
+            };
+            let cabin = Cabin {
+                key: create_engine::cabin::fresh_key(on, 0, |_| false),
+                on,
+                blocks: vec![([0; 3], stone), ([1, 0, 0], stone)],
+                carried: create_engine::actors::Carried {
+                    glue: vec![glue([0; 3]), glue([1, 0, 0])],
+                    ..Default::default()
+                },
+            };
+            hold_at(s, START, &[[0, 1, 0]], 1);
+            hold_at(s, cabin.key, &[[0; 3], [1, 0, 0]], 1);
+            with_world(|d| {
+                d.dims[0].windmills.insert(START, w);
+                d.dims[0].cabins.push(cabin);
+            });
+            goes(s, WINDMILL, START);
+            let first = written(s, [0, 0], &none);
+            put_back_removed(&mut s.level());
+            assert_eq!(cells.map(|p| block(s, p)), [STONE; 3]);
+            let second = written(s, [1, 0], &none);
+
+            for (p, name) in cells.into_iter().zip([AIR, AIR, SLIME]) {
+                set(s, p, name);
+            }
+            dies(s, &[([1, 0], &second), ([0, 0], &first)]);
+            s.destroyed.clear();
+            put_back_removed(&mut s.level());
+            assert_eq!(cells.map(|p| block(s, p)), [STONE, STONE, SLIME]);
+            assert_eq!(s.destroyed, []);
+            assert_eq!(s.dropped_items.len(), 2, "the other's lies there already");
+            let glued = with_world(|w| w.dims[0].glue.clone()).unwrap();
+            assert_eq!(glued, [glue(cells[1])]);
+        },
+    );
+}
+
 /// `name` at [`AT`] with its stone in its saved data, as its column has just come in with it and
 /// the mod is yet to be told of its blocks, and of the column too unless `told`.
 fn untold(s: &mut TestServer, name: &str, offset: [i32; 3], told: bool) -> [i32; 3] {

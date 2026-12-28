@@ -8,6 +8,7 @@ use super::train::{SHORT_OF_SIGNAL, Train, TrainOnTrack};
 use crate::graph::{Graph, Point};
 use crate::network::{Mark, Network, NodeKey, Place, SignalType, side_of};
 use crate::schedule::{Known, Order, Probes, Schedule};
+use crate::track::TrackType;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// `Train.Penalties`.
@@ -214,6 +215,8 @@ pub struct SearchContext<'a> {
     pub present: &'a HashMap<Place, u32>,
     pub occupancy: &'a Occupancy,
     pub ticks_waiting: i32,
+    /// The track types the train looks for its way over ([`Train::routes`]).
+    pub routes: &'a [TrackType],
 }
 
 /// The penalty a signal boundary passed along `edge` adds to a search (`Navigation.search`), or
@@ -249,6 +252,9 @@ fn signal_penalty(
 /// each edge the search enters that holds it, the way the edge runs (on the first edge, only
 /// one ahead of `start`).
 pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext) -> Option<Found> {
+    if cx.routes.is_empty() {
+        return None;
+    }
     let g = &net.graph;
     let initial = start.edge;
     let to_node2 = g.length(initial) - start.position;
@@ -331,6 +337,10 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
         }
         let next: Vec<usize> = g.onward(e);
         'next: for &n in &next {
+            // The edge it starts on is not asked.
+            if !cx.routes.contains(&g.edges[n].track) {
+                continue;
+            }
             let mut penalty = entry
                 .penalty
                 .saturating_add(cx.penalties.get(&n).copied().unwrap_or(0));
@@ -918,6 +928,7 @@ impl Railway {
                 .nav
                 .as_ref()
                 .map_or(0, |n| n.ticks_waiting),
+            routes: &self.trains[i].train.routes(),
         };
         match self.trains[i]
             .train
@@ -934,7 +945,8 @@ impl Railway {
     /// `Navigation.findNearestApproachable`: the nearest station ahead of train `i` (from its
     /// front, or its back when not `forward`) further than three quarters of its braking
     /// distance and within 32 blocks or one and a half braking distances, no other train
-    /// standing at it; never past a signal from a side without blocks (`canNavigateVia`).
+    /// standing at it; never past a signal from a side without blocks (`canNavigateVia`), nor over
+    /// track it takes no way over ([`Train::routes`]).
     pub fn nearest_approachable(&self, i: usize, forward: bool) -> Option<usize> {
         let t = &self.trains[i];
         let g = &self.net.graph;
@@ -946,6 +958,10 @@ impl Railway {
             self.present_train(self.net.stations[s].0)
                 .is_some_and(|o| o.id != t.id)
         };
+        let routes = t.train.routes();
+        if routes.is_empty() {
+            return None;
+        }
         let initial = start.edge;
         let to_end = g.length(initial) - start.position;
         for &(pos, mark) in &self.net.marks[initial] {
@@ -995,6 +1011,9 @@ impl Railway {
                 }
             }
             'next: for n in g.onward_iter(e) {
+                if !routes.contains(&g.edges[n].track) {
+                    continue;
+                }
                 let mut has_destination = false;
                 for &(_, mark) in &self.net.marks[n] {
                     match mark {

@@ -689,6 +689,11 @@ fn column_told(dim: usize, chunk: [i32; 2]) -> bool {
     COLUMNS.with_borrow(|c| c.contains(&(dim, chunk)))
 }
 
+/// The columns of level `dim` whose data the subsystems have had.
+fn columns_told(dim: usize) -> Vec<[i32; 2]> {
+    COLUMNS.with_borrow(|c| c.iter().filter(|c| c.0 == dim).map(|c| c.1).collect())
+}
+
 /// Whether a level has column `chunk` loaded.
 fn column_loaded(chunk: [i32; 2]) -> bool {
     let levels = world::with_world(|w| w.dims.len()).unwrap_or(0);
@@ -1090,6 +1095,7 @@ pub fn drop_before_save(host: &mut dyn crate::platform::ServerHost) {
             continue;
         };
         if lv.level.in_place(&*lv.host) {
+            contraptions::cabins::land_waiting(&mut lv);
             load_entities(&mut lv);
             drop_gone(&mut lv);
         }

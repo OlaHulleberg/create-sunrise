@@ -671,14 +671,18 @@ pub(crate) fn assemble(
 /// `MechanicalBearingBlockEntity.assemble` for the hinge at `pos` facing `facing`.
 fn gather(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> Result<(), AssemblyRefused> {
     let dim = lv.dim;
-    let gathered = contraption::gather_bearing_loaded(
-        &crate::glue::config::rules(),
-        pos,
-        facing,
-        0,
-        |p| super::reach(lv, p),
-        |p| super::found(lv, p),
-    );
+    let gather = |lv: &ServerLevel<'_>| {
+        contraption::gather_bearing_loaded(
+            &crate::glue::config::rules(),
+            pos,
+            facing,
+            0,
+            |p| super::reach(lv, p),
+            |p| super::found(lv, p),
+        )
+    };
+    let cells = |(blocks, _): &contraption::Gathered| bearings::cells_of(pos, blocks);
+    let gathered = super::gather_with_windmills(lv, gather, cells);
     let (mut blocks, sails) = match gathered {
         Ok(g) => g,
         Err(r) => {
@@ -727,6 +731,11 @@ fn gather(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> Result<(), As
         hinge: Some(bearing::Hinge { facing, rpm: 0.0 }),
     };
     with_world(|world| world.bearing_assembled(dim, pos, w));
+    let steadies = create_engine::contraption::Steadies::Bearing {
+        facing,
+        anchor: add(pos, facing.offset()),
+    };
+    super::cabins::ride(lv, super::colliders::Owner::Anchor(pos, 0), pos, steadies);
     super::log::touch(dim, [pos]);
     bearings::show_windmill_changes(lv);
     Ok(())

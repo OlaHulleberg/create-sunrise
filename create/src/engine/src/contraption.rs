@@ -84,6 +84,7 @@ pub enum Part {
     GantryShaft(Dir),
     MechanicalBearing(Dir),
     WindmillBearing(Dir),
+    CartAssembler,
     /// Half a double chest, and the way to the other (`ChestBlock.getConnectedDirection`).
     Chest(Dir),
     /// A bogey, by its axis.
@@ -95,7 +96,7 @@ pub enum Part {
 /// from, in front of the bearing that turns the structure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Steadies {
-    /// A train, and what only slides (`stabiliseStableContraptions` is off).
+    /// A train, a cabin itself, and what only slides, unless its setting says otherwise.
     Nothing,
     /// A cart's structure.
     Everything,
@@ -110,8 +111,16 @@ pub enum Steadies {
 }
 
 impl Steadies {
+    /// `TranslatingContraption.canBeStabilized`: what only slides, by the setting.
+    pub fn sliding(rules: &Server) -> Self {
+        match rules.stabilise_stable_contraptions {
+            true => Self::Everything,
+            false => Self::Nothing,
+        }
+    }
+
     /// Whether the mechanical bearing at `pos` facing `way` does.
-    fn holds(self, pos: [i32; 3], way: Dir) -> bool {
+    pub fn holds(self, pos: [i32; 3], way: Dir) -> bool {
         match self {
             Self::Nothing => false,
             Self::Everything => true,
@@ -133,7 +142,7 @@ fn along(axis: Axis) -> impl Iterator<Item = Dir> {
 /// The blocks the `part` at `pos` brings along: `moveGantryPinion`, `moveGantryShaft`, the double
 /// chest, `getStickySurfaces`, `moveBearing`, `moveWindmillBearing`, `moveMechanicalPiston`,
 /// `movePistonPole` and `movePistonHead`. None for a moving piston, which refuses the structure.
-/// What a bearing `steadies` stays where it is: the port has no contraption on a contraption.
+/// What a bearing `steadies` holds comes along as a structure of its own ([`crate::cabin`]).
 fn brings(
     pos: [i32; 3],
     part: Part,
@@ -160,6 +169,7 @@ fn brings(
             .collect(),
         Part::Chest(other) => vec![other],
         Part::Bogey(axis) => along(axis).collect(),
+        Part::CartAssembler => Vec::new(),
         Part::MechanicalBearing(facing) if steadies.holds(pos, facing) => Vec::new(),
         Part::MechanicalBearing(facing) | Part::WindmillBearing(facing) => vec![facing],
         Part::Piston {
@@ -752,7 +762,7 @@ pub fn gather_gantry_loaded(
         origin: carriage,
         forced: Some(moving),
         pushes: false,
-        steadies: Steadies::Nothing,
+        steadies: Steadies::sliding(rules),
     };
     search_loaded(rules, [carriage], carrier, |p| p == shaft, chunk, at).map(|(blocks, _)| blocks)
 }
@@ -842,6 +852,12 @@ pub(crate) fn search_loaded(
                 }
             }
             frontier.extend(under);
+        }
+        // "Cart assemblers attach themselves" to the block above.
+        let below = add(pos, Dir::Down.offset());
+        let assembler = |f: Found| f.part == Some(Part::CartAssembler);
+        if !visited.contains(&below) && !skip(below) && at(below).is_some_and(assembler) {
+            frontier.push_back(below);
         }
         for d in Dir::ALL {
             let next = add(pos, d.offset());

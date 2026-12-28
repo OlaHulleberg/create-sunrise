@@ -36,7 +36,7 @@ pub(crate) mod sequenced;
 pub(super) mod spinning;
 mod sword;
 mod symmetry;
-pub(crate) use symmetry::{obstructed, placing_image};
+pub(crate) use symmetry::{may_place, obstructed, placing_image};
 mod symmetry_screen;
 pub(crate) mod tooltip;
 mod worldshaper;

@@ -364,6 +364,10 @@ table! {
             minecart_contraption_in_containers: bool = false, ANY, "minecartContraptionInContainers", [
                 "Whether minecart contraptions can be placed into container items.",
             ];
+            stabilise_stable_contraptions: bool = false, ANY, "stabiliseStableContraptions", [
+                "Whether stabilised bearings create a separated entity even on non-rotating contraptions.",
+                "[Technical]",
+            ];
             no_drop_when_contraption_replace_blocks: bool = false, ANY, "noDropWhenContraptionReplaceBlocks", [
                 "Whether to prevent block dropping when contraption is placed inside in-world blocks.",
             ];

@@ -56,6 +56,8 @@ fn kinetically_equivalent(a: Block, x: &StateInfo, b: Block, y: &StateInfo) -> b
 /// holds kinetic parts. Built once when a world opens, never per tick.
 pub struct StateTable {
     pub storage_types: HashMap<u32, usize>,
+    /// The track material of each state of another mod's track.
+    pub track_materials: HashMap<u32, std::sync::Arc<str>>,
     first: u32,
     block: Vec<Block>,
     info: Vec<StateInfo>,
@@ -71,6 +73,7 @@ impl StateTable {
     {
         let mut t = StateTable {
             storage_types: HashMap::new(),
+            track_materials: HashMap::new(),
             first,
             block: Vec::new(),
             info: Vec::new(),
@@ -477,6 +480,8 @@ pub struct Dimension {
     /// (`neighborChanged`).
     pub gantry_survive: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
+    /// What the bearings on moving structures hold upright ([`crate::cabin`]).
+    pub cabins: Vec<crate::cabin::Cabin>,
     /// The keys of the gantries taken out for their tick ([`Self::take_gantries`]).
     gantries_out: Vec<[i32; 3]>,
     /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,
@@ -2116,9 +2121,11 @@ impl CreateWorld {
             }
             // `onPlace` → `updateState`: its power.
             Block::ControllerRail => d.rail_checks.push(pos),
-            Block::Track => self
-                .railway
-                .set_track(place, info.track.unwrap_or(crate::track::TrackShape::Zo)),
+            Block::Track => self.railway.lay_track(
+                place,
+                info.track.unwrap_or(crate::track::TrackShape::Zo),
+                self.table.track_materials.get(&state).cloned(),
+            ),
             _ => {}
         }
         if block == Block::GantryShaft {

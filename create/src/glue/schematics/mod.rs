@@ -41,6 +41,7 @@ mod deploy;
 mod quill;
 pub(crate) use quill::face_of;
 mod renderer;
+pub(crate) mod riding;
 mod saved_data;
 mod screens;
 mod settings;
@@ -558,6 +559,7 @@ impl Subsystem for Schematics {
         TURNS.take();
         quill::forget_saves();
         settings::clear();
+        riding::forget();
     }
 
     fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
@@ -1485,31 +1487,10 @@ impl CannonWorld for World<'_, '_> {
         stack: Option<(&str, u32)>,
         data: Option<&Packed>,
     ) {
-        let Some(s) = interned(state) else { return };
-        self.placed.push(pos);
-        let changed = self.lv.replace_state(pos, s, place_flags());
-        // `setBlock` also returns false for equal states. Never run the placement callback on
-        // a different block (a refused write or a synchronous replacement).
-        let Some(current) = self.lv.block_state(pos) else {
-            return;
-        };
-        if current.block() != s.block() || (!changed && current != s) {
-            return;
+        if interned(state).is_some() {
+            self.placed.push(pos);
         }
-        if let Some(data) = data {
-            merge_block_data(self.lv, pos, s, &data.unpack());
-        }
-        let stack =
-            stack.and_then(|(item, count)| packages::body::new_stack(&*self.lv.host, item, count));
-        if let Err(error) = self
-            .lv
-            .level
-            .set_placed_by(&mut *self.lv.host, pos, stack.as_ref())
-        {
-            crate::create_log!(
-                "[create] printed placement callback was refused at {pos:?}: {error:?}"
-            );
-        }
+        place_printed(self.lv, pos, state, stack, data);
     }
     fn fired(&mut self, _now: u64) {
         let at = self.pos.map(|v| f64::from(v) + 0.5);
@@ -1535,6 +1516,37 @@ impl CannonWorld for World<'_, '_> {
             None,
         );
     }
+}
+
+/// `BlockHelper.placeSchematicBlock`: the engine's `state` goes to `pos` with the schematic's
+/// `data`, placed by `stack`. Whether it stands there.
+fn place_printed(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    state: u32,
+    stack: Option<(&str, u32)>,
+    data: Option<&Packed>,
+) -> bool {
+    let Some(s) = interned(state) else {
+        return false;
+    };
+    let changed = lv.replace_state(pos, s, place_flags());
+    // `setBlock` also returns false for equal states. Never run the placement callback on
+    // a different block (a refused write or a synchronous replacement).
+    let Some(current) = lv.block_state(pos) else {
+        return false;
+    };
+    if current.block() != s.block() || (!changed && current != s) {
+        return false;
+    }
+    if let Some(data) = data {
+        merge_block_data(lv, pos, s, &data.unpack());
+    }
+    let stack = stack.and_then(|(item, n)| packages::body::new_stack(&*lv.host, item, n));
+    if let Err(error) = lv.level.set_placed_by(&mut *lv.host, pos, stack.as_ref()) {
+        crate::create_log!("[create] printed placement callback was refused at {pos:?}: {error:?}");
+    }
+    true
 }
 
 /// `placeSchematicBlock`'s data: the block entity placed at `pos` (`state`) loads the
@@ -1757,7 +1769,11 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
         state.is_some_and(|s| crate::glue::contraptions::in_tag(host, s, "create:brittle"))
     });
     let other = sch::other_half(&props);
-    let belt = is_belt.then(|| belt_piece(host, &props)).flatten();
+    // As the game resolved it, which a file may leave to the block's defaults.
+    let belt = state.filter(|_| is_belt).and_then(|s| {
+        let (_, props) = super::contraptions::state_name_props(host, s)?;
+        belt_piece(host, &props.into_iter().collect())
+    });
     let plain_air = name == sch::AIR;
     let (mut placed_name, mut placed_props) = (name, props);
     sch::placed_state(&mut placed_name, &mut placed_props);
@@ -7297,6 +7313,23 @@ mod hardening_tests {
             safe_nbt: safe_nbt(host, state),
             own_stack: own_stack(host, state),
         }
+    }
+
+    /// A file may leave out a belt's properties: its shape is the state's the game makes of it,
+    /// so that neither a cannon nor a deployer prints it as a block.
+    #[test]
+    fn a_belt_a_file_names_alone_is_a_belt() {
+        use crate::glue::trains::test_server::{BELT, TestServer};
+        let (mut s, _) = TestServer::with_carts(&[], |_| {});
+        let lv = s.level();
+        let read = |text: &str| {
+            entry(&lv, &palette_state(text), Rotation::None, Mirror::None)
+                .belt
+                .map(|b| (b.slope, b.part))
+        };
+        let whole = Some((cn::BeltSlope::Horizontal, cn::BeltPart::Start));
+        assert_eq!(read(BELT), whole);
+        assert_eq!(read("create:belt"), whole);
     }
 
     /// A test's palette state from its text.

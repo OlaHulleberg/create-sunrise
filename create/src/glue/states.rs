@@ -598,6 +598,7 @@ impl States {
         let mut aliases = SlotMap::default();
         let mut storage_types = Vec::new();
         let mut storage_states = HashMap::new();
+        let mut track_materials = HashMap::new();
         for alias in ALIASES.read().unwrap_or_else(|e| e.into_inner()).iter() {
             let create = keys[alias.block as usize];
             let (Some(&(first, _)), Some(ours)) = (base.get(&create), variants.get(&create)) else {
@@ -629,6 +630,15 @@ impl States {
                         let start = FIRST + by_id.len() as u32;
                         storage_states
                             .extend((start..start + ordinals.len() as u32).map(|id| (id, family)));
+                    }
+                    if alias.block == Block::Track
+                        && let Some(id) = super::trains::track_materials::id_of_block(&alias.name)
+                    {
+                        let id: Arc<str> = id.into();
+                        let start = FIRST + by_id.len() as u32;
+                        track_materials.extend(
+                            (start..start + ordinals.len() as u32).map(|s| (s, id.clone())),
+                        );
                     }
                     base.insert(
                         alias.key,
@@ -679,6 +689,7 @@ impl States {
                 .map(|(name, props)| (*name, props.iter().copied())),
         );
         table.storage_types = storage_states;
+        table.track_materials = track_materials;
         Some((
             States {
                 base,
