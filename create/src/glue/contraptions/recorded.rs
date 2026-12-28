@@ -10,6 +10,7 @@
 //! changes the light), the view is the one it was given ([`Recorder::seen`]), and text is measured
 //! through the host. `keep` does nothing here.
 
+use crate::glue::pipelines::{Pose, face_uvs};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityDrawRefusal, BlockState, ClientHost, CubeFace,
     FluidBoxOptions, FluidStack, GroupError, InstanceGroupRef, ItemDisplayContext, ItemStack,
@@ -231,6 +232,126 @@ impl Recording {
                 }
             }
         }
+    }
+}
+
+/// What a [`Piece`] draws.
+pub(crate) enum What {
+    /// A block state's model.
+    Block(BlockState),
+    /// A standalone model, with its tint and the sprite drawn in place of its own.
+    Model(ModelRef, u32, Option<Swapped>),
+    Face(Face4),
+}
+
+/// A sprite drawn in place of a model's own ([`TerrainUvShift`]).
+pub(crate) struct Swapped {
+    pub(crate) source: String,
+    pub(crate) target: String,
+    pub(crate) scale: [f32; 2],
+    pub(crate) offset: [f32; 2],
+}
+
+/// A textured face: its corners, and each one's part of the sprite.
+pub(crate) struct Face4 {
+    pub(crate) sprite: String,
+    pub(crate) corners: [[f32; 3]; 4],
+    pub(crate) uv: [[f32; 2]; 4],
+    pub(crate) tint: u32,
+    /// Neither shaded nor lit by the level.
+    pub(crate) unlit: bool,
+}
+
+/// One thing a recorded structure draws, with its pose in the structure and the offset of the
+/// block it is of.
+pub(crate) struct Piece {
+    pub(crate) of: [i32; 3],
+    pub(crate) pose: Pose,
+    pub(crate) what: What,
+}
+
+impl Recording {
+    /// The models and faces of a structure's blocks (`draw_blocks`), as they are at its first
+    /// frame. Items, fluids, text and block entities of other renderers are not among them.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let mut out = Vec::new();
+        let mut stack: Vec<(Pose, Option<Pose>)> = Vec::new();
+        let (mut pose, mut before_spin) = (Pose::at([0.0; 3]), None);
+        let (mut of, mut unlit) = ([0; 3], false);
+        let wide = |v: &[f32; 3]| v.map(f64::from);
+        for command in &self.0 {
+            let what = match command {
+                Command::Push => {
+                    stack.push((pose, before_spin));
+                    continue;
+                }
+                Command::Pop => {
+                    (pose, before_spin) = stack.pop().unwrap_or((pose, before_spin));
+                    continue;
+                }
+                Command::Translate(by) => {
+                    pose = pose.translate(wide(by));
+                    // Each block is drawn within a push of its own, moved to where it is.
+                    if stack.len() == 1 {
+                        of = by.map(|v| v.round() as i32);
+                    }
+                    continue;
+                }
+                Command::RotateAbout {
+                    axis,
+                    degrees,
+                    pivot,
+                } => {
+                    pose = pose.rotate(wide(axis), f64::from(*degrees), wide(pivot));
+                    continue;
+                }
+                Command::Scale(by) => {
+                    pose = pose.scale(wide(by));
+                    continue;
+                }
+                Command::Spin {
+                    axis, pivot, phase, ..
+                } => {
+                    before_spin = Some(pose);
+                    pose = pose.rotate(wide(axis), f64::from(*phase), wide(pivot));
+                    continue;
+                }
+                Command::Still => {
+                    pose = before_spin.take().unwrap_or(pose);
+                    continue;
+                }
+                Command::Unlit(on) => {
+                    unlit = *on;
+                    continue;
+                }
+                Command::Quad {
+                    sprite,
+                    corners,
+                    uv,
+                    tint,
+                } => What::Face(Face4 {
+                    sprite: sprite.clone(),
+                    corners: *corners,
+                    uv: face_uvs(*uv, 0),
+                    tint: *tint,
+                    unlit,
+                }),
+                Command::Block(state) => What::Block(*state),
+                Command::Model(model, tint) => What::Model(*model, *tint, None),
+                Command::TerrainModel(model, o) => {
+                    let swapped = o.uv_shift.as_ref().map(|s| Swapped {
+                        source: s.source.clone(),
+                        target: s.target.clone(),
+                        scale: s.scale,
+                        offset: s.offset,
+                    });
+                    What::Model(*model, o.tint, swapped)
+                }
+                _ => continue,
+            };
+            out.push(Piece { of, pose, what });
+        }
+        out
     }
 }
 
@@ -597,6 +718,44 @@ mod tests {
         ];
         assert_eq!(first.lines(), expected);
         assert_eq!(second.lines(), expected);
+    }
+
+    #[test]
+    fn a_structure_s_recording_comes_apart_into_placed_faces() {
+        let host = FakeHost::new();
+        let mut draw = Recorder::new(&host, 0, 0, 0.0);
+        let corners = [[0.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        for at in [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0]] {
+            draw.push();
+            draw.translate(at);
+            draw.push();
+            draw.translate([0.5, 0.0, 0.0]);
+            draw.spin([0.0, 1.0, 0.0], [0.0; 3], 3.0, 90.0);
+            draw.quad("create:block/a", corners, [0.0, 0.0, 16.0, 8.0], 0xFF_FFFF);
+            draw.still();
+            draw.unlit(true);
+            draw.quad("create:block/b", corners, [0.0, 0.0, 16.0, 16.0], 0xFF);
+            draw.unlit(false);
+            draw.pop();
+            draw.pop();
+        }
+        let pieces = draw.finish().pieces();
+        let of: Vec<_> = pieces.iter().map(|p| p.of).collect();
+        assert_eq!(of, [[2, 0, 0], [2, 0, 0], [0, 3, 0], [0, 3, 0]]);
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        // Turned with the spin's phase, then not.
+        assert!(near(
+            pieces[0].pose.apply([1.0, 0.0, 0.0]),
+            [2.5, 0.0, -1.0]
+        ));
+        assert!(near(pieces[1].pose.apply([1.0, 0.0, 0.0]), [3.5, 0.0, 0.0]));
+        assert!(near(pieces[3].pose.apply([0.0; 3]), [0.5, 3.0, 0.0]));
+        let What::Face(face) = &pieces[0].what else {
+            panic!("a face");
+        };
+        assert_eq!(face.uv[2], [1.0, 0.5]);
+        assert!(!face.unlit);
+        assert!(matches!(&pieces[1].what, What::Face(f) if f.unlit && f.tint == 0xFF));
     }
 
     #[test]

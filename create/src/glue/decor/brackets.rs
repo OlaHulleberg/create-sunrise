@@ -388,6 +388,17 @@ impl BlockEntityPart for BracketEntity {
             self.submit(host, &mut event);
         }
     }
+
+    fn block_entity_data_received(
+        &self,
+        event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
+    ) {
+        if event.tag.contains_key(&BRACKET.into())
+            && let Some(pos) = event.subject.with_view(|v| v.position())
+        {
+            super::girder_brackets::bracket_told(pos);
+        }
+    }
 }
 
 impl BracketEntity {

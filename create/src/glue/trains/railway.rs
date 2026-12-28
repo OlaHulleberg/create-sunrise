@@ -436,6 +436,7 @@ impl Subsystem for Trains {
         super::conductor::tick(lv);
         super::station_screen::tick(lv);
         super::relocate::preview(lv);
+        super::section_view::refresh(lv);
     }
 
     fn entity_interact(
@@ -485,6 +486,7 @@ impl Subsystem for Trains {
             super::schedule_screen::CHANNEL => super::schedule_screen::server_message(data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
             super::station_map::CHANNEL => super::station_map::from_server(data),
+            super::section_view::CHANNEL => super::section_view::from_server(data),
             tracks::CURVE_DIG => super::curve_pick::dig_answered(data),
             tracks::CURVE_PARTICLES => super::curve_pick::destroy_particles(host, data),
             tracks::TARGET_CHECK => super::curve_pick::hover_answered(data),
@@ -500,6 +502,7 @@ impl Subsystem for Trains {
         super::client::tick(host);
         super::structure_renderer::client_tick(host);
         super::curve_pick::tick(host);
+        super::section_view::client_tick(&*host);
         super::track_preview::tick(host);
     }
 
@@ -577,6 +580,7 @@ impl Subsystem for Trains {
         super::carriage_draw::submit_custom_geometry(host, event);
         super::structure_renderer::submit_carried_boards(host, event);
         super::curve_pick::submit_custom_geometry(host, event);
+        super::section_view::submit_custom_geometry(host, event);
         super::track_preview::submit_custom_geometry(host, event);
     }
 
@@ -616,6 +620,7 @@ impl Subsystem for Trains {
         super::station_draw::client_reset();
         super::station_map::client_reset();
         super::relocate::client_reset();
+        super::section_view::client_reset();
         super::client::reset();
         super::structure_renderer::reset();
         super::station_screen::reset();

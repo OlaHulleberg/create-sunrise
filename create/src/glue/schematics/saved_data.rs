@@ -2,7 +2,7 @@
 
 use crate::glue::contraptions::controller::{CONTROLLER_DATA, printed_frequencies};
 use crate::glue::decor::bracketed;
-use crate::glue::decor::saved::{BRACKET, printed_bracket};
+use crate::glue::decor::saved::{BRACKET, printed_bracket, shown_bracket};
 use crate::glue::interaction::{addon_filters, addon_settings};
 use crate::glue::items::filters;
 use crate::glue::logistics::arms::{self, ARM_STATE, EJECTOR_STATE};
@@ -18,7 +18,7 @@ use crate::glue::{
     block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer, states,
 };
 use crate::platform::{
-    BlockKey, BlockState, Compound, Host, Identifier, ItemStack, NbtDataType, Tag, Text,
+    BlockKey, BlockState, Compound, Host, Identifier, ItemStack, LevelRef, NbtDataType, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::printed::{self, Turn};
@@ -487,6 +487,50 @@ pub(super) fn adopt(
         return;
     }
     let host: &dyn Host = &*lv.host;
+    adopt_material(host, (mirror, rotation), data, |stack, material| {
+        copycat::gives(lv, pos, state, stack, material)
+    });
+}
+
+/// A template's data for a `block` as its ghost shows it, turned with the template: [`adopt`]
+/// without a level to ask. What a copycat is made of is taken at its word.
+pub(super) fn shown(
+    host: &dyn Host,
+    level: LevelRef,
+    block: Block,
+    (mirror, rotation): (Mirror, Rotation),
+    mut data: Nbt,
+) -> Compound {
+    create_engine::schematic_java::adopt(block, &mut data);
+    if turns(block) {
+        let by = Turn { mirror, rotation };
+        changed(printed_keys(block), &mut data, |own| turn(block, own, by));
+    } else if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
+        adopt_material(host, (mirror, rotation), &mut data, |_, _| true);
+    }
+    let Tag::Compound(mut own) = super::body::to_game(&data) else {
+        return Compound::new();
+    };
+    if let Some(Tag::Compound(bracket)) = own.get(&BRACKET.into()) {
+        let shown = shown_bracket(bracket);
+        own.insert(crate::glue::decor::BRACKET.into(), shown);
+    }
+    if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
+        let material = match own.get(&COPYCAT_MATERIAL.into()) {
+            Some(Tag::String(text)) => text.to_string_lossy().to_string(),
+            _ => String::new(),
+        };
+        own.extend(copycat::shown_material(host, level, &material));
+    }
+    own
+}
+
+fn adopt_material(
+    host: &dyn Host,
+    (mirror, rotation): (Mirror, Rotation),
+    data: &mut Nbt,
+    gives: impl Fn(&ItemStack, BlockState) -> bool,
+) {
     let read = || {
         let saved = data
             .get(COPYCAT_MATERIAL)
@@ -499,7 +543,7 @@ pub(super) fn adopt(
         };
         item.remove(&"components".into());
         let stack = ItemStack::from_nbt(host, &item)?;
-        copycat::gives(lv, pos, state, &stack, material).then_some(())?;
+        gives(&stack, material).then_some(())?;
         let text = Nbt::String(host.block_state_string(material)?);
         Some((super::body::to_engine(&Tag::Compound(item)), text))
     };

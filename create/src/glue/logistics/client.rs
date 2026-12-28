@@ -1492,6 +1492,17 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
     CLIENT.with_borrow_mut(|c| c.models = models);
 }
 
+/// The block that has the belt half `model` as its own model; none for any other.
+pub(crate) fn belt_half(model: crate::platform::ModelRef) -> Option<crate::platform::BlockState> {
+    let file = CLIENT.with_borrow(|c| {
+        let mut halves = belt::PARTIAL_MODELS.iter();
+        halves.find(|f| c.models.get(**f) == Some(&model)).copied()
+    })?;
+    let name = file.strip_prefix("create:block/belt/")?;
+    let block = states::partial(&format!("create:part_belt_{name}"))?;
+    crate::glue::states::resolve(block, &[("facing", "up")])
+}
+
 /// Draws a belt's items as `BeltRenderer.renderItem` does: each at its point on the belt
 /// (between where it was a tick ago and where it is), tilted on a slope, turned by its angle,
 /// its copies under it.
@@ -2190,18 +2201,22 @@ pub(crate) fn draw_carried(
             draw_riding_items(&mut *event.draw, host, &ClientItemLayout(host), block, nbt);
         }
         // An arm as it stood when the structure took it (its block entity doesn't tick
-        // riding: no turning, no dance).
+        // riding: no turning, no dance); one of a schematic rests.
         Block::MechanicalArm => {
             let carried = crate::glue::contraptions::actors::SHOWN_CARRIED;
-            let Some(Tag::Compound(c)) = event.entity.nbt().get(&carried.into()) else {
-                return;
+            let told = match event.entity.nbt().get(&carried.into()) {
+                Some(Tag::Compound(c)) => match c.get(&super::arms::CARRIED_ARM.into()) {
+                    Some(Tag::Compound(a)) => super::arms::arm_from_tag(a),
+                    _ => None,
+                },
+                _ => None,
             };
-            let Some(Tag::Compound(a)) = c.get(&super::arms::CARRIED_ARM.into()) else {
-                return;
-            };
-            let Some((at, a)) = super::arms::arm_from_tag(a) else {
-                return;
-            };
+            let (at, a) = told.unwrap_or_else(|| {
+                let info = crate::glue::client_state(host, event.state).map(|(_, i)| i);
+                let ceiling = info.is_some_and(|i| i.ceiling);
+                let a = super::arms::resting(event.entity.nbt(), ceiling);
+                (event.pos, a)
+            });
             let s = arm::Shown::of(at, &a);
             let t = event.draw.partial();
             draw_arm_shown(&mut *event.draw, host, event.pos, &s, s.progress, 0.0, t);

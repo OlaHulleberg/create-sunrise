@@ -1063,6 +1063,16 @@ impl Network {
             .count()
     }
 
+    /// The sections in the track's order, one for each stretch between signals.
+    pub(crate) fn sections_in_order(&self) -> impl Iterator<Item = usize> {
+        self.section_of.iter().copied()
+    }
+
+    /// The section of the stretch after the first `signals` signals along even edge `edge`.
+    pub(crate) fn stretch_section(&self, edge: usize, signals: usize) -> usize {
+        self.section_of[self.slot_base[edge / 2] + signals]
+    }
+
     /// The section a place on an edge is in; one exactly at a signal is in the section beyond
     /// it, the way the edge runs.
     pub fn section(&self, edge: usize, position: f64) -> usize {
@@ -1248,7 +1258,7 @@ impl Network {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::track_curves::Saved;
 

@@ -21,6 +21,7 @@ use super::super::pipelines::Textured;
 use super::body;
 use super::quill::CHANNEL;
 use super::renderer::Preview;
+use super::sheets::Sheets;
 use super::transform::{Placing, block_pos, trace_until};
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
@@ -290,6 +291,7 @@ thread_local! {
     static HANDLER: RefCell<Handler> = RefCell::new(Handler::new());
     /// Messages for the server, from hooks without a mutable client.
     static OUT: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    static SHEETS: RefCell<Sheets> = RefCell::default();
 }
 
 pub(super) fn reset() {
@@ -304,6 +306,7 @@ pub(super) fn forget_models() {
             preview.clear_models();
         }
     });
+    SHEETS.with_borrow_mut(Sheets::forget);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -350,6 +353,10 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     for m in OUT.with_borrow_mut(std::mem::take) {
         net::send_to_server(host, CHANNEL, &m);
     }
+    HANDLER.with_borrow(|h| {
+        let wanted = h.preview.as_ref().map(Preview::sprites).unwrap_or_default();
+        SHEETS.with_borrow_mut(|s| s.keep(host, &wanted));
+    });
     let host: &dyn ClientHost = host;
     if game_mode(host) == Some(GameMode::Spectator) {
         HANDLER.with_borrow_mut(|h| {
@@ -1033,7 +1040,7 @@ pub(super) fn submit_custom_geometry(
             return;
         }
         if let Some(preview) = h.preview.as_mut() {
-            preview.render(host, event, &h.transformation);
+            SHEETS.with_borrow(|s| preview.render(host, event, &h.transformation, s));
         }
     });
     let Some(g) = geometry(event.view) else {

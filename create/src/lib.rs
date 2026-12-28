@@ -122,6 +122,14 @@ impl Hooks for Create {
         }
     }
 
+    fn add_section_geometry(
+        &self,
+        _cx: &RegistrationContext,
+        event: &mut crate::platform::AddSectionGeometryEvent<'_>,
+    ) {
+        (event.renderers).register(std::sync::Arc::new(glue::decor::GirderFinder));
+    }
+
     /// `AllBlocks.CONTROLLER_RAIL.color(..)`: the controller rail's middle in the redstone
     /// colour of its `power` (`RedStoneWireBlock.getColorForPower`).
     fn register_block_tint_sources(
@@ -736,14 +744,16 @@ impl Hooks for Create {
     }
 
     /// The controller between two crushing wheels is air in Create: nothing is drawn round it.
-    /// A chain looked at is outlined in place of the block (`hideVanillaBlockSelection`).
+    /// A chain looked at is outlined in place of the block (`hideVanillaBlockSelection`), and a
+    /// track by its own lines (`TrackBlockOutline`).
     fn block_highlight(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut crate::platform::BlockHighlightEvent,
     ) -> Flow {
         if glue::processing::crusher_client::is_controller(event.state)
             || glue::packages::frog_target::hides_highlight()
+            || glue::trains::curve_pick::block_highlight(host, event)
         {
             return Flow::Cancel;
         }

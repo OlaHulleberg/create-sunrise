@@ -575,6 +575,30 @@ fn special_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Special> {
         .map(Special::of)
 }
 
+/// What clients draw a copycat of the material `saved` (its state's text) from.
+pub(crate) fn shown_material(
+    host: &dyn crate::platform::Host,
+    level: LevelRef,
+    saved: &str,
+) -> Compound {
+    let special = host
+        .block_state_id(saved)
+        .and_then(|material| body::candidate(host, level, material, [0; 3]))
+        .map_or(Special::None, |c| Special::of(&c));
+    Compound::from([
+        (MATERIAL.into(), Tag::String(saved.into())),
+        (SPECIAL.into(), Tag::Byte(special_code(special))),
+    ])
+}
+
+fn special_code(special: Special) -> i8 {
+    match special {
+        Special::None => 0,
+        Special::Bars => 1,
+        Special::Trapdoor => 2,
+    }
+}
+
 /// The facing of the copycat panel at `pos` if its material is bars.
 fn bars_panel(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
     if special_at(lv, pos) != Some(Special::Bars) {
@@ -620,11 +644,7 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         (Some(Special::Bars), Some(Shape::Panel(f))) => bars_hidden(lv, pos, f, |_| true),
         _ => 0,
     };
-    let special = match special {
-        None | Some(Special::None) => 0,
-        Some(Special::Bars) => 1,
-        Some(Special::Trapdoor) => 2,
-    };
+    let special = special_code(special.unwrap_or_default());
     let data = Compound::from([
         (MATERIAL.into(), Tag::String(text.as_str().into())),
         (SPECIAL.into(), Tag::Byte(special)),

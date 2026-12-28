@@ -215,6 +215,12 @@ pub(crate) fn printed_bracket(
     Some((bracket_tag(b), super::brackets::bracket_id(b.block)?))
 }
 
+/// What a client is told of the bracket `saved` ([`BRACKET`]).
+pub(crate) fn shown_bracket(saved: &Compound) -> Tag {
+    let text = super::brackets::shown_text(bracket_in(saved));
+    Tag::String(text.as_str().into())
+}
+
 /// The `create_decor` an older version saved with the column, back, each bracket and placard
 /// shown again.
 pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {

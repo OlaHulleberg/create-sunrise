@@ -14,7 +14,7 @@ use crate::glue::pipelines::Textured;
 use crate::glue::{items, keys, packages};
 use crate::platform::{
     BlockState, ClientHost, CrosshairTarget, DrawContext, Hand, HostBlockStates as _, ItemKey,
-    ItemStack, LevelRef, PlayerRef, SubmitCustomGeometryEvent, Tag, Text, text::TextStyle,
+    ItemStack, LevelRef, PlayerRef, SubmitCustomGeometryEvent, Text, text::TextStyle,
 };
 use create_engine::outline::cluster;
 use create_engine::pos::{checked_add, checked_sub};
@@ -122,12 +122,7 @@ fn join(host: &dyn ClientHost, aim: &Aim, pos: [i32; 3], extended: bool) -> Opti
             state: aim.state,
             look: aim.look,
             player: aim.player,
-            tilted: host
-                .block_entity(aim.level, pos)
-                .and_then(|e| e.data(host))
-                .is_some_and(|d| {
-                    crate::glue::kinetics::synced(&d, tracks::TILTED) == Some(&Tag::Byte(1))
-                }),
+            tilted: tracks::shown_tilted(host, aim.level, pos),
             item: aim.stack.item(),
             material: aim.material.clone(),
             extended,

@@ -3921,6 +3921,10 @@ impl crate::platform::prelude::MenusClientHost for TestServer {
 
 /// Its client runs.
 impl crate::platform::prelude::ClientViewClientHost for TestServer {
+    fn tick_rate(&self) -> Option<crate::platform::ClientTickRate> {
+        None
+    }
+
     fn is_paused(&self) -> bool {
         false
     }
