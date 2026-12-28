@@ -648,6 +648,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sounds_except: Vec<Option<u128>>,
     /// The particles sent to the level: the position of each burst and its count.
     pub(in crate::glue) particles: Vec<([f64; 3], i32)>,
+    /// The spread of each burst of `particles` sent alone, which carries a spark's data.
+    pub(in crate::glue) spreads: Vec<[f64; 3]>,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -841,6 +843,7 @@ impl TestServer {
             sounds_volume: Vec::new(),
             sounds_except: Vec::new(),
             particles: Vec::new(),
+            spreads: Vec::new(),
         }
     }
 
@@ -2807,11 +2810,12 @@ impl LevelEffectsBackendMut for TestServer {
         _: &crate::platform::ParticleOptions,
         _: Option<BlockState>,
         at: [f64; 3],
-        _: [f64; 3],
+        spread: [f64; 3],
         _: f64,
         count: i32,
     ) -> bool {
         self.particles.push((at, count));
+        self.spreads.push(spread);
         true
     }
 

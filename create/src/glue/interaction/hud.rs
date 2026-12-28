@@ -1114,6 +1114,9 @@ pub(super) mod tests {
             if let Some(name) = key.strip_prefix("setprobe.lang.") {
                 return Some(name.to_uppercase());
             }
+            if key == "create.gui.contraptions.not_fast_enough" {
+                return Some("%1$s is slow".to_owned());
+            }
             key.starts_with("create.gui.assembly.exception.")
                 .then(|| key.to_owned())
         }
@@ -1666,20 +1669,17 @@ pub(super) mod tests {
                     assert_eq!(lines.is_some(), warned, "{rpm}: {lines:?}");
                     if let Some(lines) = lines {
                         assert_eq!(lines[0], "    create.tooltip.speedRequirement");
+                        assert!(lines[1].contains("mymod:slicer"), "{lines:?}");
                     }
+                    let level = client.level(client.dimension()).unwrap();
+                    let fast = crate::api::kinetics::client::speed_requirement_fulfilled(
+                        &client, level, pos,
+                    );
+                    assert_eq!(fast, Some(!warned && rpm != 0.0), "{rpm}");
                 }
             },
         );
     }
-
-    #[test]
-    fn addon_hovering_tooltip_and_custom_overlay_icon_work_with_and_without_goggles() {
-        use crate::api::goggles::{register_hovering_tooltip, register_overlay_icon};
-        isolated_assembly(
-            "glue::interaction::hud::tests::addon_hovering_tooltip_and_custom_overlay_icon_work_with_and_without_goggles",
-            || {
-                const VENDOR: &str = "mymod:vendor[open=true]";
-                const CLOSED: &str = "mymod:vendor[open=false]";
 
     /// `GeneratingKineticBlockEntity.addToGoggleTooltip`: a shaft its engine gives no steam adds no
     /// capacity, and nothing is told of it.
@@ -1776,6 +1776,15 @@ pub(super) mod tests {
             },
         );
     }
+
+    #[test]
+    fn addon_hovering_tooltip_and_custom_overlay_icon_work_with_and_without_goggles() {
+        use crate::api::goggles::{register_hovering_tooltip, register_overlay_icon};
+        isolated_assembly(
+            "glue::interaction::hud::tests::addon_hovering_tooltip_and_custom_overlay_icon_work_with_and_without_goggles",
+            || {
+                const VENDOR: &str = "mymod:vendor[open=true]";
+                const CLOSED: &str = "mymod:vendor[open=false]";
 
                 fn vendor_hover(
                     q: &crate::api::goggles::TooltipQuery<'_>,

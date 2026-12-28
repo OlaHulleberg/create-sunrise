@@ -331,4 +331,51 @@ mod tests {
         assert!(v.iter().all(|c| f64::from(*c as f32) == *c));
         assert_eq!((decode(v).r1, decode(v).r2), (32.0, 32.0));
     }
+
+    /// `KineticBlock.getParticleInitialRadius` and `getParticleTargetRadius` of an addon's part.
+    #[test]
+    fn an_addon_s_part_sparks_at_its_own_radii() {
+        use crate::api::kinetics::{Axis, KineticPart, register_part};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::sources::indicators::tests::an_addon_s_part_sparks_at_its_own_radii",
+            || {
+                const STATES: [(&str, u16); 2] = [("test:wide", 0), ("test:plain", 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &STATES, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    if TYPE.get().is_none() {
+                        register(r);
+                    }
+                    let parts: [crate::api::kinetics::PartFn; 2] = [
+                        |_| Some(KineticPart::shaft(Axis::Y).with_indicator_radii(1.5, 0.25)),
+                        |_| Some(KineticPart::shaft(Axis::Y)),
+                    ];
+                    for ((id, _), part) in STATES.into_iter().zip(parts) {
+                        r.block_key(id);
+                        let kind = r.block_entity_type(id).blocks(&[id]).build();
+                        register_part(r, id, &kind, part).unwrap();
+                    }
+                });
+                crate::glue::world::with_test_world(world, || {
+                    for (x, (id, _)) in STATES.into_iter().enumerate() {
+                        let pos = [2 * x as i32, 64, 0];
+                        s.place(pos, id);
+                        with_world(|w| {
+                            let part = KineticPart::shaft(Axis::Y).generating(16.0, 8.0);
+                            let part = crate::api::kinetics::engine_part(part);
+                            w.dims[0].kinetics.set(pos, part);
+                            w.dims[0].kinetics.solve(&mut Vec::new());
+                        });
+                        spawn(&mut s.level(), pos);
+                    }
+                });
+                assert_eq!(s.spreads.len(), 40);
+                let radii = |at: usize| {
+                    let spark = decode(s.spreads[at]);
+                    (spark.r1, spark.r2)
+                };
+                assert_eq!((radii(0), radii(20)), ((1.5, 0.25), (0.75, 0.65)));
+            },
+        );
+    }
 }
