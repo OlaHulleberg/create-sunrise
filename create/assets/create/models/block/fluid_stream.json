@@ -1,0 +1,201 @@
+{
+  "render_type": "minecraft:translucent",
+  "textures": {
+    "fluid": "minecraft:block/water_flow",
+    "particle": "minecraft:block/water_flow"
+  },
+  "elements": [
+    {
+      "from": [
+        5,
+        0,
+        5
+      ],
+      "to": [
+        8,
+        16,
+        5
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            6.5,
+            16,
+            8.0,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        5,
+        0,
+        11
+      ],
+      "to": [
+        8,
+        16,
+        11
+      ],
+      "faces": {
+        "south": {
+          "uv": [
+            6.5,
+            16,
+            8.0,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        5,
+        0,
+        5
+      ],
+      "to": [
+        5,
+        16,
+        8
+      ],
+      "faces": {
+        "west": {
+          "uv": [
+            6.5,
+            16,
+            8.0,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        11,
+        0,
+        5
+      ],
+      "to": [
+        11,
+        16,
+        8
+      ],
+      "faces": {
+        "east": {
+          "uv": [
+            6.5,
+            16,
+            8.0,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        8,
+        0,
+        5
+      ],
+      "to": [
+        11,
+        16,
+        5
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0.0,
+            16,
+            1.5,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        8,
+        0,
+        11
+      ],
+      "to": [
+        11,
+        16,
+        11
+      ],
+      "faces": {
+        "south": {
+          "uv": [
+            0.0,
+            16,
+            1.5,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        5,
+        0,
+        8
+      ],
+      "to": [
+        5,
+        16,
+        11
+      ],
+      "faces": {
+        "west": {
+          "uv": [
+            0.0,
+            16,
+            1.5,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    },
+    {
+      "from": [
+        11,
+        0,
+        8
+      ],
+      "to": [
+        11,
+        16,
+        11
+      ],
+      "faces": {
+        "east": {
+          "uv": [
+            0.0,
+            16,
+            1.5,
+            0
+          ],
+          "texture": "#fluid",
+          "tintindex": 0
+        }
+      }
+    }
+  ]
+}
