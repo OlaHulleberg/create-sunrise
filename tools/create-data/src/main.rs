@@ -673,7 +673,10 @@ fn safe_nbt(json: &[u8]) -> Vec<String> {
     let mut names: Vec<String> = (tag["values"].as_array().unwrap().iter())
         .filter_map(|v| {
             let id = v.as_str().or_else(|| v["id"].as_str()).unwrap();
-            assert!(!id.starts_with("#create:"), "create:safe_nbt has {id} in it");
+            assert!(
+                !id.starts_with("#create:"),
+                "create:safe_nbt has {id} in it"
+            );
             id.strip_prefix("create:").map(str::to_owned)
         })
         .collect();
