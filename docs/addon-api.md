@@ -947,6 +947,7 @@ Crafts & Additions' liquid blaze burner does. A block that only needs passive he
 |---|---|
 | `register_heater(block, fn(&HeaterQuery) -> f32)` | `BoilerHeater.REGISTRY.register` |
 | `find_heat(host, level, pos) -> f32` | `BoilerHeater.findHeat` |
+| `boiler(level, pos) -> Option<Boiler>` | `FluidTankBlockEntity.boiler` (`BoilerData`) |
 | `HeaterQuery`: `state`, `properties`, `property(name)`, `host()`, `level()`, `pos()` | `BoilerHeater.getHeat(Level, BlockPos, BlockState)` |
 | `NO_HEAT` (`-1.0`), `PASSIVE_HEAT` (`0.0`) | `BoilerHeater.NO_HEAT`, `PASSIVE_HEAT` |
 | `blaze_burner` | `BoilerHeater.BLAZE_BURNER` |
@@ -974,6 +975,13 @@ boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
   including another mod's heater. It calls the heater now, not a boiler's cached total. Unloaded
   positions, missing heaters, cycles and calls beyond 32 nested registered heaters give `NO_HEAT`.
   Compare against zero, not just `NO_HEAT`: a registered heater may return any negative value.
+- **Reading a boiler:** from the release after `6.0.11-0.2.12`, `boiler::boiler(level, pos)` reads the boiler of the
+  tank any of whose blocks is at `pos`: its `controller`, `size`, `water_supply`, `active_heat`, `passive_heat`,
+  `engines` and `whistles`, and from those `level()`, `is_passive()`, `max_heat_for_size()`, `max_heat_for_water()` and
+  `engine_efficiency()` as Create works them out. It is a copy, read on the server thread: read it again for the next
+  tick. A display source, a threshold switch reading or a heater may read it too. A tank with nothing on it gives one
+  whose `is_active()` is false; a position without a tank gives `None`, and so does a creative tank, which steam engines
+  don't run on here yet as they do in Java.
 - **What counts:** for each block under a boiler, a negative heat is none and `0.0` is passive. A positive heat adds to
   the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
   anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under

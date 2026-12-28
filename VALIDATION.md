@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
+
+A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
+committed) that logs every change of the boilers at a few positions and has a gauge block and a heater that read one. What was read was
+compared with the boiler's saved data.
+
+- **A 2x2x3 tank** (single player): no engine, then one, water from a pump (38.4, then 64 mB a tick), magma under it, blaze burners, a
+  heater of the addon's, a second engine and a whistle. Heat, water, engines, whistles, level and efficiency followed, the same from any
+  block of it.
+- **A corner taken out and put back**: a smaller boiler with its own size, no answer where the corner was, and the whole boiler again.
+- **From inside callbacks**: a display source writing it to a sign, a threshold switch reading its level, and a heater that heats more
+  while the boiler over it has two engines.
+- **In the Nether** beside one in the Overworld, each with its own.
+- **Saved and reopened**, and **on a dedicated server with a joined client**, before and after a restart (one engine and the sign there).
+
+A creative tank gives none: a steam engine doesn't run on one in the port, though it does in Java. That is not new with this.
+
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 
 A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
