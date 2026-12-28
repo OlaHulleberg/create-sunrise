@@ -4,6 +4,7 @@
 use super::railway::Railway;
 use super::train::TrainOnTrack;
 use crate::network::{Network, Place, SignalType};
+use std::collections::HashMap;
 
 /// The signal sections in a tick (`SignalEdgeGroup`): which trains stand in each (two distinct
 /// ones are enough to tell whether another train than the one asking does), the boundary each is
@@ -247,6 +248,33 @@ impl Railway {
             .collect();
     }
 
+    /// Each signal block's side's state (`SignalBoundary.cachedStates`), for the next graph.
+    pub(super) fn known_states(&self) -> HashMap<Place, SignalState> {
+        let sides = self.net.signals.iter().zip(&self.states);
+        sides
+            .flat_map(|(b, states)| b.blocks.iter().zip(states))
+            .flat_map(|(blocks, state)| blocks.iter().map(move |p| (*p, *state)))
+            .collect()
+    }
+
+    /// A new graph's signals: a side keeps the state its blocks were `known` by, so that a cross
+    /// signal doesn't take the ones after it for free (a new one is `INVALID`); a block that is
+    /// on no track now has an invalid light (`SignalBlockEntity.tick` without a boundary).
+    pub(super) fn keep_states(&mut self, known: &HashMap<Place, SignalState>) {
+        let net = &self.net;
+        let state = |blocks: &Vec<Place>| blocks.iter().find_map(|p| known.get(p).copied());
+        self.states = (net.signals.iter())
+            .map(|b| std::array::from_fn(|side| state(&b.blocks[side]).unwrap_or_default()))
+            .collect();
+        for (&p, light) in &mut self.lights {
+            if *light != SignalState::Invalid && net.signal_side(p).is_none() {
+                *light = SignalState::Invalid;
+                self.light_holds.remove(&p);
+                self.lights_changed.push((p, Some(SignalState::Invalid)));
+            }
+        }
+    }
+
     /// `SignalBlockEntity.enterState`'s count down, each tick: a light held from turning red may
     /// again after its last, so the signals are looked at then.
     pub(super) fn tick_light_holds(&mut self) {
@@ -319,14 +347,6 @@ impl Railway {
                 }
             }
         }
-        // `SignalBlockEntity.tick` without a boundary: its track is gone.
-        for (&p, light) in &mut self.lights {
-            if *light != SignalState::Invalid && net.signal_side(p).is_none() {
-                *light = SignalState::Invalid;
-                self.light_holds.remove(&p);
-                self.lights_changed.push((p, Some(SignalState::Invalid)));
-            }
-        }
         // A cross signal reads states set after its own: it looks again next tick.
         if changed
             && net
@@ -347,7 +367,6 @@ mod tests {
     use crate::trains::navigation::{Found, REDSTONE_RED_SIGNAL, SearchContext, search};
     use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, straight};
     use crate::trains::train::Run;
-    use std::collections::HashMap;
 
     #[test]
     fn a_signal_state_gives_both_its_indicator_and_its_nixie_lights() {
@@ -598,6 +617,80 @@ mod tests {
         assert_eq!(run(&mut r), [], "told once");
         r.set_track(at([100, 64, 0]), TrackShape::Xo);
         assert_eq!(run(&mut r), [(signal, Some(SignalState::Green))]);
+    }
+
+    /// `SignalBoundary.cachedStates` outlive track laid elsewhere: a red cross signal stays red.
+    #[test]
+    fn a_cross_signal_stays_red_as_the_graph_is_built_again() {
+        let mut r = straight(300);
+        let (cross, exit) = (at([100, 64, 1]), at([200, 64, 1]));
+        r.add_signal(cross, SignalType::Cross, false);
+        r.add_signal(exit, SignalType::Entry, true);
+        let mut events = Vec::new();
+        r.ensure(curves());
+        for _ in 0..3 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.lights[&cross], SignalState::Red);
+        r.lights_changed.clear();
+        r.set_track(at([0, 64, 50]), TrackShape::Xo);
+        assert!(r.ensure(curves()));
+        for _ in 0..3 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.lights_changed, []);
+    }
+
+    /// A yellow light waits as a green one does, and turns green within the wait.
+    #[test]
+    fn a_light_turned_yellow_waits_too() {
+        let mut r = l_shape();
+        for x in 3..41 {
+            r.set_track(at([x, 64, 0]), TrackShape::Xo);
+        }
+        let (cross, exits) = (at([-10, 64, 1]), [at([20, 64, 1]), at([9, 64, 20])]);
+        r.add_signal(cross, SignalType::Cross, false);
+        let power = |r: &mut Railway, on: [bool; 2]| {
+            for (p, on) in exits.into_iter().zip(on) {
+                r.add_signal(p, SignalType::Entry, on);
+            }
+        };
+        power(&mut r, [true, true]);
+        r.ensure(std::iter::once((0, &l_curves())));
+        let mut events = Vec::new();
+        let mut run = |r: &mut Railway, ticks: usize| {
+            (0..ticks).for_each(|_| r.tick(&mut events));
+            r.lights[&cross]
+        };
+        assert_eq!(run(&mut r, 3), SignalState::Red);
+        power(&mut r, [true, false]);
+        assert_eq!(run(&mut r, 2), SignalState::Yellow);
+        power(&mut r, [true, true]);
+        assert_eq!(run(&mut r, 10), SignalState::Yellow);
+        assert_eq!(run(&mut r, 5), SignalState::Red);
+        power(&mut r, [true, false]);
+        assert_eq!(run(&mut r, 2), SignalState::Yellow);
+        power(&mut r, [false, false]);
+        assert_eq!(run(&mut r, 2), SignalState::Green);
+    }
+
+    /// One broken and placed again within the wait is a new one: nothing holds it.
+    #[test]
+    fn a_signal_placed_again_waits_for_nothing() {
+        let mut r = straight(300);
+        let signal = at([100, 64, 1]);
+        let mut events = Vec::new();
+        r.signal_placed(signal);
+        r.add_signal(signal, SignalType::Entry, false);
+        r.ensure(curves());
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Green);
+        r.remove(signal);
+        r.signal_placed(signal);
+        r.add_signal(signal, SignalType::Entry, true);
+        r.ensure(curves());
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Red);
     }
 
     #[test]
