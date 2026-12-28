@@ -29,7 +29,16 @@ panics on a given value and one whose text does.
 - **Saved and reopened**, and after a server restart, the switches kept their values and thresholds.
 - **Refused**: blocks of `create:` and `minecraft:` and a malformed id.
 
-Not played: another language than English, and Create's filter on the switch (unit tested).
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- **Thresholds below zero** became -1 when a world was opened again, for the rope pulley too: a battery of -50 to 50 that switched on at
+  -30 and off at -40 lost both, and its lamp. They are kept now, in both modes.
+- **A switch last set to count stacks** showed 40,000 as 625; it shows the value whole now. A client without the registration shows the
+  bare number (server).
+- **Also played**: a filter on the switch, German, a value that moves each tick, two switches at one block, the block mined and put back, and
+  Create's own chest, tank, vault, belt and pulley, which read as on main.
+
+Not played: switches on moving structures and in schematics with such a value.
 
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 

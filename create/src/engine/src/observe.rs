@@ -1175,8 +1175,15 @@ mod tests {
             ((i32::MIN, 1, MOST), 1, 3, 0.5),
             ((-100, -50, 100), -50, 0, 0.25),
         ] {
+            // Before the items the block shows too.
+            let items = Slot {
+                item: Some("minecraft:dirt".into()),
+                count: 3,
+                max_stack: 64,
+            };
             let seen = Seen {
                 custom: Some((min, level, max)),
+                inventory: Some((vec![items], 64)),
                 ..Seen::default()
             };
             let mut s = Switch::default();

@@ -110,11 +110,6 @@ fn deadline(now: i64, left: i32, cap: i32) -> Option<i64> {
     (left > 0).then(|| now.saturating_add(i64::from(left.min(cap))))
 }
 
-/// A threshold switch's saved amount: `-1` is the floor (no inventory), as `update_level` sets.
-fn amount(v: i32) -> i32 {
-    v.max(-1)
-}
-
 /// The analog lever every path reads (the save loader, the carry path, the older column): a
 /// state of 0 to 15 and a change pending while `left` is above 0, ending at most
 /// [`LEVER_TIMER`] ticks from `now`.
@@ -135,28 +130,14 @@ pub(super) fn observer(filter: Option<Filter>, left: i32, now: i64) -> Observer 
     }
 }
 
-/// The threshold switch every path reads, once its layout is turned into a [`Switch`]: its
-/// levels, bounds and thresholds are item or fluid amounts (`Switch::update_level`, the switch
-/// screen's ranges), none below -1 (no inventory read yet).
-pub(super) fn switch(s: Switch) -> Switch {
-    Switch {
-        on_above: amount(s.on_above),
-        off_below: amount(s.off_below),
-        level: amount(s.level),
-        min: amount(s.min),
-        max: amount(s.max),
-        ..s
-    }
-}
-
 /// A switch from the packed ints of the carry path and the older column
 /// (`on_above, off_below, flags, level, min, max`, flags being inverted, in stacks, state and
-/// powered as bits 0 to 3), through [`switch`].
+/// powered as bits 0 to 3).
 pub(super) fn switch_from_packed(
     [on_above, off_below, flags, level, min, max]: [i32; 6],
     filter: Option<Filter>,
 ) -> Switch {
-    switch(Switch {
+    Switch {
         on_above,
         off_below,
         inverted: flags & 1 != 0,
@@ -167,7 +148,7 @@ pub(super) fn switch_from_packed(
         level,
         min,
         max,
-    })
+    }
 }
 
 /// The timers [`save`] writes, from the live lever or observer at `pos` at game time `now`.
@@ -292,7 +273,7 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             with_world(|w| w.dims[dim].detectors.read_observer(pos, o));
         }
         Block::StockpileSwitch => {
-            let s = switch(Switch {
+            let s = Switch {
                 on_above: int(SWITCH_KEYS[1]),
                 off_below: int(SWITCH_KEYS[2]),
                 inverted: flag(SWITCH_KEYS[3]),
@@ -303,7 +284,7 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
                 state: flag(SWITCH_KEYS[8]),
                 powered: flag(SWITCH_KEYS[9]),
                 filter: filter(lv),
-            });
+            };
             with_world(|w| w.dims[dim].detectors.read_switch(pos, s));
         }
         b if create_engine::world::diode_kind(b).is_some() => {
@@ -524,14 +505,5 @@ mod tests {
         assert_eq!(deadline(100, 200, 64), Some(164));
         assert_eq!(deadline(100, 0, 64), None);
         assert_eq!(deadline(100, i32::MIN, 64), None);
-    }
-
-    #[test]
-    fn switch_amounts_floor_at_minus_one() {
-        assert_eq!(amount(i32::MIN), -1);
-        assert_eq!(amount(-2), -1);
-        assert_eq!(amount(-1), -1);
-        assert_eq!(amount(0), 0);
-        assert_eq!(amount(i32::MAX), i32::MAX);
     }
 }
