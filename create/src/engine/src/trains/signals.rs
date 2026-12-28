@@ -292,6 +292,27 @@ impl Railway {
     /// takes its chain's states (`resolveSignalChain`: all free green, all red red, else
     /// yellow). The blocks whose light changed are kept for clients.
     pub(super) fn tick_signal_states(&mut self) {
+        let mut changed = self.tick_states();
+        // Create saves the states a cross signal reads ahead (`SignalBoundary.write`); on a new
+        // graph they are worked out before a light shows them.
+        if std::mem::take(&mut self.states_new) {
+            for _ in 0..self.net.signals.len() {
+                if !changed {
+                    break;
+                }
+                changed = self.tick_states();
+            }
+        }
+        self.show_states();
+        // A cross signal reads states set after its own: it looks again next tick.
+        let mut chains = self.net.signals.iter().flat_map(|b| &b.chain);
+        if changed && chains.any(|c| !c.is_empty()) {
+            self.signals_dirty = true;
+        }
+    }
+
+    /// Each side's state, once over; whether one changed.
+    fn tick_states(&mut self) -> bool {
         let net = &self.net;
         let mut changed = false;
         for b in 0..net.signals.len() {
@@ -329,7 +350,16 @@ impl Railway {
                 };
                 changed |= self.states[b][side] != state;
                 self.states[b][side] = state;
-                for &p in &boundary.blocks[side] {
+            }
+        }
+        changed
+    }
+
+    /// `SignalBlockEntity.tick`: each signal block enters its side's state.
+    fn show_states(&mut self) {
+        for (boundary, states) in self.net.signals.iter().zip(&self.states) {
+            for (blocks, &state) in boundary.blocks.iter().zip(states) {
+                for &p in blocks {
                     let shown = self.lights.get(&p).copied();
                     let held = state == SignalState::Red && self.light_holds.contains_key(&p);
                     if shown == Some(state) || held {
@@ -346,15 +376,6 @@ impl Railway {
                     }
                 }
             }
-        }
-        // A cross signal reads states set after its own: it looks again next tick.
-        if changed
-            && net
-                .signals
-                .iter()
-                .any(|b| b.chain.iter().any(|c| !c.is_empty()))
-        {
-            self.signals_dirty = true;
         }
     }
 }
@@ -555,6 +576,34 @@ mod tests {
         assert_eq!(r.lights[&signal], SignalState::Red);
         assert_eq!(r.lights_changed, [(signal, Some(SignalState::Red))]);
         assert!(r.light_holds.is_empty());
+    }
+
+    /// Cross signals read the states ahead, which Create keeps with the signal: opened or built
+    /// again, a red chain shows no green.
+    #[test]
+    fn a_red_chain_is_red_at_once_on_a_new_graph() {
+        let mut r = straight(400);
+        let [far, near, exit] = [50, 100, 200].map(|x| at([x, 64, 1]));
+        for (p, kind) in [
+            (far, SignalType::Cross),
+            (near, SignalType::Cross),
+            (exit, SignalType::Entry),
+        ] {
+            r.add_signal(p, kind, p == exit);
+        }
+        let mut events = Vec::new();
+        r.ensure(std::iter::once((0, &Curves::default())));
+        r.tick(&mut events);
+        for p in [far, near, exit] {
+            assert_eq!(r.lights[&p], SignalState::Red, "{p:?} as it loads");
+        }
+        r.lights_changed.clear();
+        r.set_track(at([0, 64, 50]), TrackShape::Xo);
+        assert!(r.ensure(std::iter::once((0, &Curves::default()))));
+        for _ in 0..3 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.lights_changed, [], "track laid elsewhere");
     }
 
     /// One just placed turns green, and waits as any other does.

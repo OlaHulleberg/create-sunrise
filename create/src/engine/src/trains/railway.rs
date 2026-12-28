@@ -83,6 +83,8 @@ pub struct Railway {
     /// were last told (its side's state); `lights_changed` holds the blocks to tell them of (None: the
     /// signal is gone).
     pub states: Vec<[SignalState; 2]>,
+    /// The graph is new: its sides' states haven't been worked out on it yet.
+    pub(super) states_new: bool,
     pub lights: HashMap<Place, SignalState>,
     pub lights_changed: Vec<(Place, Option<SignalState>)>,
     /// How many ticks each light that turned green or yellow still doesn't turn red
@@ -371,6 +373,7 @@ impl Railway {
             self.curves_seen[dim] = c.revision;
         }
         self.keep_states(&known);
+        self.states_new = true;
         self.follow_signal_types();
         self.refresh_forced();
         self.occupancy.fill(&self.net, &[]);
