@@ -439,6 +439,17 @@ impl Subsystem for Trains {
         super::section_view::refresh(lv);
     }
 
+    fn right_click_block(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
+    ) -> crate::platform::Flow {
+        if let crate::platform::HostSide::Client(host) = host {
+            tracks::extend_click(host, event);
+        }
+        crate::platform::Flow::Continue
+    }
+
     fn entity_interact(
         &self,
         host: crate::platform::HostSide,
