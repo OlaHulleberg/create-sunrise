@@ -1,0 +1,10 @@
+{
+  "model": {
+    "type": "minecraft:special",
+    "base": "create:block/netherite_backtank/block",
+    "model": {
+      "type": "create:worn_backtank",
+      "tank": "netherite_backtank"
+    }
+  }
+}

@@ -31,6 +31,7 @@ pub enum AssemblyError {
     SidewaysControls,
     NotConnectedInOrder,
     NoControls,
+    SingleBogeyCarriage,
     NoBogeys,
 }
 
@@ -44,6 +45,7 @@ impl AssemblyError {
             AssemblyError::SidewaysControls => "sideways_controls",
             AssemblyError::NotConnectedInOrder => "not_connected_in_order",
             AssemblyError::NoControls => "no_controls",
+            AssemblyError::SingleBogeyCarriage => "single_bogey_carriage",
             AssemblyError::NoBogeys => "no_bogeys",
         }
     }
@@ -58,6 +60,17 @@ impl AssemblyError {
             _ => Vec::new(),
         }
     }
+
+    /// Whether the station names the carriage refused (`exception(e, contraptions.size() + 1)`).
+    pub fn names_carriage(self) -> bool {
+        matches!(
+            self,
+            AssemblyError::TooManyBogeys(_)
+                | AssemblyError::SidewaysControls
+                | AssemblyError::NotConnectedInOrder
+                | AssemblyError::SingleBogeyCarriage
+        )
+    }
 }
 
 /// What a carriage's structure holds (`CarriageContraption.assemble` from one bogey): how many
@@ -70,6 +83,8 @@ pub struct Structure {
     pub forward: bool,
     pub backward: bool,
     pub sideways: bool,
+    /// Its bogey can't carry a carriage alone (`allowsSingleBogeyCarriage`).
+    pub needs_two: bool,
 }
 
 /// A train's layout as a station assembles it (`StationBlockEntity.assemble`): its carriages,
@@ -159,6 +174,7 @@ pub fn layout_spaced(
                 i += 1;
                 shape
             }
+            None if s.needs_two => return Err(AssemblyError::SingleBogeyCarriage),
             None => CarriageShape {
                 first: i,
                 two: false,
@@ -287,6 +303,33 @@ mod tests {
             layout(&[0, 4], |_| structure(4, &[], false)),
             Err(AssemblyError::NoControls)
         );
+        // A bogey that can't carry a carriage alone does with a second one.
+        let pair = |bogeys: &'static [i32]| {
+            move |_| Structure {
+                needs_two: true,
+                ..structure(4, bogeys, true)
+            }
+        };
+        assert_eq!(
+            layout(&[0], pair(&[0])),
+            Err(AssemblyError::SingleBogeyCarriage)
+        );
+        for named in [
+            AssemblyError::SingleBogeyCarriage,
+            AssemblyError::TooManyBogeys(3),
+            AssemblyError::SidewaysControls,
+            AssemblyError::NotConnectedInOrder,
+        ] {
+            assert!(named.names_carriage(), "{named:?}");
+        }
+        for unnamed in [
+            AssemblyError::NoControls,
+            AssemblyError::NothingAttached(1),
+            AssemblyError::BogeysTooClose(1, 2),
+        ] {
+            assert!(!unnamed.names_carriage(), "{unnamed:?}");
+        }
+        assert!(layout(&[0, 4], pair(&[0, 4])).is_ok());
         let both = layout(&[0], |_| Structure {
             backward: true,
             ..structure(4, &[0], true)

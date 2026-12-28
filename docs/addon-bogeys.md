@@ -14,11 +14,14 @@ with the train and lands back, with its block entity's `BogeyData`.
 | `Size` | `Small`, `Large` | `BogeySizes` |
 | `geometry_of(block)` / `style_of(style)` | What was registered | |
 | `block_for(style, size)` | A style's block for a size | `BogeyStyle.getBlockForSize` |
+| `register_renderer(r, style_id, Size, render)` | Draws a style's bogeys of a size on moving carriages, wheels turning | `BogeyRenderer`, `BogeyStyle.Builder.size` |
 | `next_style(group, current)` | The style after `current` in its group | `BogeyStyle.getNextStyle` |
 | `can_assemble(block)` | Whether a station takes the block as a bogey | |
 | `BOGEY_DATA_KEY`, `BOGEY_STYLE_KEY` | `"BogeyData"`, `"BogeyStyle"` | `AbstractBogeyBlockEntity` |
 | `MIN_GEOMETRY`, `MAX_RADIUS`, `MAX_SPACING` | 1/16, 4 and 8 blocks | |
-| `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `InvalidGeometry`, `InvalidBlock`, `InvalidStyle`, `UnknownBlock` | |
+| `Geometry::with_coupling(up, out)`, `in_pairs()` | Where the coupling hangs; no carriage on it alone | `getConnectorAnchorOffset`, `allowsSingleBogeyCarriage` |
+| `Style::with_sound(id)`, `with_particles(contact, smoke)` | What its wheels sound as and throw | `soundEvent`, `contactParticle`, `smokeParticle` |
+| `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `InvalidGeometry`, `InvalidBlock`, `InvalidStyle`, `UnknownBlock`, `UnknownStyle` | |
 
 ## Registration
 
@@ -73,6 +76,7 @@ Refused:
   Those registrations refuse bogey blocks, and the types of bogeys, in turn. Bogeys may share a block entity type.
 - `InvalidStyle`: a style naming no block, a size twice, or one block under two sizes.
 - `UnknownBlock`: a style naming a block not registered as a bogey.
+- `UnknownStyle`: a renderer for a style that isn't registered or has no block of that size.
 
 ## Which bogeys a station takes
 
@@ -132,12 +136,52 @@ the carriage's blocks, with the carriages' blocks. Each client turns the wheels 
 
 ## Drawing
 
-A moving carriage draws an addon bogey as its style's block's own block state model at the bogey's pose: turned and
-tilted with its carriage, centred on its anchor, a block over the track. It draws none of Create's bogey parts and not
+Without a renderer a moving carriage draws an addon bogey as its style's block's own block state model at the bogey's
+pose: turned and tilted with its carriage, centred on its anchor, a block over the track. It draws none of Create's bogey parts and not
 the block entity's own renderer, and the model does not turn with the wheels. The bogey's cell among the carriage's
 blocks, where its placed block rides, is left out (only that cell: another block of the same state elsewhere stays
 drawn). A client that can't resolve the drawn state draws Create's bogey of its size instead. The placed block draws as
 the addon declared it.
+
+### With wheels that turn
+
+From the release after `6.0.11-0.2.12`, `register_renderer` draws the bogey instead, as a Java style's `BogeyRenderer` does:
+
+```rust
+use create::api::trains::bogeys::{BogeyRender, Size, register_renderer};
+
+// Inside Hooks::register, after the style:
+register_renderer(r, "mymod:wide", Size::Large, |draw, bogey: &BogeyRender<'_>| {
+    draw.block(frame_state());
+    draw.push();
+    draw.translate([0.0, 0.5, 0.0]);
+    draw.rotate_about([1.0, 0.0, 0.0], bogey.wheel_angle, [0.0; 3]);
+    draw.block(wheel_state());
+    draw.pop();
+})?;
+```
+
+It draws from the bogey's anchor in the middle of the track, running along z, where Create's bogey models have their
+origin; a block is drawn from its corner. `wheel_angle` is `CarriageBogey.wheelAngle` in degrees, by the placed bogey's
+own radius, and `data` its `BogeyData` as the train was assembled (empty when that takes over 4096 bytes). It is called
+each frame on clients, for moving carriages only: a placed bogey is drawn by its own block entity renderer. It is told
+no host, so `frame_state()` and `wheel_state()` above are block states the addon found before, in a client tick. If it
+panics it is dropped and the block's model is drawn.
+
+## Sounds, particles and couplings
+
+From the release after `6.0.11-0.2.12`:
+
+- **Sound:** a train rolls with the sound of one bogey of its first carriage, the farther one from the listener as the
+  train is first heard. That is Create's choice (`CarriageSounds`). The other two of the train's loops are Create's own.
+- **Particles:** each bogey throws its own style's, by Create's rules: `contact` off the track, `smoke` as it lets off
+  steam. Only particles without options can be named, and
+  they must exist: the game refuses to load a mod that names an unknown one.
+- An unregistered style sounds and throws as the block's default style does.
+- **Coupling:** `with_coupling(up, out)` places the coupling's end `up` over the anchor and `out` toward the next
+  carriage, tilting with the bogey. Create's bogeys have 7/32 and 1. Neither may be over `MAX_SPACING`.
+- **`in_pairs()`:** a station refuses a carriage that stands on this bogey alone, with Create's own message
+  (`single_bogey_carriage`). As in Java only a carriage's first bogey is asked.
 
 ## In a structure
 
@@ -163,8 +207,6 @@ bogeys' spacing. Its bogey blocks land turned as it stands, as its other blocks 
 ## Not ported
 
 - Upside-down bogeys: `UpsideDown` is kept in the data, but every addon bogey rides upright.
-- A style's own renderers per size (`BogeyRenderer`), wheels drawn turning, and its sounds and particles
-  (`BogeyStyle.soundEvent`, `contactParticle`, `smokeParticle`).
 - Track types a bogey can run on (`getValidPathfindingTypes`): addon bogeys run on every track.
 - The wrench on an addon bogey. In Create a wrench used without sneaking cycles the style of any bogey, in a station's
   assembly mode or not, setting the next style's block where it differs; wrenched as a block (`IWrenchable`), a
@@ -172,7 +214,4 @@ bogeys' spacing. Its bogey blocks land turned as it stands, as its other blocks 
 - Clicking a bogey on a station's assembly track to change its size (`AbstractBogeyBlock.getNextSize`): only Create's
   own bogeys change size there.
 - The railway casing a schematic asks for a bogey (`AbstractBogeyBlock.getRequiredItems`).
-- `allowsSingleBogeyCarriage`: every addon bogey may carry a carriage alone.
-- `getConnectorAnchorOffset`: the couplings between carriages hang from a block out of an addon bogey and 7/32 up,
-  as from Create's.
 - Changing Create's own bogeys or styles.

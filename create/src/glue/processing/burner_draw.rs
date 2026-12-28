@@ -41,6 +41,26 @@ struct Head {
 /// A structure and an offset in it.
 type Place = ([i32; 3], [i32; 3]);
 
+impl Head {
+    fn facing(facing: Dir) -> Head {
+        let a = front_angle(facing);
+        Head {
+            burner: Burner::default(),
+            angle: a,
+            last_angle: a,
+            sink: 0.0,
+            last_sink: 0.0,
+        }
+    }
+}
+
+/// A burner came to this client: it burns from now on, drawn or not.
+pub(super) fn came(pos: [i32; 3], facing: Dir) {
+    HEADS.with_borrow_mut(|h| {
+        h.entry(pos).or_insert_with(|| Head::facing(facing));
+    });
+}
+
 thread_local! {
     static HEADS: RefCell<HashMap<[i32; 3], Head>> = RefCell::new(HashMap::new());
     static FLAME: Cell<Option<ModelRef>> = const { Cell::new(None) };
@@ -156,7 +176,7 @@ fn beside_ticker(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
     })
 }
 
-/// The lazy tick (rate 10) of every burner drawn, which finds a stock ticker beside it
+/// The lazy tick (rate 10) of every burner here, which finds a stock ticker beside it
 /// (`lazyTick`), then `tickAnimation` for each: the head turns to the local player while idle, to
 /// its front while it heats something; it sinks under a basin. Each burns with its particles
 /// (`spawnParticles`). All of it is the block entity's tick: nothing while the game is paused or
@@ -227,18 +247,7 @@ pub fn draw(
     if heat == Heat::None {
         return;
     }
-    let head = HEADS.with_borrow_mut(|h| {
-        *h.entry(pos).or_insert_with(|| {
-            let a = front_angle(facing);
-            Head {
-                burner: Burner::default(),
-                angle: a,
-                last_angle: a,
-                sink: 0.0,
-                last_sink: 0.0,
-            }
-        })
-    });
+    let head = HEADS.with_borrow_mut(|h| *h.entry(pos).or_insert_with(|| Head::facing(facing)));
     let partial = draw.partial();
     let angle = head.last_angle + (head.angle - head.last_angle) * partial;
     let animation = (head.last_sink + (head.sink - head.last_sink) * partial) * 0.175;

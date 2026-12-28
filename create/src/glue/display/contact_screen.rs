@@ -441,7 +441,7 @@ pub(super) fn screen_mouse_scrolled(
     }
     let mouse = event.screen.mouse;
     let wheel = event.scroll[1];
-    let shift = event.modifiers & 1 != 0;
+    let shift = crate::glue::keys::shift(host);
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
             return;

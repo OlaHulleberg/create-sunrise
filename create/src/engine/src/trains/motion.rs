@@ -9,6 +9,7 @@ use super::train::{CarBlocks, Run, Train, TrainOnTrack};
 use crate::bezier::Vec3;
 use crate::network::Network;
 use crate::sane::MAX_OFFSET;
+use std::sync::Arc;
 
 /// What happened to a train in a tick, for the glue: how it ran, and whether it set off or its
 /// speed changed.
@@ -104,12 +105,78 @@ pub struct BogeyPose {
 /// size (the glue's number, as the carriages' blocks have; none for one of Create's, which is drawn
 /// by its size), and the cell of its placed block in its carriage's blocks (from the leading
 /// bogey's cell).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BogeyKind {
     pub radius: f32,
     pub spacing: f32,
     pub block: Option<u32>,
     pub cell: [i32; 3],
+    /// What another mod's bogey is, none for one of Create's.
+    pub look: Option<Arc<BogeyLook>>,
+}
+
+/// What clients look another mod's bogey up by: its placed block and its style's ids, and its
+/// `BogeyData` as the glue encodes it (empty when over [`MAX_BOGEY_DATA`] bytes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BogeyLook {
+    pub block: String,
+    pub style: String,
+    pub data: Vec<u8>,
+}
+
+/// The most bytes of a bogey's `BogeyData` clients are told.
+pub const MAX_BOGEY_DATA: usize = 4096;
+/// The longest block or style id clients are told; a longer one is told as none.
+const MAX_ID: usize = 1024;
+/// The most bytes of a message the glue sends (`net::MAX_BODY`).
+const MAX_MESSAGE: usize = 1 << 20;
+
+impl BogeyLook {
+    /// The bytes [`BogeyLook::put`] writes with `data` bytes of its data.
+    fn bytes(&self, data: usize) -> usize {
+        let id = |id: &str| if id.len() > MAX_ID { 0 } else { id.len() };
+        7 + id(&self.block) + id(&self.style) + data
+    }
+
+    /// Writes `look` in at most `room` bytes: without its data, or as none, when it takes more.
+    fn put(look: Option<&BogeyLook>, room: usize, out: &mut Vec<u8>) {
+        let Some(look) = look.filter(|l| l.bytes(0) <= room) else {
+            out.push(0);
+            return;
+        };
+        let whole = look.data.len() <= MAX_BOGEY_DATA && look.bytes(look.data.len()) <= room;
+        let data: &[u8] = if whole { &look.data } else { &[] };
+        out.push(1);
+        for (bytes, most) in [
+            (look.block.as_bytes(), MAX_ID),
+            (look.style.as_bytes(), MAX_ID),
+            (data, MAX_BOGEY_DATA),
+        ] {
+            let bytes = if bytes.len() > most { &[] } else { bytes };
+            out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+    }
+
+    /// The look at `k` in a message, which it moves past it.
+    fn get(d: &[u8], k: &mut usize) -> Option<Option<Arc<BogeyLook>>> {
+        let there = *d.get(*k)?;
+        *k += 1;
+        if there == 0 {
+            return Some(None);
+        }
+        let mut part = |most: usize| {
+            let n = usize::from(u16::from_le_bytes(d.get(*k..*k + 2)?.try_into().ok()?));
+            let bytes = d.get(*k + 2..*k + 2 + n).filter(|_| n <= most)?;
+            *k += 2 + n;
+            Some(bytes.to_vec())
+        };
+        Some(Some(Arc::new(BogeyLook {
+            block: String::from_utf8(part(MAX_ID)?).ok()?,
+            style: String::from_utf8(part(MAX_ID)?).ok()?,
+            data: part(MAX_BOGEY_DATA)?,
+        })))
+    }
 }
 
 /// A train's motion in one level as clients there get it: each carriage's pose in that level (none
@@ -154,9 +221,10 @@ const STOCK_KIND: BogeyKind = BogeyKind {
     spacing: 2.0,
     block: None,
     cell: [0; 3],
+    look: None,
 };
 
-/// The bytes each bogey's kind takes in a message.
+/// The bytes each bogey's kind takes in a message, before its look.
 const KIND_BYTES: usize = 24;
 
 /// A little over vanilla's 30,000,000.
@@ -248,7 +316,9 @@ impl Motion {
     /// 2 large, 2 more when hidden), then (when here) its pose; then each carriage's first bogey
     /// and whether it has a second; then each carriage's block count and blocks, and the gaps
     /// between the carriages, and each bogey's wheel radius, wheel spacing (`f32`s), carried state
-    /// (0 for none) and block cell (`i32`s from its carriage's leading bogey). A message of the id
+    /// (0 for none), block cell (`i32`s from its carriage's leading bogey) and whether it is another
+    /// mod's, then (when it is) its block's and style's ids and its data, each after its length
+    /// (`u16`). A message of the id
     /// alone clears the train. Carriages, bogeys and blocks over the number [`Motion::decode`]
     /// takes are left out.
     pub fn encode(&self) -> Vec<u8> {
@@ -312,14 +382,19 @@ impl Motion {
                 let gap = self.spacing.get(gap - 1).copied().unwrap_or(0);
                 out.extend_from_slice(&gap.to_le_bytes());
             }
-            for b in 0..self.bogeys.len().min(MAX_CARS) {
-                let k = self.kinds.get(b).copied().unwrap_or(STOCK_KIND);
+            let bogeys = self.bogeys.len().min(MAX_CARS);
+            for b in 0..bogeys {
+                let k = self.kinds.get(b).unwrap_or(&STOCK_KIND);
                 out.extend_from_slice(&k.radius.to_le_bytes());
                 out.extend_from_slice(&k.spacing.to_le_bytes());
                 out.extend_from_slice(&k.block.unwrap_or(0).to_le_bytes());
                 for v in k.cell {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
+                // Room stays for the bogeys after it: a message over the most is not sent at all.
+                let after = (bogeys - 1 - b) * (KIND_BYTES + 1);
+                let room = MAX_MESSAGE.saturating_sub(out.len() + after);
+                BogeyLook::put(k.look.as_deref(), room, &mut out);
             }
         }
         out
@@ -444,13 +519,14 @@ impl Motion {
                 if !cell.iter().all(near) {
                     return None;
                 }
+                k += KIND_BYTES;
                 kinds.push(BogeyKind {
                     radius,
                     spacing: wheels,
                     block: (block != 0).then_some(block),
                     cell,
+                    look: BogeyLook::get(d, &mut k)?,
                 });
-                k += KIND_BYTES;
             }
             Some(all)
         } else {
@@ -588,6 +664,13 @@ impl TrainOnTrack {
                         spacing: k.spacing as f32,
                         block: k.addon.as_ref().and_then(|a| a.shown),
                         cell: cells.get(b).copied().unwrap_or([0; 3]),
+                        look: k.addon.as_ref().map(|a| {
+                            Arc::new(BogeyLook {
+                                block: a.block.clone(),
+                                style: a.style.clone(),
+                                data: a.data.clone(),
+                            })
+                        }),
                     })
                     .collect()
             } else {
@@ -698,6 +781,11 @@ mod tests {
             spacing: 3.5,
             block: Some(12),
             cell: [4, 0, 0],
+            look: Some(Arc::new(BogeyLook {
+                block: "mymod:bogey".into(),
+                style: "mymod:wide".into(),
+                data: vec![10, 0],
+            })),
         };
         let whole = Motion {
             blocks: Some(vec![vec![([0, 1, 2], 7)], vec![], vec![([0; 3], 9)]]),
@@ -709,6 +797,27 @@ mod tests {
             ..motion.clone()
         };
         assert_eq!(Motion::decode(&whole.encode()), Ok(whole.clone()));
+        // Data over the most a client is told is left out, the rest stays.
+        let mut heavy = whole.clone();
+        let mut look = BogeyLook::clone(heavy.kinds[1].look.as_ref().unwrap());
+        look.data = vec![0; MAX_BOGEY_DATA + 1];
+        heavy.kinds[1].look = Some(Arc::new(look.clone()));
+        let told = Motion::decode(&heavy.encode()).unwrap();
+        look.data.clear();
+        assert_eq!(told.kinds[1].look.as_deref(), Some(&look));
+        // So is an id over the most, and a message with one is refused.
+        look.style = "s".repeat(MAX_ID + 1);
+        heavy.kinds[1].look = Some(Arc::new(look.clone()));
+        let mut long = Vec::new();
+        for part in [&look.block, &look.style, ""] {
+            long.extend_from_slice(&(part.len() as u16).to_le_bytes());
+            long.extend_from_slice(part.as_bytes());
+        }
+        long.insert(0, 1);
+        assert_eq!(BogeyLook::get(&long, &mut 0), None);
+        let told = Motion::decode(&heavy.encode()).unwrap();
+        look.style.clear();
+        assert_eq!(told.kinds[1].look.as_deref(), Some(&look));
         let unseen = whole.unseen();
         assert_eq!(
             (&unseen.cars, &unseen.bogeys),
@@ -816,6 +925,45 @@ mod tests {
         assert!(Motion::decode(&bytes) == Ok(train));
     }
 
+    /// Raised settings and bogeys with much data: a message over [`MAX_MESSAGE`] would not be sent
+    /// and nobody would see the train, so the data of the bogeys at its end stays away.
+    #[test]
+    fn bogeys_with_much_data_leave_a_big_train_s_message_in_bounds() {
+        let look = |data| {
+            Some(Arc::new(BogeyLook {
+                block: "mymod:wide_bogey".into(),
+                style: "mymod:wide".into(),
+                data: vec![7; data],
+            }))
+        };
+        let mut train = standing(vec![vec![]; MAX_CARS], vec![6; MAX_CARS - 1]);
+        let pose = Pose::default();
+        train.bogeys.fill(Some(BogeyPose {
+            size: BogeySize::Large,
+            pose,
+            shown: true,
+        }));
+        for k in &mut train.kinds {
+            k.look = look(MAX_BOGEY_DATA);
+        }
+        let told = |train: &Motion| {
+            let bytes = train.encode();
+            assert!(bytes.len() <= MAX_MESSAGE, "{}", bytes.len());
+            Motion::decode(&bytes).unwrap()
+        };
+        assert!(told(&train) == train, "200 bogeys alone fit");
+        let car = vec![([0, 1, 2], 7); MAX_TRAIN_BLOCKS / 2];
+        train.blocks = Some(vec![vec![]; MAX_CARS]);
+        train.blocks.as_mut().unwrap()[0] = car.clone();
+        let half = told(&train);
+        assert_eq!(half.kinds[0], train.kinds[0]);
+        assert_eq!(half.kinds[MAX_CARS - 1].look, look(0));
+        train.blocks.as_mut().unwrap()[1] = car;
+        let full = told(&train);
+        assert_eq!(full.blocks, train.blocks);
+        assert_eq!(full.kinds[MAX_CARS - 1].look, None);
+    }
+
     #[test]
     fn what_is_over_the_numbers_a_message_has_is_not_sent() {
         let car = vec![([0, 1, 2], 7); MAX_TRAIN_BLOCKS / 2 + 1];
@@ -849,7 +997,7 @@ mod tests {
             d.resize(d.len() + 16 * half, 0);
         }
         d.extend_from_slice(&6i32.to_le_bytes());
-        d.extend_from_slice(&bytes[bytes.len() - KIND_BYTES * 2..]);
+        d.extend_from_slice(&bytes[bytes.len() - (KIND_BYTES + 1) * 2..]);
         assert_eq!(Motion::decode(&d), Err(None));
     }
 
@@ -861,11 +1009,13 @@ mod tests {
             spacing: 3.0,
             block: Some(40),
             cell: [4, 0, 0],
+            look: None,
         };
         let bytes = train.encode();
         assert_eq!(Motion::decode(&bytes), Ok(train.clone()));
-        // The last kind's radius, spacing, block and cell are the message's last 24 bytes.
-        let radius_at = bytes.len() - KIND_BYTES;
+        // The last kind's radius, spacing, block and cell are 24 bytes before the message's last,
+        // which says it is Create's.
+        let radius_at = bytes.len() - 1 - KIND_BYTES;
         let refused = |at: usize, v: f32| {
             let mut d = bytes.clone();
             d[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -890,7 +1040,7 @@ mod tests {
             assert_eq!(refused(radius_at + 4, v), Err(None), "spacing {v}");
         }
         let mut d = bytes.clone();
-        let cell_at = bytes.len() - 12;
+        let cell_at = bytes.len() - 1 - 12;
         d[cell_at..cell_at + 4].copy_from_slice(&((MAX_OFFSET as i32) + 1).to_le_bytes());
         assert_eq!(Motion::decode(&d), Err(None), "cell beyond its bound");
         // Without its blocks a message has no kinds.

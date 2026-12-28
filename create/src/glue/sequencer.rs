@@ -598,7 +598,7 @@ pub fn screen_mouse_scrolled(
         return Flow::Continue;
     }
     let up = event.scroll[1] > 0.0;
-    let shift = event.modifiers & 1 != 0;
+    let shift = crate::glue::keys::shift(host);
     let mouse = event.screen.mouse;
     let changed = OPEN.with_borrow_mut(|o| {
         let open = o.as_mut()?;

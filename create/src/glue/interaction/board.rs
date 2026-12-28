@@ -678,18 +678,23 @@ pub(crate) fn is_open() -> bool {
     BOARD.with_borrow(Option::is_some)
 }
 
-/// `ValueSettingsScreen.onHover` of a chassis' board, for each pick once its setting is known.
+/// The cursor moved on the board (`ValueSettingsScreen.renderWindow`): its tick is heard and the
+/// wrench's gear turns, and a chassis is told (`onHover`), for each pick once its setting is known.
 fn tell_hovered(host: &dyn ClientHost) {
     let hovered = BOARD.with_borrow_mut(|b| {
         let open = b.as_mut()?;
-        let chassis = is_chassis(open.board);
-        if !chassis || !(open.known || open.moved) || open.hovered == Some(open.pick) {
+        if !(open.known || open.moved) || open.hovered == Some(open.pick) {
             return None;
         }
-        open.hovered = Some(open.pick);
-        Some((open.pos, open.pick.value))
+        let last = open.hovered.replace(open.pick).map_or(-1, |s| s.value);
+        Some((open.pos, open.board, last, open.pick.value))
     });
-    if let Some((pos, value)) = hovered {
+    let Some((pos, board, last, value)) = hovered else {
+        return;
+    };
+    crate::glue::items::gadget_gui::scroll_sound(host, board.pitch(value));
+    crate::glue::items::spinning::scrolled(last, value);
+    if is_chassis(board) {
         crate::glue::contraptions::chassis::setting_hovered(host, pos, value);
     }
 }
@@ -994,6 +999,56 @@ mod tests {
 
     fn hash(v: i32) -> String {
         format!("#{v}")
+    }
+
+    /// `ValueSettingsScreen.renderWindow`: each new value under the cursor ticks and turns the
+    /// wrench's gear.
+    #[test]
+    fn a_board_s_cursor_ticks_and_turns_the_wrench_s_gear() {
+        isolated_assembly(
+            "glue::interaction::board::tests::a_board_s_cursor_ticks_and_turns_the_wrench_s_gear",
+            || {
+                use crate::glue::items::spinning::gear_after;
+                let (s, _world) = TestServer::with_extra_states(&[], &[], |_| {});
+                let at = |value, known| {
+                    let pick = Settings { row: 0, value };
+                    BOARD.with_borrow_mut(|b| {
+                        let hovered = b.as_ref().and_then(|o| o.hovered);
+                        *b = Some(OpenBoard {
+                            pos: [0; 3],
+                            board: board::MOTOR,
+                            names: &[],
+                            icons: &[],
+                            addon: None,
+                            pick,
+                            ticks: 0,
+                            known,
+                            moved: false,
+                            slot: None,
+                            frozen: None,
+                            cursor: None,
+                            cursor_moved: false,
+                            hovered,
+                        });
+                    });
+                    tell_hovered(&s);
+                    s.heard.take()
+                };
+                let tick = |value| ("create:scroll_value".to_owned(), board::MOTOR.pitch(value));
+                // Nothing before the server told the setting.
+                assert_eq!(at(16, false), []);
+                assert_eq!(gear_after(9), 0.0);
+                assert_eq!(at(16, true), [tick(16)]);
+                assert_eq!(at(16, true), []);
+                // From none (-1) to 16, then one more: 10 degrees each, over the drag.
+                let opened = gear_after(80);
+                assert!((opened + 170.0 / 0.3).abs() < 0.1, "{opened}");
+                assert_eq!(at(17, true), [tick(17)]);
+                let scrolled = gear_after(80) - opened;
+                assert!((scrolled + 10.0 / 0.3).abs() < 0.1, "{scrolled}");
+                BOARD.take();
+            },
+        );
     }
 
     #[test]

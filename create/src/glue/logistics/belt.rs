@@ -1946,7 +1946,7 @@ fn can_be_transported(lv: &ServerLevel<'_>, id: u32) -> bool {
     }
     player_of(lv, e).is_none_or(|p| {
         !crate::glue::items::sneaking(&*lv.host, p)
-            || crate::glue::advancements::hiding_in_cardboard(&*lv.host, p)
+            || crate::glue::cardboard::hides(&*lv.host, p.entity())
     })
 }
 
@@ -2155,7 +2155,7 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
     }
     if e.is_shift_key_down(&*host) == Some(true)
         && (!boots.is_some_and(|s| s.item().name(&*host) == "create:cardboard_boots")
-            || !super::super::advancements::hiding_in_cardboard(&*host, player))
+            || !crate::glue::cardboard::hides(&*host, player.entity()))
     {
         return;
     }

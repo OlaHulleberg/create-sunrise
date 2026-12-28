@@ -730,7 +730,7 @@ pub(crate) fn screen_mouse_scrolled(
     if !inside(r, event.screen.mouse) {
         return Flow::Continue;
     }
-    let (wheel, shift) = (event.scroll[1], event.modifiers & 1 != 0);
+    let (wheel, shift) = (event.scroll[1], crate::glue::keys::shift(host));
     with_open(true, |o| {
         let input = ScrollInput::options(o.options().len());
         if wheel != 0.0

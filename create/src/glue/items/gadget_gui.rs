@@ -178,11 +178,6 @@ pub(super) fn click_sound(host: &dyn ClientHost) {
     );
 }
 
-/// Whether a screen event's GLFW `modifiers` hold shift (`AllKeys.shiftDown`).
-pub(super) fn shift(modifiers: u32) -> bool {
-    modifiers & 1 != 0
-}
-
 /// `Screen.renderBackground` in a world, under every one of Create's screens: the blur, then the
 /// dark translucent menu background across the window.
 pub(crate) fn dim(host: &dyn ClientHost, draw: &mut dyn DrawContext) {

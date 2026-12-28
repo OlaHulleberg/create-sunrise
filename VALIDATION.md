@@ -68,6 +68,172 @@ saved apart.
 Not played: a protection mod refusing a printed block and a printed curve of track (both tested without the game),
 storage of other mods on board, and a cart with cabins broken by hand.
 
+## Looks of an addon's bogeys, after review (branch `fix/bogey-looks`), in game on Dev `814d486`
+
+Played with an addon written from the guide alone, in single player and on a dedicated server with a joined client. In survival with 20
+health: riding beside a second train of another style, refused carriages in the station's window, a client that joins while the train rolls
+(server), riding through a portal (single player). Looking on in spectator: couplings of Create's own and the addon's bogeys on a slope and
+a curve (Create's as on main), a style's steam, a renderer that panics, a sound that doesn't exist, 4.5 KB of bogey data.
+
+- **A train's message over 1 MiB** isn't sent, and then no client sees the train. Bogey data that doesn't fit is now left out, then the
+  bogey's look. Only raised limits get there; a unit test covers it, it wasn't played.
+- **Unit tests** cover the carriage's number in each refusal, the coupling's tilt on a slope and refused couplings, sounds and particles.
+- **Cost** with 40 of Create's own trains is as on main: 72 us for a carriage's drawing, 28 us for the sound and particle tick.
+
+Not played: riding through a portal on the server, sounds by ear (the test machine has none; which sound was started was read from the log).
+
+## Addon API: looks of an addon's bogeys (branch `feat/api-bogey-looks`), in game on Dev `814d486`
+
+A bogey style of an addon's has its own renderer, rolling sound and particles (`BogeyRenderer`, `BogeyStyle.soundEvent`, `contactParticle`,
+`smokeParticle`), and a bogey its coupling's place and whether it carries a carriage alone (`getConnectorAnchorOffset`,
+`allowsSingleBogeyCarriage`). Played on main `c45f791` with a throwaway addon (not committed): one bogey of the radius of Create's large one
+with a renderer that marks where Create's wheel has its pin, one for pairs whose renderer panics, one without a renderer.
+
+- **Single player.** Behind a carriage on Create's large bogey the mark stood as Create's pin did at every angle looked at, from both sides.
+  What the renderer left pushed and unlit showed on nothing else. The coupling hung a block up and two out of the addon's bogey and where it
+  always does at Create's. The renderer was told the data set on the placed bogey.
+- **Sound and particles**, by the subtitles and on screen: a train whose first carriage stands on the addon's bogey hums as its style says
+  beside Create's other two loops; the addon's bogey throws its own sparks, the other carriage's bogey Create's.
+- **A carriage on the bogey for pairs alone** is refused with `single_bogey_carriage` and its number, in front and at the rear; with a second
+  bogey it assembles. Its renderer panicked once and the block's own model was drawn from then on; the bogey behind it kept its own.
+- **Taken apart** the bogeys landed with their data. **Saved and reopened** on the way the train looked and sounded the same.
+- **Dedicated server, one joined client.** The same, and after a restart.
+- **Refused**: a second renderer, one for a size the style lacks, one for an unknown style, a malformed sound, a coupling that isn't finite.
+- **Unit tests** also cover which bogey a train sounds as, a style no mod registered, data over 4096 bytes and a cable with no room for a
+  piece. Thirteen deliberate breaks each fail one.
+
+Also found: a station now names the carriage for too many bogeys, sideways controls and bogeys not connected in order, as Create does.
+
+Not played: the steam's particle of a style of an addon's (`smokeParticle`; unit tested), couplings on a slope.
+
+## Create's item looks (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Goggles on a head | the flat picture, floating above it | the 3D goggles on the forehead and strap behind; on a player, a zombie and an armour stand |
+| Sand paper in use | the plain paper | the item lies on it and bobs, and the paper is turned in the hand; in both hands, on the icon and for others |
+| Worldshaper | steady | its core lights with a shot in your hand and pulses anywhere else; its icon shows the block it uses |
+| Potato cannon's icon | the cannon | its ammunition too, changing with the inventory; none without any |
+| Symmetry wand | still, dark at night | the bits float and turn, the core glows |
+| Wrench while a value is scrolled | the slow turn only | its gear spins with each value |
+
+- **As in Create already**: the linked controller in hand (raised, lit, buttons, binding), and shafts, fences, buttons and end rods in a
+  filter slot.
+- **Also** with the left hand as main hand, in item frames and at GUI scales 1 to 4.
+- **Sand paper** still polishes one item for one wear, and gives it back when let go early.
+- **Value boards** now tick as the cursor moves to a value, as Create's do. A unit test covers it; the test machine has no sound, and
+  shows no subtitle for any scroll.
+- **Frame time** of the main thread is as on main: 100 tools in item frames 3.6 ms against 3.5, a hotbar full of worldshapers 5.2 on both.
+- **A block without an item** (fire, water) or an unknown one shows nothing on the worldshaper's icon.
+- **Unit tests** cover the poses, lights, gear, whose tool shows a shot, the icon's block and the board's tick; twenty-three deliberate breaks each
+  fail one.
+
+## Requests, hats, basins and hoses seen (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `eeff9cf` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| A redstone requester's request that goes out | nothing | waves and a sound over it and over the stock link used, whose bulb flashes; on the floor, on a wall and under a block |
+| An order at a stock ticker's own screen | nothing | the same over the ticker and the link |
+| One that can't be filled | nothing | a blue spark over it and the "no" sound |
+| Whoever drives a train by schedule, a player at the controls' seat | bare | a conductor's cap |
+| Whoever sits beside one stock ticker | bare | the green cap; none beside two, none over a helmet, none after standing up |
+| Water and lava together in a basin | the fluids lie still | drops of each come and go on them; under a turning mixer they run outward |
+| A hose pulley drawing or pouring | the sound only | bits of the fluid fly where a block goes or comes |
+| A lit blaze burner behind you as the world opens | burns only once you turn to it | burns already as you turn |
+
+- **Caps** were looked at on a player, villagers grown and baby, cow, pig, sheep, iron golem, wolf, cat, goat and fox. Other players see them.
+- **Particles** set to Decreased and Minimal: burner, millstone, saw and basin show fewer, and nothing else goes.
+- **Drops** lie on the fluid as it is drawn. Create puts them where an evenly filled basin would have its surface, mostly under the fluid. As there, none appear further than 32 blocks
+  from the camera.
+- **Frame time** of the main thread, best of five on a quiet machine: 50 villagers with caps 2.9 ms on both; 50 basins with two fluids
+  4.2 ms against 2.8 on main, and 2.9 against 2.6 from 40 blocks off, as such a basin is now drawn anew each frame.
+- **The haunted bell's edge** is as in Create: the rings ask never to overlap, and only overlapping ones would draw it.
+- **Messages**: one new (`create:hats`) and three new kinds in the machines' particle message; none changed its form.
+- **Unit tests** cover who wears a cap and where it sits, who hears a request, the drops, waves and bulb; twenty-nine deliberate breaks each fail one.
+
+- **The link's bulb** was watched by night, its link standing for a while first: it lights for both players.
+- **Caps** are there again after either player leaves and joins, on a villager and on a player at a ticker.
+- **A snow golem** that keeps a ticker shows no cap; whether its pumpkin hides it wasn't settled.
+
+Not played: other mods' mobs.
+
+## Tools in the hand, and the wrench's wheel (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Firing the potato cannon | the arm swings as with a sword | the cannon kicks back and its cog turns; held in a hand you see |
+| Firing the worldshaper | the same swing, nothing else | it kicks, a white beam runs to the block with sparks there; the other player sees it |
+| Holding either | hanging down | aimed like a crossbow, for others and in third person |
+| Left click with the worldshaper on a block out of reach | nothing | picks the block |
+| "Open Block Rotation Menu" in Controls, unbound | missing | a wheel of the block's directions; letting go or a left click turns it, Escape or a right click doesn't |
+| "Shift Modifier", "Ctrl Modifier", "Alt Modifier" | missing | there and not marked as conflicts; Shift Modifier on G makes G, and no longer Shift, scroll faster |
+| Holding left click on a block with either tool | mines it | no crack, no broken block, no wear, in survival and creative; the worldshaper picks it, a mob is hit as before |
+| Netherite backtank, first person | a bare arm | its sleeve, also behind the cannon |
+
+- **The wheel** was opened on a shaft, deployer, hopper, sequenced gearshift, log, gearbox, bearing and an extended piston, with GUI scales 1
+  to 4. It turned each but the piston, whose head would be left behind. Not on stone, without a wrench, or in adventure.
+- **What a turn would break stays as it is**, and nothing of it dropped: belts, bogeys, vaults, crushing wheels, crafters, display boards,
+  tunnels, nozzles, pistons that are out with bedrock or a chest before them and their heads, a pole on a piston's rod, a running bearing, a cog
+  too near a large one, half a double chest, beds, joined shelves, portals, doors, ladders, torches, signs, levers, bells and placards. Alone, the pole and the cog turn.
+- **The modifier keys**: with Shift Modifier on G, one notch with G goes five steps in the worldshaper's screen and the attribute filter's
+  list, and with Shift one. Unbound, neither does, also after a restart. An `options.txt` from before, with Sneak on Z, starts with Shift. Only the
+  bound key counts, as in Create, so right Shift and right Ctrl no longer do.
+- **Crumbs** still fly off a block either tool is held against ("An item that mines nothing" in `API_GAPS.md`).
+- **Unlike Create**: Create's server sets any state a client names, on any loaded block, for anyone. Here it takes one of the wheel's own
+  properties, in reach, from a player who may build and holds a wrench.
+- **The cannon wears out** on main already: ten shots cost ten potatoes and ten durability, the hundredth breaks it, creative costs
+  neither. The same here on both sides. The symmetry wand's trail of sparks was there too.
+- **The left hand as main hand** was looked at with both tools and the sleeve. Sneaking and sprinting still work.
+- **Messages**: three new ones (`create:shoot_gadget`, `create:left_click`, `create:radial_wrench`); none changed its form.
+- **Unit tests** cover recoil, beam, wheel, what the server takes, what the wheel leaves alone and what doesn't mine; each deliberate break fails one.
+
+Not played: a large water wheel under the rotation wheel (unit test only), and a real claims mod.
+
+## Backtanks on the back, and how long the air lasts (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Copper and netherite backtank worn | nothing on the back | the tank with its turning cogs, on you, on other players, armour stands and mobs; it follows crouching, scale and babies, and glints when enchanted |
+| Diving gear worn | drawn in the game's copper and netherite | in Create's textures, the netherite backtank in its two layers |
+| Under water with helmet and tank | no word of the air left | the tank and the time left by the hotbar: 04:56 with 300 air, flashing red in the last minute |
+
+- **The time** is not shown out of the water, without helmet or air, with water breathing, in creative, with F1 or in a bubble column. In lava only
+  the netherite set shows it. Looked at with GUI scales 1 to 4.
+- **Server**: the same times on a joined client, and the other player sees the tank.
+- **Unit tests** cover the time and its colour; eight deliberate breaks each fail one.
+
+A sleeping wearer was seen by the other player. Not played: a tank together with a cape.
+
+## Cardboard armour hides you (branch `fix/equipment-24`), in game on Dev `814d486`
+
+Played in survival with 20 health, on main `e5537a3` and on this branch, in single player and on a dedicated server with two clients.
+
+| Crouching in the whole set | Main | This branch |
+| --- | --- | --- |
+| Eye height, client and server | 1.27 | 0.6 (1.2 at scale 2), and 1.62 again standing |
+| Walking into a one-block gap | stopped at the wall | walks through, still crouching |
+| A zombie 12 blocks off | walks up and hits | loses you, and hunts again once you stand up |
+| A wolf, zombified piglin or iron golem you hit | not played | loses you and is no longer angry once you stand up (watched for 9 s) |
+| What another player sees | a crouching player with a name | a package turned as you look, without a name |
+| Your own screen | as always | dark but for the two eye holes; not in third person or with F1 |
+
+Worn cardboard was not drawn on anyone; it now has Create's textures, on the player and seen by others.
+
+- **Left**: a piece put on or taken off while crouching counts only once you stand up ("Asking for an entity's size again" in
+  `API_GAPS.md`). Babies in cardboard are drawn in the game's leather.
+- **While carried**: on a bearing, an elevator down and up, and a train you stay small, unhurt and aboard, and stand up tall. A boat
+  carries you as ever; you can't crouch in it.
+- **Unlike Create**: crouching while already crawling in a gap makes you the box; Create leaves you crawling.
+- **Unit tests** cover the rules, the small box, which mobs lose you, which calm down and what is let go of; each deliberate break fails one.
+
 ## A minecart's structure after a kill (#1449, its comment on carts), in game on Dev `814d486`
 
 Three carts, each with 5 casings and a barrel with 33 of an item of its own; single player and a dedicated server with a joined client. Set up by

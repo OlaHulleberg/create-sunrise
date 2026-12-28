@@ -12,7 +12,9 @@
 //! boxes. Nothing here ticks: summaries are worked out when something asks, gauges are looked at
 //! on their interval.
 
+use crate::kinetics::Dir;
 use crate::package::{Packed, SLOTS, Slot};
+use crate::steam::Face;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
@@ -1249,6 +1251,38 @@ pub fn rejoin(
     (back, dropped)
 }
 
+/// `PackagerLinkBlockEntity.playEffect`: where a stock link's waves start, out of its bulb, and
+/// whether they go down. `face` is the block's `face`, `facing` its horizontal `facing`.
+pub fn link_waves(pos: [i32; 3], face: Face, facing: Dir) -> ([f64; 3], bool) {
+    let out = if face == Face::Floor { 0.125 } else { -0.125 };
+    let up = if face == Face::Wall { 0.25 } else { 0.0 };
+    let side = facing.offset();
+    let at: [f64; 3] = std::array::from_fn(|i| f64::from(pos[i]) + 0.5 + f64::from(side[i]) * out);
+    ([at[0], at[1] + up, at[2]], face == Face::Ceiling)
+}
+
+/// `PackagerLinkBlockEntity.getBulbFacing` and `getBulbOffset`: the side a stock link's bulb
+/// points to, and where its tube is before it is turned that way.
+pub fn link_bulb(face: Face, facing: Dir) -> (Dir, [f32; 3]) {
+    let at = match face {
+        Face::Wall => return (facing, [11.0, 6.0, 5.0].map(|v| v / 16.0)),
+        Face::Floor => crate::decor::horizontal_angle(facing),
+        Face::Ceiling => -crate::decor::horizontal_angle(facing),
+    };
+    // `VecHelper.rotateCentered` about y.
+    let (sin, cos) = at.to_radians().sin_cos();
+    let (x, z) = (-3.0 / 16.0, 3.0 / 16.0);
+    let to = if face == Face::Floor {
+        Dir::Up
+    } else {
+        Dir::Down
+    };
+    (
+        to,
+        [0.5 + x * cos + z * sin, 6.0 / 16.0, 0.5 + z * cos - x * sin],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,6 +1293,28 @@ mod tests {
             s.add(k, *n);
         }
         s
+    }
+
+    #[test]
+    fn a_stock_link_s_waves_and_bulb_follow_how_it_hangs() {
+        let pos = [4, 70, -2];
+        let waves = |face, facing| link_waves(pos, face, facing);
+        assert_eq!(waves(Face::Floor, Dir::East), ([4.625, 70.5, -1.5], false));
+        assert_eq!(waves(Face::Wall, Dir::North), ([4.5, 70.75, -1.375], false));
+        assert_eq!(waves(Face::Ceiling, Dir::West), ([4.625, 70.5, -1.5], true));
+
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i] / 16.0).abs() < 1e-5);
+        for (face, facing, to, at) in [
+            (Face::Floor, Dir::South, Dir::Up, [5.0, 6.0, 11.0]),
+            (Face::Floor, Dir::North, Dir::Up, [11.0, 6.0, 5.0]),
+            (Face::Floor, Dir::East, Dir::Up, [11.0, 6.0, 11.0]),
+            (Face::Ceiling, Dir::East, Dir::Down, [5.0, 6.0, 5.0]),
+            (Face::Wall, Dir::East, Dir::East, [11.0, 6.0, 5.0]),
+        ] {
+            let (dir, offset) = link_bulb(face, facing);
+            assert_eq!(dir, to);
+            assert!(near(offset, at), "{face:?} {facing:?} {offset:?}");
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::platform::client::hud_layout::PoseOp;
 use crate::platform::{
     ActiveEffect, AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey,
     AttachmentSyncCodec, BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, ClipOutcome,
@@ -504,7 +505,9 @@ impl ItemPart for CannonPart {
                 {
                     return None;
                 }
-                ammo(host, player).map(|_| InteractionResult::Success)
+                ammo(host, player)?;
+                super::gadgets::used(&*host, event.stack, event.hand);
+                Some(InteractionResult::Consume)
             }
         }
     }
@@ -517,6 +520,34 @@ impl ItemPart for CannonPart {
         {
             *event.bar = Some(bar);
         }
+    }
+
+    /// `PotatoCannonItemRenderer.DECORATOR`: the ammunition it would fire, small in the icon's
+    /// lower left.
+    fn item_decorations(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ItemDecorationsEvent<'_>,
+    ) {
+        let Some((_, round, _)) = host.local_player().and_then(|p| ammo(host, p)) else {
+            return;
+        };
+        let at = [
+            PoseOp::Translate(event.x, event.y + 8.0),
+            PoseOp::Scale(0.5, 0.5),
+        ];
+        let _ = event
+            .draw
+            .scope(&at, None, &mut |draw| draw.item(&round, [0.0; 2], 0));
+    }
+
+    fn should_cause_reequip_animation(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::ShouldCauseReequipAnimationEvent<'_>,
+    ) {
+        event.reequip =
+            event.slot_changed || event.old.is_none_or(|old| old.item() != event.stack.item());
     }
 
     /// `PotatoCannonItem.appendHoverText`: the ammunition found and what it does.
@@ -708,6 +739,11 @@ fn pay(host: &mut dyn ServerHost, player: PlayerRef, paid: &Use<'_>) -> bool {
     true
 }
 
+/// `mainHand == (getMainArm() == RIGHT)`: the barrel is on the side of the hand holding it.
+pub(super) fn holds_right(player: PlayerRef, hand: Hand) -> bool {
+    (hand == Hand::Main) != LEFT_HANDED.with_borrow(|l| l.contains(&player.uuid()))
+}
+
 fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
     let Some(player) = crate::glue::player_of(&*host, event.player) else {
         return false;
@@ -741,8 +777,7 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
     let Some(level) = entity.level(host) else {
         return false;
     };
-    // `mainHand == (getMainArm() == RIGHT)`: the barrel on the side of the hand holding it.
-    let right_side = main != LEFT_HANDED.with_borrow(|l| l.contains(&player.uuid()));
+    let right_side = holds_right(player, event.hand);
     let barrel = potato::barrel(eye, yaw, pitch, right_side, [0.75, -0.15, 1.5]);
     let side = potato::barrel(eye, yaw, pitch, right_side, [-0.05, 0.0, 0.0]);
     let correction = [side[0] - eye[0], side[1] - eye[1], side[2] - eye[2]];
@@ -856,6 +891,7 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
         pitch_shift,
         None,
     );
+    super::gadgets::shot(host, player, event.hand, None);
     true
 }
 

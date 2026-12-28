@@ -743,6 +743,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
+| `bogeys::register_renderer(r, style, Size, BogeyRenderFn)` | `Result<(), RegisterError>` | `BogeyRenderer`, `BogeyStyle.Builder.size` — draws a style's bogeys on moving carriages, their wheels turning |
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
 | `track::register_material(r, id, kind, Material)` | `Result<(), RegisterError>` | `TrackMaterial` — an addon block acting as `create:track`, its laying/refunding item, optional curve tie and rail blocks (`Material::with_curve_models`, `TrackModelHolder`) and the material id its curves keep |
 | `track::material_at(host, level, pos)` | `Option<String>` | `TrackBlock.getMaterial` — the loaded block's material id (`create:andesite` for stock), not curves crossing the cell |
@@ -836,10 +837,13 @@ carriage's anchors and stress, and its radius turns its wheels on each client. T
 `BogeyData`, saves it, and writes it back when taken apart; its blocks land counted in whole blocks from the station,
 as `Train.disassemble` counts them. A moving carriage draws the style's block's model rigidly at the bogey's pose. A
 train whose bogey's mod is gone keeps its data and stands still. A registered bogey with a horizontal `axis` holds the
-blocks at its axle's ends in a structure, as Create's do. Upside-down bogeys, a style's own renderers, sounds and
-particles, track types, the wrench's style cycling, size change and rotation, a station's click that changes a
-bogey's size, the railway casing schematics ask for, `allowsSingleBogeyCarriage` and `getConnectorAnchorOffset` are
-not ported. See [Railway bogeys](addon-bogeys.md).
+blocks at its axle's ends in a structure, as Create's do. From the release after `6.0.11-0.2.12`,
+`bogeys::register_renderer` draws a style's bogeys of a size on moving carriages in place of the block's model, told
+how far the wheels have turned and the bogey's data (`BogeyRenderer`); `Style::with_sound` and `with_particles` give its
+rolling sound and its wheels' particles; `Geometry::with_coupling` places the coupling's end and `Geometry::in_pairs`
+keeps a carriage from standing on the bogey alone. Upside-down bogeys, track types, the wrench's style cycling, size
+change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask for are not
+ported. See [Railway bogeys](addon-bogeys.md).
 
 `track::register_material` makes an addon block a standard-gauge track material acting as `create:track`, with its
 placing and refunding item (`Material::new(block, item)`) and, optionally, the blocks drawn for its curves' tie, left

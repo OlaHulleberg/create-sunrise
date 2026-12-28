@@ -1535,10 +1535,22 @@ fn draw_addon(
         disabled: doing.disabled,
         stalled: doing.stalled,
     };
+    guarded(draw, |draw| {
+        Role::MovementRenderer.call(name, "render", || render(host, draw, &query))
+    });
+}
+
+/// Has another mod draw with `call`, whatever it leaves pushed or unlit put back. Whether it drew:
+/// not when it panicked (None).
+pub(crate) fn guarded(
+    draw: &mut dyn BlockEntityDrawContext,
+    call: impl FnOnce(&mut dyn BlockEntityDrawContext) -> Option<()>,
+) -> bool {
     let mut inner = Unkept(draw, None, 0);
-    Role::MovementRenderer.call(name, "render", || render(host, &mut inner, &query));
+    let done = call(&mut inner).is_some();
     drop(inner);
     draw.unlit(false);
+    done
 }
 
 /// Where a structure's block is this frame, as far as that is known.
@@ -4117,6 +4129,7 @@ mod carried_draw_tests {
     crate::platform::__mod_api_impl_client_host_areas!(
         TestServer,
         except(
+            client_input,
             client_text,
             client_view,
             draw,

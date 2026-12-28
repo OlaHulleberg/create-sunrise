@@ -916,6 +916,14 @@ impl Dimension {
         }
     }
 
+    /// Whether the bearing or pulley at `pos` holds a structure.
+    pub fn holds(&self, pos: [i32; 3]) -> bool {
+        self.windmills.contains_key(&pos)
+            || self.lifts.clocks.contains_key(&pos)
+            || self.lifts.pulleys.contains_key(&pos)
+            || self.lifts.elevators.contains_key(&pos)
+    }
+
     fn anchor_removed(&mut self, pos: [i32; 3], structure: Structure) {
         self.removed_anchors.push(RemovedAnchor {
             id: 0,

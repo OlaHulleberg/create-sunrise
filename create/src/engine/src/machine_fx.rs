@@ -420,6 +420,17 @@ pub fn spout_splash(pos: [i32; 3], r: Rand<'_>) -> [Spawn; 20] {
     })
 }
 
+/// `FluidFX.splash`: twenty bits of a fluid's block out of the middle of the block at `pos`.
+pub fn sploosh(pos: [i32; 3], r: Rand<'_>) -> [Spawn; 20] {
+    std::array::from_fn(|_| {
+        let motion = offset_randomly([0.0; 3], r, 0.25);
+        Spawn {
+            at: add(centre(pos), motion),
+            motion,
+        }
+    })
+}
+
 /// `BeltConnectorHandler`'s dust colours: green where the belt would connect, red where not.
 pub const CAN_CONNECT: [f32; 3] = [0.3, 0.9, 0.5];
 pub const CANNOT_CONNECT: [f32; 3] = [0.9, 0.3, 0.5];
@@ -513,7 +524,19 @@ pub enum Told {
     Splash { pos: [i32; 3], fluid: String },
     /// The burner at `pos` took fuel, burning `soul` flames ([`burner_burst`]).
     Burst { pos: [i32; 3], soul: bool },
+    /// The stock link or stock ticker at `pos` sends a request (`WiFiEffectPacket`).
+    Waves { pos: [i32; 3] },
+    /// The redstone requester at `pos` asked its network, which had what it wants or `denied` it
+    /// (`RedstoneRequesterEffectPacket`).
+    Asked { pos: [i32; 3], denied: bool },
+    /// A hose pulley took `fluid` (a fluid's key) out of the block at `pos` or poured it there
+    /// (`FluidSplashPacket`) ([`sploosh`]).
+    Sploosh { pos: [i32; 3], fluid: String },
 }
+
+/// How far off [`Told::Waves`] and [`Told::Asked`] show, and [`Told::Sploosh`].
+pub const WAVES_RANGE: f64 = 32.0;
+pub const SPLOOSH_RANGE: f64 = 10.0;
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
     let b = &s.as_bytes()[..s.len().min(u16::MAX as usize)];
@@ -541,6 +564,9 @@ pub fn encode(t: &Told) -> Vec<u8> {
         Told::Press { pos, .. } => (0u8, pos),
         Told::Splash { pos, .. } => (1, pos),
         Told::Burst { pos, .. } => (2, pos),
+        Told::Waves { pos } => (3, pos),
+        Told::Asked { pos, .. } => (4, pos),
+        Told::Sploosh { pos, .. } => (5, pos),
     };
     let mut out = vec![kind];
     for v in pos {
@@ -555,8 +581,11 @@ pub fn encode(t: &Told) -> Vec<u8> {
                 put_str(&mut out, i);
             }
         }
-        Told::Splash { fluid, .. } => put_str(&mut out, fluid),
-        Told::Burst { soul, .. } => out.push(u8::from(*soul)),
+        Told::Splash { fluid, .. } | Told::Sploosh { fluid, .. } => put_str(&mut out, fluid),
+        Told::Burst { soul: flag, .. } | Told::Asked { denied: flag, .. } => {
+            out.push(u8::from(*flag));
+        }
+        Told::Waves { .. } => {}
     }
     out
 }
@@ -586,6 +615,15 @@ pub fn decode(mut data: &[u8]) -> Option<Told> {
         2 => Told::Burst {
             pos,
             soul: take(d, 1)?[0] != 0,
+        },
+        3 => Told::Waves { pos },
+        4 => Told::Asked {
+            pos,
+            denied: take(d, 1)?[0] != 0,
+        },
+        5 => Told::Sploosh {
+            pos,
+            fluid: take_str(d)?,
         },
         _ => return None,
     };
@@ -645,6 +683,32 @@ mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_hose_s_block_bursts_from_its_middle() {
+        let bits = sploosh([4, 10, -2], &mut seq(&[1.0, 0.5, 0.0]));
+        assert_eq!(bits[0].at, [4.75, 10.5, -1.75]);
+        assert_eq!(bits[0].motion, [0.25, 0.0, -0.25]);
+        assert_eq!(bits[1].motion, [0.0; 3]);
+    }
+
+    #[test]
+    fn what_requests_and_hoses_tell_crosses_the_wire() {
+        let pos = [-1, 70, i32::MIN];
+        for told in [
+            Told::Waves { pos },
+            Told::Asked { pos, denied: true },
+            Told::Asked { pos, denied: false },
+            Told::Sploosh {
+                pos,
+                fluid: "minecraft:lava".into(),
+            },
+        ] {
+            let bytes = encode(&told);
+            assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
+            assert_eq!(decode(&bytes), Some(told));
+        }
     }
 
     #[test]

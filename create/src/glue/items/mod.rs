@@ -24,6 +24,7 @@ pub(crate) mod controller_screen;
 mod fertilizer;
 pub(crate) mod filter_screen;
 pub(crate) mod gadget_gui;
+pub(crate) mod gadgets;
 // The filter slots' helpers, for the subsystems whose blocks hold one.
 pub(crate) mod filters;
 mod legacy;
@@ -32,7 +33,7 @@ mod nugget;
 pub(crate) mod potato;
 pub(crate) mod sandpaper;
 pub(crate) mod sequenced;
-mod spinning;
+pub(super) mod spinning;
 mod sword;
 mod symmetry;
 pub(crate) use symmetry::{may_place, obstructed, placing_image};
@@ -43,6 +44,7 @@ mod worldshaper_screen;
 pub(crate) mod wrench;
 #[cfg(test)]
 mod wrench_tests;
+mod wrench_wheel;
 pub(crate) use wrench::{is_tagged, is_wrench_id, is_wrench_opt, is_wrench_stack};
 
 /// A right click no block or item hears first: another mod's wrench on Create's block.
@@ -298,6 +300,33 @@ pub(crate) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32;
     false
 }
 
+/// Client to server: a left click on nothing with a worldshaper (`LeftClickPacket`).
+const LEFT_CLICK: &str = "create:left_click";
+
+/// `ClientEvents.leftClickEmpty`.
+pub(crate) fn client_left_click_empty(host: &mut dyn ClientHost) {
+    let shaper = host
+        .local_player()
+        .and_then(|p| held(&*host, p, Hand::Main))
+        .is_some_and(|s| is(Some(&s), Item::Worldshaper));
+    if shaper {
+        crate::glue::net::send_to_server(host, LEFT_CLICK, &[]);
+    }
+}
+
+/// `CommonEvents.leftClickEmpty`: the worldshaper picks what it is aimed at, out of reach.
+fn left_click_empty(host: &mut dyn ServerHost, player: PlayerRef) {
+    if player.game_mode(&*host) == Some(crate::platform::GameMode::Spectator) {
+        return;
+    }
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        worldshaper::left_click(&mut lv, player);
+    }
+}
+
 /// [`give_back`] of at most a full stack: what was neither put in the inventory nor thrown, for the
 /// caller to leave where it came from.
 #[must_use]
@@ -428,6 +457,9 @@ impl Subsystem for Items {
         sequenced::reset_addon();
         symmetry::register(r);
         belt_connector::register(r);
+        gadgets::register(r);
+        wrench_wheel::register(r);
+        crate::glue::keys::register(r);
         blueprint::register(r);
         let _ = sandpaper::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));
         resolve_keys(r);
@@ -487,7 +519,9 @@ impl Subsystem for Items {
 
     /// `SymmetryHandler.onBlockDestroyed`.
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
-        let _ = symmetry::broken(host, event);
+        if !wrench::turning() {
+            let _ = symmetry::broken(host, event);
+        }
         Flow::Continue
     }
 
@@ -499,7 +533,7 @@ impl Subsystem for Items {
         event: &mut crate::platform::ClientMiningPredictEvent,
     ) -> Flow {
         sword::client_mining(host, event);
-        Flow::Continue
+        gadgets::client_mining(host, event)
     }
 
     fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut LeftClickBlockEvent) -> Flow {
@@ -550,6 +584,7 @@ impl Subsystem for Items {
         host: &mut dyn ClientHost,
         event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
+        gadgets::interaction_key(&*host, event);
         blueprint::interaction_key(host, event)
     }
 
@@ -622,6 +657,8 @@ impl Subsystem for Items {
             worldshaper_screen::CHANNEL => worldshaper::configure(host, player, data),
             filter_screen::CHANNEL => filters::client_message(host, player, data),
             blueprint::CHANNEL => blueprint::client_message(host, player, data),
+            wrench_wheel::CHANNEL => wrench_wheel::configure(host, player, data),
+            LEFT_CLICK => left_click_empty(host, player),
             _ => return false,
         }
         true
@@ -631,6 +668,7 @@ impl Subsystem for Items {
         blueprint::server_message(host, channel, data)
             || symmetry::server_message(host, channel, data)
             || filter_screen::server_message(host, channel, data)
+            || gadgets::server_message(host, channel, data)
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
@@ -641,6 +679,10 @@ impl Subsystem for Items {
         worldshaper::tick(&*host);
         worldshaper_screen::tick(host);
         filter_screen::tick(host);
+        gadgets::tick(host);
+        spinning::tick();
+        sandpaper::tick(host);
+        wrench_wheel::tick(host);
     }
 
     fn client_reset(&self) {
@@ -650,10 +692,15 @@ impl Subsystem for Items {
         worldshaper::reset();
         worldshaper_screen::reset();
         filter_screen::reset();
+        gadgets::reset();
+        spinning::reset();
+        sandpaper::reset();
+        wrench_wheel::reset();
     }
 
     fn special_model_renderers(&self, renderers: &mut dyn crate::platform::SpecialModelRenderers) {
         spinning::register(renderers);
+        sandpaper::register_model(renderers);
     }
 
     fn standalone_models(&self, models: &mut Vec<String>) {
@@ -674,6 +721,7 @@ impl Subsystem for Items {
     ) {
         symmetry::submit_custom_geometry(host, event);
         worldshaper::submit_custom_geometry(host, event);
+        gadgets::submit_custom_geometry(host, event);
     }
 
     /// The worldshaper's outline edges.
@@ -689,6 +737,7 @@ impl Subsystem for Items {
         symmetry_screen::screen_render_post(host, event);
         worldshaper_screen::screen_render_post(host, event);
         filter_screen::screen_render_post(host, event);
+        wrench_wheel::screen_render_post(host, event);
     }
 
     fn screen_mouse_pressed(
@@ -699,12 +748,13 @@ impl Subsystem for Items {
         let screens: [for<'e> fn(
             &dyn ClientHost,
             &mut ScreenMouseButtonPressedPreEvent<'e>,
-        ) -> Flow; 5] = [
+        ) -> Flow; 6] = [
             symmetry_screen::screen_mouse_pressed,
             worldshaper_screen::screen_mouse_pressed,
             filter_screen::screen_mouse_pressed,
             controller_screen::screen_mouse_pressed,
             blueprint::screen::screen_mouse_pressed,
+            wrench_wheel::screen_mouse_pressed,
         ];
         screens
             .iter()
@@ -741,10 +791,11 @@ impl Subsystem for Items {
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         let screens: [for<'e> fn(&dyn ClientHost, &mut ScreenMouseScrolledPreEvent<'e>) -> Flow;
-            3] = [
+            4] = [
             symmetry_screen::screen_mouse_scrolled,
             worldshaper_screen::screen_mouse_scrolled,
             filter_screen::screen_mouse_scrolled,
+            wrench_wheel::screen_mouse_scrolled,
         ];
         screens
             .iter()
@@ -765,6 +816,15 @@ impl Subsystem for Items {
         symmetry_screen::screen_closing(host, screen);
         worldshaper_screen::screen_closing(host, screen);
         filter_screen::screen_closing(host, screen);
+        wrench_wheel::screen_closing(host, screen);
+    }
+
+    fn screen_key_released(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenKeyReleasedPreEvent<'_>,
+    ) -> Flow {
+        wrench_wheel::screen_key_released(host, event)
     }
 
     /// `SandPaperItem.finishUsingItem`.

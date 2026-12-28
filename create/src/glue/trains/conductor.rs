@@ -145,6 +145,18 @@ fn conductor_seat(train: u32, car: usize, local: [i32; 3], host: &dyn ServerHost
         .any(|c| c)
 }
 
+/// Whether the seat `at` is a conductor's, and whether its train runs a schedule.
+pub(super) fn on_seat(host: &dyn ServerHost, at: Target) -> (bool, bool) {
+    with_world(|w| {
+        let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
+        let blocks = t.cars.get(usize::from(at.car))?;
+        let sides = conductor_sides(host, blocks, t.heading, at.local);
+        Some((sides != [false; 2], t.schedule.is_some()))
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// One registered addon conductor block: its validity predicate and optional schedule update.
 #[derive(Clone, Copy)]
 struct AddonConductor {
