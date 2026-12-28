@@ -120,14 +120,24 @@ pub(super) fn pipe_sides_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> u8 {
 
 /// `FluidPipeBlock.updateBlockState` for the pipe at `pos`, written when it changes.
 pub(super) fn connect_pipe(lv: &mut ServerLevel<'_>, pos: [i32; 3], preferred: Option<Dir>) {
-    if info_at(lv, pos).map(|(b, _)| b) != Some(Block::FluidPipe) {
+    if info_at(lv, pos).map(|(b, _)| b) != Some(Block::FluidPipe)
+        || crate::glue::decor::has_bracket(lv.dim, pos)
+    {
         return;
     }
     let Some(state) = lv.block_state(pos) else {
         return;
     };
     let previous = pipe_sides_of(lv, state);
-    let cells = Dir::ALL.map(|d| pipe_cell_toward(lv, super::offset(pos, d), Some(d)));
+    let cells = Dir::ALL.map(|d| {
+        let at = super::offset(pos, d);
+        match pipe_cell_toward(lv, at, Some(d)) {
+            Cell::Pipe(sides) => {
+                fluids::joined_pipe(sides, crate::glue::decor::has_bracket(lv.dim, at))
+            }
+            cell => cell,
+        }
+    });
     let sides = fluids::pipe_sides(
         previous,
         |d| cells[d as usize],

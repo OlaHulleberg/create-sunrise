@@ -1067,6 +1067,15 @@ fn all() -> BlockUpdateFlags {
     super::server::update_all()
 }
 
+/// The pipes beside `pos` look again which sides they join (`FluidPipeBlock.updateShape`).
+pub(crate) fn look_around(dim: usize, pos: [i32; 3]) {
+    with_world(|w| {
+        w.dims[dim]
+            .pipe_checks
+            .extend(create_engine::kinetics::Dir::ALL.map(|d| offset(pos, d)));
+    });
+}
+
 /// Deliver committed shape updates before the level starts scheduled ticks.
 pub(crate) fn tick_pipe_shapes(lv: &mut ServerLevel<'_>) {
     pipes::tick_pipe_shapes(lv);
