@@ -11,7 +11,7 @@ use super::super::processing::{recipe_forms, recipes};
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::pipes::pipe_sides_of;
-use super::{flag, info_at, state_with};
+use super::{flag, info_at, item_tanks, state_with};
 use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
@@ -139,6 +139,31 @@ pub(crate) fn can_be_filled(item: &str) -> bool {
     create_engine::spout::fillable(item, &[])
 }
 
+/// What emptying one of `held`, item `id`, gives by hand: [`emptying`]'s, else what another mod's
+/// item tells itself.
+pub(crate) fn emptying_of(
+    lv: &mut ServerLevel<'_>,
+    id: &str,
+    held: &ItemStack,
+) -> Option<Emptying> {
+    emptying(id).or_else(|| item_tanks::empty(lv.host, held, false))
+}
+
+/// Empties one of `held`, which [`emptying_of`] said gives `e`: what is left of it. None when it
+/// no longer gives that.
+pub(crate) fn emptied(
+    lv: &mut ServerLevel<'_>,
+    id: &str,
+    held: &ItemStack,
+    e: &Emptying,
+) -> Option<Option<ItemStack>> {
+    if emptying(id).is_some() {
+        return Some(left_of(lv, e));
+    }
+    let done = item_tanks::empty(lv.host, held, true)?;
+    ((done.fluid, done.amount) == (e.fluid, e.amount)).then(|| left_of(lv, &done))
+}
+
 /// What is left of an item emptied by hand, its count and chance rolled
 /// (`EmptyingRecipe.rollResults`): None when nothing is.
 pub(crate) fn left_of(lv: &mut ServerLevel<'_>, e: &Emptying) -> Option<ItemStack> {
@@ -193,7 +218,8 @@ fn use_tank(
     let id = super::machines::item_name(&*lv.host, held);
     let asked = recipe_forms::asked_of(&*lv.host, held);
     // ITEM_TO_TANK.
-    if let Some(e) = emptying(&id) {
+    let e = emptying_of(lv, &id, held);
+    if let Some(e) = &e {
         let took = with_world(|w| {
             if let Some(took) = w.fill_boiler(dim, pos, e.fluid, e.amount) {
                 return took == e.amount;
@@ -250,7 +276,7 @@ fn use_tank(
         return true;
     }
     // Neither: an item that could hold a fluid is still used up.
-    emptying(&id).is_some() || can_be_filled(&asked)
+    e.is_some() || can_be_filled(&asked) || item_tanks::has_handler(&id)
 }
 
 /// `ItemDrainBlock.useItemOn`: a block item passes; an item is emptied into the drain's tank
@@ -265,10 +291,16 @@ fn use_drain(
 ) -> bool {
     let dim = lv.dim;
     let id = held.map(|s| super::machines::item_name(&*lv.host, s));
-    if id.as_deref().is_some_and(|id| passes_drain(&*lv.host, id)) {
+    if id
+        .as_deref()
+        .is_some_and(|id| passes_drain(&*lv.host, id) && !item_tanks::has_handler(id))
+    {
         return false;
     }
-    if let (Some(held), Some(e)) = (held, id.as_deref().and_then(emptying)) {
+    let asked = held.zip(id.as_deref());
+    if let Some((held, id)) = asked
+        && let Some(e) = emptying_of(lv, id, held)
+    {
         let room = with_world(|w| {
             w.dims[dim].drains.get(&pos).is_some_and(|d| {
                 d.fluid.is_none_or(|(f, n)| {
@@ -281,7 +313,9 @@ fn use_drain(
             return true;
         }
         if !items::creative(&*lv.host, player) {
-            let left = left_of(lv, &e);
+            let Some(left) = emptied(lv, id, held, &e) else {
+                return true;
+            };
             if held.count() <= 1 {
                 if !items::replace_held(lv.host, player, hand, left) {
                     return true;
@@ -449,7 +483,9 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
     let answers = match block {
         Block::CreativeFluidTank => fluid_item,
         Block::FluidTank => fluid_item && items::creative(&*host, player),
-        Block::ItemDrain => !id.as_deref().is_some_and(|i| passes_drain(&*host, i)),
+        Block::ItemDrain => !id
+            .as_deref()
+            .is_some_and(|i| passes_drain(&*host, i) && !client_holds(i)),
         Block::FluidPipe | Block::GlassFluidPipe => {
             encases(block, state) && id.as_deref() == Some("create:copper_casing")
         }
@@ -461,9 +497,11 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
     answers.then_some(InteractionResult::Success)
 }
 
-/// The channel that tells clients which items a `create:emptying` recipe empties: their ids, a line
-/// each.
+/// The channel that tells clients which items a `create:emptying` recipe empties and, after
+/// [`HOLDER`], which have a fluid handler: their ids, a line each.
 pub(super) const EMPTIED: &str = "create:emptied_items";
+
+const HOLDER: char = '*';
 
 thread_local! {
     /// The levels whose players know the recipes last read.
@@ -492,7 +530,12 @@ pub(super) fn tell(host: &mut dyn ServerHost, players: &[PlayerRef]) {
         items.dedup();
         items.join("\n")
     });
-    let items = items.unwrap_or_default();
+    let mut items = items.unwrap_or_default();
+    for id in item_tanks::holders() {
+        items.push('\n');
+        items.push(HOLDER);
+        items.push_str(&id);
+    }
     crate::glue::net::send_latest_to_players(host, players, EMPTIED, &[], items.as_bytes());
 }
 
@@ -515,7 +558,13 @@ pub(crate) fn client_takes(host: &dyn crate::platform::Host, stack: &ItemStack) 
     let id = super::machines::item_name(host, stack);
     create_engine::drain::contents(&id, &[]).is_some()
         || CLIENT_EMPTIED.with_borrow(|e| e.contains(&stack.item().name(host)))
+        || client_holds(&stack.item().name(host))
         || can_be_filled(&recipe_forms::asked_of(host, stack))
+}
+
+/// Whether this client knows item `id` to have a fluid handler.
+fn client_holds(id: &str) -> bool {
+    CLIENT_EMPTIED.with_borrow(|e| e.iter().any(|known| known.strip_prefix(HOLDER) == Some(id)))
 }
 
 /// Whether item `id` passes an item drain: a block's that is no fluid container itself, whatever

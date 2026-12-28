@@ -799,6 +799,7 @@ fn insert_into_tunnel(
     item: &create_engine::belt::Item,
     simulate: bool,
 ) -> Option<u8> {
+    crate::glue::items::filters::ask_about_item(lv.host, &item.item);
     if !flap_filter_passes(lv, t, d, &item.item) {
         return None;
     }

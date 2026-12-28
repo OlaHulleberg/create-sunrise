@@ -12,7 +12,7 @@ use crate::glue::redstone::pose;
 use crate::glue::{client_state, kinetics, models, nearby, states};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Registrar, SoundPlay, Tag, Text,
+    ClientHost, Compound, Registrar, SoundPlay, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::display::{self, Board, Face, Shown};
@@ -92,9 +92,13 @@ fn options(host: &dyn ClientHost) -> Vec<Vec<String>> {
 
 /// `text` with each [`display::name`] in the client's language.
 fn read_names(host: &dyn ClientHost, text: &str) -> String {
-    display::read_names(text, |of| match of.strip_prefix('#') {
+    display::read_names(text, |of, args| match of.strip_prefix('#') {
         Some(fluid) => Some(host.fluid_name(fluid)),
-        None => host.translate(of),
+        None if args.is_empty() => host.translate(of),
+        None => host.translate(of).map(|_| {
+            let args = args.iter().map(|a| Text::literal(a.as_str())).collect();
+            host.text_string(&Text::translate(of, args))
+        }),
     })
 }
 
@@ -850,6 +854,32 @@ pub(crate) fn draw_world_texts(
     }
 }
 
+/// The two characters of a tube that carried `c`: of its own text in the client's language, else
+/// the ones it showed.
+fn carried_nixie(host: &dyn ClientHost, c: &Compound) -> Option<(String, String)> {
+    use super::carried::{NIXIE, NIXIE_INDEX, SHOWN};
+    let Some(Tag::List(shown)) = c.get(&SHOWN.into()) else {
+        return None;
+    };
+    if let Some(Tag::String(text)) = c.get(&NIXIE.into()) {
+        let index = match c.get(&NIXIE_INDEX.into()) {
+            Some(Tag::Int(i)) => *i,
+            _ => 0,
+        };
+        let tube = display::Nixie {
+            custom: Some(read_names(host, &text.to_string_lossy())),
+            index,
+            redstone: 0,
+        };
+        return Some(tube.displayed());
+    }
+    let text = |i: usize| match shown.get(i) {
+        Some(Tag::String(s)) => s.to_string_lossy(),
+        _ => String::new(),
+    };
+    Some((text(0), text(1)))
+}
+
 /// A nixie tube riding a moving structure: the characters it showed when the structure took it
 /// (`NixieTubeRenderer` in `renderBlockEntities`).
 pub(super) fn draw_carried(
@@ -865,25 +895,13 @@ pub(super) fn draw_carried(
     if !display::is_nixie(block) {
         return;
     }
-    let Some(Tag::List(shown)) = c.get(&super::carried::SHOWN.into()) else {
+    let Some((left, right)) = carried_nixie(host, c) else {
         return;
-    };
-    let text = |i: usize| match shown.get(i) {
-        Some(Tag::String(s)) => s.to_string_lossy(),
-        _ => String::new(),
     };
     let Some(facing) = client_state(host, event.state).and_then(|(_, info)| info.facing) else {
         return;
     };
-    draw_nixie_text(
-        host,
-        event.draw,
-        event.state,
-        block,
-        facing,
-        &text(0),
-        &text(1),
-    );
+    draw_nixie_text(host, event.draw, event.state, block, facing, &left, &right);
 }
 
 /// The text of a controlling board in `state` that rides a structure, from what it carried
@@ -971,10 +989,36 @@ mod tests {
         let names_in = |t: &Text| super::super::names_in(&s, t);
         let key = Text::translate("item.minecraft.dirt", Vec::new());
         assert_eq!(
-            names_in(&key.append(Text::literal(" "))),
+            names_in(&key.clone().append(Text::literal(" "))),
             display::name("item.minecraft.dirt", "item.minecraft.dirt") + " "
+        );
+        let whose = Text::translate("head.named", vec![Text::literal("Notch"), key]);
+        let key = display::name("item.minecraft.dirt", "item.minecraft.dirt");
+        assert_eq!(
+            names_in(&whose),
+            display::name_with("head.named", &["Notch", &key], "head.named")
         );
         let own = display::name("item.minecraft.dirt", "Mine");
         assert_eq!(names_in(&Text::literal(&own)), "item.minecraft.dirtMine");
+        // So are Create's own words, with what is filled into them.
+        let words = super::super::with_names(&s, |l| l.format("some.words", &["8"]));
+        let read = |of: &str, args: &[String]| Some(format!("{of} {args:?}"));
+        assert_eq!(display::read_names(&words, read), "some.words [\"8\"]");
+    }
+
+    #[test]
+    fn a_riding_tube_shows_a_name_in_the_client_s_language() {
+        use super::super::carried::{NIXIE, NIXIE_INDEX, SHOWN};
+        let (s, _world) = TestServer::with_extra_states(&[], &[], |_| {});
+        let text = |t: &str| Tag::String(t.into());
+        let mut c = Compound::from([(SHOWN.into(), Tag::List(vec![text("n"), text("e")]))]);
+        let of = |c: &Compound| carried_nixie(&s, c);
+        assert_eq!(of(&c), Some(("n".into(), "e".into())));
+        let honey = super::super::fluid_text(Fluid::Honey);
+        c.insert(NIXIE.into(), text(&honey));
+        c.insert(NIXIE_INDEX.into(), Tag::Int(1));
+        // "create:honey", the test client's name of it.
+        assert_eq!(of(&c), Some(("e".into(), "a".into())));
+        assert_eq!(of(&Compound::new()), None);
     }
 }

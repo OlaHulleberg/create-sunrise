@@ -3417,12 +3417,15 @@ pub(crate) fn gauge_status(lv: &ServerLevel<'_>, link: [i32; 3]) -> Vec<(i64, St
         .filter_map(|pp| {
             with(dim, |n| {
                 let g = n.gauges.get(&pp)?;
-                let (id, max) = match &g.filter {
+                let (name, max) = match &g.filter {
                     Some(k) => (
-                        k.0.item().name(host),
+                        crate::glue::display::plain_item_text(host, &k.0),
                         crate::glue::logistics::items::max_stack(host, &k.0),
                     ),
-                    None => ("minecraft:air".to_owned(), 64),
+                    None => (
+                        crate::glue::display::with_names(host, |l| l.get("block.minecraft.air")),
+                        64,
+                    ),
                 };
                 let mark = if g.demand(max) == 0 {
                     " "
@@ -3453,7 +3456,7 @@ pub(crate) fn gauge_status(lv: &ServerLevel<'_>, link: [i32; 3]) -> Vec<(i64, St
                     format!(
                         "{}{}",
                         create_engine::display::coloured(&format!("{mark} "), colour),
-                        super::display::item_name(&id)
+                        name
                     ),
                 ))
             })

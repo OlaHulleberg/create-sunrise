@@ -2207,6 +2207,19 @@ impl ServerHost for TestServer {
         self.fake.with_scratch_stack_scope(stack, callback)
     }
 
+    fn with_scratch_slots_scope(
+        &mut self,
+        stack: ItemStack,
+        callback: &mut dyn for<'loan> FnMut(
+            &'loan mut dyn ServerHost,
+            &'loan TransactionContext,
+            &'loan crate::platform::ItemPlace,
+        ) -> bool,
+    ) -> Result<Option<(Option<ItemStack>, Option<ItemStack>)>, crate::platform::ScratchScopeError>
+    {
+        self.fake.with_scratch_slots_scope(stack, callback)
+    }
+
     fn enlist_snapshot_journal(
         &mut self,
         tx: &TransactionContext,

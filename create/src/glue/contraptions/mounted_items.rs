@@ -782,6 +782,26 @@ pub(crate) mod tests {
         );
     }
 
+    /// An arm and a funnel take a stack by the stack's own size.
+    #[test]
+    fn an_offer_tells_the_stacks_own_size() {
+        with_chest(
+            "glue::contraptions::mounted_items::tests::an_offer_tells_the_stacks_own_size",
+            |s| {
+                let mut coal = s.stack("minecraft:coal", 5);
+                let own = [("minecraft:max_stack_size".into(), Tag::Int(16))];
+                coal.set_components(Compound::from(own)).unwrap();
+                fill([Some(coal), Some(s.stack("minecraft:coal", 5))]);
+                take_chest(s, KEY);
+                let offers = offers(s, &carried(0, KEY), &mut |_, _| true);
+                assert_eq!(
+                    offers.iter().flatten().map(|o| o.2).collect::<Vec<_>>(),
+                    [16, 64]
+                );
+            },
+        );
+    }
+
     #[test]
     fn an_interface_reaches_an_addons_items_after_the_structures_own() {
         use crate::glue::contraptions::interface;

@@ -5548,7 +5548,7 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         let make = |id: &str, n| crate::glue::processing::stacks::stack(&*lv.host, id, n);
         let filter = riding_filter(lv, key, a.local);
         let refused = crate::glue::processing::deployer_held_stack(&d, make)
-            .is_some_and(|s| !filters::passes(&*lv.host, filter.as_ref(), &s));
+            .is_some_and(|s| !filters::passes_on(lv.host, filter.as_ref(), &s));
         for s in d.dispose_of_excess(!refused) {
             other.extend(crate::glue::processing::deployer_item_stack(&s, |id, n| {
                 crate::glue::processing::stacks::stack(&*lv.host, id, n)

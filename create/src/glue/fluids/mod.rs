@@ -54,6 +54,7 @@ mod glow;
 mod goggles;
 pub(crate) mod handler;
 pub(crate) mod heaters;
+pub(crate) mod item_tanks;
 mod lava;
 pub(crate) mod machines;
 mod open_end;
@@ -423,6 +424,7 @@ impl Subsystem for Fluids {
     /// Pumps, drains and spouts run on their registration turn in that walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         handler::learn_others(&*lv.host);
+        item_tanks::learn_again(lv.host);
         crate::glue::items::filters::ask_items(lv.host);
         crate::glue::processing::recipes::read_pending_tags(&*lv.host);
         machines::drop_drained(lv);

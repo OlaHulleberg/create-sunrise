@@ -544,13 +544,36 @@ fn pieces(stack: &ItemStack, count: u32, max: u32) -> Vec<ItemStack> {
     out
 }
 
+/// What emptying one of `item`, as a drain names its stack, gives, for the engine to look up;
+/// `execute` when it is emptied now.
+fn held_emptying(
+    lv: &mut ServerLevel<'_>,
+    item: &str,
+    execute: bool,
+) -> Vec<(String, create_engine::drain::Emptying)> {
+    let known = super::clicks::emptying(item).or_else(|| {
+        if !super::item_tanks::has_handler(create_engine::arm::item_id(item)) {
+            return None;
+        }
+        let stack = stack_of(&*lv.host, item, 1)?;
+        super::item_tanks::empty(lv.host, &stack, execute)
+    });
+    known.map(|e| (item.to_owned(), e)).into_iter().collect()
+}
+
 /// Item drains holding a stack (`ItemDrainBlockEntity.tick`): it moves across, is emptied in
 /// the middle, and at the far side is handed on to a belt, depot or drain there
 /// (`DirectBeltInputBehaviour`), or thrown off when nothing solid is in its way; else it waits.
 pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     use create_engine::drain::Tick;
     let dim = lv.dim;
-    let emptying = recipes::with(|r| r.emptying.clone()).unwrap_or_default();
+    let asks = with_world(|w| {
+        let (item, empties) = w.dims[dim].drains.get(&pos)?.asks()?;
+        Some((item.to_owned(), empties))
+    });
+    let emptying = asks.flatten().map_or_else(Vec::new, |(item, empties)| {
+        held_emptying(lv, &item, empties)
+    });
     let Some(t) = with_world(|w| {
         let d = w.dims[dim].drains.get_mut(&pos)?;
         let t = create_engine::drain::tick(d, &emptying, || lv.random_float());
@@ -653,6 +676,19 @@ pub(crate) fn drop_drained(lv: &mut ServerLevel<'_>) -> bool {
     any
 }
 
+/// What emptying one of a stack of `count` coming in gives: a drain takes such a stack one by one.
+fn taken_singly(
+    lv: &mut ServerLevel<'_>,
+    item: &str,
+    count: u8,
+) -> Vec<(String, create_engine::drain::Emptying)> {
+    if count > 1 {
+        held_emptying(lv, item, false)
+    } else {
+        Vec::new()
+    }
+}
+
 /// `insert_into_drain`, or (`simulate`) what it would leave without taking any.
 pub(crate) fn insert_into_drain_sim(
     lv: &mut ServerLevel<'_>,
@@ -666,7 +702,7 @@ pub(crate) fn insert_into_drain_sim(
         return insert_into_drain(lv, pos, side, item, count);
     }
     let dim = lv.dim;
-    let emptying = recipes::with(|r| r.emptying.clone()).unwrap_or_default();
+    let emptying = taken_singly(lv, item, count);
     let mut d = with_world(|w| w.dims[dim].drains.get(&pos).cloned()).flatten()?;
     let took = create_engine::drain::insert(&mut d, item, count, side, &emptying);
     Some(count - took)
@@ -682,7 +718,7 @@ pub(crate) fn insert_into_drain(
     count: u8,
 ) -> Option<u8> {
     let dim = lv.dim;
-    let emptying = recipes::with(|r| r.emptying.clone()).unwrap_or_default();
+    let emptying = taken_singly(lv, item, count);
     with_world(|w| {
         let d = w.dims[dim].drains.get_mut(&pos)?;
         let took = create_engine::drain::insert(d, item, count, side, &emptying);
@@ -754,6 +790,7 @@ fn legacy_drain_item(c: &Compound) -> Option<([i32; 3], create_engine::drain::Dr
         held: saved::held_of(c),
         processing: saved::processing_ticks(c),
         fluid: None,
+        pouring: None,
     };
     Some(([x, y, z], drain))
 }
@@ -2154,6 +2191,43 @@ mod data_tests {
             with_world(|w| w.tick_spout(0, SPOUT));
         }
         None
+    }
+
+    /// What a spout or a drain leaves of one of a held stack lies in stacks of its own size.
+    #[test]
+    fn what_a_fill_makes_lies_in_stacks_of_its_own_size() {
+        fluids("what_a_fill_makes_lies_in_stacks_of_its_own_size", |s| {
+            let mut made = s.stack(GRASS, 1);
+            let own = [("minecraft:max_stack_size".into(), Tag::Int(4))];
+            made.set_components(Compound::from(own)).unwrap();
+            let slots = create_engine::depot::SLOTS;
+            for (held, lie, dropped) in [
+                (1, vec![(0, 4)], vec![4, 2]),
+                (
+                    2,
+                    (0..slots)
+                        .map(|i| (i, if i == 0 { 1 } else { 4 }))
+                        .take(4)
+                        .collect(),
+                    vec![],
+                ),
+            ] {
+                s.container(DEPOT, "create:depot", slots);
+                let dirt = s.stack(DIRT, held);
+                s.put_slot(DEPOT, 0, Some(dirt.clone()));
+                let lv = s.level();
+                let entity = lv.host.block_entity(lv.level, DEPOT).unwrap();
+                let n = if held == 1 { 10 } else { 12 };
+                let over = super::fill_held(lv.host, entity, &dirt, Some((made.clone(), n)));
+                let over: Vec<u32> = over.unwrap().iter().map(ItemStack::count).collect();
+                assert_eq!(over, dropped);
+                let now = s.level().slots(DEPOT, slots).unwrap();
+                let now: Vec<(usize, u32)> = (now.iter().enumerate())
+                    .filter_map(|(i, st)| Some((i, st.as_ref()?.count())))
+                    .collect();
+                assert_eq!(now, lie);
+            }
+        });
     }
 
     fn fills(item: &str, result: Option<Output>) {

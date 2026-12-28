@@ -382,6 +382,7 @@ mod tests {
                     prev: 0.25,
                     from: create_engine::kinetics::Dir::East,
                 }),
+                pouring: None,
             },
         );
         let mut pipe = create_engine::fluids::transport::FluidTransportBehaviour::new(
