@@ -72,7 +72,7 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   `false`.
 - **An air current source** counts as `None`: its block stops blowing at once and holds no nozzle.
 - **A spout's item-filling callback** counts as `None`: the callbacks after it are asked. At a commit nothing drains and
-  nothing is made, and the item goes on.
+  nothing is made, and the item goes on. One of `register_fillable_item` counts as `false`: an empty spout asks the others.
 - **A block's unpacking callback** counts as not registered: the package goes in through the block's `ITEMS` capability,
   or stays (or drops, once taken) when it has none.
 - **A sequenced assembly's step type** stays one: its recipes load and its machine goes on, and its steps read "Invalid"

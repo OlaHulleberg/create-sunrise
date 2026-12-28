@@ -192,6 +192,8 @@ pub type ItemFillFn = fn(&ItemFill<'_>, bool) -> Option<ItemFillResult>;
 /// ids are refused. Registering the same `id` again replaces its callback where it stands; a
 /// cycle already running commits through the replacement. Callbacks are asked in registration
 /// order, after Create's `create:filling` and sequenced assembly recipes decline an item.
+///
+/// An empty spout lets the items pass, unless [`register_fillable_item`] says they can be filled.
 pub fn register_item_filling(id: &str, callback: ItemFillFn) -> Result<(), RegisterSpoutingError> {
     item_filling_id(id)?;
     crate::glue::fluids::spouting::register_item_filler(id, callback);
