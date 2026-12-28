@@ -9,6 +9,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Stack sizes, switches, engines, fluid items, F1 and languages (branch `fix/items-e2`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built with commands; single player and a dedicated server with a joined client, main `e5eed314` beside
+this branch with the same scripts.
+
+- **An item with its own stack size (#1360)**, a stone limited to 16 and a potion raised to 16, through a row of machines: main puts 64 of a
+  stack of 16 in one slot, this branch 16. Nothing was lost or doubled.
+- **Threshold switches (#1577)** on a chest, a barrel and a hopper across a chunk border, leaving and coming back: main wrong 12 of 96 times, this branch
+  0 of 96, in both modes. At an elevator pulley the switch reads its height; main reads nothing.
+- **A shaft at a steam engine (#1359)**: with the engine set first and the shaft right after, main powered it 12 of 24 times in single player and never on the server, this branch never,
+  as Create's code does. Shaft first: 24 of 24 on both. Structures that land 40 of 40, a schematicannon 12 of 12, by hand 6 of 6.
+- **A line behind a sequenced gearshift and a creative motor set over another (#1503)**, on main only: both do what Create's code does.
+- **Another mod's fluids (#1213)**, with a small test mod's oil, bucket and canister in a fresh world: the drain takes 1,000 mB from the bucket, thrown on
+  and by hand, and gives one empty bucket back; main does nothing. Nine smart pipes with the canister or bucket as a filter or in lists: main 4 wrong, this branch
+  0, also after a restart.
+- **F1 (#1527)** hides the goggles, a setting's tip, the toolbelt, the train HUD and the schematic HUD; on main all five stay. In spectator there are no
+  goggles or toolbelt.
+- **Languages (#1519)**: eleven settings boards in German at GUI scale 2, some at 1, 3 and 4 and in Portuguese and Russian; three of them on the
+  server. Display boards show fluids and items in the client's German; a name a player gave stays. A language Create lacks shows English.
+
+Not played: Create itself beside it, a brass funnel's amount, a shop and a crafter with odd stack sizes, a roller's and a factory gauge's board in
+another language, and two clients with
+different languages at one display board.
+
 ## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
 
 Playing in survival with 20 health, building in creative; single player and a dedicated server with a joined client, items counted in hand
