@@ -91,6 +91,52 @@ fn a_wrench_switches_a_lamp_and_turns_a_vault_and_an_observer() {
     );
 }
 
+/// `AttachedActorBlock.onWrenched` is FAIL, an ejector's facing is a horizontal one and a
+/// millstone has none: neither takes its template's for its own.
+#[test]
+fn a_wrench_turns_no_block_by_its_templates_facing() {
+    const PLOUGH: &str = "create:mechanical_plough[facing=north,waterlogged=false]";
+    const PLOUGH_EAST: &str = "create:mechanical_plough[facing=east,waterlogged=false]";
+    const EJECTOR: &str = "create:weighted_ejector[facing=north,open=false,waterlogged=false]";
+    const EJECTOR_EAST: &str = "create:weighted_ejector[facing=east,open=false,waterlogged=false]";
+    const EJECTOR_DOWN: &str = "create:weighted_ejector[facing=down,open=false,waterlogged=false]";
+    const EJECTOR_UP: &str = "create:weighted_ejector[facing=up,open=false,waterlogged=false]";
+    const MILLSTONE: &str = "create:millstone[facing=north,open=false]";
+    const MILLSTONE_EAST: &str = "create:millstone[facing=east,open=false]";
+    const MILLSTONE_UP: &str = "create:millstone[facing=up,open=false]";
+    run(
+        "glue::items::wrench_tests::a_wrench_turns_no_block_by_its_templates_facing",
+        &[
+            (PLOUGH, 0),
+            (PLOUGH_EAST, 1),
+            (EJECTOR, 0),
+            (EJECTOR_EAST, 1),
+            (EJECTOR_DOWN, 2),
+            (EJECTOR_UP, 3),
+            (MILLSTONE, 0),
+            (MILLSTONE_EAST, 1),
+            (MILLSTONE_UP, 2),
+        ],
+        &["create:wrench"],
+        |s| {
+            for face in Dir::ALL {
+                let upright = matches!(face, Dir::Up | Dir::Down);
+                let ejector = if upright { EJECTOR_EAST } else { EJECTOR };
+                for (from, to, answer) in [
+                    (PLOUGH, PLOUGH, InteractionResult::Fail),
+                    (EJECTOR, ejector, InteractionResult::Success),
+                    (MILLSTONE, MILLSTONE, InteractionResult::Success),
+                ] {
+                    place(s, POS, from);
+                    assert_eq!(wrench_on(s, PLAYER, face), Some(answer), "{from} {face:?}");
+                    assert!(stands(s, to), "{from} {face:?}");
+                    clear(s, POS);
+                }
+            }
+        },
+    );
+}
+
 #[test]
 fn a_wrench_known_by_its_tag_toggles_a_link() {
     const SENDS: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
