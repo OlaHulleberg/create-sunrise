@@ -53,6 +53,22 @@ pub struct FanItem<'a> {
     pub item: &'a str,
 }
 
+/// A particle a fan type lets out of its air ([`FanProcessingType::extra_particles`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ExtraParticle {
+    pub options: ParticleOptions,
+    /// How fast it goes along: a share of the air flow particle's speed of the tick before
+    /// (`speedMultiplier`). One that isn't finite lets nothing out.
+    pub speed: f32,
+}
+
+impl ExtraParticle {
+    pub const fn new(options: ParticleOptions, speed: f32) -> Self {
+        Self { options, speed }
+    }
+}
+
 /// The server calls these methods except for `morph_air_flow` and `extra_particles`, which run on
 /// the client.
 pub trait FanProcessingType: Send + Sync {
@@ -79,12 +95,11 @@ pub trait FanProcessingType: Send + Sync {
     fn morph_air_flow(&self, _random: f32) -> [f32; 4] {
         [0.93, 0.93, 0.93, 0.25]
     }
-    /// The particles an air flow particle in this type's air lets out this tick, each with how fast
-    /// it goes along: a share of the air flow particle's own speed
+    /// The particles an air flow particle in this type's air lets out this tick
     /// (`AirFlowParticleAccess.spawnExtraParticle`, which Create calls in `morphAirFlow`). Each call
-    /// of `random` is a fresh sample in 0..1. Asked for every such particle every tick, 40 times in
-    /// its life: let one out now and then, as Create's blasting does a flame one time in 32.
-    fn extra_particles(&self, _random: &mut dyn FnMut() -> f32) -> Vec<(ParticleOptions, f32)> {
+    /// of `random` is a fresh sample in 0..1. Asked for every such particle every tick, up to 40
+    /// times in its life: let one out now and then, as Create's blasting does a flame one time in 32.
+    fn extra_particles(&self, _random: &mut dyn FnMut() -> f32) -> Vec<ExtraParticle> {
         Vec::new()
     }
 }

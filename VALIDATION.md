@@ -22,6 +22,8 @@ one that panics, beside Create's lava and plain air.
 - **Dedicated server, one joined client.** The same, and after a restart. Only the client is asked.
 - **Create's own extra particles** now go by the air's speed of the tick before, as in Create (`xd` is set after `morphAirFlow`), so one let
   out in an air flow particle's first tick stands still. They went by the new speed.
+- **After review** a particle is an `ExtraParticle` of its own rather than a tuple. Played again so in survival, in single player and on a
+  server with a joined client.
 
 ## Track types, after review (branch `fix/track-types`), in game on Dev `814d486`
 
