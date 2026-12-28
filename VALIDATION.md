@@ -424,6 +424,25 @@ portal, and `kill -9` with a train on the border.
 
 Not played: driving with these fixes in single player, `/reload`, a second world in one session.
 
+## Lines a display link reserves, kept over a reload (branch `fix/display-reserved-lines`), in game on Dev `814d486`
+
+Where two display links share a sign, lectern or display board, the later line is its link's own
+(`DisplayTarget.reserve`). The port saved that with the link, and only when something else in its chunk changed. It is
+saved with the target's chunk now, as Java keeps it in the target.
+
+Played with a build that has the addon display branch on top (`feat/api-display-target-lines`), whose probe source gives
+three lines. Each time a link writes from line 1 and another from line 2:
+
+- Before the fix, in single player: after reopening the world the first link's first refresh wrote lines 2 and 3 of an
+  addon board, and with the second link's chunk unloaded those of an oak sign (`a8 b8 c8`, `c300` left).
+- With it, reopened in single player and restarted on a dedicated server with a separate client: the sign keeps
+  `a8 a300 b300 c300` from the first refresh on, with the link that wrote the last three 300 blocks away and never
+  loaded. The addon board too.
+- A display board two high at 64 RPM, on the dedicated server: `a16 a18 b18 c18` before and after the restart; with the
+  second link broken the first takes the lines (`a16 b16 c16`).
+
+Not played: a lectern, a world saved by an older version (a unit test reads its lines), and links on contraptions.
+
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 
 A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,
