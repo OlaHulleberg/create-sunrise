@@ -9,6 +9,20 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: particles in a fan type's air (branch `feat/api-fan-extra-particles`), in game on Dev `814d486`
+
+An addon's fan type lets particles of its own out of the air it treats (`AirFlowParticleAccess.spawnExtraParticle`). Played on main
+`380a7b6` with a throwaway addon (not committed): four fan types with end rods now and then, flames now and then, a heart every tick, and
+one that panics, beside Create's lava and plain air.
+
+- **Single player.** Each stream lets out its own particle and no other's, and they go along with the air. Lava's
+  still lets out flames and lava. A fan that pulls lets them out between its catalyst and itself.
+- **Changed while it blows**: another catalyst, none, fans stopped and started again. The air follows, and a stopped fan's type isn't asked.
+- **The type that panics** is reported once and dropped; the others go on.
+- **Dedicated server, one joined client.** The same, and after a restart. Only the client is asked.
+- **Create's own extra particles** now go by the air's speed of the tick before, as in Create (`xd` is set after `morphAirFlow`), so one let
+  out in an air flow particle's first tick stands still. They went by the new speed.
+
 ## Track types, after review (branch `fix/track-types`), in game on Dev `814d486`
 
 Played with an addon written from the guide alone, on a dedicated server with a joined client and in single player: driving by hand onto the
