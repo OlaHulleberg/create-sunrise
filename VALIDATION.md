@@ -363,7 +363,13 @@ Single player, a display link selected on:
 Dedicated server with a separate client: boards of two facings and a row of tubes, a board again after going 1000 blocks
 away, and with the item still in hand after a server restart and a rejoin: outlined whole each time.
 
-Not played: main beside it, and boards or tubes on a contraption.
+**After review** (branch `fix/outline-size`): in single player a board's size can be told a moment after its blocks, and the outline then stayed on one
+block, in 4 of 35 returns from the nether with the link in hand (0 of 70 on a server). Now the box is kept once the size is known: 30 of 30
+in single player, the size late in 4 of them, and 60 of 60 on a server, half with 150 ms delay. Played in survival. Main, played beside it in single
+player, outlines one block. Also played: tubes on the ceiling, mixed colours and waterlogged, boards at one place in two dimensions, an
+addon's block that acts as Create's board.
+
+Not played: boards or tubes on a contraption.
 
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 
