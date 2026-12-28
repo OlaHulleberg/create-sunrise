@@ -14,14 +14,17 @@
 
 use super::tracks;
 use crate::api::trains::track::{Material, RegisterError};
+use crate::glue::server::ServerLevel;
+use crate::glue::world::with_world;
 use crate::platform::{
     BlockEntityTypeKey, BlockKey, BlockState, Host, Identifier, ItemKey, LevelRef, Registrar,
     ServerHost,
 };
 use create_engine::Block;
+use create_engine::network::Place;
 use create_engine::track::STOCK_MATERIAL;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// A registered addon track material.
 #[derive(Clone, Debug)]
@@ -237,7 +240,41 @@ pub(super) fn tell_railway() {
             (m.id.as_str().into(), kind)
         })
         .collect();
-    crate::glue::world::with_world(|w| w.railway.set_materials(active));
+    with_world(|w| w.railway.set_materials(active));
+}
+
+/// Tells the railway what its track in the loaded column `chunk` is laid from. A railway saved
+/// before it kept materials lacks it, and straight track has no block entity to tell it.
+pub(super) fn column_loaded(lv: &ServerLevel<'_>, chunk: [i32; 2]) {
+    if !any() {
+        return;
+    }
+    let host = &*lv.host;
+    let Some(column) = lv.level.chunk_ref(host, chunk) else {
+        return;
+    };
+    let here: Vec<(BlockKey, Arc<str>)> = (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .filter(|m| {
+            let sections = column.sections_with_block(host, m.block_key);
+            sections.is_some_and(|s| !s.is_empty())
+        })
+        .map(|m| (m.block_key, m.id.as_str().into()))
+        .collect();
+    if here.is_empty() {
+        return;
+    }
+    let tracks: Vec<Place> = with_world(|w| {
+        let at = |p: &&Place| p.dim == lv.dim && [p.pos[0] >> 4, p.pos[2] >> 4] == chunk;
+        w.railway.tracks.keys().filter(at).copied().collect()
+    })
+    .unwrap_or_default();
+    for place in tracks {
+        let block = lv.block_state(place.pos).map(|s| s.block());
+        if let Some((_, id)) = here.iter().find(|(key, _)| Some(*key) == block) {
+            with_world(|w| w.railway.found_material(place, id));
+        }
+    }
 }
 
 /// Whether any addon track material is registered.
@@ -3079,6 +3116,42 @@ mod tests {
                     again.get(&"TrackMaterials".into()),
                     Some(&Tag::List(names.to_vec()))
                 );
+            },
+        );
+    }
+
+    /// A railway saved before it kept materials has them once the columns of its track are in.
+    #[test]
+    fn an_older_railway_is_told_its_track_s_materials_as_the_columns_load() {
+        use super::super::railway::Trains;
+        use crate::glue::subsystem::Subsystem as _;
+        material_world(
+            "glue::trains::track_materials::tests::an_older_railway_is_told_its_track_s_materials_as_the_columns_load",
+            |s| {
+                crate::glue::world::note_level(s.level().level, 0);
+                let state = s.state(&state_name(COPPER_BLOCK, "xo", false));
+                for x in 1..=4 {
+                    s.place([x, 64, 0], &state_name(COPPER_BLOCK, "xo", false));
+                }
+                let id = crate::glue::states::id(state).expect("a track of Create's");
+                with_world(|w| {
+                    w.railway = Default::default();
+                    for x in 1..=4 {
+                        w.block_loaded(0, [x, 64, 0], id);
+                    }
+                });
+                let mut data = with_world(|w| saved::structure_to_nbt(w)).unwrap();
+                assert!(data.remove(&"TracksLaid".into()).is_some());
+                assert!(data.remove(&"TrackMaterials".into()).is_some());
+                let levels = saved::structure_levels(&data);
+                let told = || with_world(|w| w.railway.track_materials().len()).unwrap();
+                with_world(|w| {
+                    w.railway = Default::default();
+                    saved::structure_from_nbt(w, &levels, &data);
+                });
+                assert_eq!(told(), 0);
+                Trains.chunk_load(&mut s.level(), [0, 0], &crate::platform::Compound::new());
+                assert_eq!(told(), 4);
             },
         );
     }

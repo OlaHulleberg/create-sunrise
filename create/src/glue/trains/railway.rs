@@ -231,6 +231,7 @@ impl Subsystem for Trains {
     /// `track_curves`): moved into it once, the column then written without them.
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         tracks::validate_column(lv, chunk);
+        super::track_materials::column_loaded(lv, chunk);
         let dim = lv.dim;
         let trains = saved::trains_from_nbt(&*lv.host, dim, data);
         let names = saved::stations_of(data.get(&"station_names".into()));

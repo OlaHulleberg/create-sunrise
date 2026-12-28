@@ -9,6 +9,20 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Track types, after review (branch `fix/track-types`), in game on Dev `814d486`
+
+Played with an addon written from the guide alone, on a dedicated server with a joined client and in single player: driving by hand onto the
+other type and back (survival), a curve of the other type, trains with mixed bogeys, a detour, signals beside a change of material, a
+portal, and `kill -9` with a train on the border.
+
+- **Addon track laid before track types** stayed `create:standard`: its railway was saved without materials. Each chunk's track is told as
+  the chunk loads now. A world made on main got the types of its narrow stretch shortly after opening, in both modes; its trains drove on,
+  none derailed, signals stayed bound, and it held after a restart.
+- **A driver** is no longer offered a station beyond track the train takes no way over (`findNearestApproachable`); seen on the server.
+- **Without an addon** the graph of 90,000 tracks is the same as on main, by hash.
+
+Not played: driving with these fixes in single player, `/reload`, a second world in one session.
+
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 
 A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,

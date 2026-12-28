@@ -833,6 +833,42 @@ mod tests {
         assert!(!r.navigate(i, &[far]));
     }
 
+    /// `findNearestApproachable` searches as `findPathTo` does.
+    #[test]
+    fn a_driver_is_offered_no_station_over_track_its_train_takes_no_way_over() {
+        let mut r = narrow_stretch("mymod:thin");
+        r.add_station(at([62, 64, 1]));
+        r.ensure(none());
+        let i = assemble(&mut r, &[[44, 64, 0]], [1.0, 0.0, 0.0]);
+        assert_eq!(r.nearest_approachable(i, true), None);
+        let bogey = &mut r.trains[i].train.bogeys[0];
+        *bogey = bogey
+            .clone()
+            .running_on(running_on(STANDARD, &[STANDARD, NARROW]));
+        let near = r.station_index(at([62, 64, 1]));
+        assert!(near.is_some());
+        assert_eq!(r.nearest_approachable(i, true), near);
+    }
+
+    #[test]
+    fn every_carriage_s_bogeys_are_asked_and_track_laid_anew_changes_its_type() {
+        let mut r = narrow_stretch("mymod:thin");
+        let i = assemble(&mut r, &[[72, 64, 0], [56, 64, 0]], [1.0, 0.0, 0.0]);
+        assert_eq!(r.trains[i].train.carriages.len(), 2);
+        assert!(!r.trains[i].train.carriage_on_other_track(&r.net.graph, 0));
+        assert!(r.trains[i].train.on_other_track(&r.net.graph));
+        // The same shape, of Create's own material.
+        for x in 48..64 {
+            r.lay_track(at([x, 64, 0]), TrackShape::Xo, None);
+        }
+        r.ensure(none());
+        assert!(!r.trains[i].train.on_other_track(&r.net.graph));
+        // Track that is gone leaves no material behind.
+        r.lay_track(at([99, 64, 0]), TrackShape::Xo, Some("mymod:thin".into()));
+        r.remove(at([99, 64, 0]));
+        assert!(r.track_materials().is_empty());
+    }
+
     #[test]
     fn a_train_stops_where_its_bogey_doesn_t_run() {
         let mut r = narrow_stretch("mymod:thin");

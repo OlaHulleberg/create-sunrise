@@ -133,7 +133,8 @@ bogeys](addon-bogeys.md)); Create's own bogeys run on `create:standard` alone.
 
 Tracks of different types join as any do, as in Create, and a station assembles a train on a type its bogeys don't run
 on; it then doesn't leave. The railway's save keeps each track block's material, so a train's way is the same with its
-track unloaded. Track of an unknown or inactive material is `create:standard`.
+track unloaded. Track laid before that release has its type once its chunks have loaded. Track of an unknown or
+inactive material is `create:standard`.
 
 ## Limits
 
