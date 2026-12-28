@@ -398,9 +398,9 @@ impl Subsystem for Colliders {
         contacts::client_pass(host);
     }
 
-    fn player_tick_pre(&self, host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, host: HostSide, player: crate::platform::PlayerRef) {
         if let HostSide::Client(host) = host {
-            contacts::others_stay(host, event.player.entity());
+            contacts::others_stay(host, player.entity());
         }
     }
 

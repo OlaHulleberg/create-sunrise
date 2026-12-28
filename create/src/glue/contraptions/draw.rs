@@ -4298,6 +4298,20 @@ mod carried_draw_tests {
                         Shape::Elevator { seen, .. } => assert_eq!(seen.e.y, 15.0),
                         _ => unreachable!(),
                     });
+                    // Its riders get the speed it goes at, not that of its way over there.
+                    let on = super::super::colliders::Source::Anchor(pos, 0);
+                    let height = |p: Option<Pose>| p.unwrap().centre[1];
+                    let went = SHOWN.with_borrow_mut(|shown| {
+                        let shape = &mut shown.get_mut(&pos).unwrap().shape;
+                        let Shape::Elevator { seen, .. } = shape else {
+                            unreachable!()
+                        };
+                        seen.tick(142, pos[1], 64.0, Some(20));
+                        [seen.y() - seen.from(), seen.y() - seen.between(0.0)]
+                    });
+                    assert!(went[0] > 0.0 && went[1] < -1.0, "{went:?}");
+                    let moved = height(on.pose(142, 1.0)) - height(on.stood(142));
+                    assert!((moved - went[0]).abs() < 1.0e-6, "{moved}");
                 });
             },
         );

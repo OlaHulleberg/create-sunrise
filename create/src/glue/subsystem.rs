@@ -690,7 +690,7 @@ pub trait Subsystem: Sync {
     }
 
     /// `Hooks::player_tick_pre`, on either side.
-    fn player_tick_pre(&self, _host: HostSide, _event: &mut crate::platform::PlayerTickPreEvent) {}
+    fn player_tick_pre(&self, _host: HostSide, _player: crate::platform::PlayerRef) {}
 
     /// `Hooks::player_tick_post`, on either side.
     fn player_tick(&self, _host: HostSide, _event: &mut PlayerTickPostEvent) {}

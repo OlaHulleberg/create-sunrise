@@ -606,11 +606,10 @@ impl Subsystem for Equipment {
 
     /// The start of a player's tick: on the server the diving helmet's air, before this tick's
     /// breathing; on the local player's client the diving boots and fire prediction.
-    fn player_tick_pre(&self, host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, host: HostSide, player: crate::platform::PlayerRef) {
         match host {
-            HostSide::Server(host) => helmet_breath(host, event.player),
+            HostSide::Server(host) => helmet_breath(host, player),
             HostSide::Client(host) => {
-                let player = event.player;
                 diving_boots(host, player);
                 if host.local_player() != Some(player) {
                     return;

@@ -922,7 +922,7 @@ impl Hooks for Create {
 
     fn player_tick_pre(&self, mut host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
         for s in SUBSYSTEMS {
-            s.player_tick_pre(reborrow(&mut host), event);
+            s.player_tick_pre(reborrow(&mut host), event.player);
         }
     }
 

@@ -976,9 +976,9 @@ impl Subsystem for Processing {
     }
 
     /// The fans' push on the local player, at the start of its tick (its client moves it).
-    fn player_tick_pre(&self, host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, host: HostSide, player: crate::platform::PlayerRef) {
         if let HostSide::Client(host) = host {
-            air::push_player(host, event.player);
+            air::push_player(host, player);
         }
     }
 

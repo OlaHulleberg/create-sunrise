@@ -2050,6 +2050,37 @@ mod tests {
     }
 
     #[test]
+    fn who_is_teleported_onto_a_structure_that_loads_after_them_waits_for_it() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_is_teleported_onto_a_structure_that_loads_after_them_waits_for_it",
+            || {
+                riding(|r| {
+                    let on = r.at();
+                    let from = [on[0] - 0.5, on[1] - 1.0, on[2] - 0.5];
+                    for loads in [true, false] {
+                        r.stands([from[0], from[1] + 300.0, from[2]]);
+                        r.s.standing[0].1 = [on[0] + 400.0, on[1], on[2]];
+                        (0..3).for_each(|_| r.tick());
+                        // They fall meanwhile: nothing holds them there.
+                        for down in 0..3 {
+                            r.s.standing[0].1 = [on[0], on[1] - f64::from(down), on[2]];
+                            r.tick();
+                        }
+                        assert!(BACK.with_borrow(HashMap::is_empty));
+                        r.stands(from);
+                        if loads {
+                            STOOD.with_borrow_mut(HashMap::clear);
+                        }
+                        r.tick();
+                        let at = BACK.with_borrow_mut(|b| b.remove(&1).map(|b| b.place.at));
+                        assert_eq!(at, loads.then_some([0.5, 1.0, 0.5]));
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
     fn who_is_teleported_to_where_a_structure_was_or_rides_it_already_is_left_alone() {
         isolated_assembly(
             "glue::contraptions::rejoin::tests::who_is_teleported_to_where_a_structure_was_or_rides_it_already_is_left_alone",

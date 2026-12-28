@@ -2370,6 +2370,33 @@ mod tests {
         );
     }
 
+    /// The game moved them by last tick's rise before their lift, slower now, takes them along.
+    #[test]
+    fn who_rose_with_a_lift_that_slows_down_while_they_are_put_back_stays_on_it() {
+        use crate::glue::trains::client_tests::{goes_on, knows};
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::who_rose_with_a_lift_that_slows_down_while_they_are_put_back_stays_on_it",
+            || {
+                let (mut s, ids) = aboard([0.0, 0.0], [0.0, 0.49, 0.0]);
+                client_pass(&mut s);
+                for _ in 0..4 {
+                    goes_on(TRAIN);
+                    s.standing[0].1[1] += s.velocity[1];
+                    s.velocity[1] = (s.velocity[1] - 0.08) * 0.98;
+                    client_pass(&mut s);
+                }
+                let at = Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
+                knows(TRAIN, &[at, [at[0] - 6.0, at[1], at[2]]], [0.0, 0.1, 0.0]);
+                goes_on(TRAIN);
+                s.standing[0].1[1] += s.velocity[1];
+                client_pass(&mut s);
+                assert!(length(s.standing[0].1, on_the_front(0.0)) < 0.01);
+                assert_eq!(HELD.get(), Some(ids[0]));
+            },
+        );
+    }
+
     #[test]
     fn another_player_is_drawn_where_they_stand_on_a_moving_train() {
         use crate::glue::trains::client_tests::goes_on;
@@ -2408,16 +2435,21 @@ mod tests {
                 }
                 assert!(still_told(&mut s, 104));
                 // The server's word puts them behind, where they would push this player.
-                let [me, other] = [1, 4].map(|p| s.player(p).unwrap().entity());
+                let [me, other] = [1, 4].map(|p| s.player(p).unwrap());
+                let ticks = |s: &mut crate::glue::trains::test_server::TestServer, player| {
+                    use crate::glue::subsystem::Subsystem as _;
+                    let host = crate::platform::HostSide::Client(s);
+                    super::super::colliders::Colliders.player_tick_pre(host, player);
+                };
                 let there = s.standing[3].1;
                 s.standing[3].1 = [90.0, 64.0, 0.0];
-                others_stay(&mut s, other);
+                ticks(&mut s, other);
                 assert_eq!(
                     s.standing[3].1,
                     [90.0, 64.0, 0.0],
                     "only before one's own tick"
                 );
-                others_stay(&mut s, me);
+                ticks(&mut s, me);
                 assert_eq!(s.standing[3].1, there);
                 let jumped = Boats(Vec::new());
                 players.set(&mut s, Holder::Entity(ids[0]), jumped).unwrap();

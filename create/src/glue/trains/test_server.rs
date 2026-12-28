@@ -467,6 +467,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) spawned: Vec<String>,
     /// Whether the one entity is what a structure is stood on by.
     pub(in crate::glue) structure_stands: bool,
+    pub(in crate::glue) dedicated: bool,
     pub(in crate::glue) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
@@ -747,6 +748,7 @@ impl TestServer {
             unreadable: false,
             refuses_summons: false,
             structure_stands: false,
+            dedicated: false,
             game_time: 0,
             day_time: 0,
             spawned: Vec::new(),
@@ -2092,7 +2094,11 @@ impl ConfigHost for TestServer {
         self.world.as_ref().unwrap().path().to_owned()
     }
     fn dist(&self) -> crate::platform::Dist {
-        crate::platform::Dist::Client
+        if self.dedicated {
+            crate::platform::Dist::DedicatedServer
+        } else {
+            crate::platform::Dist::Client
+        }
     }
 
     fn dimension(&self) -> &'static str {
@@ -4766,6 +4772,10 @@ impl LevelSpawningBackendMut for TestServer {
         // The one entity it has room for is a cart's rider, unless a test wants what a structure is
         // stood on by.
         if kind == "create:stationary_contraption" && !self.structure_stands {
+            return None;
+        }
+        // Nor for the footing of each of several players.
+        if self.dedicated {
             return None;
         }
         self.spawned.push(kind.to_owned());
