@@ -179,7 +179,8 @@ pub(super) fn contexts_now(train: u32, car: usize) -> Option<Vec<([i32; 3], Cont
 /// Carriage `car` of train `train`'s actors found again from its `blocks`, with the contraption
 /// controls it carries (`cargo`'s extras) turning their kinds off (`startMoving`). A carriage's
 /// interfaces never stall it (`onCarriage`): `cargo` runs them. Its bells never ring
-/// (`BellMovementBehaviour.isActive`), and `doors` moves its sliding doors.
+/// (`BellMovementBehaviour.isActive`), and `doors` moves its sliding doors. No bearing on it keeps
+/// anything upright (`CarriageContraption.canBeStabilized`).
 fn carriage_actors(
     host: &dyn crate::platform::Host,
     train: u32,
@@ -188,9 +189,13 @@ fn carriage_actors(
 ) -> Carried {
     let found = actors::structure_actors(host, blocks, super::car_state);
     let mut carried = super::cargo::with_extras(super::cargo::key(train, car), found);
-    carried
-        .actors
-        .retain(|a| !matches!(a.kind, Kind::Interface { .. } | Kind::Bell(_) | Kind::Door));
+    let elsewhere = |k| {
+        matches!(
+            k,
+            Kind::Interface { .. } | Kind::Bell(_) | Kind::Door | Kind::Bearing
+        )
+    };
+    carried.actors.retain(|a| !elsewhere(a.kind));
     for a in &mut carried.actors {
         a.carriage = true;
     }

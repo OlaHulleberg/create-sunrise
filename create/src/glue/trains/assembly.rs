@@ -11,7 +11,7 @@ use super::changes::{self, Landing};
 use super::railway::{railway_ready, send_train_clear, send_trains};
 use super::structure::{found_carrying, turned_state};
 use crate::glue::config;
-use crate::glue::contraptions::{Exception, exception};
+use crate::glue::contraptions::{Exception, bearings::cells_of, exception, gather_with_windmills};
 use crate::glue::logistics::{self, items};
 use crate::glue::names::Named as _;
 use crate::platform::{
@@ -629,6 +629,15 @@ pub fn assemble_by(lv: &mut ServerLevel<'_>, pos: [i32; 3], owner: Option<u128>)
         [0, _, 1] => "south",
         _ => "north",
     };
+    // The windmills on it come apart before its carriages are laid out; what refuses one does so
+    // again there.
+    for b in bogeys.iter().map(|b| b.pos) {
+        let on_track = |p| run.contains(&p);
+        let gather = |lv: &ServerLevel<'_>| {
+            create_engine::contraption::gather_from(b, b, on_track, |p| found_carrying(lv, p))
+        };
+        let _ = gather_with_windmills(lv, gather, |(blocks, _)| cells_of(b, blocks));
+    }
     // Each carriage's structure from its first bogey (`CarriageContraption.assemble`): what
     // sticks to it, not the track.
     let mut gathered: HashMap<usize, Vec<([i32; 3], u32)>> = HashMap::new();

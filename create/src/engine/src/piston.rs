@@ -540,7 +540,7 @@ pub fn gather_piston_loaded(
         origin: start,
         forced: (!retracting).then_some(facing),
         pushes: true,
-        steadies: Steadies::Nothing,
+        steadies: Steadies::sliding(rules),
     };
     search_loaded(
         rules,

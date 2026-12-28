@@ -57,6 +57,10 @@ pub fn mark_unsaved(dim: usize, chunk: [i32; 2]) {
 
 /// Marks the column holding `pos`.
 pub fn mark_pos_unsaved(dim: usize, pos: [i32; 3]) {
+    if create_engine::cabin::is_key(pos) {
+        super::contraptions::cabins::unsaved(dim, pos);
+        return;
+    }
     mark_unsaved(dim, [pos[0] >> 4, pos[2] >> 4]);
 }
 
@@ -261,6 +265,7 @@ pub(crate) fn publish(lv: &mut ServerLevel<'_>) {
     for s in super::SUBSYSTEMS {
         s.write_entities(lv);
     }
+    super::contraptions::cabins::publish(lv);
     flush(lv, super::SUBSYSTEMS);
 }
 

@@ -414,6 +414,7 @@ pub fn part(name: &str, props: &impl Properties) -> Option<Part> {
         "create:gantry_shaft" => Part::GantryShaft(facing()?),
         "create:mechanical_bearing" => Part::MechanicalBearing(facing()?),
         "create:windmill_bearing" => Part::WindmillBearing(facing()?),
+        "create:cart_assembler" => Part::CartAssembler,
         "create:small_bogey" | "create:large_bogey" => Part::Bogey(axis()?),
         // `ChestBlock.TYPE`, whichever mod's chest it is.
         _ => match props.property("type")? {

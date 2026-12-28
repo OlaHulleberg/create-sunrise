@@ -31,9 +31,10 @@ use crate::glue::config;
 use crate::glue::contraptions::actors::{
     Mounted as CarriedStorage, Stored, restore_storage, take_storage_at,
 };
+use crate::glue::contraptions::cabins;
 use crate::glue::contraptions::cart_log;
 use crate::glue::contraptions::colliders;
-use crate::glue::contraptions::found;
+use crate::glue::contraptions::{bearings::cells_of, found, gather_with_windmills};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
@@ -50,6 +51,7 @@ use create_engine::Block;
 use create_engine::actors::{Actor, Kind};
 use create_engine::cart::{self, Assembler, RailType};
 use create_engine::cart_log::Place;
+use create_engine::contraption::Steadies;
 use create_engine::coupling::{self, Body, Couplings, Stall};
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
@@ -342,6 +344,8 @@ struct OnCart {
     /// How its cart was when its actors stalled it (`setStalledExternally`'s `StallData`), while
     /// they do.
     stall: Option<Stall>,
+    /// What the bearings on it hold upright, as saved; the live ones are the level's (`cabins`).
+    cabins: Option<Tag>,
     /// The change its blocks left the world in (`contraptions::log`); 0: none since it is there.
     change: i64,
 }
@@ -463,23 +467,25 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
 fn lend_to_interfaces(lv: &mut ServerLevel<'_>, riders: &[Arc<OnCart>]) {
     use crate::glue::contraptions::actors;
     for on in riders {
-        if on.storage.is_empty() && on.held.is_none() {
-            continue;
-        }
         let key = held_key(on.cart);
-        if !actors::interface_holds(lv.dim, key) {
+        let carries = !on.storage.is_empty() || on.held.is_some();
+        let lends = carries && actors::interface_holds(lv.dim, key);
+        // Its cabins carry what they do in the level, and need no lending.
+        if !lends && !(on.cabins.is_some() && cabins::at_interface(lv.dim, key)) {
             continue;
         }
         let known = CARTS.with_borrow(|c| c.known.get(&on.cart).copied());
         let Some((rider, pos)) = known.and_then(|k| Some((k.rider?, k.pos))) else {
             continue;
         };
-        actors::lend_storage(lv.dim, key, on.storage.clone());
-        actors::storage_from_nbt(lv, key, on.held.as_ref());
         CARTS.with_borrow_mut(|c| {
-            c.lent.push((lv.dim, on.cart, rider));
             c.at_interface.insert(on.cart, (lv.dim, chunk_of(pos)));
         });
+        if lends {
+            actors::lend_storage(lv.dim, key, on.storage.clone());
+            actors::storage_from_nbt(lv, key, on.held.as_ref());
+            CARTS.with_borrow_mut(|c| c.lent.push((lv.dim, on.cart, rider)));
+        }
     }
 }
 
@@ -747,6 +753,35 @@ pub(crate) fn cart_rider(dim: usize, key: [i32; 3]) -> Option<EntityRef> {
     })
 }
 
+/// Whether the cart of contraption `key`, which had cabins, is in the level and carries no
+/// contraption any more.
+pub(crate) fn lost_its_structure(lv: &ServerLevel<'_>, key: [i32; 3]) -> bool {
+    let host = &*lv.host;
+    let uuid = CARTS.with_borrow_mut(|c| c.with_cabins.remove(&key));
+    let cart = uuid.and_then(|uuid| lv.level.entity_by_uuid(host, EntityUuid(uuid)));
+    cart.is_some_and(|cart| {
+        let contraption = |e: &EntityRef| e.kind(host).is_some_and(|k| k.name(host) == CONTRAPTION);
+        cart.is_alive(host) == Some(true)
+            && !crate::glue::passengers(cart, host)
+                .unwrap_or_default()
+                .iter()
+                .any(contraption)
+    })
+}
+
+/// The rider of contraption `key` keeps its cabins as they are now.
+pub(crate) fn keep_cabins(lv: &mut ServerLevel<'_>, key: [i32; 3]) {
+    let cabins = cabins::to_nbt(lv, key);
+    if let Some(rider) = cart_rider(lv.dim, key)
+        && let Some(mut on) = payload(lv.host, rider)
+        && on.cabins != cabins
+    {
+        CARTS.with_borrow_mut(|c| c.with_cabins.insert(key, on.cart));
+        Arc::make_mut(&mut on).cabins = cabins;
+        save_rider(lv.host, rider, on);
+    }
+}
+
 /// The items [`with_cart_storage`] gives of the contraption `rider` carries, kept on it.
 pub(crate) fn set_cart_storage(
     host: &mut dyn ServerHost,
@@ -788,6 +823,9 @@ const CART_KEY: i32 = i32::MIN + 2;
 fn held_key(uuid: u128) -> [i32; 3] {
     [CART_KEY, (uuid >> 32) as i32, uuid as i32]
 }
+
+/// The key of its cabins in a rider's saved structure.
+const CABINS: &str = "Cabins";
 
 /// The key a cart assembler saves its movement mode under.
 const MODE: &str = "ScrollOption";
@@ -847,6 +885,8 @@ struct State {
     parted: HashMap<u128, i64>,
     /// The ones that did, by level, and the ticks the portal behind them stays shut to them.
     arrived: Vec<(usize, EntityRef, u32)>,
+    /// The carts whose contraptions have cabins, by those' keys.
+    with_cabins: HashMap<[i32; 3], u128>,
     /// The carts that came from the game's files and may have a structure, and where from.
     came: Vec<(usize, u128, [i32; 2])>,
     /// The saved data was read.
@@ -1941,8 +1981,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         return;
     };
     let anchor_id = super::car_id(anchor);
-    let gathered = {
-        let lv_ref = &*lv;
+    let gather = |lv_ref: &ServerLevel<'_>| {
         cart::gather(&config::rules(), pos, anchor_id, |p| {
             // The contraptions' search (storage blocks ride), the state in this module's
             // numbering.
@@ -1951,14 +1990,6 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
                 &*lv_ref.host,
                 lv_ref.block_state(p)?,
             ));
-            // `Contraption.moveBlock`: "cart assemblers attach themselves" to the block above.
-            let below = [p[0], p[1] - 1, p[2]];
-            if lv_ref
-                .block_state(below)
-                .is_some_and(|s| assembler(super::car_id(s)).is_some())
-            {
-                f.glued |= Dir::Down.bit();
-            }
             if assembler(f.state).is_some() {
                 // `movementAllowed`: another assembler moves only as a second anchor; whether
                 // it holds a cart is tested below.
@@ -1967,7 +1998,9 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             Some(f)
         })
     };
-    let mut blocks = match gathered {
+    let cells =
+        |blocks: &Option<cart::Blocks>| cells_of(pos, blocks.as_deref().unwrap_or_default());
+    let mut blocks = match gather_with_windmills(lv, gather, cells) {
         Ok(Some(blocks)) => blocks,
         Ok(None) => return,
         Err(r) => {
@@ -2137,8 +2170,17 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         held,
         carried,
         stall,
+        cabins: None,
         change: 0,
     };
+    // What its bearings hold left the world with it: one change, in the log at once.
+    let numbered: Vec<_> =
+        on.m.blocks
+            .iter()
+            .filter_map(|(o, s)| Some((*o, crate::glue::contraptions::num(super::car_state(*s)?))))
+            .collect();
+    cabins::ride_on(lv, (key, 0), pos, Steadies::Everything, &numbered);
+    on.cabins = cabins::to_nbt(lv, key);
     let taken = saved_payload(&*lv.host, &on);
     on.change = cart_log::changed(lv, on.cart, pos, Some(taken));
     if !save_rider(lv.host, rider, Arc::new(on.clone())) {
@@ -2153,6 +2195,9 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         return;
     }
     CARTS.with_borrow_mut(|c| {
+        if on.cabins.is_some() {
+            c.with_cabins.insert(key, on.cart);
+        }
         c.known.insert(
             nc.uuid,
             Known {
@@ -2361,6 +2406,8 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     let key = held_key(on.cart);
     let world_pos = |o: [i32; 3]| create_engine::pos::saturating_add(origin, o);
     let place = |o| world_pos(create_engine::contraption::rotate(o, quarter, Axis::Y));
+    cabins::from_nbt(lv, key, on.cabins.as_ref());
+    cabins::land_later(lv.dim, key, quarter, place);
     let planned: HashSet<_> = blocks
         .iter()
         .filter(|(_, state)| !is_anchor(*state))
@@ -2607,6 +2654,9 @@ fn encode_payload(
     if let Some(held) = &on.held {
         c.insert("Held".into(), held.clone());
     }
+    if let Some(cabins) = &on.cabins {
+        c.insert(CABINS.into(), cabins.clone());
+    }
     let glue: Vec<Tag> = on
         .glue
         .iter()
@@ -2758,6 +2808,7 @@ fn contraption_of(
         held: get(c, "Held").cloned(),
         carried,
         stall: None,
+        cabins: get(c, CABINS).cloned(),
         change: match get(c, cart_log::CHANGE) {
             Some(Tag::Long(id)) => *id,
             _ => 0,
@@ -3037,6 +3088,8 @@ fn packed(host: &dyn Host, item: &str, on: &OnCart, name: Option<Text>) -> Optio
     let mut data = saved_payload(host, on);
     data.remove(&"Cart".into());
     data.remove(&"StallData".into());
+    // Picked up, its bearings let go of what they held (`stopRiding` as the entity is discarded).
+    data.remove(&CABINS.into());
     let mut stack = item_stack(host, item, 1)?;
     let entry = (mounted::DATA_KEY, Some(Tag::Compound(data)));
     crate::glue::items::set_custom(&mut stack, &[entry]);
@@ -3153,9 +3206,13 @@ fn take_up(
         c.known.remove(&nc.uuid);
     });
     let pos = nc.pos.map(|v| v.floor() as i32);
+    // Its cabins come down here, so the log has none of them with the item.
+    let cabins = on.cabins.take();
     let carried = saved_payload(&*lv.host, &on);
     cart_log::picked_up(lv.dim, nc.uuid, pos, on.change, carried);
     moving_seats::gone(lv, colliders::Owner::Cart(nc.entity.id()));
+    cabins::from_nbt(lv, key, cabins.as_ref());
+    cabins::picked_up(lv, key, mounted::pose(nc.pos, on.m.initial, &on.m.turn));
     rider.stop_riding(lv.host);
     rider.remove(lv.host, RemovalReason::Discarded);
     nc.entity.discard(lv.host);
@@ -3705,7 +3762,18 @@ fn put_right(lv: &mut ServerLevel<'_>) {
         }
         let there = cart
             .and_then(|(_, cart)| structure_on(lv.host, cart))
-            .is_some_and(|(rider, on)| !drop_stale(lv.host, rider, &on));
+            .is_some_and(|(rider, mut on)| {
+                if drop_stale(lv.host, rider, &on) {
+                    return false;
+                }
+                // Its item is in no file, but what its bearings held came down as it was picked
+                // up, and is in the log.
+                if on.cabins.is_some() && cart_log::was_picked_up(uuid) {
+                    Arc::make_mut(&mut on).cabins = None;
+                    save_rider(lv.host, rider, on);
+                }
+                true
+            });
         let Some(((dim, at), carried)) = cart_log::compare(uuid, there) else {
             continue;
         };
@@ -3858,6 +3926,10 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         } else {
             [None, None]
         };
+        if before.cabins.is_some() {
+            CARTS.with_borrow_mut(|c| c.with_cabins.insert(held_key(uuid), uuid));
+            cabins::from_nbt(lv, held_key(uuid), before.cabins.as_ref());
+        }
         let pose = mounted::pose(nc.pos, before.m.initial, &turn);
         colliders::place(
             lv,
@@ -4600,8 +4672,8 @@ mod tests {
 
     use super::super::test_server::{
         AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
-        BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, DEPLOYER, MINECART, ROLLER,
-        SPAWNER, STONE, TestServer, game_kinds, isolated_assembly,
+        BARREL, BEARING_UP, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, DEPLOYER,
+        MINECART, ROLLER, SPAWNER, STONE, TestServer, game_kinds, isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -5479,6 +5551,7 @@ mod tests {
                         ..Default::default()
                     },
                     stall: None,
+                    cabins: None,
                 };
 
                 with_test_world(world, || {
@@ -5753,6 +5826,7 @@ mod tests {
             held: Some(Tag::List(Vec::new())),
             carried: Default::default(),
             stall: Some(stall([0.25, 0.0, -0.5])),
+            cabins: Some(Tag::List(vec![Tag::Int(4)])),
         };
         let body = encode_payload(
             &on,
@@ -5794,6 +5868,7 @@ mod tests {
         );
         assert_eq!(decoded.glue, on.glue);
         assert_eq!(decoded.held, on.held);
+        assert_eq!(decoded.cabins, on.cabins, "what its bearings hold");
         assert_eq!(decoded.stall, on.stall, "a stalled cart's motion is kept");
         let mut wrong_rider = body.clone();
         wrong_rider.insert("Cart".into(), Tag::IntArray(vec![0, 0, 0, 25]));
@@ -6083,6 +6158,7 @@ mod tests {
                         ..Default::default()
                     },
                     stall: None,
+                    cabins: None,
                 };
                 with_test_world(world, || {
                     let tick = |lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart| {
@@ -6293,6 +6369,7 @@ mod tests {
                     held: None,
                     carried: Default::default(),
                     stall,
+                    cabins: None,
                 })
             };
             s.velocity = [0.3, 0.0, 0.0];
@@ -6437,6 +6514,7 @@ mod tests {
                     held: None,
                     carried: Default::default(),
                     stall: None,
+                    cabins: None,
                 };
                 with_test_world(world, || {
                     let mut lv = s.level();
@@ -6494,6 +6572,7 @@ mod tests {
                     held: crate::glue::contraptions::actors::held_to_nbt(&s.level(), key),
                     carried: Default::default(),
                     stall: None,
+                    cabins: None,
                 };
                 for (cart_fuel, answer, left, fuel) in [
                     (Some(0), Some(3600), 3, Some(0)),
@@ -6648,7 +6727,7 @@ mod tests {
     /// A cart on a contraption of one block (`block`) with three diamonds, glue and a kind of
     /// actor turned off, then `then` with the cart and its rider.
     fn riding(block: &'static str, then: impl FnOnce(&mut TestServer, Cart, EntityRef)) {
-        let extra = [(SPAWNER, 0)];
+        let extra = [(SPAWNER, 0), (BEARING_UP, 0)];
         let (mut s, world) = TestServer::with_extra_states(&[[0.5, 64.0, 0.5]], &extra, |r| {
             register_attachments(r);
             crate::glue::persist::register(r);
@@ -6658,6 +6737,9 @@ mod tests {
         let nc = cart(&s, 0);
         s.place(ASSEMBLER_POS, ASSEMBLER);
         s.place([0, 65, 0], block);
+        if block == BEARING_UP {
+            s.place(HELD, STONE);
+        }
         let diamond = s
             .item_key(&Identifier::parse("minecraft:diamond").unwrap())
             .unwrap();
@@ -7060,6 +7142,34 @@ mod tests {
         );
     }
 
+    /// Where the stone stands that the bearing of [`riding`] holds.
+    const HELD: [i32; 3] = [0, 66, 0];
+
+    fn stands_on_bearing(s: &TestServer) -> bool {
+        s.blocks.get(&HELD) == Some(&s.state(STONE))
+    }
+
+    #[test]
+    fn what_a_cart_s_bearing_holds_is_in_the_log_with_its_structure() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_bearing_holds_is_in_the_log_with_its_structure",
+            || {
+                riding(BEARING_UP, |s, nc, _| {
+                    assert!(!stands_on_bearing(s));
+                    let on = cart_log::entry(nc.uuid).unwrap();
+                    assert!(on.carried.unwrap().contains_key(&CABINS.into()));
+                    // The file is from before the cart took them, the columns from after.
+                    cabins::forget_all();
+                    crashed(&[HERE]);
+                    s.rider = None;
+                    level_tick(&mut s.level());
+                    cabins::land_waiting(&mut s.level());
+                    assert!(stands_on_bearing(s));
+                });
+            },
+        );
+    }
+
     /// Its barrel emptied into a player or a chest that is written before the cart is.
     #[test]
     fn what_left_a_cart_before_a_crash_is_not_put_down_with_it_again() {
@@ -7148,6 +7258,34 @@ mod tests {
                         }
                         assert_eq!(resting(), 0);
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn what_a_picked_up_cart_s_bearing_held_is_not_on_it_again_after_a_crash() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_picked_up_cart_s_bearing_held_is_not_on_it_again_after_a_crash",
+            || {
+                riding(BEARING_UP, |s, nc, rider| {
+                    keep_cabins(&mut s.level(), held_key(nc.uuid));
+                    let old = payload(s, rider).unwrap();
+                    assert!(old.cabins.is_some());
+                    let (mounted, carts) = (s.mounted, s.carts.clone());
+                    assert!(take_up(&mut s.level(), &nc, |_, _| true).is_ok());
+                    assert!(stands_on_bearing(s), "it came down");
+                    let on = cart_log::entry(nc.uuid).unwrap();
+                    assert!(!on.carried.unwrap().contains_key(&CABINS.into()));
+                    // No file has the item, and the one with the cart is from before.
+                    crashed(&[HERE]);
+                    s.removed.clear();
+                    s.rider = Some(rider);
+                    (s.mounted, s.carts) = (mounted, carts);
+                    assert!(save_rider(s, rider, old));
+                    put_right(&mut s.level());
+                    let on = payload(s, rider).expect("it is on its cart");
+                    assert!(on.cabins.is_none(), "it stands in the world");
                 });
             },
         );
@@ -7325,6 +7463,107 @@ mod tests {
                     }
                     level_tick(&mut s.level());
                     assert!(stands(s));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_is_saved_with_what_its_bearing_holds_and_leaves_that_as_it_is_picked_up() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_is_saved_with_what_its_bearing_holds_and_leaves_that_as_it_is_picked_up",
+            || {
+                riding(BEARING_UP, |s, nc, rider| {
+                    let stone = s.state(STONE);
+                    assert_ne!(s.blocks.get(&HELD), Some(&stone));
+                    let key = held_key(nc.uuid);
+                    let cabin = with_world(|w| w.dims[0].cabins[0].key).unwrap();
+                    let mut older = (*payload(s, rider).unwrap()).clone();
+                    assert!(older.cabins.take().is_some(), "from the start");
+                    assert!(save_rider(s, rider, Arc::new(older)));
+                    cabins::unsaved(0, cabin);
+                    cabins::publish(&mut s.level());
+                    let saved = payload(s, rider).unwrap().cabins.clone();
+                    assert!(saved.is_some());
+                    assert_eq!(saved, cabins::to_nbt(&s.level(), key));
+                    cabins::from_nbt(&s.level(), key, saved.as_ref());
+                    let riding = with_world(|w| w.dims[0].cabins.len());
+                    assert_eq!(riding, Some(1), "it rides already");
+                    let mut got = None;
+                    let taken = take_up(&mut s.level(), &nc, |_, stack| {
+                        got = Some(stack);
+                        true
+                    });
+                    assert_eq!(taken, Ok(2));
+                    assert_eq!(s.blocks.get(&HELD), Some(&stone), "it came down");
+                    assert_eq!(with_world(|w| w.dims[0].cabins.len()), Some(0));
+                    let data = item_contraption(&got.unwrap()).unwrap();
+                    assert!(get(&data, CABINS).is_none(), "and isn't in the item");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn what_a_cart_s_cabin_held_and_gave_is_in_the_log_as_a_file_is_written() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_cabin_held_and_gave_is_in_the_log_as_a_file_is_written",
+            || {
+                riding(BEARING_UP, |s, nc, rider| {
+                    use crate::glue::contraptions::actors;
+                    let cabin = with_world(|w| w.dims[0].cabins[0].key).unwrap();
+                    let holds = |s: &mut TestServer, n| {
+                        let stored = vec![([0; 3], vec![Some(s.stack(COAL, n))].into())];
+                        actors::set_carried_storage(0, cabin, stored);
+                        cabins::unsaved(0, cabin);
+                        cabins::publish(&mut s.level());
+                        cabins::to_nbt(&s.level(), held_key(nc.uuid))
+                    };
+                    let logged = || {
+                        let on = cart_log::entry(nc.uuid).unwrap().carried.unwrap();
+                        get(&on, CABINS).cloned()
+                    };
+                    follow_rider(&nc, rider, nc.pos);
+                    let first = holds(s, 9);
+                    assert_ne!(logged(), first);
+                    Carts.world_save_start(&mut s.level());
+                    assert_eq!(logged(), first);
+
+                    let mut connected = create_engine::psi::Stationary::default();
+                    connected.start_transferring_to(cabin, 1.0);
+                    connected.on_content_transferred();
+                    with_world(|w| w.dims[0].psis.insert([9, 64, 9], connected));
+                    let on = payload(s, rider).unwrap();
+                    lend_to_interfaces(&mut s.level(), &[on]);
+                    assert!(CARTS.with_borrow(|c| c.lent.is_empty()));
+                    let second = holds(s, 4);
+                    s.join(8);
+                    rider_logged_out(s, 8);
+                    assert_eq!(logged(), first, "the chest is not on disk yet");
+                    cart_log::column_written(0, [1, 1]);
+                    level_tick(&mut s.level());
+                    assert_eq!(logged(), second);
+                });
+            },
+        );
+    }
+
+    /// The game's file for entities has the cart from before, so the column alone isn't enough.
+    #[test]
+    fn what_a_cart_s_bearing_held_is_in_the_log_as_it_comes_down() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_bearing_held_is_in_the_log_as_it_comes_down",
+            || {
+                riding(BEARING_UP, |s, nc, rider| {
+                    use crate::glue::contraptions::log;
+                    let mut on = (*payload(s, rider).unwrap()).clone();
+                    on.storage.clear();
+                    let at = [40, 66, 0];
+                    put_back(&mut s.level(), rider, [40.5, nc.pos[1], 0.5], on);
+                    assert_ne!(s.blocks.get(&at), Some(&s.state(STONE)));
+                    cabins::land_waiting(&mut s.level());
+                    assert_eq!(s.blocks.get(&at), Some(&s.state(STONE)));
+                    assert!(log::has(0, at));
                 });
             },
         );

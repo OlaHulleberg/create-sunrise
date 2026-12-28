@@ -75,7 +75,8 @@
 //! carriage started in, as its carriage is no block while it moves. A structure loaded moving waits for its network's first solve
 //! rather than stopping at the speed 0 it loads with.
 //!
-//! Deployers work while moving (`DeployerMovementBehaviour`), redstone contacts power the
+//! Deployers work while moving and print from a schematic in their filter slot
+//! (`DeployerMovementBehaviour`), redstone contacts power the
 //! contacts they pass (`ContactMovementBehaviour`), elevators open their sliding doors at floors
 //! on the sides the floor's contact's door control lets open (`SlidingDoorMovementBehaviour`,
 //! `DoorControlBehaviour`), and portable fluid interfaces reach a contraption's tanks.
@@ -83,9 +84,9 @@
 //! Actors' moving parts are drawn as Create's actor visuals draw them (`actor_draw`): drill heads
 //! turn, harvester blades and roller wheels roll, saw blades run, deployers stroke and punch,
 //! interfaces reach out when they dock, from the structure's motion and what the server tells of
-//! its stall, its actors turned off and its interfaces. A carried mechanical bearing's top stays
-//! at rest on the structure, as Create's does when nothing is stabilized on it
-//! (`StabilizedBearingMovementBehaviour`).
+//! its stall, its actors turned off and its interfaces. What a carried mechanical bearing holds
+//! is a structure of its own that stays upright, and the bearing's top turns back with it (`cabins`,
+//! `StabilizedBearingMovementBehaviour`).
 //!
 //! Every structure takes the glue that holds it out of the world (`Contraption.superglue`) and
 //! puts it back where its blocks land, turned with them, and carries its contraption controls'
@@ -113,6 +114,7 @@ pub(crate) fn draw_key() -> &'static str {
     draw::KEY
 }
 mod blast;
+pub(crate) mod cabins;
 pub(crate) mod carried;
 pub(crate) mod cart_log;
 pub(crate) mod chassis;
@@ -159,7 +161,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::cart_log::Place;
-use create_engine::contraption::{Found, Part, Sticky};
+use create_engine::contraption::{Found, Part, Refused, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
 use create_engine::pos::saturating_add as add;
@@ -228,6 +230,7 @@ impl Subsystem for Contraptions {
         hinge::forget();
         log::forget();
         lost_hands::forget();
+        cabins::forget();
     }
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
@@ -403,6 +406,12 @@ impl Subsystem for Contraptions {
         {
             out.insert(CONTACTS[0].1.into(), contact);
         }
+        // `WindmillBearingBlockEntity.write`'s `QueueAssembly`.
+        if b == Block::WindmillBearing
+            && with_world(|w| w.dims[dim].answer_assembly(b, pos)) == Some(true)
+        {
+            out.insert(ASSEMBLE.into(), crate::platform::Tag::Byte(1));
+        }
         let (option, range) = with_world(|w| {
             let d = &mut w.dims[dim];
             (d.scroll_options.remove(&pos), d.chassis_range.remove(&pos))
@@ -435,6 +444,9 @@ impl Subsystem for Contraptions {
         if b == Block::ElevatorContact && data.contains_key(&CONTACTS[0].1.into()) {
             lifts::contacts_load(lv, &super::entity_data::join(data, pos, "Pos", &CONTACTS));
             with_world(|w| w.dims[dim].lifts.contacts_changed.push(pos));
+        }
+        if data.contains_key(&ASSEMBLE.into()) {
+            with_world(|w| w.dims[dim].request_assembly(b, pos));
         }
         let int = |k: &str| match data.get(&k.into()) {
             Some(crate::platform::Tag::Int(v)) => Some(*v),
@@ -2015,6 +2027,36 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     })
 }
 
+/// What `gather` finds, with the sails of the windmills on it: each running one comes apart first
+/// (`Contraption.moveBlock`), and assembles again where it lands or, on a structure that didn't
+/// go, where it stands. `cells` are the blocks found.
+pub(crate) fn gather_with_windmills<T>(
+    lv: &mut ServerLevel<'_>,
+    gather: impl Fn(&ServerLevel<'_>) -> Result<T, Refused>,
+    cells: impl Fn(&T) -> Vec<[i32; 3]>,
+) -> Result<T, Refused> {
+    loop {
+        let found = gather(lv)?;
+        let running = with_world(|w| {
+            let turning = &w.dims[lv.dim].windmills;
+            let mut cells = cells(&found);
+            cells.retain(|p| {
+                let on_it = turning.get(p);
+                on_it.is_some_and(|m| m.kind == create_engine::world::BearingKind::Windmill)
+            });
+            cells
+        });
+        let running = running.unwrap_or_default();
+        let mut apart = false;
+        for pos in running {
+            apart |= bearings::disassemble_for_movement(lv, pos);
+        }
+        if !apart {
+            return Ok(found);
+        }
+    }
+}
+
 /// What a client reads of [`found`] for its outlines: whether the block at `p` must move, is brittle,
 /// what it hangs on to and the faces that push nothing.
 pub(super) fn shown(host: &dyn Host, level: LevelRef, p: [i32; 3]) -> Option<Found> {
@@ -2382,7 +2424,11 @@ mod hinge_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
+mod printing_tests;
+#[cfg(test)]
 mod removed_tests;
+#[cfg(test)]
+mod stacked_tests;
 #[cfg(test)]
 mod working_tests;
 #[cfg(test)]

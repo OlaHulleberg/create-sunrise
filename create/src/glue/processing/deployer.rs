@@ -1438,6 +1438,15 @@ fn fake_pose(
     (eye, look.yaw, look.pitch)
 }
 
+/// Whether every mod lets the deployers' fake player place `state` at `pos`.
+pub(crate) fn may_place(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    state: crate::platform::BlockState,
+) -> bool {
+    fake_player(lv).is_some_and(|p| crate::glue::items::may_place(lv.host, p, pos, state))
+}
+
 /// Positions the fake player and equips its main hand for a direct punch action.
 fn prepare_punch_player(
     lv: &mut ServerLevel<'_>,

@@ -477,6 +477,8 @@ pub struct Dimension {
     /// (`neighborChanged`).
     pub gantry_survive: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
+    /// What the bearings on moving structures hold upright ([`crate::cabin`]).
+    pub cabins: Vec<crate::cabin::Cabin>,
     /// The keys of the gantries taken out for their tick ([`Self::take_gantries`]).
     gantries_out: Vec<[i32; 3]>,
     /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,

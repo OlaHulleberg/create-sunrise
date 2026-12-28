@@ -622,7 +622,7 @@ fn mob_on(lv: &mut ServerLevel<'_>, stand: EntityRef) -> Option<EntityRef> {
 }
 
 /// The mobs back on their stand-ins sit on their seats again as their structures stand; where one is
-/// no more, on the seat block it left, or they get off.
+/// no more, on the seat block it left, or on the ground below.
 fn take_back(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mine: Vec<Kept> = KEPT.with_borrow_mut(|k| k.extract_if(.., |k| k.dim == dim).collect());
@@ -669,6 +669,8 @@ fn take_back(lv: &mut ServerLevel<'_>) {
         stand.discard(&mut *lv.host);
         if let Some(block) = block {
             super::seats::sit_down(lv, block, rider);
+        } else if let Some(to) = rejoin::ground(lv, at) {
+            rider.teleport_to(&mut *lv.host, to, None);
         }
     }
 }
@@ -868,6 +870,14 @@ mod tests {
     fn back_on_a_bearing(
         then: impl FnOnce(&mut crate::glue::trains::test_server::TestServer, EntityRef, EntityRef),
     ) {
+        back_on(Owner::Anchor(AT, 0), then);
+    }
+
+    /// [`back_on_a_bearing`] of structure `owner`.
+    fn back_on(
+        owner: Owner,
+        then: impl FnOnce(&mut crate::glue::trains::test_server::TestServer, EntityRef, EntityRef),
+    ) {
         use super::super::{colliders::Carrier, seats, unnum};
         use crate::glue::trains::test_server::TestServer;
         use crate::glue::world::with_test_world;
@@ -896,7 +906,6 @@ mod tests {
                 hinge: None,
             };
             crate::glue::world::with_world(|w| w.dims[0].windmills.insert(AT, turning));
-            let owner = Owner::Anchor(AT, 0);
             let mut lv = s.level();
             let pose = Pose::translated(AT.map(f64::from));
             colliders::place(
@@ -1051,6 +1060,33 @@ mod tests {
                     let on = SEATED.with_borrow(|s| s.first().map(|s| (s.owner, s.local, s.stand)));
                     assert_eq!(on, Some((Owner::Anchor(AT, 0), LOCAL, stand.id())));
                     assert!(KEPT.with_borrow(Vec::is_empty));
+                });
+            },
+        );
+    }
+
+    /// The cabin's key is in no column that ever ticks.
+    #[test]
+    fn a_mob_back_without_its_cabin_does_not_wait_for_good() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_mob_back_without_its_cabin_does_not_wait_for_good",
+            || {
+                let key = [i32::MIN + 1, 7, 7];
+                assert!(create_engine::cabin::is_key(key));
+                back_on(Owner::Anchor(key, 0), |s, mob, stand| {
+                    crate::glue::Subsystem::world_closed(&colliders::Colliders);
+                    joined(0, stand);
+                    let cube = s.state("test:cube");
+                    s.solid.insert(cube);
+                    s.place([5, 60, 5], "test:cube");
+                    s.not_ticking.insert([key[0] >> 4, key[2] >> 4]);
+                    tick(&mut s.level());
+                    assert_eq!(mob.vehicle(&*s), Some(stand), "it may stand yet");
+                    (0..30).for_each(|_| tick(&mut s.level()));
+                    assert_eq!(stand.is_alive(&*s), Some(false));
+                    assert_eq!(mob.vehicle(&*s), None);
+                    let [_, y, _] = mob.position(&*s).unwrap();
+                    assert_eq!(y, 61.0, "on the ground, not in the air");
                 });
             },
         );

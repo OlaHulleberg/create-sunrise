@@ -285,6 +285,11 @@ pub(crate) fn is_stale(cart: u128, id: i64) -> Option<bool> {
     })
 }
 
+/// Whether the last the log has of `cart` is that it became an item.
+pub(crate) fn was_picked_up(cart: u128) -> bool {
+    with(|s| s.log.entry(cart).is_some_and(|on| on.picked_up))
+}
+
 /// Compares the cart `cart` with the game's files, `there` with its structure or not: what is to
 /// be put down, and the level and assembler where.
 pub(crate) fn compare(cart: u128, there: bool) -> Option<((usize, [i32; 3]), Compound)> {

@@ -12,10 +12,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "no mob can turn on a deployer: the game takes no fake player as a target",
     ),
     (
-        "stabiliseStableContraptions",
-        "the port keeps a bearing upright only on what turns, and on carts",
-    ),
-    (
         "syncPlayerPickupHitboxWithContraptionHitbox",
         "a mixin of Create's into the player's item pickup",
     ),
