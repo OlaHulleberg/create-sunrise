@@ -12,11 +12,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 type Column = [i32; 2];
 type Pos = [i32; 3];
 
+/// What a machine took out of the store at `at`, or put into it where `count` is below 0. What the
+/// store holds isn't said: others fill and empty it too, and what they did may not be on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken<R> {
+    pub at: Pos,
+    pub item: R,
+    pub count: i64,
+}
+
 /// A column's cells as the changes left them.
 #[derive(Clone, Debug)]
 pub struct Left<T, R> {
     /// Each cell, and the last change to it.
     pub cells: BTreeMap<Pos, (i64, T)>,
+    /// What was taken from its stores, each with the last change that took some of it.
+    pub taken: Vec<(i64, Taken<R>)>,
     /// What the column keeps besides its blocks, and the last change to that.
     pub rest: Option<(i64, R)>,
     /// What landed there that a column may still hold as waiting, or a train's file names, with the
@@ -34,6 +45,7 @@ impl<T, R> Default for Left<T, R> {
     fn default() -> Self {
         Self {
             cells: BTreeMap::new(),
+            taken: Vec::new(),
             rest: None,
             names: BTreeSet::new(),
             shared: BTreeMap::new(),
@@ -47,14 +59,21 @@ impl<T, R> Left<T, R> {
     /// The last change to it.
     pub fn last(&self) -> i64 {
         let cells = self.cells.values().map(|c| c.0);
+        let taken = self.taken.iter().map(|t| t.0);
         let rest = self.rest.iter().map(|r| r.0);
         let names = self.names.iter().map(|n| n.0);
-        cells.chain(rest).chain(names).max().unwrap_or(0)
+        cells
+            .chain(taken)
+            .chain(rest)
+            .chain(names)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Only what changed after change `id` stays.
     fn keep_after(&mut self, id: i64) {
         self.cells.retain(|_, c| c.0 > id);
+        self.taken.retain(|t| t.0 > id);
         self.rest = self.rest.take().filter(|r| r.0 > id);
         self.names.retain(|n| n.0 > id);
         self.shared.retain(|n, _| *n > id);
@@ -69,7 +88,10 @@ impl<T, R> Left<T, R> {
     }
 
     fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.rest.is_none() && self.names.is_empty()
+        self.cells.is_empty()
+            && self.taken.is_empty()
+            && self.rest.is_none()
+            && self.names.is_empty()
     }
 }
 
@@ -86,6 +108,8 @@ pub struct Write {
 #[derive(Clone, Debug)]
 pub struct Change<T, R> {
     pub cells: Vec<(Pos, T)>,
+    /// What was taken from stores. One among the cells is told of whole.
+    pub taken: Vec<Taken<R>>,
     pub rests: Vec<(Column, R)>,
     pub names: BTreeSet<i64>,
     /// Whether a cart has the other half, in the game's file for entities.
@@ -114,13 +138,38 @@ impl<T, R> Default for Log<T, R> {
 
 impl<T, R> Log<T, R> {
     /// Change `id`, later than every other.
-    pub fn changed(&mut self, id: i64, change: Change<T, R>) {
+    pub fn changed(&mut self, id: i64, change: Change<T, R>)
+    where
+        R: PartialEq,
+    {
         let mut columns = BTreeSet::new();
         for (p, left) in change.cells {
             let c = column(p);
             columns.insert(c);
-            let cells = &mut self.columns.entry(c).or_default().cells;
-            cells.insert(p, (id, left));
+            let column = self.columns.entry(c).or_default();
+            column.cells.insert(p, (id, left));
+            // The cell is as it is after that.
+            column.taken.retain(|t| t.1.at != p);
+        }
+        for taken in change.taken {
+            let c = column(taken.at);
+            let left = self.columns.entry(c).or_default();
+            if left.cells.get(&taken.at).is_some_and(|cell| cell.0 == id) {
+                continue;
+            }
+            columns.insert(c);
+            // No column on disk has the one without the other: they count as one.
+            let written = self.names.get(&c).copied().unwrap_or(0);
+            let same = |(last, t): &&mut (i64, Taken<R>)| {
+                *last > written && t.at == taken.at && t.item == taken.item
+            };
+            match left.taken.iter_mut().find(same) {
+                Some((last, t)) => {
+                    t.count = t.count.saturating_add(taken.count);
+                    *last = id;
+                }
+                None => left.taken.push((id, taken)),
+            }
         }
         for (c, rest) in change.rests {
             columns.insert(c);
@@ -155,6 +204,7 @@ impl<T, R> Log<T, R> {
         for p in cells {
             if let Some(left) = self.columns.get_mut(&column(p)) {
                 left.cells.remove(&p);
+                left.taken.retain(|t| t.1.at != p);
             }
         }
     }
@@ -320,94 +370,6 @@ impl Times {
     }
 }
 
-/// A store beside a [`Payer`], its cells and what it holds.
-pub type Store<H> = (BTreeSet<Pos>, H);
-
-#[derive(Debug)]
-struct Known<H> {
-    store: Store<H>,
-    /// Its columns still to be written since something else changed it.
-    unwritten: BTreeSet<Column>,
-    /// Whether what was taken from it is in no change yet.
-    paid: bool,
-}
-
-/// What a machine that pays from the stores beside it and sets blocks down elsewhere did, as one
-/// change. What something else put into a store or took from it is also in a file of its own, which
-/// would not go with the change. So the machine says nothing of what it took from such a store, nor
-/// of what it did since, until the store's columns were written: all of it is in the log or nothing.
-#[derive(Debug)]
-pub struct Payer<H> {
-    /// The stores after it last took something.
-    stores: Vec<Known<H>>,
-    /// Where it set blocks down since its last change, in columns not written since.
-    placed: BTreeSet<Pos>,
-}
-
-impl<H> Default for Payer<H> {
-    fn default() -> Self {
-        Payer {
-            stores: Vec::new(),
-            placed: BTreeSet::new(),
-        }
-    }
-}
-
-impl<H: PartialEq> Payer<H> {
-    /// `store` is on disk as it is, as its columns were just read.
-    pub fn read(&mut self, store: Store<H>) {
-        let was = self.stores.iter().position(|k| k.store.0 == store.0);
-        let paid = was.is_some_and(|i| self.stores.swap_remove(i).paid);
-        self.stores.push(Known {
-            store,
-            unwritten: BTreeSet::new(),
-            paid,
-        });
-    }
-
-    /// It took something: every store `before` and, in the same order, `after`.
-    pub fn took(&mut self, before: Vec<Store<H>>, after: Vec<Store<H>>) {
-        let known = std::mem::take(&mut self.stores);
-        for (before, after) in before.into_iter().zip(after) {
-            let was = known.iter().find(|k| k.store.0 == before.0);
-            let unwritten = match was {
-                Some(k) if k.store == before => k.unwritten.clone(),
-                _ => before.0.iter().map(|p| column(*p)).collect(),
-            };
-            let paid = before != after || was.is_some_and(|k| k.paid);
-            self.stores.push(Known {
-                store: after,
-                unwritten,
-                paid,
-            });
-        }
-    }
-
-    /// It took something or set blocks down at `placed`: the cells of the change besides its own,
-    /// if it says.
-    pub fn did(&mut self, placed: impl IntoIterator<Item = Pos>) -> Option<BTreeSet<Pos>> {
-        self.placed.extend(placed);
-        let mut paid = self.stores.iter_mut().filter(|k| k.paid);
-        if paid.any(|k| !k.unwritten.is_empty()) {
-            return None;
-        }
-        let mut cells = std::mem::take(&mut self.placed);
-        for k in self.stores.iter_mut().filter(|k| k.paid) {
-            k.paid = false;
-            cells.extend(&k.store.0);
-        }
-        Some(cells)
-    }
-
-    /// Column `written` is written as it is now.
-    pub fn written(&mut self, written: Column) {
-        for k in &mut self.stores {
-            k.unwritten.remove(&written);
-        }
-        self.placed.retain(|p| column(*p) != written);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,9 +379,10 @@ mod tests {
     const IN_A: Pos = [1, 64, 1];
     const IN_B: Pos = [17, 64, 1];
 
-    fn change(cells: &[(Pos, &'static str)]) -> Change<&'static str, ()> {
+    fn change(cells: &[(Pos, &'static str)]) -> Change<&'static str, &'static str> {
         Change {
             cells: cells.to_vec(),
+            taken: Vec::new(),
             rests: Vec::new(),
             names: BTreeSet::new(),
             of_cart: false,
@@ -427,7 +390,7 @@ mod tests {
     }
 
     /// The log as the next game reads it.
-    fn reopened(log: &Log<&'static str, ()>) -> Log<&'static str, ()> {
+    fn reopened(log: &Log<&'static str, &'static str>) -> Log<&'static str, &'static str> {
         let mut next = Log::default();
         for (c, left) in log.columns() {
             next.read(c, left.clone());
@@ -437,9 +400,9 @@ mod tests {
 
     /// What the columns get, each of `on_disk` with its last change there; whether any was left out.
     fn opened(
-        log: &Log<&'static str, ()>,
+        log: &Log<&'static str, &'static str>,
         on_disk: &[(Column, i64)],
-    ) -> (BTreeMap<Column, Left<&'static str, ()>>, bool) {
+    ) -> (BTreeMap<Column, Left<&'static str, &'static str>>, bool) {
         reopened(log).compare(&on_disk.iter().copied().collect())
     }
 
@@ -554,43 +517,74 @@ mod tests {
         assert_eq!(log.write(A), write(6, true));
     }
 
+    fn paid(
+        at: Pos,
+        item: &'static str,
+        count: i64,
+        placed: Pos,
+    ) -> Change<&'static str, &'static str> {
+        let taken = vec![Taken { at, item, count }];
+        let cells = change(&[(placed, "x")]);
+        Change { taken, ..cells }
+    }
+
+    fn owed(left: &Left<&'static str, &'static str>) -> Vec<(&'static str, i64)> {
+        left.taken.iter().map(|t| (t.1.item, t.1.count)).collect()
+    }
+
+    /// A machine at B pays from a store in A, which the game writes between its shots.
     #[test]
-    fn a_payer_tells_all_it_did_or_nothing() {
-        let (chest, far) = ([2, 64, 1], [-1, 64, 1]);
-        let stores = |a: i32, b: i32| {
-            let store = |p: Pos, n: i32| (BTreeSet::from([p]), n);
-            vec![store(chest, a), store(far, b)]
-        };
-        let mut payer = Payer::default();
-        // Nothing tells what came into the chest before.
-        payer.took(stores(9, 5), stores(8, 5));
-        assert_eq!(payer.did([IN_B]), None);
-        payer.written(B);
-        assert_eq!(payer.did([[17, 65, 0]]), None);
-        payer.written(A);
-        payer.took(stores(8, 5), stores(7, 5));
-        let all = BTreeSet::from([chest, [17, 65, 0], IN_B]);
-        assert_eq!(payer.did([IN_B]), Some(all));
-        assert_eq!(payer.did([IN_B]), Some(BTreeSet::from([IN_B])));
-        // Something else took from it.
-        payer.took(stores(6, 5), stores(5, 5));
-        assert_eq!(payer.did([IN_B]), None);
-        payer.took(stores(5, 5), stores(4, 5));
-        assert_eq!(payer.did([]), None, "until its column is written");
-        payer.written(A);
-        assert_eq!(payer.did([]), Some(BTreeSet::from([chest, IN_B])));
-        // From the other for the first time.
-        payer.took(stores(4, 5), stores(4, 4));
-        assert_eq!(payer.did([]), None);
-        payer.written([-1, 0]);
-        assert_eq!(payer.did([]), Some(BTreeSet::from([far])));
-        // As its column was read, nothing else can have changed it.
-        let mut payer = Payer::default();
-        payer.read(stores(9, 5).remove(0));
-        payer.took(stores(9, 5), stores(8, 5));
-        assert_eq!(payer.did([IN_B]), Some(BTreeSet::from([chest, IN_B])));
-        payer.took(stores(8, 5), stores(8, 4));
-        assert_eq!(payer.did([]), None);
+    fn a_store_on_disk_owes_only_what_was_taken_since() {
+        let mut log = Log::default();
+        log.changed(5, paid(IN_A, "plank", 1, IN_B));
+        log.changed(6, paid(IN_A, "cog", 2, IN_B));
+        log.changed(7, paid(IN_A, "plank", 3, IN_B));
+        assert_eq!(log.write(A), write(7, true), "it names what it paid");
+        log.filed();
+        log.changed(8, paid(IN_A, "plank", 1, IN_B));
+        log.changed(9, paid(IN_A, "plank", -4, IN_B));
+        assert_eq!(log.columns().next().unwrap().1.taken.len(), 3);
+        for (on_disk, owes) in [
+            (0, vec![("plank", 4), ("cog", 2), ("plank", -3)]),
+            (7, vec![("plank", -3)]),
+        ] {
+            let (torn, _) = opened(&log, &[(A, on_disk), (B, 9)]);
+            assert_eq!(owed(&torn[&A]), owes, "{on_disk}");
+            assert_eq!(torn[&A].last(), 9);
+        }
+        // Neither has the change, or both.
+        assert!(opened(&log, &[(A, 7), (B, 7)]).0.is_empty());
+        assert!(opened(&log, &[(A, 9), (B, 9)]).0.is_empty());
+        // The store is ahead: the blocks it paid for come.
+        let (torn, _) = opened(&log, &[(A, 9), (B, 0)]);
+        assert_eq!(torn.keys().collect::<Vec<_>>(), [&B]);
+        log.write(A);
+        log.saved(true);
+        assert!(log.columns().all(|(c, _)| c == B), "on disk with all of it");
+    }
+
+    #[test]
+    fn two_machines_at_one_store_owe_both() {
+        let mut log = Log::default();
+        log.changed(5, paid(IN_A, "plank", 1, IN_B));
+        log.changed(6, paid(IN_A, "plank", 1, [33, 64, 1]));
+        let (torn, _) = opened(&log, &[(A, 0), (B, 5), ([2, 0], 6)]);
+        assert_eq!(owed(&torn[&A]), [("plank", 2)]);
+    }
+
+    #[test]
+    fn a_store_a_change_left_whole_owes_only_what_came_after() {
+        let mut log = Log::default();
+        log.changed(5, paid(IN_A, "plank", 7, IN_B));
+        let mut lands = change(&[(IN_A, "chest"), (IN_B, "air")]);
+        lands.taken = paid(IN_A, "plank", 1, IN_B).taken;
+        log.changed(6, lands);
+        let owes = |log: &Log<_, _>| owed(&opened(log, &[(A, 0), (B, 6)]).0[&A]);
+        assert_eq!(owes(&log), []);
+        log.changed(7, paid(IN_A, "plank", 2, IN_B));
+        assert_eq!(owes(&log), [("plank", 2)]);
+        log.forget([IN_A]);
+        assert!(log.columns().next().unwrap().1.taken.is_empty());
     }
 
     #[test]

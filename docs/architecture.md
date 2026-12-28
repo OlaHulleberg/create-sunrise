@@ -167,12 +167,13 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
    doesn't move its blocks again.
-   A schematicannon pays from stores that can be in other columns than what it places. The cannon, its stores and what it
-   placed go in that log as one change (`Payer` in `engine/src/structure_log.rs`). A store something else changed, a player
-   or a hopper, first has to be on disk as it is, as the log would otherwise bring back or take what the cannon never
-   touched. A store whose columns came in the last second is on disk as it is. Until a store is, the cannon's changes are only
-   gathered, and a crash finds what the game wrote. Item frames and other entities a schematic has are in the entities'
-   files, so they aren't covered.
+   A schematicannon pays from stores that can be in other columns than what it places. The cannon, what it placed and how
+   many of each item it took from which block go in that log as one change (`Taken` in `engine/src/structure_log.rs`). Not
+   what the store holds: a player, a hopper or a second cannon change that too, and what they did may not be on disk. As the
+   world opens, a store on disk from before a shot gives up what the shot took (`schematics::collect`). What isn't there any
+   more came into it after the game wrote it, so it is still in the hopper or with the player it came from, and nobody is
+   charged for it. What a portable storage interface gave isn't covered. Item frames and other entities a schematic has are in
+   the entities' files, so they aren't covered.
    A deployer that prints on a structure pays from its storage: the structure's column and the printed cells go in the log as
    one change.
    Kinetic parts keep their speed in their own columns. Two columns that load from different moments can disagree about a

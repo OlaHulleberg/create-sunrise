@@ -169,7 +169,6 @@ pub fn written(dim: usize, chunk: [i32; 2], saved: &mut crate::platform::ChunkDi
     let kept = super::contraptions::kept::written(dim, chunk);
     let log = super::contraptions::log::written(dim, chunk);
     let gantries = super::contraptions::bearings::gantries_written(dim, chunk);
-    super::schematics::written(dim, chunk);
     if kept.is_none() && log.is_none() && gantries.is_none() {
         return;
     }
