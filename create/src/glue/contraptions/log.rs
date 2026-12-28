@@ -17,7 +17,7 @@ use crate::platform::{BlockState, BlockUpdateFlags, Compound, Holder, ServerHost
 use create_engine::glue::Glue;
 use create_engine::kept::column;
 use create_engine::parts::assembles_by_speed;
-use create_engine::structure_log::{Change, Left, Log, Times};
+use create_engine::structure_log::{Change, Left, Log, Taken, Times};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -52,6 +52,10 @@ const TURNED: &str = "turned";
 const NAMES: &str = "names";
 const SHARED: &str = "shared";
 const CARTS: &str = "carts";
+const TAKEN: &str = "taken";
+const ID: &str = "id";
+const ITEM: &str = "item";
+const COUNT: &str = "count";
 
 /// A block as a change left it: its state and its block entity's data.
 #[derive(Clone)]
@@ -64,6 +68,8 @@ struct Block {
 #[derive(Default)]
 struct Touched {
     cells: BTreeSet<[i32; 3]>,
+    /// The items a machine took from stores there, each as one of it is saved.
+    taken: Vec<Taken<Compound>>,
     columns: BTreeSet<Column>,
     names: BTreeSet<i64>,
     of_cart: bool,
@@ -74,6 +80,8 @@ thread_local! {
     static TOUCHED: RefCell<HashMap<usize, Touched>> = RefCell::new(HashMap::new());
     /// Cells brought up to the log, whose notices are still to come, with their new states.
     static PUT_RIGHT: RefCell<HashMap<(usize, [i32; 3]), BlockState>> = RefCell::new(HashMap::new());
+    /// What stores brought up to the log still hold of what was taken from them, by level.
+    static OWED: RefCell<HashMap<usize, Vec<Taken<Compound>>>> = RefCell::new(HashMap::new());
     static STATE_TEXTS: RefCell<HashMap<u32, Rc<str>>> = RefCell::new(HashMap::new());
     /// The world's folder: a column is written where the world can't be asked for it.
     static FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -103,6 +111,7 @@ pub(crate) fn forget() {
     cart_log::forget();
     TOUCHED.with_borrow_mut(HashMap::clear);
     PUT_RIGHT.with_borrow_mut(HashMap::clear);
+    OWED.with_borrow_mut(HashMap::clear);
     STATE_TEXTS.with_borrow_mut(HashMap::clear);
     FOLDER.take();
     FILED.set(false);
@@ -119,6 +128,11 @@ fn touched<R>(dim: usize, f: impl FnOnce(&mut Touched) -> R) -> R {
 /// are where its anchor is.
 pub(crate) fn touch(dim: usize, cells: impl IntoIterator<Item = [i32; 3]>) {
     touched(dim, |t| t.cells.extend(cells));
+}
+
+/// A machine took `taken` from stores of level `dim`, in the change its cells are in.
+pub(crate) fn touch_taken(dim: usize, taken: impl IntoIterator<Item = Taken<Compound>>) {
+    touched(dim, |t| t.taken.extend(taken));
 }
 
 /// Super glue of level `dim` went with a structure or came back with one.
@@ -150,6 +164,16 @@ pub(crate) fn has(dim: usize, pos: [i32; 3]) -> bool {
     with_log(dim, |l| {
         l.columns()
             .any(|(c, left)| c == column(pos) && left.cells.contains_key(&pos))
+    })
+}
+
+/// What the log says was taken from the store at `pos`.
+#[cfg(test)]
+pub(crate) fn taken_from(dim: usize, pos: [i32; 3]) -> Vec<Taken<Compound>> {
+    with_log(dim, |l| {
+        let all = l.columns().flat_map(|(_, left)| &left.taken);
+        let here = all.filter(|t| t.1.at == pos);
+        here.map(|t| t.1.clone()).collect()
     })
 }
 
@@ -252,8 +276,11 @@ fn published(lv: &mut ServerLevel<'_>) -> Option<i64> {
             rests.push((c, rest(&persist::read(lv, c))));
         }
     }
+    let mut taken = t.taken;
+    taken.retain(|t| lv.is_loaded(t.at));
     let change = Change {
         cells,
+        taken,
         rests,
         names: t.names,
         of_cart: t.of_cart,
@@ -395,6 +422,17 @@ fn column_nbt(at: Column, left: &Left<Block, Compound>) -> Compound {
         (IDS.into(), Tag::LongArray(ids)),
         (DATA.into(), Tag::List(data)),
     ]);
+    if !left.taken.is_empty() {
+        let taken = left.taken.iter().map(|(id, t)| {
+            Tag::Compound(Compound::from([
+                (ID.into(), Tag::Long(*id)),
+                (AT.into(), Tag::IntArray(t.at.to_vec())),
+                (ITEM.into(), Tag::Compound(t.item.clone())),
+                (COUNT.into(), Tag::Long(t.count)),
+            ]))
+        });
+        c.insert(TAKEN.into(), Tag::List(taken.collect()));
+    }
     if let Some((id, rest)) = &left.rest {
         c.insert(REST_ID.into(), Tag::Long(*id));
         c.insert(REST_DATA.into(), Tag::Compound(rest.clone()));
@@ -408,6 +446,20 @@ fn column_nbt(at: Column, left: &Left<Block, Compound>) -> Compound {
         c.insert(SHARED.into(), Tag::LongArray(shared.collect()));
     }
     c
+}
+
+fn taken_from_nbt(t: &Tag) -> Option<(i64, Taken<Compound>)> {
+    let Tag::Compound(t) = t else { return None };
+    let (Tag::Long(id), Tag::IntArray(at), Tag::Compound(item), Tag::Long(count)) = (
+        t.get(&ID.into())?,
+        t.get(&AT.into())?,
+        t.get(&ITEM.into())?,
+        t.get(&COUNT.into())?,
+    ) else {
+        return None;
+    };
+    let (at, item, count) = (at.as_slice().try_into().ok()?, item.clone(), *count);
+    Some((*id, Taken { at, item, count }))
 }
 
 fn column_from_nbt(c: &Compound) -> Option<(Column, Left<Block, Compound>)> {
@@ -447,6 +499,9 @@ fn column_from_nbt(c: &Compound) -> Option<(Column, Left<Block, Compound>)> {
             data: data.get(&i).map(|d| (*d).clone()),
         };
         left.cells.insert([x, y, z], (*id, block));
+    }
+    if let Some(Tag::List(taken)) = c.get(&TAKEN.into()) {
+        left.taken = taken.iter().filter_map(taken_from_nbt).collect();
     }
     if let (Some(Tag::Long(id)), Some(Tag::Compound(rest))) =
         (c.get(&REST_ID.into()), c.get(&REST_DATA.into()))
@@ -681,6 +736,21 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
         crate::glue::column_came(lv, c);
     }
     crate::glue::trains::changes::put_back(dim);
+    let owed = torn.into_values().flat_map(|left| left.taken);
+    let owed: Vec<_> = owed.map(|t| t.1).collect();
+    // Now, as the game may unload a column within the tick, and it names the change already.
+    let (late, now): (Vec<_>, _) =
+        (owed.into_iter()).partition(|t| crate::glue::schematics::unready(lv, t.at));
+    crate::glue::schematics::collect(lv, &now);
+    if !late.is_empty() {
+        OWED.with_borrow_mut(|o| o.entry(dim).or_default().extend(late));
+    }
+}
+
+/// What is still to go from the stores of level `dim`, once: those a mod answers for, which may do
+/// so only after their first tick.
+pub(crate) fn owed(dim: usize) -> Vec<Taken<Compound>> {
+    OWED.with_borrow_mut(|o| o.remove(&dim)).unwrap_or_default()
 }
 
 /// Whether a structure moves on the anchor that has `data`.

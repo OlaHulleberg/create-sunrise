@@ -997,6 +997,7 @@ mod tests {
     use super::*;
     use crate::glue::contraptions::actors as a;
     use crate::glue::trains::test_server::TestServer;
+    use crate::glue::trains::test_server::isolated_assembly;
     use crate::platform::HostTransaction as _;
     use crate::platform::testing::FakeHost;
 
@@ -1015,148 +1016,167 @@ mod tests {
         FluidInterfaceOptions::new()
     }
 
-    static REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn registration_validates_ids_roles_and_replaces() {
-        let _guard = REGISTRY_LOCK.lock().unwrap();
-        reset();
-        for bad in ["tank", ":tank", "Mod:tank", "a b:tank"] {
-            assert_eq!(
-                register_mounted_fluid(bad, tank_options()),
-                Err(RegisterError::InvalidId {
-                    block: bad.to_owned()
-                })
-            );
-        }
-        for reserved in ["create:shaft", "minecraft:stone"] {
-            assert_eq!(
-                register_mounted_fluid(reserved, tank_options()),
-                Err(RegisterError::ReservedNamespace {
-                    block: reserved.to_owned()
-                })
-            );
-        }
-        for bad_kind in ["fuel", ":fuel", "Mod:fuel", "a b:fuel"] {
-            assert_eq!(
-                register_mounted_fluid(TANK, MountedFluidOptions::new().with_kind(bad_kind)),
-                Err(RegisterError::InvalidKind {
-                    kind: bad_kind.to_owned()
-                })
-            );
-        }
-        for reserved_kind in ["create:fuel", "minecraft:fuel"] {
-            assert_eq!(
-                register_mounted_fluid(TANK, MountedFluidOptions::new().with_kind(reserved_kind)),
-                Err(RegisterError::ReservedKind {
-                    kind: reserved_kind.to_owned()
-                })
-            );
-            assert_eq!(
-                register_fluid_interface(
-                    "example:docking_port",
-                    FluidInterfaceOptions::new().with_kind(reserved_kind),
-                ),
-                Err(RegisterError::ReservedKind {
-                    kind: reserved_kind.to_owned()
-                })
-            );
-        }
-        assert_eq!(register_mounted_fluid(TANK, tank_options()), Ok(()));
-        assert!(is_mounted_fluid_name(TANK));
-        assert!(!is_fluid_interface_name(TANK));
-        // Registering again replaces the filter and kind and keeps the tank.
-        assert_eq!(
-            register_mounted_fluid(
-                TANK,
-                MountedFluidOptions::new()
-                    .with_filter(any)
-                    .with_kind("example:fuel")
-            ),
-            Ok(())
+        // Other tests begin registrations, which clear this registry.
+        isolated_assembly(
+            "glue::contraptions::mounted_fluids::tests::registration_validates_ids_roles_and_replaces",
+            || {
+                reset();
+                for bad in ["tank", ":tank", "Mod:tank", "a b:tank"] {
+                    assert_eq!(
+                        register_mounted_fluid(bad, tank_options()),
+                        Err(RegisterError::InvalidId {
+                            block: bad.to_owned()
+                        })
+                    );
+                }
+                for reserved in ["create:shaft", "minecraft:stone"] {
+                    assert_eq!(
+                        register_mounted_fluid(reserved, tank_options()),
+                        Err(RegisterError::ReservedNamespace {
+                            block: reserved.to_owned()
+                        })
+                    );
+                }
+                for bad_kind in ["fuel", ":fuel", "Mod:fuel", "a b:fuel"] {
+                    assert_eq!(
+                        register_mounted_fluid(
+                            TANK,
+                            MountedFluidOptions::new().with_kind(bad_kind)
+                        ),
+                        Err(RegisterError::InvalidKind {
+                            kind: bad_kind.to_owned()
+                        })
+                    );
+                }
+                for reserved_kind in ["create:fuel", "minecraft:fuel"] {
+                    assert_eq!(
+                        register_mounted_fluid(
+                            TANK,
+                            MountedFluidOptions::new().with_kind(reserved_kind)
+                        ),
+                        Err(RegisterError::ReservedKind {
+                            kind: reserved_kind.to_owned()
+                        })
+                    );
+                    assert_eq!(
+                        register_fluid_interface(
+                            "example:docking_port",
+                            FluidInterfaceOptions::new().with_kind(reserved_kind),
+                        ),
+                        Err(RegisterError::ReservedKind {
+                            kind: reserved_kind.to_owned()
+                        })
+                    );
+                }
+                assert_eq!(register_mounted_fluid(TANK, tank_options()), Ok(()));
+                assert!(is_mounted_fluid_name(TANK));
+                assert!(!is_fluid_interface_name(TANK));
+                // Registering again replaces the filter and kind and keeps the tank.
+                assert_eq!(
+                    register_mounted_fluid(
+                        TANK,
+                        MountedFluidOptions::new()
+                            .with_filter(any)
+                            .with_kind("example:fuel")
+                    ),
+                    Ok(())
+                );
+                assert_eq!(
+                    storage_kind(TANK),
+                    Some((
+                        Some("example:fuel".to_owned()),
+                        storage_kind(TANK).unwrap().1
+                    ))
+                );
+                assert_eq!(
+                    register_fluid_interface(TANK, interface_options()),
+                    Err(RegisterError::ConflictingRole {
+                        block: TANK.to_owned()
+                    })
+                );
+                assert_eq!(
+                    register_fluid_interface("example:stone", interface_options()),
+                    Err(RegisterError::NotPortableFluidInterface {
+                        block: "example:stone".to_owned()
+                    })
+                );
+                reset();
+                assert!(!is_mounted_fluid_name(TANK));
+            },
         );
-        assert_eq!(
-            storage_kind(TANK),
-            Some((
-                Some("example:fuel".to_owned()),
-                storage_kind(TANK).unwrap().1
-            ))
-        );
-        assert_eq!(
-            register_fluid_interface(TANK, interface_options()),
-            Err(RegisterError::ConflictingRole {
-                block: TANK.to_owned()
-            })
-        );
-        assert_eq!(
-            register_fluid_interface("example:stone", interface_options()),
-            Err(RegisterError::NotPortableFluidInterface {
-                block: "example:stone".to_owned()
-            })
-        );
-        reset();
-        assert!(!is_mounted_fluid_name(TANK));
     }
 
     #[test]
     fn a_panicking_filter_is_dropped_and_accepts_no_fluid() {
-        fn boom(_: &dyn Host, _: &FluidStack) -> bool {
-            panic!("filter boom");
-        }
-        let _guard = REGISTRY_LOCK.lock().unwrap();
-        reset();
-        register_mounted_fluid(TANK, MountedFluidOptions::new().with_filter(boom)).unwrap();
-        let mut fake = FakeHost::new();
-        fake.registries
-            .resolve_fluids(["minecraft:empty", "minecraft:water", "minecraft:lava"])
-            .unwrap();
-        // A dropped registration still rides its tanks, but accepts nothing.
-        assert!(is_mounted_fluid_name(TANK));
-        assert!(!accepts_fluid(&fake, TANK, Fluid::Lava));
-        assert!(Role::FluidFilter.dropped(TANK));
-        // Registering again gives it a filter that answers again.
-        register_mounted_fluid(TANK, MountedFluidOptions::new().with_filter(any)).unwrap();
-        assert!(!Role::FluidFilter.dropped(TANK));
-        assert!(accepts_fluid(&fake, TANK, Fluid::Lava));
-        // Storage without a filter takes plain fluids and refuses component-carrying ones.
-        reset();
-        register_mounted_fluid(TANK, MountedFluidOptions::new()).unwrap();
-        assert!(accepts_fluid(&fake, TANK, Fluid::Water));
-        assert!(accepts_fluid(&fake, TANK, Fluid::Lava));
-        let potion = Fluid::Potion(create_engine::tank::Potion::new(
-            create_engine::potion::Contents::of("minecraft:swiftness"),
-            create_engine::tank::Bottle::Regular,
-        ));
-        assert!(!accepts_fluid(&fake, TANK, potion));
-        reset();
+        // Other tests begin registrations, which clear this registry.
+        isolated_assembly(
+            "glue::contraptions::mounted_fluids::tests::a_panicking_filter_is_dropped_and_accepts_no_fluid",
+            || {
+                fn boom(_: &dyn Host, _: &FluidStack) -> bool {
+                    panic!("filter boom");
+                }
+                reset();
+                register_mounted_fluid(TANK, MountedFluidOptions::new().with_filter(boom)).unwrap();
+                let mut fake = FakeHost::new();
+                fake.registries
+                    .resolve_fluids(["minecraft:empty", "minecraft:water", "minecraft:lava"])
+                    .unwrap();
+                // A dropped registration still rides its tanks, but accepts nothing.
+                assert!(is_mounted_fluid_name(TANK));
+                assert!(!accepts_fluid(&fake, TANK, Fluid::Lava));
+                assert!(Role::FluidFilter.dropped(TANK));
+                // Registering again gives it a filter that answers again.
+                register_mounted_fluid(TANK, MountedFluidOptions::new().with_filter(any)).unwrap();
+                assert!(!Role::FluidFilter.dropped(TANK));
+                assert!(accepts_fluid(&fake, TANK, Fluid::Lava));
+                // Storage without a filter takes plain fluids and refuses component-carrying ones.
+                reset();
+                register_mounted_fluid(TANK, MountedFluidOptions::new()).unwrap();
+                assert!(accepts_fluid(&fake, TANK, Fluid::Water));
+                assert!(accepts_fluid(&fake, TANK, Fluid::Lava));
+                let potion = Fluid::Potion(create_engine::tank::Potion::new(
+                    create_engine::potion::Contents::of("minecraft:swiftness"),
+                    create_engine::tank::Bottle::Regular,
+                ));
+                assert!(!accepts_fluid(&fake, TANK, potion));
+                reset();
+            },
+        );
     }
 
     #[test]
     fn interface_identities_are_nonzero_and_distinct() {
-        let _guard = REGISTRY_LOCK.lock().unwrap();
-        reset();
-        {
-            let mut r = REGISTRY.write().unwrap();
-            r.interfaces.insert(
-                INTERFACE.to_owned(),
-                InterfaceReg {
-                    identity: 7,
-                    kind: Some("example:fuel".to_owned()),
-                    kind_id: 9,
-                },
-            );
-        }
-        assert_eq!(interface_identity_name(INTERFACE), 7);
-        assert_eq!(interface_kind_name(INTERFACE), 9);
-        assert_eq!(
-            interface_identity_name("create:portable_fluid_interface"),
-            0
+        // Other tests begin registrations, which clear this registry.
+        isolated_assembly(
+            "glue::contraptions::mounted_fluids::tests::interface_identities_are_nonzero_and_distinct",
+            || {
+                reset();
+                {
+                    let mut r = REGISTRY.write().unwrap();
+                    r.interfaces.insert(
+                        INTERFACE.to_owned(),
+                        InterfaceReg {
+                            identity: 7,
+                            kind: Some("example:fuel".to_owned()),
+                            kind_id: 9,
+                        },
+                    );
+                }
+                assert_eq!(interface_identity_name(INTERFACE), 7);
+                assert_eq!(interface_kind_name(INTERFACE), 9);
+                assert_eq!(
+                    interface_identity_name("create:portable_fluid_interface"),
+                    0
+                );
+                assert_eq!(
+                    interface_kind_name("create:portable_fluid_interface"),
+                    DEFAULT_KIND
+                );
+                reset();
+            },
         );
-        assert_eq!(
-            interface_kind_name("create:portable_fluid_interface"),
-            DEFAULT_KIND
-        );
-        reset();
     }
 
     #[test]

@@ -114,14 +114,16 @@ pub(super) fn forget() {
 #[cfg(test)]
 pub(in crate::glue) mod tests {
     use super::*;
-    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::trains::test_server::{LevelView, TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
     use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
     use crate::platform::calls::BlockEntityOnLoadCall;
     use crate::platform::{
-        BlockEntityAccess, BlockEntityItemError, BlockEntityScope, BlockEntitySideScope,
+        BlockEntityAccess, BlockEntityItemError, BlockEntityLevelReadAccess,
+        BlockEntityLevelReadScope, BlockEntityReadView, BlockEntityScope, BlockEntitySideScope,
         BlockEntityView, BlockState, DetachedBlockEntityData, ItemStack, JavaString, LevelHost,
-        ResidentBlockEntity, Tag, dispatch_block_entity_on_load, dispatch_block_entity_update_tag,
+        ResidentBlockEntity, Tag, dispatch_block_entity_load_additional,
+        dispatch_block_entity_on_load, dispatch_block_entity_update_tag,
     };
     use create_engine::world::{CreateWorld, StateTable};
 
@@ -181,6 +183,31 @@ pub(in crate::glue) mod tests {
         let mut coming = Coming(server, state, pos);
         let subject = BlockEntitySideScope::Server(BlockEntityScope::new(&mut coming));
         dispatch_block_entity_on_load(BlockEntityOnLoadCall { id, subject });
+    }
+
+    /// The game loads `data` into the block entity of type `id` at `pos`.
+    pub(in crate::glue) fn load(
+        server: &TestServer,
+        pos: [i32; 3],
+        id: BlockEntityTypeKey,
+        data: &Compound,
+    ) {
+        let loading = Loading(server.level_view(), server.blocks[&pos], pos, data);
+        dispatch_block_entity_load_additional(id, BlockEntityLevelReadScope::new(&loading), data);
+    }
+
+    struct Loading<'a>(LevelView<'a>, BlockState, [i32; 3], &'a Compound);
+
+    impl BlockEntityLevelReadAccess for Loading<'_> {
+        fn with_view(&self, f: &mut dyn FnMut(BlockEntityReadView<'_>)) {
+            let at = self.0.block_entity(self.2).unwrap();
+            let data = DetachedBlockEntityData::new("", self.3);
+            f(BlockEntityReadView::new(at, self.1, &data));
+        }
+
+        fn host(&self) -> &dyn LevelHost {
+            &self.0
+        }
     }
 
     impl BlockEntityAccess for Coming<'_> {
