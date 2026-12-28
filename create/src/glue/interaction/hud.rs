@@ -443,8 +443,9 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
                 .into_iter()
                 .map(OverlayLine::Runs),
             );
-        } else if let Some(block) = block
-            && let Some(required) = create_engine::gauge::minimum_speed(block, &rules)
+        } else if let Some(required) = host
+            .level(host.dimension())
+            .and_then(|l| super::super::addon_parts::minimum_speed(host, l, pos, block, &rules))
         {
             // `notFastEnough`: turning (`getSpeed`), but slower than its speed level asks.
             let turning = host.level(host.dimension()).map_or(0.0, |l| {
@@ -456,9 +457,8 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
                 }
                 let title = translated(host, "create.tooltip.speedRequirement");
                 lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
-                let name = host
-                    .translate(&format!("block.create.{}", block.name()))
-                    .unwrap_or_else(|| block.name().to_owned());
+                let id = host.block_state_string(state).unwrap_or_default();
+                let name = block_name(host, super::super::states::split(&id).0);
                 lines.extend(
                     cut_hint(
                         text_width,
@@ -1576,6 +1576,77 @@ pub(super) mod tests {
                 assert_eq!(rendered[3], "    Extra Motor Line");
                 assert_eq!(rendered[4], "");
                 assert_eq!(rendered[5], "    create.gui.stressometer.overstressed");
+            },
+        );
+    }
+
+    /// `KineticBlockEntity.addToTooltip` of a part that asks a speed level: the warning while it
+    /// turns slower, with or without goggles, none at rest or once it is fast enough.
+    #[test]
+    fn an_addons_part_too_slow_for_its_speed_level_says_so() {
+        use crate::api::kinetics::SpeedLevel;
+        isolated_assembly(
+            "glue::interaction::hud::tests::an_addons_part_too_slow_for_its_speed_level_says_so",
+            || {
+                const SLICER: &str = "mymod:slicer[needs=medium]";
+                static KIND: std::sync::OnceLock<BlockEntityTypeKey> = std::sync::OnceLock::new();
+                let (mut server, _) =
+                    TestServer::with_extra_states_and_items(&[(SLICER, 0)], &[], |r| {
+                        r.block_key("mymod:slicer");
+                        let kind = r
+                            .block_entity_type("mymod:slicer")
+                            .blocks(&["mymod:slicer"])
+                            .build();
+                        let _ = KIND.set(kind);
+                        register_part(r, "mymod:slicer", &kind, |_| {
+                            let part = KineticPart::shaft(crate::api::kinetics::Axis::Y);
+                            Some(part.with_minimum_speed(SpeedLevel::Medium))
+                        })
+                        .unwrap();
+                    });
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let (pos, state) = ([2, 64, 2], server.state(SLICER));
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: Some(block_target(pos, state)),
+                };
+                for (rpm, warned) in [
+                    (16.0f32, true),
+                    (-29.0, true),
+                    (30.0, false),
+                    (0.0, false),
+                    // Then the server says 16 is medium.
+                    (-16.0, false),
+                    (15.0, true),
+                ] {
+                    if rpm == -16.0 {
+                        config::set_rules(create_engine::config::Server {
+                            medium_speed: 16.0,
+                            ..Default::default()
+                        });
+                    }
+                    let speeds = Tag::List(vec![Tag::Float(rpm.to_bits()); 2]);
+                    let data = Compound::from([
+                        (crate::glue::kinetics::SPEEDS.into(), speeds),
+                        (
+                            crate::glue::kinetics::THEORY.into(),
+                            Tag::Float(rpm.to_bits()),
+                        ),
+                    ]);
+                    client
+                        .server
+                        .with_entity(pos, SLICER, *KIND.get().unwrap(), data);
+                    let shown = collect_overlay(&client, &|s| s.len() as f32);
+                    let lines = shown.map(|(_, lines, _)| text_strings(&lines));
+                    assert_eq!(lines.is_some(), warned, "{rpm}: {lines:?}");
+                    if let Some(lines) = lines {
+                        assert_eq!(lines[0], "    create.tooltip.speedRequirement");
+                    }
+                }
             },
         );
     }

@@ -416,6 +416,15 @@ pub(crate) fn client_part(
     level: LevelRef,
     pos: [i32; 3],
 ) -> Option<create_engine::kinetics::Part> {
+    described(host, level, pos).map(engine_part)
+}
+
+/// The part the registered block at `pos` of `level` says it is, on either side.
+pub(crate) fn described(
+    host: &dyn crate::platform::Host,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<KineticPart> {
     if !ANY.load(Ordering::Relaxed) {
         return None;
     }
@@ -424,7 +433,24 @@ pub(crate) fn client_part(
         .block_entity(level, pos)
         .and_then(|e| e.data(host))
         .unwrap_or_default();
-    client_part_of(host, state, &data)
+    part_of(host, state, &data)
+}
+
+/// The speed the kinetic block at `pos` needs to work (`IRotate.getMinimumRequiredSpeedLevel`),
+/// None for one that needs none: Create's `block`, or without one a registered part.
+pub(crate) fn minimum_speed(
+    host: &dyn crate::platform::Host,
+    level: LevelRef,
+    pos: [i32; 3],
+    block: Option<create_engine::Block>,
+    rules: &create_engine::config::Server,
+) -> Option<f32> {
+    if let Some(block) = block {
+        return create_engine::gauge::minimum_speed(block, rules);
+    }
+    let needs =
+        crate::api::kinetics::engine_speed_level(described(host, level, pos)?.minimum_speed);
+    (needs != create_engine::gauge::SpeedLevel::None).then(|| needs.speed_value(rules))
 }
 
 /// The part of `state`, if its block is registered, with the block entity `data` a client has.
@@ -433,12 +459,20 @@ pub(crate) fn client_part_of(
     state: BlockState,
     data: &Compound,
 ) -> Option<create_engine::kinetics::Part> {
+    part_of(host, state, data).map(engine_part)
+}
+
+fn part_of(
+    host: &dyn crate::platform::Host,
+    state: BlockState,
+    data: &Compound,
+) -> Option<KineticPart> {
     if !ANY.load(Ordering::Relaxed) {
         return None;
     }
     let text = host.block_state_string(state)?;
     let f = part_fn(super::states::split(&text).0)?;
-    ask(f, state, &text, data).map(engine_part)
+    ask(f, state, &text, data)
 }
 
 /// Block entity `entity` came into its level: a registered block's part turns as it was saved.
@@ -949,6 +983,76 @@ mod tests {
             reloaded.dims[0].kinetics.solve(&mut Vec::new());
         }
         assert_eq!(reloaded.dims[0].kinetics.speed(load_pos), Some(0.0));
+    }
+
+    /// `KineticBlockEntity.isSpeedRequirementFulfilled`: turning at least as fast as its speed level
+    /// asks, by the world's settings.
+    #[test]
+    fn a_part_is_fast_enough_by_the_worlds_speed_levels() {
+        isolated_assembly(
+            "glue::addon_parts::tests::a_part_is_fast_enough_by_the_worlds_speed_levels",
+            || {
+                use crate::api::kinetics::{SpeedLevel, speed_requirement_fulfilled};
+                let states = [
+                    ("test:part[needs=any]", 0),
+                    ("test:part[needs=slow]", 1),
+                    ("test:part[needs=medium]", 2),
+                    ("test:part[needs=fast]", 3),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key("test:part");
+                    let kind = r
+                        .block_entity_type("test:part")
+                        .blocks(&["test:part"])
+                        .build();
+                    crate::api::kinetics::register_part(r, "test:part", &kind, |q| {
+                        Some(KineticPart::shaft(Axis::X).with_minimum_speed(
+                            match q.property("needs")? {
+                                "slow" => SpeedLevel::Slow,
+                                "medium" => SpeedLevel::Medium,
+                                "fast" => SpeedLevel::Fast,
+                                _ => SpeedLevel::None,
+                            },
+                        ))
+                    })
+                    .unwrap();
+                });
+                let at = |i: usize| [i as i32, 64, 0];
+                for (i, (id, _)) in states.iter().enumerate() {
+                    server.place(at(i), id);
+                }
+                with_test_world(world, || {
+                    let mut answers = |rpm: f32| {
+                        with_world(|w| {
+                            let graph = &mut w.dims[0].kinetics;
+                            let motor = KineticPart::shaft(Axis::X).generating(rpm, 8.0);
+                            graph.set([-1, 64, 0], engine_part(motor));
+                            for i in 0..states.len() {
+                                graph.set(at(i), engine_part(KineticPart::shaft(Axis::X)));
+                            }
+                            graph.solve(&mut Vec::new());
+                        });
+                        let lv = server.level();
+                        crate::glue::world::note_level(lv.level, 0);
+                        let ask = |pos| speed_requirement_fulfilled(&*lv.host, lv.level, pos);
+                        assert_eq!(ask([9, 64, 0]), None);
+                        std::array::from_fn(|i| ask(at(i)).unwrap())
+                    };
+                    assert_eq!(answers(0.0), [true, false, false, false]);
+                    assert_eq!(answers(29.0), [true, true, false, false]);
+                    assert_eq!(answers(-30.0), [true, true, true, false]);
+                    assert_eq!(answers(100.0), [true; 4]);
+                    crate::glue::config::set_rules(create_engine::config::Server {
+                        medium_speed: 16.0,
+                        fast_speed: 128.0,
+                        ..Default::default()
+                    });
+                    assert_eq!(answers(16.0), [true, true, true, false]);
+                    assert_eq!(answers(100.0), [true, true, true, false]);
+                });
+            },
+        );
     }
 
     #[test]
