@@ -697,39 +697,6 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }
 
-/// The blocks of `create:safe_nbt` as Create ships it. Their [`printed_keys`] are all of their
-/// data that Create reads.
-pub(super) fn tagged_by_create(block: Block) -> bool {
-    matches!(
-        block,
-        Block::CreativeMotor
-            | Block::CreativeFluidTank
-            | Block::MechanicalPiston
-            | Block::StickyMechanicalPiston
-            | Block::WindmillBearing
-            | Block::MechanicalBearing
-            | Block::ClockworkBearing
-            | Block::RopePulley
-            | Block::CartAssembler
-            | Block::LinearChassis
-            | Block::SecondaryLinearChassis
-            | Block::RadialChassis
-            | Block::SequencedGearshift
-            | Block::RotationSpeedController
-            | Block::AndesiteFunnel
-            | Block::AndesiteBeltFunnel
-            | Block::BrassFunnel
-            | Block::BrassBeltFunnel
-            | Block::RedstoneLink
-            | Block::AnalogLever
-            | Block::Placard
-            | Block::PulseRepeater
-            | Block::PulseExtender
-            | Block::PulseTimer
-            | Block::Clipboard
-    )
-}
-
 /// Takes the names of fluids the game doesn't have out of `tag`, however deep.
 fn drop_unknown_fluids(tag: &mut Tag, known: &impl Fn(&str) -> bool) {
     match tag {
@@ -762,7 +729,7 @@ pub(super) fn keep_printed(
     data: &mut Compound,
     fluid: impl Fn(&str) -> bool,
 ) {
-    if tagged && !alias && !tagged_by_create(block) {
+    if tagged && !alias && !block.has_safe_nbt() {
         data.retain(|key, _| !kinetics::network_key(&key.to_string_lossy()));
         entity_data::strip_copy(block, data);
         if block == Block::Track {

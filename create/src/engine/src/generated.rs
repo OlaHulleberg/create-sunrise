@@ -2303,6 +2303,35 @@ impl Block {
         Block::YellowValveHandle,
     ];
 
+    /// Create's own blocks in its tag `create:safe_nbt`, sorted.
+    pub const SAFE_NBT: [Block; 25] = [
+        Block::AnalogLever,
+        Block::AndesiteBeltFunnel,
+        Block::AndesiteFunnel,
+        Block::BrassBeltFunnel,
+        Block::BrassFunnel,
+        Block::CartAssembler,
+        Block::Clipboard,
+        Block::ClockworkBearing,
+        Block::CreativeFluidTank,
+        Block::CreativeMotor,
+        Block::LinearChassis,
+        Block::MechanicalBearing,
+        Block::MechanicalPiston,
+        Block::Placard,
+        Block::PulseExtender,
+        Block::PulseRepeater,
+        Block::PulseTimer,
+        Block::RadialChassis,
+        Block::RedstoneLink,
+        Block::RopePulley,
+        Block::RotationSpeedController,
+        Block::SecondaryLinearChassis,
+        Block::SequencedGearshift,
+        Block::StickyMechanicalPiston,
+        Block::WindmillBearing,
+    ];
+
     /// The block named `name` (without `create:`); a binary search, done once per state
     /// when a world opens, never in a tick.
     pub fn from_name(name: &str) -> Option<Block> {
@@ -2324,5 +2353,10 @@ impl Block {
     /// Whether Create gives the block a block entity.
     pub fn has_block_entity(self) -> bool {
         Self::WITH_ENTITY.binary_search(&self).is_ok()
+    }
+
+    /// Whether Create tags the block `create:safe_nbt`.
+    pub fn has_safe_nbt(self) -> bool {
+        Self::SAFE_NBT.binary_search(&self).is_ok()
     }
 }

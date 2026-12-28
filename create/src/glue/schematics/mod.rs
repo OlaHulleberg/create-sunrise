@@ -6453,7 +6453,7 @@ mod hardening_tests {
         let own = || {
             create_engine::Block::ALL
                 .iter()
-                .filter(|&&b| saved_data::tagged_by_create(b))
+                .filter(|&&b| b.has_safe_nbt())
         };
         assert_eq!(own().count(), 25);
         for &block in own() {
