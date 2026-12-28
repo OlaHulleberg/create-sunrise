@@ -13,7 +13,7 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 
 /// The jar's textures the glue samples from the block atlas that its own atlas doesn't stitch:
 /// the outliner's faces, the value boxes' icons (`AllSpecialTextures`, `AllIcons`) and milk's
-/// still texture (`create:fluid/<name>_still`, which the jar's atlas lists for its own fluids),
+/// textures (the jar's atlas lists only those of its own fluids),
 /// and the cardboard of the chain packages' rigging (`PACKAGE_RIGGING`, item models drawn as a
 /// conveyor's terrain models; the item atlas is not the block atlas), and the controller a
 /// lectern in use draws the same way.
@@ -25,6 +25,7 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/selection",
     "create:gui/icons",
     "create:fluid/milk_still",
+    "create:fluid/milk_flow",
     "create:item/package/cardboard",
     "create:item/linked_controller",
     "create:item/linked_controller_powered",
@@ -230,6 +231,7 @@ mod tests {
             "/steam_jet_12.png",
             "/gui/icons.png",
             "/fluid/milk_still.png",
+            "/fluid/milk_flow.png",
         ] {
             assert!(
                 assets(|path| !path.ends_with(missing))
@@ -237,6 +239,76 @@ mod tests {
                     .contains(missing)
             );
         }
+    }
+
+    /// The fluids' sprites the jar's own block atlas file lists.
+    const JAR_ATLAS_SPRITES: [&str; 8] = [
+        "create:fluid/chocolate_flow",
+        "create:fluid/chocolate_still",
+        "create:fluid/honey_flow",
+        "create:fluid/honey_still",
+        "create:fluid/potion_flow",
+        "create:fluid/potion_still",
+        "create:fluid/tea_flow",
+        "create:fluid/tea_still",
+    ];
+
+    fn files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+
+    /// The atlas takes the `block` folder and what the atlas files list, not what models name. The
+    /// fluids' sprites need a model as well: without one a terrain model draws them black.
+    #[test]
+    fn every_sprite_the_mod_names_outside_the_block_folder_is_stitched() {
+        let create = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../create");
+        let atlas: Value =
+            serde_json::from_slice(&std::fs::read(create.join(BLOCK_ATLAS)).unwrap()).unwrap();
+        let mut listed: Vec<&str> = atlas["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["resource"].as_str().unwrap())
+            .collect();
+        listed.extend(JAR_ATLAS_SPRITES);
+        let mut named = std::collections::BTreeSet::new();
+        let mut paths = Vec::new();
+        files(&create.join("src"), &mut paths);
+        files(&create.join("assets/create/models"), &mut paths);
+        let mut modelled = String::new();
+        for path in paths {
+            let text = std::fs::read_to_string(&path).unwrap();
+            if path.extension().is_some_and(|e| e == "json") {
+                modelled.push_str(&text);
+            }
+            // These folders hold textures alone, never models.
+            for folder in ["fluid", "special", "particle"] {
+                for (at, _) in text.match_indices(&format!("\"create:{folder}/")) {
+                    let name = text[at + 1..].split('"').next().unwrap();
+                    if !name.contains('{') {
+                        named.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        assert!(named.contains("create:fluid/milk_flow"));
+        let missing: Vec<_> = named
+            .iter()
+            .filter(|n| !listed.contains(&n.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "in no atlas: {missing:?}");
+        let missing: Vec<_> = named
+            .iter()
+            .filter(|n| n.starts_with("create:fluid/") && !modelled.contains(&format!("\"{n}\"")))
+            .collect();
+        assert!(missing.is_empty(), "in no model: {missing:?}");
     }
 
     #[test]

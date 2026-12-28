@@ -122,6 +122,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:fluid/milk_flow"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:item/package/cardboard"
     },
     {

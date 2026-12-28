@@ -65,6 +65,29 @@ What can still go wrong:
 
 Not played: a mod dimension, many carts that move.
 
+## Milk and the other fluids in glass pipes, in game on Dev `814d486`
+
+Create draws what runs in a glass pipe lit as its place is and not shaded by direction (`GlassPipeVisual`, `FluidMesh.material`; without
+Flywheel `FluidRenderHelper`, whose shader doesn't shade either). Mean colour of the honey in a pipe's window by day, single player:
+
+| Face | 0.2.11 | Main | This branch | A tank of honey |
+| --- | --- | --- | --- | --- |
+| up | 230,149,26 | 230,150,28 | 234,184,60 | 230,147,25 |
+| north, south | 230,149,26 | 170,119,28 | 234,184,59 | 230,147,25 |
+| east, west | 230,149,26 | 115,84,22 | 234,188,75 | 230,147,25 |
+| down | 230,148,26 | 92,61,13 | 234,189,80 | 230,147,25 |
+
+0.2.11 drew the still texture; the running one is a little lighter, and moves. Water, lava, milk, chocolate and tea the same, in pipes along
+x, y and z, by day and at night (honey 63,41,13 in 0.2.11, 64,50,30 now). Milk was not drawn in pipes on main (`milk_flow` was in no atlas);
+its boxes in tanks, basins, drains and spouts, shaded by direction in 0.2.11 too (127 to 255), are now as bright from every side.
+
+Looked at, a survival player with 20 health beside it, single player and a server with a joined client: water, lava, honey, milk, chocolate,
+tea and a potion in pipes and into tanks, all but water and lava also out of open ends; milk and a potion filling the pipes and running dry; spouts; pipes on a turning
+bearing, by day and at night. From a spectator's view: basins, drains and tanks. No "missing texture" line in the client's log.
+
+`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass. The new test on sprites fails without `milk_flow` in the atlas. That
+nothing is shaded was measured in game only. Not played: another mod's fluid in a pipe (its box is drawn as before), a train.
+
 ## Addon API: fuel of an addon's own for trains (branch `feat/api-train-fuel`), in game on Dev `814d486`
 
 `create::api::trains::fuel::register_fuel` is asked where `Train.burnFuel` finds no item that burns; `Train::fuel_ticks` is `fuelTicks`.
