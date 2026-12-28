@@ -558,6 +558,10 @@ const CORE: f64 = 0.1;
 const PASSES: f64 = 0.5;
 const PASSING: u32 = 40;
 
+/// How long after a tick without a move of theirs a rider is behind the structure: the moves that were
+/// held up come a few at a time.
+const CATCHES_UP: u32 = 5;
+
 /// How thick a footing is.
 const THICKNESS: f64 = 0.1;
 
@@ -625,6 +629,10 @@ pub struct Afloat {
     level: u32,
     /// For how many ticks another player has been that near ([`PASSES`]).
     passed: u32,
+    /// For how many more ticks they are behind ([`CATCHES_UP`]).
+    behind: u32,
+    /// For how many ticks another player who is behind has had to come past here.
+    lets_by: u32,
 }
 
 /// How long the moves of a player on a structure may be held up on their way to the server.
@@ -658,6 +666,8 @@ impl Afloat {
             ago: 0,
             level: LEVEL_AGAIN,
             passed: 0,
+            behind: 0,
+            lets_by: 0,
         }
     }
 
@@ -709,6 +719,8 @@ impl Afloat {
     /// then, and counts on from the last it heard. So the footing lies there as well, except in the
     /// way of the bodies of `others`, whose clients know nothing of it, and down a slope: there it would
     /// be in their own way, not under it.
+    ///
+    /// None of that lies in the way of who is behind them for now ([`Afloat::lets_by`]).
     pub fn footing(&self, others: &[Aabb]) -> Vec<Aabb> {
         let most = |i: usize, way: f64| {
             let moves = self.moves.iter().map(|m| m[i] * way);
@@ -720,10 +732,14 @@ impl Afloat {
             let [to_x, to_z] = [0, 1].map(|i| self.at[2 * i] + from[i].max(to[i]) + 0.3);
             [x, top - THICKNESS, z, to_x, top, to_z]
         };
-        let mut footing = vec![at(
-            [most(0, -1.0), most(2, -1.0)],
-            [most(0, 1.0), most(2, 1.0)],
-        )];
+        let lets_by = (1..=PASSING).contains(&self.lets_by);
+        let mut footing = Vec::new();
+        if !lets_by {
+            footing.push(at(
+                [most(0, -1.0), most(2, -1.0)],
+                [most(0, 1.0), most(2, 1.0)],
+            ));
+        }
         let [x, y, z] = self.takes;
         let speed = x.hypot(z);
         // A fast lift takes them higher than that, and a slow client's moves come some at a time. So
@@ -742,7 +758,7 @@ impl Afloat {
             ]);
         }
         let level = y > -LEVEL && self.level >= LEVEL_AGAIN;
-        if self.longest > 0 && speed > LEVEL && level {
+        if self.longest > 0 && speed > LEVEL && level && !lets_by {
             let farthest = if y.abs() < LEVEL {
                 ALLOWED
             } else {
@@ -800,6 +816,39 @@ impl Afloat {
         };
     }
 
+    /// Whether moves of theirs are still to come: the server has them behind the structure.
+    pub fn is_behind(&self) -> bool {
+        self.behind > 0 && self.silent <= HELD_UP
+    }
+
+    /// The bodies of others on structures who are `behind` this tick. The structure takes them past
+    /// here at once when their moves come, and on a slope they would run into the footing: the
+    /// server refuses the move then, and puts them back.
+    pub fn lets_by(&mut self, behind: &[Aabb]) {
+        let [x, y, z] = self.at;
+        let far = length(self.takes);
+        let way = scale(self.takes, if far > 0.0 { ALLOWED / far } else { 0.0 });
+        let from = |o: &Aabb, i: usize| o[i] + way[i].min(0.0);
+        let to = |o: &Aabb, i: usize| o[3 + i] + way[i].max(0.0);
+        let [on_x, on_z] = [0, 2].map(|i| {
+            let moves = self.moves.iter().map(|m| m[i].abs());
+            moves.filter(|m| *m <= FARTHEST_AHEAD).fold(0.0, f64::max) + 0.3
+        });
+        let meets = behind.iter().any(|o| {
+            from(o, 0) < x + on_x
+                && to(o, 0) > x - on_x
+                && from(o, 2) < z + on_z
+                && to(o, 2) > z - on_z
+                && from(o, 1) < y - AROUND + HIGHEST
+                && to(o, 1) > y - AROUND - THICKNESS
+        });
+        self.lets_by = if meets {
+            self.lets_by.saturating_add(1)
+        } else {
+            self.lets_by.min(PASSING).saturating_sub(1)
+        };
+    }
+
     /// A tick on, at `at`, on a structure that `takes` them along if one holds them up: whether they
     /// need a footing. One who falls is not floating, and a footing would stand in their way, so they get
     /// none until they stopped falling a while ago; the server puts up with four seconds. Nor does
@@ -834,6 +883,11 @@ impl Afloat {
             self.silent.saturating_add(1)
         } else {
             0
+        };
+        self.behind = if self.silent > 0 {
+            CATCHES_UP
+        } else {
+            self.behind.saturating_sub(1)
         };
         self.ago += 1;
         if self.silent >= self.longest || self.ago > HELD_UP {
@@ -2529,6 +2583,50 @@ mod tests {
             hears(&mut on, way, [1; 100]);
             assert!(!lies_under(&on, &[], along(&on, 2.5)), "back for a while");
         }
+    }
+
+    /// Two riders in line on a train, whose moves were both held up as it began to climb.
+    #[test]
+    fn a_footing_is_not_in_the_way_of_who_is_still_behind() {
+        let way = [-0.8, 0.25, 0.0];
+        let first = [45.4, 108.87, 6.4];
+        let behind = [45.99, 107.95, 6.5];
+        let at = |[x, y, z]: V| [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+        // As the game moves them: up, then along.
+        let next = add(behind, [-2.4, 0.75, 0.0]);
+        let mut path = at([next[0], next[1], behind[2]]);
+        path[3] = behind[0] + 0.3;
+        let hits = |on: &Afloat| {
+            on.footing(&[])
+                .iter()
+                .any(|f| crate::collider::overlaps(f, &path))
+        };
+        let mut on = Afloat::at(first);
+        on.takes = way;
+        hears(&mut on, way, [1; 20]);
+        on.at = first;
+        assert!(hits(&on), "it is in the way");
+        let mut late = Afloat::at(behind);
+        hears(&mut late, way, [1; 20]);
+        assert!(!late.is_behind());
+        hears(&mut late, way, [0]);
+        assert!(late.is_behind());
+        on.lets_by(&[at(behind)]);
+        assert!(!hits(&on));
+        hears(&mut late, way, [2, 1]);
+        assert!(late.is_behind(), "more may come");
+        // The server disconnects a rider who has no footing for 80 ticks.
+        let without = (0..200).filter(|_| {
+            on.lets_by(&[at(behind)]);
+            on.footing(&[]).is_empty()
+        });
+        assert!(without.count() < 50);
+        let mut level = Afloat::at([45.4, 107.95, 6.4]);
+        hears(&mut level, [-0.8, 0.0, 0.0], [1; 20]);
+        level.lets_by(&[at(add(level.at, [0.6, 0.0, 0.0]))]);
+        assert!(!level.footing(&[]).is_empty(), "under everyone's feet");
+        hears(&mut late, way, [0; 100]);
+        assert!(!late.is_behind(), "they are gone for good");
     }
 
     #[test]

@@ -96,7 +96,12 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
         let bodies: Vec<_> = lv
             .players()
             .into_iter()
-            .filter_map(|p| Some((p.entity().id(), bounds(lv, p.entity())?)))
+            .filter_map(|p| {
+                let id = p.entity().id();
+                let behind = last.get(&(lv.dim, id));
+                let behind = behind.is_some_and(|on| on.afloat.is_behind());
+                Some((id, bounds(lv, p.entity())?, behind))
+            })
             .collect();
         for player in lv.players() {
             let key = (lv.dim, player.entity().id());
@@ -131,8 +136,10 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
             on.afloat.sees(down);
             if on.afloat.needs_footing(at, takes) && kicks {
                 let others = bodies.iter().filter(|b| b.0 != key.1);
+                let behind: Vec<_> = others.clone().filter(|b| b.2).map(|b| b.1).collect();
                 let others: Vec<_> = others.map(|b| b.1).collect();
                 on.afloat.meets(&others);
+                on.afloat.lets_by(&behind);
                 on.footing = put(lv, placed, at, &on.afloat.footing(&others));
             } else if let Some(e) = placed {
                 e.remove(&mut *lv.host, RemovalReason::Discarded);

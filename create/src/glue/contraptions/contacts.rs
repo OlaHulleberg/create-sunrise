@@ -643,9 +643,8 @@ thread_local! {
     /// The client's: the boats on structures nobody steers, the stand-ins of their seats and the
     /// other players on them, and where they are to go in their own tick.
     static PUT: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
-    /// The client's: the other players it has on structures, by entity id, with the carrier and where
-    /// in its blocks' space.
-    static OTHERS: RefCell<HashMap<u32, (u32, [f64; 3])>> = RefCell::new(HashMap::new());
+    /// The client's: the other players it has on structures, by entity id.
+    static OTHERS: RefCell<HashMap<u32, Other>> = RefCell::new(HashMap::new());
     /// The client's: the seat its player was on in the last tick, its structure's carrier and where
     /// they get off.
     static SEAT: Cell<Option<(u32, Spot)>> = const { Cell::new(None) };
@@ -678,6 +677,9 @@ thread_local! {
 /// The bodies on a structure's surface, by how many ticks ago they last touched it
 /// (`collidingEntities`).
 type Touching = HashMap<u32, u8>;
+
+/// A player on a structure: its carrier, and where in its blocks' space and in the world.
+type Other = (u32, [f64; 3], [f64; 3]);
 
 /// A structure as the client's last tick left it.
 struct Stood {
@@ -1461,10 +1463,25 @@ pub fn client_tick_begins(host: &mut dyn ClientHost) {
     }
 }
 
+/// Before the tick of a client's own player, who pushes and is pushed by the players they touch: the
+/// others on structures are where the last tick put them again. The server told of them since, blocks
+/// behind on a train, and their own tick took them a step there.
+pub fn others_stay(host: &mut dyn ClientHost, player: EntityRef) {
+    if host.local_player().map(|p| p.entity()) != Some(player) {
+        return;
+    }
+    let others = OTHERS.with_borrow(|o| o.iter().map(|(id, v)| (*id, v.2)).collect::<Vec<_>>());
+    for (id, at) in others {
+        if let Some(e) = host.entity(id).filter(|_| still_told(&mut *host, id)) {
+            let _ = e.set_pos(&mut *host, at);
+        }
+    }
+}
+
 /// Whether what a client puts on a structure is on it still: another player who jumped off goes where
 /// the game has them from now on.
 fn still_told(host: &mut dyn ClientHost, id: u32) -> bool {
-    let Some((on, _)) = OTHERS.with_borrow(|o| o.get(&id).copied()) else {
+    let Some((on, ..)) = OTHERS.with_borrow(|o| o.get(&id).copied()) else {
         return true;
     };
     let Some((.., players)) = keys() else {
@@ -1656,13 +1673,14 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let Some(e) = host.entity(id).filter(there) else {
                 continue;
             };
-            let last = others.get(&id).filter(|(on, _)| *on == carrier.id());
-            let now = contact::eased(last.map(|(_, at)| *at), told);
+            let last = others.get(&id).filter(|(on, ..)| *on == carrier.id());
+            let now = contact::eased(last.map(|(_, at, _)| *at), told);
             let spot = |at| s.spot_at(Spot { at, up: 0.0 });
-            let _ = e.set_pos(&mut *host, spot(now));
+            let at = spot(now);
+            let _ = e.set_pos(&mut *host, at);
             // Their next step is the game's own, a third of the way: their legs go with it.
             PUT.with_borrow_mut(|p| p.push((id, spot(told))));
-            OTHERS.with_borrow_mut(|o| o.insert(id, (carrier.id(), now)));
+            OTHERS.with_borrow_mut(|o| o.insert(id, (carrier.id(), now, at)));
         }
         for seat in &seats.0 {
             let riders = sit(host, seat.stand, s.spot_at(seat.sits));
@@ -2355,6 +2373,7 @@ mod tests {
     #[test]
     fn another_player_is_drawn_where_they_stand_on_a_moving_train() {
         use crate::glue::trains::client_tests::goes_on;
+        use crate::platform::prelude::PlayersHost as _;
 
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::contacts::tests::another_player_is_drawn_where_they_stand_on_a_moving_train",
@@ -2388,6 +2407,18 @@ mod tests {
                     }
                 }
                 assert!(still_told(&mut s, 104));
+                // The server's word puts them behind, where they would push this player.
+                let [me, other] = [1, 4].map(|p| s.player(p).unwrap().entity());
+                let there = s.standing[3].1;
+                s.standing[3].1 = [90.0, 64.0, 0.0];
+                others_stay(&mut s, other);
+                assert_eq!(
+                    s.standing[3].1,
+                    [90.0, 64.0, 0.0],
+                    "only before one's own tick"
+                );
+                others_stay(&mut s, me);
+                assert_eq!(s.standing[3].1, there);
                 let jumped = Boats(Vec::new());
                 players.set(&mut s, Holder::Entity(ids[0]), jumped).unwrap();
                 assert!(!still_told(&mut s, 104));
