@@ -20,7 +20,7 @@ materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
 [settings widgets](addon-settings.md), [threshold switch readings](addon-threshold.md),
-[filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
+[placement helpers](addon-placement.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -1496,3 +1496,11 @@ or not, or one with a value. The filter's screen offers it after Create's own, a
 From the release after `6.0.11-0.2.12`, `threshold::register_observable("mymod:battery", read, format)` from
 `Hooks::register` on both sides gives a threshold switch a value of a block's own to compare, as a battery's charge
 (`ThresholdSwitchObservable`). See [Threshold switch readings](addon-threshold.md).
+
+## 27. Placement helpers (`create::api::placement`)
+
+From the release after `6.0.11-0.2.12`,
+`placement::register_placement_helper("mymod:rod", PlacementHelper::new(item, state, offset))` from `Hooks::register`
+has Create show the ghost and the arrow for a held block (`PlacementHelpers.register`), and
+`placement::use_helper(host, "mymod:rod", click)` in the block's `use_item_on` places it there. See [Placement
+helpers](addon-placement.md).
