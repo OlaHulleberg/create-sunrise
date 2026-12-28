@@ -16,6 +16,7 @@
 //! belt input's insertion, a package's unpacking. Create hears of block changes made in one of these once it returned.
 
 pub mod arms;
+pub mod attributes;
 pub mod basin;
 pub mod belt_input;
 pub mod blocks;

@@ -111,6 +111,8 @@ pub enum Attribute {
     HasColor(String),
     /// `FluidContentsAttribute`: a fluid id.
     HasFluid(String),
+    /// Another mod's attribute type, by its id, and its value.
+    Addon(String, Option<String>),
 }
 
 const SINGLETONS: [(&str, Attribute); 18] = [
@@ -145,6 +147,7 @@ impl Attribute {
     /// The attribute type's id (`create:in_tag`).
     pub fn id(&self) -> String {
         let name = match self {
+            Attribute::Addon(id, _) => return id.clone(),
             Attribute::InTag(_) => "in_tag",
             Attribute::InItemGroup(_) => "in_item_group",
             Attribute::AddedBy(_) => "added_by",
@@ -176,6 +179,7 @@ impl Attribute {
             | Attribute::HasColor(v)
             | Attribute::HasFluid(v) => Some(v.clone()),
             Attribute::BookCopy(g) => Some(g.to_string()),
+            Attribute::Addon(_, v) => v.clone(),
             _ => None,
         }
     }
@@ -224,6 +228,8 @@ impl Attribute {
                 }
                 Attribute::InItemGroup(format!("{namespace}:{path}"))
             }
+            // Another mod's: the glue knows which are registered.
+            _ if name.contains(':') => Attribute::Addon(name.to_owned(), value.map(str::to_owned)),
             _ => return Err(Refused::Unknown(name.to_owned())),
         })
     }
@@ -256,6 +262,12 @@ pub trait Probe {
     fn attribute(&self, attribute: &Attribute) -> bool {
         let _ = attribute;
         false
+    }
+    /// Whether `attribute` can be tested at all: not another mod's that is gone, which a filter
+    /// is tested without. Asked after [`Probe::attribute`], in which it may go.
+    fn knows(&self, attribute: &Attribute) -> bool {
+        let _ = attribute;
+        true
     }
 }
 
@@ -534,6 +546,9 @@ impl Filter {
             Kind::Attributes { mode, tests } => {
                 for (attribute, inverted) in tests {
                     let matches = stack.attribute(attribute) != *inverted;
+                    if !stack.knows(attribute) {
+                        continue;
+                    }
                     match (matches, mode) {
                         (true, Mode::Blacklist) => return false,
                         (true, Mode::WhitelistDisj) => return true,
@@ -778,6 +793,16 @@ mod tests {
             ),
             ..Spec::default()
         })
+    }
+
+    #[test]
+    fn another_mods_attribute_keeps_its_id_and_value() {
+        for value in [None, Some("mymod:tomato")] {
+            let a = Attribute::parse("mymod:has_filling", value).unwrap();
+            assert_eq!(a.id(), "mymod:has_filling");
+            assert_eq!(a.value().as_deref(), value);
+        }
+        assert!(Attribute::parse("create:has_filling", Some("x")).is_err());
     }
 
     #[test]

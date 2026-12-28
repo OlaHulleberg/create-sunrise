@@ -3277,6 +3277,10 @@ impl ItemsHost for TestServer {
         (self.item_key_id(item) == Some(COAL)).then_some(1600)
     }
 
+    fn item_compost_chance(&self, _: ItemKey) -> Option<f32> {
+        None
+    }
+
     fn max_stack_size(&self, item: ItemKey) -> Option<u32> {
         self.fake.max_stack_size(item)
     }
