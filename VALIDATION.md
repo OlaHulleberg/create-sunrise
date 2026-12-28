@@ -26,6 +26,11 @@ On the dedicated server the sign was only seen with `Some(Red)`. After a load a 
 its first tick, then yellow: Create saves the states it reads ahead, the port works them out again. That is not new with this. Not
 played: a passing train, and another dimension.
 
+**After review**, together with the signal's wait, in survival, in single player and on a server with a joined client: an addon's semaphore
+showed what Create's signal did for a passing train, in the Nether, with two signals on one boundary, and for a chunk left and come back to.
+On a client `state` gives `None`, in single player too, so a goggles callback asks `client_state`; the guide says so now (not played with
+`client_state` in goggles). A display source and a movement behaviour got an answer. Not played: a threshold switch.
+
 ## A signal's light waits before red and goes out with its track (branch `fix/signal-lights`), in game on Dev `814d486`
 
 `SignalBlockEntity.enterState` and `tick`. Played on main `bf2856e3`, in single player and on a dedicated server with a joined client; a

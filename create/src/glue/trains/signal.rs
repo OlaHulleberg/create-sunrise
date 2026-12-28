@@ -26,10 +26,6 @@ pub(crate) fn state(level: LevelRef, pos: [i32; 3]) -> Option<SignalState> {
     try_with_world(|w| {
         let place = Place { dim, pos };
         w.railway.signals.get(&place)?;
-        // Off the track it keeps the light it last showed.
-        if w.railway.net.signal_side(place).is_none() {
-            return Some(SignalState::Invalid);
-        }
         Some(w.railway.lights.get(&place).copied().unwrap_or_default())
     })
     .flatten()
@@ -85,7 +81,8 @@ pub fn set_types(lv: &mut ServerLevel<'_>, changed: &[Place]) {
 mod tests {
     use super::super::test_server::{TestServer, isolated_assembly};
     use super::*;
-    use crate::glue::world::{note_level, with_test_world};
+    use crate::glue::world::{note_level_key, with_test_world};
+    use crate::platform::Compound;
     use create_engine::track::TrackShape;
 
     const ENTRY: &str = "create:track_signal[powered=false,type=entry_signal]";
@@ -136,7 +133,9 @@ mod tests {
                 with_test_world(world, || {
                     let mut lv = s.level();
                     let level = lv.level;
-                    note_level(level, 0);
+                    assert_eq!(state(level, signal), None, "a level not opened");
+                    note_level_key(level.dimension(), 0);
+                    assert_eq!(state(level, signal), None, "the railway not read yet");
                     super::super::mark_railway_loaded();
                     for (mode, state) in [("cross_signal", CROSS), ("entry_signal", ENTRY)] {
                         assert_eq!(
@@ -153,17 +152,26 @@ mod tests {
                         switch_mode(0, alone),
                         "create.track_signal.cannot_change_mode"
                     );
-                    // What another mod reads: its light once worked out, invalid before that
-                    // and off the track, and nothing without a signal.
+                    // What another mod reads: its light once worked out, invalid before that,
+                    // and nothing without a signal.
                     let read = |pos| state(level, pos);
                     assert_eq!(read(signal), Some(SignalState::Invalid));
                     with_world(|w| w.railway.lights.insert(at(signal), SignalState::Yellow));
                     assert_eq!(read(signal), Some(SignalState::Yellow));
-                    with_world(|w| w.railway.lights.insert(at(alone), SignalState::Green));
-                    assert_eq!(read(alone), Some(SignalState::Invalid));
                     assert_eq!(read([5, 64, 0]), None);
                     // From inside Create's own world: no answer, and no panic.
                     assert_eq!(with_world(|_| read(signal)), Some(None));
+                    // On a client, what its block entity was sent.
+                    for p in [signal, alone] {
+                        s.stand_entity(p);
+                        s.set_entity_data(p, Compound::default());
+                    }
+                    let sent = [(at(signal), Some(SignalState::Yellow))];
+                    super::super::tracks::lights_changed(&mut s.level(), &sent);
+                    let shown = |pos| client_state(&s, level, pos);
+                    assert_eq!(shown(signal), Some(SignalState::Yellow));
+                    assert_eq!(shown(alone), Some(SignalState::Invalid));
+                    assert_eq!(shown([5, 64, 0]), None);
                 });
             },
         );
