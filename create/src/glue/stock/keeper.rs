@@ -2078,7 +2078,7 @@ fn ui_sound(host: &dyn ClientHost, id: &str, volume: f32, pitch: f32) {
 /// One stack's worth (shift), ten (control) or one.
 fn transfer(host: &dyn ClientHost, s: &ItemStack, modifiers: u32) -> u32 {
     if modifiers & 1 != 0 {
-        host.max_stack_size(s.item()).unwrap_or(64)
+        crate::glue::logistics::items::max_stack(host, s)
     } else if modifiers & 2 != 0 {
         10
     } else {

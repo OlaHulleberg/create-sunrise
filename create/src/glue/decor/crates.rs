@@ -65,7 +65,7 @@ impl Bottomless {
         let dimension = self.0.level.dimension().id(&*host).map(str::to_owned)?;
         let lv = ServerLevel::new(host, &dimension)?;
         let one = crate_supply(&lv, self.0.pos)?;
-        let max = lv.host.max_stack_size(one.item()).unwrap_or(64);
+        let max = crate::glue::logistics::items::max_stack(&*lv.host, &one);
         Some((ItemResource::of(&one), max))
     }
 }
@@ -95,7 +95,9 @@ impl ResourceHandler<ItemResource> for Bottomless {
         _index: usize,
         resource: Option<&ItemResource>,
     ) -> u32 {
-        resource.map_or(64, |r| host.max_stack_size(r.item()).unwrap_or(64))
+        resource.map_or(64, |r| {
+            crate::glue::logistics::items::max_stack(&*host, r.as_stack())
+        })
     }
 
     /// `insertItem`: everything is taken (and gone).

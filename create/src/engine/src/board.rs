@@ -5,6 +5,7 @@
 //! widths come from the game's font.
 
 use crate::kinetics::{Axis, Dir};
+use crate::language::Language;
 
 /// The suppliers installed with `ScrollValueBehaviour.onlyActiveWhen` and
 /// `FilteringBehaviour.onlyActiveWhen`. Activity belongs to the behaviour, not its geometry.
@@ -40,106 +41,128 @@ pub struct Settings {
     pub value: i32,
 }
 
+/// A text of a board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    /// `CreateLang.translate`: the client's text of `create.<key>`.
+    Key(&'static str),
+    /// `Component.literal`: the same in every language.
+    Literal(&'static str),
+}
+
+impl Label {
+    pub fn text(self, lang: &dyn Language) -> String {
+        match self {
+            Label::Key(key) => lang.text(key),
+            Label::Literal(text) => text.to_owned(),
+        }
+    }
+}
+
 /// `ValueSettingsBoard`: a title, columns 0 to `max`, a milestone every `milestone` columns,
 /// one row per label; `icons` for a `ScrollOptionSettingsFormatter` (options drawn as icons,
 /// no row labels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Board {
-    pub title: &'static str,
+    pub title: Label,
     pub max: i32,
     pub milestone: i32,
-    pub rows: &'static [&'static str],
+    pub rows: &'static [Label],
     pub icons: bool,
 }
 
 /// `ScrollValueBehaviour.createBoard`: one row, a milestone every 10.
-pub const fn scroll_value(title: &'static str, max: i32) -> Board {
+pub const fn scroll_value(title: Label, max: i32) -> Board {
     scroll_value_with(title, max, 10)
 }
 
 /// `ScrollValueBehaviour.createBoard` with a milestone interval of `milestone` columns.
-pub const fn scroll_value_with(title: &'static str, max: i32, milestone: i32) -> Board {
+pub const fn scroll_value_with(title: Label, max: i32, milestone: i32) -> Board {
     Board {
         title,
         max,
         milestone,
-        rows: &["Value"],
+        rows: &[Label::Literal("Value")],
         icons: false,
     }
 }
 
 /// `KineticScrollValueBehaviour.createBoard` (the creative motor, the speed controller):
 /// clockwise and counter-clockwise rows, 256 columns, a milestone every 32.
-pub const fn kinetic(title: &'static str) -> Board {
+pub const fn kinetic(title: Label) -> Board {
     Board {
         title,
         max: 256,
         milestone: 32,
-        rows: &["\u{27f3}", "\u{27f2}"],
+        rows: &[Label::Literal("\u{27f3}"), Label::Literal("\u{27f2}")],
         icons: false,
     }
 }
 
 /// The creative motor's board (`CreativeMotorBlockEntity`,
 /// `create.kinetics.creative_motor.rotation_speed`).
-pub const MOTOR: Board = kinetic("Generated Speed in RPM");
+pub const MOTOR: Board = kinetic(Label::Key("kinetics.creative_motor.rotation_speed"));
 
 /// The rotation speed controller's board (`SpeedControllerBlockEntity.targetSpeed`,
 /// `create.kinetics.speed_controller.rotation_speed`).
-pub const CONTROLLER: Board = kinetic("Targeted Speed in RPM");
+pub const CONTROLLER: Board = kinetic(Label::Key("kinetics.speed_controller.rotation_speed"));
 
 /// `ChassisScrollValueBehaviour.createBoard`: one row, columns for ranges 1 to `max_range`
 /// (`maxChassisRange`, 16 by default), each its own milestone.
-pub const fn chassis(title: &'static str, max_range: i32) -> Board {
+pub const fn chassis(title: Label, max_range: i32) -> Board {
     Board {
         title,
         max: max_range - 1,
         milestone: 1,
-        rows: &["Distance"],
+        rows: &[Label::Key("contraptions.chassis.distance")],
         icons: false,
     }
 }
 
 /// `ScrollOptionBehaviour.createBoard`: one "Select" row of `options` icons.
-pub const fn options(title: &'static str, options: i32) -> Board {
+pub const fn options(title: Label, options: i32) -> Board {
     Board {
         title,
         max: options - 1,
         milestone: 1,
-        rows: &["Select"],
+        rows: &[Label::Literal("Select")],
         icons: true,
     }
 }
 
 /// `BrassDiodeScrollValueBehaviour.createBoard`: ticks, seconds and minutes up to 60.
-pub const fn brass_diode(title: &'static str) -> Board {
+pub const fn brass_diode(title: Label) -> Board {
     Board {
         title,
         max: 60,
         milestone: 10,
-        rows: &["Ticks", "Seconds", "Minutes"],
+        rows: &[
+            Label::Key("generic.unit.ticks"),
+            Label::Key("generic.unit.seconds"),
+            Label::Key("generic.unit.minutes"),
+        ],
         icons: false,
     }
 }
 
 /// A brass diode's board (`BrassDiodeBlockEntity`, `create.logistics.redstone_interval`).
-pub const DIODE: Board = brass_diode("Redstone Interval");
+pub const DIODE: Board = brass_diode(Label::Key("logistics.redstone_interval"));
 
 /// `ValveHandleScrollValueBehaviour.createBoard`: both directions up to 180°, a milestone every 45.
 pub const VALVE_HANDLE: Board = Board {
-    title: "Rotation when used",
+    title: Label::Key("kinetics.valve_handle.rotated_angle"),
     max: 180,
     milestone: 45,
-    rows: &["\u{27f3}", "\u{27f2}"],
+    rows: &[Label::Literal("\u{27f3}"), Label::Literal("\u{27f2}")],
     icons: false,
 };
 
 /// `create.gui.value_settings.hold_to_edit`: the hover tip's second line.
-pub const HOLD_TO_EDIT: &str = "Click and hold to edit";
+pub const HOLD_TO_EDIT: Label = Label::Key("gui.value_settings.hold_to_edit");
 
 /// `create.gui.value_settings.release_to_confirm` with the use key's name.
-pub fn release_to_confirm(key: &str) -> String {
-    format!("Release {key} to Confirm")
+pub fn release_to_confirm(key: &str, lang: &dyn Language) -> String {
+    lang.with("gui.value_settings.release_to_confirm", &[key])
 }
 
 impl Board {
@@ -584,22 +607,29 @@ pub fn tunnel_mode_slot(side: Dir) -> Option<[f64; 3]> {
 }
 
 /// The option names of a contraption block's `ScrollOptionBehaviour`, in Create's lang order.
-pub const ROTATION_MODES: [&str; 3] = [
-    "Always Place when Stopped",
-    "Only Place near Initial Angle",
-    "Only Place when Anchor Destroyed",
+pub const ROTATION_MODES: [Label; 3] = [
+    Label::Key("contraptions.movement_mode.rotate_place"),
+    Label::Key("contraptions.movement_mode.rotate_place_returned"),
+    Label::Key("contraptions.movement_mode.rotate_never_place"),
 ];
-pub const MOVEMENT_MODES: [&str; 3] = [
-    "Always Place when Stopped",
-    "Place only in Starting Position",
-    "Place only when Anchor Destroyed",
+pub const MOVEMENT_MODES: [Label; 3] = [
+    Label::Key("contraptions.movement_mode.move_place"),
+    Label::Key("contraptions.movement_mode.move_place_returned"),
+    Label::Key("contraptions.movement_mode.move_never_place"),
 ];
-pub const ROTATION_DIRECTIONS: [&str; 2] = ["Clockwise", "Counter-Clockwise"];
-pub const CLOCK_HANDS: [&str; 3] = ["Hour hand first", "Minute hand first", "24-Hour hand first"];
-pub const ROLLER_MODES: [&str; 3] = [
-    "Clear Blocks and Pave",
-    "Straight Fill Below",
-    "Sloped Fill Below",
+pub const ROTATION_DIRECTIONS: [Label; 2] = [
+    Label::Key("generic.clockwise"),
+    Label::Key("generic.counter_clockwise"),
+];
+pub const CLOCK_HANDS: [Label; 3] = [
+    Label::Key("contraptions.clockwork.hour_first"),
+    Label::Key("contraptions.clockwork.minute_first"),
+    Label::Key("contraptions.clockwork.hour_first_24"),
+];
+pub const ROLLER_MODES: [Label; 3] = [
+    Label::Key("contraptions.roller_mode.tunnel_pave"),
+    Label::Key("contraptions.roller_mode.straight_fill"),
+    Label::Key("contraptions.roller_mode.wide_fill"),
 ];
 
 /// `CenteredSideValueBoxTransform`: 15.5 px out, in the middle of `side`.
@@ -630,10 +660,17 @@ pub fn arm_mode_slot(ceiling: bool, side: Dir) -> Option<[f64; 3]> {
 }
 
 /// The arm's selection modes (`create.mechanical_arm.selection_mode.*`), in order.
-pub const ARM_MODES: [&str; 3] = ["Round Robin", "Forced Round Robin", "Prefer First Target"];
+pub const ARM_MODES: [Label; 3] = [
+    Label::Key("mechanical_arm.selection_mode.round_robin"),
+    Label::Key("mechanical_arm.selection_mode.forced_round_robin"),
+    Label::Key("mechanical_arm.selection_mode.prefer_first"),
+];
+
+/// What a block does with several outputs.
+pub const OUTPUTS_TITLE: Label = Label::Key("logistics.when_multiple_outputs_available");
 
 /// The arm's board (`create.logistics.when_multiple_outputs_available`).
-pub const ARM_MODE: Board = options("Distribution Method", ARM_MODES.len() as i32);
+pub const ARM_MODE: Board = options(OUTPUTS_TITLE, ARM_MODES.len() as i32);
 
 /// `EjectorBlockEntity.EjectorSlot` for an ejector facing `facing`: on its two sides along its
 /// facing, 6 px up and 15.5 out; on its top while its plate is not charged, 5 px behind the
@@ -654,22 +691,25 @@ pub fn ejector_slot(facing: Dir, side: Dir, charged: bool) -> Option<[f64; 3]> {
 }
 
 /// The ejector's board (`create.weighted_ejector.stack_size`, `between(0, 64)`).
-pub const EJECTOR: Board = scroll_value("Ejected Stack Size", 64);
+pub const EJECTOR: Board = scroll_value(Label::Key("weighted_ejector.stack_size"), 64);
 
 /// `FactoryPanelBehaviour.createBoard`: the target amount, up to 100 items (row 0) or stacks
 /// (row 1), a milestone every 10.
 pub const FACTORY: Board = Board {
-    title: "Target Amount in Storage",
+    title: Label::Key("factory_panel.target_amount"),
     max: 100,
     milestone: 10,
-    rows: &["Items", "Stacks"],
+    rows: &[
+        Label::Key("schedule.condition.threshold.items"),
+        Label::Key("schedule.condition.threshold.stacks"),
+    ],
     icons: false,
 };
 
 /// `FactoryPanelBehaviour.formatValue`: ` Inactive ` at 0, stacks marked `\u{25a4}`.
-pub fn factory_text(s: Settings) -> String {
+pub fn factory_text(s: Settings, lang: &dyn Language) -> String {
     if s.value == 0 {
-        " Inactive ".to_owned()
+        lang.text("gui.factory_panel.inactive")
     } else {
         format!(
             "{}{}",
@@ -734,18 +774,18 @@ pub fn valve_text(s: Settings) -> String {
     format!("{}\u{b0}", number(s.value.abs().max(1)))
 }
 
-/// `logistics.filter.extracted_amount`: a filter slot's board's title.
 /// `TableClothFilteringBehaviour.createBoard`: a shop's price, 1 to 100 of its payment item
 /// (`table_cloth.price_per_order`, one row `table_cloth.amount`), a milestone every 10.
 pub const TABLE_CLOTH: Board = Board {
-    title: "Price per Order",
+    title: Label::Key("table_cloth.price_per_order"),
     max: 100,
     milestone: 10,
-    rows: &["Amount"],
+    rows: &[Label::Key("table_cloth.amount")],
     icons: false,
 };
 
-pub const FILTER_TITLE: &str = "Extracted Amount";
+/// `logistics.filter.extracted_amount`: a filter slot's board's title.
+pub const FILTER_TITLE: Label = Label::Key("logistics.filter.extracted_amount");
 
 /// `FilteringBehaviour.createBoard`: "Up to" and "Exactly" rows of 0 to `max` (the filter's
 /// stack size, `getMaxStackSize`), a milestone every 16.
@@ -754,7 +794,10 @@ pub const fn filter(max: i32) -> Board {
         title: FILTER_TITLE,
         max,
         milestone: 16,
-        rows: &["Up to", "Exactly"],
+        rows: &[
+            Label::Key("logistics.filter.up_to"),
+            Label::Key("logistics.filter.exactly"),
+        ],
         icons: false,
     }
 }
@@ -840,9 +883,9 @@ pub fn filter_settings(word: i32) -> Settings {
 }
 
 /// `FilteringBehaviour.formatValue`: "Any" for up to a whole stack, else `≤n` or `=n`.
-pub fn filter_text(s: Settings, max: i32) -> String {
+pub fn filter_text(s: Settings, max: i32, lang: &dyn Language) -> String {
     if s.row == 0 && s.value == max {
-        return "Any".to_owned();
+        return lang.text("logistics.filter.any_amount_short");
     }
     let sign = if s.row == 0 { '\u{2264}' } else { '=' };
     format!("{sign}{}", s.value.max(1))
@@ -851,6 +894,7 @@ pub fn filter_text(s: Settings, max: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::Keys;
 
     #[test]
     fn a_wrench_or_an_arm_on_a_funnel_or_smart_chute_filter_slot_is_kept() {
@@ -882,13 +926,19 @@ mod tests {
     fn filter_amounts_round_trip_through_the_board() {
         let any = FilterAmount::default();
         assert_eq!(any.settings(64), Settings { row: 0, value: 64 });
-        assert_eq!(filter_text(any.settings(64), 64), "Any");
-        assert_eq!(filter_text(any.settings(16), 16), "Any");
+        assert_eq!(
+            filter_text(any.settings(64), 64, &Keys),
+            "<logistics.filter.any_amount_short>"
+        );
+        assert_eq!(
+            filter_text(any.settings(16), 16, &Keys),
+            "<logistics.filter.any_amount_short>"
+        );
         let exact = FilterAmount::from_settings(Settings { row: 1, value: 0 }, 64);
         assert_eq!(exact, FilterAmount::new(1, false));
-        assert_eq!(filter_text(exact.settings(64), 64), "=1");
+        assert_eq!(filter_text(exact.settings(64), 64, &Keys), "=1");
         let up = FilterAmount::from_settings(Settings { row: 0, value: 20 }, 64);
-        assert_eq!(filter_text(up.settings(64), 64), "\u{2264}20");
+        assert_eq!(filter_text(up.settings(64), 64, &Keys), "\u{2264}20");
         assert_eq!(filter_settings(up.word(64)), up.settings(64));
         assert_eq!(filter_settings(exact.word(64)), exact.settings(64));
         // An exact count fits a smaller stack; up to stays.
@@ -917,11 +967,11 @@ mod tests {
         assert_eq!((l.width, l.height), (8 + 14 + 294 + 10, 22));
         assert_eq!((l.left, l.top), ((427 - 326) / 2, (240 - 22) / 2));
         // Chassis: 16 ranges at 2 px, each a milestone.
-        let c = chassis("Range of Sticky Sides", 16);
+        let c = chassis(Label::Literal(""), 16);
         assert_eq!((c.max, c.scale(), c.milestone_count()), (15, 2, 16));
         assert_eq!(c.bar_width(), 16 * 2 + 1 + 16 * 4);
         // Icons: label -18 and 8 px milestones.
-        let o = options("Distribution Method", 7);
+        let o = options(OUTPUTS_TITLE, 7);
         assert_eq!(o.bar_width(), 7 * 2 + 1 + 7 * 8);
         let l = Layout::new(o, 99, [0, 0]);
         assert_eq!((l.label, l.width, l.height), (-18, -4 + 71 + 10, 11));
@@ -1073,10 +1123,15 @@ mod tests {
         // A box of scale 0.4 is hit within 0.2 blocks.
         assert!(hits_box_scaled(top, [top[0] + 0.19, top[1], top[2]], 0.4));
         assert!(!hits_box_scaled(top, [top[0] + 0.25, top[1], top[2]], 0.4));
-        let board = scroll_value_with("Price", 12, 4);
+        let board = scroll_value_with(Label::Literal("Price"), 12, 4);
         assert_eq!(
             (board.title, board.max, board.milestone, board.rows),
-            ("Price", 12, 4, &["Value"][..])
+            (
+                Label::Literal("Price"),
+                12,
+                4,
+                &[Label::Literal("Value")][..]
+            )
         );
         // A brass tunnel's mode is picked on its top.
         assert!(near(tunnel_mode_slot(Dir::Up).unwrap(), px(8.0, 15.5, 8.0)));

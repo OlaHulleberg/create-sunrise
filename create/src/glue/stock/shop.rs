@@ -1104,15 +1104,7 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         return;
     }
     // Room in the ticker's 27 slots.
-    let host = &*lv.host;
-    let mut occupied: i32 = payment
-        .by_count()
-        .iter()
-        .map(|(k, n)| {
-            let max = host.max_stack_size(k.0.item()).unwrap_or(64).max(1) as i32;
-            (n + max - 1) / max
-        })
-        .sum();
+    let mut occupied = payment_slots(&*lv.host, &payment);
     let used = with(dim, |n| {
         n.tickers.get(&ticker).map_or(0, |t| t.payments.len())
     });
@@ -1187,12 +1179,21 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
     }
 }
 
+/// The slots [`pay_into`] fills with `payment`.
+fn payment_slots(host: &dyn Host, payment: &Summary<Key>) -> i32 {
+    let slots = |(k, n): &(Key, i32)| {
+        let max = crate::glue::logistics::items::slot_limit(host, &k.0) as i32;
+        (n + max - 1) / max
+    };
+    payment.by_count().iter().map(slots).sum()
+}
+
 /// `ItemHandlerHelper.insertItemStacked` into the ticker's `receivedPayments`.
 fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
     let host = &*lv.host;
     let maxes: Vec<u32> = taken
         .iter()
-        .map(|s| host.max_stack_size(s.item()).unwrap_or(64).clamp(1, 64))
+        .map(|s| crate::glue::logistics::items::slot_limit(host, s))
         .collect();
     with(lv.dim, |n| {
         let Some(t) = n.tickers.get_mut(&ticker) else {
@@ -2174,6 +2175,34 @@ mod deployer_tests {
                     assert!(!may_paste(0, [0, 64, 0], 0xB0B));
                     assert!(as_deployer(Some(OWNER), || may_paste(0, [0, 64, 0], FAKE)));
                 });
+            },
+        );
+    }
+
+    /// A payment is refused unless every slot it takes is free: what finds none would be lost.
+    #[test]
+    fn a_payment_counts_the_slots_it_takes() {
+        isolated_assembly(
+            "glue::stock::shop::deployer_tests::a_payment_counts_the_slots_it_takes",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                let ticker = [0, 64, 0];
+                for (size, slots) in [(99, 2), (64, 2), (16, 7)] {
+                    let mut coin = s.stack("minecraft:stone", 1);
+                    let own = [("minecraft:max_stack_size".into(), Tag::Int(size))];
+                    coin.set_components(Compound::from(own)).unwrap();
+                    let mut price = Summary::default();
+                    price.add(&Key::of(&coin), 99);
+                    assert_eq!(payment_slots(&s, &price), slots);
+                    with(0, |n| n.tickers.insert(ticker, Default::default()));
+                    pay_into(
+                        &mut s.level(),
+                        ticker,
+                        vec![body::with_count(&coin, 99).unwrap()],
+                    );
+                    let taken = with(0, |n| n.tickers[&ticker].payments.len());
+                    assert_eq!(taken, slots as usize);
+                }
             },
         );
     }

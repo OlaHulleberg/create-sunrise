@@ -89,6 +89,14 @@ fn options(host: &dyn ClientHost) -> Vec<Vec<String>> {
     })
 }
 
+/// `text` with each [`display::name`] in the client's language.
+fn read_names(host: &dyn ClientHost, text: &str) -> String {
+    display::read_names(text, |of| match of.strip_prefix('#') {
+        Some(fluid) => Some(host.fluid_name(fluid)),
+        None => host.translate(of),
+    })
+}
+
 /// What a board's lines hold on a client: a line's key and sections, each with its text and flaps.
 fn board_bytes(lines: &[display::Layout]) -> usize {
     let section = |s: &display::Section| {
@@ -117,7 +125,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
                     redstone,
                 } => {
                     let n = display::Nixie {
-                        custom: text,
+                        custom: text.map(|t| read_names(host, &t)),
                         index,
                         redstone,
                     };
@@ -129,10 +137,13 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
                     pos,
                     x_size,
                     y_size,
-                    lines,
+                    mut lines,
                     colour,
                     glowing,
                 } => {
+                    for section in lines.iter_mut().flat_map(|l| &mut l.sections) {
+                        section.text = section.text.take().map(|t| read_names(host, &t));
+                    }
                     let Some(b) = c.boards.slot(pos, board_bytes(&lines)) else {
                         continue;
                     };
@@ -380,6 +391,55 @@ fn draw_nixie(
         return;
     };
     draw_nixie_text(host, draw, state, block, facing, &left, &right);
+}
+
+/// `DisplayLinkBlockItem.getSelectionBounds`: the box of the target at `pos` a link item outlines,
+/// a display board's or nixie row's whole.
+pub(super) fn target_bounds(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+) -> Option<create_engine::outline::Corners> {
+    let shape = crate::glue::outline::block_bounds(host, pos)?;
+    let level = host.level(host.dimension())?;
+    let block_at = |p| {
+        let state = level.block_state(host, p)?;
+        let (block, info) = client_state(host, state)?;
+        let property = move |key: &str| level.block_property(host, p, key).map(str::to_owned);
+        Some((block, info.facing?, info.waterlogged, property))
+    };
+    let (block, facing, ..) = match block_at(pos) {
+        Some(found) => found,
+        None => return Some(shape),
+    };
+    if display::is_nixie(block) {
+        let row = display::walk_nixies(pos, |p| {
+            let (block, facing, waterlogged, property) = block_at(p)?;
+            display::is_nixie(block).then_some(())?;
+            Some(display::NixieState {
+                facing,
+                face: Face::read(&property("double_face")?)?,
+                waterlogged,
+            })
+        });
+        return Some(display::row_bounds(shape, pos, &row));
+    }
+    if block != Block::DisplayBoard {
+        return Some(shape);
+    }
+    let controller = display::controller_pos(pos, facing, |p| {
+        let (block, facing, waterlogged, property) = block_at(p)?;
+        (block == Block::DisplayBoard).then(|| display::BoardState {
+            facing,
+            up: property("up").as_deref() == Some("true"),
+            down: property("down").as_deref() == Some("true"),
+            waterlogged,
+        })
+    });
+    let whole = controller.and_then(|at| {
+        let size = DISPLAYS.with_borrow(|d| d.boards.get(&at).map(|b| [b.x_size, b.y_size]))?;
+        Some(display::board_bounds(shape, pos, at, facing, size))
+    });
+    Some(whole.unwrap_or(shape))
 }
 
 /// `NixieTubeBlockEntity.tick` on a client (`signalState`): the state of the train signal the
@@ -831,6 +891,7 @@ pub(crate) fn carried_board_texts(
                 .into_iter()
                 .map(|mut s| {
                     s.transition = false;
+                    s.text = s.text.map(|t| read_names(host, &t));
                     let n = options.get(s.cycle as usize).map_or(1, Vec::len);
                     display::ShownSection::new(s, n)
                 })
@@ -841,4 +902,62 @@ pub(crate) fn carried_board_texts(
     Some(display::board_texts(
         facing, b.x_size, &lines, &b.colour, &b.glowing, &options, false, ticks, width,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use create_engine::tank::Fluid;
+
+    #[test]
+    fn a_board_and_a_tube_show_names_in_the_client_s_language() {
+        isolated_assembly(
+            "glue::display::client::tests::a_board_and_a_tube_show_names_in_the_client_s_language",
+            || {
+                let (mut s, _world) = TestServer::with_extra_states(&[], &[], |_| {});
+                let honey = super::super::fluid_text(Fluid::Honey);
+                assert_eq!(display::plain(&honey), "Honey");
+                let mut line = display::Layout::new(20);
+                line.sections[0].set_text(&honey);
+                let pos = [1, 64, 1];
+                let told = [
+                    Shown::Board {
+                        pos,
+                        x_size: 3,
+                        y_size: 1,
+                        lines: vec![line],
+                        colour: vec![None],
+                        glowing: vec![false],
+                    },
+                    Shown::Nixie {
+                        pos,
+                        text: Some(honey),
+                        index: 0,
+                        redstone: 0,
+                    },
+                ];
+                server_message(&mut s, display::CHANNEL, &display::encode(&told));
+                // The test client's name of a fluid is its id.
+                DISPLAYS.with_borrow(|d| {
+                    let board = d.boards.get(&pos).unwrap();
+                    assert_eq!(board.lines[0].1[0].shown.trim(), "CREATE:HONEY");
+                    assert_eq!(d.nixies.get(&pos), Some(&("c".into(), "r".into())));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_item_s_name_is_sent_by_its_key_and_a_player_s_as_written() {
+        let (s, _world) = TestServer::with_extra_states(&[], &[], |_| {});
+        let names_in = |t: &Text| super::super::names_in(&s, t);
+        let key = Text::translate("item.minecraft.dirt", Vec::new());
+        assert_eq!(
+            names_in(&key.append(Text::literal(" "))),
+            display::name("item.minecraft.dirt", "item.minecraft.dirt") + " "
+        );
+        let own = display::name("item.minecraft.dirt", "Mine");
+        assert_eq!(names_in(&Text::literal(&own)), "item.minecraft.dirtMine");
+    }
 }

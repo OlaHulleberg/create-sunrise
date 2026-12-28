@@ -9,7 +9,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::config;
 use crate::glue::names::Named as _;
-use crate::glue::outline::{Lines, block_bounds};
+use crate::glue::outline::Lines;
 use crate::platform::{
     ClientHost, Compound, Hand, Host, HostSide, InteractionResult, ItemPart, ItemStack,
     OnBlockPlacedByEvent, PlayerRef, PrepareRenderBuffersEvent, Registrar, RightClickBlockEvent,
@@ -104,7 +104,7 @@ pub(super) fn client_tick(host: &dyn ClientHost) {
         if host.dimension() != dimension {
             return None;
         }
-        shown.or_else(|| Some((pos, block_bounds(host, pos)?)))
+        shown.or_else(|| Some((pos, super::client::target_bounds(host, pos)?)))
     };
     let shown = target();
     if shown.is_some() {

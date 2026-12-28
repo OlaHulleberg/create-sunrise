@@ -1123,6 +1123,9 @@ pub(super) fn render_gui_post(
     host: &dyn ClientHost,
     event: &mut crate::platform::RenderGuiPostEvent<'_>,
 ) {
+    if crate::glue::overlay::hud_hidden(host) {
+        return;
+    }
     let Some((tools, selection, focused, y_offset, slot)) = HANDLER.with_borrow(|h| {
         h.active.then(|| {
             (

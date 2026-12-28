@@ -883,23 +883,11 @@ fn process_custom(lv: &ServerLevel<'_>, id: &str, stack: &ItemStack) -> Option<V
                 return None;
             }
             let key = items::key_of(lv.host, &output);
-            // A stack must fit its own limit and its item's default one: the belts, depots and
-            // drops it goes to stack by the item's.
-            let default_limit = u32::from(items::stack_limit(lv.host, &key));
-            let own_limit = output
-                .components()
-                .and_then(
-                    |c| match c.as_nbt().get(&"minecraft:max_stack_size".into()) {
-                        Some(Tag::Int(limit)) => u32::try_from(*limit).ok(),
-                        _ => None,
-                    },
-                )
-                .map_or(default_limit, |limit| limit.clamp(1, 64));
-            if output.count() > own_limit.min(default_limit) {
+            let limit = items::slot_limit(lv.host, &output);
+            if output.count() > limit {
                 log::warn!(
                     "create: fan processing type {id} gave {} of {} from {item}, past its stack \
-                     limit ({own_limit}) or its item's default one ({default_limit}): the \
-                     conversion is refused",
+                     limit ({limit}): the conversion is refused",
                     output.count(),
                     items::id_of(lv.host, &output),
                 );
@@ -2439,9 +2427,9 @@ mod tests {
     }
 
     #[test]
-    fn an_output_must_fit_its_own_and_its_items_default_limit() {
+    fn an_output_must_fit_its_own_limit() {
         isolated_assembly(
-            "glue::processing::fan::tests::an_output_must_fit_its_own_and_its_items_default_limit",
+            "glue::processing::fan::tests::an_output_must_fit_its_own_limit",
             || {
                 use std::sync::atomic::{AtomicU32, Ordering};
                 static COUNT: AtomicU32 = AtomicU32::new(0);
@@ -2458,7 +2446,7 @@ mod tests {
                         let mut stack = stacks::stack(input.host, "minecraft:diamond", count)?;
                         let _ = stack.apply_components(&Compound::from([(
                             "minecraft:max_stack_size".into(),
-                            Tag::Int(64),
+                            Tag::Int(32),
                         )]));
                         Some(vec![stack])
                     }
@@ -2476,14 +2464,14 @@ mod tests {
                 let coal = server.stack("minecraft:coal", 1);
                 let mut rng = processing::Rng::new(7);
                 with_test_world(world, || {
-                    // Past the item's 16, within the component's 64: refused.
-                    COUNT.store(32, Ordering::Relaxed);
+                    // Past its own size: refused.
+                    COUNT.store(33, Ordering::Relaxed);
                     assert_eq!(process(&server.level(), kind, &coal, &mut rng), None);
-                    // Within both.
-                    COUNT.store(16, Ordering::Relaxed);
+                    // Past the item's, within its own.
+                    COUNT.store(32, Ordering::Relaxed);
                     let out = process(&server.level(), kind, &coal, &mut rng).unwrap();
                     assert_eq!(out.len(), 1);
-                    assert_eq!(out[0].1, 16);
+                    assert_eq!(out[0].1, 32);
                     assert!(out[0].0.starts_with("minecraft:diamond#"));
                 });
             },

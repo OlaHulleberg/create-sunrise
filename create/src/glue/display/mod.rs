@@ -48,6 +48,7 @@ use crate::glue::addon_calls::{Id, Role};
 use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::text::TextContent;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, ClientHost, Command, CommandArgumentValue, Compound, Flow,
     Host, HostSide, InteractionResult, ItemStack, PlayerRef, Registrar, RegistrationContext,
@@ -62,6 +63,7 @@ use create_engine::display::{
     Target, Throughput,
 };
 use create_engine::kinetics::Dir;
+use create_engine::tank::Fluid;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -800,6 +802,38 @@ fn stats_of(lv: &ServerLevel<'_>, link: [i32; 3], pos: [i32; 3], target: Target)
     }
 }
 
+/// `text` with what the game translates by a key alone as a [`display::name`].
+fn names_in(host: &dyn Host, text: &Text) -> String {
+    let mut own = text.clone();
+    own.children = Vec::new();
+    let shown = display::unmarked(&host.text_string(&own));
+    let mut out = match &text.content {
+        TextContent::Translatable { key, arguments, .. } if arguments.is_empty() => {
+            display::name(key, &shown)
+        }
+        _ => shown,
+    };
+    for child in &text.children {
+        out += &names_in(host, child);
+    }
+    out
+}
+
+/// `ItemStack.getHoverName` as a source gives it.
+fn item_text(host: &dyn Host, stack: &ItemStack) -> String {
+    host.hover_name(stack)
+        .map(|name| names_in(host, &name))
+        .unwrap_or_default()
+}
+
+/// `FluidStack.getHoverName` as a source gives it.
+fn fluid_text(fluid: Fluid) -> String {
+    match fluid {
+        Fluid::Potion(p) => display::name(&p.name_key(), &p.name()),
+        f => display::name(&format!("#{}", f.id()), &f.name()),
+    }
+}
+
 /// `CountedItemStackList`: equal item and components, independent of the rendered label.
 fn count_stacks(items: Vec<(ItemStack, u32)>) -> Vec<(ItemStack, i64)> {
     let mut entries: Vec<(ItemStack, i64)> = Vec::new();
@@ -914,7 +948,7 @@ fn read_source(
                     _ => break,
                 };
                 if let Some(stack) = stack {
-                    names.push(super::item_name(&*lv.host, &stack));
+                    names.push(item_text(&*lv.host, &stack));
                 }
                 p = [p[0] + step[0], p[1] + step[1], p[2] + step[2]];
             }
@@ -934,7 +968,7 @@ fn read_source(
             Reading::Entries(
                 count_stacks(items.unwrap_or_default())
                     .into_iter()
-                    .map(|(stack, count)| (count, super::item_name(&*lv.host, &stack)))
+                    .map(|(stack, count)| (count, item_text(&*lv.host, &stack)))
                     .collect(),
             )
         }
@@ -948,7 +982,7 @@ fn read_source(
                 fluids
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|(f, n)| (i64::from(n), f.name().to_owned()))
+                    .map(|(f, n)| (i64::from(n), fluid_text(f)))
                     .collect(),
             )
         }
@@ -1531,8 +1565,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             let text = with_language(&*lv.host, |lang| {
                 display::provide_text(source, &config, &line, target, lang)
             });
-            // A tube shows plain text (`getString()`).
-            let first = display::plain(&text.into_iter().next().unwrap_or_default());
+            let first = display::uncoloured(&text.into_iter().next().unwrap_or_default());
             let row = display::walk_nixies(target_pos, |p| nixie_at(lv, p));
             let facings: HashMap<[i32; 3], Dir> = row
                 .iter()
@@ -1606,11 +1639,11 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             if speed.abs() < config::rules().medium_speed {
                 return;
             }
-            // A board shows plain text (`FlapDisplaySection.refresh`: `getString()`).
+            // `FlapDisplaySection.refresh`: each client's `getString()`.
             let text: Vec<Vec<String>> = with_language(&*lv.host, |lang| {
                 display::provide_flap_text(source, &config, &line, lang)
                     .into_iter()
-                    .map(|l| l.iter().map(|t| display::plain(t)).collect())
+                    .map(|l| l.iter().map(|t| display::uncoloured(t)).collect())
                     .collect()
             });
             // `flapDisplayContext`: a list's largest amount.
@@ -2862,7 +2895,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
         let last = l
             .last
             .as_ref()
-            .and_then(|(_, _, _, line)| line.text.clone())
+            .and_then(|(_, _, _, line)| line.text.as_deref().map(display::plain))
             .unwrap_or_default();
         let source = match (l.source, l.addon_source.as_deref()) {
             (Some(Source::Addon), Some(id)) => id.to_owned(),
@@ -2890,7 +2923,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
         let (a, b) = n.displayed();
         return format!(
             "nixie tube at {x} {y} {z}: text {:?}, index {}, shows {a:?} {b:?}",
-            n.full_text(),
+            display::plain(&n.full_text()),
             n.index
         );
     }
@@ -2909,7 +2942,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
                 let texts: Vec<String> = l
                     .sections
                     .iter()
-                    .map(|s| s.text.clone().unwrap_or_default())
+                    .map(|s| display::plain(s.text.as_deref().unwrap_or_default()))
                     .collect();
                 format!("{}{:?}", l.key, texts)
             })
@@ -3727,6 +3760,85 @@ mod tests {
             rates: Vec::new(),
             ..config.throughput.clone()
         }
+    }
+
+    /// `getMultiblockBounds`: a link item outlines the whole nixie row or display board its target
+    /// is in, any other block by its own shape.
+    #[test]
+    fn a_link_item_outlines_the_whole_row_or_board() {
+        use super::client::{server_message, target_bounds};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use create_engine::display::{CHANNEL, Shown, encode};
+
+        const TUBE: &str = "create:nixie_tube[double_face=floor,facing=north,waterlogged=false]";
+        const TURNED: &str = "create:nixie_tube[double_face=floor,facing=east,waterlogged=false]";
+        const UPPER: &str =
+            "create:display_board[down=true,facing=north,up=false,waterlogged=false]";
+        const LOWER: &str =
+            "create:display_board[down=false,facing=north,up=true,waterlogged=false]";
+        isolated_assembly(
+            "glue::display::tests::a_link_item_outlines_the_whole_row_or_board",
+            || {
+                let (mut s, _world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        (TUBE, 0),
+                        (TURNED, 1),
+                        (UPPER, 0),
+                        (LOWER, 1),
+                        ("mymod:other", 0),
+                    ],
+                    |r| {
+                        r.block_key("create:nixie_tube");
+                        r.block_key("create:display_board");
+                        r.block_key("mymod:other");
+                    },
+                );
+                let shape = |s: &TestServer, pos| crate::glue::outline::block_bounds(s, pos);
+                for z in 0..3 {
+                    s.place([0, 64, z], TUBE);
+                }
+                s.place([0, 64, 3], TURNED);
+                s.place([5, 64, 0], "mymod:other");
+                // Of another facing, or no target of Create's.
+                for pos in [[0, 64, 3], [5, 64, 0]] {
+                    let own = shape(&s, pos);
+                    assert!(own.is_some());
+                    assert_eq!(target_bounds(&s, pos), own);
+                }
+                let (from, to) = (
+                    shape(&s, [0, 64, 0]).unwrap(),
+                    shape(&s, [0, 64, 2]).unwrap(),
+                );
+                for z in 0..3 {
+                    let whole = target_bounds(&s, [0, 64, z]);
+                    assert_eq!(whole, Some((from.0, to.1)), "{z}");
+                }
+
+                for x in 0..3 {
+                    s.place([x, 71, 8], UPPER);
+                    s.place([x, 70, 8], LOWER);
+                }
+                let at = [1, 70, 8];
+                assert_eq!(target_bounds(&s, at), shape(&s, at), "not told of yet");
+                let told = [Shown::Board {
+                    pos: [2, 71, 8],
+                    x_size: 3,
+                    y_size: 2,
+                    lines: Vec::new(),
+                    colour: Vec::new(),
+                    glowing: Vec::new(),
+                }];
+                assert!(server_message(&mut s, CHANNEL, &encode(&told)));
+                let (low, high) = (
+                    shape(&s, [0, 70, 8]).unwrap(),
+                    shape(&s, [2, 71, 8]).unwrap(),
+                );
+                for pos in [[0, 71, 8], [1, 71, 8], [2, 71, 8], at, [2, 70, 8]] {
+                    assert_eq!(target_bounds(&s, pos), Some((low.0, high.1)), "{pos:?}");
+                }
+            },
+        );
     }
 
     #[test]

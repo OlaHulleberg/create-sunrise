@@ -2379,12 +2379,11 @@ impl CreateWorld {
             self.engine_removed(dim, pos, old);
         }
         if let Some(c) = engine {
-            // `onPlace`: its tank's boiler counts it, its shaft is powered.
+            // `onPlace`: its tank's boiler counts it.
             let d = &mut self.dims[dim];
             let o = c.opposite().offset();
             d.boiler_checks
                 .push([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]]);
-            d.engine_shafts.push(crate::steam::shaft_pos(pos, c));
         }
         let d = &mut self.dims[dim];
         if block == Block::FluidTank {
@@ -3157,6 +3156,15 @@ impl CreateWorld {
                 schedule_large_wheel(d, pos);
             }
             self.place(dim, pos, new, skip_shape_updates);
+            if let Some(c) = self.engine_of(Some(new)) {
+                self.dims[dim]
+                    .engine_shafts
+                    .push(crate::steam::shaft_pos(pos, c));
+            }
+            // `SteamEngineBlock.onPlace` powers the shaft it finds; one set after it stays plain.
+            if new_block == Some(Block::Shaft) {
+                self.dims[dim].engine_shafts.retain(|p| *p != pos);
+            }
             if new_block == Some(Block::Belt) && old_block != new_block {
                 self.belt_placed(dim, pos);
             }
@@ -10117,6 +10125,48 @@ mod tests {
         level_tick(&mut w);
         w.set_addon_part(0, [64, 64, 64], None);
         assert_eq!(solve_trace(&mut w), BEFORE);
+    }
+
+    #[test]
+    fn an_engine_powers_the_shaft_it_finds_not_one_set_after_it() {
+        // `SteamEngineBlock.onPlace` converts the shaft standing at `getShaftPos`; no rule of
+        // Create's looks at a shaft set by a command later, in the same tick or not.
+        let engine = vec![
+            ("face", "wall"),
+            ("facing", "east"),
+            ("waterlogged", "false"),
+        ];
+        let axis = |a| vec![("axis", a), ("waterlogged", "false")];
+        let names = [
+            ("create:steam_engine", engine),
+            ("create:shaft", axis("z")),
+            ("create:powered_shaft", axis("z")),
+        ];
+        let table = || StateTable::new(10, names.iter().map(|(n, p)| (*n, p.iter().copied())));
+        let (engine, shaft, powered) = (10, 11, 12);
+        let (e, s) = ([1, 64, 0], [3, 64, 0]);
+        let mut w = CreateWorld::new(table());
+        w.apply_block_change(0, s, 0, shaft, false);
+        w.apply_block_change(0, e, 0, engine, false);
+        assert_eq!(w.shaft_changes(0), vec![(s, true)], "the shaft stood first");
+        w.apply_block_change(0, s, shaft, powered, false);
+        w.apply_block_change(0, e, engine, 0, false);
+        assert_eq!(w.shaft_changes(0), vec![(s, false)], "the engine went");
+
+        let mut w = CreateWorld::new(table());
+        w.apply_block_change(0, e, 0, engine, false);
+        w.apply_block_change(0, s, 0, shaft, false);
+        assert_eq!(w.shaft_changes(0), vec![], "set after it, in its tick");
+        w.apply_block_change(0, s, shaft, 0, false);
+        w.apply_block_change(0, s, 0, shaft, false);
+        assert_eq!(w.shaft_changes(0), vec![], "set a tick later");
+
+        // Loaded, neither is placed: the shaft stays as it was saved.
+        let mut w = CreateWorld::new(table());
+        w.column_loaded(0, 0, 0);
+        w.block_loaded(0, e, engine);
+        w.block_loaded(0, s, shaft);
+        assert_eq!(w.shaft_changes(0), vec![], "loaded");
     }
 
     #[test]

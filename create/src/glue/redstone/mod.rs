@@ -28,7 +28,7 @@
 //! Ponder is left out with Ponder, which the port does not have.
 
 pub(crate) mod addon_links;
-mod analog;
+pub(super) mod analog;
 mod carried;
 pub(crate) mod client;
 pub(crate) mod clipboard_values;

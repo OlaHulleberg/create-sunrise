@@ -36,6 +36,34 @@ a boiler's needle; addon parts on a windmill, gantry, piston, train and cart on 
 
 Not played: Create itself beside it, and these last two changes in single player.
 
+## Stack sizes, switches, engines, fluid items, F1 and languages (branch `fix/items-e2`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built with commands; single player and a dedicated server with a joined client, main `e5eed314` beside
+this branch with the same scripts.
+
+- **An item with its own stack size (#1360)**, a stone limited to 16 and a potion raised to 16, through a row of machines: main puts 64 of a
+  stack of 16 in one slot, this branch 16. Nothing was lost or doubled.
+- **Threshold switches (#1577)** on a chest, a barrel and a hopper across a chunk border, leaving and coming back: main wrong 12 of 96 times, this branch
+  0 of 96, in both modes. At an elevator pulley the switch reads its height; main reads nothing.
+- **A shaft at a steam engine (#1359)**: with the engine set first and the shaft right after, main powered it 12 of 24 times in single player and never on the server, this branch never,
+  as Create's code does. Shaft first: 24 of 24 on both. Structures that land 40 of 40, a schematicannon 12 of 12, by hand 6 of 6.
+- **A line behind a sequenced gearshift and a creative motor set over another (#1503)**, on main only: both do what Create's code does.
+- **Another mod's fluids (#1213)**, with a small test mod's oil, bucket and canister in a fresh world: the drain takes 1,000 mB from the bucket, thrown on
+  and by hand, and gives one empty bucket back; main does nothing. Nine smart pipes with the canister or bucket as a filter or in lists: main 4 wrong, this branch
+  0, also after a restart.
+- **F1 (#1527)** hides the goggles, a setting's tip, the toolbelt, the train HUD and the schematic HUD; on main all five stay. In spectator there are no
+  goggles or toolbelt.
+- **Languages (#1519)**: eleven settings boards in German at GUI scale 2, some at 1, 3 and 4 and in Portuguese and Russian; three of them on the
+  server. Display boards show fluids and items in the client's German; a name a player gave stays. A language Create lacks shows English.
+
+**After review**: a shop no longer takes a payment its register has no room for (99 emeralds raised to stack to 99, one slot free: 35 were lost); a stack
+thrown on a depot goes by its own size; a train's fluid condition knows what another mod's canister holds. Each played before and after on the
+server. Also played in review: seven shop purchases, a brass funnel's amount, packagers, crafters and vaults with stacks of 1, 16, 64 and 99, all counts equal; a
+German and a French client at one display board, also on a piston; steam engines of a world made by 0.2.12, all that turned still turn.
+
+Not played: Create itself beside it, an order in the stock keeper's own screen, nixie tubes with names, a display that scrolls, and a roller's
+and a factory gauge's board in another language.
+
 ## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
 
 Playing in survival with 20 health, building in creative; single player and a dedicated server with a joined client, items counted in hand
@@ -292,6 +320,30 @@ A creative tank gave none here; it does since `fix/creative-tank-boiler`, above.
 
 Not played: a tank that stands in for Create's, one carried by a structure.
 
+## Addon API: placement helpers (branch `feat/api-placement-helpers`), in game on Dev `814d486`
+
+Catnip's `PlacementHelpers` for an addon's blocks. Played on main `0295f330` in survival with a throwaway addon (not committed): a rod
+that extends a line of rods, a peg that goes on a peg, and a helper that panics. In single player and on a dedicated server with a
+joined client:
+
+- **Ghost and arrow** at the end of the rods nearer to the crosshair, and above the peg. A click put the block there with the line's axis.
+- **Sneaking**: no ghost (looked at in single player), and the helper left the click alone.
+- **A helper that panics**: one line in the log names the addon, and its block was placed as any other.
+- **Create's own shaft** kept its ghost and went on the end of the line.
+
+In single player also: one item used a block; the other end once a peg stood in the way; the off hand; a rod put into water kept it; no
+ghost and no block in adventure mode; 12 blocks and no further, 4 more with an extendo grip, and 3 with `placementAssistRange` set to 3
+while running; a block that never hands its click over was placed as usual. On the server also: nothing past the world border, and a
+deployer put another block on the peg. It never uses a block's item on that same block, as in Java, and waited over Create's shaft too.
+
+Not played: a mod that refuses the block, spawn protection, and two helpers for one item.
+
+**After review** (branch `fix/placement-taken`): where a helper points at a place that is taken, the ghost shows and the block goes on the face
+clicked, but the player who clicked heard no sound; now they do. Played in survival, single player and a server with a joined client: that, a
+mod that refuses the block (it then lands on the face clicked, as with Create's shaft), two helpers for one item, a line of 12, both
+hands, quick clicks and creative; on the server also spawn protection and 150 ms delay. Create's own helpers were clicked beside main in both hands: the
+same blocks, cost and sounds. Not played: Create's own helpers in creative, scaffolding, two clients at once.
+
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 
 A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
@@ -322,6 +374,23 @@ panics on a given value and one whose text does.
   Create's own chest, tank, vault, belt and pulley, which read as on main.
 
 Not played: switches on moving structures and in schematics with such a value.
+
+## A display link's outline round a whole board or nixie row (branch `fix/display-target-outline`), in game on Dev `814d486`
+
+Create outlines the whole target of the display link in hand (`DisplayTarget.getMultiblockBounds`); the port outlined
+the one block clicked.
+
+Single player, a display link selected on:
+
+- Boards three wide and two high facing each way, from a lower and an upper board: the whole board is outlined. A lone
+  board by itself; made two wide while selected it keeps the box it had, as Create does, and a new selection takes both.
+- Nixie tubes: rows of three on the floor along x and along z, and red ones up a wall: the whole row.
+- A sign and a stone: their own shape, as before.
+
+Dedicated server with a separate client: boards of two facings and a row of tubes, a board again after going 1000 blocks
+away, and with the item still in hand after a server restart and a rejoin: outlined whole each time.
+
+Not played: main beside it, and boards or tubes on a contraption.
 
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 

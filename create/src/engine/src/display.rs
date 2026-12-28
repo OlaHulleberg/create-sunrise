@@ -8,6 +8,7 @@
 
 use crate::Block;
 use crate::kinetics::Dir;
+use crate::outline::Corners;
 use std::collections::{BTreeSet, HashMap};
 
 /// Nixie tubes' and display boards' text, server to clients.
@@ -521,7 +522,7 @@ pub enum Reading {
     Addon(Vec<String>),
     /// The line of an addon's `SingleLineDisplaySource` (None: `EMPTY_LINE`).
     AddonLine(Option<String>, AddonLine),
-    /// Each item name along the line of depots, belts and ejectors (`ItemNameDisplaySource`).
+    /// Each item [`name`] along the line of depots, belts and ejectors (`ItemNameDisplaySource`).
     Names(Vec<String>),
     /// A nixie tube's full text (None: not a nixie tube).
     Nixie(Option<String>),
@@ -529,7 +530,7 @@ pub enum Reading {
     Count(Option<i64>),
     /// The matching fluid an observed tank holds, in mB (None: no tank).
     Fluid(Option<i64>),
-    /// Amounts and names, unsorted (an observed inventory's items or tank's fluids).
+    /// Amounts and [`name`]s, unsorted (an observed inventory's items or tank's fluids).
     Entries(Vec<(i64, String)>),
     /// A scoreboard's amounts and holder names, unsorted (`ScoreboardDisplaySource`).
     Scores(Vec<(i64, String)>),
@@ -923,6 +924,41 @@ pub const GREEN: u32 = 0x55FF55;
 pub const DARK_RED: u32 = 0xAA0000;
 pub const DARK_GRAY: u32 = 0x555555;
 
+/// Begins a name each client reads in its own language: what it is the name of, [`NAMED`], its
+/// text in the server's language, [`NAME_END`].
+pub const NAME: char = '\u{E002}';
+/// Ends what a name is of.
+pub const NAMED: char = '\u{E003}';
+/// Ends a name.
+pub const NAME_END: char = '\u{E004}';
+
+/// `text`, the server's, as the name of `of`: a translation key, or `#` and a fluid's id.
+pub fn name(of: &str, text: &str) -> String {
+    format!("{NAME}{of}{NAMED}{text}{NAME_END}")
+}
+
+/// `text` with each name in it as `read` gives it, else as the server wrote it.
+pub fn read_names(text: &str, read: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(NAME) {
+        out.push_str(before);
+        let (name, after) = after.split_once(NAME_END).unwrap_or((after, ""));
+        let (of, text) = name.split_once(NAMED).unwrap_or(("", name));
+        out.push_str(&read(of).unwrap_or_else(|| text.to_owned()));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` without the marks of its runs and names: what a player or another mod wrote.
+pub fn unmarked(text: &str) -> String {
+    text.chars()
+        .filter(|c| !(COLOUR..=NAME_END).contains(c))
+        .collect()
+}
+
 /// `text` as a run coloured `rgb` (nothing for empty text).
 pub fn coloured(text: &str, rgb: u32) -> String {
     if text.is_empty() {
@@ -934,17 +970,17 @@ pub fn coloured(text: &str, rgb: u32) -> String {
 /// An addon source's `lines` as they go to the targets: at most `rows` of `columns` characters (a
 /// block's saved text has a size the game can't write past), without the marks of a coloured run.
 pub fn addon_lines(lines: Vec<String>, rows: usize, columns: usize) -> Vec<String> {
-    let text = |l: String| {
-        l.chars()
-            .filter(|c| !matches!(*c, COLOUR | END))
-            .take(columns)
-            .collect()
-    };
+    let text = |l: String| unmarked(&l).chars().take(columns).collect();
     lines.into_iter().take(rows).map(text).collect()
 }
 
-/// `text`'s runs: each piece and its colour (None: the text's own).
+/// `text`'s runs, its names in the server's language: each piece and its colour (None: the
+/// text's own).
 pub fn spans(text: &str) -> Vec<(String, Option<u32>)> {
+    runs(&read_names(text, |_| None))
+}
+
+fn runs(text: &str) -> Vec<(String, Option<u32>)> {
     let mut out: Vec<(String, Option<u32>)> = Vec::new();
     let mut colour = None;
     let mut piece = String::new();
@@ -975,6 +1011,11 @@ pub fn spans(text: &str) -> Vec<(String, Option<u32>)> {
 /// `text` without its colours (`getString()`).
 pub fn plain(text: &str) -> String {
     spans(text).into_iter().map(|(t, _)| t).collect()
+}
+
+/// `text` without its colours, its names left for each client to read.
+pub fn uncoloured(text: &str) -> String {
+    runs(text).into_iter().map(|(t, _)| t).collect()
 }
 
 /// The first `n` characters of `text`'s plain text, keeping their colours.
@@ -2441,6 +2482,54 @@ pub struct NixieState {
     pub waterlogged: bool,
 }
 
+/// `AABB.expandTowards`.
+fn expand_towards((min, max): Corners, by: [i32; 3]) -> Corners {
+    let by = by.map(f64::from);
+    (
+        std::array::from_fn(|i| min[i] + by[i].min(0.0)),
+        std::array::from_fn(|i| max[i] + by[i].max(0.0)),
+    )
+}
+
+/// `AABB.move` from block `from` to block `to`.
+fn moved((min, max): Corners, from: [i32; 3], to: [i32; 3]) -> Corners {
+    let by: [f64; 3] = std::array::from_fn(|i| f64::from(to[i]) - f64::from(from[i]));
+    let add = |v: [f64; 3]| std::array::from_fn(|i| v[i] + by[i]);
+    (add(min), add(max))
+}
+
+/// `DisplayBoardTarget.getMultiblockBounds`: the whole board of the one at `pos`, whose shape's
+/// box is `shape`. Its `controller`, at its upper corner, has the block state's `facing` and is
+/// `size` boards wide and high.
+pub fn board_bounds(
+    shape: Corners,
+    pos: [i32; 3],
+    controller: [i32; 3],
+    facing: Dir,
+    size: [i32; 2],
+) -> Corners {
+    // `getDirection` is against the state's facing.
+    let across = clockwise(facing.opposite())
+        .offset()
+        .map(|v| v * (size[0] - 1));
+    expand_towards(
+        moved(shape, pos, controller),
+        [across[0], 1 - size[1], across[2]],
+    )
+}
+
+/// `NixieTubeDisplayTarget.getMultiblockBounds`: the whole `row` ([`walk_nixies`]) of the tube at
+/// `pos`, whose shape's box is `shape`.
+pub fn row_bounds(shape: Corners, pos: [i32; 3], row: &[[i32; 3]]) -> Corners {
+    let (Some(first), Some(last)) = (row.first(), row.last()) else {
+        return shape;
+    };
+    expand_towards(
+        moved(shape, pos, *first),
+        std::array::from_fn(|i| last[i] - first[i]),
+    )
+}
+
 /// `NixieTubeBlock.getLeftNixieDirection`.
 pub fn left_nixie(s: NixieState) -> Dir {
     match s.face {
@@ -2516,7 +2605,7 @@ impl Nixie {
 
     /// `updateDisplayedStrings`: the two characters the tube shows.
     pub fn displayed(&self) -> (String, String) {
-        match &self.custom {
+        match self.custom.as_deref().map(plain) {
             Some(t) => {
                 let at = |i: i32| -> String {
                     t.chars()
@@ -4588,6 +4677,35 @@ mod tests {
         assert_eq!((c.label.as_str(), c.mode), ("Hi there", 2));
     }
 
+    /// `getMultiblockBounds` of a board and of a nixie row, from any of their blocks.
+    #[test]
+    fn a_board_or_row_is_outlined_whole() {
+        let at = |p: [i32; 3]| -> Corners {
+            let p = p.map(f64::from);
+            (
+                [p[0], p[1], p[2] + 0.25],
+                [p[0] + 1.0, p[1] + 1.0, p[2] + 0.75],
+            )
+        };
+        // Three wide and two high, its controller at its upper corner.
+        let controller = [5, 70, 3];
+        for (facing, whole) in [
+            (Dir::North, ([3.0, 69.0, 3.25], [6.0, 71.0, 3.75])),
+            (Dir::South, ([5.0, 69.0, 3.25], [8.0, 71.0, 3.75])),
+        ] {
+            for pos in [controller, [5, 69, 3]] {
+                let bounds = board_bounds(at(pos), pos, controller, facing, [3, 2]);
+                assert_eq!(bounds, whole, "{facing:?} {pos:?}");
+            }
+        }
+        let row = [[4, 64, 0], [3, 64, 0], [2, 64, 0]];
+        for pos in row {
+            let bounds = row_bounds(at(pos), pos, &row);
+            assert_eq!(bounds, ([2.0, 64.0, 0.25], [5.0, 65.0, 0.75]));
+        }
+        assert_eq!(row_bounds(at([1, 2, 3]), [1, 2, 3], &[]), at([1, 2, 3]));
+    }
+
     #[test]
     fn reserved_lines_stop_a_board_and_gatherers_hear_their_source() {
         let mut d = Displays::default();
@@ -4787,6 +4905,27 @@ mod tests {
         assert_eq!(out[0].chars().count(), 1024);
         assert_eq!(out[1], "FF0000red ");
         assert_eq!(spans(&out[1]), [("FF0000red ".to_owned(), None)]);
+    }
+
+    #[test]
+    fn a_name_is_read_by_who_shows_it() {
+        let honey = name("#create:honey", "Honey");
+        let row = format!("12 {} ", coloured(&honey, GREEN));
+        assert_eq!(plain(&row), "12 Honey ");
+        assert_eq!(truncate(&row, 6), format!("12 {}", coloured("Hon", GREEN)));
+        let kept = uncoloured(&row);
+        let read = |of: &str| (of == "#create:honey").then(|| "Honig".to_owned());
+        assert_eq!(read_names(&kept, read), "12 Honig ");
+        assert_eq!(read_names(&name("other", "Other"), read), "Other");
+        let cut = format!("{NAME}a{NAMED}b");
+        assert_eq!((plain(&cut), unmarked(&cut)), ("b".into(), "ab".into()));
+        // A tube holds the whole name, for its client to take its two characters from.
+        let tube = Nixie {
+            custom: Some(honey),
+            index: 1,
+            redstone: 0,
+        };
+        assert_eq!(tube.displayed(), ("n".into(), "e".into()));
     }
 
     #[test]

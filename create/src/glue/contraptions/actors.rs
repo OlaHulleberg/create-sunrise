@@ -19,6 +19,7 @@ use super::super::world::with_world;
 use super::draw::Anchor;
 use super::{add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::config;
+use crate::glue::logistics::items::slot_limit;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
@@ -1202,11 +1203,6 @@ fn insert_all(
         went = went.saturating_add(insert(None, n - went)?);
     }
     Ok(n.saturating_sub(went))
-}
-
-/// A chest slot's limit for a stack (`min(64, getMaxStackSize)`).
-fn slot_limit(lv: &ServerLevel<'_>, stack: &ItemStack) -> u32 {
-    lv.host.max_stack_size(stack.item()).unwrap_or(64).min(64)
 }
 
 fn same_stack(a: &ItemStack, b: &ItemStack) -> bool {
@@ -4246,7 +4242,7 @@ pub(crate) fn store_except(
     except: &[[i32; 3]],
 ) -> Option<ItemStack> {
     use super::mounted_items;
-    let merges = how == Fill::Stacked && slot_limit(lv, &stack) > 1;
+    let merges = how == Fill::Stacked && slot_limit(&*lv.host, &stack) > 1;
     let first = if merges { Fill::Onto } else { how };
     let mut left = store_shared(lv, key, stack, first, except)?;
     let handlers = mounted_items::carried(lv.dim, key);
@@ -4265,7 +4261,7 @@ fn store_shared(
     how: Fill,
     except: &[[i32; 3]],
 ) -> Option<ItemStack> {
-    let limit = slot_limit(lv, &stack);
+    let limit = slot_limit(&*lv.host, &stack);
     let count = stack.count();
     let left = change_storage(lv.dim, key, |list| {
         let mut slots: Vec<Slot<'_>> = list
@@ -4340,7 +4336,7 @@ pub(super) fn store_own(
     local: [i32; 3],
     stack: ItemStack,
 ) -> Option<ItemStack> {
-    let limit = slot_limit(lv, &stack);
+    let limit = slot_limit(&*lv.host, &stack);
     let count = stack.count();
     let left = change_storage(lv.dim, key, |list| {
         let Some((_, s)) = list.iter_mut().find(|(o, _)| *o == local) else {
