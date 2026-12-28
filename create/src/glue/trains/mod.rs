@@ -12,7 +12,7 @@
 //!   (`ScheduleScreen`), drawn as the mod's own screens.
 //! - `conductor`: schedules handed to a mob on a carriage seat behind controls, or held by a
 //!   station for the trains arriving there; `relocate`: moving a standing train with the
-//!   wrench.
+//!   wrench; `section_view`: the signal sections shown with a signal in hand.
 //! - `structure_renderer`: carriages and cart contraptions as players see them, drawn by the
 //!   client renderer of each level's `create:carriage_contraption` stand-in and of each cart's
 //!   `create:contraption` rider: blocks, block entities, actors and a carriage's bogeys
@@ -95,6 +95,7 @@ mod relocate;
 pub(crate) mod riding;
 pub(crate) mod saved;
 mod schedule_screen;
+mod section_view;
 mod signal;
 mod station_draw;
 pub(super) mod station_map;
@@ -143,6 +144,7 @@ pub(crate) use controls::{
 pub use railway::Trains;
 pub(crate) use railway::{send_coming, set_carriage_states};
 pub use riding::seats_of;
+pub(crate) use signal::{client_state as client_signal_state, state as signal_state};
 pub(crate) use structure::turned_state;
 pub(crate) use structure_renderer::{carriage_anchor, cart_between, cart_facing, turn_carts};
 pub(crate) use tracks::signal_state_of;

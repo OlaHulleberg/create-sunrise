@@ -56,6 +56,8 @@ fn kinetically_equivalent(a: Block, x: &StateInfo, b: Block, y: &StateInfo) -> b
 /// holds kinetic parts. Built once when a world opens, never per tick.
 pub struct StateTable {
     pub storage_types: HashMap<u32, usize>,
+    /// The track material of each state of another mod's track.
+    pub track_materials: HashMap<u32, std::sync::Arc<str>>,
     first: u32,
     block: Vec<Block>,
     info: Vec<StateInfo>,
@@ -71,6 +73,7 @@ impl StateTable {
     {
         let mut t = StateTable {
             storage_types: HashMap::new(),
+            track_materials: HashMap::new(),
             first,
             block: Vec::new(),
             info: Vec::new(),
@@ -1290,6 +1293,49 @@ pub struct SteamBoiler {
     pub size: i32,
 }
 
+impl Dimension {
+    /// The controller of the tank the block at `pos` is part of, a fluid tank or a creative one
+    /// (`FluidTankBlockEntity.getControllerBE`).
+    pub fn tank_controller(&self, pos: [i32; 3]) -> Option<[i32; 3]> {
+        let plain = self.tanks.controller(pos);
+        plain.or_else(|| self.creative_tanks.controller(pos))
+    }
+
+    /// The tank, creative or not, the controller at `c` leads.
+    pub fn led_tank(&self, c: [i32; 3]) -> Option<&crate::tank::Multi> {
+        let plain = self.tanks.multis.get(&c);
+        plain.or_else(|| self.creative_tanks.multis.get(&c))
+    }
+
+    /// The boiler of the tank the block at `pos` is part of, if it is one.
+    pub fn boiler_of(&self, pos: [i32; 3]) -> Option<&SteamBoiler> {
+        self.boilers.get(&self.tank_controller(pos)?)
+    }
+
+    /// `FluidTankBlockEntity.read` of a controller that came to `pos`: its saved boiler
+    /// (`BoilerData.read`).
+    fn boiler_came(&mut self, pos: [i32; 3]) {
+        if self.tank_controller(pos) == Some(pos)
+            && let Some(saved) = self.boiler_saved.remove(&pos)
+        {
+            let boiler = SteamBoiler {
+                data: saved.read(),
+                ..SteamBoiler::default()
+            };
+            self.boilers.insert(pos, boiler);
+        }
+    }
+
+    /// `removeController`'s `boiler.clear()` for blocks split off their tank.
+    fn clear_boilers(&mut self, split: Vec<[i32; 3]>) {
+        for p in split {
+            if let Some(b) = self.boilers.get_mut(&p) {
+                b.data.clear();
+            }
+        }
+    }
+}
+
 /// The way a steam engine's state points (`SteamEngineBlock.getFacing`).
 fn engine_facing(info: &StateInfo) -> Option<crate::kinetics::Dir> {
     Some(crate::steam::connected_direction(info.face?, info.facing?))
@@ -2092,6 +2138,7 @@ impl CreateWorld {
                 // `SignalBlock.getStateForPlacement`: its power is read when it is placed.
                 if !self.railway.signals.contains_key(&place) {
                     d.redstone.push(pos);
+                    self.railway.signal_placed(place);
                 }
                 self.railway.add_signal(place, kind, info.powered);
             }
@@ -2118,9 +2165,11 @@ impl CreateWorld {
             }
             // `onPlace` → `updateState`: its power.
             Block::ControllerRail => d.rail_checks.push(pos),
-            Block::Track => self
-                .railway
-                .set_track(place, info.track.unwrap_or(crate::track::TrackShape::Zo)),
+            Block::Track => self.railway.lay_track(
+                place,
+                info.track.unwrap_or(crate::track::TrackShape::Zo),
+                self.table.track_materials.get(&state).cloned(),
+            ),
             _ => {}
         }
         if block == Block::GantryShaft {
@@ -2350,20 +2399,7 @@ impl CreateWorld {
             } else if !d.tanks.parts.contains_key(&pos) {
                 d.tanks.load(pos, None);
             }
-            // `FluidTankBlockEntity.read` reads its saved boiler (`BoilerData.read`).
-            if d.tanks.parts.get(&pos).map(|p| p.controller) == Some(pos)
-                && let Some(saved) = d.boiler_saved.remove(&pos)
-            {
-                d.boilers.insert(
-                    pos,
-                    SteamBoiler {
-                        data: saved.read(),
-                        engines: Vec::new(),
-                        whistles: Vec::new(),
-                        size: 0,
-                    },
-                );
-            }
+            d.boiler_came(pos);
             d.tank_changes.push(pos);
             self.tanks_touched(dim, false);
         }
@@ -2381,7 +2417,17 @@ impl CreateWorld {
             {
                 m.tank.fluid = fluid;
             }
-            self.creative_tanks_touched(dim, false);
+            // Saved apart, and back in its tank: saved so again.
+            let joined = saved.is_some() && d.creative_tanks.controller(pos) != Some(pos);
+            if joined {
+                d.boiler_saved.remove(&pos);
+            }
+            self.creative_tanks_touched(dim, joined);
+        }
+        if block == Block::CreativeFluidTank {
+            let d = &mut self.dims[dim];
+            d.boiler_checks.push(pos);
+            d.boiler_came(pos);
         }
         if let Some(segment) = info.belt {
             let before = self.dims[dim].states.get(&pos);
@@ -3358,7 +3404,9 @@ impl CreateWorld {
                     self.dims[dim].broken_wheels.push(master);
                 }
             }
-            Block::FluidTank => self.dims[dim].boiler_checks.push(pos),
+            Block::FluidTank | Block::CreativeFluidTank => {
+                self.dims[dim].boiler_checks.push(pos);
+            }
             _ => {}
         }
         let d = &mut self.dims[dim];
@@ -6452,11 +6500,11 @@ impl CreateWorld {
     /// takes it at once, its engines and whistles counted again; a tank not found yet when it is.
     pub fn read_boiler(&mut self, dim: usize, pos: [i32; 3], saved: crate::steam::SavedBoiler) {
         let d = &mut self.dims[dim];
-        if !d.tanks.parts.contains_key(&pos) {
+        let Some(controller) = d.tank_controller(pos) else {
             d.boiler_saved.insert(pos, saved);
             return;
-        }
-        if d.tanks.parts.get(&pos).map(|p| p.controller) != Some(pos) {
+        };
+        if controller != pos {
             return;
         }
         let boiler = d.boilers.entry(pos).or_insert_with(|| SteamBoiler {
@@ -7747,11 +7795,12 @@ impl CreateWorld {
         out
     }
 
-    /// Creative tank blocks whose part changed: each takes its tank's fluid, its state and
-    /// drawing follow, its column is saved again unless just loaded.
+    /// Creative tank blocks whose part changed: each takes its tank's fluid, its state, drawing
+    /// and boiler follow, its column is saved again unless just loaded.
     fn creative_tanks_touched(&mut self, dim: usize, save: bool) {
         let d = &mut self.dims[dim];
-        d.creative_tanks.cleared.clear();
+        let cleared = std::mem::take(&mut d.creative_tanks.cleared);
+        d.clear_boilers(cleared);
         for p in std::mem::take(&mut d.creative_tanks.touched) {
             if let Some((_, m)) = d.creative_tanks.get(p) {
                 let fluid = m.tank.fluid;
@@ -7759,6 +7808,7 @@ impl CreateWorld {
             }
             d.plumbing.creative_changes.push(p);
             d.tank_states.push(p);
+            d.boiler_checks.push(p);
             if save {
                 d.unsaved.push((p[0] >> 4, p[2] >> 4));
             }
@@ -7807,11 +7857,8 @@ impl CreateWorld {
     /// (`removeController`'s `boiler.clear()` for blocks split off).
     fn tanks_touched(&mut self, dim: usize, save: bool) {
         let d = &mut self.dims[dim];
-        for p in d.tanks.cleared.drain(..) {
-            if let Some(b) = d.boilers.get_mut(&p) {
-                b.data.clear();
-            }
-        }
+        let cleared = std::mem::take(&mut d.tanks.cleared);
+        d.clear_boilers(cleared);
         for p in d.tanks.touched.drain(..) {
             d.tank_changes.push(p);
             d.tank_forced.push(p);
@@ -7832,6 +7879,9 @@ impl CreateWorld {
     /// them, unless it is an active boiler. Whether it changed.
     pub fn toggle_tank_windows(&mut self, dim: usize, pos: [i32; 3]) -> bool {
         let d = &mut self.dims[dim];
+        if d.boiler_of(pos).is_some_and(|b| b.data.is_active()) {
+            return false;
+        }
         if let Some((c, m)) = d.creative_tanks.get_mut(pos) {
             m.window = !m.window;
             let (width, height) = (m.width, m.height);
@@ -7843,9 +7893,6 @@ impl CreateWorld {
         let Some((c, m)) = d.tanks.get_mut(pos) else {
             return false;
         };
-        if d.boilers.get(&c).is_some_and(|b| b.data.is_active()) {
-            return false;
-        }
         m.window = !m.window;
         let (width, height) = (m.width, m.height);
         d.tank_states.extend(crate::tank::blocks(c, width, height));
@@ -8012,7 +8059,7 @@ impl CreateWorld {
     /// (`updateBoilerTemperature`, only for an active boiler).
     fn boiler_heat_changed(&mut self, dim: usize, tank: [i32; 3]) {
         let d = &mut self.dims[dim];
-        let Some(tank) = d.tanks.controller(tank) else {
+        let Some(tank) = d.tank_controller(tank) else {
             return;
         };
         if let Some(b) = d.boilers.get_mut(&tank) {
@@ -8031,7 +8078,8 @@ impl CreateWorld {
     /// (`setWindows(false)`), and engines no longer on a boiler stop their shafts.
     ///
     /// A tank only loaded (or whose boiler data was read) is counted the same, but isn't
-    /// evaluated in Create: its heat is read again only if it was saved still to be read.
+    /// evaluated in Create: its heat is read again only if it was saved still to be read, or if
+    /// it was saved without a boiler (a creative tank, before the port made one of it).
     pub fn evaluate_boilers(&mut self, dim: usize) {
         let d = &mut self.dims[dim];
         if d.boiler_checks.is_empty() && d.boiler_load_checks.is_empty() {
@@ -8051,7 +8099,7 @@ impl CreateWorld {
         checks.dedup_by_key(|c| c.0);
         let mut stopped = Vec::new();
         for (p, loaded) in checks {
-            let controller = self.dims[dim].tanks.controller(p);
+            let controller = self.dims[dim].tank_controller(p);
             // A boiler whose tank went or joined another (`BoilerData.clear`).
             if controller != Some(p)
                 && let Some(b) = self.dims[dim].boilers.remove(&p)
@@ -8066,10 +8114,16 @@ impl CreateWorld {
             let Some(c) = controller else {
                 continue;
             };
-            let Some(m) = self.dims[dim].tanks.multis.get(&c).copied() else {
+            let Some(m) = self.dims[dim].led_tank(c).copied() else {
                 continue;
             };
-            let parts = &self.dims[dim].tanks.parts;
+            let d = &self.dims[dim];
+            let creative = d.creative_tanks.multis.contains_key(&c);
+            let parts = if creative {
+                &d.creative_tanks.parts
+            } else {
+                &d.tanks.parts
+            };
             let engines = crate::steam::attached_engines(
                 crate::tank::blocks(c, m.width, m.height).filter(|q| parts.contains_key(q)),
                 |q| self.engine_at(dim, q),
@@ -8078,8 +8132,18 @@ impl CreateWorld {
                 crate::tank::blocks(c, m.width, m.height).filter(|q| parts.contains_key(q)),
                 |q| self.whistle_at(dim, q),
             );
+            // Loaded before a column beside it: the engines saved there still count.
+            let saved = (self.dims[dim].boilers.get(&c))
+                .filter(|_| loaded && !self.tank_surroundings_loaded(dim, c, m))
+                .map_or((0, 0), |b| {
+                    (b.data.attached_engines, b.data.attached_whistles)
+                });
+            let count = (
+                saved.0.max(engines.len() as i32),
+                saved.1.max(whistles.len() as i32),
+            );
             let d = &mut self.dims[dim];
-            if engines.is_empty() && whistles.is_empty() {
+            if count == (0, 0) {
                 if let Some(b) = d.boilers.remove(&c) {
                     d.unsaved.push((c[0] >> 4, c[2] >> 4));
                     stopped.extend(b.engines);
@@ -8087,6 +8151,7 @@ impl CreateWorld {
                 }
                 continue;
             }
+            let unread = !d.boilers.contains_key(&c);
             let b = d.boilers.entry(c).or_default();
             let was_active = b.data.is_active();
             let attached = (b.data.attached_engines, b.data.attached_whistles);
@@ -8094,9 +8159,8 @@ impl CreateWorld {
             d.plumbing.sound_checks.extend_from_slice(&b.whistles);
             d.plumbing.sound_checks.extend_from_slice(&whistles);
             b.size = m.blocks();
-            b.data.attached_engines = engines.len() as i32;
-            b.data.attached_whistles = whistles.len() as i32;
-            if !loaded {
+            (b.data.attached_engines, b.data.attached_whistles) = count;
+            if !loaded || unread {
                 b.data.needs_heat_level_update = true;
             }
             let changed = attached != (b.data.attached_engines, b.data.attached_whistles);
@@ -8109,12 +8173,21 @@ impl CreateWorld {
                 d.unsaved.push((c[0] >> 4, c[2] >> 4));
             }
             if !was_active && m.window {
-                if let Some(m) = d.tanks.multis.get_mut(&c) {
+                let tanks = if creative {
+                    &mut d.creative_tanks
+                } else {
+                    &mut d.tanks
+                };
+                if let Some(m) = tanks.multis.get_mut(&c) {
                     m.window = false;
                 }
                 d.tank_states
                     .extend(crate::tank::blocks(c, m.width, m.height));
-                d.tank_changes.push(c);
+                if creative {
+                    d.plumbing.creative_changes.push(c);
+                } else {
+                    d.tank_changes.push(c);
+                }
                 d.unsaved.push((c[0] >> 4, c[2] >> 4));
             }
         }
@@ -8130,8 +8203,17 @@ impl CreateWorld {
         }
     }
 
+    /// Whether the columns of the tank `m` at `c` and of what may hang on it are all loaded.
+    fn tank_surroundings_loaded(&self, dim: usize, c: [i32; 3], m: crate::tank::Multi) -> bool {
+        let w = i32::from(m.width);
+        [[-1, 0], [w, 0], [0, -1], [0, w], [-1, w - 1], [w, w - 1]]
+            .into_iter()
+            .chain([[w - 1, -1], [w - 1, w]])
+            .all(|[x, z]| self.dims[dim].is_loaded([c[0] + x, c[1], c[2] + z]))
+    }
+
     /// Boilers whose heat must be read again: their controllers and widths (the heaters are
-    /// the blocks under the tank's bottom layer).
+    /// the blocks under the tank's bottom layer). One with a column still to load waits for it.
     pub fn take_heat_checks(&mut self, dim: usize) -> Vec<([i32; 3], u8)> {
         let d = &mut self.dims[dim];
         if d.boiler_heat_checks.is_empty() {
@@ -8140,14 +8222,21 @@ impl CreateWorld {
         let mut v = std::mem::take(&mut d.boiler_heat_checks);
         v.sort();
         v.dedup();
-        v.into_iter()
-            .filter(|p| {
-                d.boilers
-                    .get(p)
-                    .is_some_and(|b| b.data.needs_heat_level_update)
-            })
-            .filter_map(|p| Some((p, d.tanks.multis.get(&p)?.width)))
-            .collect()
+        let mut out = Vec::new();
+        for p in v {
+            let needed = (d.boilers.get(&p)).is_some_and(|b| b.data.needs_heat_level_update);
+            let Some(m) = d.led_tank(p).filter(|_| needed) else {
+                continue;
+            };
+            let end = i32::from(m.width) - 1;
+            let mut corners = [[0, 0], [end, 0], [0, end], [end, end]].into_iter();
+            if corners.all(|[x, z]| d.is_loaded([p[0] + x, p[1], p[2] + z])) {
+                out.push((p, m.width));
+            } else {
+                d.boiler_heat_checks.push(p);
+            }
+        }
+        out
     }
 
     /// The heat of each block under the boiler at `tank` (`updateTemperature`, `notifyUpdate`
@@ -8173,8 +8262,11 @@ impl CreateWorld {
         }
         let mut sampled = std::mem::take(&mut d.boiler_sampled);
         for (tank, b) in d.boilers.iter_mut() {
-            let capacity = (d.tanks.multis.get(tank)).map_or(0, |m| m.capacity(d.tanks.a_block));
-            if b.data.tick(capacity, false) {
+            // A creative tank's boiler has all the water it can use.
+            let creative = d.creative_tanks.multis.get(tank);
+            let m = creative.or_else(|| d.tanks.multis.get(tank));
+            let capacity = m.map_or(0, |m| m.capacity(d.tanks.a_block));
+            if b.data.tick(capacity, creative.is_some()) {
                 sampled.push(*tank);
             }
         }
@@ -8196,7 +8288,7 @@ impl CreateWorld {
         amount: u32,
     ) -> Option<u32> {
         let d = &mut self.dims[dim];
-        let c = d.tanks.controller(tank)?;
+        let c = d.tank_controller(tank)?;
         let b = d.boilers.get_mut(&c)?;
         Some(b.data.fill(fluid == crate::tank::Fluid::Water, amount))
     }
@@ -8210,25 +8302,29 @@ impl CreateWorld {
         fluid: crate::tank::Fluid,
         amount: u32,
     ) -> Option<u32> {
-        let d = &self.dims[dim];
-        let controller = d.tanks.controller(tank)?;
-        let mut data = d.boilers.get(&controller)?.data.clone();
+        let mut data = self.dims[dim].boiler_of(tank)?.data.clone();
         Some(data.fill(fluid == crate::tank::Fluid::Water, amount))
     }
 
     /// Whether the tank at `tank` is a boiler (its fluid handler is the boiler's: nothing can be
     /// drawn from it).
     pub fn is_boiler(&self, dim: usize, tank: [i32; 3]) -> bool {
-        let d = &self.dims[dim];
-        d.tanks
-            .controller(tank)
-            .is_some_and(|c| d.boilers.contains_key(&c))
+        self.dims[dim].boiler_of(tank).is_some()
+    }
+
+    /// The fluid the creative tank of the block at `pos` gives without end (none: empty), and that
+    /// it takes any. None for another block, and for a boiler, whose handler is the boiler's.
+    pub fn creative_store(&self, dim: usize, pos: [i32; 3]) -> Option<Option<crate::tank::Fluid>> {
+        let fluid = self.dims[dim].plumbing.creative_fluid(pos)?;
+        (!self.is_boiler(dim, pos)).then_some(fluid)
     }
 
     /// `SteamEngineBlockEntity.tick` for the engines of the boiler at `tank`: each drives the
     /// powered shaft in front of it, unless another engine does (`canBePoweredBy`), at the
-    /// boiler's efficiency.
+    /// boiler's efficiency. An engine on a creative tank drives nothing (`isValid` asks for a
+    /// fluid tank behind it), and the shaft it drove before stops.
     fn drive_engines(&mut self, dim: usize, tank: [i32; 3]) {
+        let creative = self.dims[dim].creative_tanks.multis.contains_key(&tank);
         let Some(b) = self.dims[dim].boilers.get(&tank) else {
             return;
         };
@@ -8264,6 +8360,16 @@ impl CreateWorld {
                 continue;
             };
             let d = &mut self.dims[dim];
+            if creative {
+                if d.shaft_engine.get(&shaft) == Some(&engine) {
+                    let stopped = crate::steam::Output {
+                        direction: 0,
+                        efficiency: 0.0,
+                    };
+                    self.set_shaft_output(dim, shaft, stopped);
+                }
+                continue;
+            }
             if d.shaft_engine.get(&shaft).is_some_and(|e| *e != engine) {
                 continue;
             }
@@ -8946,7 +9052,7 @@ impl CreateWorld {
                     .extension_checks
                     .push([pos[0], pos[1] + 1, pos[2]]);
             }
-            Some((Block::FluidTank, _)) => {
+            Some((Block::FluidTank | Block::CreativeFluidTank, _)) => {
                 // Whistles on a tank that went break (`updateShape`, `canSurvive`).
                 for dir in crate::kinetics::Dir::ALL {
                     let o = dir.offset();
@@ -8983,9 +9089,7 @@ impl CreateWorld {
     pub fn whistle_boiler(&self, dim: usize, pos: [i32; 3]) -> Option<&crate::steam::Boiler> {
         let a = self.whistle_at(dim, pos)?.offset();
         let tank = [pos[0] + a[0], pos[1] + a[1], pos[2] + a[2]];
-        let d = &self.dims[dim];
-        let c = d.tanks.controller(tank)?;
-        d.boilers.get(&c).map(|b| &b.data)
+        self.dims[dim].boiler_of(tank).map(|b| &b.data)
     }
 
     /// Whistles that may start or stop sounding (placed, powered, their boiler's heat or
@@ -16230,6 +16334,315 @@ mod tests {
         assert!(shape.top);
     }
 
+    /// A creative tank with an engine and a whistle on it (`CreativeFluidTankBlockEntity` is a
+    /// `FluidTankBlockEntity`), its heaters not read yet: the world, its four blocks, the whistle,
+    /// the engine and the engine's powered shaft.
+    #[allow(clippy::type_complexity)]
+    fn creative_boiler() -> (CreateWorld, [[i32; 3]; 4], [i32; 3], [i32; 3], [i32; 3]) {
+        let tank = vec![("bottom", "true"), ("top", "true"), ("shape", "window")];
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:creative_fluid_tank", tank.clone()),
+            (
+                "create:steam_engine",
+                vec![
+                    ("face", "wall"),
+                    ("facing", "south"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+            ("create:shaft", vec![("axis", "x")]),
+            ("create:powered_shaft", vec![("axis", "x")]),
+            (
+                "create:steam_whistle",
+                vec![("facing", "north"), ("wall", "false"), ("powered", "true")],
+            ),
+            ("create:fluid_tank", tank),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let square = [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]];
+        for p in square {
+            w.block_changed(0, p, 0, 10);
+        }
+        w.tick_fluid_entities(0, |_| None);
+        let (whistle, engine, shaft) = ([1, 1, 1], [1, 0, 2], [1, 0, 4]);
+        w.set_creative_fluid(0, [0, 0, 0], Some(crate::tank::Fluid::Lava));
+        w.block_changed(0, shaft, 0, 12);
+        w.block_changed(0, engine, 0, 11);
+        w.block_changed(0, whistle, 0, 14);
+        w.evaluate_boilers(0);
+        assert_eq!(w.shaft_changes(0), vec![(shaft, true)]);
+        w.block_changed(0, shaft, 12, 13);
+        (w, square, whistle, engine, shaft)
+    }
+
+    /// A creative tank over a chunk border, a whistle on each side. The far column
+    /// alone, saved so, then both in either order: the tank is whole again, its heat read once
+    /// both are there.
+    #[test]
+    fn a_creative_boiler_over_a_chunk_border_is_one_tank_whichever_side_loads_first() {
+        type Saved = (
+            Vec<([i32; 3], crate::tank::Multi)>,
+            Vec<([i32; 3], crate::steam::SavedBoiler)>,
+        );
+        let (c, far) = ([15, 0, 0], [16, 0, 1]);
+        let whistles = [[15, 1, 0], [16, 1, 1]];
+        let near = [(c, 10), ([15, 0, 1], 10), (whistles[0], 14)];
+        let east = [([16, 0, 0], 10), (far, 10), (whistles[1], 14)];
+        let blocks = [near, east];
+        let save = |w: &CreateWorld, cx: i32| -> Saved {
+            (
+                w.column_creative_tanks(0, cx, 0),
+                w.column_boilers(0, cx, 0),
+            )
+        };
+        let load = |w: &mut CreateWorld, cx: i32, saved: &Saved| {
+            w.load_creative_tanks(0, saved.0.iter().copied());
+            w.load_boilers(0, saved.1.iter().copied());
+            w.column_loaded(0, cx, 0);
+            for (p, state) in blocks[cx as usize] {
+                w.block_loaded(0, p, state);
+            }
+            w.evaluate_boilers(0);
+        };
+        // One saved before the port made a boiler of it has none on the disk.
+        for (boiler_saved, first) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+            let (mut w, ..) = creative_boiler();
+            for p in [c, [16, 0, 0], [15, 0, 1], far] {
+                w.block_changed(0, p, 0, 10);
+            }
+            w.tick_fluid_entities(0, |_| None);
+            for p in whistles {
+                w.block_changed(0, p, 0, 14);
+            }
+            w.evaluate_boilers(0);
+            w.set_boiler_heat(0, c, &[1.0; 4]);
+            let mut disk = [save(&w, 0), save(&w, 1)];
+            if !boiler_saved {
+                disk[0].1.clear();
+            }
+            w.column_unloaded(0, 0, 0);
+            w.column_unloaded(0, 1, 0);
+            load(&mut w, 1, &disk[1]);
+            assert_eq!(w.creative_tank(0, far).unwrap().0, far);
+            disk[1] = save(&w, 1);
+            w.column_unloaded(0, 1, 0);
+            w.take_heat_checks(0);
+            w.dims[0].boiler_saved.clear();
+
+            load(&mut w, first, &disk[first as usize]);
+            let early = w.take_heat_checks(0);
+            assert!(early.iter().all(|(p, _)| *p != c), "{first}: {early:?}");
+            w.take_tank_states(0);
+            w.take_unsaved(0);
+            load(&mut w, 1 - first, &disk[1 - first as usize]);
+            assert_eq!(
+                w.creative_tank(0, far).map(|(p, m)| (p, m.width)),
+                Some((c, 2))
+            );
+            assert_eq!(w.creative_tank(0, far), w.creative_tank(0, c));
+            assert!(w.take_tank_states(0).contains(&far));
+            assert!(!w.dims[0].boilers.contains_key(&far));
+            if first == 0 {
+                assert!(w.take_unsaved(0).contains(&(1, 0)));
+                assert!(!w.dims[0].boiler_saved.contains_key(&far));
+            }
+            assert_eq!(w.dims[0].boilers[&c].whistles, whistles);
+            let heat = w.take_heat_checks(0).contains(&(c, 2));
+            assert_eq!(heat, !boiler_saved, "{first}");
+        }
+    }
+
+    #[test]
+    fn a_creative_tank_is_a_boiler_with_all_the_water_it_can_use() {
+        use crate::fluid_handler::Reached;
+        use crate::tank::Fluid;
+        let (mut w, square, whistle, engine, shaft) = creative_boiler();
+        let c = [0, 0, 0];
+        let b = &w.dims[0].boilers[&c];
+        assert_eq!((b.data.attached_engines, b.data.attached_whistles), (1, 1));
+        assert_eq!(b.size, 4);
+        // A new boiler loses its windows, and a wrench doesn't bring them back.
+        w.dims[0].plumbing.creative_changes.clear();
+        assert!(!w.creative_tank(0, c).unwrap().1.window);
+        assert!(!w.toggle_tank_windows(0, [1, 0, 1]));
+        assert_eq!(
+            w.tank_shape(0, [1, 0, 1]).unwrap().shape,
+            crate::tank::Shape::Plain
+        );
+        assert!(!crate::whistle::sounds(true, w.whistle_boiler(0, whistle)));
+        assert_eq!(w.take_heat_checks(0), vec![(c, 2)]);
+        w.take_sound_checks(0);
+        w.set_boiler_heat(0, c, &[1.0; 4]);
+        assert_eq!(w.take_sound_checks(0), vec![whistle]);
+        assert!(crate::whistle::sounds(true, w.whistle_boiler(0, whistle)));
+        // Its water, whatever it holds.
+        w.tick_boilers(0);
+        let b = &w.dims[0].boilers[&c];
+        assert_eq!((b.data.water_supply, b.data.level(b.size)), (200.0, 1));
+        assert_eq!(b.data.engine_efficiency(b.size), 1.0);
+        // `SteamEngineBlockEntity.isValid`: no engine turns its shaft on a creative tank.
+        w.tick(0, &mut Vec::new());
+        assert_eq!(w.speed(0, shaft), Some(0.0));
+        assert_eq!(w.dims[0].shaft_engine.get(&shaft), None);
+        // `BoilerFluidHandler` in place of its own, from every block of it.
+        for p in square {
+            assert_eq!(w.reach_fluids(0, p), Some(Reached::Boiler(c)));
+            assert_eq!(w.creative_store(0, p), None);
+        }
+        assert_eq!(w.fill_fluids(0, c, Fluid::Lava, 100, true), Some(0));
+        assert_eq!(w.drain_fluids(0, c, None, 100, true), Some(None));
+        assert_eq!(w.simulate_fill_boiler(0, c, Fluid::Water, 100), Some(100));
+        let gathered = |w: &CreateWorld| w.dims[0].boilers[&c].data.gathered_supply;
+        let snapshot = w.tx_snapshot(0, crate::journal::Store::Tank, c);
+        assert_eq!(w.fill_fluids(0, c, Fluid::Water, 100, true), Some(100));
+        assert_eq!(gathered(&w), 100);
+        w.tx_revert(0, crate::journal::Store::Tank, c, snapshot);
+        assert_eq!(gathered(&w), 0);
+        // The block under it changed: its heat is read again.
+        w.tank_shape_updated(0, [1, 0, 0], crate::kinetics::Dir::Down, false);
+        assert_eq!(w.take_heat_checks(0), vec![(c, 2)]);
+        // Nothing on it: a creative tank again, with the fluid it had, and windows to open.
+        w.block_changed(0, engine, 11, 0);
+        w.evaluate_boilers(0);
+        assert!(w.is_boiler(0, c));
+        w.block_changed(0, whistle, 14, 0);
+        w.evaluate_boilers(0);
+        assert!(w.dims[0].boilers.is_empty());
+        assert_eq!(w.creative_store(0, square[3]), Some(Some(Fluid::Lava)));
+        assert!(w.toggle_tank_windows(0, square[3]));
+    }
+
+    #[test]
+    fn a_broken_creative_boiler_starts_over_in_what_is_left() {
+        let (mut w, _, whistle, engine, _) = creative_boiler();
+        w.set_boiler_heat(0, [0, 0, 0], &[1.0; 4]);
+        w.tick_boilers(0);
+        w.dims[0].plumbing.whistle_support.clear();
+        w.block_changed(0, [0, 0, 0], 10, 0);
+        w.evaluate_boilers(0);
+        // The whistle and the engine are on the south-east block, a tank of its own until it
+        // ticks.
+        let d = &w.dims[0];
+        assert_eq!(d.boilers.keys().collect::<Vec<_>>(), [&[1, 0, 1]]);
+        let b = &d.boilers[&[1, 0, 1]];
+        assert_eq!(
+            (b.data.active_heat, b.data.water_supply, b.size),
+            (0, 0.0, 1)
+        );
+        assert_eq!(
+            (b.engines.clone(), b.whistles.clone()),
+            (vec![engine], vec![whistle])
+        );
+        // A whistle beside the block that went looks for its tank.
+        assert!(d.plumbing.whistle_support.contains(&[0, 1, 0]));
+        w.block_changed(0, [1, 0, 1], 10, 0);
+        w.evaluate_boilers(0);
+        assert!(w.dims[0].boilers.is_empty());
+    }
+
+    #[test]
+    fn a_split_creative_boiler_starts_over_where_its_controller_stays() {
+        let (mut w, ..) = creative_boiler();
+        let c = [0, 0, 0];
+        w.block_changed(0, [0, 1, 0], 0, 14);
+        w.evaluate_boilers(0);
+        w.set_boiler_heat(0, c, &[1.0; 4]);
+        w.tick_boilers(0);
+        assert_eq!(w.dims[0].boilers[&c].data.active_heat, 4);
+        // `removeController` clears the boiler of each block split off, the controller's too.
+        w.block_changed(0, [1, 0, 0], 10, 0);
+        w.evaluate_boilers(0);
+        let b = &w.dims[0].boilers[&c];
+        let water = b.data.water_supply;
+        assert_eq!((b.data.active_heat, water, b.size), (0, 0.0, 1));
+        assert_eq!(b.whistles, [[0, 1, 0]]);
+    }
+
+    #[test]
+    fn a_creative_tank_in_a_boilers_place_stops_its_engine() {
+        let (mut w, square, _, _, shaft) = creative_boiler();
+        // The same tank as a plain one: its engine drives the shaft.
+        for p in square {
+            w.block_changed(0, p, 10, 15);
+        }
+        w.tick_fluid_entities(0, |_| None);
+        w.evaluate_boilers(0);
+        let c = [0, 0, 0];
+        w.set_boiler_heat(0, c, &[1.0; 4]);
+        w.fill_boiler(0, c, crate::tank::Fluid::Water, 50);
+        w.tick_boilers(0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(w.speed(0, shaft), Some(64.0));
+        for p in square {
+            w.block_changed(0, p, 15, 10);
+        }
+        w.tick_fluid_entities(0, |_| None);
+        w.evaluate_boilers(0);
+        for (tank, width) in w.take_heat_checks(0) {
+            w.set_boiler_heat(0, tank, &vec![1.0; usize::from(width).pow(2)]);
+        }
+        w.tick_boilers(0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(w.speed(0, shaft), Some(0.0));
+    }
+
+    #[test]
+    fn a_creative_boiler_is_saved_and_one_from_before_reads_its_heat() {
+        let (mut w, square, whistle, engine, _) = creative_boiler();
+        let c = [0, 0, 0];
+        w.set_boiler_heat(0, c, &[1.0; 4]);
+        w.tick_boilers(0);
+        let boilers = w.column_boilers(0, 0, 0);
+        assert_eq!(boilers.len(), 1);
+        assert_eq!(
+            (boilers[0].1.water_supply, boilers[0].1.active_heat),
+            (200.0, 4)
+        );
+        let tanks = w.column_creative_tanks(0, 0, 0);
+        assert!(!tanks[0].1.window);
+        let mut reload = |saved: bool| {
+            w.column_unloaded(0, 0, 0);
+            w.dims[0].boiler_saved.clear();
+            w.load_creative_tanks(0, tanks.iter().copied());
+            if saved {
+                w.load_boilers(0, boilers.iter().copied());
+            }
+            w.column_loaded(0, 0, 0);
+            for (p, state) in square
+                .map(|p| (p, 10))
+                .into_iter()
+                .chain([(whistle, 14), (engine, 11)])
+            {
+                w.block_loaded(0, p, state);
+            }
+            w.evaluate_boilers(0);
+            let b = &w.dims[0].boilers[&c];
+            assert_eq!(
+                (b.data.attached_engines, b.data.attached_whistles, b.size),
+                (1, 1, 4)
+            );
+            (b.data.active_heat, w.take_heat_checks(0))
+        };
+        assert_eq!(reload(true), (4, vec![]));
+        assert_eq!(reload(false), (0, vec![(c, 2)]));
+        // What the block entity read, before its block was placed and after.
+        for placed in [false, true] {
+            let (mut w, ..) = creative_boiler();
+            if !placed {
+                w.block_changed(0, [9, 0, 0], 0, 0);
+            }
+            let at = if placed { c } else { [9, 0, 0] };
+            w.read_boiler(0, at, boilers[0].1);
+            if !placed {
+                w.block_loaded(0, at, 10);
+            }
+            assert_eq!(w.dims[0].boilers[&at].data.active_heat, 4, "{placed}");
+        }
+    }
+
     #[test]
     fn a_two_by_two_boiler_over_kindled_burners_drives_its_engine() {
         let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
@@ -16884,6 +17297,84 @@ mod tests {
         let cleared = w.dims[0].kinetics.saved_state(wheel).unwrap();
         assert_eq!((cleared.speed, cleared.network), (0.0, None));
         assert_eq!(w.dims[0].kinetics.network(wheel).map(|n| n.2), Some(0.0));
+    }
+
+    /// A boiler over a column border, or with its engine over one: the half that loads first
+    /// keeps what was saved, as Create evaluates no boiler on a load (`BoilerData.read`).
+    #[test]
+    fn a_boiler_loaded_before_its_engines_column_keeps_its_heat() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            (
+                "create:fluid_tank",
+                vec![("bottom", "true"), ("top", "true"), ("shape", "window")],
+            ),
+            (
+                "create:steam_engine",
+                vec![
+                    ("face", "wall"),
+                    ("facing", "east"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+        ];
+        // The tank's west side at x = 15 (over the border), then at 14 (its engine over it).
+        for x in [15, 14] {
+            let mut w = CreateWorld::new(StateTable::new(
+                10,
+                names.iter().map(|(n, p)| (*n, p.iter().copied())),
+            ));
+            for cx in 0..=1 {
+                for cz in -1..=0 {
+                    w.column_loaded(0, cx, cz);
+                }
+            }
+            let c = [x, 0, 0];
+            let square = [[x, 0, 0], [x + 1, 0, 0], [x, 0, 1], [x + 1, 0, 1]];
+            let engine = [x + 2, 0, 0];
+            for p in square {
+                w.block_changed(0, p, 0, 10);
+            }
+            w.tick_fluid_entities(0, |_| None);
+            w.block_changed(0, engine, 0, 11);
+            w.evaluate_boilers(0);
+            w.take_heat_checks(0);
+            w.set_boiler_heat(0, c, &[1.0; 4]);
+            let (boiler, tanks) = (w.column_boilers(0, 0, 0), w.column_tanks(0, 0, 0));
+            let east = w.column_tanks(0, 1, 0);
+            assert_eq!(
+                (boiler[0].1.active_heat, boiler[0].1.attached_engines),
+                (4, 1)
+            );
+            for cx in 0..=1 {
+                w.column_unloaded(0, cx, 0);
+            }
+            w.column_loaded(0, 0, 0);
+            w.load_tanks(0, tanks.into_iter());
+            w.load_boilers(0, boiler.into_iter());
+            for p in square.into_iter().filter(|p| p[0] < 16) {
+                w.block_loaded(0, p, 10);
+            }
+            w.evaluate_boilers(0);
+            let read = |w: &CreateWorld| {
+                let b = &w.dims[0].boilers[&c];
+                (b.data.active_heat, b.data.attached_engines, b.engines.len())
+            };
+            assert_eq!(read(&w), (4, 1, 0), "west alone, tank at {x}");
+            w.column_loaded(0, 1, 0);
+            w.load_tanks(0, east.into_iter());
+            for p in square.into_iter().filter(|p| p[0] >= 16) {
+                w.block_loaded(0, p, 10);
+            }
+            w.block_loaded(0, engine, 11);
+            w.evaluate_boilers(0);
+            assert_eq!(read(&w), (4, 1, 1), "whole again, tank at {x}");
+            w.block_changed(0, engine, 11, 0);
+            w.evaluate_boilers(0);
+            assert!(
+                w.dims[0].boilers.is_empty(),
+                "its engine taken, tank at {x}"
+            );
+        }
     }
 
     #[test]

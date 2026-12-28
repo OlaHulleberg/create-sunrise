@@ -50,6 +50,25 @@ pub fn theoretical_speed(level: LevelRef, pos: [i32; 3]) -> Option<f32> {
     read(level, |k| k.theoretical(pos).map(|(speed, _)| speed))
 }
 
+/// `KineticBlockEntity.isSpeedRequirementFulfilled`: whether the block at `pos` turns, by
+/// [`speed`], as fast as the speed level it needs to work asks for: an addon's part its
+/// [`KineticPart::minimum_speed`], Create's mixer and display board [`SpeedLevel::Medium`]. A block
+/// that needs none is always fast enough, at rest too.
+///
+/// Server thread only; `None` as for [`speed`].
+pub fn speed_requirement_fulfilled(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<bool> {
+    let turning = speed(host, level, pos)?;
+    let dim = level_of(level).or_else(|| level_index_for_key(level.dimension()))?;
+    let block = try_with_world(|w| w.block_at(dim, pos))?;
+    let rules = crate::glue::config::rules();
+    let needed = crate::glue::addon_parts::minimum_speed(host, level, pos, block, &rules);
+    Some(turning.abs() >= needed.unwrap_or(0.0))
+}
+
 /// The speed the shaft end on face `face` of the block at `pos` turns at: [`speed`] with the
 /// block's own ratio for that face, as a gearbox reverses and a gearshift or clutch changes it
 /// (`RotationPropagator.getAxisModifier`). A block beside a shaft end reads it here.
@@ -213,6 +232,28 @@ pub struct KineticPart {
     pub capacity: f32,
     /// The stress it applies per RPM it turns at, in stress units (`BlockStressValues.getImpact`).
     pub impact: f32,
+    /// The speed level it needs to work (`IRotate.getMinimumRequiredSpeedLevel`): a goggle
+    /// overlay warns of a part turning slower. The part turns all the same: its machine asks
+    /// [`speed_requirement_fulfilled`].
+    pub minimum_speed: SpeedLevel,
+    /// The radii in blocks at which its rotation indicators start and end their circle
+    /// (`KineticBlock.getParticleInitialRadius`, `getParticleTargetRadius`).
+    pub indicator_radii: [f32; 2],
+}
+
+/// How fast something turns, as Create's gauges and goggles tell it (`IRotate.SpeedLevel`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum SpeedLevel {
+    /// Slower than 1 RPM.
+    #[default]
+    None,
+    /// From 1 RPM.
+    Slow,
+    /// From `mediumSpeed` of the server's Create config (30 RPM), as Create's mixer needs.
+    Medium,
+    /// From `fastSpeed` of the server's Create config (100 RPM).
+    Fast,
 }
 
 impl KineticPart {
@@ -256,6 +297,8 @@ impl KineticPart {
             generated: 0.0,
             capacity: 0.0,
             impact: 0.0,
+            minimum_speed: SpeedLevel::None,
+            indicator_radii: [0.75, 0.65],
         }
     }
 
@@ -313,6 +356,23 @@ impl KineticPart {
     /// Applying `impact` stress units per RPM.
     pub fn with_impact(self, impact: f32) -> Self {
         Self { impact, ..self }
+    }
+
+    /// Needing at least speed level `minimum` to work.
+    pub fn with_minimum_speed(self, minimum: SpeedLevel) -> Self {
+        Self {
+            minimum_speed: minimum,
+            ..self
+        }
+    }
+
+    /// With its rotation indicators circling from `initial` to `target` blocks from its axis, as
+    /// Create's large cogwheel's from 1 to 1.125. Each is kept between 0 and 32.
+    pub fn with_indicator_radii(self, initial: f32, target: f32) -> Self {
+        Self {
+            indicator_radii: [initial, target],
+            ..self
+        }
     }
 
     /// Whether it has a shaft end on `face`.
@@ -736,6 +796,17 @@ fn stress_of(k: &Kinetics, pos: [i32; 3]) -> Option<Stress> {
 
 fn dir(d: Direction) -> Dir {
     Dir::ALL[d as usize]
+}
+
+/// The engine's level for `l`.
+pub(crate) fn engine_speed_level(l: SpeedLevel) -> create_engine::gauge::SpeedLevel {
+    use create_engine::gauge::SpeedLevel as E;
+    match l {
+        SpeedLevel::None => E::None,
+        SpeedLevel::Slow => E::Slow,
+        SpeedLevel::Medium => E::Medium,
+        SpeedLevel::Fast => E::Fast,
+    }
 }
 
 fn engine_axis(a: Axis) -> create_engine::kinetics::Axis {

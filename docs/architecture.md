@@ -56,6 +56,12 @@ Core glue modules:
 | `glue/templates.rs` | How Create's blocks turn in a structure the game places itself (`BlockPart::rotate` and `mirror`, asked on its worldgen threads too). |
 | `glue/chain_drives.rs` | The shape of encased chain drives and chain gearshifts (`part`, `axis_along_first`): as they are placed, and when a neighbour changes. The game asks for that inside a player's, a command's or its own `setBlock`, but only after the mod's pass for one the mod makes. So the mod's own writes (`ServerLevel::set_state`, `replace_state`, `destroy_block`) shape the drives beside them themselves and give the engine both as they are made. |
 | `glue/outline.rs` | Catnip's outlines (`Outliner.showCluster`, `showAABB`) as world quads, shared by the worldshaper, the chassis range, the linked blocks, super glue, the girders, the display link, a chain conveyor being joined and the track preview; when one shows and fades is `create_engine::outline`. |
+| `glue/schematics/renderer.rs` | A deployed schematic's ghost: its blocks drawn once into a recording as a moving structure's are (`contraptions::draw::draw_blocks`), then as model copies, and as lit faces of any sprite (`pipelines::faces`) where no model is what shows. |
+| `glue/schematics/sheets.rs` | The textures those faces are drawn with: each block sprite's own copy, made on the client's tick, or the file of a joined sheet. |
+| `glue/schematics/shots.rs` | What a schematicannon has in the air: told to clients once a shot, and drawn from the game time (`create_engine::schematicannon::Shot`). |
+| `glue/trains/section_view.rs` | The signal sections near a player with a signal in hand: worked out on the server (`create_engine::section_view`), sent when they change, drawn along the track by the client. |
+| `glue/decor/girder_brackets.rs` | The brackets of girders (`ConnectedGirderModel`): found as their section is meshed, set as the block's extra models. |
+| `glue/redstone/observables.rs` | Other mods' blocks registered with `create::api::threshold::register_observable`: read by a threshold switch before the items and fluids they show (`ThresholdSwitchObservable`). |
 | `glue/fluids/heaters.rs` | Other mods' blocks registered with `create::api::boiler::register_heater`: asked for their heat when a boiler reads its heat, before Create's burner rule and the passive tag (`BoilerHeater.REGISTRY`). |
 | `glue/processing/recipe_forms.rs` | How recipe files write an ingredient (item, tag, list, `neoforge:compound`, `neoforge:block_tag`, and `neoforge:components` for the spout), what makes one a fluid, and the log of the files left out with the reason. |
 | `glue/processing/automation.rs` | The recipe types machines leave to hands (`create:automation_ignore`), read from the data packs' tag files and told to clients. |
@@ -121,6 +127,9 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    entities). The game runs commands and functions before it tells of a column that came, so the data is
    also taken as the tick starts, before a player's command and as a block breaks (`entity_data::arrive`,
    `arrive_at`), and a block that goes with data not read yet goes by that data (`entity_data::leaving`).
+   A structure file of Java Create names its block entities as Create does (`create:track`), and the game drops the data
+   of a type it doesn't know. So those names are registered too (`Block::ENTITY_TYPES`); a block that comes with one gets
+   its `create:kinetic` one with the data on the next tick, read under the port's keys (`schematics::from_java`).
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge
@@ -162,12 +171,13 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
    doesn't move its blocks again.
-   A schematicannon pays from stores that can be in other columns than what it places. The cannon, its stores and what it
-   placed go in that log as one change (`Payer` in `engine/src/structure_log.rs`). A store something else changed, a player
-   or a hopper, first has to be on disk as it is, as the log would otherwise bring back or take what the cannon never
-   touched. A store whose columns came in the last second is on disk as it is. Until a store is, the cannon's changes are only
-   gathered, and a crash finds what the game wrote. Item frames and other entities a schematic has are in the entities'
-   files, so they aren't covered.
+   A schematicannon pays from stores that can be in other columns than what it places. The cannon, what it placed and how
+   many of each item it took from which block go in that log as one change (`Taken` in `engine/src/structure_log.rs`). Not
+   what the store holds: a player, a hopper or a second cannon change that too, and what they did may not be on disk. As the
+   world opens, a store on disk from before a shot gives up what the shot took (`schematics::collect`). What isn't there any
+   more came into it after the game wrote it, so it is still in the hopper or with the player it came from, and nobody is
+   charged for it. What a portable storage interface gave isn't covered. Item frames and other entities a schematic has are in
+   the entities' files, so they aren't covered.
    A deployer that prints on a structure pays from its storage: the structure's column and the printed cells go in the log as
    one change.
    Kinetic parts keep their speed in their own columns. Two columns that load from different moments can disagree about a

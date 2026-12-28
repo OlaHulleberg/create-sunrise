@@ -15,7 +15,7 @@ use super::{add, block_of, face_of, flag, prop, with, with_props};
 use crate::glue::outline::Lines;
 use crate::platform::{
     BlockKey, BlockPart, BlockShapeKind, BlockState, ClientHost, CrosshairTarget, Host, LevelHost,
-    LevelTicksHost, PrepareRenderBuffersEvent, Registrar, SupportType, UpdateShapeEvent,
+    LevelRef, LevelTicksHost, PrepareRenderBuffersEvent, Registrar, SupportType, UpdateShapeEvent,
 };
 use create_engine::Block;
 use create_engine::decor::{self, GirderFamily, GirderPiece, STOCK_GIRDERS, Side};
@@ -132,19 +132,62 @@ fn state_of(
 /// `updateVerticalProperty`, `isConnected`).
 pub(super) fn side(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> Side {
     let p = add(pos, d);
-    let Some(state) = lv.block_state(p) else {
+    let bracket = with(lv.dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
+    side_in(
+        &*lv.host,
+        lv.level,
+        pos,
+        d,
+        BlockShapeKind::Collision,
+        bracket,
+    )
+}
+
+/// [`side`] on either side of the game; `bracket`: a bracket on the block there faces `d`.
+pub(super) fn side_in(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: [i32; 3],
+    d: Dir,
+    shape: BlockShapeKind,
+    bracket: bool,
+) -> Side {
+    let p = add(pos, d);
+    let Some(state) = level.block_state(host, p) else {
         return Side::default();
     };
-    let host = &*lv.host;
     let text = super::state_text(host, state);
-    let empty = crate::glue::block_shape(lv.level, host, state, p, BlockShapeKind::Collision)
-        .is_none_or(|s| s.is_empty());
-    let bracket = with(lv.dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
-    let full_face = lv
-        .level
-        .block_face_sturdy(host, p, face_of(d.opposite()), SupportType::Full)
-        == Some(true);
+    let empty = crate::glue::block_shape(level, host, state, p, shape).is_none_or(|s| s.is_empty());
+    let full_face =
+        level.block_face_sturdy(host, p, face_of(d.opposite()), SupportType::Full) == Some(true);
     side_of(d, state, &text, empty, bracket, full_face)
+}
+
+/// The girders and girder encased shafts of every family.
+pub(super) fn blocks() -> Vec<BlockKey> {
+    let stock = [Block::MetalGirder, Block::MetalGirderEncasedShaft];
+    let mut blocks: Vec<BlockKey> = stock.into_iter().filter_map(states::key_of).collect();
+    let families = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    blocks.extend(families.iter().flat_map(|f| [f.plain, f.encased]));
+    blocks
+}
+
+/// The sides `GirderBlock.isConnected` asks of the girder or encased shaft `state`: a girder's
+/// `x` and `z`, an encased shaft's across its shaft. None for any other block.
+pub(super) fn sides_held(host: &dyn Host, state: BlockState) -> Option<decor::Girder> {
+    let is = |k: &str, v: &str| prop(host, state, k).as_deref() == Some(v);
+    let (x, z) = match crate::glue::client_state(host, state)?.0 {
+        Block::MetalGirder => (is("x", "true"), is("z", "true")),
+        Block::MetalGirderEncasedShaft => (!is("axis", "x"), !is("axis", "z")),
+        _ => return None,
+    };
+    Some(decor::Girder {
+        axis: Axis::Y,
+        x,
+        z,
+        top: false,
+        bottom: false,
+    })
 }
 
 /// A girder side from the neighbour's state text and what the level says of it: `empty` (its
@@ -184,6 +227,13 @@ fn side_of(
             .and_then(super::dir_named)
             .map(|f| decor::connected_direction(get("face").unwrap_or(""), f))
             == Some(d);
+    // `NixieTubeBlock.getFacing`.
+    let nixie_toward = role.is_some_and(create_engine::display::is_nixie)
+        && match get("face") {
+            Some("ceiling") => Some(Dir::Down),
+            Some("floor") => Some(Dir::Up),
+            _ => get("facing").and_then(super::dir_named),
+        } == Some(d);
     let holds = d.axis() == Axis::Y
         && (get("up") == Some("true")
             || states::acts_as(state, Block::DisplayBoard)
@@ -194,7 +244,7 @@ fn side_of(
             || (get("face") == Some("floor") && d == Dir::Up));
     Side {
         air: crate::glue::is_air(name),
-        toward: bracket || placard_toward,
+        toward: bracket || placard_toward || nixie_toward,
         holds,
         full_face,
         empty,
@@ -849,6 +899,32 @@ mod tests {
         });
         check();
         (server, world)
+    }
+
+    /// `NixieTubeBlock.getFacing`: a girder holds on to a tube standing off it.
+    #[test]
+    fn a_nixie_tube_facing_away_holds_a_girder() {
+        isolated_assembly(
+            "glue::decor::girders::tests::a_nixie_tube_facing_away_holds_a_girder",
+            nixies,
+        );
+    }
+
+    fn nixies() {
+        let (s, _) = family_rig();
+        let state = s.state(STOCK[0]);
+        for (face, facing, toward) in [
+            ("wall", "east", Dir::East),
+            ("wall_reversed", "north", Dir::North),
+            ("floor", "east", Dir::Up),
+            ("ceiling", "east", Dir::Down),
+        ] {
+            let text = format!("create:red_nixie_tube[face={face},facing={facing}]");
+            for d in Dir::ALL {
+                let side = side_of(d, state, &text, false, false, false);
+                assert_eq!(side.toward, d == toward, "{text} {d:?}");
+            }
+        }
     }
 
     /// `GirderBlock.updateShape` across families: a cross of one family keeps its beam while a

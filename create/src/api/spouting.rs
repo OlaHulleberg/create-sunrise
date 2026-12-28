@@ -101,7 +101,7 @@ impl std::fmt::Display for RegisterSpoutingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidId { target } => write!(formatter, "`{target}` is not a namespaced id"),
-            // Only `register_basin_behaviour` and `register_item_filling` refuse `minecraft:` ids.
+            // Only the registrations by an id of the addon's own refuse `minecraft:` ids.
             Self::ReservedNamespace { target } if target.starts_with("minecraft:") => write!(
                 formatter,
                 "`{target}` is in a namespace another mod can't register spouting behaviours in"
@@ -192,7 +192,47 @@ pub type ItemFillFn = fn(&ItemFill<'_>, bool) -> Option<ItemFillResult>;
 /// ids are refused. Registering the same `id` again replaces its callback where it stands; a
 /// cycle already running commits through the replacement. Callbacks are asked in registration
 /// order, after Create's `create:filling` and sequenced assembly recipes decline an item.
+///
+/// An empty spout lets the items pass, unless [`register_fillable_item`] says they can be filled.
 pub fn register_item_filling(id: &str, callback: ItemFillFn) -> Result<(), RegisterSpoutingError> {
+    item_filling_id(id)?;
+    crate::glue::fluids::spouting::register_item_filler(id, callback);
+    Ok(())
+}
+
+/// Context passed to a callback registered with [`register_fillable_item`]
+/// (`FillingBySpout.canItemBeFilled`): there is no fluid to tell of.
+#[non_exhaustive]
+pub struct Fillable<'a> {
+    /// The server, for the other `create::api` reads.
+    pub host: &'a dyn ServerHost,
+    /// The level the spout, belt or depot is in.
+    pub level: LevelRef,
+    /// The spout's position, two blocks above the belt or depot.
+    pub spout: [i32; 3],
+    /// The stack on the belt or depot, its components kept as the game holds them.
+    pub stack: &'a ItemStack,
+}
+
+/// Whether a stack can be filled at all (`FillingBySpout.canItemBeFilled`), whatever with. It
+/// runs on the server thread, often (each tick an item waits), and must change nothing.
+pub type FillableFn = fn(&Fillable<'_>) -> bool;
+
+/// Registers `callback` under the namespaced `id`: an empty spout holds the items it answers
+/// `true` for on the belt or depot below, as Create's holds a bucket or an item with a filling
+/// recipe, until it has fluid. Then the item is the [`register_item_filling`] callbacks' to fill
+/// or let pass. Asked only for an item Create's own filling passes, only with the tank empty.
+///
+/// The id is checked as [`register_item_filling`]'s, and may be the same one; registering it
+/// again replaces its callback. A panic counts as `false` and drops the registration.
+pub fn register_fillable_item(id: &str, callback: FillableFn) -> Result<(), RegisterSpoutingError> {
+    item_filling_id(id)?;
+    crate::glue::fluids::spouting::register_fillable(id, callback);
+    Ok(())
+}
+
+/// Refuses a registration id that isn't a namespaced one of the addon's own.
+fn item_filling_id(id: &str) -> Result<(), RegisterSpoutingError> {
     if !super::is_id(id) {
         return Err(RegisterSpoutingError::InvalidId {
             target: id.to_owned(),
@@ -203,7 +243,6 @@ pub fn register_item_filling(id: &str, callback: ItemFillFn) -> Result<(), Regis
             target: id.to_owned(),
         });
     }
-    crate::glue::fluids::spouting::register_item_filler(id, callback);
     Ok(())
 }
 

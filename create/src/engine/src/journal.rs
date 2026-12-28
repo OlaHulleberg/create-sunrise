@@ -91,11 +91,9 @@ impl CreateWorld {
                 .depots
                 .get(&pos)
                 .map(|h| Image::Depot(*h, d.depot_incoming.get(&pos).cloned().unwrap_or_default())),
-            Store::Tank => {
-                d.tanks.multis.get(&pos).map(|m| {
-                    Image::Tank(m.tank, d.boilers.get(&pos).map(|b| b.data.gathered_supply))
-                })
-            }
+            Store::Tank => d
+                .led_tank(pos)
+                .map(|m| Image::Tank(m.tank, d.boilers.get(&pos).map(|b| b.data.gathered_supply))),
             Store::Basin => (self.block_at(dim, pos) == Some(Block::Basin))
                 .then(|| Image::Basin(d.basin_fluids.get(&pos).copied().unwrap_or_default())),
             Store::Spout => d.spouts.get(&pos).map(|s| Image::Spout(s.fluid)),

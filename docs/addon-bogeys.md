@@ -9,6 +9,8 @@ with the train and lands back, with its block entity's `BogeyData`.
 |---|---|---|
 | `register_bogey(r, block, kind, Geometry)` | Registers `block` (block entity type `kind`) as a bogey; `Result<(), RegisterError>` | `AbstractBogeyBlock` |
 | `Geometry::new(radius, spacing, default_style)` | Wheel radius and wheel point spacing (blocks), default style id | `getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle` |
+| `TrackTypes::new(on)`, `.with_routes(types)` | The track type a bogey runs on, and those its train looks for its way over | `getTrackType`, `getValidPathfindingTypes` |
+| `Geometry::with_tracks(TrackTypes)`, `Style::with_tracks(TrackTypes)` | A bogey's track types, and a style's in their place | |
 | `register_style(r, style_id, Style)` | Registers a style; `Result<(), RegisterError>` | `BogeyStyle`, `AllBogeyStyles` |
 | `Style::new(blocks, cycle_group)` | Each `Size` and its block, and the group it cycles in | `BogeyStyle.sizes`, `cycleGroup` |
 | `Size` | `Small`, `Large` | `BogeySizes` |
@@ -65,9 +67,10 @@ and its messages exact.
 
 Refused:
 
-- `InvalidId`: the block, the default style, the style, its cycle group or a block it names is not a `namespace:path`
-  id.
-- `ReservedNamespace`: a bogey, its default style, a style or a style's block in `create:` or `minecraft:`. Create's
+- `InvalidId`: the block, the default style, the style, its cycle group, a block it names or a track type is not a
+  `namespace:path` id.
+- `ReservedNamespace`: a bogey, its default style, a style, a style's block or a track type other than
+  `create:standard` in `create:` or `minecraft:`. Create's
   own bogeys and styles are its own; this API neither changes nor extends them.
 - `Duplicate`: the block or the style is registered already. The first stands.
 - `InvalidBlock`: the block, or its block entity type, has another role. It acts as one of Create's blocks
@@ -133,6 +136,24 @@ mix in one train and in one carriage.
 The server tells clients each bogey's radius, spacing, the state its style draws and the cell of its placed block in
 the carriage's blocks, with the carriages' blocks. Each client turns the wheels by their own radius
 (`CarriageBogey.updateAngles`) and keeps a stopping train's path to the station by each bogey's spacing.
+
+## Track types
+
+From the release after `6.0.11-0.2.12`. A bogey runs on one type of track ([Railway track
+materials](addon-track-materials.md#track-types)): `create:standard`, as Create's own do, unless `Geometry::with_tracks`
+names another. A style may name its own (`Style::with_tracks`), as `getTrackType` is asked with the style; a style no
+mod registered counts as the block's default one.
+
+```rust
+use create::api::trains::bogeys::TrackTypes;
+
+Geometry::new(0.25, 1.5, "mymod:narrow").with_tracks(TrackTypes::new("mymod:narrow"));
+```
+
+On track of any other type its train stops as at the end of a track, without derailing. `with_routes` gives the types its
+train looks for its way over (`getValidPathfindingTypes`), else the one it runs on. A train takes those every one of its
+bogeys names; with none in common it finds no way anywhere. The types are read from the registration as a train is
+assembled and as it is loaded, not saved with it.
 
 ## Drawing
 
@@ -207,7 +228,6 @@ bogeys' spacing. Its bogey blocks land turned as it stands, as its other blocks 
 ## Not ported
 
 - Upside-down bogeys: `UpsideDown` is kept in the data, but every addon bogey rides upright.
-- Track types a bogey can run on (`getValidPathfindingTypes`): addon bogeys run on every track.
 - The wrench on an addon bogey. In Create a wrench used without sneaking cycles the style of any bogey, in a station's
   assembly mode or not, setting the next style's block where it differs; wrenched as a block (`IWrenchable`), a
   bogey changes size and turns. `next_style` and `block_for` let an addon cycle styles itself.

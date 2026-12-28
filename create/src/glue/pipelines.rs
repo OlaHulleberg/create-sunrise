@@ -7,7 +7,7 @@
 
 use crate::platform::{
     ClientHost, Identifier, PipelineBlend, PipelineTexture, RegisterRenderPipelinesEvent,
-    RenderPipeline, RenderPipelineRef, WorldDepth,
+    RenderPipeline, RenderPipelineRef, Sampler, SamplerAddress, SamplerFilter, WorldDepth,
 };
 
 /// A sprite-textured pipeline of the glue's.
@@ -105,6 +105,19 @@ pub fn solid(host: &dyn ClientHost) -> Option<RenderPipelineRef> {
     host.render_assets().render_pipeline(&id).ok()
 }
 
+/// Lit faces of any block sprite, which a schematic's ghost draws where a block's own model is not
+/// what shows (joined textures, copycats, dyed and cased belts).
+const FACES: &str = "create:faces";
+/// The names its shader has for the sprite and the light.
+pub const FACE_SPRITE: &str = "FaceSprite";
+pub const FACE_LIGHT: &str = "FaceLight";
+
+/// The pipeline of [`FACES`], None when the current resources couldn't build it.
+pub fn faces(host: &dyn ClientHost) -> Option<RenderPipelineRef> {
+    let id = Identifier::parse(FACES).ok()?;
+    host.render_assets().render_pipeline(&id).ok()
+}
+
 /// The sprite count in Create's `steam_jet` particle, which the registry's block atlas stitches.
 pub const STEAM_JET_FRAMES: usize = 23;
 
@@ -158,6 +171,21 @@ pub fn register(event: &mut RegisterRenderPipelinesEvent<'_>) {
                 .optional(),
         );
     }
+    if let (Ok(id), Ok(fragment)) = (
+        Identifier::parse(FACES),
+        Identifier::parse("create:core/faces"),
+    ) {
+        let nearest = Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
+        event.register(
+            RenderPipeline::new(id, fragment, PipelineBlend::Translucent, WorldDepth::Tested)
+                .vertex_shader(vertex.clone())
+                .depth_write(true)
+                .cull(false)
+                .sampler(FACE_SPRITE, nearest)
+                .sampler(FACE_LIGHT, nearest)
+                .optional(),
+        );
+    }
     for frame in 0..STEAM_JET_FRAMES {
         let sprite = Identifier::parse(&format!("create:particle/steam_jet_{frame}"))
             .expect("steam jet sprite id");
@@ -198,6 +226,27 @@ impl Pose {
                 [0.0, 0.0, 1.0, at[2]],
             ],
         }
+    }
+
+    /// The transform `linear` (row-major 3×4) followed by a move by `origin`.
+    pub fn of(origin: [f64; 3], linear: [f32; 12]) -> Pose {
+        let at = |r: usize, c: usize| f64::from(linear[r * 4 + c]);
+        Pose {
+            m: [0, 1, 2].map(|r| [at(r, 0), at(r, 1), at(r, 2), at(r, 3) + origin[r]]),
+        }
+    }
+
+    /// `inner`, then this.
+    pub fn then(self, inner: &Pose) -> Pose {
+        self.mul(inner.m)
+    }
+
+    /// Its move, and the rest of it as [`Pose::affine`].
+    pub fn parts(self) -> ([f64; 3], [f32; 12]) {
+        let at = self.m.map(|r| r[3]);
+        let mut rest = self;
+        rest.m.iter_mut().for_each(|r| r[3] = 0.0);
+        (at, rest.affine())
     }
 
     fn mul(self, o: [[f64; 4]; 3]) -> Pose {

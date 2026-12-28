@@ -10,7 +10,7 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 
 See also [mechanical arm points](addon-arms.md), [moving blocks and drawing them](addon-contraptions.md),
 [fan processing types and air current sources](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
-sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
+sources](addon-display.md), [filter matching](addon-filter.md), [item attributes](addon-item-attributes.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
@@ -19,7 +19,8 @@ materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
-[settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
+[settings widgets](addon-settings.md), [threshold switch readings](addon-threshold.md),
+[filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -71,7 +72,7 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   `false`.
 - **An air current source** counts as `None`: its block stops blowing at once and holds no nozzle.
 - **A spout's item-filling callback** counts as `None`: the callbacks after it are asked. At a commit nothing drains and
-  nothing is made, and the item goes on.
+  nothing is made, and the item goes on. One of `register_fillable_item` counts as `false`: an empty spout asks the others.
 - **A block's unpacking callback** counts as not registered: the package goes in through the block's `ITEMS` capability,
   or stays (or drops, once taken) when it has none.
 - **A sequenced assembly's step type** stays one: its recipes load and its machine goes on, and its steps read "Invalid"
@@ -100,6 +101,7 @@ call is made re-entrantly from inside one of Create's own callbacks (`try_with_w
 | `speed(host, level, pos)` | `Option<f32>` | `KineticBlockEntity.getSpeed` — signed RPM along the block's axis; `0.0` while overstressed or `/tick freeze` is active |
 | `theoretical_speed(level, pos)` | `Option<f32>` | `KineticBlockEntity.getTheoreticalSpeed` — speed the network drives the block at, ignoring overstress and `/tick freeze` |
 | `face_speed(host, level, pos, face)` | `Option<f32>` | `RotationPropagator.getAxisModifier` — speed of the shaft end on `face` (with gearbox/gearshift/clutch/sequencer ratio); `None` on faces without a shaft end; `0.0` while frozen |
+| `speed_requirement_fulfilled(host, level, pos)` | `Option<bool>` | `KineticBlockEntity.isSpeedRequirementFulfilled` — whether it turns as fast as its speed level asks, by the server's `mediumSpeed` and `fastSpeed`; `true` for a block that asks none (from the release after `6.0.11-0.2.12`) |
 | `stress(level, pos)` | `Option<Stress>` | `KineticNetwork.calculateStress` / `calculateCapacity` / `isOverStressed` — `{ applied, capacity, overstressed }` |
 
 ```rust
@@ -142,6 +144,9 @@ Start from a shape builder and chain modifiers:
   Faces(...))`, `.with_chain(Chain::new(along, positive, negative).with_modifier(m))`, `.generating(rpm, capacity_per_rpm)`,
   `.with_impact(impact_per_rpm)`, `.with_propagation(channel, [x, y, z], ratio)` (a part it drives at an offset; see
   [extra propagation](addon-propagation.md))
+- From the release after `6.0.11-0.2.12`: `.with_minimum_speed(SpeedLevel::Medium)`, the speed level it needs
+  (`getMinimumRequiredSpeedLevel`), and `.with_indicator_radii(initial, target)`, how wide its rotation indicators
+  circle (`getParticleInitialRadius`, `getParticleTargetRadius`; `0.75` and `0.65` unless set)
 - Query: `.has_shaft(face)`
 - Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
   `±FIGURE_LIMIT` (`1_000_000.0`).
@@ -243,10 +248,12 @@ Available since #817.
 Once a block is registered with `register_part` (on both sides):
 
 - **Goggles:** Create's goggle overlay shows stress impact (`impact * |theoretical_speed|`), generator capacity
-  (`capacity * |Gen|`, `0` while stopped), and the overstressed warning (with or without goggles).
+  (`capacity * |Gen|`, `0` while stopped), and the overstressed warning (with or without goggles). A part turning slower
+  than its `minimum_speed` warns that it isn't fast enough. Create doesn't stop it: your machine asks
+  `speed_requirement_fulfilled` before it works, as Create's mixer does.
 - **Overstress effects:** smoke puffs on overstress, cloud puffs on recovery, and flash timing (`KineticEffectHandler`).
 - **Rotation indicator sparks:** goggles-only sparks when a player places the block or when a driving generator changes
-  speed level (`KineticBlock` default radii `0.75` / `0.65`).
+  speed level (`KineticBlock` default radii `0.75` / `0.65`, or the part's `with_indicator_radii`).
 
 ### Syncing update tags (`synced_keys`)
 
@@ -726,9 +733,10 @@ tag queries and recipe viewers don't see it there.
 
 ## 5. Reading Create's railway (`create::api::trains`)
 
-Server thread only. Returns snapshots of Create's live railway (`GlobalRailwayManager`, `Train`, `ScheduleRuntime`),
-`None` while no world is open, before the overworld's first tick loads the railway, or when called re-entrantly from
-inside one of Create's own callbacks. So an empty list always means an empty railway.
+Server thread only, but for `signals::client_state`. Returns snapshots of Create's live railway
+(`GlobalRailwayManager`, `Train`, `ScheduleRuntime`), `None` while no world is open, before the overworld's first tick
+loads the railway, or when called re-entrantly from inside one of Create's own callbacks. So an empty list always means
+an empty railway.
 
 | Function | Returns | Create anchor |
 |---|---|---|
@@ -742,6 +750,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `conductors::register_conductor(r, block, ConductorCheckFn, Option<ScheduleUpdateFn>)` | `Result<(), RegisterError>` | `ConductorBlockInteractionBehavior` — an addon block that conducts a train beside controls, takes Create's conductor clicks (hand over, continue, take back a schedule) and may update its own state on the carriage when a click gives or takes one (`ScheduleUpdate`) |
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
+| `signals::state(level, pos)` / `signals::client_state(host, level, pos)` | `Option<signals::State>` | `SignalBlockEntity.getState` — `Red`, `Yellow`, `Green` or `Invalid` of the train signal at `pos`. `state` is the server's, and `None` on a client; `client_state` is for a renderer or a goggles callback. Nothing tells of a change: ask again each tick (from the release after `6.0.11-0.2.12`) |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
 | `bogeys::register_renderer(r, style, Size, BogeyRenderFn)` | `Result<(), RegisterError>` | `BogeyRenderer`, `BogeyStyle.Builder.size` — draws a style's bogeys on moving carriages, their wheels turning |
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
@@ -841,11 +850,13 @@ blocks at its axle's ends in a structure, as Create's do. From the release after
 `bogeys::register_renderer` draws a style's bogeys of a size on moving carriages in place of the block's model, told
 how far the wheels have turned and the bogey's data (`BogeyRenderer`); `Style::with_sound` and `with_particles` give its
 rolling sound and its wheels' particles; `Geometry::with_coupling` places the coupling's end and `Geometry::in_pairs`
-keeps a carriage from standing on the bogey alone. Upside-down bogeys, track types, the wrench's style cycling, size
-change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask for are not
-ported. See [Railway bogeys](addon-bogeys.md).
+keeps a carriage from standing on the bogey alone. From the release after `6.0.11-0.2.12`,
+`Geometry::with_tracks` and `Style::with_tracks` name the track types it runs on (`create:standard` otherwise): its
+train stops on any other, and looks for its way over those all its bogeys take. Upside-down bogeys, the wrench's style
+cycling, size change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask
+for are not ported. See [Railway bogeys](addon-bogeys.md).
 
-`track::register_material` makes an addon block a standard-gauge track material acting as `create:track`, with its
+`track::register_material` makes an addon block a track material acting as `create:track`, with its
 placing and refunding item (`Material::new(block, item)`) and, optionally, the blocks drawn for its curves' tie, left
 rail and right rail (`with_curve_models`). The block must declare Create's `shape`, `turn` and `waterlogged` track
 states with all their values, and its item must place the block; synchronous refusals are malformed ids (curve model
@@ -861,8 +872,9 @@ Mixed-material joins keep each endpoint's block. Untyped legacy curves read as s
 a saved `Material` that is not a `namespace:path` id or is over 1024 bytes. A curve whose
 material is unknown or inactive keeps its id in saves and otherwise works as Create's own track, as Create falls back
 to andesite: trains cross it, Create's pieces draw it and it is charged, dropped and refunded in `create:track`.
-`material_at` reports the loaded block's material, not every curve crossing the cell. Gauges and bogey physical
-compatibility are not part of this slice. See [Railway track materials](addon-track-materials.md).
+`material_at` reports the loaded block's material, not every curve crossing the cell. From the release after
+`6.0.11-0.2.12`, `with_track_type` gives its track a type (`mymod:narrow`) that only bogeys naming it run on; the
+track's geometry stays Create's. See [Railway track materials](addon-track-materials.md).
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {
@@ -943,6 +955,7 @@ Crafts & Additions' liquid blaze burner does. A block that only needs passive he
 |---|---|
 | `register_heater(block, fn(&HeaterQuery) -> f32)` | `BoilerHeater.REGISTRY.register` |
 | `find_heat(host, level, pos) -> f32` | `BoilerHeater.findHeat` |
+| `boiler(level, pos) -> Option<Boiler>` | `FluidTankBlockEntity.boiler` (`BoilerData`) |
 | `HeaterQuery`: `state`, `properties`, `property(name)`, `host()`, `level()`, `pos()` | `BoilerHeater.getHeat(Level, BlockPos, BlockState)` |
 | `NO_HEAT` (`-1.0`), `PASSIVE_HEAT` (`0.0`) | `BoilerHeater.NO_HEAT`, `PASSIVE_HEAT` |
 | `blaze_burner` | `BoilerHeater.BLAZE_BURNER` |
@@ -970,6 +983,22 @@ boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
   including another mod's heater. It calls the heater now, not a boiler's cached total. Unloaded
   positions, missing heaters, cycles and calls beyond 32 nested registered heaters give `NO_HEAT`.
   Compare against zero, not just `NO_HEAT`: a registered heater may return any negative value.
+- **Reading a boiler:** from the release after `6.0.11-0.2.12`, `boiler::boiler(level, pos)` reads the boiler of the
+  tank any of whose blocks is at `pos`: its `controller`, `size`, `water_supply`, `active_heat`, `passive_heat`,
+  `engines` and `whistles`, and from those `level()`, `is_passive()`, `max_heat_for_size()`, `max_heat_for_water()` and
+  `engine_efficiency()` as Create works them out. It is a copy, read on the server thread: read it again for the next
+  tick. A display source, a threshold switch reading, a heater or a movement behaviour may read it too.
+  - A tank with nothing on it gives one whose `is_active()` is false. So can, until Create's next tick, a tank that
+    just grew, split or joined another, whatever stands on it (in Java one that grows counts again at once). Its
+    water and heat then start over, as in Java. A gauge that must not flicker waits a few ticks before it shows "no engines".
+  - `None` is "no answer", not "no engines": no tank there, a tank whose `controller` isn't loaded, a level Create
+    hasn't opened (as just after the world opens), or a call from inside one of Create's own changes, a schedule's wait
+    condition among them.
+  - A creative tank answers too, with 200 mB of water a tick once its boiler runs. Its `engines` are counted but turn
+    nothing, whatever `engine_efficiency()` says, as in Java.
+  - A client always gets `None`, a goggles callback in single player too: send what it shows in your block entity's
+    update tag.
+  - `engine_efficiency()` is infinite for a passive boiler with whistles and no engine, as in Java.
 - **What counts:** for each block under a boiler, a negative heat is none and `0.0` is passive. A positive heat adds to
   the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
   anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under
@@ -1101,8 +1130,12 @@ the commit tick the callbacks are asked in order again, the first to answer then
 `simulate = false`; nothing remembers which started the cycle, so a restart or a re-registered
 `id` mid-cycle still fills the item. Results with `drain == 0`, another output count or air output
 are ignored; a panic counts as `None`. Callbacks are server-only and read-only, and need a fluid
-to be asked: an empty spout lets items only they can fill pass. See
-[Dynamic item spouting](addon-spout-items.md).
+to be asked: an empty spout lets items only they can fill pass, unless `register_fillable_item`
+says it can be filled. See [Dynamic item spouting](addon-spout-items.md).
+
+From the release after `6.0.11-0.2.12`, `register_fillable_item(id, callback)` lets an empty spout
+hold an addon's item until it has fluid (`FillingBySpout.canItemBeFilled`;
+[details](addon-spout-items.md#holding-items-under-an-empty-spout)).
 
 ---
 
@@ -1449,3 +1482,16 @@ kept in its block entity of type `kind`. Create draws it, takes its clicks and p
 item. The machine asks `test`, `test_fluid` and `amount`. The spec adds a label, a predicate, an activity predicate, the
 amount board and a change callback. A block entity with an update tag of its own puts `synced_keys` in it. See [Filter
 slots](addon-filter-slot.md) for clicks, saved data, syncing and limits.
+
+## 25. Item attributes (`create::api::attributes`)
+
+From the release after `6.0.11-0.2.12`, `attributes::register_attribute("mymod:has_filling", AttributeType)` from
+`Hooks::register` on both sides adds an attribute to Create's attribute filter (`ItemAttributeType`): a flag a stack has
+or not, or one with a value. The filter's screen offers it after Create's own, and every attribute filter tests it. See
+[Item attributes](addon-item-attributes.md).
+
+## 26. Threshold switch readings (`create::api::threshold`)
+
+From the release after `6.0.11-0.2.12`, `threshold::register_observable("mymod:battery", read, format)` from
+`Hooks::register` on both sides gives a threshold switch a value of a block's own to compare, as a battery's charge
+(`ThresholdSwitchObservable`). See [Threshold switch readings](addon-threshold.md).

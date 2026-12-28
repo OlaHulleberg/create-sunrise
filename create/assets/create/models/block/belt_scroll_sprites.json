@@ -38,6 +38,7 @@
     "s35": "create:block/rope_pulley_coil_scroll",
     "s36": "create:block/elevator_pulley_coil_scroll",
     "s37": "create:block/hose_pulley_coil_scroll",
+    "s38": "create:block/bogey/belt_scroll",
     "particle": "create:block/belt_scroll"
   },
   "elements": [
@@ -912,6 +913,29 @@
             16
           ],
           "texture": "#s37"
+        }
+      }
+    },
+    {
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#s38"
         }
       }
     }

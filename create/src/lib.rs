@@ -122,6 +122,14 @@ impl Hooks for Create {
         }
     }
 
+    fn add_section_geometry(
+        &self,
+        _cx: &RegistrationContext,
+        event: &mut crate::platform::AddSectionGeometryEvent<'_>,
+    ) {
+        (event.renderers).register(std::sync::Arc::new(glue::decor::GirderFinder));
+    }
+
     /// `AllBlocks.CONTROLLER_RAIL.color(..)`: the controller rail's middle in the redstone
     /// colour of its `power` (`RedStoneWireBlock.getColorForPower`).
     fn register_block_tint_sources(
@@ -736,14 +744,16 @@ impl Hooks for Create {
     }
 
     /// The controller between two crushing wheels is air in Create: nothing is drawn round it.
-    /// A chain looked at is outlined in place of the block (`hideVanillaBlockSelection`).
+    /// A chain looked at is outlined in place of the block (`hideVanillaBlockSelection`), and a
+    /// track by its own lines (`TrackBlockOutline`).
     fn block_highlight(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut crate::platform::BlockHighlightEvent,
     ) -> Flow {
         if glue::processing::crusher_client::is_controller(event.state)
             || glue::packages::frog_target::hides_highlight()
+            || glue::trains::curve_pick::block_highlight(host, event)
         {
             return Flow::Cancel;
         }
@@ -760,7 +770,7 @@ impl Hooks for Create {
 
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
         let nothing = (host.players().acting_player())
-            .is_some_and(|p| glue::items::gadgets::mines_nothing(&*host, p));
+            .is_some_and(|p| glue::items::gadgets::server_mines_nothing(host, p, event.pos));
         if nothing {
             return Flow::Cancel;
         }
@@ -773,20 +783,22 @@ impl Hooks for Create {
         host: HostSide,
         event: &mut crate::platform::PlayerBreakSpeedEvent,
     ) -> Flow {
-        let (host, player): (&dyn crate::platform::Host, _) = match &host {
+        use glue::items::gadgets;
+        let nothing = match host {
             HostSide::Server(host) => {
                 let entity = host.entity(event.player);
-                let player = entity.and_then(|e| host.living(e)?.player(&**host));
-                (&**host, player)
+                let player = entity.and_then(|e| host.living(e)?.player(&*host));
+                player.is_some_and(|p| gadgets::server_mines_nothing(host, p, event.pos))
             }
-            HostSide::Client(host) => {
-                let own = host.local_player();
-                (&**host, own.filter(|p| p.entity().id() == event.player))
-            }
+            HostSide::Client(host) => host
+                .local_player()
+                .filter(|p| p.entity().id() == event.player)
+                .is_some_and(|p| gadgets::client_mines_nothing(&*host, p, event.pos)),
         };
-        match player {
-            Some(player) if glue::items::gadgets::mines_nothing(host, player) => Flow::Cancel,
-            _ => Flow::Continue,
+        if nothing {
+            Flow::Cancel
+        } else {
+            Flow::Continue
         }
     }
 

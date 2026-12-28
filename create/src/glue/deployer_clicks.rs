@@ -638,6 +638,37 @@ fn a_nixie_tube_s_text() {
     );
 }
 
+/// `BasinBlock.useItemOn`: a sponge drains every tank of a basin with one click and stays dry; on
+/// an empty basin the click goes on to the item.
+#[test]
+fn a_sponge_drains_a_basin() {
+    const BASIN: &str = "create:basin[facing=down]";
+    const SPONGE: &str = "minecraft:sponge";
+    run(
+        "glue::deployer_clicks::a_sponge_drains_a_basin",
+        &[(BASIN, 0)],
+        &[SPONGE],
+        |s| {
+            use create_engine::{basin::Tanks, tank::Fluid};
+            place(s, POS, BASIN);
+            let sponge = s.stack(SPONGE, 2);
+            let full = Tanks {
+                input: [Some((Fluid::Water, 1000)), Some((Fluid::Lava, 250))],
+                output: [None, Some((Fluid::Water, 10))],
+            };
+            let tanks = || with_world(|w| w.dims[0].basin_fluids.get(&POS).copied()).flatten();
+            for uuid in [PLAYER, FAKE] {
+                with_world(|w| w.set_basin_fluids(0, POS, full));
+                let top = middle(Dir::Up);
+                assert!(s.click(uuid, Some(&sponge), top, &[]).consumes_action());
+                assert_eq!(tanks(), None);
+                assert_eq!(s.carried(uuid), [(SPONGE.to_owned(), 2)]);
+                assert!(!s.click(uuid, Some(&sponge), top, &[]).consumes_action());
+            }
+        },
+    );
+}
+
 /// `ControlsSlot` has no inactive side: a deployer's click sets what the controls switch, and
 /// never turns them.
 #[test]

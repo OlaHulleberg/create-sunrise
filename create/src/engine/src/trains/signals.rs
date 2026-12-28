@@ -4,6 +4,7 @@
 use super::railway::Railway;
 use super::train::TrainOnTrack;
 use crate::network::{Network, Place, SignalType};
+use std::collections::HashMap;
 
 /// The signal sections in a tick (`SignalEdgeGroup`): which trains stand in each (two distinct
 /// ones are enough to tell whether another train than the one asking does), the boundary each is
@@ -93,6 +94,10 @@ pub enum SignalState {
     Invalid,
 }
 
+/// `SignalBlockEntity.enterState`: the ticks a light that turned green or yellow doesn't turn
+/// red, so that it doesn't flash as a train enters.
+const RED_HOLD: u8 = 15;
+
 /// A signal block's light (`SignalState.light`).
 pub const LIGHT_DARK: u8 = 0;
 
@@ -160,6 +165,12 @@ impl Railway {
             }
             _ => self.dirty = true,
         }
+    }
+
+    /// A new `SignalBlockEntity` at `pos`: it shows nothing (`INVALID`) until its first tick, so a
+    /// light it turns green or yellow then is held from red as any other.
+    pub fn signal_placed(&mut self, pos: Place) {
+        self.lights.entry(pos).or_default();
     }
 
     /// `SignalBoundary.cycleSignalType`: the side of the signal at `pos` changes between entry
@@ -237,12 +248,71 @@ impl Railway {
             .collect();
     }
 
+    /// Each signal block's side's state (`SignalBoundary.cachedStates`), for the next graph.
+    pub(super) fn known_states(&self) -> HashMap<Place, SignalState> {
+        let sides = self.net.signals.iter().zip(&self.states);
+        sides
+            .flat_map(|(b, states)| b.blocks.iter().zip(states))
+            .flat_map(|(blocks, state)| blocks.iter().map(move |p| (*p, *state)))
+            .collect()
+    }
+
+    /// A new graph's signals: a side keeps the state its blocks were `known` by, so that a cross
+    /// signal doesn't take the ones after it for free (a new one is `INVALID`); a block that is
+    /// on no track now has an invalid light (`SignalBlockEntity.tick` without a boundary).
+    pub(super) fn keep_states(&mut self, known: &HashMap<Place, SignalState>) {
+        let net = &self.net;
+        let state = |blocks: &Vec<Place>| blocks.iter().find_map(|p| known.get(p).copied());
+        self.states = (net.signals.iter())
+            .map(|b| std::array::from_fn(|side| state(&b.blocks[side]).unwrap_or_default()))
+            .collect();
+        for (&p, light) in &mut self.lights {
+            if *light != SignalState::Invalid && net.signal_side(p).is_none() {
+                *light = SignalState::Invalid;
+                self.light_holds.remove(&p);
+                self.lights_changed.push((p, Some(SignalState::Invalid)));
+            }
+        }
+    }
+
+    /// `SignalBlockEntity.enterState`'s count down, each tick: a light held from turning red may
+    /// again after its last, so the signals are looked at then.
+    pub(super) fn tick_light_holds(&mut self) {
+        let held = self.light_holds.len();
+        self.light_holds.retain(|_, ticks| {
+            *ticks -= 1;
+            *ticks > 0
+        });
+        self.signals_dirty |= self.light_holds.len() != held;
+    }
+
     /// `SignalBoundary.tickState`: each side with signal blocks is red while redstone holds it
     /// or the section beyond is held (by a train, or reserved through another signal), invalid
     /// when both sides lead into one section; else an entry signal is green and a cross signal
     /// takes its chain's states (`resolveSignalChain`: all free green, all red red, else
     /// yellow). The blocks whose light changed are kept for clients.
     pub(super) fn tick_signal_states(&mut self) {
+        let mut changed = self.tick_states();
+        // Create saves the states a cross signal reads ahead (`SignalBoundary.write`); on a new
+        // graph they are worked out before a light shows them.
+        if std::mem::take(&mut self.states_new) {
+            for _ in 0..self.net.signals.len() {
+                if !changed {
+                    break;
+                }
+                changed = self.tick_states();
+            }
+        }
+        self.show_states();
+        // A cross signal reads states set after its own: it looks again next tick.
+        let mut chains = self.net.signals.iter().flat_map(|b| &b.chain);
+        if changed && chains.any(|c| !c.is_empty()) {
+            self.signals_dirty = true;
+        }
+    }
+
+    /// Each side's state, once over; whether one changed.
+    fn tick_states(&mut self) -> bool {
         let net = &self.net;
         let mut changed = false;
         for b in 0..net.signals.len() {
@@ -280,21 +350,32 @@ impl Railway {
                 };
                 changed |= self.states[b][side] != state;
                 self.states[b][side] = state;
-                for &p in &boundary.blocks[side] {
-                    if self.lights.insert(p, state) != Some(state) {
-                        self.lights_changed.push((p, Some(state)));
+            }
+        }
+        changed
+    }
+
+    /// `SignalBlockEntity.tick`: each signal block enters its side's state.
+    fn show_states(&mut self) {
+        for (boundary, states) in self.net.signals.iter().zip(&self.states) {
+            for (blocks, &state) in boundary.blocks.iter().zip(states) {
+                for &p in blocks {
+                    let shown = self.lights.get(&p).copied();
+                    let held = state == SignalState::Red && self.light_holds.contains_key(&p);
+                    if shown == Some(state) || held {
+                        continue;
+                    }
+                    self.lights.insert(p, state);
+                    self.lights_changed.push((p, Some(state)));
+                    // The first light since the railway loaded is the one it had: not held.
+                    let frees = matches!(state, SignalState::Green | SignalState::Yellow);
+                    if frees && shown.is_some() {
+                        self.light_holds.insert(p, RED_HOLD);
+                    } else {
+                        self.light_holds.remove(&p);
                     }
                 }
             }
-        }
-        // A cross signal reads states set after its own: it looks again next tick.
-        if changed
-            && net
-                .signals
-                .iter()
-                .any(|b| b.chain.iter().any(|c| !c.is_empty()))
-        {
-            self.signals_dirty = true;
         }
     }
 }
@@ -307,7 +388,6 @@ mod tests {
     use crate::trains::navigation::{Found, REDSTONE_RED_SIGNAL, SearchContext, search};
     use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, straight};
     use crate::trains::train::Run;
-    use std::collections::HashMap;
 
     #[test]
     fn a_signal_state_gives_both_its_indicator_and_its_nixie_lights() {
@@ -428,6 +508,7 @@ mod tests {
             present: &present,
             occupancy: &r.occupancy,
             ticks_waiting: 0,
+            routes: &[None],
         };
         search(
             &r.net,
@@ -461,6 +542,204 @@ mod tests {
         let (mut r, a) = signalled();
         let station = r.station_index(at([280, 64, 1])).unwrap();
         assert!(r.navigate(a, &[station]));
+    }
+
+    /// `SignalBlockEntity.enterState`: a light that turned green stays so for 15 ticks, though
+    /// the signal itself is red at once; one that shows red already turns green at once.
+    #[test]
+    fn a_light_turned_green_waits_before_it_is_red() {
+        let mut r = straight(300);
+        let signal = at([100, 64, 1]);
+        r.add_signal(signal, SignalType::Entry, true);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Red, "as it loads: not held");
+        r.add_signal(signal, SignalType::Entry, false);
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Green);
+        r.add_signal(signal, SignalType::Entry, true);
+        r.lights_changed.clear();
+        for tick in 1..15 {
+            assert!(!r.idle(std::iter::empty()), "{tick}");
+            r.tick(&mut events);
+            assert_eq!(r.lights[&signal], SignalState::Green, "{tick}");
+            assert_eq!(
+                r.states[0]
+                    .iter()
+                    .filter(|s| **s == SignalState::Red)
+                    .count(),
+                1
+            );
+        }
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Red);
+        assert_eq!(r.lights_changed, [(signal, Some(SignalState::Red))]);
+        assert!(r.light_holds.is_empty());
+    }
+
+    /// Cross signals read the states ahead, which Create keeps with the signal: opened or built
+    /// again, a red chain shows no green.
+    #[test]
+    fn a_red_chain_is_red_at_once_on_a_new_graph() {
+        let mut r = straight(400);
+        let [far, near, exit] = [50, 100, 200].map(|x| at([x, 64, 1]));
+        for (p, kind) in [
+            (far, SignalType::Cross),
+            (near, SignalType::Cross),
+            (exit, SignalType::Entry),
+        ] {
+            r.add_signal(p, kind, p == exit);
+        }
+        let mut events = Vec::new();
+        r.ensure(std::iter::once((0, &Curves::default())));
+        r.tick(&mut events);
+        for p in [far, near, exit] {
+            assert_eq!(r.lights[&p], SignalState::Red, "{p:?} as it loads");
+        }
+        r.lights_changed.clear();
+        r.set_track(at([0, 64, 50]), TrackShape::Xo);
+        assert!(r.ensure(std::iter::once((0, &Curves::default()))));
+        for _ in 0..3 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.lights_changed, [], "track laid elsewhere");
+    }
+
+    /// One just placed turns green, and waits as any other does.
+    #[test]
+    fn a_placed_signals_first_green_is_held_too() {
+        let mut r = straight(300);
+        let signal = at([100, 64, 1]);
+        r.signal_placed(signal);
+        r.add_signal(signal, SignalType::Entry, false);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Green);
+        r.add_signal(signal, SignalType::Entry, true);
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Green);
+    }
+
+    /// A light held from red still turns invalid at once, and is then held no more.
+    #[test]
+    fn a_held_light_takes_any_other_state_at_once() {
+        let mut r = straight(300);
+        let signal = at([100, 64, 1]);
+        r.signal_placed(signal);
+        r.add_signal(signal, SignalType::Entry, false);
+        let mut events = Vec::new();
+        let mut run = |r: &mut Railway| {
+            r.ensure(std::iter::once((0, &Curves::default())));
+            r.tick(&mut events);
+        };
+        run(&mut r);
+        assert_eq!(r.light_holds[&signal], RED_HOLD);
+        r.remove(at([100, 64, 0]));
+        run(&mut r);
+        assert_eq!(r.lights[&signal], SignalState::Invalid);
+        assert!(r.light_holds.is_empty());
+        // Back under redstone: red at once.
+        r.add_signal(signal, SignalType::Entry, true);
+        r.set_track(at([100, 64, 0]), TrackShape::Xo);
+        run(&mut r);
+        assert_eq!(r.lights[&signal], SignalState::Red);
+    }
+
+    /// `SignalBlockEntity.tick` with no `getSignal`: a signal whose track is taken up blinks as
+    /// an invalid one, and works again when the track is back.
+    #[test]
+    fn a_signal_whose_track_is_gone_is_invalid() {
+        let mut r = straight(300);
+        let signal = at([100, 64, 1]);
+        r.add_signal(signal, SignalType::Entry, false);
+        let mut events = Vec::new();
+        let mut run = |r: &mut Railway| {
+            r.ensure(std::iter::once((0, &Curves::default())));
+            r.tick(&mut events);
+            std::mem::take(&mut r.lights_changed)
+        };
+        assert_eq!(run(&mut r), [(signal, Some(SignalState::Green))]);
+        r.remove(at([100, 64, 0]));
+        assert_eq!(run(&mut r), [(signal, Some(SignalState::Invalid))]);
+        assert_eq!(run(&mut r), [], "told once");
+        r.set_track(at([100, 64, 0]), TrackShape::Xo);
+        assert_eq!(run(&mut r), [(signal, Some(SignalState::Green))]);
+    }
+
+    /// `SignalBoundary.cachedStates` outlive track laid elsewhere: a red cross signal stays red.
+    #[test]
+    fn a_cross_signal_stays_red_as_the_graph_is_built_again() {
+        let mut r = straight(300);
+        let (cross, exit) = (at([100, 64, 1]), at([200, 64, 1]));
+        r.add_signal(cross, SignalType::Cross, false);
+        r.add_signal(exit, SignalType::Entry, true);
+        let mut events = Vec::new();
+        r.ensure(curves());
+        for _ in 0..3 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.lights[&cross], SignalState::Red);
+        r.lights_changed.clear();
+        r.set_track(at([0, 64, 50]), TrackShape::Xo);
+        assert!(r.ensure(curves()));
+        for _ in 0..3 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.lights_changed, []);
+    }
+
+    /// A yellow light waits as a green one does, and turns green within the wait.
+    #[test]
+    fn a_light_turned_yellow_waits_too() {
+        let mut r = l_shape();
+        for x in 3..41 {
+            r.set_track(at([x, 64, 0]), TrackShape::Xo);
+        }
+        let (cross, exits) = (at([-10, 64, 1]), [at([20, 64, 1]), at([9, 64, 20])]);
+        r.add_signal(cross, SignalType::Cross, false);
+        let power = |r: &mut Railway, on: [bool; 2]| {
+            for (p, on) in exits.into_iter().zip(on) {
+                r.add_signal(p, SignalType::Entry, on);
+            }
+        };
+        power(&mut r, [true, true]);
+        r.ensure(std::iter::once((0, &l_curves())));
+        let mut events = Vec::new();
+        let mut run = |r: &mut Railway, ticks: usize| {
+            (0..ticks).for_each(|_| r.tick(&mut events));
+            r.lights[&cross]
+        };
+        assert_eq!(run(&mut r, 3), SignalState::Red);
+        power(&mut r, [true, false]);
+        assert_eq!(run(&mut r, 2), SignalState::Yellow);
+        power(&mut r, [true, true]);
+        assert_eq!(run(&mut r, 10), SignalState::Yellow);
+        assert_eq!(run(&mut r, 5), SignalState::Red);
+        power(&mut r, [true, false]);
+        assert_eq!(run(&mut r, 2), SignalState::Yellow);
+        power(&mut r, [false, false]);
+        assert_eq!(run(&mut r, 2), SignalState::Green);
+    }
+
+    /// One broken and placed again within the wait is a new one: nothing holds it.
+    #[test]
+    fn a_signal_placed_again_waits_for_nothing() {
+        let mut r = straight(300);
+        let signal = at([100, 64, 1]);
+        let mut events = Vec::new();
+        r.signal_placed(signal);
+        r.add_signal(signal, SignalType::Entry, false);
+        r.ensure(curves());
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Green);
+        r.remove(signal);
+        r.signal_placed(signal);
+        r.add_signal(signal, SignalType::Entry, true);
+        r.ensure(curves());
+        r.tick(&mut events);
+        assert_eq!(r.lights[&signal], SignalState::Red);
     }
 
     #[test]

@@ -87,12 +87,24 @@ fn radii(block: Block) -> (f32, f32) {
     }
 }
 
+/// A radius a spark can carry ([`encode`]), 0 for one that is no number.
+fn within(radius: f32) -> f32 {
+    if radius.is_finite() {
+        radius.clamp(0.0, 32.0)
+    } else {
+        0.0
+    }
+}
+
 /// `spawnRotationIndicators`: twenty sparks at the block's centre, none while it stands still.
 fn spawn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(ty) = TYPE.get() else {
         return;
     };
     let dim = lv.dim;
+    // Another mod's part says its own radii (`KineticBlock`'s, unless it changed them).
+    let own = super::super::addon_parts::described(&*lv.host, lv.level, pos);
+    let own = own.map_or([0.75, 0.65], |p| p.indicator_radii.map(within));
     let Some((speed, axis, (r1, r2))) = with_world(|w| {
         let k = &w.dims[dim].kinetics;
         let speed = k.speed(pos)?;
@@ -101,8 +113,7 @@ fn spawn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 let axis = create_engine::parts::parts(block, info, &Default::default())?.axis;
                 (axis, radii(block))
             }
-            // Another mod's part: `KineticBlock`'s default radii.
-            None => (k.part(pos)?.axis, (0.75, 0.65)),
+            None => (k.part(pos)?.axis, own.into()),
         };
         Some((speed, axis, radii))
     })
@@ -313,5 +324,11 @@ mod tests {
             "floats carry it"
         );
         assert_eq!(decode(v), s);
+        // The widest an addon's part may ask for.
+        let wide = [f32::INFINITY, 1000.0, -1.0, 32.0].map(within);
+        assert_eq!(wide, [0.0, 32.0, 0.0, 32.0]);
+        let v = encode(0xFF55FF, 30, Axis::Z, 32.0, 32.0);
+        assert!(v.iter().all(|c| f64::from(*c as f32) == *c));
+        assert_eq!((decode(v).r1, decode(v).r2), (32.0, 32.0));
     }
 }

@@ -1082,13 +1082,28 @@ impl Tanks {
         if self.parts.contains_key(&p) {
             return;
         }
-        if let Some(m) = saved {
-            self.load_multi(p, m);
-            return;
+        // A creative tank's block that loaded before its controller led itself, and may have been
+        // saved so (as a boiler): the tank it stands in takes it back.
+        let holder = (saved.is_none() || self.creative).then(|| self.holder(p));
+        match (holder.flatten(), saved) {
+            (Some(c), saved) => {
+                self.insert_part(p, c);
+                if saved.is_some() {
+                    self.touched.push(p);
+                }
+            }
+            (None, Some(m)) => self.load_multi(p, m),
+            (None, None) => {
+                self.insert_part(p, p);
+                self.multis.insert(p, Multi::default());
+            }
         }
-        // The controller of a loaded tank holding `p`: at most 2 west and north, and
-        // as far down as a tank here is tall. A
-        // column's blocks load in no particular order, so the blocks between may come later.
+    }
+
+    /// The controller of the loaded tank whose space holds `p`: at most 2 west and north, and as
+    /// far down as a tank here is tall. A column's blocks load in no particular order, so the
+    /// blocks between may come later.
+    fn holder(&self, p: [i32; 3]) -> Option<[i32; 3]> {
         for dy in 0..self.tallest {
             for dx in 0..MAX_WIDTH {
                 for dz in 0..MAX_WIDTH {
@@ -1100,14 +1115,12 @@ impl Tanks {
                         && dy < i32::from(m.height)
                         && self.parts.get(&c).map(|p| p.controller) == Some(c)
                     {
-                        self.insert_part(p, c);
-                        return;
+                        return Some(c);
                     }
                 }
             }
         }
-        self.insert_part(p, p);
-        self.multis.insert(p, Multi::default());
+        None
     }
 
     /// Tank blocks a contraption puts back in tick `now`, each with what it held: their

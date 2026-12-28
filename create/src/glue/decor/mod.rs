@@ -41,6 +41,7 @@ pub(crate) mod cloth;
 pub(crate) mod copper;
 mod crates;
 pub(crate) mod doors;
+mod girder_brackets;
 mod girders;
 mod hatch;
 mod items;
@@ -504,8 +505,13 @@ impl Subsystem for Decor {
         }
     }
 
+    fn standalone_models(&self, models: &mut Vec<String>) {
+        girder_brackets::models(models);
+    }
+
     fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         girders::client_tick(host);
+        girder_brackets::client_tick(host);
     }
 
     fn prepare_render_buffers(
@@ -518,6 +524,7 @@ impl Subsystem for Decor {
 
     fn client_reset(&self) {
         girders::client_forget();
+        girder_brackets::client_forget();
         doors::forget();
         bell::forget();
         bells::client_forget();
@@ -698,6 +705,7 @@ impl Subsystem for Decor {
 }
 
 pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item, is_registered_bracket};
+pub(crate) use girder_brackets::Finder as GirderFinder;
 pub(crate) use girders::add_family as add_girder_family;
 pub(crate) use hatch::FILTER as HATCH_FILTER;
 

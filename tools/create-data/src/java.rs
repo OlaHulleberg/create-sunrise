@@ -308,13 +308,13 @@ fn entry_class(head: &str) -> Option<String> {
     (class.len() == end).then(|| class.to_owned())
 }
 
-/// The blocks of `names` that have a block entity (`EntityBlock`): every block an
+/// Create's block entity types and the blocks of `names` that have each: those its
 /// `AllBlockEntityTypes` registration names (`validBlock(s)`, a dyed family's `toArray()`, the
 /// tracks of `validBlocksDeferred`), its `AllBlocks` constants resolved to their block names.
-pub fn block_entity_blocks(
+pub fn block_entity_types(
     java_root: &Path,
     names: &[String],
-) -> std::collections::BTreeSet<String> {
+) -> BTreeMap<String, std::collections::BTreeSet<String>> {
     let base = java_root.join("com/simibubi/create");
     let blocks = fs::read_to_string(base.join("AllBlocks.java")).unwrap_or_default();
     let types = fs::read_to_string(base.join("AllBlockEntityTypes.java")).unwrap_or_default();
@@ -372,9 +372,10 @@ pub fn block_entity_blocks(
         }
         out
     };
-    let mut out = std::collections::BTreeSet::new();
+    let mut all = BTreeMap::new();
     for chain in types.split(".blockEntity(\"").skip(1) {
         let chain = &chain[..chain.find(".register()").unwrap_or(chain.len())];
+        let mut out = std::collections::BTreeSet::new();
         let mut rest = chain;
         while let Some(i) = rest.find("AllBlocks.") {
             let c = ident_after(&rest[i..], "AllBlocks.").unwrap_or("");
@@ -384,9 +385,11 @@ pub fn block_entity_blocks(
         if chain.contains("validBlocksDeferred(TrackMaterial::allBlocks)") {
             out.insert("track".to_string());
         }
+        out.retain(|n| names.contains(n));
+        let id = &chain[..chain.find('"').expect("a block entity type's name")];
+        all.insert(id.to_owned(), out);
     }
-    out.retain(|n| names.contains(n));
-    out
+    all
 }
 
 pub fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

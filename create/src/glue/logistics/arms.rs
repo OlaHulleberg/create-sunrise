@@ -36,6 +36,7 @@ use crate::glue::clients::{ChosenWith, PerClient};
 use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
+use crate::platform::HostBlockStates as _;
 use crate::platform::{Compound, ItemStack, PlayerRef, ServerHost, Tag};
 use create_engine::Block;
 use create_engine::arm::{self, Kind, Point, Stack};
@@ -467,6 +468,45 @@ pub fn arm_point(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Point> {
     })
 }
 
+/// `ArmInteractionPoint.isInteractable`.
+pub(crate) fn interactable(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    use arm::World as _;
+    arm_point(lv, pos).is_some_and(|mut p| ArmWorld { lv }.valid(&mut p))
+}
+
+/// [`interactable`] from what the client knows of the block.
+pub(crate) fn client_interactable(host: &dyn crate::platform::ClientHost, pos: [i32; 3]) -> bool {
+    let Some(level) = host.level(host.dimension()) else {
+        return false;
+    };
+    let Some(state) = level.block_state(host, pos) else {
+        return false;
+    };
+    let known = crate::glue::client_state(host, state)
+        .and_then(|(block, info)| Some((point_kind(block, || Some(state))?, info)));
+    let Some((kind, info)) = known else {
+        return external_kind(host, state).is_some();
+    };
+    let is = |key: &str, value: &str| {
+        let states = host.block_states();
+        matches!(state.property(&states, key), Ok(Some(v)) if v == value)
+    };
+    match kind {
+        Kind::Saw => {
+            let [speed, _] = crate::glue::kinetics::shown_speeds(host, level, pos);
+            info.facing == Some(Dir::Up) && speed != 0.0
+        }
+        Kind::Belt => {
+            let tunnel = checked_add(pos, [0, 1, 0])
+                .and_then(|above| crate::glue::client_state(host, level.block_state(host, above)?))
+                .is_some_and(|(b, _)| matches!(b, Block::AndesiteTunnel | Block::BrassTunnel));
+            !tunnel && !is("slope", "vertical") && !is("slope", "sideways")
+        }
+        Kind::Funnel => !is("extracting", "true") && !is("shape", "pushing"),
+        _ => true,
+    }
+}
+
 /// A property of the block at `pos` (`has_record`, `charge`).
 fn property(lv: &ServerLevel<'_>, pos: [i32; 3], key: &str) -> Option<String> {
     let text = lv.host.block_state_string(lv.block_state(pos)?)?;
@@ -714,13 +754,14 @@ impl arm::World for ArmWorld<'_, '_> {
     }
 
     /// `isValid`: still a block of its type (`canCreatePoint`).
-    fn valid(&mut self, p: &Point) -> bool {
+    fn valid(&mut self, p: &mut Point) -> bool {
         let Some(now) = arm_point(self.lv, p.pos) else {
             return false;
         };
         if now.kind != p.kind {
             return false;
         }
+        p.facing = now.facing;
         match p.kind {
             // BeltType: a belt that carries items, with no tunnel over it.
             Kind::Belt => {
@@ -2287,6 +2328,15 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
     Some((pos, e))
 }
 
+/// An arm that has done nothing yet, with the goggles its block entity data has.
+pub(super) fn resting(data: &Compound, ceiling: bool) -> arm::Arm {
+    let mut a = arm::Arm::new(ceiling);
+    if let Some(Tag::Compound(saved)) = data.get(&ARM_STATE.into()) {
+        a.goggles = matches!(saved.get(&"Goggles".into()), Some(Tag::Byte(1)));
+    }
+    a
+}
+
 /// What [`arm_to_tag`] wrote: the arm's position and the arm.
 pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     let text = |t: Option<&Tag>| match t {
@@ -2378,27 +2428,6 @@ pub(in crate::glue) fn printed_arm(
     }
     let a = a.map_or_else(|| arm::Arm::new(false), |(_, a)| a);
     arm_to_tag([0; 3], &a)
-}
-
-/// The points a printed arm's `ArmState` has without a facing, which Java's file doesn't say, take
-/// that of the block standing there.
-pub(in crate::glue) fn face_printed(lv: &ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
-    let Some(Tag::Compound(saved)) = data.get_mut(&ARM_STATE.into()) else {
-        return;
-    };
-    let Some((was, mut a)) = arm_from_tag(saved) else {
-        return;
-    };
-    for p in a.inputs.iter_mut().chain(&mut a.outputs) {
-        let offset = std::array::from_fn(|i| p.pos[i].wrapping_sub(was[i]));
-        if p.facing.is_none()
-            && let Some(at) = checked_add(pos, offset)
-            && let Some(now) = arm_point(lv, at).filter(|now| now.kind == p.kind)
-        {
-            p.facing = now.facing;
-        }
-    }
-    *saved = arm_to_tag(was, &a);
 }
 
 /// What a print keeps of an ejector's `EjectorState` (`EjectorBlockEntity.writeSafe`).
@@ -2799,10 +2828,11 @@ pub fn select_ejector_target(
 /// `leftClickingBlocksDeselectsThem`: with the arm item in the main hand, a left click on a
 /// chosen point drops it (`ArmInteractionPointHandler`); sneaking with an ejector, one on the
 /// chosen target drops it (`EjectorTargetHandler`). The click is then taken: nothing is dug.
-pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> crate::platform::Flow {
-    let Some(player) = host.players().acting_player() else {
-        return crate::platform::Flow::Continue;
-    };
+pub fn left_click(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    pos: [i32; 3],
+) -> crate::platform::Flow {
     let held = crate::glue::items::held(&*host, player, crate::platform::Hand::Main);
     if is_arm_item(&*host, held.as_ref()) {
         let removed = SELECTION.with(|s| {
@@ -2938,6 +2968,16 @@ pub(super) fn turn_placed_ejectors(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod ejector_save_tests {
     use super::*;
+
+    /// An arm of a schematic's ghost (`ArmBlockEntity.read`, before it ticks).
+    #[test]
+    fn a_ghost_s_arm_rests_and_keeps_its_goggles() {
+        let saved = Compound::from([("Goggles".into(), Tag::Byte(1))]);
+        let data = Compound::from([(ARM_STATE.into(), Tag::Compound(saved))]);
+        let a = resting(&data, true);
+        assert!(a.goggles && a.ceiling && a.held.is_none());
+        assert!(!resting(&Compound::new(), false).goggles);
+    }
 
     /// A carried ejector and a saved one read their distances and stack size through one bound.
     #[test]
@@ -3113,7 +3153,7 @@ mod hardening_tests {
                         !ArmWorld {
                             lv: &mut server.level()
                         }
-                        .valid(&input)
+                        .valid(&mut input.clone())
                     );
                     server.place(pot, extra[0].0);
                     let mut level = server.level();
@@ -4008,9 +4048,9 @@ mod hardening_tests {
                     assert_eq!(world.extract(&point(1), 0, 5, false), None);
                     assert_eq!(world.slots(&point(2)), 0);
                     for x in 0..3 {
-                        assert!(!world.valid(&point(x)), "{x}");
+                        assert!(!world.valid(&mut point(x)), "{x}");
                     }
-                    assert!(world.valid(&point(4)));
+                    assert!(world.valid(&mut point(4)));
                     assert_eq!(world.insert(&point(4), "minecraft:carrot", 5, false), None);
                     // A saved arm still has its points, for the next start of the game.
                     let (_, loaded) = arm_from_tag(&arm_to_tag([2, 64, 3], &machine)).unwrap();

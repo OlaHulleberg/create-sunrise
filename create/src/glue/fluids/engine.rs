@@ -14,63 +14,18 @@ use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 
-/// The key of the speed of an engine's shaft in the engine's block entity data, for its
-/// clients (the engine's drawing follows the shaft).
-pub const ENGINE_SPEED: &str = "EngineSpeed";
-
-/// A powered shaft at `pos` turns at `speed`: the engines driving it show it.
-pub(super) fn shaft_speed_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32) {
-    if super::info_at(lv, pos).map(|(b, _)| b) != Some(Block::PoweredShaft) {
-        return;
-    }
-    for d in Dir::ALL {
-        let engine = create_engine::steam::shaft_pos(pos, d);
-        let Some((Block::SteamEngine, info)) = super::info_at(lv, engine) else {
-            continue;
-        };
-        let (Some(face), Some(f)) = (info.face, info.facing) else {
-            continue;
-        };
-        if create_engine::steam::connected_direction(face, f) != d.opposite() {
-            continue;
-        }
-        let Some(entity) = super::shown_entity(lv, engine) else {
-            continue;
-        };
-        let data = Compound::from([(ENGINE_SPEED.into(), Tag::Float(speed.to_bits()))]);
-        let _ = entity.merge_data(&mut *lv.host, data);
-    }
-}
-
-thread_local! {
-    /// Engines placed (or turned) since the last tick, by level: they show their shaft's speed.
-    static PLACED: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The block at `pos` became `new`: an engine shows its shaft's speed from the next tick.
-pub(super) fn changed(dim: usize, pos: [i32; 3], new: u32) {
-    let engine = super::super::world::with_world(|w| {
-        w.table
-            .get(new)
-            .is_some_and(|(b, _)| b == Block::SteamEngine)
-    });
-    if engine == Some(true) {
-        PLACED.with_borrow_mut(|p| p.push((dim, pos)));
-    }
-}
-
 pub(super) fn reset() {
-    PLACED.with_borrow_mut(Vec::clear);
     TOLD.with_borrow_mut(std::collections::HashMap::clear);
 }
 
-/// The key of what drives a powered shaft (its engine's direction, and efficiency as `f32`
-/// bits) in its block entity's data, for its clients' goggles (`calculateAddedStressCapacity`).
+/// The key of what drives a powered shaft (its engine's direction, its efficiency as `f32` bits and
+/// the way the engine faces) in its block entity's data, for its clients' goggles
+/// (`calculateAddedStressCapacity`) and for the engine that shows its piston on it (`enginePos`).
 pub const STEAM: &str = "Steam";
 
-/// A powered shaft's engine direction and efficiency bits, by level and position.
-type Told = std::collections::HashMap<(usize, [i32; 3]), (i8, u32)>;
+/// A powered shaft's engine's direction, efficiency bits and facing, by level and position.
+type Told = std::collections::HashMap<(usize, [i32; 3]), Shown>;
+type Shown = (i8, u32, Option<Dir>);
 
 thread_local! {
     /// What each powered shaft's clients were last told drives it.
@@ -80,7 +35,7 @@ thread_local! {
 /// What drives the powered shaft whose block entity data is `data`, as its clients last heard.
 pub fn shown_steam(data: &Compound) -> create_engine::steam::Output {
     match data.get(&STEAM.into()) {
-        Some(Tag::IntArray(v)) if v.len() == 2 => create_engine::steam::Output {
+        Some(Tag::IntArray(v)) if v.len() >= 2 => create_engine::steam::Output {
             direction: v[0] as i8,
             efficiency: crate::glue::f32_from_int_bits(v[1]),
         },
@@ -88,16 +43,31 @@ pub fn shown_steam(data: &Compound) -> create_engine::steam::Output {
     }
 }
 
-/// Powered shafts whose engine output changed tell their clients.
+/// The way the engine that drives the powered shaft with `data` faces, once one does.
+fn shown_engine(data: &Compound) -> Option<Dir> {
+    match data.get(&STEAM.into()) {
+        Some(Tag::IntArray(v)) => v.get(2).copied().and_then(Dir::from_index),
+        _ => None,
+    }
+}
+
+/// Powered shafts whose engine or its output changed tell their clients.
 fn send_steam(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let changed: Vec<([i32; 3], (i8, u32))> = super::super::world::with_world(|w| {
-        let shafts: Vec<[i32; 3]> = w.dims[dim].shaft_engine.keys().copied().collect();
+    let changed: Vec<([i32; 3], Shown)> = super::super::world::with_world(|w| {
+        let shafts: Vec<([i32; 3], [i32; 3])> = w.dims[dim]
+            .shaft_engine
+            .iter()
+            .map(|(s, e)| (*s, *e))
+            .collect();
         TOLD.with_borrow_mut(|told| {
             let mut out = Vec::new();
-            for s in shafts {
+            for (s, engine) in shafts {
                 let o = w.shaft_steam(dim, s);
-                let now = (o.direction, o.efficiency.to_bits());
+                let faces = Dir::ALL
+                    .into_iter()
+                    .find(|d| create_engine::steam::shaft_pos(engine, *d) == s);
+                let now = (o.direction, o.efficiency.to_bits(), faces);
                 if told.insert((dim, s), now) != Some(now) {
                     out.push((s, now));
                 }
@@ -107,46 +77,20 @@ fn send_steam(lv: &mut ServerLevel<'_>) {
         })
     })
     .unwrap_or_default();
-    for (pos, (direction, efficiency)) in changed {
+    for (pos, (direction, efficiency, faces)) in changed {
         let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
-        let v = vec![i32::from(direction), efficiency as i32];
+        let faces = faces.map_or(-1, Dir::index);
+        let v = vec![i32::from(direction), efficiency as i32, faces];
         let data = Compound::from([(STEAM.into(), Tag::IntArray(v))]);
         let _ = entity.merge_data(&mut *lv.host, data);
     }
 }
 
-/// Engines placed since the last tick show the speed of the shaft in front of them.
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     send_steam(lv);
     super::super::advancements::steam_engines(lv);
-    let dim = lv.dim;
-    let placed: Vec<[i32; 3]> = PLACED.with_borrow_mut(|p| {
-        let (mine, rest): (Vec<_>, Vec<_>) = p.drain(..).partition(|(d, _)| *d == dim);
-        *p = rest;
-        mine.into_iter().map(|(_, q)| q).collect()
-    });
-    for pos in placed {
-        let Some((Block::SteamEngine, info)) = super::info_at(lv, pos) else {
-            continue;
-        };
-        let (Some(face), Some(f)) = (info.face, info.facing) else {
-            continue;
-        };
-        let shaft = create_engine::steam::shaft_pos(
-            pos,
-            create_engine::steam::connected_direction(face, f),
-        );
-        let speed = super::super::world::with_world(|w| w.speed(dim, shaft))
-            .flatten()
-            .unwrap_or(0.0);
-        let Some(entity) = super::shown_entity(lv, pos) else {
-            continue;
-        };
-        let data = Compound::from([(ENGINE_SPEED.into(), Tag::Float(speed.to_bits()))]);
-        let _ = entity.merge_data(&mut *lv.host, data);
-    }
 }
 
 /// `SteamEngineBlockEntity.getShaft().hasSource()`: another source turns the shaft in front
@@ -155,16 +99,17 @@ pub(crate) fn engine_sourced(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     super::super::world::with_world(|w| !w.value_box_active(lv.dim, pos)) == Some(true)
 }
 
-/// The shaft speed an engine's data shows.
-pub(super) fn shown_speed(nbt: &Compound) -> f32 {
-    match nbt.get(&ENGINE_SPEED.into()) {
-        Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
-        _ => 0.0,
-    }
+/// The powered shaft an engine moves on (`getShaft`).
+struct Shaft {
+    facing: Dir,
+    at: [i32; 3],
+    axis: Axis,
+    speed: f32,
 }
 
-/// The engine's way (`getFacing`), and its shaft's position and axis when it has one.
-fn shaft(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> Option<(Dir, [i32; 3], Axis)> {
+/// The shaft of the engine at `pos`, looked for anew each time as Create does. None on a shaft
+/// another engine drives (`canBePoweredBy`).
+fn shaft(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> Option<Shaft> {
     let facing = create_engine::steam::connected_direction(info.face?, info.facing?);
     let at = create_engine::steam::shaft_pos(pos, facing);
     let level = host.level(host.dimension())?;
@@ -172,12 +117,16 @@ fn shaft(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> Option<(Dir,
     if block != Block::PoweredShaft {
         return None;
     }
-    Some((facing, at, shaft.axis?))
-}
-
-/// Whether an engine moves this frame (its shaft turns).
-pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
-    shown_speed(entity.nbt()) != 0.0
+    let data = host.block_entity(level, at)?.data(host)?;
+    if shown_engine(&data).is_some_and(|d| d != facing) {
+        return None;
+    }
+    Some(Shaft {
+        facing,
+        at,
+        axis: shaft.axis?,
+        speed: super::super::kinetics::client_speeds(host, &data)[0],
+    })
 }
 
 /// `AngleHelper.horizontalAngle`.
@@ -200,11 +149,25 @@ fn vertical_angle(d: Dir) -> f32 {
     }
 }
 
+#[cfg(test)]
+pub(super) fn shown_shaft_speed(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    info: &StateInfo,
+) -> Option<f32> {
+    shaft(host, pos, info).map(|s| s.speed)
+}
+
 pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
-    let Some((facing, at, axis)) = shaft(host, event.pos, info) else {
+    let Some(Shaft {
+        facing,
+        at,
+        axis,
+        speed,
+    }) = shaft(host, event.pos, info)
+    else {
         return;
     };
-    let speed = shown_speed(event.entity.nbt());
     // `getTargetAngle`: the shaft's turn (`getAngleForBe`).
     if axis == facing.axis() {
         return;
@@ -445,15 +408,15 @@ fn play_pools(host: &mut dyn ClientHost, now: i64) {
 /// A client tick of the engine at `pos` (`SteamEngineBlockEntity.tick` on the client): while its
 /// boiler drives its shaft, each time the piston passes the end of its stroke a sound is queued
 /// on the boiler's side and a jet of steam leaves the engine (`spawnParticles`).
-pub(super) fn client_tick(
-    host: &mut dyn ClientHost,
-    now: i64,
-    pos: [i32; 3],
-    speed: f32,
-    info: &StateInfo,
-) {
+pub(super) fn client_tick(host: &mut dyn ClientHost, now: i64, pos: [i32; 3], info: &StateInfo) {
     play_pools(host, now);
-    let Some((facing, at, axis)) = shaft(&*host, pos, info) else {
+    let Some(Shaft {
+        facing,
+        at,
+        axis,
+        speed,
+    }) = shaft(&*host, pos, info)
+    else {
         return;
     };
     if speed == 0.0 || axis == facing.axis() {
@@ -462,6 +425,12 @@ pub(super) fn client_tick(
     // The tank behind it, as a working boiler (`isValid`, `engineEfficiency`).
     let o = facing.opposite().offset();
     let tank = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+    // `isValid`: an engine on a creative tank does nothing, though its boiler counts it.
+    let block = (host.level(host.dimension()))
+        .and_then(|l| crate::glue::client_state(&*host, l.block_state(&*host, tank)?));
+    if block.is_none_or(|(b, _)| b != Block::FluidTank) {
+        return;
+    }
     let Some((controller, m)) = super::goggles::tank_controller(&*host, tank) else {
         return;
     };

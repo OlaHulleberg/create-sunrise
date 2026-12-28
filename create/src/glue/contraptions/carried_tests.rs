@@ -980,7 +980,7 @@ const SETTINGS: &[Setting] = &[
         |s| {
             let mut c = filter(s);
             c.extend(int("OnAboveAmount", 77));
-            c.extend(int("OffBelowAmount", 33));
+            c.extend(int("OffBelowAmount", -33));
             c
         },
     ),

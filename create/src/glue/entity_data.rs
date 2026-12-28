@@ -171,9 +171,14 @@ impl BlockEntityPart for SavedFields {
         {
             super::logistics::chute::forget_at(dim, pos);
         }
+        // Data without the marker isn't the port's own: a structure file of Create for Java, say.
+        let java = (!event.tag.contains_key(&MARKER.into()))
+            .then(|| super::schematics::from_java(block, event.tag))
+            .flatten();
+        let tag = java.as_ref().unwrap_or(event.tag);
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
-        if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) {
-            came(at, pos, Record { block, fields }, sure, event.tag);
+        if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, tag, known) {
+            came(at, pos, Record { block, fields }, sure, tag);
         }
     }
 }
@@ -1204,6 +1209,41 @@ pub fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A structure file of Create for Java has Java's keys: a copycat's `Material` here.
+    #[test]
+    fn data_without_the_ports_marker_is_read_as_javas() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        const PANEL: &str = "create:copycat_panel[facing=up,waterlogged=false]";
+        const AT: [i32; 3] = [4, 64, 4];
+        isolated_assembly(
+            "glue::entity_data::tests::data_without_the_ports_marker_is_read_as_javas",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(PANEL, 0)], &[]);
+                resolve_block_entity_types(["create:copycat"], |_| Some(())).unwrap();
+                let kind = block_entity_type_key("create:copycat").unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    s.with_entity(AT, PANEL, kind, Compound::new());
+                    let name = Tag::String("minecraft:stone".into());
+                    let java = Compound::from([(
+                        "Material".into(),
+                        Tag::Compound(Compound::from([("Name".into(), name)])),
+                    )]);
+                    let mut own = java.clone();
+                    own.insert(MARKER.into(), Tag::Byte(1));
+                    for (data, read) in [(&java, true), (&own, false)] {
+                        PENDING.take();
+                        crate::glue::told::tests::load(&s, AT, kind, data);
+                        let key = "CopycatMaterial".into();
+                        let has = PENDING
+                            .with_borrow(|p| p.iter().any(|p| p.2.fields.contains_key(&key)));
+                        assert_eq!(has, read);
+                    }
+                });
+            },
+        );
+    }
 
     #[test]
     fn saved_fields_never_share_a_key_with_what_clients_are_sent() {

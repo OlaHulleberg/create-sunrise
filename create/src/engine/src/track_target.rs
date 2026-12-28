@@ -237,6 +237,93 @@ pub struct CurvePick {
     pub direction: Vec3,
 }
 
+/// The edges of the upright prism over `corners` (x and z, in sixteenths, in order round it), as
+/// high as a track (4/16), with `at` applied.
+fn prism(corners: &[[f64; 2]], at: &Affine, edges: &mut Vec<[Vec3; 2]>) {
+    let point = |i: usize, y: f64| {
+        let [x, z] = corners[i % corners.len()];
+        at.apply([x / 16.0, y, z / 16.0])
+    };
+    for i in 0..corners.len() {
+        edges.push([point(i, 0.0), point(i + 1, 0.0)]);
+        edges.push([point(i, 0.25), point(i + 1, 0.25)]);
+        edges.push([point(i, 0.0), point(i, 0.25)]);
+    }
+}
+
+/// `TrackBlockOutline.walkShapes`: the edges of the outline of a track of `shape`, from its block's
+/// corner: one box along each way it runs, turned as the track is (both ways of a cross as one).
+/// None for a track with no shape, which keeps the usual outline.
+pub fn track_edges(shape: TrackShape) -> Vec<[Vec3; 2]> {
+    use TrackShape as T;
+    let rect = |x: [f64; 2], z: [f64; 2]| [[x[0], z[0]], [x[1], z[0]], [x[1], z[1]], [x[0], z[1]]];
+    // Two crossed boxes, as wide as a track and from `lo` to `hi` along it.
+    let cross = |lo: f64, hi: f64| {
+        let (a, b) = (-14.0, 30.0);
+        [
+            [lo, a],
+            [hi, a],
+            [hi, lo],
+            [b, lo],
+            [b, hi],
+            [hi, hi],
+            [hi, b],
+            [lo, b],
+            [lo, hi],
+            [a, hi],
+            [a, lo],
+            [lo, lo],
+        ]
+    };
+    const WIDE: [f64; 2] = [-14.0, 30.0];
+    const BLOCK: [f64; 2] = [0.0, 16.0];
+    /// `TrackVoxelShapes.longOrthogonalZ`.
+    const LONG: [f64; 2] = [-3.3, 19.3];
+    let turn = |deg: f64| Affine::turn_about(1, deg, [0.5; 3]);
+    let mut edges = Vec::new();
+    match shape {
+        T::Xo | T::CrNdx | T::CrPdx => prism(&rect(BLOCK, WIDE), &Affine::ID, &mut edges),
+        T::Zo | T::CrNdz | T::CrPdz => prism(&rect(WIDE, BLOCK), &Affine::ID, &mut edges),
+        T::CrO => prism(&cross(0.0, 16.0), &Affine::ID, &mut edges),
+        T::CrD => prism(&cross(LONG[0], LONG[1]), &turn(45.0), &mut edges),
+        T::Tn | T::Ts | T::Te | T::Tw => {
+            let facing = match shape {
+                T::Tn => crate::kinetics::Dir::North,
+                T::Ts => crate::kinetics::Dir::South,
+                T::Te => crate::kinetics::Dir::East,
+                _ => crate::kinetics::Dir::West,
+            };
+            // `longOrthogonalZOffset`.
+            let angle = f64::from(crate::decor::horizontal_angle(facing));
+            prism(&rect(WIDE, [0.0, 24.0]), &turn(angle), &mut edges);
+        }
+        T::An | T::As | T::Ae | T::Aw => {
+            let at = Affine::translate([0.0, 1.0, 0.0])
+                .then(turn(180.0 - f64::from(shape.model_rotation())))
+                .then(Affine::turn_about(0, 45.0, [0.0; 3]))
+                .then(Affine::translate([0.0, -3.0 / 16.0, 1.0 / 16.0]));
+            prism(&rect(WIDE, LONG), &at, &mut edges);
+        }
+        T::Pd | T::Nd | T::None => {}
+    }
+    match shape {
+        T::Pd | T::CrPdx | T::CrPdz => prism(&rect(WIDE, LONG), &turn(45.0), &mut edges),
+        T::Nd | T::CrNdx | T::CrNdz => prism(&rect(WIDE, LONG), &turn(-45.0), &mut edges),
+        _ => {}
+    }
+    edges
+}
+
+/// `TrackBlockOutline.renderShape`: an outline's colour, at 0.4 alpha: black, or with a
+/// track in hand white where a curve can start (`joins`) and red where none can.
+pub fn outline_color(track_in_hand: bool, joins: bool) -> u32 {
+    match (track_in_hand, joins) {
+        (false, _) => 0x6600_0000,
+        (true, true) => 0x66FF_FFFF,
+        (true, false) => 0x66FF_4020,
+    }
+}
+
 /// `TrackBlockOutline.drawCurveSelection`: the edges of the picked segment's box, lifted by
 /// 0.125, turned by its angles (about x, then y) and set on its point, in world space.
 pub fn selection_edges(pick: &CurvePick) -> Vec<[Vec3; 2]> {
@@ -425,6 +512,46 @@ mod tests {
             let [x, _, z] = crate::ejector::rotate_y([0.0, 0.0, 1.0], f64::from(assembly_yaw(d)));
             assert_eq!([x.round() as i32, z.round() as i32], d, "{d:?}");
         }
+    }
+
+    /// Each box of a track's outline lies along the way the track runs, about its middle.
+    #[test]
+    fn a_track_s_outline_is_a_box_turned_along_each_way_it_runs() {
+        for shape in TrackShape::ALL {
+            let edges = track_edges(shape);
+            let boxes = match shape {
+                TrackShape::None => 0,
+                // Two crossed boxes in one outline of twelve corners.
+                TrackShape::CrO | TrackShape::CrD => 3,
+                s => s.axes().len(),
+            };
+            assert_eq!(edges.len(), boxes * 12, "{shape:?}");
+            for axis in shape.axes().iter().filter(|_| boxes > 0) {
+                let along = normalize(*axis);
+                let runs = edges
+                    .iter()
+                    .any(|[a, b]| dot(normalize(sub(*b, *a)), along).abs() > 0.999);
+                assert!(runs, "{shape:?} along {axis:?}");
+            }
+            // Flat on the ground, and on a ramp round the slope through the block's middle.
+            let ramp = matches!(shape.axes(), [a] if a[1] != 0.0);
+            for p in edges.iter().flatten() {
+                let (height, range) = if ramp {
+                    let up = normalize(shape.normal());
+                    (dot(sub(*p, [0.5; 3]), up), -0.1876..=0.0626)
+                } else {
+                    (p[1], 0.0..=0.25)
+                };
+                assert!(range.contains(&height), "{shape:?} {p:?} {height}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_track_s_outline_is_coloured_only_with_a_track_in_hand() {
+        assert_eq!(outline_color(false, true), outline_color(false, false));
+        assert_eq!(outline_color(true, true), 0x66FF_FFFF);
+        assert_eq!(outline_color(true, false), 0x66FF_4020);
     }
 
     #[test]

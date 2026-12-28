@@ -687,25 +687,28 @@ fn may_price(c: &Cloth, player: u128) -> bool {
 
 /// Whether a click of `player` on the cloth at `pos`, at `local` in it (None: a fake player's,
 /// which needs no aim), is on the price tag of a shop of theirs
-/// (`ValueSettingsInputHandler.onBlockActivated`). A fake player's sets the price at once; a real
-/// one's client says when its press was a short one ([`value_settings`]).
+/// (`ValueSettingsInputHandler.onBlockActivated`). A fake player's, and one on a tag with no price
+/// yet, sets the price at once; else the client says when its press was a short one
+/// ([`value_settings`]).
 pub(crate) fn click_price(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
     local: Option<[f64; 3]>,
 ) -> bool {
-    let on = cloths(lv.dim, |m| {
-        m.get(&pos).is_some_and(|c| {
-            c.shop.is_some()
-                && may_price(c, player.uuid())
-                && local.is_none_or(|at| hits_price(c.facing, c.occluded, at))
-        })
+    let priced = cloths(lv.dim, |m| {
+        m.get(&pos)
+            .filter(|c| {
+                c.shop.is_some()
+                    && may_price(c, player.uuid())
+                    && local.is_none_or(|at| hits_price(c.facing, c.occluded, at))
+            })
+            .map(|c| c.price.is_some())
     });
-    if on && local.is_none() {
+    if priced == Some(false) || (priced.is_some() && local.is_none()) {
         value_settings(lv, pos, player, None, true);
     }
-    on
+    priced.is_some()
 }
 
 /// `TableClothBlock.useItemOn` after the placement helper: an empty hand or sneaking does
@@ -2210,6 +2213,57 @@ mod deployer_tests {
                 assert_eq!(price(s).as_deref(), Some("minecraft:coal"));
                 as_deployer(Some(PLAYER), || s.click(FAKE, None, top, &[]));
                 assert_eq!(price(s), None);
+            },
+        );
+    }
+
+    /// `TableClothFilteringBehaviour.acceptsValueSettings`: the owner's click gives a tag without a
+    /// price its price, a message doesn't; one with a price waits for the message.
+    #[test]
+    fn the_owner_s_click_prices_a_blank_tag_only() {
+        use crate::glue::deployer_clicks::{PLAYER, POS, place, run};
+        use crate::platform::prelude::PlayersHost as _;
+        const CLOTH: &str = "create:red_table_cloth[entity=true]";
+        run(
+            "glue::stock::shop::deployer_tests::the_owner_s_click_prices_a_blank_tag_only",
+            &[(CLOTH, 0)],
+            &["minecraft:dirt"],
+            |s| {
+                place(s, POS, CLOTH);
+                test_shop(POS, [9, 64, 9]);
+                let tag = cloths(0, |m| {
+                    let cloth = m.get_mut(&POS).unwrap();
+                    cloth.shop.as_mut().unwrap().owner = PLAYER;
+                    cloth.occluded = true;
+                    let slot = price_slot(cloth.facing, true);
+                    [0, 1, 2].map(|i| f64::from(POS[i]) + slot[i])
+                });
+                let message = |s: &mut TestServer| {
+                    let held = s.stack("minecraft:dirt", 1);
+                    s.act(PLAYER, Some(&held));
+                    let player = s.player(PLAYER).unwrap();
+                    let short = Some(false);
+                    crate::glue::interaction::values::settings_at(
+                        &mut s.level(),
+                        player,
+                        POS,
+                        None,
+                        short,
+                        false,
+                    );
+                    price_of(0, POS).map(|p| p.item().name(s))
+                };
+                assert_eq!(message(s), None);
+                for held in ["minecraft:coal", "minecraft:dirt"] {
+                    let held = s.stack(held, 1);
+                    assert!(
+                        s.click(PLAYER, Some(&held), (POS, Dir::Up, tag), &[])
+                            .consumes_action()
+                    );
+                    let price = price_of(0, POS).map(|p| p.item().name(s));
+                    assert_eq!(price.as_deref(), Some("minecraft:coal"));
+                }
+                assert_eq!(message(s).as_deref(), Some("minecraft:dirt"));
             },
         );
     }

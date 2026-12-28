@@ -14,14 +14,17 @@
 
 use super::tracks;
 use crate::api::trains::track::{Material, RegisterError};
+use crate::glue::server::ServerLevel;
+use crate::glue::world::with_world;
 use crate::platform::{
     BlockEntityTypeKey, BlockKey, BlockState, Host, Identifier, ItemKey, LevelRef, Registrar,
     ServerHost,
 };
 use create_engine::Block;
+use create_engine::network::Place;
 use create_engine::track::STOCK_MATERIAL;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// A registered addon track material.
 #[derive(Clone, Debug)]
@@ -37,6 +40,8 @@ struct Registered {
     models: [Option<String>; 3],
     /// Their default states as the last check found them: `None` draws Create's own piece.
     drawn: [Option<BlockState>; 3],
+    /// The id of its track type.
+    track_type: String,
     /// Whether the block, item and state mapping checked out at world open.
     active: bool,
 }
@@ -65,6 +70,14 @@ static WARNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn reserved(id: &str) -> bool {
     matches!(id.split_once(':'), Some(("create" | "minecraft", _)))
+}
+
+/// Whether `id` can be a track type: Create's own, or one of another mod's.
+pub(super) fn valid_track_type(id: &str) -> Result<(), RegisterError> {
+    if id == create_engine::track::STANDARD_TRACK_TYPE {
+        return Ok(());
+    }
+    validate(id)
 }
 
 fn validate(id: &str) -> Result<(), RegisterError> {
@@ -127,6 +140,7 @@ pub(crate) fn register(
     }
     validate(&material.block)?;
     validate(&material.item)?;
+    valid_track_type(&material.track_type)?;
     let models = [material.tie, material.left_rail, material.right_rail];
     // A curve model may be any block, Create's or the game's included; its id must be one.
     if let Some(bad) = models.iter().flatten().find(|m| !crate::api::is_id(m)) {
@@ -201,10 +215,66 @@ pub(crate) fn register(
             kind: *kind,
             models,
             drawn: [None; 3],
+            track_type: material.track_type,
             active: true,
         });
     ANY.store(true, Ordering::Release);
     Ok(())
+}
+
+/// The id of the material whose track block is `block`, in this game or not.
+pub(crate) fn id_of_block(block: &str) -> Option<String> {
+    (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .find(|m| m.block == block)
+        .map(|m| m.id.clone())
+}
+
+/// Tells the railway the materials the last [`check`] found in this game, with their track types.
+pub(super) fn tell_railway() {
+    let active = (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .filter(|m| m.active)
+        .map(|m| {
+            let kind = create_engine::track::track_type(&m.track_type);
+            (m.id.as_str().into(), kind)
+        })
+        .collect();
+    with_world(|w| w.railway.set_materials(active));
+}
+
+/// Tells the railway what its track in the loaded column `chunk` is laid from. A railway saved
+/// before it kept materials lacks it, and straight track has no block entity to tell it.
+pub(super) fn column_loaded(lv: &ServerLevel<'_>, chunk: [i32; 2]) {
+    if !any() {
+        return;
+    }
+    let host = &*lv.host;
+    let Some(column) = lv.level.chunk_ref(host, chunk) else {
+        return;
+    };
+    let here: Vec<(BlockKey, Arc<str>)> = (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .filter(|m| {
+            let sections = column.sections_with_block(host, m.block_key);
+            sections.is_some_and(|s| !s.is_empty())
+        })
+        .map(|m| (m.block_key, m.id.as_str().into()))
+        .collect();
+    if here.is_empty() {
+        return;
+    }
+    let tracks: Vec<Place> = with_world(|w| {
+        let at = |p: &&Place| p.dim == lv.dim && [p.pos[0] >> 4, p.pos[2] >> 4] == chunk;
+        w.railway.tracks.keys().filter(at).copied().collect()
+    })
+    .unwrap_or_default();
+    for place in tracks {
+        let block = lv.block_state(place.pos).map(|s| s.block());
+        if let Some((_, id)) = here.iter().find(|(key, _)| Some(*key) == block) {
+            with_world(|w| w.railway.found_material(place, id));
+        }
+    }
 }
 
 /// Whether any addon track material is registered.
@@ -600,9 +670,15 @@ mod tests {
                 r,
                 COPPER,
                 &kind,
-                Material::new(COPPER_BLOCK, COPPER_BLOCK).with_curve_models(TIE, LEFT, RIGHT),
+                Material::new(COPPER_BLOCK, COPPER_BLOCK)
+                    .with_curve_models(TIE, LEFT, RIGHT)
+                    .with_track_type("mymod:narrow"),
             ),
         );
+        for (name, bad) in [("bad type", "narrow"), ("reserved type", "create:wide")] {
+            let material = Material::new("mymod:free", "mymod:free").with_track_type(bad);
+            ok(name, register_material(r, "mymod:typed", &kind, material));
+        }
         ok(
             "oak",
             register_material(r, OAK, &kind, Material::new(OAK_BLOCK, OAK_BLOCK)),
@@ -985,6 +1061,13 @@ mod tests {
                 assert_eq!(answer("copper"), Ok(()));
                 assert_eq!(answer("oak"), Ok(()));
                 assert_eq!(answer("birch"), Ok(()));
+                let id = "narrow".to_owned();
+                assert_eq!(answer("bad type"), Err(RegisterError::InvalidId { id }));
+                let id = "create:wide".to_owned();
+                assert_eq!(
+                    answer("reserved type"),
+                    Err(RegisterError::ReservedNamespace { id })
+                );
                 // A curve model id is checked as registered; the material is refused whole.
                 assert_eq!(
                     answer("bad model id"),
@@ -2972,6 +3055,103 @@ mod tests {
                 ] {
                     assert_eq!(tracks::view_distance(block, given), drawn, "{block}");
                 }
+            },
+        );
+    }
+
+    /// A track block of another material parts the graph and gives it its type, in a railway read
+    /// back from its save too, before any of its blocks loads.
+    #[test]
+    fn a_material_s_track_type_is_the_graph_s_and_is_saved_with_it() {
+        material_world(
+            "glue::trains::track_materials::tests::a_material_s_track_type_is_the_graph_s_and_is_saved_with_it",
+            |s| {
+                for x in 1..=9 {
+                    let of = match x {
+                        4..=6 => COPPER_BLOCK,
+                        7 => OAK_BLOCK,
+                        8 => MISSING_TRACK,
+                        _ => "create:track",
+                    };
+                    let state = s.state(&state_name(of, "xo", false));
+                    let id = crate::glue::states::id(state).expect("a track of Create's");
+                    with_world(|w| w.block_loaded(0, [x, 64, 0], id));
+                }
+                let types = || {
+                    with_world(|w| {
+                        w.ensure_railway();
+                        let net = &w.railway.net;
+                        let on = |x: i32| {
+                            let pos = [x, 64, 0];
+                            net.blocks[&create_engine::network::Place { dim: 0, pos }].edge
+                        };
+                        let kinds = (1..=9).map(|x| net.graph.edges[on(x)].track.clone());
+                        (kinds.collect::<Vec<_>>(), net.keys.len())
+                    })
+                    .unwrap()
+                };
+                let narrow = create_engine::track::track_type("mymod:narrow");
+                let mut wanted = vec![None; 9];
+                wanted[3..6].fill(narrow);
+                // Nodes at both ends and where stock, copper, oak and stock meet: a material that
+                // isn't in this game is Create's own.
+                assert_eq!(types(), (wanted.clone(), 5));
+
+                let data = with_world(|w| saved::structure_to_nbt(w)).unwrap();
+                let levels = saved::structure_levels(&data);
+                with_world(|w| {
+                    w.railway = Default::default();
+                    saved::structure_from_nbt(w, &levels, &data);
+                });
+                tell_railway();
+                assert_eq!(types(), (wanted, 5));
+                let again = with_world(|w| saved::structure_to_nbt(w)).unwrap();
+                for key in ["TrackMaterials", "TracksLaid"] {
+                    assert!(data.get(&key.into()).is_some(), "{key}");
+                    assert_eq!(again.get(&key.into()), data.get(&key.into()), "{key}");
+                }
+                // The missing material's id is kept in the save.
+                let names = [COPPER, OAK, "mymod:missing_item"].map(|m| Tag::String(m.into()));
+                assert_eq!(
+                    again.get(&"TrackMaterials".into()),
+                    Some(&Tag::List(names.to_vec()))
+                );
+            },
+        );
+    }
+
+    /// A railway saved before it kept materials has them once the columns of its track are in.
+    #[test]
+    fn an_older_railway_is_told_its_track_s_materials_as_the_columns_load() {
+        use super::super::railway::Trains;
+        use crate::glue::subsystem::Subsystem as _;
+        material_world(
+            "glue::trains::track_materials::tests::an_older_railway_is_told_its_track_s_materials_as_the_columns_load",
+            |s| {
+                crate::glue::world::note_level(s.level().level, 0);
+                let state = s.state(&state_name(COPPER_BLOCK, "xo", false));
+                for x in 1..=4 {
+                    s.place([x, 64, 0], &state_name(COPPER_BLOCK, "xo", false));
+                }
+                let id = crate::glue::states::id(state).expect("a track of Create's");
+                with_world(|w| {
+                    w.railway = Default::default();
+                    for x in 1..=4 {
+                        w.block_loaded(0, [x, 64, 0], id);
+                    }
+                });
+                let mut data = with_world(|w| saved::structure_to_nbt(w)).unwrap();
+                assert!(data.remove(&"TracksLaid".into()).is_some());
+                assert!(data.remove(&"TrackMaterials".into()).is_some());
+                let levels = saved::structure_levels(&data);
+                let told = || with_world(|w| w.railway.track_materials().len()).unwrap();
+                with_world(|w| {
+                    w.railway = Default::default();
+                    saved::structure_from_nbt(w, &levels, &data);
+                });
+                assert_eq!(told(), 0);
+                Trains.chunk_load(&mut s.level(), [0, 0], &crate::platform::Compound::new());
+                assert_eq!(told(), 4);
             },
         );
     }

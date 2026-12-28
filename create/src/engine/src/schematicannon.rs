@@ -413,6 +413,18 @@ fn lists(data: Option<&Packed>, entry: &Packed) -> bool {
     matches!(data.get(CONNECTIONS), Some(Nbt::List(l)) if l.contains(&entry.unpack()))
 }
 
+/// A track's `data` without the curve `entry`.
+fn without_curve(data: Option<Packed>, entry: &Packed) -> Option<Packed> {
+    let mut data = data?.unpack();
+    if let Nbt::Compound(c) = &mut data
+        && let Some(Nbt::List(list)) = c.get_mut(CONNECTIONS)
+    {
+        let entry = entry.unpack();
+        list.retain(|e| *e != entry);
+    }
+    Some(Packed::new(&data))
+}
+
 /// `items` and then `more`, each item once.
 fn together(items: &[(String, u32)], more: &[(String, u32)]) -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
@@ -1545,6 +1557,7 @@ impl Cannon {
                         f.data.as_ref(),
                     ),
                 }
+                self.laid_by(&f, w);
             } else {
                 i += 1;
             }
@@ -1843,6 +1856,29 @@ impl Cannon {
             return key(other) < key(rel);
         }
         w.loaded(curve.curve.to) && self.joins(w, entry, curve)
+    }
+
+    /// `track` landed: a curve it laid to the track that stands at the other end isn't laid again by
+    /// the one on its way there, in case somebody breaks it until then.
+    fn laid_by(&mut self, track: &Flying, w: &mut impl CannonWorld) {
+        let Some(l) = &self.loaded else { return };
+        let rel = [0, 1, 2].map(|i| track.target[i].wrapping_sub(l.printer.anchor[i]));
+        for c in l.printer.curves.get(&rel).into_iter().flatten() {
+            let to = c.curve.to;
+            let coming = |f: &&mut Flying| f.target == to && lists(f.data.as_ref(), &c.other);
+            let Some(f) = self.flying.iter_mut().find(coming) else {
+                continue;
+            };
+            // What a world reads of the landed track's data may come a tick later.
+            let (here, there) = (w.spot(track.target).state, w.spot(to).state);
+            if w.same_block(here, track.state)
+                && w.same_block(there, f.state)
+                && w.takes_curve(here, c.curve.axes[0])
+                && w.takes_curve(there, c.curve.axes[1])
+            {
+                f.data = without_curve(f.data.take(), &c.other);
+            }
+        }
     }
 
     /// The curves that the track `entry` at `rel` lays when it is shot now: their places in its
@@ -2205,7 +2241,9 @@ impl Cannon {
                 state: 0,
                 belt_to: None,
                 casings: Vec::new(),
-                stack: None,
+                stack: own
+                    .first_stack()
+                    .map(|(item, count)| (item.to_owned(), count)),
                 data: None,
                 entity: Some(Box::new(e.clone())),
                 total,
@@ -2352,6 +2390,79 @@ pub fn aim(pos: [i32; 3], target: Option<[i32; 3]>, default_yaw: f32) -> (f32, f
     let y_offset = distance * 2.0;
     let pitch = distance.atan2(d[1] * 3.0 + y_offset).to_degrees() + 10.0;
     (yaw as f32, pitch as f32)
+}
+
+/// A flight as clients see it (`LaunchedItem`): `gone` ticks after the shot, the part of the
+/// present one included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub target: [i32; 3],
+    pub total: u32,
+    pub gone: f64,
+}
+
+/// Where a flight is, from its cannon's corner, and how far it has turned about the vertical and
+/// then about its own x axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    pub at: [f64; 3],
+    pub degrees: f64,
+}
+
+impl Shot {
+    /// The game time of the shot that lands at `land_at`.
+    pub fn fired_at(land_at: i64, total: u32) -> i64 {
+        land_at - i64::from(total) - 1
+    }
+
+    /// Whether it is in the air (`ticksRemaining` of its total down to 1).
+    pub fn flies(&self) -> bool {
+        self.gone >= 0.0 && self.gone < f64::from(self.total)
+    }
+
+    /// `cannonOffset`: from the middle of the block over the cannon to the barrel's mouth.
+    pub fn muzzle(&self, pos: [i32; 3]) -> [f64; 3] {
+        let mut way = self.way(pos);
+        way[1] += self.height(pos);
+        let long = way.iter().map(|v| v * v).sum::<f64>().sqrt();
+        way.map(|v| if long < 1e-4 { 0.0 } else { v / long * 2.0 })
+    }
+
+    fn way(&self, pos: [i32; 3]) -> [f64; 3] {
+        let up = [0.0, 1.0, 0.0];
+        [0, 1, 2].map(|i| f64::from(self.target[i]) - f64::from(pos[i]) - up[i])
+    }
+
+    /// `throwHeight`.
+    fn height(&self, pos: [i32; 3]) -> f64 {
+        let way = self.way(pos);
+        way.iter().map(|v| v * v).sum::<f64>().sqrt() * 0.6 + way[1]
+    }
+
+    /// `renderLaunchedBlocks`: along the ground evenly, its height on a Bezier curve.
+    pub fn flight(&self, pos: [i32; 3]) -> Flight {
+        let t = (self.gone - 1.0) / f64::from(self.total.max(1));
+        let (way, muzzle) = (self.way(pos), self.muzzle(pos));
+        let rest = [0, 1, 2].map(|i| way[i] - muzzle[i]);
+        let rise = 2.0 * (1.0 - t) * t * self.height(pos) + t * t * rest[1];
+        Flight {
+            at: [
+                rest[0] * t + 0.5 + muzzle[0],
+                rise + 1.5 + muzzle[1],
+                rest[2] * t + 0.5 + muzzle[2],
+            ],
+            degrees: 360.0 * t,
+        }
+    }
+
+    /// `getRecoil`: how far back its shot still pushes the barrel, in hundredths of a block.
+    pub fn recoil(&self) -> f64 {
+        if self.flies() {
+            (11.0 - self.gone).max(0.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// `SchematicannonBlock.setPlacedBy`: the placer's yaw (turned round when sneaking) to the
@@ -4252,6 +4363,31 @@ mod tests {
         }
     }
 
+    /// Two tracks are printed over standing ones, and the first has laid their curve before the
+    /// second lands. Somebody breaks it off and puts a track back: the second doesn't bring it.
+    #[test]
+    fn a_curve_broken_off_before_its_other_track_lands_is_not_laid_again() {
+        let mut broken = 0;
+        for at in 0..60 {
+            let mut f = fake_curves(90);
+            f.blocks
+                .extend([10, 11, 12].map(|x| ([x, 0, 0], TURNED + 5)));
+            let mut c = played(&mut f, mode(REPLACE_ANY), 2 + at);
+            let cost = |f: &Fake| {
+                let far = |ends: &[[i32; 3]; 2]| if ends[1][0] == 11 { 7 } else { 12 };
+                f.laid.iter().map(far).sum::<u32>()
+            };
+            let off = cost(&f);
+            broken = broken.max(off);
+            f.laid.clear();
+            run(&mut c, &mut f, 3 + at, 300);
+            assert_eq!(c.status, Status::Finished);
+            let spent = f.landed.len() as u32 + off + cost(&f);
+            assert_eq!((90 - f.items["item5"], f.dropped), (spent, 0), "at {at}");
+        }
+        assert_eq!(broken, 7 + 12);
+    }
+
     /// #1376: a track of exact stacks and its curve ask for the same tracks.
     #[test]
     fn a_curve_waits_for_the_tracks_its_track_s_own_stacks_leave() {
@@ -5109,6 +5245,49 @@ mod tests {
         c.slots_changed(2);
         c.tick(2, &mut f);
         assert_eq!((c.state, c.status), (State::Stopped, Status::Idle));
+    }
+
+    #[test]
+    fn a_shot_flies_from_the_barrel_s_mouth_to_its_target() {
+        let pos = [3, 60, -4];
+        let target = [13, 62, -4];
+        let total = flight_ticks(pos, target);
+        let shot = |gone| Shot {
+            target,
+            total,
+            gone,
+        };
+        // Launched at 100 it lands `total + 1` ticks later, the last of them unseen.
+        assert_eq!(Shot::fired_at(101 + i64::from(total), total), 100);
+        assert!(shot(0.0).flies() && shot(f64::from(total) - 0.5).flies());
+        assert!(!shot(-0.5).flies() && !shot(f64::from(total)).flies());
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+        // Two blocks up the barrel, over the cannon.
+        let mouth = shot(1.0).muzzle(pos);
+        assert!((mouth.iter().map(|v| v * v).sum::<f64>().sqrt() - 2.0).abs() < 1e-9);
+        let first = shot(1.0).flight(pos);
+        assert!(near(
+            first.at,
+            [mouth[0] + 0.5, mouth[1] + 1.5, mouth[2] + 0.5]
+        ));
+        assert_eq!(first.degrees, 0.0);
+        // At its end in the middle of its target, turned once round, after going over it.
+        let end = shot(f64::from(total) + 1.0).flight(pos);
+        assert!(near(end.at, [10.5, 2.5, 0.5]), "{end:?}");
+        assert_eq!(end.degrees, 360.0);
+        assert!(shot(f64::from(total) / 2.0).flight(pos).at[1] > end.at[1]);
+        // The barrel is back where it was eleven ticks after the shot.
+        assert_eq!(shot(0.0).recoil(), 11.0);
+        assert_eq!(shot(4.5).recoil(), 6.5);
+        assert_eq!(shot(11.0).recoil(), 0.0);
+        assert_eq!(shot(-1.0).recoil(), 0.0);
+        // Straight over the cannon there is no way to go.
+        let over = Shot {
+            target: [3, 61, -4],
+            total: 10,
+            gone: 3.0,
+        };
+        assert!(near(over.flight(pos).at, [0.5, 1.5, 0.5]));
     }
 
     #[test]

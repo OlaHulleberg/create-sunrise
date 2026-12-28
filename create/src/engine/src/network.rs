@@ -23,9 +23,10 @@
 
 use crate::bezier::{Curve, Vec3};
 use crate::graph::{Graph, Point};
-use crate::track::TrackShape;
+use crate::track::{TrackShape, TrackType};
 use crate::track_curves::Curves;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A node's place in its level: `TrackNodeLocation`'s half-block x and z, and twice its floored y.
 pub type Key = [i32; 3];
@@ -216,6 +217,35 @@ struct Segment {
     link: bool,
     /// A primary curve: its track block and its other end (`BezierConnection.getKey`).
     curve: Option<(Place, [i32; 3])>,
+    /// Another mod's material it is laid from; none for Create's own track.
+    material: Option<Arc<str>>,
+}
+
+/// What another mod's track is laid from (`TrackMaterial`): the material id of each track block
+/// that isn't Create's own, and the materials this game has with their types. Track of a material
+/// it doesn't have is Create's own to the graph (`TrackMaterial.deserialize` falls back to
+/// andesite), its id kept.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Laid {
+    pub blocks: HashMap<Place, Arc<str>>,
+    pub materials: HashMap<Arc<str>, TrackType>,
+}
+
+impl Laid {
+    /// Material `id` when this game has it.
+    fn known(&self, id: &str) -> Option<Arc<str>> {
+        self.materials.get_key_value(id).map(|(id, _)| id.clone())
+    }
+
+    /// The material of the track block at `pos`, none for Create's own.
+    fn block(&self, pos: &Place) -> Option<Arc<str>> {
+        self.known(self.blocks.get(pos)?)
+    }
+
+    /// The track type of a piece's `material`.
+    fn track_type(&self, material: Option<&Arc<str>>) -> TrackType {
+        self.materials.get(material?)?.clone()
+    }
 }
 
 /// The track graph of every level and what stands on it (`TrackGraph`).
@@ -336,6 +366,10 @@ fn is_node(at: NodeKey, here: &[usize], segments: &[Segment]) -> bool {
     if here.iter().any(|&s| segments[s].turn.is_some()) {
         return true;
     }
+    // `differentMaterials`.
+    if segments[here[0]].material != segments[here[1]].material {
+        return true;
+    }
     // `notInLineWith`: either way within about 29°.
     let (a, b) = (segments[here[0]].direction, segments[here[1]].direction);
     if dot(a, b).abs() < 7.0 / 8.0 {
@@ -365,9 +399,11 @@ impl Network {
     /// index; only those whose both blocks are track), with `stations` and `signals` bound to the
     /// track beside them: those that picked their track and way (`targets`) to that, the others to
     /// the track beside them. A level's pieces join only its own, but for the links `portals` gives
-    /// (a portal track, the track it is bound to): levels are disjoint graphs otherwise.
+    /// (a portal track, the track it is bound to): levels are disjoint graphs otherwise. What each
+    /// piece is `laid` from gives its edges their track type, and parts a run where it changes.
     pub fn build_world<'a>(
         tracks: &HashMap<Place, TrackShape>,
+        laid: &Laid,
         curves: impl IntoIterator<Item = (usize, &'a Curves)>,
         portals: &HashMap<Place, Place>,
         stations: &[Place],
@@ -397,6 +433,7 @@ impl Network {
                     direction: normalize(*axis),
                     link: false,
                     curve: None,
+                    material: laid.block(p),
                 });
             } else {
                 for axis in axes {
@@ -408,6 +445,7 @@ impl Network {
                             direction: normalize(*axis),
                             link: false,
                             curve: None,
+                            material: laid.block(p),
                         });
                     }
                 }
@@ -440,11 +478,12 @@ impl Network {
                 direction: [0.0; 3],
                 link: false,
                 curve: Some((Place { dim, pos: *p }, c.to)),
+                material: laid.known(&c.material),
             });
         }
         // `TrackBlock.getConnected`: a portal track's own axis end and its bound track's first axis
         // end, each in its own level; the link is the same one from either track.
-        let mut links: Vec<[NodeKey; 2]> = portals
+        let mut links: Vec<([NodeKey; 2], Place)> = portals
             .iter()
             .filter_map(|(p, bound)| {
                 let (shape, bound_shape) = (*tracks.get(p)?, *tracks.get(bound)?);
@@ -454,15 +493,15 @@ impl Network {
                 };
                 let ends = [end(*p, shape), end(*bound, bound_shape)];
                 Some(if ends[0] <= ends[1] {
-                    ends
+                    (ends, *bound)
                 } else {
-                    [ends[1], ends[0]]
+                    ([ends[1], ends[0]], *p)
                 })
             })
             .collect();
         links.sort_unstable();
         links.dedup();
-        for ends in links {
+        for (ends, far) in links {
             segments.push(Segment {
                 ends,
                 turn: None,
@@ -470,6 +509,9 @@ impl Network {
                 direction: [0.0; 3],
                 link: true,
                 curve: None,
+                // Either track's in Create, whichever it reached last. Both tracks' own edges are
+                // on the way through, so a train needs both types all the same.
+                material: laid.block(&far),
             });
         }
         let mut at: HashMap<NodeKey, Vec<usize>> = HashMap::new();
@@ -540,6 +582,10 @@ impl Network {
                 });
                 let e = net.graph.edges.len();
                 net.graph.connect(a, b, turn);
+                // `TrackGraph.connectNodes`: the curve's material, or the run's, all one.
+                let track = laid.track_type(segments[first].material.as_ref());
+                net.graph.edges[e].track.clone_from(&track);
+                net.graph.edges[Graph::reverse(e)].track = track;
                 if let Some(c) = segments[first].curve {
                     let forward = segments[first].ends[0] == start;
                     net.curve_edges
@@ -1017,6 +1063,16 @@ impl Network {
             .count()
     }
 
+    /// The sections in the track's order, one for each stretch between signals.
+    pub(crate) fn sections_in_order(&self) -> impl Iterator<Item = usize> {
+        self.section_of.iter().copied()
+    }
+
+    /// The section of the stretch after the first `signals` signals along even edge `edge`.
+    pub(crate) fn stretch_section(&self, edge: usize, signals: usize) -> usize {
+        self.section_of[self.slot_base[edge / 2] + signals]
+    }
+
     /// The section a place on an edge is in; one exactly at a signal is in the section beyond
     /// it, the way the edge runs.
     pub fn section(&self, edge: usize, position: f64) -> usize {
@@ -1202,7 +1258,7 @@ impl Network {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::track_curves::Saved;
 
@@ -1224,6 +1280,7 @@ mod tests {
     ) -> Network {
         Network::build_world(
             tracks,
+            &Laid::default(),
             [(0, curves)],
             &HashMap::new(),
             stations,
@@ -1314,6 +1371,7 @@ mod tests {
         let turns = |curves: &Curves| {
             let n = Network::build_world(
                 &t,
+                &Laid::default(),
                 [(0, curves)],
                 &HashMap::new(),
                 &[],
@@ -1531,6 +1589,7 @@ mod tests {
         let targets = HashMap::from([(place([5, 64, -1]), east), (place([10, 64, -3]), west)]);
         let n = Network::build_world(
             &t,
+            &Laid::default(),
             [(0, &Curves::default())],
             &HashMap::new(),
             &[],
@@ -1590,6 +1649,7 @@ mod tests {
         let c = Curves::default();
         let n = Network::build_world(
             &t,
+            &Laid::default(),
             [(0, &c), (1, &c)],
             &HashMap::new(),
             &[beside(0, 12), beside(1, 3)],
@@ -1687,7 +1747,15 @@ mod tests {
     fn a_portal_link_joins_the_levels_through_a_node_at_each_side() {
         let (t, portals) = portal_world();
         let c = Curves::default();
-        let n = Network::build_world(&t, [(0, &c), (1, &c)], &portals, &[], &[], &HashMap::new());
+        let n = Network::build_world(
+            &t,
+            &Laid::default(),
+            [(0, &c), (1, &c)],
+            &portals,
+            &[],
+            &[],
+            &HashMap::new(),
+        );
         // The link joins the east end of the track at x = 40 to the west end of the one at 100.
         let (a, b) = (
             n.nodes[&NodeKey {
@@ -1729,6 +1797,7 @@ mod tests {
         // Tracks bound to nothing, or to a block that is no track, are not linked.
         let n = Network::build_world(
             &t,
+            &Laid::default(),
             [(0, &c), (1, &c)],
             &HashMap::new(),
             &[],
@@ -1746,7 +1815,15 @@ mod tests {
                 pos: [7, 64, 0],
             },
         )]);
-        let n = Network::build_world(&t, [(0, &c), (1, &c)], &lost, &[], &[], &HashMap::new());
+        let n = Network::build_world(
+            &t,
+            &Laid::default(),
+            [(0, &c), (1, &c)],
+            &lost,
+            &[],
+            &[],
+            &HashMap::new(),
+        );
         assert!(n.graph.edges.iter().all(|e| !e.interdimensional));
     }
 
@@ -1760,6 +1837,7 @@ mod tests {
         };
         let n = Network::build_world(
             &t,
+            &Laid::default(),
             [(0, &c), (1, &c)],
             &portals,
             &[],
@@ -1788,5 +1866,76 @@ mod tests {
         assert_ne!(before, joined);
         assert_ne!(after, joined);
         assert_ne!(after, before);
+    }
+
+    #[test]
+    fn an_edge_has_the_type_of_its_track_and_ends_where_the_material_changes() {
+        let (t, mut c) = l_shape();
+        for ends in c.at.values_mut() {
+            for curve in ends {
+                curve.material = "mymod:thin".into();
+            }
+        }
+        let narrow = crate::track::track_type("mymod:narrow");
+        let materials = HashMap::from([
+            (Arc::from("mymod:thin"), narrow.clone()),
+            (Arc::from("mymod:oak"), None),
+        ]);
+        let mut laid = Laid {
+            blocks: HashMap::new(),
+            materials,
+        };
+        let build = |laid: &Laid| {
+            let none = HashMap::new();
+            Network::build_world(&t, laid, [(0, &c)], &HashMap::new(), &[], &[], &none)
+        };
+        let plain = build(&laid);
+        let typed = |n: &Network| n.graph.edges.iter().filter(|e| e.track == narrow).count();
+        // The curve alone, both ways.
+        assert_eq!(typed(&plain), 2);
+        let curve = plain.graph.edges.iter().find(|e| e.turn.is_some()).unwrap();
+        assert_eq!(curve.track, narrow);
+        // Blocks -12 to -9 thin, -8 and -7 oak: nodes at -12, -8 and -6, only the thin run narrow.
+        for x in -12..-8 {
+            laid.blocks.insert(place([x, 64, 0]), "mymod:thin".into());
+        }
+        for x in [-8, -7] {
+            laid.blocks.insert(place([x, 64, 0]), "mymod:oak".into());
+        }
+        let n = build(&laid);
+        for x in [-12.0, -8.0, -6.0] {
+            assert!(n.nodes.contains_key(&node(key([x, 64.0, 0.5]))), "{x}");
+        }
+        assert_eq!(n.keys.len(), plain.keys.len() + 3);
+        assert_eq!(typed(&n), 4);
+        let thin = n.blocks[&place([-10, 64, 0])].edge;
+        assert_eq!(n.graph.edges[thin].track, narrow);
+        assert_eq!(n.graph.edges[Graph::reverse(thin)].track, narrow);
+        assert!((n.graph.length(thin) - 4.0).abs() < 1e-9);
+        assert_eq!(
+            n.graph.edges[n.blocks[&place([-7, 64, 0])].edge].track,
+            None
+        );
+        // A material this game doesn't have parts nothing.
+        laid.materials.clear();
+        let n = build(&laid);
+        assert_eq!((n.keys.len(), typed(&n)), (plain.keys.len(), 0));
+    }
+
+    #[test]
+    fn a_portal_link_between_two_materials_is_one_link() {
+        let (t, portals) = portal_world();
+        let laid = Laid {
+            blocks: HashMap::from([(*portals.keys().next().unwrap(), "mymod:thin".into())]),
+            materials: HashMap::from([(
+                Arc::from("mymod:thin"),
+                crate::track::track_type("mymod:narrow"),
+            )]),
+        };
+        let c = Curves::default();
+        let levels = [(0, &c), (1, &c)];
+        let n = Network::build_world(&t, &laid, levels, &portals, &[], &[], &HashMap::new());
+        let links = n.graph.edges.iter().filter(|e| e.interdimensional);
+        assert_eq!(links.count(), 2);
     }
 }

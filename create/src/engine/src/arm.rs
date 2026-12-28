@@ -443,8 +443,9 @@ pub type Stack = (String, u8);
 
 /// What an arm's tick asks of its points.
 pub trait World {
-    /// `isValid`: the block at the point is still of its type (`canCreatePoint`).
-    fn valid(&mut self, p: &Point) -> bool;
+    /// `isValid`: the block at the point is still of its type (`canCreatePoint`). The point faces as
+    /// that block does now (`updateCachedState`).
+    fn valid(&mut self, p: &mut Point) -> bool;
     /// `getSlotCount`: the slots of its inventory (0 for deposit-only points).
     fn slots(&mut self, p: &Point) -> usize;
     /// `extract(slot, amount, simulate)`: up to `amount` from slot `slot`.
@@ -653,8 +654,8 @@ impl Arm {
         };
         let mut left = count;
         for k in 0..self.outputs.len() {
-            let o = self.outputs[k];
-            if world.valid(&o) {
+            if world.valid(&mut self.outputs[k]) {
+                let o = self.outputs[k];
                 left = world.insert(&o, &item, left, true).map_or(0, |(_, n)| n);
             }
             if left == 0 {
@@ -687,10 +688,10 @@ impl Arm {
         let last = self.last_input;
         let mut found = false;
         'points: for i in start.max(0)..scan {
-            let p = self.inputs[i as usize];
-            if !world.valid(&p) {
+            if !world.valid(&mut self.inputs[i as usize]) {
                 continue;
             }
+            let p = self.inputs[i as usize];
             for slot in 0..world.slots(&p) {
                 if self.distributable(&p, slot, world) == 0 {
                     continue;
@@ -732,10 +733,10 @@ impl Arm {
         let last = self.last_output;
         let mut found = false;
         for i in start.max(0)..scan {
-            let p = self.outputs[i as usize];
-            if !world.valid(&p) {
+            if !world.valid(&mut self.outputs[i as usize]) {
                 continue;
             }
+            let p = self.outputs[i as usize];
             if world
                 .insert(&p, &item, count, true)
                 .is_some_and(|(_, n)| n == count)
@@ -775,8 +776,8 @@ impl Arm {
     /// `depositItem`.
     fn deposit(&mut self, pos: [i32; 3], world: &mut impl World) -> bool {
         let mut musical = false;
-        if let Some(p) = self.target().copied()
-            && world.valid(&p)
+        if let Some(mut p) = self.target().copied()
+            && world.valid(&mut p)
             && let Some((item, count)) = self.held.take()
         {
             self.held = world.insert(&p, &item, count, false);
@@ -795,8 +796,8 @@ impl Arm {
 
     /// `collectItem`.
     fn collect(&mut self, pos: [i32; 3], world: &mut impl World) -> bool {
-        if let Some(p) = self.target().copied()
-            && world.valid(&p)
+        if let Some(mut p) = self.target().copied()
+            && world.valid(&mut p)
         {
             for slot in 0..world.slots(&p) {
                 let amount = self.distributable(&p, slot, world);
@@ -1489,10 +1490,13 @@ mod tests {
     struct Depots {
         stacks: HashMap<[i32; 3], Stack>,
         locked: Vec<[i32; 3]>,
+        /// The way they face.
+        facing: Option<Dir>,
     }
 
     impl World for Depots {
-        fn valid(&mut self, _: &Point) -> bool {
+        fn valid(&mut self, p: &mut Point) -> bool {
+            p.facing = self.facing;
             true
         }
         fn slots(&mut self, p: &Point) -> usize {
@@ -1536,7 +1540,7 @@ mod tests {
     }
 
     impl World for Burner {
-        fn valid(&mut self, _: &Point) -> bool {
+        fn valid(&mut self, _: &mut Point) -> bool {
             true
         }
         fn slots(&mut self, _: &Point) -> usize {
@@ -1566,6 +1570,22 @@ mod tests {
             kind: Kind::Depot,
             facing: None,
         }
+    }
+
+    /// A point from a file that doesn't say which way it faces, and one whose block was turned.
+    #[test]
+    fn an_arm_aims_at_a_point_as_its_block_faces_now() {
+        let mut points = Depots::default();
+        points.stacks.insert([2, 0, 0], ("stick".into(), 1));
+        let mut arm = Arm::new(false);
+        arm.set_points([0; 3], 5, vec![depot([2, 0, 0])], vec![depot([0, 0, 2])]);
+        points.facing = Some(Dir::East);
+        assert!(arm.search_for_item([0; 3], &mut points));
+        assert_eq!(arm.target().unwrap().facing, Some(Dir::East));
+        assert!(arm.collect([0; 3], &mut points));
+        points.facing = Some(Dir::North);
+        assert!(arm.search_for_destination([0; 3], &mut points));
+        assert_eq!(arm.target().unwrap().facing, Some(Dir::North));
     }
 
     #[test]
@@ -2032,7 +2052,7 @@ mod tests {
     }
 
     impl World for Line {
-        fn valid(&mut self, _: &Point) -> bool {
+        fn valid(&mut self, _: &mut Point) -> bool {
             true
         }
         fn slots(&mut self, _: &Point) -> usize {
@@ -2278,7 +2298,7 @@ mod tests {
             deposited: Option<Stack>,
         }
         impl World for FlakyInput {
-            fn valid(&mut self, _: &Point) -> bool {
+            fn valid(&mut self, _: &mut Point) -> bool {
                 true
             }
             fn slots(&mut self, p: &Point) -> usize {

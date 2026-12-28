@@ -205,10 +205,11 @@ pub fn animated(
         }),
         Block::HosePulley => shown_hose(entity).is_some_and(|(_, v, _)| v != 0.0),
         Block::ItemDrain => super::drawn::animated(pos, entity),
-        Block::SteamEngine => super::engine::animated(entity),
+        // Its shaft comes, goes and turns without the engine's own data changing.
+        Block::SteamEngine => true,
         Block::Spout => super::spouted::animated(pos, entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
-        Block::FluidTank => easing(pos),
+        Block::FluidTank | Block::CreativeFluidTank => easing(pos),
         Block::GlassFluidPipe => super::flows::animated(entity),
         _ => false,
     }
@@ -246,15 +247,9 @@ impl BlockEntityPart for FluidEntity {
         let block = crate::glue::client_state(&*event.subject.host(), state);
         let info = match block {
             Some((Block::SteamEngine, info)) => {
-                let Some(speed) = event
-                    .subject
-                    .with_view(|v| super::engine::shown_speed(v.nbt()))
-                else {
-                    return;
-                };
                 let host = event.subject.host();
                 let now = level.game_time(&*host).unwrap_or(0);
-                return super::engine::client_tick(host, now, pos, speed, &info);
+                return super::engine::client_tick(host, now, pos, &info);
             }
             Some((Block::SteamWhistle, info)) => {
                 let blows = event
@@ -496,7 +491,9 @@ pub(crate) fn fluid_box(
             draw.push();
             draw.translate(min);
             draw.scale([max[0] - min[0], max[1] - min[1], max[2] - min[2]]);
-            crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
+            if fluid != Fluid::Milk || !super::flows::draw_milk(draw) {
+                crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
+            }
             draw.pop();
         }
     }

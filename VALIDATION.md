@@ -70,6 +70,370 @@ in 8 of 32, on main in 7 of 16.
 Not played: a real connection between two machines, a train through a portal while frozen, and an elevator with other
 mods' floors.
 
+## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
+
+Playing in survival with 20 health, building in creative; single player and a dedicated server with a joined client, items counted in hand
+and world on both sides after each click. Main `eddf34ed` was played with the same scripts for what it did wrong.
+
+- **Sponge**: one click drains a basin of water, and of water and lava; the sponges stay dry and in hand. An empty basin lets one be placed.
+  A deployer does the same.
+- **Standing deployers with flint and steel**, facing sideways, up and down: fire on top of netherrack and stone, a campfire, candle, TNT and
+  a blaze burner lit, and fire in air with a block behind it.
+- **The wrench** on 95 kinds of blocks, every side that can be seen (over 1,400 clicks on the server), against Create's rule. Stock links turn, and
+  ploughs, harvesters, rollers, ejectors and millstones no longer turn where Create's don't; the saw goes through four ways.
+- **Coupling and wrench in the off hand** on two minecarts carrying a block, with 14 things in the main hand. Bow, egg, goggles
+  and a linked controller keep the click, as they are used in the air (Create passes on a bow without arrows).
+- **Cart assembler** on bare floor: 8 shown and 8 held; on a rail 7 and 7.
+- **A first cart chosen**, then leaving and joining the server: forgotten.
+- **Worldshapers**: two take turns, one fires every time, a blank one and one without a block say so in red.
+- **Left clicks** in survival and creative with the cannon, worldshaper, super glue, ejector (also sneaking) and arm on dirt, a torch, a
+  composter and a depot.
+- **Tooltips** of eight filters at GUI scales 2 and 3, two of them also at 1 and 4, and the red text at each.
+- **Spawn protection**, not an operator: only filters of a brass funnel and smart chute that take items out, of a belt funnel
+  that pushes, and a value box can be set, as Create's code allows; 16 other slots refuse, and take the item 24 blocks away.
+- **Two clients clicking one cell** leave the slower one's count one short, also in the game without mods.
+
+**After review**, in survival, in single player and on a server with a joined client:
+
+- A shop's price tag takes settings only once it has a price. Without one, its owner could set it inside spawn protection when not an operator;
+  now that is refused, and allowed outside. An empty factory gauge is refused inside too. A filled one opens its screen.
+- About 35 things in the main hand before a cart, both hands coupling, a held click, another mod's item (keeps the click): never two actions from one
+  click, and nothing used up for nothing.
+- A deployer riding a contraption sideways lights netherrack, or the air before a wall, as well (single player; main lit nothing).
+- Tooltips with an addon's attributes, 18 items, a name of 1,000 letters, and in German.
+
+Not played: Create itself beside it, a sponge deployer and flint and steel on a server after review, a schematic with wrench-turned blocks, the deny
+sound by ear.
+
+## Schematics and structure files (#1448, #1377, #1478, #1455, #1376), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance (scenes built with commands), single player and a dedicated server with a joined client, main `71e59d9c`
+beside this branch with the same scripts. The files called Java's here were **made from Java Create's save code, not saved by a real Java
+Create**.
+
+**A cannon's bill after a kill (#1448).** Nine cannons print a farm (63 blocks each) and pay from stores that something else fills too. Killed twice
+a round at random moments, half of them with a save going on, then printed to the end; items and blocks counted. 12 kills each. Lost is
+paid but not built, free is built but not paid; what main never printed counts as neither:
+
+| Store | Main, single player | This branch, single player | Main, server | This branch, server |
+| --- | --- | --- | --- | --- |
+| A chest nobody else uses | right | right | right | right |
+| A chest a player fills by hand | 3 of 6 rounds off: 11 lost, 8 free | right | 3 of 6 rounds off: 2 lost, 2 free | right |
+| A vault over a chunk border | right | right | right | right |
+| A chest shared by two cannons | 5 of 6 rounds off: 21 lost, 28 free | right | 3 of 6 rounds off: 9 lost, 11 free | right |
+| A chest under a hopper | 5 of 6 rounds off: 15 lost, 22 free | right | 3 of 6 rounds off: 0 lost, 4 free | right |
+| A chest behind a belt and a funnel | 4 of 6 rounds off: 24 lost, 18 free | right | 3 of 6 rounds off: 4 lost, 1 free | right |
+| A chest a hopper fills only as fast as the cannon uses it | 4 of 6 rounds off: 3 lost, 15 free | 2 of 6 rounds off: 0 lost, 8 free | 2 of 6 rounds off: 0 lost, 2 free | right |
+| A double chest over a chunk border | right | right | right | right |
+| Blocks missing at the end | 80 | 0 | 2 | 0 |
+
+- The log of torn saves noted what the store held after each shot, so whatever came in since was lost or doubled. It notes what the cannon took now,
+  and a store on disk from before the shot gives up that much.
+- **Left:** what is put into a chest after the game last wrote it, by a hopper or a player, isn't there to be charged when the cannon used it before the
+  kill (8 items free in 12 kills in single player; one track free with a second player filling the chest by hand on the server).
+- **After review:** the bill is collected as the world opens, before the game can unload the store's chunk again. Until then 2 of 7 stores weren't
+  charged in single player (31 blocks built, nothing taken). Now 9 of 9 are right in single player, near and far, and on a server killed twice in a
+  row; an addon's track with a curve beside a 3x3x9 vault over a chunk border too. A store that another mod answers for is still charged at the end
+  of that tick, and missed if its chunk is unloaded within it. A file with all 643 of Create's blocks was placed on a server: nothing missing beside
+  main.
+- The log has a new list (`taken`) in its columns. 0.2.12 opens such a world and ignores it: only after a kill followed by a downgrade, what the cannon
+  placed since the last save isn't charged. Logs of 0.2.12 are read as before.
+
+**Structure files of Java Create (#1377).** Placed by `/place template` and by a structure block:
+
+| In the file | Main | This branch |
+| --- | --- | --- |
+| Tracks with a curve (`create:track`) | no block entity, no curve | the curve is there, also after a kill; a train ran over it to its station |
+| Motor speed, analog lever, arm's targets, display link, bracket, pipe filter, copycat, creative crate, placard | lost | kept |
+| What a vault, depot or tank holds | lost | lost |
+| The curve in a structure placed turned or mirrored | none | none, as in Create, which doesn't turn it (`TrackBlockEntity.validateConnections`) |
+
+The game drops the data of a block entity type it doesn't know, and Java's names weren't known. `/place template` with the port's own files is as before.
+Tracks saved by a structure block in game and loaded by others: the curve is there straight, also after a kill, and not where turned or mirrored.
+
+**Java schematics from a cannon (#1478, #1376):**
+
+- A display link's throughput comes along with its rate, and goes on measuring from it over a running tunnel; also with the earliest time a file can hold.
+- An arm printed before its funnel and crafter fills both. It aims at a target as that block faces now (`ArmInteractionPoint.updateCachedState`).
+- Two tracks sharing a curve, printed over standing ones, the first broken off before the second lands, tick by tick: on main the curve came back for
+  nothing in 2 of 4 tries, here in none of 4; left alone it is laid once and paid once, is there after a kill, and gives its 13 tracks back once.
+- Tested only: a throughput with any time and amount, a blaze burner made with a full inventory while another mod cancels the throw (falls at the player's
+  feet, on main too), exact stacks for an addon's track (right since #1454).
+
+**An ordinary print** (belt, tracks with a curve, a tank, a vault, chest, barrel, stairs, shafts, an armour stand and an item frame with a clock): straight
+through, closed and opened on the way, and killed right after a save. Same 229 blocks, same entities and same bill on main and here, in both modes.
+
+`create:safe_nbt` (#1455) comes from Create's own tag: the same 25 blocks as before.
+
+With its fix taken out each new test fails, but for the ones of the blaze burner and the exact stacks, which were right on main. That a block with a
+Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon that
+pays from another mod's store.
+
+## Addon API: items held under an empty spout (branch `feat/api-empty-spout`), in game on Dev `814d486`
+
+What `FillingBySpout.canItemBeFilled` answers for an addon's items, so that an empty spout holds them. Played on main `01eae42d` with a
+throwaway addon (not committed): bread can be filled and 250 mB of water makes a golden carrot of it, a carrot can be filled but nothing
+ever fills it, and a potato makes its callback panic. In single player and on a dedicated server with a joined client:
+
+- **Dry**: bread and carrots waited under a spout on a belt or a depot, a stick went on. A depot asked each tick. Only the carrot shows
+  what is new: bread waits on main too, since Create's own sweet roll recipe (`filling/sweet_roll`) takes it.
+- **500 mB of water** under three breads: two were filled, the spout ran dry and the third waited.
+- **A fluid nothing takes**: bread under lava and carrots under water were let go, and held again once the spout was dry.
+- **A potato**: one line in the log names the addon and its registration; the potato went on, and bread was still held after it.
+- **Saved and reopened**, and the **server restarted**, with bread waiting on the belt: still held, and filled as water came.
+
+In single player also: 100 mB held the bread until there was enough, and a held carrot went on when its spout was broken. Fluid was put in
+with `/data`, not by a pipe.
+
+Played again in the review, in single player and on a dedicated server with a joined client, beside main `01eae42d`, with a diamond only its
+custom name makes fillable (100 mB of water). With the player in survival: one and a stack of 64 waited under a dry spout on a belt and a
+depot, one also under an addon's block that acts as a spout, and all were filled as a pump brought water; on main they went by on the belt.
+A mechanical arm, a weighted ejector and a hand on the depot did with it what they do with Create's bucket. With the player in creative,
+standing by: a trickle, lava, and a tank run dry in mid-cycle.
+
+## Addon API: a train signal's state (branch `feat/api-signal-state`), in game on Dev `814d486`
+
+What a train signal shows, for an addon's semaphore (`SignalBlockEntity.getState`). Played on main `da333cf8` with a throwaway addon (not
+committed) that logs what it reads at a few positions on the server and on the client, and writes one signal's state to a sign.
+
+- **Entry signals**: a new one, one on a free track and one held by redstone, with the red lamp's answer for each.
+- **A cross signal** before a junction: green, yellow with either branch red, red with both, and green again.
+- **No signal**: no answer, also after one was broken.
+- **Track taken up under a signal**: `Invalid` on the server, and green again once it was back. The client is only sent the light, and that
+  main kept the last one there, so its answer stayed green. `fix/signal-lights` below sends it `Invalid`.
+- **The sign**: `Some(Red)`, `Some(Green)`, and `Some(Invalid)` with the track gone.
+- **Saved and reopened** in single player, and **on a dedicated server with a joined client**, before and after a restart.
+
+On the dedicated server the sign was only seen with `Some(Red)`. After a load a yellow cross signal was green on the server for
+its first tick, then yellow: Create saves the states it reads ahead, the port works them out again. That is not new with this. Not
+played: a passing train, and another dimension.
+
+**After review**, together with the signal's wait, in survival, in single player and on a server with a joined client: an addon's semaphore
+showed what Create's signal did for a passing train, in the Nether, with two signals on one boundary, and for a chunk left and come back to.
+On a client `state` gives `None`, in single player too, so a goggles callback asks `client_state`; the guide says so now (not played with
+`client_state` in goggles). A display source and a movement behaviour got an answer. Not played: a threshold switch.
+
+## A signal's light waits before red and goes out with its track (branch `fix/signal-lights`), in game on Dev `814d486`
+
+`SignalBlockEntity.enterState` and `tick`. Played on main `bf2856e3`, in single player and on a dedicated server with a joined client; a
+repeating command block counted the ticks the light was green.
+
+- **Green, then powered at once**: green for 15 ticks, then red, three times out of three. A signal green for longer went red at once, and
+  a pulse that ended within the 15 ticks showed no red. A signal just placed waited too.
+- **Its track taken up**: the red lamp blinked (invalid); green again with the track back.
+- **A train between two stations** (single player), with a signal on each side: the light ahead went red as it entered, and its comparator
+  with it; the one behind it turned green.
+- **Saved and reopened**, and the **server restarted**: each signal came back as it was, and answered redstone after.
+
+The railway ticks while the game is frozen (`/tick freeze`), as in Create, and so does the wait; a frozen signal block in Java keeps its
+light.
+
+**After review** (branch `fix/signal-states`): a red cross signal went green for 15 ticks when track was laid 80 blocks away, its
+comparator with it, 3 of 3 times. A side of a signal now keeps its state over a new graph (`SignalBoundary.cachedStates`), and the light
+didn't change at all. Played in survival in single player and on a server with a joined client: red and yellow cross signals with track
+laid far away, track taken up and back, a train of three carriages through three signals. 
+**When a world opens** (branch `fix/signal-load`): a red or yellow cross signal showed green for the first tick, the outer one of two in a row for two.
+The states are now worked out until they settle before a light shows them. In survival, three times each in single player and on a server
+with a joined client, logged each tick: a red one, a yellow one and two red ones in a row had their colour from the first tick. Track, a
+station and a signal placed and broken 80 blocks away, 36 times, changed no light. A train of three carriages passed two signals and a cross
+signal to its station on the server; each turned red once. Not played: a closed ring of cross signals.
+
+## Addon API: a kinetic part's speed level (branch `feat/api-kinetic-speed-level`), in game on Dev `814d486`
+
+What `IRotate.getMinimumRequiredSpeedLevel`, `isSpeedRequirementFulfilled` and the particle radii are for an addon's block. Played on main
+`010d1207` with a throwaway addon (not committed) whose block takes its level and radii from its state, on creative motors, in single
+player and on a dedicated server with a joined client:
+
+- **Medium**: 16 RPM was too slow, and the goggles showed Create's "Speed Requirement" warning; 30 RPM was enough and showed none.
+  -29 RPM was too slow. Create's own mixer answered the same through the same call.
+- **Fast** needed 100 RPM, and **slow** was fulfilled at 1 RPM.
+- **`mediumSpeed` set to 16** in the server's config while running: 16 RPM was enough and the client's warning went; at 30 again it was
+  back. After a server restart with 16 still set, the answer and the client's goggles followed it.
+- **Speed particles** as the block was placed by hand with goggles on: close around it by default, two blocks out with radii 2.0 and 2.5.
+
+In single player also: a block at rest is too slow without a warning, unless it needs no speed; radii of NaN drew a dot at the block's centre, 1e9 nothing nearby,
+and neither broke anything. Not played: an overstressed network, and reopening a single player world (the restart was on the server).
+
+## A creative tank is a boiler (branch `fix/creative-tank-boiler`), in game on Dev `814d486`
+
+`CreativeFluidTankBlockEntity` is a `FluidTankBlockEntity`, so an engine or a whistle makes a boiler of it, with 200 mB of water a tick.
+`SteamEngineBlockEntity.isValid` asks for a fluid tank, so an engine on one turns nothing in Java, and here. Played on main `049408f4` with
+the throwaway addon of "Addon API: reading a boiler", in single player and on a dedicated server with a joined client.
+
+- **Before** (main `da333cf8`, single player): a 2x2x3 tank of lava with an engine, a powered whistle and burners kept its windows, had no
+  boiler and the whistle was silent. That world opened with the fix: gauges, no windows, heat read, the whistle sounding, the shaft still.
+- **Heat and redstone**: 8 and level 3 over the addon's coils, none over stone, passive over unfed burners; the whistle followed both.
+- **Clicks** (creative and survival): lava, water and empty buckets left the fluid and the bucket as they were; a wrench opened no window.
+- **Pipes** (single player): a pump drew nothing from the boiler. With the engine and the whistle gone the lava flowed and windows could be opened again;
+  with an engine back both stopped.
+- **Swapped with fluid tanks**: with water from a pump (single player) the shaft turned at 64 RPM, and stopped once the tank was creative
+  again. On the server the fluid tanks had no water, so only the boiler was seen to change over.
+- **Broken in part, placed by hand and moved** (single player): the boiler followed the blocks left; blocks placed one by one with a
+  whistle joined into one boiler; a 2x2x2 tank with both landed from a mechanical bearing a quarter turn round, still a boiler.
+- **Saved and reopened**, and the **server restarted**: heat, water and the whistle came back.
+
+**After review** (branch `fix/creative-border`), in survival, in single player and on a server with a joined client. A 3x3x2 creative tank with
+whistles over a chunk border came back in two pieces: its far block, loaded alone before, had been saved as a boiler of its own. The tank
+takes such a block back now, whichever side loads first, also from a world saved that way. A tank saved before it was a boiler read
+the heat of 6 of its 9 burners (single player); it waits for all its chunks now and reads 9. Also played: 1x1x1, 2x2x3 and 3x3x3, the last whistle
+taken off while a pump ran, a train there and back, a schematicannon with a file of Java's keys, straight and turned, and a world of 0.2.12
+opened here and again there with its lava. Not played: the sound by ear, the advancement for a pipe organ.
+
+## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
+
+A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
+committed) that logs every change of the boilers at a few positions and has a gauge block and a heater that read one. What was read was
+compared with the boiler's saved data.
+
+- **A 2x2x3 tank** (single player): no engine, then one, water from a pump (38.4, then 64 mB a tick), magma under it, blaze burners, a
+  heater of the addon's, a second engine and a whistle. Heat, water, engines, whistles, level and efficiency followed, the same from any
+  block of it.
+- **A corner taken out and put back**: a smaller boiler with its own size, no answer where the corner was, and the whole boiler again.
+- **From inside callbacks**: a display source writing it to a sign, a threshold switch reading its level, and a heater that heats more
+  while the boiler over it has two engines.
+- **In the Nether** beside one in the Overworld, each with its own.
+- **Saved and reopened**, and **on a dedicated server with a joined client**, before and after a restart (one engine and the sign there).
+
+A creative tank gave none here; it does since `fix/creative-tank-boiler`, above. No steam engine turns a shaft on one, as in Java.
+
+**After review**, in survival with 20 health, in single player and on a server with a joined client:
+
+- **The largest boiler** (3x3x9, 18 engines) read level 18; one that ran dry and got wet again, a tank grown under a running engine, cut and
+  mended, and a restart read as `BoilerData` and the goggles do. Passive heat was read in single player.
+- **A boiler over a chunk border went cold for good** when its controller's chunk loaded before its engines' (main too): heat 4 became 0 and the
+  engine idled until a block under it changed. It keeps its heat now: a tank across the border in both modes, a tank with only its engine
+  across in single player. The chunks were loaded one side at a time with `forceload`; nobody walked up to it.
+
+Not played: a tank that stands in for Create's, one carried by a structure.
+
+## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
+
+A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
+addon (not committed): blocks that read their value and range from their data, one of them with an item slot too, one whose reading
+panics on a given value and one whose text does.
+
+- **Reading** (single player and server): 0 to 1000, -50 to 50, 0 to the most an int holds and all of an int's range. A lamp behind the
+  switch went on at 128 and off at 64, and stayed as it was between; values past the range counted as its end.
+- **The screen** (single player and server) shows the thresholds and the current value with the addon's translated unit, and the range with
+  its bottom when that isn't 0. Scrolling steps by 1, or by 10 with shift, one threshold pushes the other, and inverting swaps the lamp.
+- **A block that has no value now** shows its items instead; without items it is an "Incompatible block". Its value came first again when
+  it was back, with "Items" as the screen's unit, as Create's.
+- **Taken away and put back** under the switch: off with nothing to read, and reading again.
+- **Display links** (server) wrote the share to signs: 40%, 30% of -50 to 50, and 25% and 75% after a change. All of an int's range showed
+  100% halfway, as Create's own arithmetic overflows there; it is now 50% (played again in single player).
+- **The ones that panic** are each reported once with the mod's name and dropped, and the other blocks read on. On a server a client whose
+  text panicked shows the bare number.
+- **Saved and reopened**, and after a server restart, the switches kept their values and thresholds.
+- **Refused**: blocks of `create:` and `minecraft:` and a malformed id.
+
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- **Thresholds below zero** became -1 when a world was opened again, for the rope pulley too: a battery of -50 to 50 that switched on at
+  -30 and off at -40 lost both, and its lamp. They are kept now, in both modes.
+- **A switch last set to count stacks** showed 40,000 as 625; it shows the value whole now. A client without the registration shows the
+  bare number (server).
+- **Also played**: a filter on the switch, German, a value that moves each tick, two switches at one block, the block mined and put back, and
+  Create's own chest, tank, vault, belt and pulley, which read as on main.
+
+Not played: switches on moving structures and in schematics with such a value.
+
+## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
+
+An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon
+(not committed): a flag, one with several values per item, one shown by an item's name, one read from the stack's `custom_data`, and one
+that panics on a diamond.
+
+- **The screen** (single player) offers them after Create's own for the item laid in it, with the values in their order, an item's
+  name translated and accents and Chinese characters whole. Added as they are and inverted, they are listed so, saved in the filter and
+  there again when it is opened anew.
+- **Sorting** through a smart chute between chests: any of, all of, none of, inverted, a value of the stack's own data, and together with
+  one of Create's attributes. What should pass passed and the rest stayed.
+- **An attribute no mod registers** is left out of the test, inverted too; a deny list of it alone passes everything.
+- **The one that panics** is reported once with the mod's name and dropped, and the item it panicked on stays. After reopening the world it
+  tests again.
+- **Saved and reopened**, the chutes went on sorting.
+- **Dedicated server, one joined client**: the screen, and sorting before and after a restart.
+- **Refused**: ids in `create:` and `minecraft:` and a malformed one.
+
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- A brass funnel, a tunnel on a belt, an arm and a deployer with eight filters and five items each: 32 of 32 right in both modes, also with
+  the attribute filter in a list filter. On the server the addon was taken out and put back: the funnel sorted again.
+- Two attributes with 256 values of 1024 bytes passed the largest message, and the screen kept the options of the item before. What fits is
+  sent now; played in both modes. An attribute already chosen isn't added again when a client asks (unit tested).
+
+Not played: basins, saws, stock keepers, trains and contraptions with such a filter; a client without the addon.
+
+## Release 6.0.11-0.2.12, played before the tag, on Dev `814d486`
+
+Built as released but for the version number. Building in creative, playing in survival with 20 health, some long runs watched as a
+spectator; single player and a dedicated server with a joined client.
+
+- **Updating**: worlds of 0.2.11 and 0.2.10 with 2,962 blocks of 123 kinds, trains and structures saved while moving or digging: no block,
+  speed, fluid or thing of a player's lost, through restarts, a kill and back to 0.2.11 once. Only hung Crafting Blueprints go there.
+- **Glass pipes**: in the first cut milk in them was invisible and other fluids about half as bright as before. Fixed with #1565 and
+  played again with seven fluids in both modes; the rest below was played on the first cut, which differs only in how fluids look.
+- **Minecarts' machines after a kill**: none lost of 72, where 0.2.11 lost 16. Two of the 72 had another fault: one item twice, one casing short.
+- **Trains** burn what burns in their chests, also items with a name of their own. Loaded dispensers and funnels on trains from 0.2.11
+  empty themselves after the update. Both are in the notes.
+- **Also played**: settings files (Create's own, broken, empty) and the settings screen, the notes' lines but those for addons, trips to the
+  Nether and the End, eight structures ridden for half an hour.
+- Ten minutes on a server with two clients: ticks, frames and memory as with 0.2.11.
+
+Not played: a dropper on a train, sounds, `/create overlay`, settings files written by a real Create, the drains once more on the last cut
+by the testers (they were with the fix).
+
+## Addon API: particles in a fan type's air (branch `feat/api-fan-extra-particles`), in game on Dev `814d486`
+
+An addon's fan type lets particles of its own out of the air it treats (`AirFlowParticleAccess.spawnExtraParticle`). Played on main
+`380a7b6` with a throwaway addon (not committed): four fan types with end rods now and then, flames now and then, a heart every tick, and
+one that panics, beside Create's lava and plain air.
+
+- **Single player.** Each stream lets out its own particle and no other's, and they go along with the air. Lava's
+  still lets out flames and lava. A fan that pulls lets them out between its catalyst and itself.
+- **Changed while it blows**: another catalyst, none, fans stopped and started again. The air follows, and a stopped fan's type isn't asked.
+- **The type that panics** is reported once and dropped; the others go on.
+- **Dedicated server, one joined client.** The same, and after a restart. Only the client is asked.
+- **Create's own extra particles** now go by the air's speed of the tick before, as in Create (`xd` is set after `morphAirFlow`), so one let
+  out in an air flow particle's first tick stands still. They went by the new speed.
+- **After review** a particle is an `ExtraParticle` of its own rather than a tuple. Played again so in survival, in single player and on a
+  server with a joined client.
+
+## Track types, after review (branch `fix/track-types`), in game on Dev `814d486`
+
+Played with an addon written from the guide alone, on a dedicated server with a joined client and in single player: driving by hand onto the
+other type and back (survival), a curve of the other type, trains with mixed bogeys, a detour, signals beside a change of material, a
+portal, and `kill -9` with a train on the border.
+
+- **Addon track laid before track types** stayed `create:standard`: its railway was saved without materials. Each chunk's track is told as
+  the chunk loads now. A world made on main got the types of its narrow stretch shortly after opening, in both modes; its trains drove on,
+  none derailed, signals stayed bound, and it held after a restart.
+- **A driver** is no longer offered a station beyond track the train takes no way over (`findNearestApproachable`); seen on the server.
+- **Without an addon** the graph of 90,000 tracks is the same as on main, by hash.
+
+Not played: driving with these fixes in single player, `/reload`, a second world in one session.
+
+## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
+
+A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,
+`AbstractBogeyBlock.getTrackType`, `getValidPathfindingTypes`). Played on main `948fb85` with a throwaway addon (not committed): one
+material of a type of its own, one of Create's type, a bogey for the addon's type and one that runs on Create's but looks for its way over
+both. A line of 300 blocks between two stations, driven by schedule.
+
+- **Create's bogey, with 21 blocks of the addon's type on its line**, finds no way and stays at the station. With Create's track laid back
+  it leaves by itself. Track of the addon's other material, of Create's type, it crosses.
+- **The bogey that looks over both** finds the way, stops where the type changes without derailing and creeps on from there, a fraction of a
+  block a second. With Create's track laid back it goes on to its station.
+- **The whole line of the addon's type:** the addon's bogey runs it there and back. Create's bogey assembles on it and doesn't leave.
+- **Saved and reopened with the changed track's chunks unloaded** (single player): Create's bogey still finds no way.
+- **Dedicated server, one joined client** (branch on main `5fc27e5`). The same but for the crossing and Create's bogey on the whole line,
+  which weren't repeated; after a restart the train on the wrong type still stood there, and left once the track was laid back.
+- **Refused**: track types in `create:` (but `create:standard`) and `minecraft:`, and a malformed one.
+- **Unit tests** also cover trains with bogeys of different types, curves, driving by hand, a style's own types, a style no mod registered
+  and an inactive material. Thirteen deliberate breaks: twelve fail a test, the other changed nothing and its line was made simpler.
+
+Not played: driving by hand, curves and trains with bogeys of two types (unit tested).
+
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main
@@ -166,6 +530,42 @@ with a renderer that marks where Create's wheel has its pin, one for pairs whose
 Also found: a station now names the carriage for too many bogeys, sideways controls and bogeys not connected in order, as Create does.
 
 Not played: the steam's particle of a style of an addon's (`smokeParticle`; unit tested), couplings on a slope.
+
+## Looks of tracks, engines, girders and schematics (branch `fix/looks-25`), in game on Dev `814d486`
+
+Played in survival with 20 health (built in creative), beside main `efe6ee18`, in single player and on a dedicated server with two clients.
+
+| | Main | This branch |
+| --- | --- | --- |
+| A large bogey's belt on a moving train | stands still | runs with the wheels |
+| A shaft placed in front of a steam engine, and taken away | no piston; it stays | the piston comes and goes with it |
+| A straight, diagonal, sloped or crossing track looked at | a small square | an outline of the whole track, turned as it runs |
+| The same with a track in hand | the same black square | white, or red where no curve can start |
+| Track near you with a signal in hand | plain | each signal section in its own colour, along curves too |
+| Girder ends at stone or a nixie tube | bare | a bracket, gone when the neighbour goes |
+| A schematic's ghost | no belts, pipe arms, brackets or copycat materials; casing unjoined, glass opaque | all of these as built, also turned and mirrored |
+| A schematicannon at work | blocks just appear | they fly and tumble, the barrel kicks and its mouth puffs |
+
+- **Already as in Create**: a curve's outline, black or red, and an upright item on an item drain turning to face you.
+- **Steam engine**: of two engines at one shaft only the driving one shows a piston, and the other takes over when it goes. It also holds over a chunk's
+  edge and after a rejoin.
+- **A second player** saw the piston, the sections and the cannon's shots.
+- **Sections and outline** are the same with F1, in both F5 views and at GUI scales 1 to 4; so is the ghost.
+- **Printing** a structure with belts finished as on main, with the same 11 blocks different from the original on both. Those listed are belts printed
+  facing west, with start and end swapped.
+- **Frame time**, median, on a machine with other work on it, main then this branch: 500 tracks 0.76 ms and 0.72, with a signal in hand 0.76
+  and 0.77; 1,040 girders 0.73 and 0.82; a ghost of 5,000 blocks 22.0 and 16.9; 250 steam engines without shafts 0.84 and 1.62, as each looks
+  for its shaft every frame.
+- **Left out of a ghost**: items, fluids, a nixie tube's digits and a sign's text (`API_GAPS.md`). Its machines stand still.
+- **After review**, each played before and after: a ghost of 50 full item vaults shows again (a file with more data than the limit is shown
+  without it), section colours come back after a server lag with the signal put away and taken again (lost 8 of 8 times, now 0 of 8), and a girder's
+  bracket follows a bracket put on or taken off the shaft beside it. Also played then: the belt on a server, a mechanical piston carrying
+  off an engine's shaft, brackets beside placards and chutes.
+- **Not played**: an addon's bogey renderer or track material with these, a high-resolution pack, leaving to the title with a ghost shown,
+  a cannon's flight over a chunk's edge, the branch merged with the track types. Girders on contraptions and in a ghost show no brackets.
+- **Messages**: one new (`create:signal_sections`).
+- **Unit tests**: twenty new ones and one extended; each fails with what it covers broken on purpose, but
+  the one for the girders' neighbours covers their list only.
 
 ## Create's item looks (branch `fix/equipment-24`), in game on Dev `814d486`
 
@@ -350,6 +750,29 @@ What can still go wrong:
 - A coupling put on after the last save is gone after a kill; a saved one stays.
 
 Not played: a mod dimension, many carts that move.
+
+## Milk and the other fluids in glass pipes, in game on Dev `814d486`
+
+Create draws what runs in a glass pipe lit as its place is and not shaded by direction (`GlassPipeVisual`, `FluidMesh.material`; without
+Flywheel `FluidRenderHelper`, whose shader doesn't shade either). Mean colour of the honey in a pipe's window by day, single player:
+
+| Face | 0.2.11 | Main | This branch | A tank of honey |
+| --- | --- | --- | --- | --- |
+| up | 230,149,26 | 230,150,28 | 234,184,60 | 230,147,25 |
+| north, south | 230,149,26 | 170,119,28 | 234,184,59 | 230,147,25 |
+| east, west | 230,149,26 | 115,84,22 | 234,188,75 | 230,147,25 |
+| down | 230,148,26 | 92,61,13 | 234,189,80 | 230,147,25 |
+
+0.2.11 drew the still texture; the running one is a little lighter, and moves. Water, lava, milk, chocolate and tea the same, in pipes along
+x, y and z, by day and at night (honey 63,41,13 in 0.2.11, 64,50,30 now). Milk was not drawn in pipes on main (`milk_flow` was in no atlas);
+its boxes in tanks, basins, drains and spouts, shaded by direction in 0.2.11 too (127 to 255), are now as bright from every side.
+
+Looked at, a survival player with 20 health beside it, single player and a server with a joined client: water, lava, honey, milk, chocolate,
+tea and a potion in pipes and into tanks, all but water and lava also out of open ends; milk and a potion filling the pipes and running dry; spouts; pipes on a turning
+bearing, by day and at night. From a spectator's view: basins, drains and tanks. No "missing texture" line in the client's log.
+
+`cargo sunrise-mod check`, `fmt`, `clippy -D warnings` and all tests pass. The new test on sprites fails without `milk_flow` in the atlas. That
+nothing is shaded was measured in game only. Not played: another mod's fluid in a pipe (its box is drawn as before), a train.
 
 ## Addon API: fuel of an addon's own for trains (branch `feat/api-train-fuel`), in game on Dev `814d486`
 

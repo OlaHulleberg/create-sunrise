@@ -1,10 +1,11 @@
 //! Heating Create's boilers from another mod's block (`com.simibubi.create.api.boiler
-//! .BoilerHeater`).
+//! .BoilerHeater`), and reading a boiler ([`boiler`]), as Java's `FluidTankBlockEntity.boiler`.
 //!
 //! A block in the `create:passive_boiler_heaters` tag already heats a boiler passively. This
 //! is for a block that heats one by a level of its own, as Crafts & Additions' liquid blaze
 //! burner does.
 
+use crate::glue::world::{level_index_for_key, level_of, try_with_world};
 use crate::platform::{BlockState, LevelRef, ServerHost};
 use create_engine::fan::Heat;
 use create_engine::steam;
@@ -20,6 +21,111 @@ pub const PASSIVE_HEAT: f32 = steam::PASSIVE_HEAT as f32;
 /// block, a block without a heater, or a recursive query for the same position.
 pub fn find_heat(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> f32 {
     crate::glue::fluids::heaters::find_heat(host, level, pos)
+}
+
+/// A tank's boiler, as the public parts of `BoilerData` give it. Reading it changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Boiler {
+    /// The tank's controller (`getControllerBE`), its lowest north-west block: every block of
+    /// one tank gives the same.
+    pub controller: [i32; 3],
+    /// How many blocks the tank is (`FluidTankBlockEntity.getTotalTankSize`).
+    pub size: i32,
+    /// The water it takes, in mB a tick (`waterSupply`): the most of its last samples.
+    pub water_supply: f32,
+    /// The heat under it (`activeHeat`), not held to what its size or water allow.
+    pub active_heat: i32,
+    /// Heated passively, with no active heat under it (`passiveHeat`).
+    pub passive_heat: bool,
+    /// Steam engines on it (`attachedEngines`).
+    pub engines: i32,
+    /// Steam whistles on it (`attachedWhistles`).
+    pub whistles: i32,
+}
+
+impl Boiler {
+    /// `BoilerData.isActive`: engines or whistles stand on the tank. Without any it is a plain
+    /// tank, with nothing else to read.
+    pub fn is_active(&self) -> bool {
+        self.data().is_active()
+    }
+
+    /// `getMaxHeatLevelForBoilerSize`: the most levels its size allows, 0 to 18.
+    pub fn max_heat_for_size(&self) -> i32 {
+        steam::max_heat_for_size(self.size)
+    }
+
+    /// `getMaxHeatLevelForWaterSupply`: the most levels its water allows, 0 to 18.
+    pub fn max_heat_for_water(&self) -> i32 {
+        self.data().max_heat_for_water()
+    }
+
+    /// `isPassive(boilerSize)`: runs on passive heat, big enough and with water enough for it.
+    pub fn is_passive(&self) -> bool {
+        self.data().is_passive(self.size)
+    }
+
+    /// The level its goggles show (`getActualHeat`): the least of its heat, water and size,
+    /// 0 to 18, and 0 for a passive boiler.
+    pub fn level(&self) -> i32 {
+        self.data().level(self.size)
+    }
+
+    /// `getEngineEfficiency`: how much of its full power each engine gives, 0 to 1. Create asks
+    /// it for an engine on the boiler: with only whistles a passive boiler gives infinity, as
+    /// there.
+    pub fn engine_efficiency(&self) -> f32 {
+        self.data().engine_efficiency(self.size)
+    }
+
+    fn data(&self) -> steam::Boiler {
+        steam::Boiler {
+            passive_heat: self.passive_heat,
+            active_heat: self.active_heat,
+            water_supply: self.water_supply,
+            attached_engines: self.engines,
+            attached_whistles: self.whistles,
+            ..steam::Boiler::default()
+        }
+    }
+}
+
+/// The boiler of the fluid tank at `pos`, any block of it (`FluidTankBlockEntity.boiler` of its
+/// controller), for a gauge or a machine that follows it. Another mod's block standing in for
+/// Create's tank answers too. A tank without engines or whistles gives one that isn't
+/// [active](Boiler::is_active).
+///
+/// A creative tank's boiler has 200 mB of water a tick once it runs. A steam engine on one is
+/// counted but turns nothing, whatever [`Boiler::engine_efficiency`] says, as in Java.
+///
+/// Server thread only: on a client, as in a goggles callback, it is always `None`. `None` too for
+/// a position without a tank, a tank whose controller isn't loaded, a level Create hasn't opened
+/// (as just after the world opens), or when called while Create is changing the world. A display
+/// source, a threshold reading, a heater and a movement behaviour may call it; a schedule's wait
+/// condition gets `None`.
+///
+/// A tank that just grew, split or joined another can start over: until Create's next tick it then
+/// isn't active, whatever stands on it, and its water and heat come back over the ticks after.
+pub fn boiler(level: LevelRef, pos: [i32; 3]) -> Option<Boiler> {
+    let dim = level_of(level).or_else(|| level_index_for_key(level.dimension()))?;
+    try_with_world(|w| {
+        let d = w.dims.get(dim)?;
+        let controller = d.tank_controller(pos)?;
+        let tank = d.led_tank(controller)?;
+        let b = d.boilers.get(&controller).map(|b| b.data.clone());
+        let b = b.unwrap_or_default();
+        Some(Boiler {
+            controller,
+            size: tank.blocks(),
+            water_supply: b.water_supply,
+            active_heat: b.active_heat,
+            passive_heat: b.passive_heat,
+            engines: b.attached_engines,
+            whistles: b.attached_whistles,
+        })
+    })
+    .flatten()
 }
 
 /// What a boiler heater is asked from: the block under the boiler, its position and its state
@@ -154,6 +260,59 @@ mod tests {
     }
     fn heat_passive(_: &HeaterQuery<'_>) -> f32 {
         PASSIVE_HEAT
+    }
+
+    /// `BoilerData`: a level for every 4 blocks and every 10 mB a tick, no more than its heat;
+    /// more engines than levels share them, and passive heat gives an eighth between them all.
+    #[test]
+    fn a_boilers_level_is_the_least_of_heat_water_and_size() {
+        let b = Boiler {
+            controller: [0; 3],
+            size: 36,
+            water_supply: 45.0,
+            active_heat: 6,
+            passive_heat: false,
+            engines: 8,
+            whistles: 0,
+        };
+        assert_eq!((b.max_heat_for_size(), b.max_heat_for_water()), (9, 4));
+        assert_eq!((b.level(), b.engine_efficiency()), (4, 0.5));
+        let few = Boiler { engines: 2, ..b };
+        assert_eq!(few.engine_efficiency(), 1.0);
+        let small = Boiler { size: 8, ..b };
+        assert_eq!((small.level(), small.engine_efficiency()), (2, 0.25));
+        let whistle = Boiler {
+            engines: 0,
+            whistles: 1,
+            ..b
+        };
+        assert!(
+            whistle.is_active()
+                && !Boiler {
+                    whistles: 0,
+                    ..whistle
+                }
+                .is_active()
+        );
+        let passive = Boiler {
+            active_heat: 0,
+            passive_heat: true,
+            ..few
+        };
+        assert!(passive.is_passive());
+        assert_eq!((passive.level(), passive.engine_efficiency()), (0, 0.0625));
+        let dry = Boiler {
+            water_supply: 0.0,
+            ..passive
+        };
+        assert!(!dry.is_passive());
+        assert_eq!(dry.engine_efficiency(), 0.0);
+        let sounding = Boiler {
+            engines: 0,
+            whistles: 1,
+            ..passive
+        };
+        assert_eq!(sounding.engine_efficiency(), f32::INFINITY);
     }
 
     #[test]

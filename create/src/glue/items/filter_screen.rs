@@ -85,6 +85,9 @@ pub(crate) enum ToClient {
     Options(Vec<AttrLine>),
 }
 
+/// The most the options may be, under `net`'s largest message: a longer one isn't sent.
+const MAX_OPTIONS: usize = 1_000_000;
+
 struct Writer(Vec<u8>);
 
 impl Writer {
@@ -231,10 +234,18 @@ impl ToClient {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut w = Writer(Vec::new());
         let ToClient::Options(lines) = self;
-        w.u16(lines.len().min(usize::from(u16::MAX)) as u16);
+        w.u16(0);
+        let mut n = 0u16;
         for l in lines.iter().take(usize::from(u16::MAX)) {
+            let before = w.0.len();
             w.line(l);
+            if w.0.len() > MAX_OPTIONS {
+                w.0.truncate(before);
+                break;
+            }
+            n += 1;
         }
+        w.0[..2].copy_from_slice(&n.to_le_bytes());
         w.0
     }
 
@@ -782,7 +793,7 @@ fn tr1(host: &dyn ClientHost, key: &str, arg: &str) -> String {
 }
 
 /// `ItemAttribute.format(inverted)`.
-fn format(host: &dyn ClientHost, a: &AttrLine, inverted: bool) -> String {
+pub(super) fn format(host: &dyn ClientHost, a: &AttrLine, inverted: bool) -> String {
     let key = format!(
         "create.item_attributes.{}{}",
         a.key,
@@ -1250,6 +1261,19 @@ mod tests {
         ]);
         assert_eq!(ToClient::decode(&lines.encode()), Some(lines));
         assert_eq!(ToClient::decode(&[1]), None);
+    }
+
+    /// An addon's values may be long: the options that fit arrive.
+    #[test]
+    fn options_past_the_largest_message_are_left_out() {
+        let long = |i: usize| line("mymod:long", Some(&format!("{i}{}", "x".repeat(1000))));
+        let lines: Vec<_> = (0..1000).map(long).collect();
+        let sent = ToClient::Options(lines.clone()).encode();
+        assert!(sent.len() <= MAX_OPTIONS);
+        let Some(ToClient::Options(shown)) = ToClient::decode(&sent) else {
+            panic!("the options don't decode");
+        };
+        assert!(shown.len() > 400 && lines.starts_with(&shown));
     }
 
     #[test]

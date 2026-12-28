@@ -904,6 +904,17 @@ fn degrees(angle: f64) -> f32 {
 /// Stock track material id (`TrackMaterial.ANDESITE`).
 pub const STOCK_MATERIAL: &str = "create:andesite";
 
+/// A track's type (`TrackMaterial.TrackType`), by its id: none for [`STANDARD_TRACK_TYPE`].
+pub type TrackType = Option<std::sync::Arc<str>>;
+
+/// The type of Create's own track (`TrackType.STANDARD`).
+pub const STANDARD_TRACK_TYPE: &str = "create:standard";
+
+/// The track type `id` names.
+pub fn track_type(id: &str) -> TrackType {
+    (id != STANDARD_TRACK_TYPE).then(|| id.into())
+}
+
 /// The longest material id a curve keeps, in bytes. A curve keeps an id no material has
 /// through saves and sends it to every client that sees it, so a longer one reads as stock.
 pub const MATERIAL_MAX: usize = 1024;

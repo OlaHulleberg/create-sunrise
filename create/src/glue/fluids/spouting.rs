@@ -1,10 +1,10 @@
-use crate::api::spouting::{Behaviour, Fill, ItemFillFn};
+use crate::api::spouting::{Behaviour, Fill, Fillable, FillableFn, ItemFillFn};
 use crate::glue::addon_calls::Role;
 use crate::glue::redstone::analog_touched;
 use crate::glue::server::{ServerLevel, update_all};
 use crate::glue::trains::default_state;
 use crate::glue::world::with_world;
-use crate::platform::{BlockState, HostBlockStates};
+use crate::platform::{BlockState, HostBlockStates, ItemStack};
 use create_engine::spout::{BlockFill, CREATE_PROCESS, block_fill};
 use create_engine::tank::Fluid;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,6 +15,7 @@ static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 static BASIN_REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 static ITEM_FILLERS: RwLock<Vec<ItemFillerEntry>> = RwLock::new(Vec::new());
 static ANY_ITEM_FILLER: AtomicBool = AtomicBool::new(false);
+static FILLABLE: RwLock<Vec<(Arc<str>, FillableFn)>> = RwLock::new(Vec::new());
 
 struct Entry {
     id: String,
@@ -123,6 +124,37 @@ pub(crate) fn item_fillers() -> Vec<(Arc<str>, ItemFillFn)> {
         .iter()
         .map(|entry| (entry.id.clone(), entry.callback))
         .collect()
+}
+
+/// Registers `id`'s question whether an item can be filled at all
+/// (`FillingBySpout.canItemBeFilled`); again replaces it.
+pub(crate) fn register_fillable(id: &str, callback: FillableFn) {
+    Role::SpoutFillable.registered(id);
+    let mut entries = FILLABLE.write().unwrap_or_else(|err| err.into_inner());
+    match entries.iter_mut().find(|(other, _)| &**other == id) {
+        Some(entry) => entry.1 = callback,
+        None => entries.push((id.into(), callback)),
+    }
+}
+
+/// Whether anyone asks about items under an empty spout, so that a stack is built only then.
+pub(crate) fn has_fillable() -> bool {
+    !(FILLABLE.read().unwrap_or_else(|err| err.into_inner())).is_empty()
+}
+
+/// Whether an addon says `stack` under the spout at `spout` can be filled. One that panics counts
+/// as no.
+pub(crate) fn fillable(lv: &ServerLevel<'_>, spout: [i32; 3], stack: &ItemStack) -> bool {
+    let asked = Fillable {
+        host: &*lv.host,
+        level: lv.level,
+        spout,
+        stack,
+    };
+    let entries = (FILLABLE.read().unwrap_or_else(|err| err.into_inner())).clone();
+    entries.iter().any(|(id, callback)| {
+        Role::SpoutFillable.call(&**id, "fillable", || callback(&asked)) == Some(true)
+    })
 }
 
 /// Whether `id` is registered as a spouting target (block or block entity).

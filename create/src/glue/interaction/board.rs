@@ -172,6 +172,7 @@ fn filter_board_hit(
     point: [f64; 3],
 ) -> Option<i32> {
     use crate::glue::logistics::amount;
+    use crate::glue::stock::shop;
     // An addon's slot opens its board whatever the hand holds, as Create's do on Java
     // (`bypassesInput`).
     if addon_filters::is_client_slot(host, pos) {
@@ -187,10 +188,11 @@ fn filter_board_hit(
     if bypass {
         return None;
     }
-    // A shop's price tag (`TableClothFilteringBehaviour`).
+    // A shop's price tag (`TableClothFilteringBehaviour`), once it has a price.
     let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
-    if crate::glue::stock::shop::client_price_hit(host, pos, local) {
-        return Some(board::TABLE_CLOTH.max);
+    if shop::client_price_hit(host, pos, local) {
+        let (_, priced) = shop::client_price_tag(host, pos)?;
+        return priced.then_some(board::TABLE_CLOTH.max);
     }
     if !amount::client_filter_slot_hit(host, pos, face, point) {
         return None;

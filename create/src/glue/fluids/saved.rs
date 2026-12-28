@@ -55,7 +55,7 @@ pub(super) fn steady(fields: &mut Compound) {
 pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::FluidTank => &[TANK, BOILER],
-        Block::CreativeFluidTank => &[TANK, CREATIVE],
+        Block::CreativeFluidTank => &[TANK, CREATIVE, BOILER],
         Block::Spout => &[SPOUT],
         Block::ItemDrain => &[DRAIN],
         Block::SmartFluidPipe => &[SMART_PIPE, CONNECTIONS[0], CONNECTIONS[1]],

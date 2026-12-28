@@ -421,6 +421,7 @@ pub(super) fn basin_put(
 /// an item that can be filled (an empty bucket, a glass bottle) takes what it needs from the
 /// first tank holding enough, the outputs first (`tryFillItemFromBE` on
 /// `CombinedTankWrapper(output, input)`). A creative player keeps the item and gets none back.
+/// A sponge drains every tank and stays dry (`CombinedTankWrapper.drain`).
 /// True when the click was the basin's.
 pub fn use_basin(
     lv: &mut ServerLevel<'_>,
@@ -509,8 +510,18 @@ pub fn use_basin(
         return true;
     }
     // An item that could be emptied or filled is used up all the same.
-    emptying.is_some() || crate::glue::fluids::clicks::can_be_filled(&held)
+    if emptying.is_some() || crate::glue::fluids::clicks::can_be_filled(&held) {
+        return true;
+    }
+    if held != SPONGE || !tanks.hold_fluid() {
+        return false;
+    }
+    with_world(|w| w.set_basin_fluids(dim, pos, basin::Tanks::default()));
+    true
 }
+
+/// The item that drains a basin.
+pub(super) const SPONGE: &str = "minecraft:sponge";
 
 /// A basin that is no longer loaded forgets its `recipeBackupCheck` count (a new block entity
 /// starts at 20).

@@ -3623,12 +3623,13 @@ pub const PARTIALS: [(&str, &str, &str); 214] = [
 /// The sprites Create's renderers draw in place of a model's own (`AllSpriteShifts`'s targets:
 /// belts' scrolling textures, undyed and in each dye's colour, the andesite belt casing's, and the
 /// pulleys' scrolling coils),
-/// in one model the native mod registers as a standalone model (`standalone_models`) so the
-/// block sprites hold them.
-/// Models that only name sprites a part is drawn with (Horizon stitches the textures models
-/// use): the belts' scrolling sprites, the factory gauge's arrows (`FactoryPanelRenderer`:
-/// lines, dots and the scrolling `FACTORY_PANEL_CONNECTIONS` shift's target), and the tea's and
-/// potion's fluid sprites, which the game's fluid box draws from the look's sprite.
+/// in one model the native mod registers as a standalone model (`standalone_models`): a sprite no
+/// model names is drawn black. A model puts none in the atlas; one outside the `block` folder is
+/// listed there too (`registry::visuals`).
+/// Models that only name sprites a part is drawn with: the belts' scrolling sprites, the factory
+/// gauge's arrows (`FactoryPanelRenderer`: lines, dots and the scrolling
+/// `FACTORY_PANEL_CONNECTIONS` shift's target), and the fluids' sprites: those running in pipes,
+/// and the still ones no other model names.
 pub fn sprite_models() -> [(&'static str, Value); 3] {
     const DYES: [&str; 16] = [
         "white",
@@ -3664,6 +3665,7 @@ pub fn sprite_models() -> [(&'static str, Value); 3] {
     ] {
         sprites.push(format!("create:block/{pulley}_scroll"));
     }
+    sprites.push("create:block/bogey/belt_scroll".to_owned());
     let gauge: Vec<String> = [
         "create:block/factory_panel_connections",
         "create:block/factory_panel_connections_animated",
@@ -3710,8 +3712,8 @@ fn sprite_model(sprites: &[String]) -> Value {
 }
 
 /// The unit-cube models of `part_fluid_*`: every face the fluid's still texture, water's
-/// tinted (tint index 0).
-pub fn fluid_models() -> [(&'static str, Value); 5] {
+/// tinted (tint index 0); and the stream in glass pipes.
+pub fn fluid_models() -> [(&'static str, Value); 7] {
     let cube = |texture: &str, tint: bool| {
         let face = |_: &str| {
             let mut f = json!({ "uv": [0, 0, 16, 16], "texture": "#fluid" });
@@ -3743,7 +3745,60 @@ pub fn fluid_models() -> [(&'static str, Value); 5] {
             cube("create:fluid/chocolate_still", false),
         ),
         ("part_fluid_milk", cube("create:fluid/milk_still", false)),
+        ("fluid_stream", stream_model()),
+        ("fluid_surface", surface_model()),
     ]
+}
+
+/// The two strips of `FluidMesh`'s faces 3/16 of a block (`PIPE_RADIUS`) either way of the pipe's
+/// middle, where the texture starts again: from, to and its u, in pixels at the sprite's size.
+const STRIPS: [([u32; 2], [u32; 2]); 2] = [([5, 8], [13, 16]), ([8, 11], [0, 3])];
+
+/// `FluidMesh.FluidStreamMesh`, a block long along y: half the sprite a block across; the glue
+/// gives it its length, its place in the texture and its fluid's sprite.
+fn stream_model() -> Value {
+    let face = |u: [u32; 2]| {
+        let u = u.map(|u| f64::from(u) / 2.0);
+        json!({ "uv": [u[0], 16, u[1], 0], "texture": "#fluid", "tintindex": 0 })
+    };
+    let mut elements = Vec::new();
+    for ([a, b], u) in STRIPS {
+        for (side, z) in [("north", 5), ("south", 11)] {
+            elements.push(json!({
+                "from": [a, 0, z], "to": [b, 16, z], "faces": { side: face(u) }
+            }));
+        }
+        for (side, x) in [("west", 5), ("east", 11)] {
+            elements.push(json!({
+                "from": [x, 0, a], "to": [x, 16, b], "faces": { side: face(u) }
+            }));
+        }
+    }
+    flowing_model("minecraft:block/water_flow", &elements)
+}
+
+/// `FluidMesh.FluidSurfaceMesh` at the block's floor.
+fn surface_model() -> Value {
+    let mut elements = Vec::new();
+    for ([x0, x1], u) in STRIPS {
+        for ([z0, z1], v) in STRIPS {
+            elements.push(json!({
+                "from": [x0, 0, z0], "to": [x1, 0, z1],
+                "faces": { "up": {
+                    "uv": [u[0], v[0], u[1], v[1]], "texture": "#fluid", "tintindex": 0
+                } }
+            }));
+        }
+    }
+    flowing_model("minecraft:block/water_still", &elements)
+}
+
+fn flowing_model(sprite: &str, elements: &[Value]) -> Value {
+    json!({
+        "render_type": "minecraft:translucent",
+        "textures": { "fluid": sprite, "particle": sprite },
+        "elements": elements,
+    })
 }
 
 /// The rarity of Create's block items (`AllBlocks`: `.properties(p -> p.rarity(..))`).

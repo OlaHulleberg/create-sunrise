@@ -33,6 +33,7 @@ mod carried;
 pub(crate) mod client;
 pub(crate) mod clipboard_values;
 pub(crate) mod detectors;
+pub(crate) mod observables;
 pub(super) mod parts;
 pub(crate) mod pose;
 mod saved;

@@ -604,7 +604,7 @@ pub(crate) fn pipe_organ(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
             }
             None => at,
         };
-        let c = d.tanks.controller(tank)?;
+        let c = d.tank_controller(tank)?;
         let b = d.boilers.get(&c)?;
         let pitches: std::collections::HashSet<i32> = b
             .whistles

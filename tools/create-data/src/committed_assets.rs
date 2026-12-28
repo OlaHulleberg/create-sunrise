@@ -70,7 +70,8 @@ fn only_approved_asset_types_are_committed() {
                 || f.starts_with("create/models/block/") && f.ends_with(".json")
                 || generated_connections.get(&format!("assets/{f}")).is_some_and(|expected| std::fs::read(root.join(f)).is_ok_and(|bytes| bytes == *expected))
                 || matches!(f.as_str(), "create/textures/gui/placement_indicator.png"
-                    | "create/shaders/core/textured.fsh" | "create/shaders/core/solid.fsh" | "minecraft/atlases/blocks.json"
+                    | "create/shaders/core/textured.fsh" | "create/shaders/core/solid.fsh" | "create/shaders/core/faces.fsh"
+                    | "minecraft/atlases/blocks.json"
                     | "minecraft/atlases/gui.json"))
         })
         .collect();

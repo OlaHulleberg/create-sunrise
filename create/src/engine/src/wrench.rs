@@ -135,6 +135,29 @@ pub fn rotated(
     out
 }
 
+/// `AttachedActorBlock.onWrenched` and `NozzleBlock.onWrenched`: FAIL, they are only picked up.
+pub fn refuses(name: &str) -> bool {
+    matches!(
+        name,
+        "nozzle" | "mechanical_harvester" | "mechanical_plough" | "mechanical_roller"
+    )
+}
+
+/// Blocks whose `facing` no wrench turns: it is their template's, which Create's have none of, or
+/// where they let out (`BasinBlock.onWrenched`, `ChuteBlock.onWrenched`).
+pub fn faces_nowhere(name: &str) -> bool {
+    matches!(
+        name,
+        "basin" | "chute" | "depot" | "millstone" | "package_frogport" | "smart_chute"
+    )
+}
+
+/// Blocks here that could face up or down by their template, where Create's `facing` is a
+/// horizontal one.
+pub fn faces_sideways(name: &str) -> bool {
+    name == "weighted_ejector" || name.ends_with("_postbox")
+}
+
 /// `IWrenchable.onWrenched` where a Create block answers PASS instead: `LargeWaterWheelBlock`
 /// and `WaterWheelStructuralBlock` return `InteractionResult.PASS`, so a plain wrench neither
 /// turns them nor takes them. Every other wrenchable block turns (`getRotatedBlockState`).
@@ -152,6 +175,24 @@ pub fn reversed(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut out = props.clone();
     if let Some(f) = props.get("facing").and_then(|v| dir_of(v)) {
         out.insert("facing".into(), dir_name(f.opposite()).into());
+    }
+    out
+}
+
+/// `SawBlock.getRotatedBlockState`: a saw facing up or down clicked on its top or bottom also
+/// turns its other way (`flipped`) with every second turn.
+pub fn turned_saw(props: &BTreeMap<String, String>, face: Dir) -> BTreeMap<String, String> {
+    let mut out = rotated(props, false, face);
+    let upright = out
+        .get("facing")
+        .and_then(|v| dir_of(v))
+        .is_some_and(|f| f.axis() == Axis::Y);
+    if upright
+        && face.axis() == Axis::Y
+        && props.get(ALONG_FIRST).is_some_and(|v| v != "true")
+        && let Some(flipped) = out.get_mut("flipped")
+    {
+        *flipped = (flipped != "true").to_string();
     }
     out
 }
@@ -316,6 +357,16 @@ mod tests {
     }
 
     #[test]
+    fn a_template_s_facing_is_no_facing_of_create_s() {
+        for name in ["nozzle", "mechanical_plough"] {
+            assert!(refuses(name) && wrenchable(name));
+        }
+        assert!(!refuses("mechanical_drill"));
+        assert!(faces_nowhere("millstone") && !faces_nowhere("stock_link"));
+        assert!(faces_sideways("white_postbox") && !faces_sideways("mechanical_drill"));
+    }
+
+    #[test]
     fn a_lamp_a_vault_and_an_observer_turn_their_own_way() {
         let lamp = props(&[("powered", "true"), ("powering", "false")]);
         let lit = switched(&lamp);
@@ -433,6 +484,33 @@ mod tests {
             ),
             ("east", "true")
         );
+    }
+
+    #[test]
+    fn an_upright_saw_goes_through_four_ways() {
+        let saw = |facing, along, flipped| {
+            props(&[
+                ("axis_along_first", along),
+                ("facing", facing),
+                ("flipped", flipped),
+            ])
+        };
+        for facing in ["up", "down"] {
+            let mut now = saw(facing, "false", "false");
+            for (along, flipped) in [
+                ("true", "true"),
+                ("false", "true"),
+                ("true", "false"),
+                ("false", "false"),
+            ] {
+                now = turned_saw(&now, Dir::Up);
+                assert_eq!(now, saw(facing, along, flipped));
+            }
+        }
+        let aside = turned_saw(&saw("north", "false", "false"), Dir::Up);
+        assert_eq!(aside, saw("east", "true", "false"));
+        let over = turned_saw(&saw("up", "false", "false"), Dir::North);
+        assert_eq!(over, saw("east", "false", "false"));
     }
 
     #[test]

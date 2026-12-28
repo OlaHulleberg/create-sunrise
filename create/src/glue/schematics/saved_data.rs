@@ -2,7 +2,7 @@
 
 use crate::glue::contraptions::controller::{CONTROLLER_DATA, printed_frequencies};
 use crate::glue::decor::bracketed;
-use crate::glue::decor::saved::{BRACKET, printed_bracket};
+use crate::glue::decor::saved::{BRACKET, printed_bracket, shown_bracket};
 use crate::glue::interaction::{addon_filters, addon_settings};
 use crate::glue::items::filters;
 use crate::glue::logistics::arms::{self, ARM_STATE, EJECTOR_STATE};
@@ -18,7 +18,7 @@ use crate::glue::{
     block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer, states,
 };
 use crate::platform::{
-    BlockKey, BlockState, Compound, Host, Identifier, ItemStack, NbtDataType, Tag, Text,
+    BlockKey, BlockState, Compound, Host, Identifier, ItemStack, LevelRef, NbtDataType, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::printed::{self, Turn};
@@ -487,6 +487,75 @@ pub(super) fn adopt(
         return;
     }
     let host: &dyn Host = &*lv.host;
+    adopt_material(host, (mirror, rotation), data, |stack, material| {
+        copycat::gives(lv, pos, state, stack, material)
+    });
+}
+
+/// The port's keys for what Java Create saved of `block` in `tag`, with the rest of it. None where
+/// it has none. Nothing is turned: Create leaves the curves of a structure block's file so too.
+pub(in crate::glue) fn from_java(block: Block, tag: &Compound) -> Option<Compound> {
+    let saved = super::body::to_engine(&Tag::Compound(tag.clone()));
+    let mut data = saved.clone();
+    create_engine::schematic_java::adopt(block, &mut data);
+    if matches!(block, Block::CopycatPanel | Block::CopycatStep)
+        && let Some((name, props)) = (data.get("Material"))
+            .and_then(PaletteState::saved)
+            .map(PaletteState::into_parts)
+        && let Nbt::Compound(c) = &mut data
+    {
+        let props: Vec<_> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let text = match props.is_empty() {
+            true => name,
+            false => format!("{name}[{}]", props.join(",")),
+        };
+        c.insert(COPYCAT_MATERIAL.into(), Nbt::String(text));
+    }
+    match (data != saved).then(|| super::body::to_game(&data))? {
+        Tag::Compound(own) => Some(own),
+        _ => None,
+    }
+}
+
+/// A template's data for a `block` as its ghost shows it, turned with the template: [`adopt`]
+/// without a level to ask. What a copycat is made of is taken at its word.
+pub(super) fn shown(
+    host: &dyn Host,
+    level: LevelRef,
+    block: Block,
+    (mirror, rotation): (Mirror, Rotation),
+    mut data: Nbt,
+) -> Compound {
+    create_engine::schematic_java::adopt(block, &mut data);
+    if turns(block) {
+        let by = Turn { mirror, rotation };
+        changed(printed_keys(block), &mut data, |own| turn(block, own, by));
+    } else if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
+        adopt_material(host, (mirror, rotation), &mut data, |_, _| true);
+    }
+    let Tag::Compound(mut own) = super::body::to_game(&data) else {
+        return Compound::new();
+    };
+    if let Some(Tag::Compound(bracket)) = own.get(&BRACKET.into()) {
+        let shown = shown_bracket(bracket);
+        own.insert(crate::glue::decor::BRACKET.into(), shown);
+    }
+    if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
+        let material = match own.get(&COPYCAT_MATERIAL.into()) {
+            Some(Tag::String(text)) => text.to_string_lossy().to_string(),
+            _ => String::new(),
+        };
+        own.extend(copycat::shown_material(host, level, &material));
+    }
+    own
+}
+
+fn adopt_material(
+    host: &dyn Host,
+    (mirror, rotation): (Mirror, Rotation),
+    data: &mut Nbt,
+    gives: impl Fn(&ItemStack, BlockState) -> bool,
+) {
     let read = || {
         let saved = data
             .get(COPYCAT_MATERIAL)
@@ -499,7 +568,7 @@ pub(super) fn adopt(
         };
         item.remove(&"components".into());
         let stack = ItemStack::from_nbt(host, &item)?;
-        copycat::gives(lv, pos, state, &stack, material).then_some(())?;
+        gives(&stack, material).then_some(())?;
         let text = Nbt::String(host.block_state_string(material)?);
         Some((super::body::to_engine(&Tag::Compound(item)), text))
     };
@@ -653,39 +722,6 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     c.insert(CONNECTIONS.into(), super::body::to_engine(&Tag::List(out)));
 }
 
-/// The blocks of `create:safe_nbt` as Create ships it. Their [`printed_keys`] are all of their
-/// data that Create reads.
-pub(super) fn tagged_by_create(block: Block) -> bool {
-    matches!(
-        block,
-        Block::CreativeMotor
-            | Block::CreativeFluidTank
-            | Block::MechanicalPiston
-            | Block::StickyMechanicalPiston
-            | Block::WindmillBearing
-            | Block::MechanicalBearing
-            | Block::ClockworkBearing
-            | Block::RopePulley
-            | Block::CartAssembler
-            | Block::LinearChassis
-            | Block::SecondaryLinearChassis
-            | Block::RadialChassis
-            | Block::SequencedGearshift
-            | Block::RotationSpeedController
-            | Block::AndesiteFunnel
-            | Block::AndesiteBeltFunnel
-            | Block::BrassFunnel
-            | Block::BrassBeltFunnel
-            | Block::RedstoneLink
-            | Block::AnalogLever
-            | Block::Placard
-            | Block::PulseRepeater
-            | Block::PulseExtender
-            | Block::PulseTimer
-            | Block::Clipboard
-    )
-}
-
 /// Takes the names of fluids the game doesn't have out of `tag`, however deep.
 fn drop_unknown_fluids(tag: &mut Tag, known: &impl Fn(&str) -> bool) {
     match tag {
@@ -718,7 +754,7 @@ pub(super) fn keep_printed(
     data: &mut Compound,
     fluid: impl Fn(&str) -> bool,
 ) {
-    if tagged && !alias && !tagged_by_create(block) {
+    if tagged && !alias && !block.has_safe_nbt() {
         data.retain(|key, _| !kinetics::network_key(&key.to_string_lossy()));
         entity_data::strip_copy(block, data);
         if block == Block::Track {
@@ -1532,6 +1568,53 @@ mod tests {
         child.style.click = Some(TextClick::ChangePage(1));
         assert!(has_click(&Text::literal("header").append(child)));
         assert!(!has_click(&Text::literal("click_event")));
+    }
+
+    /// #1377: a structure file of Create for Java, placed by the game.
+    #[test]
+    fn a_java_block_entity_s_data_comes_under_the_ports_keys() {
+        let double = |v: f64| Tag::Double(v.to_bits());
+        let vector = |v: [f64; 3]| Tag::compound([("V", Tag::List(v.map(double).into()))]);
+        let pair = |v: [[f64; 3]; 2]| Tag::List(v.map(vector).into());
+        let place = |p: [i32; 3]| Tag::compound([("Pos", Tag::IntArray(p.into()))]);
+        let curve = Tag::compound([
+            (
+                "Positions",
+                Tag::List(vec![place([0; 3]), place([8, 0, 8])]),
+            ),
+            ("Starts", pair([[1.0, 0.0, 0.5], [8.5, 0.0, 8.0]])),
+            ("Axes", pair([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])),
+            ("Normals", pair([[0.0, 1.0, 0.0]; 2])),
+            ("Primary", Tag::Byte(1)),
+        ]);
+        let track = Compound::from([("Connections".into(), Tag::List(vec![curve]))]);
+        let own = from_java(Block::Track, &track).unwrap();
+        let Some(Tag::List(list)) = own.get(&"Connections".into()) else {
+            panic!("{own:?}")
+        };
+        let Tag::Compound(curve) = &list[0] else {
+            panic!("{list:?}")
+        };
+        let ends = curve.get(&"ends".into());
+        assert_eq!(ends, Some(&Tag::IntArray(vec![0, 0, 0, 8, 0, 8])));
+        assert_eq!(from_java(Block::Track, &own), None, "the port's own stays");
+
+        let state = [("axis", Tag::String("x".into()))];
+        let material = |props: Vec<(&str, Tag)>| {
+            let name = ("Name", Tag::String("minecraft:oak_log".into()));
+            let props = ("Properties", Tag::compound(props));
+            Compound::from([("Material".into(), Tag::compound([name, props]))])
+        };
+        for (props, text) in [
+            (state.to_vec(), "minecraft:oak_log[axis=x]"),
+            (Vec::new(), "minecraft:oak_log"),
+        ] {
+            let own = from_java(Block::CopycatPanel, &material(props)).unwrap();
+            let told = own.get(&COPYCAT_MATERIAL.into());
+            assert_eq!(told, Some(&Tag::String(text.into())));
+        }
+        assert_eq!(from_java(Block::Depot, &track), None);
+        assert_eq!(from_java(Block::Track, &Compound::new()), None);
     }
 
     #[test]

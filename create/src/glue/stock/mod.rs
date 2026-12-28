@@ -2000,8 +2000,8 @@ fn use_linked(
 
 /// The same clicks on the client, from what Create's client answers: `FactoryPanelBlock`,
 /// `StockTickerBlock` and `RedstoneRequesterBlock` take them (`SUCCESS`), a link has no use of
-/// its own. A linking item goes on to its own use unless sneaking (`with_item`: the click had
-/// an item to be used; an empty hand's second turn has none).
+/// its own, nor its template's. A linking item goes on to its own use unless sneaking (`with_item`:
+/// the click had an item to be used; an empty hand's second turn has none).
 fn predict_stock(
     host: &mut dyn crate::platform::ClientHost,
     state: crate::platform::BlockState,
@@ -2030,22 +2030,27 @@ fn predict_stock(
     match block {
         Block::RedstoneRequester => (!sneaking).then_some(InteractionResult::Success),
         Block::StockTicker => Some(InteractionResult::Success),
+        Block::StockLink if !with_item => Some(InteractionResult::Pass),
         _ => None,
     }
 }
 
 /// A click on a link, gauge, requester or ticker, after a linking item's: a requester opens its
 /// screen (`RedstoneRequesterBlockEntity.use`); a ticker opens its category editor when it has a
-/// keeper, else says it has none (`StockTickerBlock.useItemOn`); links and gauges take the click.
+/// keeper, else says it has none (`StockTickerBlock.useItemOn`); a gauge takes the click. A link
+/// leaves it to the item in hand.
 fn own_use(
     host: &mut dyn ServerHost,
     state: crate::platform::BlockState,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let b = block_of(states::id(state)?)?;
+    if b == Block::StockLink {
+        return Some(InteractionResult::Pass);
+    }
     let player = crate::glue::clicker(&*host, click)?;
     let fake = crate::glue::is_fake(&*host, player);
-    // `RedstoneRequesterBlockEntity.use` passes a fake player's click, and a link has no use.
+    // `RedstoneRequesterBlockEntity.use` passes a fake player's click.
     if fake && b != Block::StockTicker {
         return None;
     }
@@ -2110,7 +2115,7 @@ fn own_use(
         }
         return Some(InteractionResult::Success);
     }
-    matches!(b, Block::StockLink | Block::FactoryGauge).then_some(InteractionResult::Success)
+    (b == Block::FactoryGauge).then_some(InteractionResult::Success)
 }
 
 /// The items placing links, tickers, gauges and requesters (`LogisticallyLinkedBlockItem`):
@@ -3887,6 +3892,35 @@ mod deployer_tests {
                     assert_eq!(use_on(s, &untuned, 1), Some(InteractionResult::Fail));
                     assert_eq!(use_on(s, &tuned_stack, 1), None);
                 }
+            },
+        );
+    }
+
+    /// `PackagerLinkBlock` has no use: the wrench in hand turns it, a block in hand is placed.
+    #[test]
+    fn a_link_leaves_the_click_to_the_item() {
+        use crate::glue::deployer_clicks::{FAKE, PLAYER, middle, place, run, wrench_on};
+        const EAST: &str =
+            "create:stock_link[face=floor,facing=east,powered=false,waterlogged=false]";
+        run(
+            "glue::stock::deployer_tests::a_link_leaves_the_click_to_the_item",
+            &[(LINK, 0), (EAST, 1)],
+            &["minecraft:hopper"],
+            |s| {
+                use create_engine::kinetics::Dir;
+                place(s, POS, LINK);
+                for uuid in [PLAYER, FAKE] {
+                    for item in ["create:wrench", "minecraft:hopper"] {
+                        let held = s.stack(item, 1);
+                        let r = s.click(uuid, Some(&held), middle(Dir::Up), USES);
+                        assert_eq!(r, InteractionResult::Pass, "{item}");
+                    }
+                    let r = s.click(uuid, None, middle(Dir::Up), USES);
+                    assert_eq!(r, InteractionResult::Pass);
+                }
+                let turned = wrench_on(s, PLAYER, Dir::Up);
+                assert_eq!(turned, Some(InteractionResult::Success));
+                assert_eq!(s.blocks[&POS], s.state(EAST));
             },
         );
     }

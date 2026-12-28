@@ -40,6 +40,16 @@ impl SpeedLevel {
         }
     }
 
+    /// `SpeedLevel.getSpeedValue`: the slowest speed of this level.
+    pub fn speed_value(self, rules: &Server) -> f32 {
+        match self {
+            SpeedLevel::None => 0.0,
+            SpeedLevel::Slow => 1.0,
+            SpeedLevel::Medium => rules.medium_speed,
+            SpeedLevel::Fast => rules.fast_speed,
+        }
+    }
+
     /// `SpeedLevel.getColor`.
     pub fn color(self) -> u32 {
         match self {
@@ -149,7 +159,7 @@ pub fn minimum_speed(block: crate::Block, rules: &Server) -> Option<f32> {
         block,
         crate::Block::MechanicalMixer | crate::Block::DisplayBoard
     )
-    .then_some(rules.medium_speed)
+    .then(|| SpeedLevel::Medium.speed_value(rules))
 }
 
 /// `SpeedGaugeBlockEntity.getDialTarget`: 0 to .45 below medium speed, to .75 below fast, to
@@ -726,6 +736,23 @@ mod tests {
             SpeedLevel::of(1.0, &crate::config::Server::default()),
             SpeedLevel::Slow
         );
+    }
+
+    #[test]
+    fn a_levels_speed_is_the_slowest_of_that_level() {
+        let rules = crate::config::Server {
+            medium_speed: 20.0,
+            fast_speed: 50.0,
+            ..Default::default()
+        };
+        use SpeedLevel::*;
+        for (level, speed) in [(None, 0.0), (Slow, 1.0), (Medium, 20.0), (Fast, 50.0)] {
+            assert_eq!(level.speed_value(&rules), speed);
+            assert_eq!(SpeedLevel::of(-speed, &rules), level);
+        }
+        let mixer = minimum_speed(crate::Block::MechanicalMixer, &rules);
+        assert_eq!(mixer, Some(20.0));
+        assert_eq!(minimum_speed(crate::Block::Shaft, &rules), Option::None);
     }
 
     #[test]
