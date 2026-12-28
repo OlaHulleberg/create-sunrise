@@ -395,7 +395,11 @@ impl Seen {
         self.ran = self.ran.max(now);
         (self.clock, self.server) = ((now, 0), now as f64);
         (self.last, self.from) = (self.e.y, self.e.y);
-        let same = |l: &&Seen| (l.e.anchor, l.e.initial) == (self.e.anchor, self.e.initial);
+        // Its blocks come with where it last set off from, and only then the rest: nobody has seen it
+        // there, nor stands on it.
+        let known = |l: &Seen| l.set != 0 || l.since > SETS;
+        let same =
+            |l: &&Seen| (l.e.anchor, l.e.initial) == (self.e.anchor, self.e.initial) && known(l);
         if let Some(l) = last.filter(same) {
             self.off = l.y() - self.e.y;
             (self.last, self.from) = (l.last, l.from);
@@ -976,6 +980,19 @@ mod tests {
                 "{into} {runs}: {ahead} {behind}"
             );
             assert!(farthest < 2.5, "{into} {runs}: {farthest}");
+        }
+    }
+
+    #[test]
+    fn an_elevator_just_come_into_view_is_at_once_where_it_is() {
+        for (seen_for, eases) in [(1, false), (100, true)] {
+            let mut old = Seen::told(high_up(), 0);
+            old.comes_upon(1000, (305, 0.0, Some(4)), None);
+            (0..seen_for).for_each(|t| old.tick(1001 + t, 305, 0.0, Some(4)));
+            let mut new = Seen::told(high_up(), 900);
+            new.comes_upon(1000 + seen_for, (305, 256.0, Some(4)), Some(&old));
+            assert_eq!(new.y() == old.y(), eases, "{seen_for}");
+            assert_eq!(new.y() == new.e.y, !eases, "{seen_for}");
         }
     }
 
