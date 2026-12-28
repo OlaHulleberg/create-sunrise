@@ -945,7 +945,8 @@ impl Railway {
     /// `Navigation.findNearestApproachable`: the nearest station ahead of train `i` (from its
     /// front, or its back when not `forward`) further than three quarters of its braking
     /// distance and within 32 blocks or one and a half braking distances, no other train
-    /// standing at it; never past a signal from a side without blocks (`canNavigateVia`).
+    /// standing at it; never past a signal from a side without blocks (`canNavigateVia`), nor over
+    /// track it takes no way over ([`Train::routes`]).
     pub fn nearest_approachable(&self, i: usize, forward: bool) -> Option<usize> {
         let t = &self.trains[i];
         let g = &self.net.graph;
@@ -957,6 +958,10 @@ impl Railway {
             self.present_train(self.net.stations[s].0)
                 .is_some_and(|o| o.id != t.id)
         };
+        let routes = t.train.routes();
+        if routes.is_empty() {
+            return None;
+        }
         let initial = start.edge;
         let to_end = g.length(initial) - start.position;
         for &(pos, mark) in &self.net.marks[initial] {
@@ -1006,6 +1011,9 @@ impl Railway {
                 }
             }
             'next: for n in g.onward_iter(e) {
+                if !routes.contains(&g.edges[n].track) {
+                    continue;
+                }
                 let mut has_destination = false;
                 for &(_, mark) in &self.net.marks[n] {
                     match mark {

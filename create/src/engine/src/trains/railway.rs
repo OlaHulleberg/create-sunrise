@@ -135,6 +135,14 @@ impl Railway {
         }
     }
 
+    /// What the track already known at `pos` is laid from, when that is another mod's `material`.
+    pub fn found_material(&mut self, pos: Place, material: &Arc<str>) {
+        if self.tracks.contains_key(&pos) && self.laid.blocks.get(&pos) != Some(material) {
+            self.laid.blocks.insert(pos, material.clone());
+            self.dirty = true;
+        }
+    }
+
     /// The other mods' material of each track block that isn't Create's own, in this game or not.
     pub fn track_materials(&self) -> &HashMap<Place, Arc<str>> {
         &self.laid.blocks
