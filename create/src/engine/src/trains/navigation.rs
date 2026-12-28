@@ -874,10 +874,7 @@ impl Railway {
             };
             if !self.navigate(i, &targets) {
                 self.tell_unanswered(i, &order);
-                let t = &mut self.trains[i];
-                t.train.nav = None;
-                t.train.reserved.clear();
-                t.runtime.interrupted();
+                self.trains[i].cancel_navigation();
             }
         }
     }
