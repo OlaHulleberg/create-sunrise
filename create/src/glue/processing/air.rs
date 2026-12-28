@@ -397,9 +397,9 @@ fn extras(
     });
     let asked = asked.unwrap_or_default().into_iter();
     asked
-        .map(|(options, share)| {
-            let v = motion.map(|v| v * f64::from(share));
-            (Extra::Custom(Box::new(options)), v)
+        .map(|extra| {
+            let v = motion.map(|v| v * f64::from(extra.speed));
+            (Extra::Custom(Box::new(extra.options)), v)
         })
         .filter(|(_, v)| v.iter().all(|v| v.is_finite()))
         .collect()
@@ -523,7 +523,7 @@ impl CustomParticle for AirFlowParticle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::fan::{Catalyst, FanItem, FanProcessingType, register_fan_type};
+    use crate::api::fan::{Catalyst, ExtraParticle, FanItem, FanProcessingType, register_fan_type};
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::platform::{
         BlockState, ItemStack, LightLayer, ParticleFacing, ParticleLevelView, ParticleView,
@@ -716,15 +716,14 @@ mod tests {
             fn process(&self, _: &FanItem<'_>) -> Option<Vec<ItemStack>> {
                 None
             }
-            fn extra_particles(
-                &self,
-                random: &mut dyn FnMut() -> f32,
-            ) -> Vec<(ParticleOptions, f32)> {
+            fn extra_particles(&self, random: &mut dyn FnMut() -> f32) -> Vec<ExtraParticle> {
                 assert!(!self.0, "boom");
                 let (a, b) = (random(), random());
                 assert!(a != b && [a, b].iter().all(|v| (0.0..1.0).contains(v)));
                 let snow = ParticleOptions::simple(*SNOW.get().unwrap());
-                vec![(snow.clone(), 0.5), (snow, f32::NAN)]
+                [0.5, f32::NAN]
+                    .map(|speed| ExtraParticle::new(snow.clone(), speed))
+                    .into()
             }
         }
         isolated_assembly(
