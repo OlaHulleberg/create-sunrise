@@ -502,13 +502,12 @@ API, and remove it once the API has it and the port uses it.
   the game, and a server's config is read as each world opens. Create's `vaultCapacity` (20 stacks a vault block, 1 to
   2048) makes each `ItemVaultBlockEntity`'s `ItemStackHandler` that long. The port's vaults hold 20 and the setting isn't
   offered. A slot count the block entity can set, or a server may set as a world opens, would do. sunrise-org/sunrise#8656.
-
 - **Taking part of a slot that holds more than its stack's size**: `set_item_slot` refuses a stack over its
   `max_stack_size` (`CountExceeded`), also one smaller than what the slot already holds. A slot with 64 of a stack that
   goes to 16 (an older save, a data pack that lowered the size) can't go down to 48, so a chute, a funnel or a hopper
   takes nothing out of it and it stays full until its block is broken, which drops all of it. `ItemStackHandler
-  .extractItem` takes a stack's size at a time. A write that lowers the count of the stack in the slot would do. Not
-  asked for yet.
+  .extractItem` takes a stack's size at a time. A write that lowers the count of the stack in the slot would do.
+  sunrise-org/sunrise#8838.
 - **`BlockPart::update_shape` inside a mod's own write**: the host asks the neighbours of a block that a player, a command
   or the game writes inside that `setBlock`, but those of a block the mod writes only after the mod's pass, with the
   `block_changed` notices; what the mod does next in that pass, and the block entities' walk, see the neighbours' old
