@@ -689,6 +689,8 @@ struct Stood {
     touching: Touching,
     /// How far above it the player stood on it (`safetyLock`).
     height: Option<f64>,
+    /// How far it went up by itself in that tick.
+    rose: f64,
 }
 
 impl Stood {
@@ -1505,6 +1507,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     // Sent back along their way since they were put on it, they go on along it.
     let rides = BACK.get().is_none_or(|b| b.puts.begun() && hopped);
     let onward = ONWARD.take().filter(|_| rides);
+    // The last hop is to where they were: from there they moved as in any tick.
+    let elsewhere = onward.is_some();
     let feet = onward.map_or(told, |(at, _)| at);
     if let Some((at, velocity)) = onward {
         let _ = me.set_pos(&mut *host, at);
@@ -1550,10 +1554,14 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let (carrier, source) = near[i];
         let drawn = stood.get(&carrier.id()).filter(|l| l.drawn).and_then(|l| {
             let (p, drawn) = place(host, (&shape_key, &turn_key), near[i], now, Some(l))?;
-            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((p, (l.at, l.rotation)))
+            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((
+                p,
+                (l.at, l.rotation),
+                l.rose,
+            ))
         });
         let free = !spectating && rides && own.is_alive(&*host) == Some(true);
-        if let Some((p, (at, turn))) = drawn.filter(|_| free)
+        if let Some((p, (at, turn), rose)) = drawn.filter(|_| free)
             && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
         {
             let on = contact::Stood {
@@ -1579,13 +1587,13 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 crate::glue::collision_boxes(level, &*host, bounds)
                     .is_some_and(|all| !all.iter().any(|b| collider::overlaps(b, &bounds)))
             };
-            let went = contact::take_along(&s, &mut b, &on, hopped, &mut sweep, &free);
+            let went = contact::take_along(&s, &mut b, &on, rose, elsewhere, &mut sweep, &free);
             if went.is_some() {
                 let _ = own.set_pos(&mut *host, b.position);
                 taker = Some((carrier.id(), source));
             }
         }
-        let step = source.pose(now, 1.0).zip(source.pose(now, 0.0));
+        let step = source.pose(now, 1.0).zip(source.stood(now));
         let step = step.map(|(at, from)| [0, 1, 2].map(|i| at.centre[i] - from.centre[i]));
         if taker.is_some() {
             near[..=i].rotate_right(1);
@@ -1774,6 +1782,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 shape,
                 touching,
                 height,
+                rose: at[1] - before.0[1],
             },
         );
     }
@@ -1839,11 +1848,10 @@ fn place(
     let holder = Holder::Entity(carrier.id());
     let shape = shape.get_existing(&mut *host, holder, |v| v.cloned().flatten());
     let shape = shape.ok().flatten()?;
-    let pose = |partial| {
-        let pose = source.pose(now, partial)?;
-        Some((pose.centre, super::colliders::unit(pose.rotation())))
+    let stands = |pose: create_engine::collider::Pose| {
+        (pose.centre, super::colliders::unit(pose.rotation()))
     };
-    let drawn = pose(1.0);
+    let drawn = source.pose(now, 1.0).map(stands);
     let (at, rotation) = match drawn {
         Some(pose) => pose,
         None if super::stand_in::is_before_camera(carrier.id()) => return None,
@@ -1856,7 +1864,11 @@ fn place(
     // What the structure moves by in this tick alone: the client's clock skips or repeats a tick to
     // keep to the server's, and the structure is drawn by it.
     let left = || last.map(|l| (l.at, l.rotation));
-    let before = pose(0.0).or_else(left).unwrap_or((at, rotation));
+    let before = source
+        .stood(now)
+        .map(stands)
+        .or_else(left)
+        .unwrap_or((at, rotation));
     let p = Placing {
         carrier,
         shape,
@@ -2311,6 +2323,31 @@ mod tests {
                     }
                 }
                 assert!(BACK.get().is_none());
+            },
+        );
+    }
+
+    /// Their last hop is to where they were, so they rise in that tick as in any.
+    #[test]
+    fn who_is_back_on_what_goes_up_stays_on_it_through_a_freeze() {
+        use crate::glue::trains::client_tests::goes_on;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::who_is_back_on_what_goes_up_stays_on_it_through_a_freeze",
+            || {
+                let (mut s, ids) = aboard([0.0, 0.0], [0.0, 0.49, 0.0]);
+                client_pass(&mut s);
+                for tick in 0..12 {
+                    let frozen = tick == 8;
+                    (0..if frozen { 30 } else { 1 }).for_each(|_| goes_on(TRAIN));
+                    s.standing[0].1[1] += s.velocity[1];
+                    s.velocity[1] = (s.velocity[1] - 0.08) * 0.98;
+                    HOPPED.set(frozen);
+                    client_pass(&mut s);
+                    let off = length(s.standing[0].1, on_the_front(0.0));
+                    assert!(off < 0.1, "{tick}: {off}");
+                    assert_eq!(HELD.get(), Some(ids[0]), "{tick}");
+                }
             },
         );
     }

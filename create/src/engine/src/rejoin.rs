@@ -111,12 +111,23 @@ const LANDED: u32 = 5;
 /// a tick or two.
 const OFF: u32 = 5;
 
+/// How long a client that was silent may take to come back to its structure: it went on without them.
+const COMES_BACK: u32 = 40;
+
+/// How long a client may be silent and its player still ride the structure it last said they do. It
+/// goes on without them, farther than the server looks for them.
+const FROZEN: u32 = 200;
+
 /// How long the server has had a player stand on a structure, as their client says too. On a lift
 /// going down fast few of their moves are on the ground, and the server would count its whole way
 /// down as one fall. Create zeroes `fallDistance` with each `ClientMotionPacket`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rest {
     ticks: u32,
+    /// How many ticks their client was silent, less those it moved in since.
+    silent: u32,
+    /// How many ticks it was silent since it last was back.
+    frozen: u32,
     feet: Option<V>,
 }
 
@@ -124,11 +135,25 @@ impl Rest {
     /// A tick on, in which they stood on one or not, their feet there, on the ground or not. None
     /// if the server has them on one and their client says nothing: feet that didn't move are then
     /// of a client not heard from, as one of the two sides stutters, and stand if they did last.
-    /// Who falls moves.
-    pub fn tick(&mut self, stands: Option<bool>, feet: Option<(V, bool)>) {
+    /// Who falls moves. As long as the last their client said is that it `rides` one, a silence longer
+    /// than the server knows where that stood doesn't end their stand, nor does the way after it.
+    pub fn tick(&mut self, stands: Option<bool>, rides: bool, feet: Option<(V, bool)>) {
         let at = feet.map(|f| f.0);
         let still = at.is_some() && self.feet == at;
         self.feet = at;
+        self.silent = match (rides, still) {
+            (false, _) => 0,
+            (true, true) => (self.silent + 1).min(COMES_BACK),
+            (true, false) => self.silent.saturating_sub(1),
+        };
+        self.frozen = match (still, self.silent) {
+            (_, 0) => 0,
+            (true, _) => self.frozen + 1,
+            (false, _) => self.frozen,
+        };
+        if stands == Some(false) && self.silent > 0 {
+            return;
+        }
         let stands = match stands {
             None if still && feet.is_some_and(|f| !f.1) => return,
             None => still,
@@ -139,6 +164,21 @@ impl Rest {
         } else {
             self.ticks.saturating_sub(1)
         };
+    }
+
+    /// The server found them on their structure, at `feet`: if they moved, they came back to it, and
+    /// the next silence is one of its own.
+    pub fn found(&mut self, feet: V) {
+        if self.feet.is_some_and(|was| was != feet) {
+            self.frozen = 0;
+        }
+    }
+
+    /// Whether a client that has its player at `feet` and last said they ride a structure (`rides`)
+    /// is not heard from, or is on its way back since: they still ride it.
+    pub fn frozen(self, rides: bool, feet: Option<V>) -> bool {
+        let silent = self.silent > 0 || self.feet == feet;
+        rides && feet.is_some() && silent && self.frozen < FROZEN
     }
 
     /// Whether nothing is left of it.
@@ -665,7 +705,7 @@ mod tests {
         let mut run = |stands: bool, ticks: u32| {
             let mut had = Vec::new();
             for _ in 0..ticks {
-                rest.tick(Some(stands), None);
+                rest.tick(Some(stands), false, None);
                 had.push(rest.no_fall());
             }
             had
@@ -685,7 +725,7 @@ mod tests {
         let ticks = |rest: &mut Rest, said, ground, still| {
             for i in 0..14 {
                 let feet = at(if still { 0 } else { i });
-                rest.tick(said, Some((feet, ground)));
+                rest.tick(said, false, Some((feet, ground)));
             }
             rest.no_fall()
         };
@@ -703,9 +743,85 @@ mod tests {
         assert!(!ticks(&mut stood(), None, false, false), "they fell off");
         let mut gone = stood();
         for _ in 0..14 {
-            gone.tick(Some(false), Some((at(0), true)));
+            gone.tick(Some(false), false, Some((at(0), true)));
         }
         assert!(!gone.no_fall());
+    }
+
+    #[test]
+    fn a_rider_is_frozen_until_their_client_is_heard_again() {
+        let (feet, mut rest) = ([1.0, 80.0, 2.0], Rest::default());
+        assert!(!rest.frozen(true, Some(feet)), "nothing is known of them");
+        rest.tick(Some(true), true, Some((feet, true)));
+        assert!(!rest.frozen(false, Some(feet)), "it said they ride none");
+        assert!(!rest.frozen(true, Some([1.0, 79.5, 2.0])) && !rest.frozen(true, None));
+        for tick in 0..FROZEN {
+            assert!(rest.frozen(true, Some(feet)), "{tick}");
+            rest.tick(Some(true), true, Some((feet, true)));
+        }
+        assert!(!rest.frozen(true, Some(feet)), "not for ever");
+        // The first of its moves come, and it is on its way back.
+        let mut rest = Rest::default();
+        (0..60).for_each(|_| rest.tick(Some(true), true, Some((feet, true))));
+        for down in 1..COMES_BACK {
+            let at = |down: u32| [1.0, 80.0 - f64::from(down), 2.0];
+            rest.tick(Some(true), true, Some((at(down), true)));
+            assert!(rest.frozen(true, Some(at(down + 1))), "{down}");
+        }
+        rest.tick(Some(true), true, Some(([1.0, 40.0, 2.0], true)));
+        assert!(!rest.frozen(true, Some([1.0, 39.0, 2.0])), "it is back");
+    }
+
+    #[test]
+    fn who_came_back_from_one_silence_rides_through_the_next() {
+        let mut rest = Rest::default();
+        for freeze in 0..5 {
+            let y = 200.0 - 50.0 * f64::from(freeze);
+            for tick in 0..100 {
+                let feet = [1.0, y, 2.0];
+                if tick == 0 {
+                    rest.found(feet);
+                }
+                rest.tick(Some(true), true, Some((feet, true)));
+                assert!(rest.frozen(true, Some(feet)), "{freeze}: {tick}");
+            }
+            for down in 1..10 {
+                let feet = [1.0, y - f64::from(down), 2.0];
+                rest.found(feet);
+                rest.tick(Some(true), true, Some((feet, true)));
+            }
+        }
+        // Found where they were all the while, they are not back.
+        let feet = rest.feet.unwrap();
+        for _ in 0..FROZEN {
+            rest.found(feet);
+            rest.tick(Some(true), true, Some((feet, true)));
+        }
+        assert!(!rest.frozen(true, Some(feet)));
+    }
+
+    #[test]
+    fn a_long_silence_and_the_way_back_after_it_are_no_fall() {
+        let at = |i: u32| Some(([0.5, 200.0 - 4.0 * f64::from(i), 0.5], false));
+        let silent = |rides: bool| {
+            let mut rest = Rest::default();
+            (0..20).for_each(|i| rest.tick(Some(true), rides, at(i)));
+            // The server knows where the structure stood for a while only.
+            (0..60).for_each(|_| rest.tick(Some(true), rides, at(20)));
+            (0..30).for_each(|_| rest.tick(Some(false), rides, at(20)));
+            rest
+        };
+        let mut rest = silent(true);
+        for i in 21..50 {
+            rest.tick(Some(false), true, at(i));
+            assert!(rest.no_fall(), "{i}");
+        }
+        let mut never = rest;
+        (50..80).for_each(|i| never.tick(Some(false), true, at(i)));
+        assert!(!never.no_fall(), "it never gets there");
+        (0..10).for_each(|i| rest.tick(Some(false), false, at(50 + i)));
+        assert!(!rest.no_fall(), "it says they are off it");
+        assert!(!silent(false).no_fall(), "it said nothing");
     }
 
     #[test]

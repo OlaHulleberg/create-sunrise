@@ -363,7 +363,16 @@ pub fn stands_on(lv: &ServerLevel<'_>, player: PlayerRef, carrier: u32) -> Optio
         && e.is_passenger(host) != Some(true)
         && player.is_spectator(host) != Some(true);
     let at = e.position(host).filter(|_| on)?;
-    stands(uuid, lv.dim, at).map(|p| p.at)
+    let last = || {
+        let frozen =
+            RESTS.with_borrow(|r| r.get(&uuid).is_some_and(|r| r.1.frozen(true, Some(at))));
+        let (place, _, dim) = ON
+            .with_borrow(|o| o.get(&uuid).copied())
+            .filter(|_| frozen)?;
+        let (_, owner) = colliders::owner_of(carrier).filter(|(d, _)| *d == dim)?;
+        (On::of(dim, owner) == Some(place.on)).then_some(place)
+    };
+    stands(uuid, lv.dim, at).or_else(last).map(|p| p.at)
 }
 
 /// The server's own look at whether a player at `feet` in level `lv` stood on one of the
@@ -489,6 +498,15 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             .filter(|_| e.is_passenger(&*lv.host) != Some(true))
             .and_then(|feet| touches(lv.dim, placed, feet, said));
         let sees = seen.is_some();
+        if let Some(feet) = feet.filter(|_| seen.is_some_and(|s| Some(s.carrier) == said)) {
+            RESTS.with_borrow_mut(|r| {
+                if let Some((_, rest)) = r.get_mut(&uuid) {
+                    rest.found(feet);
+                }
+            });
+        }
+        let rides = said.is_some_and(|c| placed.iter().any(|p| p.carrier.id() == c));
+        let frozen = RESTS.with_borrow(|r| r.get(&uuid).is_some_and(|r| r.1.frozen(rides, feet)));
         TOUCHED.with_borrow_mut(|t| match seen {
             Some(seen) => {
                 t.insert(uuid, seen);
@@ -496,7 +514,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             None => {
                 if let Some(last) = t.get_mut(&uuid) {
                     last.ago += 1;
-                    if last.ago > rejoin::LATE {
+                    if last.ago > rejoin::LATE && !frozen {
                         t.remove(&uuid);
                     }
                 }
@@ -511,7 +529,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         let no_fall = RESTS.with_borrow_mut(|r| {
             let mut rest = r.remove(&uuid).unwrap_or_default().1;
             let feet = feet.map(|at| (at, e.on_ground(&*lv.host) == Some(true)));
-            rest.tick(stands, feet);
+            rest.tick(stands, rides, feet);
             if sees || !rest.over() {
                 r.insert(uuid, (e.id(), rest));
             }
@@ -531,7 +549,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             } else if let Some((place, ago, _)) = on.get_mut(&uuid) {
                 *ago += 1;
                 match feet {
-                    Some(at) if rejoin::still_on(*ago, in_air()) => place.left = at,
+                    Some(at) if frozen || rejoin::still_on(*ago, in_air()) => place.left = at,
                     _ => {
                         on.remove(&uuid);
                     }
@@ -1478,7 +1496,9 @@ mod tests {
                     r.says([0.5, 1.0, 0.5]);
                     r.s.standing[0].1 = [on[0], on[1] - 1.0, on[2] + 1.0];
                     assert!((0..4).all(|_| falls(r)), "beside it: a landing");
-                    let ahead = (0..100).take_while(|_| !falls(r)).count();
+                    // Who doesn't move doesn't fall, either.
+                    (0..100).for_each(|_| r.tick());
+                    let ahead = (0..100).take_while(|_| !jumps(r)).count();
                     assert!((20..50).contains(&ahead), "their word alone: {ahead}");
                 });
             },
@@ -1923,6 +1943,47 @@ mod tests {
                         assert_eq!(r.at()[1], feet, "on top of what is there, or on it");
                     });
                 }
+            },
+        );
+    }
+
+    #[test]
+    fn whose_game_is_frozen_goes_onto_the_blocks_of_what_they_rode() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::whose_game_is_frozen_goes_onto_the_blocks_of_what_they_rode",
+            || {
+                riding(|r| {
+                    let feet = r.at();
+                    let down = |by: f64| [feet[0] - 0.5, feet[1] - 1.0 - by, feet[2] - 0.5];
+                    for (rides, ticks) in [(true, 90), (false, 90), (true, 260)] {
+                        forget(1);
+                        r.s.standing[0].1 = feet;
+                        r.stands(down(0.0));
+                        r.says([0.5, 1.0, 0.5]);
+                        r.tick();
+                        r.tick();
+                        if !rides {
+                            r.tells(&[]);
+                        }
+                        for tick in 1..=ticks {
+                            r.stands(down(f64::from(tick) / 2.0));
+                            r.tick();
+                        }
+                        // The last move from before it comes in just now.
+                        r.s.standing[0].1[1] -= 0.5;
+                        let last = r.at();
+                        r.tick();
+                        let by = f64::from(ticks) / 2.0;
+                        let owner = Owner::Carriage(r.train, 0);
+                        let placed = Pose::translated(down(by));
+                        colliders::lift_riders(&mut r.s.level(), owner, placed);
+                        let lands = rides && ticks < 200;
+                        let to = [feet[0], feet[1] - by + 1.0 / 16.0, feet[2]];
+                        let to = if lands { to } else { last };
+                        assert_eq!(r.at(), to, "{rides}, {ticks}");
+                        SPARED.with_borrow_mut(HashMap::clear);
+                    }
+                });
             },
         );
     }

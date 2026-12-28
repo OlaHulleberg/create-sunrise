@@ -317,6 +317,118 @@ impl Elevator {
     }
 }
 
+/// How far an elevator's client may be off the clock: a message comes a tick sooner or later.
+const NEAR: i64 = 1;
+
+/// How long an elevator's client may be ahead of its clock. The clock runs on while the server
+/// stands still, and the server then runs most of the ticks it missed at once.
+const AHEAD: u32 = 20;
+
+/// The most of what it is off by that a client's elevator makes up for in a tick. The server takes
+/// a rider's move that far as one.
+const MAKES_UP: f64 = 4.0;
+
+/// An elevator as a client has it, which runs its ticks on from where the server told of it. The
+/// game drops the ticks a client missed in a freeze and sets its clock on instead, so the elevator
+/// goes by that clock. As a client in Create closes in on a linear actuator (`clientOffsetDiff`),
+/// what it is off by shrinks by half a tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub e: Elevator,
+    /// As the server told of it, and when.
+    told: Box<(Elevator, i64)>,
+    /// The clock's tick it has run up to.
+    ran: i64,
+    /// For how many ticks it has been ahead of its clock.
+    ahead: u32,
+    /// How far from where it is it is drawn.
+    off: f64,
+    /// Where it was drawn a tick ago, and where its own motion in the last tick began.
+    last: f64,
+    from: f64,
+}
+
+impl Seen {
+    /// An elevator the server told of as it was at `since`.
+    pub fn told(e: Elevator, since: i64) -> Seen {
+        let y = e.y;
+        Seen {
+            told: Box::new((e.clone(), since)),
+            e,
+            ran: since,
+            ahead: 0,
+            off: 0.0,
+            last: y,
+            from: y,
+        }
+    }
+
+    /// Runs it on to `now`, and has it drawn on from where `last`, the same one before the server
+    /// told of it anew, is drawn.
+    pub fn comes_upon(
+        &mut self,
+        now: i64,
+        (pulley_y, rpm, target): (i32, f32, Option<i32>),
+        last: Option<&Seen>,
+    ) {
+        self.e.run_on(now - self.ran, pulley_y, rpm, target);
+        self.ran = self.ran.max(now);
+        (self.last, self.from) = (self.e.y, self.e.y);
+        let same = |l: &&Seen| (l.e.anchor, l.e.initial) == (self.e.anchor, self.e.initial);
+        if let Some(l) = last.filter(same) {
+            self.off = l.y() - self.e.y;
+            (self.last, self.from) = (l.last, l.from);
+        }
+    }
+
+    /// A client tick, its clock at `now`.
+    pub fn tick(&mut self, now: i64, pulley_y: i32, rpm: f32, target: Option<i32>) {
+        self.last = self.y();
+        let behind = now - self.ran - 1;
+        self.ahead = if behind < -NEAR { self.ahead + 1 } else { 0 };
+        let y = self.e.y;
+        if self.ahead > AHEAD {
+            // Lost to the server for good.
+            (self.e, self.ran) = (*self.told).clone();
+            self.ahead = 0;
+        }
+        if behind > NEAR || self.e.y != y {
+            let ticks = (now - 1 - self.ran).max(0);
+            self.e.run_on(ticks, pulley_y, rpm, target);
+            self.off += y - self.e.y;
+            self.ran += ticks;
+        }
+        let mut own = 0.0;
+        if self.e.settled(target) {
+            self.ran = now;
+        } else {
+            own = self.e.tick(pulley_y, rpm, target).moved;
+            self.ran += 1;
+        }
+        self.off -= (self.off / 2.0).clamp(-MAKES_UP, MAKES_UP);
+        if self.off.abs() < 1.0 / 128.0 {
+            self.off = 0.0;
+        }
+        self.from = self.y() - own;
+    }
+
+    /// Where it is drawn as of the last tick.
+    pub fn y(&self) -> f64 {
+        self.e.y + self.off
+    }
+
+    /// Where it is drawn `partial` of the way there from the tick before.
+    pub fn between(&self, partial: f64) -> f64 {
+        self.last + (self.y() - self.last) * partial
+    }
+
+    /// Where its own motion in the last tick began: what it made up for besides takes who stands on
+    /// it along, but gives them no speed.
+    pub fn from(&self) -> f64 {
+        self.from
+    }
+}
+
 /// One floor of an elevator's column as its contraption controls list it
 /// (`ElevatorColumn.compileNamesList`): its contact's height and names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -602,6 +714,99 @@ mod tests {
             seen.run_on(ticks, 20, 64.0, Some(4));
             assert!((seen.y - on.y).abs() < 1.0e-6, "{ticks}");
         }
+    }
+
+    /// An elevator called to the floor at y 4 at the clock's tick 100, as the server and a client
+    /// that heard of it then have it.
+    fn called() -> (Elevator, Seen) {
+        let mut e = elevator();
+        e.arrived = false;
+        (e.clone(), Seen::told(e, 100))
+    }
+
+    #[test]
+    fn after_a_freeze_the_client_s_elevator_is_soon_where_the_server_s_is() {
+        let (mut server, mut seen) = called();
+        let mut ticks = 0;
+        // The client runs ten ticks, and with the next its clock goes on by thirty.
+        for now in (101..=110).chain(140..=152) {
+            while ticks < now - 100 {
+                server.tick(20, 64.0, Some(4));
+                ticks += 1;
+            }
+            let (was, own) = (seen.y(), seen.e.prev);
+            seen.tick(now, 20, 64.0, Some(4));
+            assert_eq!([0.0, 1.0].map(|p| seen.between(p)), [was, seen.y()]);
+            let step = seen.y() - was;
+            assert!(step.abs() < MAKES_UP + 0.3, "{now}: {step}");
+            // Whoever stands on it has the speed it goes at by itself.
+            assert!((seen.y() - seen.from()).abs() < 0.3, "{now} {own}");
+            if now <= 110 {
+                assert_eq!((seen.y(), seen.from()), (server.y, was), "{now}");
+            }
+        }
+        assert_eq!(seen.y(), server.y);
+        assert!(
+            (5.0..9.0).contains(&server.y),
+            "still under way: {}",
+            server.y
+        );
+    }
+
+    #[test]
+    fn a_clock_a_tick_off_leaves_the_client_s_elevator_alone() {
+        let (mut on, mut seen) = called();
+        for now in [101, 101, 103, 104, 106, 106, 107] {
+            on.tick(20, 64.0, Some(4));
+            seen.tick(now, 20, 64.0, Some(4));
+            assert_eq!((seen.y(), seen.off), (on.y, 0.0), "{now}");
+        }
+    }
+
+    #[test]
+    fn ticks_the_server_lost_bring_the_client_s_elevator_back() {
+        let (mut server, mut seen) = called();
+        (101..=110).for_each(|now| seen.tick(now, 20, 64.0, Some(4)));
+        // For a while its clock runs on, and is set back once the server goes on.
+        (111..=130).for_each(|now| seen.tick(now, 20, 64.0, Some(4)));
+        let up = seen.clone();
+        for now in 112..=125 {
+            seen.tick(now, 20, 64.0, Some(4));
+        }
+        assert_eq!(seen.off, 0.0, "the server may still make up for them");
+        assert!(seen.y() < up.y());
+        for now in 126..=145 {
+            seen.tick(now, 20, 64.0, Some(4));
+        }
+        server.run_on(45, 20, 64.0, Some(4));
+        assert_eq!(seen.y(), server.y);
+        // One that stands at its floor stays there.
+        let mut stands = Seen::told(elevator(), 100);
+        (0..50).for_each(|_| stands.tick(60, 20, 64.0, Some(14)));
+        assert_eq!((stands.y(), stands.off), (15.0, 0.0));
+    }
+
+    #[test]
+    fn an_elevator_told_of_anew_goes_on_from_where_it_is_drawn() {
+        let (mut there, mut last) = called();
+        there.run_on(1000, 20, 64.0, Some(4));
+        (101..=130).for_each(|now| last.tick(now, 20, 64.0, Some(4)));
+        // It arrived while the client was frozen.
+        let mut seen = Seen::told(there.clone(), 180);
+        seen.comes_upon(181, (20, 64.0, Some(4)), Some(&last));
+        assert_eq!(seen.y(), last.y());
+        let mut y = seen.y();
+        for now in 182..=195 {
+            seen.tick(now, 20, 64.0, Some(4));
+            assert!(seen.y() <= y && seen.from() == seen.y(), "{now}");
+            y = seen.y();
+        }
+        assert_eq!(y, there.y);
+        // Another one, put together elsewhere since, is where it is.
+        let mut other = Seen::told(there.clone(), 180);
+        other.e.anchor[1] += 1;
+        other.comes_upon(181, (20, 64.0, Some(4)), Some(&last));
+        assert_eq!(other.y(), there.y);
     }
 
     #[test]

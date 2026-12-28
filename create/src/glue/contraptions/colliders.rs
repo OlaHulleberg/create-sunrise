@@ -92,6 +92,14 @@ impl Source {
         }
     }
 
+    /// Where its own motion in the client's tick `now` began.
+    pub fn stood(self, now: i64) -> Option<Pose> {
+        match self {
+            Source::Anchor(p, hand) => super::draw::stood(p, hand, now),
+            Source::Carrier | Source::Carriage(..) => self.pose(now, 0.0),
+        }
+    }
+
     /// Whether it is another carriage of the train `other` is one of.
     pub fn is_fellow(self, other: Source) -> bool {
         let train = |s| match s {
