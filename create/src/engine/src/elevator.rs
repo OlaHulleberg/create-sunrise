@@ -320,6 +320,13 @@ impl Elevator {
 /// How far an elevator's client may be off the clock: a message comes a tick sooner or later.
 const NEAR: i64 = 1;
 
+/// The server sets its clients' clock every so many of its ticks.
+const SETS: i64 = 20;
+
+/// How far that sets it back at once on a server that can't keep up: less may be messages that come
+/// late.
+const SLOW: i64 = 5;
+
 /// How long an elevator's client may be ahead of its clock. The clock runs on while the server
 /// stands still, and the server then runs most of the ticks it missed at once.
 const AHEAD: u32 = 20;
@@ -341,11 +348,14 @@ pub struct Seen {
     ahead: u32,
     /// Its clock a tick ago, and for how many ticks that has stood still.
     clock: (i64, i64),
-    /// The server's clock as it seems, how much of a tick it goes on in one of the client's, and
-    /// the ticks since the client's own was last set by it.
+    /// The server's clock as it seems, how much of a tick it goes on in one of the client's, the
+    /// ticks since the client's own was last set by it, by how much, and whether that was back for the
+    /// second time in a row.
     server: f64,
     pace: f64,
-    since: u32,
+    since: i64,
+    set: i64,
+    again: bool,
     /// How far from where it is it is drawn.
     off: f64,
     /// Where it was drawn a tick ago, and where its own motion in the last tick began.
@@ -365,6 +375,8 @@ impl Seen {
             server: since as f64,
             pace: 1.0,
             since: 0,
+            set: 0,
+            again: false,
             off: 0.0,
             last: y,
             from: y,
@@ -388,6 +400,7 @@ impl Seen {
             self.off = l.y() - self.e.y;
             (self.last, self.from) = (l.last, l.from);
             (self.pace, self.since) = (l.pace, l.since);
+            (self.set, self.again) = (l.set, l.again);
         }
     }
 
@@ -415,7 +428,7 @@ impl Seen {
             self.off += y - self.e.y;
             self.ran += behind;
         }
-        let waits = self.ahead > if self.pace < 1.0 { 0 } else { AHEAD };
+        let waits = self.ahead > if self.is_slow() { 0 } else { AHEAD };
         let mut own = 0.0;
         if self.e.settled(target) {
             self.ran = now;
@@ -432,25 +445,39 @@ impl Seen {
     }
 
     /// The tick the server is at, the client's clock at `now` after it was `set` on by so much. That
-    /// runs ahead of a server that can't keep up and is set back every 20 of its ticks. And whether
-    /// the server runs a tick in this one.
+    /// runs ahead of a server that can't keep up and is set back every [`SETS`] of its ticks. And
+    /// whether the server runs a tick in this one.
     fn paced(&mut self, now: i64, set: i64) -> (i64, bool) {
         self.since += 1;
-        if set.abs() > NEAR {
-            let ticks = f64::from(self.since);
-            self.pace = ((ticks + set as f64) / ticks).clamp(0.1, 1.0);
+        if set > NEAR && self.again {
+            // The client's own ticks were held up: that says nothing of the server's.
             (self.since, self.server) = (0, now as f64);
-        } else if f64::from(self.since) > 20.0 / self.pace + 10.0 {
+        } else if set.abs() > NEAR {
+            let ran = self.since + set;
+            let again = set < 0 && self.set < 0 && (SETS / 2..2 * SETS).contains(&ran);
+            let ran = if again { ran } else { SETS };
+            self.pace = if again || set <= -SLOW {
+                (ran as f64 / (ran - set) as f64).max(0.1)
+            } else {
+                1.0
+            };
+            (self.since, self.set, self.again, self.server) = (0, set, again, now as f64);
+        } else if self.since as f64 > SETS as f64 / self.pace + 10.0 {
             self.pace = 1.0;
         }
         let last = self.server as i64;
-        self.server = if self.pace < 1.0 {
-            (self.server + self.pace).min(now as f64)
-        } else {
-            now as f64
-        };
+        self.server = (self.server + self.pace).min(now as f64);
+        if !self.is_slow() {
+            return (now, true);
+        }
         let now = self.server as i64;
-        (now, self.pace >= 1.0 || now > last)
+        (now, now > last)
+    }
+
+    /// Whether the server can't keep up. One that hitched and ran the ticks it missed at once sets the
+    /// clock on again sooner, and so does the next message after one that came late.
+    fn is_slow(&self) -> bool {
+        self.pace < 1.0 && (self.again || self.since > SETS + self.set + 2)
     }
 
     /// Where it is drawn as of the last tick.
@@ -828,8 +855,7 @@ mod tests {
     fn an_elevator_ahead_of_a_slow_server_waits_for_it_and_never_goes_back() {
         // The client's clock runs by itself, and the server sets it every 20 of its own ticks.
         for runs in [0.3, 0.5, 0.8] {
-            let mut server = called().0;
-            server.y = 300.0;
+            let mut server = high_up();
             let mut seen = Seen::told(server.clone(), 100);
             let (mut clock, mut now, mut ran) = (100, 100, 0.0);
             let (mut ahead, mut most) = (0, 0);
@@ -862,6 +888,121 @@ mod tests {
         let mut stands = Seen::told(elevator(), 100);
         (0..50).for_each(|_| stands.tick(60, 20, 64.0, Some(14)));
         assert_eq!((stands.y(), stands.off), (15.0, 0.0));
+    }
+
+    /// One called down over 280 blocks, under a pulley at 305.
+    fn high_up() -> Elevator {
+        let e = called().0;
+        Elevator {
+            anchor: [0, 300, 0],
+            initial: 5,
+            offset: 5.0,
+            y: 300.0,
+            range: 400,
+            min_contact: -500,
+            max_contact: 500,
+            ..e
+        }
+    }
+
+    /// A client whose elevator goes down at 256 rpm, against a server that runs `runs` ticks in each of
+    /// the client's and sets its clock every 20 of its own. It is told of the elevator `into` ticks
+    /// after the clock was set. The most ticks it went ahead of the server or behind, and the farthest
+    /// it went in a tick.
+    fn against(runs: impl Fn(i64) -> f64, into: i64) -> (i64, i64, f64) {
+        let mut server = high_up();
+        let mut seen = None;
+        let (mut clock, mut now, mut ran) = (1000, 1000, 0.0);
+        let (mut ahead, mut behind, mut farthest) = (0, 0, 0.0_f64);
+        let mut was = std::collections::VecDeque::from([server.y]);
+        for tick in -200..900 {
+            now += 1;
+            ran += runs(tick.max(0));
+            while ran >= 1.0 {
+                ran -= 1.0;
+                clock += 1;
+                if (clock - into) % 20 == 0 {
+                    now = clock;
+                }
+                if seen.is_some() {
+                    server.tick(305, 256.0, Some(4));
+                    was.push_front(server.y);
+                }
+            }
+            if tick == 0 {
+                let mut told = Seen::told(server.clone(), clock);
+                told.comes_upon(now, (305, 256.0, Some(4)), None);
+                seen = Some(told);
+            }
+            let Some(seen) = &mut seen else { continue };
+            let y = seen.y();
+            seen.tick(now, 305, 256.0, Some(4));
+            farthest = farthest.max(y - seen.y());
+            if server.y > 60.0 {
+                let off = was.iter().position(|y| *y <= seen.y() + 0.01);
+                if let Some(off) = off {
+                    behind = behind.max(off as i64);
+                } else {
+                    ahead = ahead.max((server.y - seen.y()).ceil() as i64);
+                }
+            }
+        }
+        assert!((seen.unwrap().y() - server.y).abs() < 0.01, "at its floor");
+        (ahead, behind, farthest)
+    }
+
+    #[test]
+    fn a_hitch_the_server_makes_up_for_is_not_seen_on_the_client_s_elevator() {
+        for (into, long) in (0..20).flat_map(|into| [(into, 4), (into, 10), (into, 18)]) {
+            let hitch = |tick| match tick - 50 {
+                t if (0..long).contains(&t) => 0.0,
+                t if t == long => long as f64 + 1.0,
+                _ => 1.0,
+            };
+            let (_, behind, farthest) = against(hitch, into);
+            assert!(
+                behind <= 1 && farthest < 1.01,
+                "{into} {long}: {behind}, {farthest}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_elevator_first_seen_on_a_slow_server_goes_as_it_does() {
+        for (into, runs) in (0..20).flat_map(|i| [0.95, 0.9, 0.8, 0.65, 0.5].map(|r| (i, r))) {
+            let (ahead, behind, farthest) = against(|_| runs, into);
+            assert!(
+                ahead <= 22 && behind <= 6,
+                "{into} {runs}: {ahead} {behind}"
+            );
+            assert!(farthest < 2.5, "{into} {runs}: {farthest}");
+        }
+    }
+
+    #[test]
+    fn once_the_server_keeps_up_again_the_elevator_soon_does() {
+        for (into, slow) in (0..20).flat_map(|into| [(into, 20), (into, 100), (into, 160)]) {
+            let runs = |tick| if tick < slow { 0.5 } else { 1.0 };
+            let (ahead, behind, _) = against(runs, into);
+            // The server knows where a structure stood in its last 40 ticks.
+            assert!(
+                ahead <= 22 && behind < 40,
+                "{into} {slow}: {ahead} {behind}"
+            );
+        }
+    }
+
+    /// The client's clock before the server first sets it, or in another world's time.
+    #[test]
+    fn an_elevator_seen_with_the_clock_far_off_still_gets_to_its_floor() {
+        for far in [-100_000, 100_000] {
+            let mut seen = called().1;
+            seen.comes_upon(100 + far, (20, 64.0, Some(4)), None);
+            for now in (101 + far..110 + far).chain(110..1500) {
+                seen.tick(now, 20, 64.0, Some(4));
+            }
+            assert_eq!(seen.y(), 5.0, "{far}");
+        }
     }
 
     #[test]
