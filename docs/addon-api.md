@@ -993,8 +993,9 @@ boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
     water and heat then start over, as in Java. A gauge that must not flicker waits a few ticks before it shows "no engines".
   - `None` is "no answer", not "no engines": no tank there, a tank whose `controller` isn't loaded, a level Create
     hasn't opened (as just after the world opens), or a call from inside one of Create's own changes, a schedule's wait
-    condition among them. A creative tank gives it too, which steam engines
-    don't run on here yet as they do in Java.
+    condition among them.
+  - A creative tank answers too, with 200 mB of water a tick once its boiler runs. Its `engines` are counted but turn
+    nothing, whatever `engine_efficiency()` says, as in Java.
   - A client always gets `None`, a goggles callback in single player too: send what it shows in your block entity's
     update tag.
   - `engine_efficiency()` is infinite for a passive boiler with whistles and no engine, as in Java.

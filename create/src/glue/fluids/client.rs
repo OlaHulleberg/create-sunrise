@@ -209,7 +209,7 @@ pub fn animated(
         Block::SteamEngine => true,
         Block::Spout => super::spouted::animated(pos, entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
-        Block::FluidTank => easing(pos),
+        Block::FluidTank | Block::CreativeFluidTank => easing(pos),
         Block::GlassFluidPipe => super::flows::animated(entity),
         _ => false,
     }

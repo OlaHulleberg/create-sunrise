@@ -194,28 +194,25 @@ fn use_tank(
     let asked = recipe_forms::asked_of(&*lv.host, held);
     // ITEM_TO_TANK.
     if let Some(e) = emptying(&id) {
-        let took = if creative_tank {
-            with_world(|w| w.set_creative_fluid(dim, pos, Some(e.fluid)));
+        let took = with_world(|w| {
+            if let Some(took) = w.fill_boiler(dim, pos, e.fluid, e.amount) {
+                return took == e.amount;
+            }
+            if creative_tank {
+                w.set_creative_fluid(dim, pos, Some(e.fluid));
+                return true;
+            }
+            let Some((_, m)) = w.tank(dim, pos) else {
+                return false;
+            };
+            let mut t = m.tank;
+            if t.fill_amount(e.fluid, e.amount, m.capacity(w.dims[dim].tanks.a_block)) != e.amount {
+                return false;
+            }
+            w.set_tank(dim, pos, t);
             true
-        } else {
-            with_world(|w| {
-                if let Some(took) = w.fill_boiler(dim, pos, e.fluid, e.amount) {
-                    return took == e.amount;
-                }
-                let Some((_, m)) = w.tank(dim, pos) else {
-                    return false;
-                };
-                let mut t = m.tank;
-                if t.fill_amount(e.fluid, e.amount, m.capacity(w.dims[dim].tanks.a_block))
-                    != e.amount
-                {
-                    return false;
-                }
-                w.set_tank(dim, pos, t);
-                true
-            })
-            .unwrap_or(false)
-        };
+        })
+        .unwrap_or(false);
         if took {
             bucket_sound(lv, pos, e.fluid, false);
             return true;
@@ -223,7 +220,7 @@ fn use_tank(
     }
     // TANK_TO_ITEM.
     let contents = if creative_tank {
-        with_world(|w| w.dims[dim].plumbing.creative_fluid(pos))
+        with_world(|w| w.creative_store(dim, pos))
             .flatten()
             .flatten()
             .map(|f| (f, u32::MAX))
@@ -659,6 +656,101 @@ mod tests {
                         // The casing is kept.
                         assert_eq!(s.carried(PLAYER), [(CASING.to_owned(), 1)], "{pipe}");
                     }
+                });
+            },
+        );
+    }
+
+    /// A creative tank with an engine on it is a boiler (`FluidTankBlockEntity
+    /// .handlerForCapability`): clicks and pumps meet `BoilerFluidHandler`, its data is saved with
+    /// it and shown, and another mod reads it.
+    #[test]
+    fn a_creative_tank_that_is_a_boiler_takes_water_and_keeps_its_fluid() {
+        use super::super::{BOILER, Tanks, fluid_handler_tanks, pipes, plumbing, saved};
+        use crate::api::boiler::boiler;
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::platform::{Compound, Tag};
+        const PLAYER: u128 = 0xA11CE;
+        const TANK: &str = "create:creative_fluid_tank[bottom=true,shape=window,top=true]";
+        const ENGINE: &str = "create:steam_engine[face=wall,facing=south,waterlogged=false]";
+        const ITEMS: [&str; 3] = [
+            "minecraft:water_bucket",
+            "minecraft:lava_bucket",
+            "minecraft:bucket",
+        ];
+        isolated_assembly(
+            "glue::fluids::clicks::tests::a_creative_tank_that_is_a_boiler_takes_water_and_keeps_its_fluid",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(TANK, 0), (ENGINE, 0)], &ITEMS);
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let (pos, engine) = ([0, 64, 0], [0, 64, 1]);
+                    let flags = crate::glue::server::update_all();
+                    let tank = s.state(TANK);
+                    assert!(s.level().set_state(pos, tank, flags));
+                    s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                    s.entity_data.insert(pos, Compound::new());
+                    let level = s.level().level;
+                    crate::glue::world::note_level(level, 0);
+                    let uses: &[crate::glue::trains::test_server::BlockUse] =
+                        &[|host, _, click| use_item_on(host, click)];
+                    let point = [0.5, 64.5, 0.0];
+                    let click = |s: &mut TestServer, item: &str| {
+                        let held = s.stack(item, 1);
+                        let used = s.click(PLAYER, Some(&held), (pos, Dir::North, point), uses);
+                        assert!(used.consumes_action(), "{item}");
+                    };
+                    let gives = |s: &mut TestServer| plumbing::source(&mut s.level(), pos, 5, None);
+                    let takes = |s: &mut TestServer| {
+                        let lv = &mut s.level();
+                        let simulated = plumbing::simulate_sink(lv, pos, Fluid::Lava, 5);
+                        assert_eq!(plumbing::sink(lv, pos, Fluid::Lava, 5), simulated);
+                        simulated
+                    };
+                    click(&mut s, ITEMS[1]);
+                    assert_eq!(gives(&mut s), Some(Some((Fluid::Lava, 5))));
+                    assert_eq!(takes(&mut s), Some(5));
+                    assert!(!boiler(level, pos).unwrap().is_active());
+
+                    let state = s.state(ENGINE);
+                    assert!(s.level().set_state(engine, state, flags));
+                    pipes::tick_boilers(&mut s.level());
+                    let b = boiler(level, pos).unwrap();
+                    assert_eq!((b.controller, b.size, b.engines), (pos, 1, 1));
+                    assert_eq!(b.water_supply, 200.0);
+                    // Its own fluid neither comes out nor changes; water is its supply.
+                    assert_eq!((gives(&mut s), takes(&mut s)), (None, None));
+                    let gathered =
+                        || with_world(|w| w.dims[0].boilers[&pos].data.gathered_supply).unwrap();
+                    for (item, supply) in ITEMS.into_iter().zip([1000, 1000, 1000]) {
+                        click(&mut s, item);
+                        assert_eq!(gathered(), supply, "{item}");
+                    }
+                    let held = with_world(|w| w.creative_tank(0, pos).unwrap().1.tank.fluid);
+                    assert_eq!(held, Some(Some(Fluid::Lava)));
+                    let seen = fluid_handler_tanks(&s.level(), pos).unwrap();
+                    assert!(seen.len() == 1 && !seen[0].drains);
+                    Tanks.level_tick(&mut s.level());
+                    let Some(Tag::IntArray(shown)) = s.entity_data[&pos].get(&BOILER.into()) else {
+                        panic!("no boiler shown");
+                    };
+                    assert_eq!(shown[2..5], [200.0f32.to_bits() as i32, 1, 0]);
+
+                    let mut lv = s.level();
+                    let mut out = Default::default();
+                    saved::save(&lv, [0, 0], &mut out);
+                    let kept = &out[&pos];
+                    assert!(saved::saved_keys(Block::CreativeFluidTank).contains(&"BoilerState"));
+                    with_world(|w| w.dims[0].boilers.get_mut(&pos).unwrap().data.clear());
+                    saved::load(&mut lv, pos, Block::CreativeFluidTank, kept);
+                    assert_eq!(boiler(level, pos).unwrap().water_supply, 200.0);
+
+                    // Its engine gone, it gives its fluid again.
+                    let air = s.state("minecraft:air");
+                    assert!(s.level().set_state(engine, air, flags));
+                    pipes::tick_boilers(&mut s.level());
+                    assert_eq!(gives(&mut s), Some(Some((Fluid::Lava, 5))));
+                    assert_eq!(takes(&mut s), Some(5));
                 });
             },
         );

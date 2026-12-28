@@ -96,11 +96,14 @@ impl Boiler {
 /// Create's tank answers too. A tank without engines or whistles gives one that isn't
 /// [active](Boiler::is_active).
 ///
+/// A creative tank's boiler has 200 mB of water a tick once it runs. A steam engine on one is
+/// counted but turns nothing, whatever [`Boiler::engine_efficiency`] says, as in Java.
+///
 /// Server thread only: on a client, as in a goggles callback, it is always `None`. `None` too for
-/// a position without a tank, a tank whose controller isn't loaded, a creative tank (steam engines
-/// don't run on one here yet, as they do in Java), a level Create hasn't opened (as just after the
-/// world opens), or when called while Create is changing the world. A display source, a threshold
-/// reading, a heater and a movement behaviour may call it; a schedule's wait condition gets `None`.
+/// a position without a tank, a tank whose controller isn't loaded, a level Create hasn't opened
+/// (as just after the world opens), or when called while Create is changing the world. A display
+/// source, a threshold reading, a heater and a movement behaviour may call it; a schedule's wait
+/// condition gets `None`.
 ///
 /// A tank that just grew, split or joined another can start over: until Create's next tick it then
 /// isn't active, whatever stands on it, and its water and heat come back over the ticks after.
@@ -108,7 +111,8 @@ pub fn boiler(level: LevelRef, pos: [i32; 3]) -> Option<Boiler> {
     let dim = level_of(level).or_else(|| level_index_for_key(level.dimension()))?;
     try_with_world(|w| {
         let d = w.dims.get(dim)?;
-        let (controller, tank) = d.tanks.get(pos)?;
+        let controller = d.tank_controller(pos)?;
+        let tank = d.led_tank(controller)?;
         let b = d.boilers.get(&controller).map(|b| b.data.clone());
         let b = b.unwrap_or_default();
         Some(Boiler {
