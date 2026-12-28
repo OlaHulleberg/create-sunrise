@@ -9,6 +9,28 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
+
+A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
+addon (not committed): blocks that read their value and range from their data, one of them with an item slot too, one whose reading
+panics on a given value and one whose text does.
+
+- **Reading** (single player and server): 0 to 1000, -50 to 50, 0 to the most an int holds and all of an int's range. A lamp behind the
+  switch went on at 128 and off at 64, and stayed as it was between; values past the range counted as its end.
+- **The screen** (single player and server) shows the thresholds and the current value with the addon's translated unit, and the range with
+  its bottom when that isn't 0. Scrolling steps by 1, or by 10 with shift, one threshold pushes the other, and inverting swaps the lamp.
+- **A block that has no value now** shows its items instead; without items it is an "Incompatible block". Its value came first again when
+  it was back, with "Items" as the screen's unit, as Create's.
+- **Taken away and put back** under the switch: off with nothing to read, and reading again.
+- **Display links** (server) wrote the share to signs: 40%, 30% of -50 to 50, and 25% and 75% after a change. All of an int's range showed
+  100% halfway, as Create's own arithmetic overflows there; it is now 50% (played again in single player).
+- **The ones that panic** are each reported once with the mod's name and dropped, and the other blocks read on. On a server a client whose
+  text panicked shows the bare number.
+- **Saved and reopened**, and after a server restart, the switches kept their values and thresholds.
+- **Refused**: blocks of `create:` and `minecraft:` and a malformed id.
+
+Not played: another language than English, and Create's filter on the switch (unit tested).
+
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 
 An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon

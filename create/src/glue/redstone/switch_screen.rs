@@ -44,7 +44,7 @@ pub(super) enum Kind {
     Unsupported,
     Item,
     Fluid,
-    /// A `ThresholdSwitchObservable`: a rope pulley.
+    /// A `ThresholdSwitchObservable`: a rope pulley, or another mod's.
     Custom,
 }
 
@@ -274,15 +274,18 @@ impl Input {
     /// `clampState`.
     fn clamp(&mut self) {
         if self.state >= self.max {
-            self.state = self.max - 1;
+            self.state = self.max.saturating_sub(1);
         }
         if self.state < self.min {
             self.state = self.min;
         }
     }
-    fn set(&mut self, state: i32) {
+    /// `setState`; whether it moved.
+    fn set(&mut self, state: i32) -> bool {
+        let before = self.state;
         self.state = state;
         self.clamp();
+        self.state != before
     }
     fn range(&mut self, min: i32, max: i32) {
         self.min = min;
@@ -315,9 +318,10 @@ impl Inputs {
             last_modification: -1,
         };
         let step = i.step(s.kind);
-        i.off.range(s.min, s.max + 1 - step);
+        i.off
+            .range(s.min, s.max.saturating_add(1).saturating_sub(step));
         i.off.set(s.off_below);
-        i.on.range(s.min + step, s.max + 1);
+        i.on.range(s.min.saturating_add(step), s.max.saturating_add(1));
         i.on.set(s.on_above);
         i.on_changed(s.kind);
         i.off_changed(s.kind);
@@ -344,8 +348,13 @@ impl Inputs {
             return;
         }
         if self.off.state / step >= self.on.state / step {
-            self.off.set((self.on.state - step) / step * step);
-            self.off_changed(kind);
+            // One that has no room to move would push back for ever.
+            if self
+                .off
+                .set(self.on.state.saturating_sub(step) / step * step)
+            {
+                self.off_changed(kind);
+            }
         }
     }
 
@@ -356,8 +365,11 @@ impl Inputs {
         if self.on.state / step == 0 && self.off.state / step == 0 {
             return;
         }
-        if self.on.state / step <= self.off.state / step {
-            self.on.set((self.off.state + step) / step * step);
+        if self.on.state / step <= self.off.state / step
+            && self
+                .on
+                .set(self.off.state.saturating_add(step) / step * step)
+        {
             self.on_changed(kind);
         }
     }
@@ -366,15 +378,15 @@ impl Inputs {
     /// whole steps within them.
     fn update(&mut self, s: &Shown) {
         let step = self.step(s.kind);
-        let (min, max) = (s.min + step, s.max);
-        self.on.range(min, max + 1);
+        let (min, max) = (s.min.saturating_add(step), s.max);
+        self.on.range(min, max.saturating_add(1));
         let rounded = mth_clamp(self.on.state / step * step, min, max);
         if rounded != self.on.state {
             self.on.set(rounded);
             self.on_changed(s.kind);
         }
-        let (min, max) = (s.min, s.max - step);
-        self.off.range(min, max + 1);
+        let (min, max) = (s.min, s.max.saturating_sub(step));
+        self.off.range(min, max.saturating_add(1));
         let rounded = mth_clamp(self.off.state / step * step, min, max);
         if rounded != self.off.state {
             self.off.set(rounded);
@@ -395,7 +407,7 @@ impl Inputs {
         let by = if shift { 10 * step } else { step };
         let input = if upper { &mut self.on } else { &mut self.off };
         let prior = input.state;
-        input.state += if up { by } else { -by };
+        input.state = input.state.saturating_add(if up { by } else { -by });
         if shift {
             input.state -= input.state % 5;
         }
@@ -610,9 +622,13 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
 }
 
 /// `format`: a number and its unit.
-fn format(host: &dyn ClientHost, kind: Kind, value: i32, stacks: bool) -> String {
-    // `ThresholdSwitchObservable.format`: a pulley's height.
+fn format(host: &dyn ClientHost, s: &Shown, value: i32, stacks: bool) -> String {
+    let kind = s.kind;
+    // `ThresholdSwitchObservable.format`: another mod's own, or a pulley's height.
     if kind == Kind::Custom {
+        if let Some(text) = super::observables::format(&s.item, value) {
+            return host.text_string(&text);
+        }
         return tr(host, "create.gui.threshold_switch.pulley_y_level")
             .replace("%1$s", &value.to_string());
     }
@@ -689,7 +705,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
     let value = |v: i32| match s.kind {
         Kind::Unsupported => String::new(),
         Kind::Item => (v / step).to_string(),
-        _ => format(host, s.kind, v / step, stacks),
+        _ => format(host, s, v / step, stacks),
     };
     draw.text(
         &format!("\u{2265} {}", value(inputs.on.state)),
@@ -776,13 +792,13 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
                         false,
                     ));
                 } else {
-                    let now = format(host, s.kind, s.level / step, stacks);
+                    let now = format(host, s, s.level / step, stacks);
                     lines.push(styled(
                         tr(host, "create.gui.threshold_switch.currently").replace("%1$s", &now),
                         "dark_aqua",
                         false,
                     ));
-                    let max = format(host, s.kind, s.max / step, stacks);
+                    let max = format(host, s, s.max / step, stacks);
                     let range = if s.min / step == 0 {
                         tr(host, "create.gui.threshold_switch.range_max").replace("%1$s", &max)
                     } else {
@@ -999,6 +1015,46 @@ mod tests {
         assert_eq!(i.on.state % 64, 0);
         assert_eq!(i.off.state % 64, 0);
         assert!(i.off.state < i.on.state);
+    }
+
+    /// Another mod's readings may be any: a battery of all an int holds, or an empty range.
+    #[test]
+    fn a_threshold_stays_in_any_range() {
+        for (min, max) in [
+            (0, i32::MAX),
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MAX),
+            (i32::MIN, i32::MIN),
+            (0, 0),
+            (5, -5),
+        ] {
+            for kind in [Kind::Custom, Kind::Item, Kind::Fluid] {
+                for stacks in [false, true] {
+                    let mut s = shown(kind, min, max, 64, 128);
+                    s.in_stacks = stacks;
+                    let mut i = Inputs::new(&s);
+                    for (upper, up, shift) in [
+                        (true, true, true),
+                        (true, false, true),
+                        (false, true, false),
+                        (false, false, true),
+                    ] {
+                        for from in [0, i32::MAX, i32::MIN] {
+                            i.on.set(from);
+                            i.off.set(from);
+                            i.scroll(kind, upper, up, shift);
+                            i.update(&s);
+                        }
+                    }
+                }
+            }
+        }
+        let s = shown(Kind::Custom, 0, i32::MAX, 64, i32::MAX - 5);
+        let mut i = Inputs::new(&s);
+        assert_eq!((i.off.state, i.on.state), (64, i32::MAX - 5));
+        i.scroll(Kind::Custom, true, true, true);
+        // The top, down to a multiple of 5.
+        assert_eq!(i.on.state, i32::MAX - 2);
     }
 
     #[test]
