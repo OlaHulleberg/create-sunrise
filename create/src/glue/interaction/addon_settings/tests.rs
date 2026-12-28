@@ -2,6 +2,7 @@ use super::*;
 use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 use crate::glue::world::with_test_world;
 use crate::platform::{BlockEntityTypeKey, BlockHit, Compound, Hand, ItemStack, Registrar, Tag};
+use create_engine::board::Label;
 use std::sync::{Mutex, OnceLock};
 
 const PLAYER: u128 = 0x5E77;
@@ -842,7 +843,7 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
                 let entry = entry_of(VENDOR).unwrap();
                 assert_eq!(entry.spec.label, "Cost");
                 assert_eq!(entry.kind, second);
-                assert_eq!(entry.board().title, "");
+                assert_eq!(entry.board().title, Label::Literal(""));
                 assert_eq!((entry.board().max, entry.board().milestone), (4, 2));
                 assert!(has_type(&second));
                 assert!(!has_type(&first));
@@ -1110,7 +1111,13 @@ fn a_kinetic_board_and_box_are_the_creative_motors() {
             });
             let entry = entry_of("setprobe:motor").unwrap();
             let motor = create_engine::board::MOTOR;
-            assert_eq!(entry.board(), Board { title: "", ..motor });
+            assert_eq!(
+                entry.board(),
+                Board {
+                    title: Label::Literal(""),
+                    ..motor
+                }
+            );
             for (value, row, column, board, shown) in [
                 (-32, 0, 32, "32\u{27f3}", "32"),
                 (16, 1, 16, "16\u{27f2}", "16"),

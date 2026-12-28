@@ -48,6 +48,7 @@ use crate::glue::addon_calls::{Id, Role};
 use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::text::TextContent;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, ClientHost, Command, CommandArgumentValue, Compound, Flow,
     Host, HostSide, InteractionResult, ItemStack, PlayerRef, Registrar, RegistrationContext,
@@ -62,6 +63,7 @@ use create_engine::display::{
     Target, Throughput,
 };
 use create_engine::kinetics::Dir;
+use create_engine::tank::Fluid;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -800,6 +802,38 @@ fn stats_of(lv: &ServerLevel<'_>, link: [i32; 3], pos: [i32; 3], target: Target)
     }
 }
 
+/// `text` with what the game translates by a key alone as a [`display::name`].
+fn names_in(host: &dyn Host, text: &Text) -> String {
+    let mut own = text.clone();
+    own.children = Vec::new();
+    let shown = display::unmarked(&host.text_string(&own));
+    let mut out = match &text.content {
+        TextContent::Translatable { key, arguments, .. } if arguments.is_empty() => {
+            display::name(key, &shown)
+        }
+        _ => shown,
+    };
+    for child in &text.children {
+        out += &names_in(host, child);
+    }
+    out
+}
+
+/// `ItemStack.getHoverName` as a source gives it.
+fn item_text(host: &dyn Host, stack: &ItemStack) -> String {
+    host.hover_name(stack)
+        .map(|name| names_in(host, &name))
+        .unwrap_or_default()
+}
+
+/// `FluidStack.getHoverName` as a source gives it.
+fn fluid_text(fluid: Fluid) -> String {
+    match fluid {
+        Fluid::Potion(p) => display::name(&p.name_key(), &p.name()),
+        f => display::name(&format!("#{}", f.id()), &f.name()),
+    }
+}
+
 /// `CountedItemStackList`: equal item and components, independent of the rendered label.
 fn count_stacks(items: Vec<(ItemStack, u32)>) -> Vec<(ItemStack, i64)> {
     let mut entries: Vec<(ItemStack, i64)> = Vec::new();
@@ -914,7 +948,7 @@ fn read_source(
                     _ => break,
                 };
                 if let Some(stack) = stack {
-                    names.push(super::item_name(&*lv.host, &stack));
+                    names.push(item_text(&*lv.host, &stack));
                 }
                 p = [p[0] + step[0], p[1] + step[1], p[2] + step[2]];
             }
@@ -934,7 +968,7 @@ fn read_source(
             Reading::Entries(
                 count_stacks(items.unwrap_or_default())
                     .into_iter()
-                    .map(|(stack, count)| (count, super::item_name(&*lv.host, &stack)))
+                    .map(|(stack, count)| (count, item_text(&*lv.host, &stack)))
                     .collect(),
             )
         }
@@ -948,7 +982,7 @@ fn read_source(
                 fluids
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|(f, n)| (i64::from(n), f.name().to_owned()))
+                    .map(|(f, n)| (i64::from(n), fluid_text(f)))
                     .collect(),
             )
         }
@@ -1531,8 +1565,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             let text = with_language(&*lv.host, |lang| {
                 display::provide_text(source, &config, &line, target, lang)
             });
-            // A tube shows plain text (`getString()`).
-            let first = display::plain(&text.into_iter().next().unwrap_or_default());
+            let first = display::uncoloured(&text.into_iter().next().unwrap_or_default());
             let row = display::walk_nixies(target_pos, |p| nixie_at(lv, p));
             let facings: HashMap<[i32; 3], Dir> = row
                 .iter()
@@ -1606,11 +1639,11 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             if speed.abs() < config::rules().medium_speed {
                 return;
             }
-            // A board shows plain text (`FlapDisplaySection.refresh`: `getString()`).
+            // `FlapDisplaySection.refresh`: each client's `getString()`.
             let text: Vec<Vec<String>> = with_language(&*lv.host, |lang| {
                 display::provide_flap_text(source, &config, &line, lang)
                     .into_iter()
-                    .map(|l| l.iter().map(|t| display::plain(t)).collect())
+                    .map(|l| l.iter().map(|t| display::uncoloured(t)).collect())
                     .collect()
             });
             // `flapDisplayContext`: a list's largest amount.
@@ -2862,7 +2895,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
         let last = l
             .last
             .as_ref()
-            .and_then(|(_, _, _, line)| line.text.clone())
+            .and_then(|(_, _, _, line)| line.text.as_deref().map(display::plain))
             .unwrap_or_default();
         let source = match (l.source, l.addon_source.as_deref()) {
             (Some(Source::Addon), Some(id)) => id.to_owned(),
@@ -2890,7 +2923,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
         let (a, b) = n.displayed();
         return format!(
             "nixie tube at {x} {y} {z}: text {:?}, index {}, shows {a:?} {b:?}",
-            n.full_text(),
+            display::plain(&n.full_text()),
             n.index
         );
     }
@@ -2909,7 +2942,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
                 let texts: Vec<String> = l
                     .sections
                     .iter()
-                    .map(|s| s.text.clone().unwrap_or_default())
+                    .map(|s| display::plain(s.text.as_deref().unwrap_or_default()))
                     .collect();
                 format!("{}{:?}", l.key, texts)
             })

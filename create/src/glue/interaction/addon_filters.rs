@@ -399,10 +399,7 @@ fn amount_in(data: &Compound) -> board::FilterAmount {
 /// `getMaxStackSize`: 64 for an empty slot.
 fn max_of(host: &dyn Host, stack: Option<&ItemStack>) -> i32 {
     stack.map_or(64, |s| {
-        i32::from(crate::glue::logistics::items::stack_limit(
-            host,
-            &s.item().name(host),
-        ))
+        crate::glue::logistics::items::slot_limit(host, s) as i32
     })
 }
 

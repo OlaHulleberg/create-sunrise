@@ -186,6 +186,10 @@ impl Subsystem for Interaction {
         if board::draw(host, event.draw) {
             return;
         }
+        // F1 hides the crosshair and the tip as well (`ValueSettingsClient.render`).
+        if crate::glue::overlay::hud_hidden(host) {
+            return;
+        }
         // `PlacementClient.onRenderCrosshairOverlay`, with the crosshair.
         placement::draw(host, event.draw);
         hud::value_tip(host, event.draw);

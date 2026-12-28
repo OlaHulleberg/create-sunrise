@@ -1530,7 +1530,7 @@ fn probe_schedules(
                         })
                         .map(|s| {
                             if *full {
-                                let max = lv.host.max_stack_size(s.item()).unwrap_or(64);
+                                let max = crate::glue::logistics::items::max_stack(&*lv.host, s);
                                 i32::from(s.count() == max)
                             } else {
                                 s.count() as i32
@@ -1543,6 +1543,8 @@ fn probe_schedules(
                         .then(|| crate::glue::items::filter_screen::stack_of(&*lv.host, item))
                         .flatten()
                         .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
+                    // Tested at once: "less than" would pass before the item is asked.
+                    crate::glue::items::filters::ask_items(&mut *lv.host);
                     super::cargo::fluids(dim, id, cars)
                         .into_iter()
                         .filter(|(f, _)| {

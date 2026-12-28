@@ -111,7 +111,7 @@ fn section(host: &dyn Host, saved: &Compound) -> Section {
     section.wide = has("Wide");
     section.text = string(saved, "Text").and_then(|json| {
         let text = host.text_from_json(&json).ok().flatten()?;
-        Some(host.text_string(&text))
+        Some(super::names_in(host, &text))
     });
     section
 }

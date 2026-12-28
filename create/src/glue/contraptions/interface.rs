@@ -6,6 +6,7 @@ use super::actors::{self, CarriedTank, Mounted, Stored};
 use super::carried::{self, Source};
 use super::mounted_items;
 use crate::glue::fluids::handler::{fluid_of, stack_of};
+use crate::glue::logistics::items::slot_limit;
 use crate::glue::world::with_world;
 use crate::platform::{
     FluidResource, Host, ItemResource, ItemStack, LevelRef, Overanswered, ResourceHandler,
@@ -113,10 +114,6 @@ fn slot(storage: &Mounted, index: usize) -> Option<Slot> {
     })
 }
 
-fn max_stack(host: &dyn Host, stack: &ItemStack) -> u32 {
-    host.max_stack_size(stack.item()).unwrap_or(64).clamp(1, 64)
-}
-
 /// The storage of contraption `key`, as the interface at `pos` shares it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Shared {
@@ -209,7 +206,7 @@ impl Shared {
             return Ok(0);
         }
         let have = held.as_ref().map_or(0, ItemStack::count);
-        let n = amount.min(max_stack(&*host, resource.as_stack()).saturating_sub(have));
+        let n = amount.min(slot_limit(&*host, resource.as_stack()).saturating_sub(have));
         let Some(stack) = resource.to_stack(have + n).filter(|_| n > 0) else {
             return Ok(0);
         };
@@ -250,7 +247,7 @@ impl Shared {
         if endless {
             return self.transferred(host, tx, n);
         }
-        let max = max_stack(&*host, &held);
+        let max = slot_limit(&*host, &held);
         let wrote = carried::change_items(host, tx, self.source, |storage| {
             let (b, s) = locate(storage, index)?;
             let stored = &mut storage[b].1;
@@ -373,7 +370,7 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
         resource
             .map(ItemResource::as_stack)
             .or(held.as_ref())
-            .map_or(64, |s| max_stack(&*host, s))
+            .map_or(64, |s| slot_limit(&*host, s))
     }
     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &ItemResource) -> bool {
         if let Some(Slot { takes, .. }) = self.slot(host, index) {

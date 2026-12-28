@@ -1388,9 +1388,9 @@ impl TestServer {
             .slots[slot] = stack;
     }
 
-    /// Refuses a stack over its item's stack size, as the game does.
+    /// Refuses a stack over its own size, as the game does.
     fn in_stack_size(&self, stack: &ItemStack) -> Result<(), StackWriteError> {
-        let maximum = self.fake.max_stack_size(stack.item()).unwrap_or(64);
+        let maximum = crate::glue::logistics::items::max_stack(self, stack);
         if stack.count() > maximum {
             return Err(StackWriteError::CountExceeded { maximum });
         }
@@ -4049,6 +4049,13 @@ impl crate::platform::prelude::ClientInputClientHost for TestServer {
     ) -> Result<crate::platform::ModKeyMappingRef, crate::platform::ModKeyRefusal> {
         let one = std::num::NonZeroU64::MIN;
         Ok(crate::platform::__private::mod_key_mapping_ref(one, 0))
+    }
+
+    fn vanilla_key_mapping(
+        &self,
+        _: &str,
+    ) -> Result<crate::platform::VanillaKeyMappingRef, crate::platform::MappingError> {
+        Err(crate::platform::MappingError::Unavailable)
     }
 }
 

@@ -423,6 +423,7 @@ impl Subsystem for Fluids {
     /// Pumps, drains and spouts run on their registration turn in that walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         handler::learn_others(&*lv.host);
+        crate::glue::items::filters::ask_items(lv.host);
         crate::glue::processing::recipes::read_pending_tags(&*lv.host);
         machines::drop_drained(lv);
         open_end::tick(lv);
@@ -454,6 +455,7 @@ impl Subsystem for Fluids {
     /// The time clients' pipe flows are measured by (`flows`).
     fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         flows::client_tick(&*host);
+        handler::client_tick(&*host);
     }
 
     /// The pipes beside a Create block that changed draw their pieces again (`rims`).

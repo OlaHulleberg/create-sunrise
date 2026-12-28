@@ -12,7 +12,7 @@
 
 use crate::tank::Fluid;
 use std::any::Any;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub const FILTER: &str = "create:filter";
 pub const ATTRIBUTE_FILTER: &str = "create:attribute_filter";
@@ -288,6 +288,36 @@ pub trait Empties {
     fn recipes(&self) -> Option<u64>;
 }
 
+/// The fluid in an item that holds one and is neither a potion, a bucket nor in a recipe
+/// (`Capabilities.FluidHandler.ITEM`): the glue tells it once it asked the item. Shared by a
+/// filter's clones, and no part of what makes two filters the same.
+#[derive(Clone, Debug, Default)]
+pub struct Held(Arc<OnceLock<Option<Fluid>>>);
+
+impl Held {
+    /// What the item holds, told once.
+    pub fn tell(&self, fluid: Option<Fluid>) {
+        let _ = self.0.set(fluid);
+    }
+
+    fn fluid(&self) -> Option<Fluid> {
+        self.0.get().copied().flatten()
+    }
+
+    /// Whether a filter still waits for the answer besides this one.
+    pub fn wanted(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+}
+
+impl PartialEq for Held {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Held {}
+
 /// What a filter slot's stack is, as the glue reads it from the stack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spec {
@@ -309,6 +339,8 @@ pub struct Spec {
     /// The fluid a potion empties into, with its contents
     /// (`PotionFluidHandler.getFluidFromPotionItem`); any other item's is asked of [`Empties`].
     pub potion: Option<Fluid>,
+    /// Any other item's own fluid.
+    pub held: Held,
 }
 
 impl Spec {
@@ -329,6 +361,7 @@ pub enum Kind {
         item: Box<str>,
         components: Box<str>,
         potion: Option<Fluid>,
+        held: Held,
     },
     /// `ListFilterItemStack`.
     List {
@@ -411,6 +444,7 @@ impl Filter {
                 item: spec.item.as_str().into(),
                 components: spec.components.as_str().into(),
                 potion: spec.potion,
+                held: spec.held.clone(),
             },
             Some(FilterItem::List) => Kind::List {
                 entries: spec
@@ -576,8 +610,13 @@ impl Filter {
     /// `match_nbt` (else any potion passes a potion's filter).
     fn test_fluid_nbt(&self, fluid: Fluid, match_nbt: bool, empties: &dyn Empties) -> bool {
         match &self.kind {
-            Kind::Item { item, potion, .. } => {
-                match potion.or_else(|| self.resolve_fluid(item, empties)) {
+            Kind::Item {
+                item, potion, held, ..
+            } => {
+                let own = potion
+                    .or_else(|| self.resolve_fluid(item, empties))
+                    .or_else(|| held.fluid());
+                match own {
                     Some(f) if match_nbt => f == fluid,
                     Some(f) => f.id() == fluid.id(),
                     // A bucket the game doesn't know for one, which the fluid names as its own.

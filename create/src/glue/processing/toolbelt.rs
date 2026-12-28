@@ -32,6 +32,7 @@ use super::super::packages::body::with_count;
 use super::super::server::ServerLevel;
 use crate::glue::clients::PerClient;
 use crate::glue::config;
+use crate::glue::logistics::items::{max_stack, max_stack_or};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -78,20 +79,20 @@ fn holds_unknown(host: &dyn Host, entity: BlockEntityRef, first: usize) -> bool 
         .any(|i| super::stacks::holds_unknown(host, entity, i as u32))
 }
 
-/// What the compartment rule reads of an item: its id, default stack size and durability.
+/// What the compartment rule reads: an item's id, a stack's size and its item's durability.
 trait ItemFacts {
     fn id(&self, item: ItemKey) -> Option<String>;
-    fn limits(&self, item: ItemKey) -> (u32, u32);
+    fn limits(&self, stack: &ItemStack) -> (u32, u32);
 }
 
 impl ItemFacts for &dyn Host {
     fn id(&self, item: ItemKey) -> Option<String> {
         Some(item.name(*self))
     }
-    fn limits(&self, item: ItemKey) -> (u32, u32) {
+    fn limits(&self, stack: &ItemStack) -> (u32, u32) {
         (
-            self.max_stack_size(item).unwrap_or(64),
-            self.max_damage(item).unwrap_or(0),
+            max_stack(*self, stack),
+            self.max_damage(stack.item()).unwrap_or(0),
         )
     }
 }
@@ -103,8 +104,9 @@ impl ItemFacts for Known {
     fn id(&self, item: ItemKey) -> Option<String> {
         super::stacks::known_id(item)
     }
-    fn limits(&self, item: ItemKey) -> (u32, u32) {
-        super::stacks::known_limits(item).unwrap_or((64, 0))
+    fn limits(&self, stack: &ItemStack) -> (u32, u32) {
+        let (max, damage) = super::stacks::known_limits(stack.item()).unwrap_or((64, 0));
+        (max_stack_or(stack, || Some(max)), damage)
     }
 }
 
@@ -117,7 +119,7 @@ fn same_kind(host: &dyn crate::platform::Host, a: &ItemStack, b: &ItemStack) -> 
 
 fn share(facts: &impl ItemFacts, a: &ItemStack, b: &ItemStack) -> bool {
     let unstackable_tool = |s: &ItemStack| {
-        let (stack, damage) = facts.limits(s.item());
+        let (stack, damage) = facts.limits(s);
         stack <= 1 && damage > 0
     };
     if unstackable_tool(a) && unstackable_tool(b) {
@@ -320,10 +322,6 @@ fn filter_stack(lv: &ServerLevel<'_>, f: &Option<Compound>) -> Option<ItemStack>
     ItemStack::from_nbt(&*lv.host, f.as_ref()?)
 }
 
-fn max_stack(lv: &ServerLevel<'_>, s: &ItemStack) -> u32 {
-    lv.host.max_stack_size(s.item()).unwrap_or(64).max(1)
-}
-
 /// `settle`'s packing: a compartment's stacks (`max` to one) to the front, full ones first.
 pub(crate) fn pack(stacks: &mut [Option<ItemStack>], max: u32) {
     let Some(sample) = stacks.iter().flatten().next().cloned() else {
@@ -342,7 +340,12 @@ pub(crate) fn pack(stacks: &mut [Option<ItemStack>], max: u32) {
 }
 
 fn packed(lv: &ServerLevel<'_>, mut stacks: Vec<Option<ItemStack>>) -> Vec<Option<ItemStack>> {
-    if let Some(max) = stacks.iter().flatten().next().map(|s| max_stack(lv, s)) {
+    if let Some(max) = stacks
+        .iter()
+        .flatten()
+        .next()
+        .map(|s| max_stack(&*lv.host, s))
+    {
         pack(&mut stacks, max);
     }
     stacks
@@ -514,7 +517,7 @@ impl ResourceHandler<ItemResource> for ToolboxItems {
         resource: Option<&ItemResource>,
     ) -> u32 {
         match (self.level(host), resource) {
-            (Some(lv), Some(r)) if index < tb::STORED => max_stack(&lv, r.as_stack()).min(64),
+            (Some(lv), Some(r)) if index < tb::STORED => max_stack(&*lv.host, r.as_stack()).min(64),
             (Some(_), None) if index < tb::STORED => 64,
             _ => 0,
         }
@@ -548,7 +551,7 @@ impl ResourceHandler<ItemResource> for ToolboxItems {
             return Ok(0);
         }
         let have = held.as_ref().map_or(0, ItemStack::count);
-        let limit = max_stack(&lv, resource.as_stack()).min(64);
+        let limit = max_stack(&*lv.host, resource.as_stack()).min(64);
         let n = amount.min(limit.saturating_sub(have));
         if n == 0 {
             return Ok(0);
@@ -660,7 +663,7 @@ fn distribute(
     if !same_kind(&*lv.host, &kind, &stack) {
         return Some(stack);
     }
-    let max = max_stack(lv, &stack);
+    let max = max_stack(&*lv.host, &stack);
     let mut stacks = compartment(lv, pos, c);
     let mut left = stack.count();
     for s in stacks.iter_mut() {
@@ -962,7 +965,7 @@ fn inventory_plan(
     stack: ItemStack,
 ) -> (Vec<(u32, ItemStack, u32)>, Option<ItemStack>) {
     let inv = player.inventory_slots(&*lv.host).unwrap_or_default();
-    let max = max_stack(lv, &stack);
+    let max = max_stack(&*lv.host, &stack);
     let mut left = stack.count();
     let mut writes: Vec<(u32, ItemStack, u32)> = Vec::new();
     for (slot, st) in &inv {
@@ -1097,7 +1100,7 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
             continue;
         }
         let count = stack.as_ref().map_or(0, ItemStack::count);
-        let target = tb::target_amount(max_stack(&lv, &kind));
+        let target = tb::target_amount(max_stack(&*lv.host, &kind));
         // `isOpenInContainer`: with this toolbox's menu open, a slot that would change is let go
         // instead (its items back in the toolbox when it would refill, kept when it would give).
         let open = count != target && is_open(&lv, player, pos);
@@ -2186,7 +2189,7 @@ pub(crate) fn render_gui_post(
     let Some(player) = host.local_player() else {
         return;
     };
-    if player.game_mode(host) == Some(crate::platform::GameMode::Spectator) {
+    if crate::glue::overlay::hud_hidden_or_spectating(host) {
         return;
     }
     let at = player.entity().position(host).unwrap_or([0.0; 3]);
@@ -2395,6 +2398,35 @@ mod tests {
                 f(&mut s, one);
             });
         });
+    }
+
+    /// A compartment's slots, and the hotbar slot kept at half a stack, go by the stack's size.
+    #[test]
+    fn a_compartment_goes_by_the_stack_s_own_size() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::a_compartment_goes_by_the_stack_s_own_size",
+            0,
+            &[(1, 0)],
+            |s, mut one| {
+                let size = [("minecraft:max_stack_size".into(), Tag::Int(16))];
+                one.set_components(Compound::from(size)).unwrap();
+                let kinds = vec![Tag::Compound(one.to_nbt(s).unwrap())];
+                s.entity_data.insert(
+                    BOX,
+                    Compound::from([("Compartments".into(), Tag::List(kinds))]),
+                );
+                let forty = with_count(&one, 40).unwrap();
+                assert_eq!(distribute(&mut s.level(), BOX, 0, forty, false), None);
+                let held = |s: &mut crate::glue::trains::test_server::TestServer| -> Vec<u32> {
+                    let all = stored(&s.level(), BOX);
+                    all.iter().flatten().map(ItemStack::count).collect()
+                };
+                assert_eq!(held(s), [16, 16, 8]);
+                tick(s);
+                tick(s);
+                assert_eq!(held(s), [16, 16]);
+            },
+        );
     }
 
     /// A compartment of big items leaves the ones after it readable.

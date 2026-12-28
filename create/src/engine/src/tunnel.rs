@@ -3,6 +3,7 @@
 //! and inputs beside the segment; as a junction it hands one item of each stack that enters its
 //! segment to each side's belt or depot, keeping one on the belt.
 
+use crate::board::Label;
 use crate::kinetics::{Axis, Dir};
 
 /// `BeltTunnelBlock.isValidPositionForPlacement`: a tunnel goes only on a flat belt segment
@@ -166,19 +167,6 @@ impl Mode {
         Mode::ALL.iter().position(|m| *m == self).unwrap_or(0)
     }
 
-    /// Its name (`create.tunnel.selection_mode.*`).
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Split => "Split",
-            Mode::ForcedSplit => "Forced Split",
-            Mode::RoundRobin => "Round Robin",
-            Mode::ForcedRoundRobin => "Forced Round Robin",
-            Mode::PreferNearest => "Prefer Nearest",
-            Mode::Randomize => "Randomize",
-            Mode::Synchronize => "Synchronize Inputs",
-        }
-    }
-
     /// Scrolled `steps` through the options, held at the ends (`ScrollOptionBehaviour`).
     pub fn scrolled(self, steps: i32) -> Mode {
         let i = (self.index() as i32 + steps).clamp(0, Mode::ALL.len() as i32 - 1);
@@ -193,14 +181,14 @@ impl Mode {
 
 /// The names of all of Create's `SelectionMode`s in order (`create.tunnel.selection_mode.*`):
 /// the value board shows all seven, as Create's does.
-pub const OPTIONS: [&str; 7] = [
-    "Split",
-    "Forced Split",
-    "Round Robin",
-    "Forced Round Robin",
-    "Prefer Nearest",
-    "Randomize",
-    "Synchronize Inputs",
+pub const OPTIONS: [Label; 7] = [
+    Label::Key("tunnel.selection_mode.split"),
+    Label::Key("tunnel.selection_mode.forced_split"),
+    Label::Key("tunnel.selection_mode.round_robin"),
+    Label::Key("tunnel.selection_mode.forced_round_robin"),
+    Label::Key("tunnel.selection_mode.prefer_nearest"),
+    Label::Key("tunnel.selection_mode.randomize"),
+    Label::Key("tunnel.selection_mode.synchronize"),
 ];
 
 /// `BrassTunnelBlockEntity.hasDistributionBehaviour` (its mode's value box is active only then)
@@ -949,8 +937,16 @@ mod tests {
             ),
             (Some(Mode::Synchronize), None, None)
         );
-        assert_eq!(OPTIONS[Mode::Randomize.index()], Mode::Randomize.label());
-        assert_eq!(OPTIONS[Mode::RoundRobin.index()], Mode::RoundRobin.label());
+        for (mode, key) in [
+            (Mode::Randomize, "randomize"),
+            (Mode::RoundRobin, "round_robin"),
+        ] {
+            let key = format!("<tunnel.selection_mode.{key}>");
+            assert_eq!(
+                OPTIONS[mode.index()].text(&crate::language::tests::Keys),
+                key
+            );
+        }
         // Junctions split stacks moving along them.
         assert!(splits(Axis::X, Shape::Cross, Dir::East, 2));
         assert!(!splits(Axis::X, Shape::Cross, Dir::East, 1));

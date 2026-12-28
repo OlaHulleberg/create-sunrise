@@ -6,6 +6,7 @@
 
 use super::super::states;
 use super::super::world::{level_index, with_world};
+use super::items;
 use crate::glue::items::filters;
 use crate::glue::journal::StoreJournal;
 use crate::glue::processing::stacks;
@@ -116,14 +117,12 @@ fn read(
 }
 
 fn limit(host: &dyn crate::platform::Host, resource: &ItemResource) -> u32 {
-    host.max_stack_size(resource.item())
-        .unwrap_or(64)
-        .clamp(1, 64)
+    items::slot_limit(host, resource.as_stack())
 }
 
 /// `getStackInSlot(slot).getOrDefault(MAX_STACK_SIZE, 64)`.
 fn held_limit(host: &dyn crate::platform::Host, e: Option<BlockEntityRef>, slot: usize) -> u32 {
-    read(host, e, slot).map_or(64, |s| host.max_stack_size(s.item()).unwrap_or(64))
+    read(host, e, slot).map_or(64, |s| items::max_stack(host, &s))
 }
 
 /// Takes up to `amount` of `resource` out of slot `slot` of `e`.
@@ -455,7 +454,7 @@ impl ResourceHandler<ItemResource> for BeltItems {
             Some(resource) => limit(&*host, resource),
             None => self
                 .resource(host, index)
-                .map_or(64, |r| host.max_stack_size(r.item()).unwrap_or(64)),
+                .map_or(64, |r| items::max_stack(&*host, r.as_stack())),
         }
     }
     fn insert_at(

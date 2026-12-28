@@ -2,7 +2,7 @@
 //! hotbar. A blueprint's section, a track join, a chain, a shop and a shopping list all draw
 //! theirs here; a blueprint under the crosshair goes before the others (`if (active) return`).
 
-use crate::platform::{ClientHost, DrawContext, HudMode, ItemStack};
+use crate::platform::{ClientHost, DrawContext, GameMode, HudMode, ItemStack};
 use std::cell::Cell;
 
 const SHEET: &str = "create:gui/widgets";
@@ -23,9 +23,21 @@ pub(crate) fn hidden(host: &dyn ClientHost) -> bool {
 
 /// `mc.options.hideGui || mc.screen != null`: no overlay is drawn.
 pub(crate) fn covered(host: &dyn ClientHost) -> bool {
+    hud_hidden(host) || host.mod_screen().is_some() || host.screen_title().is_some()
+}
+
+/// `mc.options.hideGui` (F1).
+pub(crate) fn hud_hidden(host: &dyn ClientHost) -> bool {
     host.hud_mode() != HudMode::AllVisible
-        || host.mod_screen().is_some()
-        || host.screen_title().is_some()
+}
+
+/// `mc.options.hideGui || mc.gameMode.getPlayerMode() == GameType.SPECTATOR`, as the goggles, the
+/// train's HUD and the toolbox ask.
+pub(crate) fn hud_hidden_or_spectating(host: &dyn ClientHost) -> bool {
+    hud_hidden(host)
+        || host
+            .local_player()
+            .is_some_and(|p| p.game_mode(host) == Some(GameMode::Spectator))
 }
 
 /// How the slot of what comes out is lit.
