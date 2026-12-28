@@ -348,6 +348,51 @@ impl Puts {
     }
 }
 
+/// The farthest a player goes in a tick by themselves: beyond, something took them there, and their
+/// client may not have what is around them yet.
+const BY_THEMSELVES: f64 = 16.0;
+/// Ticks a structure may take to load where a player came to.
+const LOADS: u32 = 40;
+/// How far from where they came to a player still counts as there: a client falls until its own
+/// chunks are loaded, but goes nowhere.
+const ASIDE: f64 = 0.5;
+
+/// Whether a player came from far away or from another level. In Create too the structure they come
+/// to stand on may reach their client after them, and they fall past it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Arrival {
+    last: Option<(usize, V)>,
+    came: Option<(V, u32)>,
+}
+
+impl Arrival {
+    /// A tick of a player who is `at` in level `dim`.
+    pub fn tick(&mut self, dim: usize, at: V) {
+        let far = |(d, last): (usize, V)| d != dim || distance(last, at) > BY_THEMSELVES;
+        self.came = if self.last.is_some_and(far) {
+            Some((at, 0))
+        } else {
+            let there = |(to, _): &(V, u32)| {
+                (to[0] - at[0]).hypot(to[2] - at[2]) <= ASIDE && at[1] <= to[1] + ASIDE
+            };
+            let came = self.came.filter(there).map(|(to, ago)| (to, ago + 1));
+            came.filter(|(_, ago)| *ago <= LOADS)
+        };
+        self.last = Some((dim, at));
+    }
+
+    /// Where they came to, and whether in this very tick: later, only a structure that loads there
+    /// may be the one they came to.
+    pub fn came(&self) -> Option<(V, bool)> {
+        self.came.map(|(to, ago)| (to, ago == 0))
+    }
+
+    /// Their structure is found, or they are on none.
+    pub fn done(&mut self) {
+        self.came = None;
+    }
+}
+
 /// The structure of a player who came back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Found {
@@ -746,6 +791,37 @@ mod tests {
             gone.tick(Some(false), false, Some((at(0), true)));
         }
         assert!(!gone.no_fall());
+    }
+
+    #[test]
+    fn who_comes_from_far_away_is_waited_with_for_what_loads_there() {
+        let to = [30.5, 201.0, 224.5];
+        let mut a = Arrival::default();
+        a.tick(0, to);
+        assert_eq!(a.came(), None, "seen for the first time");
+        a.tick(0, [to[0] + 3.0, to[1] - 10.0, to[2]]);
+        assert_eq!(a.came(), None, "a fast fall");
+        for from in [(1, to), (0, [430.5, 240.0, 224.5])] {
+            let mut a = Arrival::default();
+            a.tick(from.0, from.1);
+            a.tick(0, to);
+            assert_eq!(a.came(), Some((to, true)));
+            for ago in 1..=LOADS {
+                a.tick(0, [to[0], to[1] - 0.3 * f64::from(ago), to[2]]);
+                assert_eq!(a.came(), Some((to, false)), "{ago}");
+            }
+            a.tick(0, to);
+            assert_eq!(a.came(), None, "it had its time");
+        }
+        // Who walks off waits for nothing.
+        let mut a = Arrival::default();
+        a.tick(1, to);
+        a.tick(0, to);
+        a.tick(0, [to[0] + 0.6, to[1], to[2]]);
+        assert_eq!(a.came(), None);
+        a.tick(1, to);
+        a.done();
+        assert_eq!(a.came(), None);
     }
 
     #[test]

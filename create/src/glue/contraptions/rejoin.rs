@@ -18,7 +18,7 @@ use crate::platform::{
 };
 use create_engine::collider::Aabb;
 use create_engine::rejoin::{
-    self, Budget, Cell, Found, Lanes, Rest, Said, Stands, Step, Touched, Waiting,
+    self, Arrival, Budget, Cell, Found, Lanes, Rest, Said, Stands, Step, Touched, Waiting,
 };
 use create_engine::train_controls::Target;
 use std::cell::RefCell;
@@ -100,6 +100,8 @@ thread_local! {
     static SPARED: RefCell<HashMap<u32, Spared>> = RefCell::new(HashMap::new());
     /// How long each player has stood on a structure, and their entity.
     static RESTS: RefCell<HashMap<u128, (u32, Rest)>> = RefCell::new(HashMap::new());
+    /// Where each player was a tick ago, and whether something took them there from far away.
+    static ARRIVED: RefCell<HashMap<u128, Arrival>> = RefCell::new(HashMap::new());
     /// The players between their login and their logout. As the game stops they log out before the
     /// last save, which still lists them: what they left with stays.
     static HERE: RefCell<HashSet<u128>> = RefCell::new(HashSet::new());
@@ -136,6 +138,7 @@ pub fn world_closed() {
     SEATED.with_borrow_mut(HashMap::clear);
     SPARED.with_borrow_mut(HashMap::clear);
     RESTS.with_borrow_mut(HashMap::clear);
+    ARRIVED.with_borrow_mut(HashMap::clear);
     HERE.with_borrow_mut(HashSet::clear);
 }
 
@@ -377,8 +380,13 @@ pub fn stands_on(lv: &ServerLevel<'_>, player: PlayerRef, carrier: u32) -> Optio
 
 /// The server's own look at whether a player at `feet` in level `lv` stood on one of the
 /// structures `placed` in the last ticks (`said` first), and where.
-fn touches(dim: usize, placed: &[Placing], feet: [f64; 3], said: Option<u32>) -> Option<Touched> {
-    let mut placed: Vec<_> = placed.iter().filter(|p| p.held.is_none()).collect();
+fn touches<'a>(
+    dim: usize,
+    placed: impl IntoIterator<Item = &'a Placing>,
+    feet: [f64; 3],
+    said: Option<u32>,
+) -> Option<Touched> {
+    let mut placed: Vec<_> = placed.into_iter().filter(|p| p.held.is_none()).collect();
     placed.sort_by_key(|p| Some(p.carrier.id()) != said);
     STOOD.with_borrow(|stood| {
         placed.into_iter().find_map(|p| {
@@ -395,6 +403,39 @@ fn touches(dim: usize, placed: &[Placing], feet: [f64; 3], said: Option<u32>) ->
                 at: [0, 1, 2].map(|i| place[i] + 0.5 - s.shift[i]),
             })
         })
+    })
+}
+
+/// The place on a structure a player came to from far away, and where that is, once the structure is
+/// there: it is among those `placed`, or, since they came, those `loaded` in this tick. Their client
+/// has to get it yet, and the server takes its word for how they fall meanwhile.
+fn arrives(
+    lv: &ServerLevel<'_>,
+    player: PlayerRef,
+    placed: &[Placing],
+    loaded: &[&Placing],
+) -> Option<(Place, [f64; 3])> {
+    let (host, e) = (&*lv.host, player.entity());
+    ARRIVED.with_borrow_mut(|a| {
+        let a = a.get_mut(&player.uuid())?;
+        let (at, now) = a.came()?;
+        if e.is_passenger(host) == Some(true) || player.abilities(host).is_some_and(|a| a.flying) {
+            a.done();
+            return None;
+        }
+        let touched = if now {
+            touches(lv.dim, placed, at, None)
+        } else {
+            touches(lv.dim, loaded.iter().copied(), at, None)
+        }?;
+        a.done();
+        let place = Place {
+            on: On::of(lv.dim, colliders::owner_of(touched.carrier)?.1)?,
+            at: touched.at,
+            seat: None,
+            left: at,
+        };
+        Some((place, at))
     })
 }
 
@@ -442,6 +483,12 @@ fn stood(dim: usize, placed: &[Placing]) {
 
 /// After a level's structures moved: who is on them, and those who come back to them.
 pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
+    let players = lv.players();
+    for player in &players {
+        if let Some(at) = player.entity().position(&*lv.host) {
+            ARRIVED.with_borrow_mut(|a| a.entry(player.uuid()).or_default().tick(lv.dim, at));
+        }
+    }
     if placed.is_empty()
         && ON.with_borrow(HashMap::is_empty)
         && BACK.with_borrow(HashMap::is_empty)
@@ -453,8 +500,9 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     {
         return;
     }
+    let loads = |p: &&Placing| !STOOD.with_borrow(|s| s.contains_key(&p.carrier.id()));
+    let loaded: Vec<_> = placed.iter().filter(loads).collect();
     stood(lv.dim, placed);
-    let players = lv.players();
     let watched = players.len() > 1;
     let mut standing: HashMap<u32, contacts::Standing> = HashMap::new();
     for player in players {
@@ -490,6 +538,10 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             e.is_alive(&*lv.host) == Some(true) && player.is_spectator(&*lv.host) != Some(true);
         if !there {
             forget(uuid);
+            continue;
+        }
+        if let Some((place, at)) = arrives(lv, player, placed, &loaded) {
+            waits(&mut *lv.host, player, place, at);
             continue;
         }
         let feet = e.position(&*lv.host);
@@ -641,6 +693,7 @@ pub fn logged_out(host: &mut dyn ServerHost, player: u128) {
     }
     forget(player);
     HERE.with_borrow_mut(|h| h.remove(&player));
+    ARRIVED.with_borrow_mut(|a| a.remove(&player));
     HEARD.with_borrow_mut(|h| h.remove(&player));
     let back = BACK.with_borrow_mut(|b| b.remove(&player));
     if let Some(footing) = back.and_then(|b| b.footing) {
@@ -1943,6 +1996,37 @@ mod tests {
                         assert_eq!(r.at()[1], feet, "on top of what is there, or on it");
                     });
                 }
+            },
+        );
+    }
+
+    #[test]
+    fn who_is_teleported_onto_a_structure_waits_for_their_client_to_have_it() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_is_teleported_onto_a_structure_waits_for_their_client_to_have_it",
+            || {
+                riding(|r| {
+                    let on = r.at();
+                    let waits = || BACK.with_borrow(|b| b.get(&1).map(|b| b.place.at));
+                    r.tick();
+                    assert_eq!(waits(), None, "it was put together under them");
+                    r.s.standing[0].1 = [on[0] + 400.0, on[1], on[2]];
+                    r.tick();
+                    assert_eq!(waits(), None, "nothing is there");
+                    r.s.standing[0].1 = on;
+                    r.tick();
+                    assert_eq!(waits(), Some([0.5, 1.0, 0.5]));
+                    r.told();
+                    // Their client has not said it has them there: they are held where they are.
+                    r.tick();
+                    let carrier = colliders::carrier(0, Owner::Carriage(r.train, 0)).unwrap();
+                    assert_eq!(r.told(), Some(encode(carrier.id(), [0.5, 1.0, 0.5])));
+                    answered(1);
+                    r.tick();
+                    assert_eq!((waits(), r.told()), (None, Some(Vec::new())));
+                    r.tick();
+                    assert_eq!(waits(), None);
+                });
             },
         );
     }
