@@ -85,6 +85,9 @@ pub struct Railway {
     pub states: Vec<[SignalState; 2]>,
     pub lights: HashMap<Place, SignalState>,
     pub lights_changed: Vec<(Place, Option<SignalState>)>,
+    /// How many ticks each light that turned green or yellow still doesn't turn red
+    /// (`SignalBlockEntity.switchToRedAfterTrainEntered`).
+    pub(super) light_holds: HashMap<Place, u8>,
     /// Signal blocks whose `type` may no longer be their side's, for the glue to set.
     pub signal_types_changed: Vec<Place>,
     /// Trains that met this tick (`collideWithOtherTrains`), for the glue's blast and awards.
@@ -180,6 +183,7 @@ impl Railway {
         self.targets.remove(&pos);
         self.turned.remove(&pos);
         self.laid.blocks.remove(&pos);
+        self.light_holds.remove(&pos);
         if signal && self.lights.remove(&pos).is_some() {
             self.lights_changed.push((pos, None));
         }
@@ -326,6 +330,7 @@ impl Railway {
             t.train.remember(&self.net);
             t.way.forget();
         }
+        let known = self.known_states();
         let mut stations: Vec<Place> = self.stations.keys().copied().collect();
         stations.sort_unstable();
         let mut signals: Vec<(Place, SignalType)> =
@@ -365,7 +370,7 @@ impl Railway {
             }
             self.curves_seen[dim] = c.revision;
         }
-        self.states = vec![[SignalState::Invalid; 2]; self.net.signals.len()];
+        self.keep_states(&known);
         self.follow_signal_types();
         self.refresh_forced();
         self.occupancy.fill(&self.net, &[]);
@@ -513,6 +518,7 @@ impl Railway {
         self.trains.is_empty()
             && !self.signals_dirty
             && !self.observers_active
+            && self.light_holds.is_empty()
             && self.lights_changed.is_empty()
             && self.signal_types_changed.is_empty()
             && self.observer_changes.is_empty()
@@ -571,6 +577,7 @@ impl Railway {
     /// `known`.
     pub fn tick_with(&mut self, events: &mut Vec<Event>, known: Known) {
         events.clear();
+        self.tick_light_holds();
         if self.trains.is_empty() && !self.signals_dirty && !self.observers_active {
             return;
         }

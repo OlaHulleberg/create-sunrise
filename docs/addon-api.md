@@ -727,9 +727,10 @@ tag queries and recipe viewers don't see it there.
 
 ## 5. Reading Create's railway (`create::api::trains`)
 
-Server thread only. Returns snapshots of Create's live railway (`GlobalRailwayManager`, `Train`, `ScheduleRuntime`),
-`None` while no world is open, before the overworld's first tick loads the railway, or when called re-entrantly from
-inside one of Create's own callbacks. So an empty list always means an empty railway.
+Server thread only, but for `signals::client_state`. Returns snapshots of Create's live railway
+(`GlobalRailwayManager`, `Train`, `ScheduleRuntime`), `None` while no world is open, before the overworld's first tick
+loads the railway, or when called re-entrantly from inside one of Create's own callbacks. So an empty list always means
+an empty railway.
 
 | Function | Returns | Create anchor |
 |---|---|---|
@@ -743,6 +744,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `conductors::register_conductor(r, block, ConductorCheckFn, Option<ScheduleUpdateFn>)` | `Result<(), RegisterError>` | `ConductorBlockInteractionBehavior` — an addon block that conducts a train beside controls, takes Create's conductor clicks (hand over, continue, take back a schedule) and may update its own state on the carriage when a click gives or takes one (`ScheduleUpdate`) |
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
+| `signals::state(level, pos)` / `signals::client_state(host, level, pos)` | `Option<signals::State>` | `SignalBlockEntity.getState` — `Red`, `Yellow`, `Green` or `Invalid` of the train signal at `pos`. `state` is the server's, and `None` on a client; `client_state` is for a renderer or a goggles callback. Nothing tells of a change: ask again each tick (from the release after `6.0.11-0.2.12`) |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
 | `bogeys::register_renderer(r, style, Size, BogeyRenderFn)` | `Result<(), RegisterError>` | `BogeyRenderer`, `BogeyStyle.Builder.size` — draws a style's bogeys on moving carriages, their wheels turning |
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
@@ -947,6 +949,7 @@ Crafts & Additions' liquid blaze burner does. A block that only needs passive he
 |---|---|
 | `register_heater(block, fn(&HeaterQuery) -> f32)` | `BoilerHeater.REGISTRY.register` |
 | `find_heat(host, level, pos) -> f32` | `BoilerHeater.findHeat` |
+| `boiler(level, pos) -> Option<Boiler>` | `FluidTankBlockEntity.boiler` (`BoilerData`) |
 | `HeaterQuery`: `state`, `properties`, `property(name)`, `host()`, `level()`, `pos()` | `BoilerHeater.getHeat(Level, BlockPos, BlockState)` |
 | `NO_HEAT` (`-1.0`), `PASSIVE_HEAT` (`0.0`) | `BoilerHeater.NO_HEAT`, `PASSIVE_HEAT` |
 | `blaze_burner` | `BoilerHeater.BLAZE_BURNER` |
@@ -974,6 +977,21 @@ boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
   including another mod's heater. It calls the heater now, not a boiler's cached total. Unloaded
   positions, missing heaters, cycles and calls beyond 32 nested registered heaters give `NO_HEAT`.
   Compare against zero, not just `NO_HEAT`: a registered heater may return any negative value.
+- **Reading a boiler:** from the release after `6.0.11-0.2.12`, `boiler::boiler(level, pos)` reads the boiler of the
+  tank any of whose blocks is at `pos`: its `controller`, `size`, `water_supply`, `active_heat`, `passive_heat`,
+  `engines` and `whistles`, and from those `level()`, `is_passive()`, `max_heat_for_size()`, `max_heat_for_water()` and
+  `engine_efficiency()` as Create works them out. It is a copy, read on the server thread: read it again for the next
+  tick. A display source, a threshold switch reading, a heater or a movement behaviour may read it too.
+  - A tank with nothing on it gives one whose `is_active()` is false. So can, until Create's next tick, a tank that
+    just grew, split or joined another, whatever stands on it (in Java one that grows counts again at once). Its
+    water and heat then start over, as in Java. A gauge that must not flicker waits a few ticks before it shows "no engines".
+  - `None` is "no answer", not "no engines": no tank there, a tank whose `controller` isn't loaded, a level Create
+    hasn't opened (as just after the world opens), or a call from inside one of Create's own changes, a schedule's wait
+    condition among them. A creative tank gives it too, which steam engines
+    don't run on here yet as they do in Java.
+  - A client always gets `None`, a goggles callback in single player too: send what it shows in your block entity's
+    update tag.
+  - `engine_efficiency()` is infinite for a passive boiler with whistles and no engine, as in Java.
 - **What counts:** for each block under a boiler, a negative heat is none and `0.0` is passive. A positive heat adds to
   the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
   anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under

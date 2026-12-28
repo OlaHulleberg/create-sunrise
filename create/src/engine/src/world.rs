@@ -2095,6 +2095,7 @@ impl CreateWorld {
                 // `SignalBlock.getStateForPlacement`: its power is read when it is placed.
                 if !self.railway.signals.contains_key(&place) {
                     d.redstone.push(pos);
+                    self.railway.signal_placed(place);
                 }
                 self.railway.add_signal(place, kind, info.powered);
             }
@@ -8083,8 +8084,18 @@ impl CreateWorld {
                 crate::tank::blocks(c, m.width, m.height).filter(|q| parts.contains_key(q)),
                 |q| self.whistle_at(dim, q),
             );
+            // Loaded before a column beside it: the engines saved there still count.
+            let saved = (self.dims[dim].boilers.get(&c))
+                .filter(|_| loaded && !self.tank_surroundings_loaded(dim, c, m))
+                .map_or((0, 0), |b| {
+                    (b.data.attached_engines, b.data.attached_whistles)
+                });
+            let count = (
+                saved.0.max(engines.len() as i32),
+                saved.1.max(whistles.len() as i32),
+            );
             let d = &mut self.dims[dim];
-            if engines.is_empty() && whistles.is_empty() {
+            if count == (0, 0) {
                 if let Some(b) = d.boilers.remove(&c) {
                     d.unsaved.push((c[0] >> 4, c[2] >> 4));
                     stopped.extend(b.engines);
@@ -8099,8 +8110,7 @@ impl CreateWorld {
             d.plumbing.sound_checks.extend_from_slice(&b.whistles);
             d.plumbing.sound_checks.extend_from_slice(&whistles);
             b.size = m.blocks();
-            b.data.attached_engines = engines.len() as i32;
-            b.data.attached_whistles = whistles.len() as i32;
+            (b.data.attached_engines, b.data.attached_whistles) = count;
             if !loaded {
                 b.data.needs_heat_level_update = true;
             }
@@ -8133,6 +8143,15 @@ impl CreateWorld {
         for e in stopped {
             self.stop_engine(dim, e);
         }
+    }
+
+    /// Whether the columns of the tank `m` at `c` and of what may hang on it are all loaded.
+    fn tank_surroundings_loaded(&self, dim: usize, c: [i32; 3], m: crate::tank::Multi) -> bool {
+        let w = i32::from(m.width);
+        [[-1, 0], [w, 0], [0, -1], [0, w], [-1, w - 1], [w, w - 1]]
+            .into_iter()
+            .chain([[w - 1, -1], [w - 1, w]])
+            .all(|[x, z]| self.dims[dim].is_loaded([c[0] + x, c[1], c[2] + z]))
     }
 
     /// Boilers whose heat must be read again: their controllers and widths (the heaters are
@@ -16889,6 +16908,84 @@ mod tests {
         let cleared = w.dims[0].kinetics.saved_state(wheel).unwrap();
         assert_eq!((cleared.speed, cleared.network), (0.0, None));
         assert_eq!(w.dims[0].kinetics.network(wheel).map(|n| n.2), Some(0.0));
+    }
+
+    /// A boiler over a column border, or with its engine over one: the half that loads first
+    /// keeps what was saved, as Create evaluates no boiler on a load (`BoilerData.read`).
+    #[test]
+    fn a_boiler_loaded_before_its_engines_column_keeps_its_heat() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            (
+                "create:fluid_tank",
+                vec![("bottom", "true"), ("top", "true"), ("shape", "window")],
+            ),
+            (
+                "create:steam_engine",
+                vec![
+                    ("face", "wall"),
+                    ("facing", "east"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+        ];
+        // The tank's west side at x = 15 (over the border), then at 14 (its engine over it).
+        for x in [15, 14] {
+            let mut w = CreateWorld::new(StateTable::new(
+                10,
+                names.iter().map(|(n, p)| (*n, p.iter().copied())),
+            ));
+            for cx in 0..=1 {
+                for cz in -1..=0 {
+                    w.column_loaded(0, cx, cz);
+                }
+            }
+            let c = [x, 0, 0];
+            let square = [[x, 0, 0], [x + 1, 0, 0], [x, 0, 1], [x + 1, 0, 1]];
+            let engine = [x + 2, 0, 0];
+            for p in square {
+                w.block_changed(0, p, 0, 10);
+            }
+            w.tick_fluid_entities(0, |_| None);
+            w.block_changed(0, engine, 0, 11);
+            w.evaluate_boilers(0);
+            w.take_heat_checks(0);
+            w.set_boiler_heat(0, c, &[1.0; 4]);
+            let (boiler, tanks) = (w.column_boilers(0, 0, 0), w.column_tanks(0, 0, 0));
+            let east = w.column_tanks(0, 1, 0);
+            assert_eq!(
+                (boiler[0].1.active_heat, boiler[0].1.attached_engines),
+                (4, 1)
+            );
+            for cx in 0..=1 {
+                w.column_unloaded(0, cx, 0);
+            }
+            w.column_loaded(0, 0, 0);
+            w.load_tanks(0, tanks.into_iter());
+            w.load_boilers(0, boiler.into_iter());
+            for p in square.into_iter().filter(|p| p[0] < 16) {
+                w.block_loaded(0, p, 10);
+            }
+            w.evaluate_boilers(0);
+            let read = |w: &CreateWorld| {
+                let b = &w.dims[0].boilers[&c];
+                (b.data.active_heat, b.data.attached_engines, b.engines.len())
+            };
+            assert_eq!(read(&w), (4, 1, 0), "west alone, tank at {x}");
+            w.column_loaded(0, 1, 0);
+            w.load_tanks(0, east.into_iter());
+            for p in square.into_iter().filter(|p| p[0] >= 16) {
+                w.block_loaded(0, p, 10);
+            }
+            w.block_loaded(0, engine, 11);
+            w.evaluate_boilers(0);
+            assert_eq!(read(&w), (4, 1, 1), "whole again, tank at {x}");
+            w.block_changed(0, engine, 11, 0);
+            w.evaluate_boilers(0);
+            assert!(
+                w.dims[0].boilers.is_empty(),
+                "its engine taken, tank at {x}"
+            );
+        }
     }
 
     #[test]

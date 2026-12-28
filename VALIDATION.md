@@ -73,6 +73,76 @@ With its fix taken out each new test fails, but for the ones of the blaze burner
 Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon killed while an addon's track is printed, a second
 player filling the chest.
 
+## Addon API: a train signal's state (branch `feat/api-signal-state`), in game on Dev `814d486`
+
+What a train signal shows, for an addon's semaphore (`SignalBlockEntity.getState`). Played on main `da333cf8` with a throwaway addon (not
+committed) that logs what it reads at a few positions on the server and on the client, and writes one signal's state to a sign.
+
+- **Entry signals**: a new one, one on a free track and one held by redstone, with the red lamp's answer for each.
+- **A cross signal** before a junction: green, yellow with either branch red, red with both, and green again.
+- **No signal**: no answer, also after one was broken.
+- **Track taken up under a signal**: `Invalid` on the server, and green again once it was back. The client is only sent the light, and that
+  main kept the last one there, so its answer stayed green. `fix/signal-lights` below sends it `Invalid`.
+- **The sign**: `Some(Red)`, `Some(Green)`, and `Some(Invalid)` with the track gone.
+- **Saved and reopened** in single player, and **on a dedicated server with a joined client**, before and after a restart.
+
+On the dedicated server the sign was only seen with `Some(Red)`. After a load a yellow cross signal was green on the server for
+its first tick, then yellow: Create saves the states it reads ahead, the port works them out again. That is not new with this. Not
+played: a passing train, and another dimension.
+
+**After review**, together with the signal's wait, in survival, in single player and on a server with a joined client: an addon's semaphore
+showed what Create's signal did for a passing train, in the Nether, with two signals on one boundary, and for a chunk left and come back to.
+On a client `state` gives `None`, in single player too, so a goggles callback asks `client_state`; the guide says so now (not played with
+`client_state` in goggles). A display source and a movement behaviour got an answer. Not played: a threshold switch.
+
+## A signal's light waits before red and goes out with its track (branch `fix/signal-lights`), in game on Dev `814d486`
+
+`SignalBlockEntity.enterState` and `tick`. Played on main `bf2856e3`, in single player and on a dedicated server with a joined client; a
+repeating command block counted the ticks the light was green.
+
+- **Green, then powered at once**: green for 15 ticks, then red, three times out of three. A signal green for longer went red at once, and
+  a pulse that ended within the 15 ticks showed no red. A signal just placed waited too.
+- **Its track taken up**: the red lamp blinked (invalid); green again with the track back.
+- **A train between two stations** (single player), with a signal on each side: the light ahead went red as it entered, and its comparator
+  with it; the one behind it turned green.
+- **Saved and reopened**, and the **server restarted**: each signal came back as it was, and answered redstone after.
+
+The railway ticks while the game is frozen (`/tick freeze`), as in Create, and so does the wait; a frozen signal block in Java keeps its
+light.
+
+**After review** (branch `fix/signal-states`): a red cross signal went green for 15 ticks when track was laid 80 blocks away, its
+comparator with it, 3 of 3 times. A side of a signal now keeps its state over a new graph (`SignalBoundary.cachedStates`), and the light
+didn't change at all. Played in survival in single player and on a server with a joined client: red and yellow cross signals with track
+laid far away, track taken up and back, a train of three carriages through three signals. As before, a cross signal is green for its first
+tick when a world opens.
+
+## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
+
+A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not
+committed) that logs every change of the boilers at a few positions and has a gauge block and a heater that read one. What was read was
+compared with the boiler's saved data.
+
+- **A 2x2x3 tank** (single player): no engine, then one, water from a pump (38.4, then 64 mB a tick), magma under it, blaze burners, a
+  heater of the addon's, a second engine and a whistle. Heat, water, engines, whistles, level and efficiency followed, the same from any
+  block of it.
+- **A corner taken out and put back**: a smaller boiler with its own size, no answer where the corner was, and the whole boiler again.
+- **From inside callbacks**: a display source writing it to a sign, a threshold switch reading its level, and a heater that heats more
+  while the boiler over it has two engines.
+- **In the Nether** beside one in the Overworld, each with its own.
+- **Saved and reopened**, and **on a dedicated server with a joined client**, before and after a restart (one engine and the sign there).
+
+A creative tank gives none: a steam engine doesn't run on one in the port, though it does in Java. That is not new with this.
+
+**After review**, in survival with 20 health, in single player and on a server with a joined client:
+
+- **The largest boiler** (3x3x9, 18 engines) read level 18; one that ran dry and got wet again, a tank grown under a running engine, cut and
+  mended, and a restart read as `BoilerData` and the goggles do. Passive heat was read in single player.
+- **A boiler over a chunk border went cold for good** when its controller's chunk loaded before its engines' (main too): heat 4 became 0 and the
+  engine idled until a block under it changed. It keeps its heat now: a tank across the border in both modes, a tank with only its engine
+  across in single player. The chunks were loaded one side at a time with `forceload`; nobody walked up to it.
+
+Not played: a tank that stands in for Create's, one carried by a structure.
+
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 
 A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
