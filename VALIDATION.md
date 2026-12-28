@@ -26,6 +26,16 @@ compared with the boiler's saved data.
 
 A creative tank gives none: a steam engine doesn't run on one in the port, though it does in Java. That is not new with this.
 
+**After review**, in survival with 20 health, in single player and on a server with a joined client:
+
+- **The largest boiler** (3x3x9, 18 engines) read level 18; one that ran dry and got wet again, a tank grown under a running engine, cut and
+  mended, and a restart read as `BoilerData` and the goggles do. Passive heat was read in single player.
+- **A boiler over a chunk border went cold for good** when its controller's chunk loaded before its engines' (main too): heat 4 became 0 and the
+  engine idled until a block under it changed. It keeps its heat now: a tank across the border in both modes, a tank with only its engine
+  across in single player. The chunks were loaded one side at a time with `forceload`; nobody walked up to it.
+
+Not played: a tank that stands in for Create's, one carried by a structure.
+
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 
 A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
