@@ -265,6 +265,24 @@ A creative tank gave none here; it does since `fix/creative-tank-boiler`, above.
 
 Not played: a tank that stands in for Create's, one carried by a structure.
 
+## Addon API: placement helpers (branch `feat/api-placement-helpers`), in game on Dev `814d486`
+
+Catnip's `PlacementHelpers` for an addon's blocks. Played on main `0295f330` in survival with a throwaway addon (not committed): a rod
+that extends a line of rods, a peg that goes on a peg, and a helper that panics. In single player and on a dedicated server with a
+joined client:
+
+- **Ghost and arrow** at the end of the rods nearer to the crosshair, and above the peg. A click put the block there with the line's axis.
+- **Sneaking**: no ghost (looked at in single player), and the helper left the click alone.
+- **A helper that panics**: one line in the log names the addon, and its block was placed as any other.
+- **Create's own shaft** kept its ghost and went on the end of the line.
+
+In single player also: one item used a block; the other end once a peg stood in the way; the off hand; a rod put into water kept it; no
+ghost and no block in adventure mode; 12 blocks and no further, 4 more with an extendo grip, and 3 with `placementAssistRange` set to 3
+while running; a block that never hands its click over was placed as usual. On the server also: nothing past the world border, and a
+deployer put another block on the peg. It never uses a block's item on that same block, as in Java, and waited over Create's shaft too.
+
+Not played: a mod that refuses the block, spawn protection, and two helpers for one item.
+
 ## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
 
 A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
