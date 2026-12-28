@@ -282,17 +282,15 @@ mod tests {
         assert_eq!(lever(3, 6, 100).due, Some(106));
     }
 
+    /// A pulley's rope end or another mod's value may be any int, below zero too.
     #[test]
-    fn carried_and_legacy_switches_agree_on_every_amount_bound() {
+    fn carried_and_legacy_switches_keep_every_amount() {
         use super::super::saved::switch_from_packed;
         let amounts = [i32::MIN, -5, -1, 0, 30, 128, i32::MAX];
         for a in amounts {
             let packed = [a, a, 0b1010, a, a, a];
             let want = switch_from_packed(packed, None);
-            assert_eq!(
-                (want.on_above, want.level, want.max),
-                (a.max(-1), a.max(-1), a.max(-1))
-            );
+            assert_eq!((want.on_above, want.level, want.max), (a, a, a));
             let nums = Tag::IntArray(vec![1, 2, 3, a, a, 0b1010, a, a, a]);
             let switches = Compound::from([("nums".into(), nums)]);
             let (_, _, got) = legacy(
@@ -304,12 +302,12 @@ mod tests {
     }
 
     #[test]
-    fn switch_settings_never_fall_below_their_floor() {
+    fn a_switch_is_read_from_its_packed_settings() {
         let packed = super::super::saved::switch_from_packed;
-        let s = packed([i32::MIN, -5, 0b1101, i32::MIN, i32::MIN, i32::MIN], None);
+        let s = packed([-30, -40, 0b1101, -35, -64, -20], None);
         assert_eq!(
             (s.on_above, s.off_below, s.level, s.min, s.max),
-            (-1, -1, -1, -1, -1)
+            (-30, -40, -35, -64, -20)
         );
         assert_eq!(
             (s.inverted, s.in_stacks, s.state, s.powered),

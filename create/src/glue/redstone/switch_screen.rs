@@ -340,6 +340,16 @@ impl Inputs {
         }
     }
 
+    /// `renderWindow`'s `valueStep`: a value of the block's own is shown whole, also by a switch
+    /// last set to count stacks.
+    fn shown_step(&self, kind: Kind) -> i32 {
+        if kind == Kind::Custom {
+            1
+        } else {
+            self.step(kind)
+        }
+    }
+
     /// `onAbove`'s callback: the lower threshold stays below it.
     fn on_changed(&mut self, kind: Kind) {
         self.last_modification = 0;
@@ -629,6 +639,9 @@ fn format(host: &dyn ClientHost, s: &Shown, value: i32, stacks: bool) -> String 
         if let Some(text) = super::observables::format(&s.item, value) {
             return host.text_string(&text);
         }
+        if !s.item.starts_with("create:") {
+            return value.to_string();
+        }
         return tr(host, "create.gui.threshold_switch.pulley_y_level")
             .replace("%1$s", &value.to_string());
     }
@@ -689,7 +702,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
         );
     }
     let stacks = inputs.stacks;
-    let step = inputs.step(s.kind);
+    let step = inputs.shown_step(s.kind);
     if items {
         let suffix = tr(
             host,
@@ -1055,6 +1068,15 @@ mod tests {
         i.scroll(Kind::Custom, true, true, true);
         // The top, down to a multiple of 5.
         assert_eq!(i.on.state, i32::MAX - 2);
+    }
+
+    #[test]
+    fn a_value_of_its_own_is_shown_whole_after_counting_stacks() {
+        for (kind, want) in [(Kind::Custom, 1), (Kind::Item, 64), (Kind::Fluid, 1000)] {
+            let mut s = shown(kind, 0, 100_000, 64, 128);
+            s.in_stacks = true;
+            assert_eq!(Inputs::new(&s).shown_step(kind), want);
+        }
     }
 
     #[test]
