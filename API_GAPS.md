@@ -724,6 +724,11 @@ API, and remove it once the API has it and the port uses it.
   no model otherwise. The settings' screen has cogwheels as shadows behind it (`ConfigScreen.renderCog`), which the port draws
   as gears of its own shapes. To ask for: a model or item drawn in a flat colour.
   sunrise-org/sunrise#8671.
+- **An item with a lot of data drawn in the GUI**: `item_stack` costs about 100 ms a frame for a banner of 100 KB (Dev `814d486`), though
+  the same stack is drawn each frame. The schematicannon's screen shows the item it waits for, so it falls to 9 frames a second.
+  To ask for: a stack made ready once and drawn from that, or a cost that doesn't grow with data the item's model doesn't read.
+  Create uses: `GuiGameElement.of(be.missingItem)` in
+  [`SchematicannonScreen.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/schematics/cannon/SchematicannonScreen.java).
 - **Writing a config file**: `register_config` reads a file and tells of a change, and has no call to write one (the mod settings
   have, for their own store). The settings' screen writes the files itself, beside and then renamed over, and the game finds the
   change on its next look. It works; a call that writes the text and answers once it is in force would keep mods out of the
