@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
+
+Playing in survival with 20 health, building in creative; single player and a dedicated server with a joined client, items counted in hand
+and world on both sides after each click. Main `eddf34ed` was played with the same scripts for what it did wrong.
+
+- **Sponge**: one click drains a basin of water, and of water and lava; the sponges stay dry and in hand. An empty basin lets one be placed.
+  A deployer does the same.
+- **Standing deployers with flint and steel**, facing sideways, up and down: fire on top of netherrack and stone, a campfire, candle, TNT and
+  a blaze burner lit, and fire in air with a block behind it.
+- **The wrench** on 95 kinds of blocks, every side that can be seen (over 1,400 clicks on the server), against Create's rule. Stock links turn, and
+  ploughs, harvesters, rollers, ejectors and millstones no longer turn where Create's don't; the saw goes through four ways.
+- **Coupling and wrench in the off hand** on two minecarts carrying a block, with 14 things in the main hand. Bow, egg, goggles
+  and a linked controller keep the click, as they are used in the air.
+- **Cart assembler** on bare floor: 8 shown and 8 held; on a rail 7 and 7.
+- **A first cart chosen**, then leaving and joining the server: forgotten.
+- **Worldshapers**: two take turns, one fires every time, a blank one and one without a block say so in red.
+- **Left clicks** in survival and creative with the cannon, worldshaper, super glue, ejector (also sneaking) and arm on dirt, a torch, a
+  composter and a depot.
+- **Tooltips** of eight filters at GUI scales 2 and 3, two of them also at 1 and 4, and the red text at each.
+- **Spawn protection**, not an operator: only filters of a brass funnel and smart chute that take items out, of a belt funnel
+  that pushes, and a value box can be set, as Create's code allows; 16 other slots refuse, and take the item 24 blocks away.
+- **Two clients clicking one cell** leave the slower one's count one short, also in the game without mods.
+
+Not played: a factory gauge and a shop's price tag in spawn protection, Create itself beside it, an addon's attributes in a tooltip, a mod that panics while a wand asks (tested), the deny sound by ear.
+
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 
 An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon

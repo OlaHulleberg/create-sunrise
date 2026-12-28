@@ -695,7 +695,8 @@ API, and remove it once the API has it and the port uses it.
   from the one it last sent: writing the same stack again leaves the client's count as it is, another count corrects it
   (tried with `/item replace` on Dev `814d486`, 14 shown for 16). A click refused by `spawn-protection` leaves it wrong
   for the game's own blocks too (stone on stone: 15 shown, 16 held), and no hook tells the port of that refusal. The
-  port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left.
+  port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left,
+  and what looks like the same: another player's block was in that cell first (two clients, 8 of 8 times without any mod).
   sunrise-org/sunrise#8356.
 - **Whether an entity stands in a block's way, on a client**: `LevelRef::is_unobstructed` answers `Unavailable` on every
   client. The server refuses a track joined onto a cell somebody stands in, but the preview before the click still says
