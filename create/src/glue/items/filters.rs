@@ -178,12 +178,13 @@ pub(crate) fn spec(host: &dyn Host, stack: &ItemStack) -> Spec {
         let potion = crate::glue::logistics::items::potion_name(host, stack)
             .and_then(|n| create_engine::tank::potion_fluid(&n));
         let held = filter::Held::default();
+        let components = components(stack);
         if potion.is_none() && held_fluid(host, &item).is_none() {
-            ask_later(stack, &held);
+            ask_later((item.clone(), components.clone()), stack, &held);
         }
         return Spec {
             item,
-            components: components(stack),
+            components,
             potion,
             held,
             ..Spec::default()
@@ -414,26 +415,54 @@ fn held_fluid(host: &dyn Host, id: &str) -> Option<Fluid> {
     game().or_else(|| Fluid::of_bucket(id))
 }
 
-/// Items in filters whose own fluid handler is still to be asked: that takes the server.
-static TO_ASK: Mutex<Vec<(filter::Held, ItemStack)>> = Mutex::new(Vec::new());
+/// An item and its components, as a [`Spec`] has them.
+type Asked = (String, String);
 
-fn ask_later(stack: &ItemStack, held: &filter::Held) {
+/// Items in filters whose own fluid handler is still to be asked: that takes the server.
+static TO_ASK: Mutex<Vec<(Asked, filter::Held, ItemStack)>> = Mutex::new(Vec::new());
+/// What the items asked so far hold, for a filter made anew each time it is tested.
+static ANSWERS: Mutex<BTreeMap<Asked, Option<Fluid>>> = Mutex::new(BTreeMap::new());
+
+fn answers() -> std::sync::MutexGuard<'static, BTreeMap<Asked, Option<Fluid>>> {
+    ANSWERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Asks the items again: another world, or its recipes were reloaded.
+pub(crate) fn forget_answers() {
+    answers().clear();
+}
+
+fn ask_later(asked: Asked, stack: &ItemStack, held: &filter::Held) {
+    if let Some(fluid) = answers().get(&asked) {
+        return held.tell(*fluid);
+    }
     let mut list = TO_ASK.lock().unwrap_or_else(PoisonError::into_inner);
     // A client compiles filters too, with no server to ask for them.
     if list.len() >= 256 {
-        list.retain(|(held, _)| held.wanted());
+        list.retain(|(_, held, _)| held.wanted());
     }
-    list.push((held.clone(), stack.clone()));
+    list.push((asked, held.clone(), stack.clone()));
 }
 
 /// `FilterItemStack.resolveFluid` for the filters made since the last call: what their items'
 /// fluid handlers (`Capabilities.FluidHandler.ITEM`) give.
 pub(crate) fn ask_items(host: &mut dyn ServerHost) {
-    let list = std::mem::take(&mut *TO_ASK.lock().unwrap_or_else(PoisonError::into_inner));
-    for (held, stack) in list {
-        if held.wanted() {
-            held.tell(drained(host, stack));
-        }
+    let next = || TO_ASK.lock().unwrap_or_else(PoisonError::into_inner).pop();
+    while let Some((asked, held, stack)) = next() {
+        let known = answers().get(&asked).copied();
+        let fluid = known.unwrap_or_else(|| {
+            let mut known = answers();
+            if known.len() >= 256 {
+                known.clear();
+            }
+            // First, so that one that panics isn't asked again.
+            known.insert(asked.clone(), None);
+            drop(known);
+            let fluid = drained(host, stack);
+            answers().insert(asked, fluid);
+            fluid
+        });
+        held.tell(fluid);
     }
 }
 
@@ -2635,6 +2664,7 @@ mod tests {
                         (BLACKLIST_KEY, Some(Tag::Byte(1))),
                     ],
                 );
+                let full_item = full.clone();
                 let [full, empty, stone, deny] = [full, empty, s.stack("minecraft:stone", 1), deny]
                     .map(|stack| CompiledFilter::compile(&s, &stack));
                 // A copy made before the item is asked hears the answer too.
@@ -2644,6 +2674,11 @@ mod tests {
                     assert!(f.test_fluid(&s, &lava) && !f.test_fluid(&s, &water));
                 }
                 assert!(!deny.test_fluid(&s, &lava) && deny.test_fluid(&s, &water));
+                // One made for this test alone knows what the item told before.
+                let again = || CompiledFilter::compile(&s, &full_item);
+                assert!(again().test_fluid(&s, &lava) && !again().test_fluid(&s, &water));
+                super::forget_answers();
+                assert!(!again().test_fluid(&s, &lava));
                 for f in [&empty, &stone] {
                     assert!(!f.test_fluid(&s, &lava) && !f.test_fluid(&s, &water));
                 }

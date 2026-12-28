@@ -139,6 +139,22 @@ fn a_depot_and_a_chute() {
     });
 }
 
+#[test]
+fn a_stack_thrown_on_a_depot() {
+    sized("a_stack_thrown_on_a_depot", |s| {
+        for (id, size, stays) in [(STONE, 16, 16), (POTION, 16, 16), (STONE, 99, 64)] {
+            block(s, DEPOT, create_engine::depot::SLOTS);
+            with_world(|w| w.dims[0].depots.insert(AT, None));
+            let mut thrown = Some(of_size(s, id, 64, size));
+            item_landed(&mut s.level(), AT, [4.5, 64.8, 4.5], &mut thrown);
+            assert_eq!(counts(s, create_engine::depot::SLOTS), [stays], "{id}");
+            assert_eq!(thrown.map_or(0, |t| t.count()), 64 - stays, "{id}");
+            s.place(AT, "minecraft:air");
+            with_world(|w| w.dims[0].depots.clear());
+        }
+    });
+}
+
 /// `DepotBehaviour.insert` where stacks merge: one onto nothing, then up to the held one's size.
 #[test]
 fn an_ejector() {

@@ -29,9 +29,13 @@ this branch with the same scripts.
 - **Languages (#1519)**: eleven settings boards in German at GUI scale 2, some at 1, 3 and 4 and in Portuguese and Russian; three of them on the
   server. Display boards show fluids and items in the client's German; a name a player gave stays. A language Create lacks shows English.
 
-Not played: Create itself beside it, a brass funnel's amount, a shop and a crafter with odd stack sizes, a roller's and a factory gauge's board in
-another language, and two clients with
-different languages at one display board.
+**After review**: a shop no longer takes a payment its register has no room for (99 emeralds raised to stack to 99, one slot free: 35 were lost); a stack
+thrown on a depot goes by its own size; a train's fluid condition knows what another mod's canister holds. Each played before and after on the
+server. Also played in review: seven shop purchases, a brass funnel's amount, packagers, crafters and vaults with stacks of 1, 16, 64 and 99, all counts equal; a
+German and a French client at one display board, also on a piston; steam engines of a world made by 0.2.12, all that turned still turn.
+
+Not played: Create itself beside it, an order in the stock keeper's own screen, nixie tubes with names, a display that scrolls, and a roller's
+and a factory gauge's board in another language.
 
 ## Clicks and tools as in Create (branch `fix/clicks-e1`), in game on Dev `814d486`
 

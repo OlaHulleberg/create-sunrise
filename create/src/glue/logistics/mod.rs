@@ -1387,8 +1387,7 @@ pub(crate) fn item_landed(
             if !depot::accepts(dim, spot, &id) {
                 return;
             }
-            let max = u32::from(items::stack_limit(&*lv.host, &id));
-            let count = s.count().min(max);
+            let count = s.count().min(items::slot_limit(&*lv.host, &s));
             let Some(put) = items::with_count(&s, count) else {
                 return;
             };

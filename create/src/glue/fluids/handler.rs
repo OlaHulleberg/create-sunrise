@@ -189,6 +189,7 @@ thread_local! {
 pub(crate) fn relearn() {
     RELEARN.store(true, std::sync::atomic::Ordering::Relaxed);
     CLIENT_RELEARN.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::glue::items::filters::forget_answers();
 }
 
 static RELEARN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
