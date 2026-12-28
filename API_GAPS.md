@@ -479,17 +479,18 @@ API, and remove it once the API has it and the port uses it.
   an entity gives one. A schematic's ghost stands in the world with neither, so what lies on its depots and belts, the
   fluid in its tanks, a sign's text and another mod's block entities stay out of it (`BlockEntityRenderHelper` in
   `SchematicRenderer`); belts, shafts, pipes, copycats and joined textures are drawn. To ask for: a way to draw through a
-  `BlockEntityDrawContext` at a place and pose in the world from that hook. Not yet asked.
+  `BlockEntityDrawContext` at a place and pose in the world from that hook. Asked in sunrise-org/sunrise#8794, items in sunrise-org/sunrise#5609.
 - **A block sprite's place in the atlas**: `TextureSource::AtlasSprite` binds the whole block atlas to a mod's own pipeline,
   and nothing tells where in it the sprite lies (`gui_sprite` does for the GUI atlas; a pipeline's own `PipelineTexture`
   sprite is fixed as it is registered). A schematic's ghost copies each sprite its faces show into a texture of its own
   (`atlas_sprite_pixels`, `create_dynamic_texture`), so an animated one stands still on its first frame. To ask for: a
-  sprite's rectangle in the atlas, or a binding that covers the sprite alone. Not yet asked.
+  sprite's rectangle in the atlas, or a binding that covers the sprite alone. Asked in
+  sunrise-org/sunrise#8795.
 - **Holes in a block state's model drawn as instances**: `WorldDrawContext::draw_model_instances` with a
   `block_state_model` fills the clear pixels of a cut-out sprite (vanilla's ladder, leaves and iron bars, Create's fan and
   water wheel), in the instanced route and the baked one; the same blocks in the world have their holes. A schematic's
   ghost draws such states face by face instead. To ask for: the cut-out layer for those faces, as the chunk mesher picks
-  it. Not yet asked.
+  it. Asked in sunrise-org/sunrise#8796.
 
 ## Blocks and world
 
