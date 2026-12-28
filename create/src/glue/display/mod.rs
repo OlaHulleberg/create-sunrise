@@ -1212,7 +1212,9 @@ pub(crate) fn items_through_tunnel(lv: &mut ServerLevel<'_>, tunnel: [i32; 3], a
         let counted = with_world(|w| {
             let l = w.dims[dim].displays.links.get_mut(&p)?;
             match l.source? {
-                Source::AccumulateItems => l.config.collected += amount,
+                Source::AccumulateItems => {
+                    l.config.collected = l.config.collected.wrapping_add(amount);
+                }
                 Source::ItemThroughput => l.config.throughput.received(amount, now),
                 _ => return None,
             }

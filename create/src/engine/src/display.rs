@@ -428,7 +428,7 @@ impl Throughput {
             self.rates = vec![-1.0; POOL_SIZE];
         }
         let index = self.index.rem_euclid(POOL_SIZE as i32) as usize;
-        self.rates[index] = (f64::from(amount) / (now - previous) as f64) as f32;
+        self.rates[index] = (f64::from(amount) / now.wrapping_sub(previous) as f64) as f32;
         let valid: Vec<f32> = self.rates.iter().copied().filter(|r| *r >= 0.0).collect();
         self.rate = (!valid.is_empty()).then(|| valid.iter().sum::<f32>() / valid.len() as f32);
         self.inactive = false;
@@ -446,7 +446,7 @@ impl Throughput {
         let ticks = 20.0 * 60f64.powi(interval);
         let rate = f64::from(self.rate.unwrap_or(0.0)) * ticks;
         if rate > 0.0 {
-            let diff = (now - self.last_received.unwrap_or(0)) as i32;
+            let diff = now.wrapping_sub(self.last_received.unwrap_or(0)) as i32;
             if diff > 0 && f64::from(diff) > f64::from(self.last_amount) / rate * 2.0 {
                 self.inactive = true;
             }
@@ -4426,6 +4426,29 @@ mod tests {
         // Long after the last stack: the rate once more, then 0.
         assert_eq!(t.line(0, 400), "4");
         assert_eq!(t.line(0, 400), "0");
+    }
+
+    /// Its numbers can come from a file: they wrap as Java's do.
+    #[test]
+    fn a_throughput_takes_any_time_and_amount() {
+        for last in [i64::MIN, -1, 0, i64::MAX] {
+            for (now, rate, index) in [(0, 0.5, i32::MIN), (i64::MAX, f32::MAX, i32::MAX)] {
+                let mut t = Throughput {
+                    last_received: Some(last),
+                    last_amount: i32::MIN,
+                    rates: vec![f32::MAX; POOL_SIZE],
+                    index,
+                    rate: Some(rate),
+                    inactive: false,
+                };
+                for interval in [i32::MIN, 0, i32::MAX] {
+                    t.line(interval, now);
+                }
+                t.received(i32::MIN, now);
+                t.received(64, now);
+                assert_eq!(t.last_received, Some(now));
+            }
+        }
     }
 
     #[test]
