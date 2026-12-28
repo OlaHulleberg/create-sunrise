@@ -856,8 +856,6 @@ struct State {
     stations: HashMap<(usize, [i32; 3]), Station>,
     /// Assemblers with a cart to handle or cooling down.
     busy: Vec<(usize, [i32; 3])>,
-    /// A player's first click with a coupling (`CouplingHandlerClient.selectedCart`).
-    selected: HashMap<u128, (crate::platform::PlayerRef, EntityRef)>,
     /// The players' couplings each level's players were last told of (`coupling_draw`), and
     /// when.
     told: HashMap<usize, (Vec<(u32, u32)>, i64)>,
@@ -912,6 +910,9 @@ thread_local! {
     /// Rail facts by block state: its shape, and whether it is an activator rail and powered.
     static RAILS: RefCell<HashMap<BlockState, Option<RailFacts>>> =
         RefCell::new(HashMap::new());
+    /// A player's first click with a coupling (`CouplingHandlerClient.selectedCart`).
+    static SELECTED: crate::glue::clients::PerClient<EntityRef> =
+        crate::glue::clients::PerClient::default();
 }
 
 pub struct Carts;
@@ -1632,8 +1633,9 @@ struct AssemblerItem;
 #[crate::platform::sunrise_part]
 impl ItemPart for AssemblerItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return Some(predict_assembler(&*host, event.pos)),
         };
         let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player
@@ -1647,6 +1649,22 @@ impl ItemPart for AssemblerItem {
         } else {
             InteractionResult::Fail
         })
+    }
+}
+
+/// The client's answer to the assembler's item on the block at `pos`: it goes on no other block
+/// than a rail it takes, so the game must not show it placed there or taken from the hand.
+fn predict_assembler(host: &dyn ClientHost, pos: [i32; 3]) -> InteractionResult {
+    let rail = host
+        .level(host.dimension())
+        .and_then(|l| super::state_parts(host, l.block_state(host, pos)?))
+        .and_then(|(name, props)| {
+            let shape = &props.iter().find(|(k, _)| k == "shape")?.1;
+            cart::placed_on(&name, shape, None, Dir::North)
+        });
+    match rail {
+        Some(_) => InteractionResult::Success,
+        None => InteractionResult::Fail,
     }
 }
 
@@ -3332,7 +3350,6 @@ fn click_coupling(
     hand: crate::platform::Hand,
     nc: &Cart,
 ) {
-    let uuid = player.uuid();
     let ordinary = CARTS.with_borrow(|c| c.couplings.get(nc.uuid));
     let sides = usize::from(ordinary.leading.is_some())
         + usize::from(ordinary.connected.is_some())
@@ -3347,17 +3364,16 @@ fn click_coupling(
         status(lv.host, Some(player), line);
         return;
     }
-    let first = CARTS.with_borrow(|c| c.selected.get(&uuid).copied());
-    let first = match first {
-        Some((_, e)) if e != nc.entity => Cart::read(lv.host, e),
-        _ => None,
-    };
+    let first = SELECTED
+        .with(|s| s.get(player))
+        .filter(|e| *e != nc.entity)
+        .and_then(|e| Cart::read(lv.host, e));
     selection_particles(lv, nc.entity, true);
     let Some(first) = first else {
-        CARTS.with_borrow_mut(|c| c.selected.insert(uuid, (player, nc.entity)));
+        SELECTED.with(|s| s.set(player, nc.entity));
         return;
     };
-    CARTS.with_borrow_mut(|c| c.selected.remove(&uuid));
+    SELECTED.with(|s| s.remove(player.uuid()));
     let distance = (0..3)
         .map(|k| (first.pos[k] - nc.pos[k]).powi(2))
         .sum::<f64>()
@@ -3533,16 +3549,10 @@ fn selection_particles(lv: &mut ServerLevel<'_>, cart: EntityRef, highlight: boo
 /// `CouplingHandlerClient.tick`: a selected cart sparkles while its player holds a coupling;
 /// put away, the selection goes.
 fn tick_selected(lv: &mut ServerLevel<'_>) {
-    if CARTS.with_borrow(|c| c.selected.is_empty()) {
-        return;
-    }
-    let selected: Vec<(u128, crate::platform::PlayerRef, EntityRef)> =
-        CARTS.with_borrow(|c| c.selected.iter().map(|(u, (p, e))| (*u, *p, *e)).collect());
-    for (uuid, player, cart) in selected {
-        // Another level's tick can't read the player or the cart.
-        if player.entity().level(&*lv.host) != Some(lv.level) {
+    for player in lv.level.online_players(&*lv.host).unwrap_or_default() {
+        let Some(cart) = SELECTED.with(|s| s.get(player)) else {
             continue;
-        }
+        };
         let holds = [crate::platform::Hand::Main, crate::platform::Hand::Off]
             .into_iter()
             .any(|h| {
@@ -3550,7 +3560,7 @@ fn tick_selected(lv: &mut ServerLevel<'_>) {
                     .is_some_and(|s| s.item().name(&*lv.host) == "create:minecart_coupling")
             });
         if !holds || cart.position(&*lv.host).is_none() {
-            CARTS.with_borrow_mut(|c| c.selected.remove(&uuid));
+            SELECTED.with(|s| s.remove(player.uuid()));
             continue;
         }
         if cart.level(&*lv.host) == Some(lv.level) {
@@ -7730,6 +7740,50 @@ mod tests {
                     s.sneaking = false;
                     rider.stop_riding(s);
                     assert_eq!(click(s, MINECART, main, None), None, "one gets on");
+                });
+            },
+        );
+    }
+
+    /// `CouplingHandlerClient.selectedCart` is the client's own.
+    #[test]
+    fn a_first_cart_is_forgotten_when_its_player_leaves() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_first_cart_is_forgotten_when_its_player_leaves",
+            || {
+                riding(STONE, |s, nc, _| {
+                    s.join(1);
+                    crate::glue::clients::joined(s, 1);
+                    let player = crate::glue::player_of(s, 1).unwrap();
+                    let chosen = || SELECTED.with(|c| c.get(player));
+                    click_coupling(&mut s.level(), player, Hand::Main, &nc);
+                    assert_eq!(chosen(), Some(nc.entity));
+                    crate::glue::clients::left(1);
+                    crate::glue::clients::joined(s, 1);
+                    assert_eq!(chosen(), None);
+                });
+            },
+        );
+    }
+
+    /// `CartAssemblerBlockItem.useOn`: nothing is placed off a rail, on the client too.
+    #[test]
+    fn a_client_places_an_assembler_on_a_rail_alone() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_client_places_an_assembler_on_a_rail_alone",
+            || {
+                const RAIL: &str = "minecraft:rail[shape=east_west,waterlogged=false]";
+                const BEND: &str = "minecraft:rail[shape=south_east,waterlogged=false]";
+                let extra = [(RAIL, 0), (BEND, 1)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("minecraft:rail");
+                });
+                with_test_world(world, || {
+                    for (on, placed) in [(RAIL, true), (BEND, false), (STONE, false)] {
+                        s.place([3, 64, 3], on);
+                        let answer = predict_assembler(&s, [3, 64, 3]);
+                        assert_eq!(answer.consumes_action(), placed, "{on}");
+                    }
                 });
             },
         );
