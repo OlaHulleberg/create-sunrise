@@ -88,8 +88,23 @@ once per loaded cell of a custom segment per fan tick, including its catalyst. O
 can visit the same cell. Use the supplied server and level for writes. `spawn_processing_particles`
 runs on the server at the item position; throttle particle sends there. It runs before the item
 is processed: a stack it changes or takes is read again first, so a taken stack gives no result.
-`morph_air_flow` runs on the client and returns RGBA, not arbitrary extra particles. An unknown
-type renders as plain air.
+`morph_air_flow` runs on the client and returns RGBA. From the release after `6.0.11-0.2.12`,
+`extra_particles` answers the particles such air lets out on the way, as Create's blasting does flames
+(`spawnExtraParticle`). Each starts where the air flow particle is, at the share you give of its speed of the
+tick before, so in its first tick it stands still; a share that isn't finite lets nothing out. Both are asked
+for each air flow particle every tick, so let one out only now and then:
+
+```rust
+fn extra_particles(&self, random: &mut dyn FnMut() -> f32) -> Vec<ExtraParticle> {
+    // `SNOWFLAKE` is the key `Registrar::particle_key` gave for "minecraft:snowflake".
+    if random() < 1.0 / 32.0 {
+        return vec![ExtraParticle::new(ParticleOptions::simple(*SNOWFLAKE.get().unwrap()), 0.125)];
+    }
+    Vec::new()
+}
+```
+
+An unknown type renders as plain air.
 
 ## Air current sources
 

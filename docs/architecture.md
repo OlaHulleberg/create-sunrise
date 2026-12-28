@@ -61,6 +61,7 @@ Core glue modules:
 | `glue/schematics/shots.rs` | What a schematicannon has in the air: told to clients once a shot, and drawn from the game time (`create_engine::schematicannon::Shot`). |
 | `glue/trains/section_view.rs` | The signal sections near a player with a signal in hand: worked out on the server (`create_engine::section_view`), sent when they change, drawn along the track by the client. |
 | `glue/decor/girder_brackets.rs` | The brackets of girders (`ConnectedGirderModel`): found as their section is meshed, set as the block's extra models. |
+| `glue/redstone/observables.rs` | Other mods' blocks registered with `create::api::threshold::register_observable`: read by a threshold switch before the items and fluids they show (`ThresholdSwitchObservable`). |
 | `glue/fluids/heaters.rs` | Other mods' blocks registered with `create::api::boiler::register_heater`: asked for their heat when a boiler reads its heat, before Create's burner rule and the passive tag (`BoilerHeater.REGISTRY`). |
 | `glue/processing/recipe_forms.rs` | How recipe files write an ingredient (item, tag, list, `neoforge:compound`, `neoforge:block_tag`, and `neoforge:components` for the spout), what makes one a fluid, and the log of the files left out with the reason. |
 | `glue/processing/automation.rs` | The recipe types machines leave to hands (`create:automation_ignore`), read from the data packs' tag files and told to clients. |

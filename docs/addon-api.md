@@ -10,7 +10,7 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 
 See also [mechanical arm points](addon-arms.md), [moving blocks and drawing them](addon-contraptions.md),
 [fan processing types and air current sources](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
-sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
+sources](addon-display.md), [filter matching](addon-filter.md), [item attributes](addon-item-attributes.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
 [train conductors](addon-conductor-interactions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
@@ -19,7 +19,8 @@ materials](addon-track-materials.md), [mounted menus](addon-mounted-menus.md),
 [hinges](addon-hinge.md),
 [recipe types and deployer recipes](addon-recipes.md), [package unpacking](addon-packages.md),
 [sequenced assembly](addon-sequenced-assembly.md), [belts feeding a block](addon-belt-input.md),
-[settings widgets](addon-settings.md), [filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
+[settings widgets](addon-settings.md), [threshold switch readings](addon-threshold.md),
+[filter slots](addon-filter-slot.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -1452,3 +1453,16 @@ kept in its block entity of type `kind`. Create draws it, takes its clicks and p
 item. The machine asks `test`, `test_fluid` and `amount`. The spec adds a label, a predicate, an activity predicate, the
 amount board and a change callback. A block entity with an update tag of its own puts `synced_keys` in it. See [Filter
 slots](addon-filter-slot.md) for clicks, saved data, syncing and limits.
+
+## 25. Item attributes (`create::api::attributes`)
+
+From the release after `6.0.11-0.2.12`, `attributes::register_attribute("mymod:has_filling", AttributeType)` from
+`Hooks::register` on both sides adds an attribute to Create's attribute filter (`ItemAttributeType`): a flag a stack has
+or not, or one with a value. The filter's screen offers it after Create's own, and every attribute filter tests it. See
+[Item attributes](addon-item-attributes.md).
+
+## 26. Threshold switch readings (`create::api::threshold`)
+
+From the release after `6.0.11-0.2.12`, `threshold::register_observable("mymod:battery", read, format)` from
+`Hooks::register` on both sides gives a threshold switch a value of a block's own to compare, as a battery's charge
+(`ThresholdSwitchObservable`). See [Threshold switch readings](addon-threshold.md).

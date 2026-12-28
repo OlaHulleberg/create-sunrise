@@ -68,6 +68,99 @@ With its fix taken out each new test fails, but for the ones of the blaze burner
 Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon killed while an addon's track is printed, a second
 player filling the chest.
 
+## Addon API: threshold switch readings (branch `feat/api-threshold-observables`), in game on Dev `814d486`
+
+A value of an addon block's own on Create's threshold switch (`ThresholdSwitchObservable`). Played on main `d0308c6` with a throwaway
+addon (not committed): blocks that read their value and range from their data, one of them with an item slot too, one whose reading
+panics on a given value and one whose text does.
+
+- **Reading** (single player and server): 0 to 1000, -50 to 50, 0 to the most an int holds and all of an int's range. A lamp behind the
+  switch went on at 128 and off at 64, and stayed as it was between; values past the range counted as its end.
+- **The screen** (single player and server) shows the thresholds and the current value with the addon's translated unit, and the range with
+  its bottom when that isn't 0. Scrolling steps by 1, or by 10 with shift, one threshold pushes the other, and inverting swaps the lamp.
+- **A block that has no value now** shows its items instead; without items it is an "Incompatible block". Its value came first again when
+  it was back, with "Items" as the screen's unit, as Create's.
+- **Taken away and put back** under the switch: off with nothing to read, and reading again.
+- **Display links** (server) wrote the share to signs: 40%, 30% of -50 to 50, and 25% and 75% after a change. All of an int's range showed
+  100% halfway, as Create's own arithmetic overflows there; it is now 50% (played again in single player).
+- **The ones that panic** are each reported once with the mod's name and dropped, and the other blocks read on. On a server a client whose
+  text panicked shows the bare number.
+- **Saved and reopened**, and after a server restart, the switches kept their values and thresholds.
+- **Refused**: blocks of `create:` and `minecraft:` and a malformed id.
+
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- **Thresholds below zero** became -1 when a world was opened again, for the rope pulley too: a battery of -50 to 50 that switched on at
+  -30 and off at -40 lost both, and its lamp. They are kept now, in both modes.
+- **A switch last set to count stacks** showed 40,000 as 625; it shows the value whole now. A client without the registration shows the
+  bare number (server).
+- **Also played**: a filter on the switch, German, a value that moves each tick, two switches at one block, the block mined and put back, and
+  Create's own chest, tank, vault, belt and pulley, which read as on main.
+
+Not played: switches on moving structures and in schematics with such a value.
+
+## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
+
+An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon
+(not committed): a flag, one with several values per item, one shown by an item's name, one read from the stack's `custom_data`, and one
+that panics on a diamond.
+
+- **The screen** (single player) offers them after Create's own for the item laid in it, with the values in their order, an item's
+  name translated and accents and Chinese characters whole. Added as they are and inverted, they are listed so, saved in the filter and
+  there again when it is opened anew.
+- **Sorting** through a smart chute between chests: any of, all of, none of, inverted, a value of the stack's own data, and together with
+  one of Create's attributes. What should pass passed and the rest stayed.
+- **An attribute no mod registers** is left out of the test, inverted too; a deny list of it alone passes everything.
+- **The one that panics** is reported once with the mod's name and dropped, and the item it panicked on stays. After reopening the world it
+  tests again.
+- **Saved and reopened**, the chutes went on sorting.
+- **Dedicated server, one joined client**: the screen, and sorting before and after a restart.
+- **Refused**: ids in `create:` and `minecraft:` and a malformed one.
+
+**After review**, with an addon written from the guide alone, in survival with 20 health, in single player and on a server with a joined client:
+
+- A brass funnel, a tunnel on a belt, an arm and a deployer with eight filters and five items each: 32 of 32 right in both modes, also with
+  the attribute filter in a list filter. On the server the addon was taken out and put back: the funnel sorted again.
+- Two attributes with 256 values of 1024 bytes passed the largest message, and the screen kept the options of the item before. What fits is
+  sent now; played in both modes. An attribute already chosen isn't added again when a client asks (unit tested).
+
+Not played: basins, saws, stock keepers, trains and contraptions with such a filter; a client without the addon.
+
+## Release 6.0.11-0.2.12, played before the tag, on Dev `814d486`
+
+Built as released but for the version number. Building in creative, playing in survival with 20 health, some long runs watched as a
+spectator; single player and a dedicated server with a joined client.
+
+- **Updating**: worlds of 0.2.11 and 0.2.10 with 2,962 blocks of 123 kinds, trains and structures saved while moving or digging: no block,
+  speed, fluid or thing of a player's lost, through restarts, a kill and back to 0.2.11 once. Only hung Crafting Blueprints go there.
+- **Glass pipes**: in the first cut milk in them was invisible and other fluids about half as bright as before. Fixed with #1565 and
+  played again with seven fluids in both modes; the rest below was played on the first cut, which differs only in how fluids look.
+- **Minecarts' machines after a kill**: none lost of 72, where 0.2.11 lost 16. Two of the 72 had another fault: one item twice, one casing short.
+- **Trains** burn what burns in their chests, also items with a name of their own. Loaded dispensers and funnels on trains from 0.2.11
+  empty themselves after the update. Both are in the notes.
+- **Also played**: settings files (Create's own, broken, empty) and the settings screen, the notes' lines but those for addons, trips to the
+  Nether and the End, eight structures ridden for half an hour.
+- Ten minutes on a server with two clients: ticks, frames and memory as with 0.2.11.
+
+Not played: a dropper on a train, sounds, `/create overlay`, settings files written by a real Create, the drains once more on the last cut
+by the testers (they were with the fix).
+
+## Addon API: particles in a fan type's air (branch `feat/api-fan-extra-particles`), in game on Dev `814d486`
+
+An addon's fan type lets particles of its own out of the air it treats (`AirFlowParticleAccess.spawnExtraParticle`). Played on main
+`380a7b6` with a throwaway addon (not committed): four fan types with end rods now and then, flames now and then, a heart every tick, and
+one that panics, beside Create's lava and plain air.
+
+- **Single player.** Each stream lets out its own particle and no other's, and they go along with the air. Lava's
+  still lets out flames and lava. A fan that pulls lets them out between its catalyst and itself.
+- **Changed while it blows**: another catalyst, none, fans stopped and started again. The air follows, and a stopped fan's type isn't asked.
+- **The type that panics** is reported once and dropped; the others go on.
+- **Dedicated server, one joined client.** The same, and after a restart. Only the client is asked.
+- **Create's own extra particles** now go by the air's speed of the tick before, as in Create (`xd` is set after `morphAirFlow`), so one let
+  out in an air flow particle's first tick stands still. They went by the new speed.
+- **After review** a particle is an `ExtraParticle` of its own rather than a tuple. Played again so in survival, in single player and on a
+  server with a joined client.
+
 ## Track types, after review (branch `fix/track-types`), in game on Dev `814d486`
 
 Played with an addon written from the guide alone, on a dedicated server with a joined client and in single player: driving by hand onto the

@@ -61,8 +61,9 @@ pub(super) fn register(r: &mut dyn Registrar) {
 }
 
 /// An extra particle an air flow particle asked for (`spawnExtraParticle`).
-#[derive(Clone, Copy)]
 enum Extra {
+    /// Another mod's fan type's.
+    Custom(Box<ParticleOptions>),
     Flame,
     Lava,
     SoulFireFlame,
@@ -270,6 +271,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     let (fans, extra) = shared(|s| (s.fans.clone(), std::mem::take(&mut s.extra)));
     for (kind, at, v) in extra {
         let options = match kind {
+            Extra::Custom(options) => *options,
             Extra::Flame => ParticleOptions::simple(keys.flame),
             Extra::Lava => ParticleOptions::block(keys.block, "block/lava_still".into(), 0xFF_FFFF),
             Extra::SoulFireFlame => ParticleOptions::simple(keys.soul_fire_flame),
@@ -373,6 +375,36 @@ fn sanitize_rgba(rgba: [f32; 4]) -> [f32; 4] {
     })
 }
 
+/// The particles another mod's fan type `id` lets out of an air flow particle of this `age` at
+/// `position` that goes as `motion` says, and how fast each goes; those whose speed isn't finite
+/// are left out.
+fn extras(
+    id: &'static str,
+    position: [f64; 3],
+    age: u64,
+    motion: [f64; 3],
+) -> Vec<(Extra, [f64; 3])> {
+    let mut salt = 3;
+    let mut random = || {
+        salt += 1;
+        roll(position, age, salt)
+    };
+    let handler = crate::api::fan::lookup(id);
+    let asked = handler.and_then(|handler| {
+        Role::FanType.call(id, "extra_particles", || {
+            handler.extra_particles(&mut random)
+        })
+    });
+    let asked = asked.unwrap_or_default().into_iter();
+    asked
+        .map(|extra| {
+            let v = motion.map(|v| v * f64::from(extra.speed));
+            (Extra::Custom(Box::new(extra.options)), v)
+        })
+        .filter(|(_, v)| v.iter().all(|v| v.is_finite()))
+        .collect()
+}
+
 /// One air flow particle: the fan that spawned it.
 struct AirFlowParticle {
     fan: [i32; 3],
@@ -417,7 +449,9 @@ impl CustomParticle for AirFlowParticle {
             Some(kind) => {
                 let t = pick(3);
                 let mut extra = Vec::new();
-                let speed = |m: f64| motion.map(|v| v * m);
+                // `spawnExtraParticle` reads `xd`, which is still the last tick's: none in the first.
+                let last = particle.velocity();
+                let speed = |m: f64| last.map(|v| v * m);
                 match kind {
                     Kind::Custom(id) => {
                         if let Some(colour) = crate::api::fan::lookup(id).and_then(|handler| {
@@ -425,6 +459,7 @@ impl CustomParticle for AirFlowParticle {
                         }) {
                             rgba = sanitize_rgba(colour);
                         }
+                        extra.extend(extras(id, position, age, last));
                     }
                     Kind::Blasting => {
                         mix(&mut rgba, 0xFF4400, 0xFF8855, t);
@@ -487,7 +522,250 @@ impl CustomParticle for AirFlowParticle {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_rgba;
+    use super::*;
+    use crate::api::fan::{Catalyst, ExtraParticle, FanItem, FanProcessingType, register_fan_type};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::platform::{
+        BlockState, ItemStack, LightLayer, ParticleFacing, ParticleLevelView, ParticleView,
+    };
+    use create_engine::fan::Current;
+    use create_engine::kinetics::Dir;
+
+    /// An air flow particle without a game: where it is, how fast, how old, its colour.
+    struct Flying {
+        at: [f64; 3],
+        v: [f64; 3],
+        age: i32,
+        rgba: [f32; 4],
+        alive: bool,
+    }
+
+    impl ParticleView for Flying {
+        fn position(&self) -> [f64; 3] {
+            self.at
+        }
+        fn previous_position(&self) -> [f64; 3] {
+            self.at
+        }
+        fn velocity(&self) -> [f64; 3] {
+            self.v
+        }
+        fn age(&self) -> i32 {
+            self.age
+        }
+        fn lifetime(&self) -> i32 {
+            40
+        }
+        fn on_ground(&self) -> bool {
+            false
+        }
+        fn is_alive(&self) -> bool {
+            self.alive
+        }
+        fn size(&self) -> f32 {
+            0.1
+        }
+        fn rgba(&self) -> [f32; 4] {
+            self.rgba
+        }
+        fn sprite_index(&self) -> usize {
+            0
+        }
+        fn facing(&self) -> ParticleFacing {
+            unreachable!()
+        }
+        fn roll(&self) -> f32 {
+            0.0
+        }
+        fn previous_roll(&self) -> f32 {
+            0.0
+        }
+    }
+
+    impl ParticleTickView for Flying {
+        fn set_position(&mut self, position: [f64; 3]) -> bool {
+            self.at = position;
+            true
+        }
+        fn set_previous_position(&mut self, _: [f64; 3]) -> bool {
+            true
+        }
+        fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+            self.v = velocity;
+            true
+        }
+        fn set_age(&mut self, age: i32) {
+            self.age = age;
+        }
+        fn set_lifetime(&mut self, _: i32) {}
+        fn set_gravity(&mut self, _: f32) -> bool {
+            true
+        }
+        fn set_friction(&mut self, _: f32) -> bool {
+            true
+        }
+        fn set_has_physics(&mut self, _: bool) {}
+        fn set_size(&mut self, _: f32) -> bool {
+            true
+        }
+        fn set_rgba(&mut self, rgba: [f32; 4]) -> bool {
+            self.rgba = rgba;
+            true
+        }
+        fn set_sprite_index(&mut self, _: usize) -> bool {
+            true
+        }
+        fn set_sprite_from_age(&mut self) -> bool {
+            true
+        }
+        fn set_facing(&mut self, _: ParticleFacing) -> bool {
+            true
+        }
+        fn set_roll(&mut self, _: f32) -> bool {
+            true
+        }
+        fn move_by(&mut self, d: [f64; 3]) -> bool {
+            self.at = [0, 1, 2].map(|a| self.at[a] + d[a]);
+            true
+        }
+        fn advance_age(&mut self) -> bool {
+            self.age += 1;
+            self.alive = self.age <= 40;
+            self.alive
+        }
+        fn tick_base(&mut self) {}
+        fn remove(&mut self) {
+            self.alive = false;
+        }
+    }
+
+    struct Nowhere;
+    impl ParticleLevelView for Nowhere {
+        fn block_state(&self, _: [i32; 3]) -> BlockState {
+            unreachable!()
+        }
+        fn brightness(&self, _: LightLayer, _: [i32; 3]) -> u8 {
+            unreachable!()
+        }
+    }
+
+    /// Every extra particle a fan blowing east through air of this `kind` gets in one air flow
+    /// particle's life, with where that particle was and how fast it had come there.
+    fn flight(kind: Kind, z: f64) -> Vec<([f64; 3], [f64; 3], Vec<Extra>)> {
+        let current = Current {
+            max: 10.0,
+            pushing: true,
+            segments: vec![(0, 10, Some(kind))],
+        };
+        let pos = [0, 64, 0];
+        let fan = Seen {
+            pos,
+            facing: Dir::East,
+            speed: 256.0,
+            current,
+        };
+        shared(|s| {
+            s.fans = vec![fan];
+            s.extra.clear();
+        });
+        let mut particle = Flying {
+            at: [1.0, 64.5, z],
+            v: [0.0; 3],
+            age: 0,
+            rgba: [1.0; 4],
+            alive: true,
+        };
+        let mut air = AirFlowParticle { fan: pos };
+        let mut out = Vec::new();
+        loop {
+            let (at, v) = (particle.at, particle.v);
+            air.tick(&mut particle, &Nowhere);
+            let extra = shared(|s| std::mem::take(&mut s.extra));
+            if !particle.alive {
+                assert!(extra.is_empty());
+                return out;
+            }
+            let mut kinds = Vec::new();
+            for (kind, from, speed) in extra {
+                assert_eq!(from, at);
+                let share = if matches!(kind, Extra::Flame | Extra::Lava) {
+                    0.25
+                } else {
+                    0.5
+                };
+                assert_eq!(speed, v.map(|v| v * share));
+                kinds.push(kind);
+            }
+            out.push((at, v, kinds));
+        }
+    }
+
+    /// `spawnExtraParticle`: another mod's type lets its particles out at a share of the air's own
+    /// speed, by samples that differ within a tick; one that panics lets out none from then on.
+    #[test]
+    fn another_mod_s_fan_type_lets_out_particles_of_its_own() {
+        static SNOW: OnceLock<ParticleKey> = OnceLock::new();
+        struct Freezing(bool);
+        impl FanProcessingType for Freezing {
+            fn is_valid_at(&self, _: &Catalyst<'_>) -> bool {
+                false
+            }
+            fn can_process(&self, _: &FanItem<'_>) -> bool {
+                false
+            }
+            fn process(&self, _: &FanItem<'_>) -> Option<Vec<ItemStack>> {
+                None
+            }
+            fn extra_particles(&self, random: &mut dyn FnMut() -> f32) -> Vec<ExtraParticle> {
+                assert!(!self.0, "boom");
+                let (a, b) = (random(), random());
+                assert!(a != b && [a, b].iter().all(|v| (0.0..1.0).contains(v)));
+                let snow = ParticleOptions::simple(*SNOW.get().unwrap());
+                [0.5, f32::NAN]
+                    .map(|speed| ExtraParticle::new(snow.clone(), speed))
+                    .into()
+            }
+        }
+        isolated_assembly(
+            "glue::processing::air::tests::another_mod_s_fan_type_lets_out_particles_of_its_own",
+            || {
+                let _ = TestServer::with_extra_states(&[], &[], |r| {
+                    let _ = SNOW.set(r.particle_key("minecraft:snowflake"));
+                });
+                register_fan_type("test:freezing", 0, &Freezing(false)).unwrap();
+                register_fan_type("test:bad", 0, &Freezing(true)).unwrap();
+                let ask = |id| extras(id, [1.5, 2.0, 3.0], 4, [0.5, 0.0, -1.0]);
+                let out = ask("test:freezing");
+                let speeds: Vec<_> = out.iter().map(|(_, v)| *v).collect();
+                assert_eq!(speeds, [[0.25, 0.0, -0.5]]);
+                for (extra, _) in &out {
+                    let Extra::Custom(options) = extra else {
+                        panic!("its own");
+                    };
+                    assert_eq!(Some(&options.key()), SNOW.get());
+                }
+                // On a particle's way: one a tick, from where it is before it moves, as fast as it
+                // came there (`xd` is set after `morphAirFlow`), so standing in its first.
+                let kind = |id| crate::api::fan::resolve(id).unwrap();
+                let way = flight(kind("test:freezing"), 0.5);
+                assert!(way.len() > 10, "{}", way.len());
+                assert_eq!(way[0].1, [0.0; 3]);
+                assert!(way[1..].iter().all(|(_, v, _)| v[0] > 0.0));
+                // The last quarter block is past the air of any type.
+                assert!(
+                    way.iter()
+                        .all(|(at, _, out)| out.len() == usize::from(at[0] <= 11.0))
+                );
+                // Create's own types' go by the same speed.
+                let own = (0..40).flat_map(|z| flight(Kind::Blasting, 0.3 + f64::from(z) / 100.0));
+                assert!(own.map(|(_, _, out)| out.len()).sum::<usize>() > 10);
+                for _ in 0..2 {
+                    assert!(ask("test:bad").is_empty());
+                }
+                assert!(ask("test:unknown").is_empty());
+            },
+        );
+    }
 
     #[test]
     fn morph_air_flow_sanitizes_non_finite_and_out_of_range_channels() {

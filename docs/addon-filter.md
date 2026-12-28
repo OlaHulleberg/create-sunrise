@@ -60,7 +60,8 @@ How each filter type tests a stack follows Create:
   entry compare components too. A deny list whose entries were all taken out again passes
   everything, an allow list nothing.
 - **Attribute filters** test Create's item attributes from the stack and the host's data
-  (items, tags, recipes, creative tabs, enchantments, colours and fluids), in any-of
+  (items, tags, recipes, creative tabs, enchantments, colours and fluids) and
+  [those of addons](addon-item-attributes.md), in any-of
   (`whitelist_disj`), all-of (`whitelist_conj`) or none-of (`blacklist`) mode.
 - **Package filters** match package items by address using Create's address glob rule.
 - **Plain stacks** match by item, except that two package items match each other when exact
