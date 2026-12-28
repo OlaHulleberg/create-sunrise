@@ -312,7 +312,9 @@ fn dim_of(host: &dyn ServerHost, e: EntityRef) -> Option<usize> {
 /// The client of `player` told of their place on a structure: heard as far as its budget goes.
 pub fn said(host: &dyn ServerHost, player: PlayerRef, data: &[u8]) {
     let uuid = player.uuid();
-    if !HEARD.with_borrow_mut(|h| h.entry(uuid).or_default().spend()) {
+    let heard = HEARD.with_borrow_mut(|h| h.entry(uuid).or_default().spend());
+    // Told once, that they got off is always heard.
+    if !heard && !data.is_empty() {
         return;
     }
     let dim = dim_of(host, player.entity());
@@ -385,6 +387,7 @@ fn touches<'a>(
     placed: impl IntoIterator<Item = &'a Placing>,
     feet: [f64; 3],
     said: Option<u32>,
+    arrives: bool,
 ) -> Option<Touched> {
     let mut placed: Vec<_> = placed.into_iter().filter(|p| p.held.is_none()).collect();
     placed.sort_by_key(|p| Some(p.carrier.id()) != said);
@@ -395,7 +398,12 @@ fn touches<'a>(
                 return None;
             }
             let fits = |at| rejoin::floor_under(&p.shape.boxes, at, BODY);
-            let place = s.stands.under(feet, p.shape.reach + 2.0, fits)?;
+            let reach = p.shape.reach + 2.0;
+            let place = if arrives {
+                s.stands.under_now(feet, reach, fits)
+            } else {
+                s.stands.under(feet, reach, fits)
+            }?;
             Some(Touched {
                 carrier: p.carrier.id(),
                 dim,
@@ -419,16 +427,24 @@ fn arrives(
     ARRIVED.with_borrow_mut(|a| {
         let a = a.get_mut(&player.uuid())?;
         let (at, now) = a.came()?;
-        if e.is_passenger(host) == Some(true) || player.abilities(host).is_some_and(|a| a.flying) {
+        // Who crossed a portal on a train's seat sits down on it again by itself.
+        if e.is_passenger(host) == Some(true)
+            || player.abilities(host).is_some_and(|a| a.flying)
+            || riding::crosses_to(player.uuid()).is_some()
+        {
             a.done();
             return None;
         }
         let touched = if now {
-            touches(lv.dim, placed, at, None)
+            touches(lv.dim, placed, at, None, true)
         } else {
-            touches(lv.dim, loaded.iter().copied(), at, None)
+            touches(lv.dim, loaded.iter().copied(), at, None, true)
         }?;
         a.done();
+        // A stutter's moves come at once, and may take a rider as far on what they ride.
+        if says_on(player.uuid(), touched.carrier) {
+            return None;
+        }
         let place = Place {
             on: On::of(lv.dim, colliders::owner_of(touched.carrier)?.1)?,
             at: touched.at,
@@ -548,7 +564,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         let said = SAID.with_borrow(|s| s.get(&uuid).map(|s| s.carrier));
         let seen = feet
             .filter(|_| e.is_passenger(&*lv.host) != Some(true))
-            .and_then(|feet| touches(lv.dim, placed, feet, said));
+            .and_then(|feet| touches(lv.dim, placed, feet, said, false));
         let sees = seen.is_some();
         if let Some(feet) = feet.filter(|_| seen.is_some_and(|s| Some(s.carrier) == said)) {
             RESTS.with_borrow_mut(|r| {
@@ -1497,9 +1513,11 @@ mod tests {
                     for _ in 0..20 {
                         said(&r.s, player, &encode(carrier.id(), [1.5, 1.0, 0.5]));
                     }
+                    said(&r.s, player, &encode(carrier.id(), [0.5, 1.0, 0.5]));
+                    let last = || SAID.with_borrow(|s| s.get(&1).map(|s| s.at));
+                    assert_eq!(last(), Some([1.5, 1.0, 0.5]), "the last word heard");
                     said(&r.s, player, &[]);
-                    let last = SAID.with_borrow(|s| s.get(&1).map(|s| s.at));
-                    assert_eq!(last, Some([1.5, 1.0, 0.5]), "the last word heard");
+                    assert_eq!(last(), None, "they got off");
                 });
             },
         );
@@ -2026,6 +2044,91 @@ mod tests {
                     assert_eq!((waits(), r.told()), (None, Some(Vec::new())));
                     r.tick();
                     assert_eq!(waits(), None);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn who_is_teleported_to_where_a_structure_was_or_rides_it_already_is_left_alone() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_is_teleported_to_where_a_structure_was_or_rides_it_already_is_left_alone",
+            || {
+                riding(|r| {
+                    let on = r.at();
+                    let away = [on[0] + 400.0, on[1], on[2]];
+                    let goes = |r: &mut Ride, by: f64| {
+                        r.stands([on[0] - 0.5 + by, on[1] - 1.0, on[2] - 0.5]);
+                    };
+                    let waits = || BACK.with_borrow_mut(|b| b.remove(&1).is_some());
+                    for (ago, taken) in [(0, true), (1, true), (2, false), (20, false)] {
+                        goes(r, 0.0);
+                        r.s.standing[0].1 = away;
+                        (0..3).for_each(|_| r.tick());
+                        for tick in 1..=ago {
+                            goes(r, 3.0 * f64::from(tick));
+                            if tick < ago {
+                                r.tick();
+                            }
+                        }
+                        r.s.standing[0].1 = on;
+                        r.tick();
+                        assert_eq!(waits(), taken, "it left {ago} ticks ago");
+                    }
+                    // A stutter: twenty blocks of its way at once.
+                    goes(r, 0.0);
+                    (0..3).for_each(|_| r.tick());
+                    r.says([0.5, 1.0, 0.5]);
+                    r.tick();
+                    goes(r, 20.0);
+                    r.s.standing[0].1 = [on[0] + 20.0, on[1], on[2]];
+                    r.tick();
+                    assert!(!waits(), "they ride it");
+                    r.tells(&[]);
+                    r.s.standing[0].1 = away;
+                    r.tick();
+                    let seat = Target {
+                        train: r.train,
+                        car: 0,
+                        local: [0; 3],
+                    };
+                    riding::tests::crossing(1, seat, true);
+                    r.s.standing[0].1 = [on[0] + 20.0, on[1], on[2]];
+                    r.tick();
+                    assert!(!waits(), "they sit down again by themselves");
+                });
+            },
+        );
+    }
+
+    /// Walking off it as the connection stutters: more words at once than are heard.
+    #[test]
+    fn who_said_they_got_off_is_not_put_on_its_blocks() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_said_they_got_off_is_not_put_on_its_blocks",
+            || {
+                riding(|r| {
+                    let feet = r.at();
+                    let from = [feet[0] - 0.5, feet[1] - 1.0, feet[2] - 0.5];
+                    r.says([0.5, 1.0, 0.5]);
+                    (0..10).for_each(|_| r.tick());
+                    let carrier = colliders::carrier(0, Owner::Carriage(r.train, 0)).unwrap();
+                    let player = r.s.player(1).unwrap();
+                    for step in 0..12 {
+                        let at = [0.5, 1.0, 0.5 + 0.05 * f64::from(step)];
+                        said(&r.s, player, &encode(carrier.id(), at));
+                    }
+                    said(&r.s, player, &[]);
+                    let off = [feet[0], feet[1], feet[2] + 1.6];
+                    r.s.standing[0].1 = off;
+                    for tick in 1..=90 {
+                        r.stands([from[0] + f64::from(tick) / 2.0, from[1], from[2]]);
+                        r.tick();
+                    }
+                    let owner = Owner::Carriage(r.train, 0);
+                    let placed = Pose::translated([from[0] + 45.0, from[1], from[2]]);
+                    colliders::lift_riders(&mut r.s.level(), owner, placed);
+                    assert_eq!(r.at(), off);
                 });
             },
         );

@@ -60,13 +60,29 @@ impl Stands {
     /// of a pose with a floor under their feet (`floor`), as close as the floor went in a tick.
     /// Only poses within `reach` of them count: its blocks are no farther from it.
     pub fn under(&self, feet: V, reach: f64, floor: impl Fn(V) -> Option<V>) -> Option<V> {
+        self.under_of(self.0.len(), feet, reach, floor)
+    }
+
+    /// [`Stands::under`] for who comes to it from elsewhere: only where it stands now, or stood as
+    /// they were put there this tick. It may have left that place since.
+    pub fn under_now(&self, feet: V, reach: f64, floor: impl Fn(V) -> Option<V>) -> Option<V> {
+        self.under_of(2, feet, reach, floor)
+    }
+
+    fn under_of(
+        &self,
+        latest: usize,
+        feet: V,
+        reach: f64,
+        floor: impl Fn(V) -> Option<V>,
+    ) -> Option<V> {
         let poses = &self.0;
         let world = |i: usize, p: V| {
             let (at, turn) = poses[i];
             let p = Matrix::of(turn).transform(p);
             [0, 1, 2].map(|k| at[k] + p[k])
         };
-        (0..poses.len()).find_map(|i| {
+        (0..poses.len().min(latest)).find_map(|i| {
             let (at, turn) = poses[i];
             let from = [0, 1, 2].map(|k| feet[k] - at[k]);
             if from.iter().any(|v| v.abs() > reach) {
