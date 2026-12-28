@@ -232,6 +232,12 @@ In single player also: the anchor broken and put back under the standing train k
 under a passing train gave `None` at once, and binding again followed the track; with nobody near and no chunk loaded there, the anchors
 went on naming the train. A client was never answered. Not played: a crash over an anchor, portals, and an anchor on a curve.
 
+**After review** (branch `fix/assembled-over`): a train just assembled over an anchor or over Create's own track observer wasn't known to
+either until it moved or the graph was built again; now both know it from the first tick. Played in survival, single player and a server with a
+joined client, before and after. Also played there on the branch as it was: a crash with an anchor under each train (both named 3 ticks more, then
+`None`, also after reopening), an anchor on a curve, a train going out through a portal, an anchor broken and put back by hand. Not played: the way
+back through the portal, a train held at a slow speed, one turning round in the middle of the line, relocation, an anchor moved by a contraption.
+
 ## Addon API: reading a boiler (branch `feat/api-read-boiler`), in game on Dev `814d486`
 
 A fluid tank's boiler for an addon's gauge (`FluidTankBlockEntity.boiler`). Played on main `1994349` with a throwaway addon (not

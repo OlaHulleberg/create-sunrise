@@ -116,7 +116,7 @@ let powered = points::train_over(level, pos).is_some();
 ```
 
 It is `None` with no train there, for a block that is no bound point, on a client, and while the railway can't be read
-(`bound` answers `None` then). To follow only some trains, look the key up in `create::api::trains::trains()`. Create's
+or Create is in the middle of a change, as in some of its callbacks (`bound` answers `None` then). To follow only some trains, look the key up in `create::api::trains::trains()`. Create's
 observer filters by cargo; that isn't offered here.
 
 ## Save, reload and unload

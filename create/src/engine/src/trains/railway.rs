@@ -249,6 +249,15 @@ impl Railway {
         self.auto_schedules.contains_key(&pos) && !self.moved_schedules.contains_key(&pos)
     }
 
+    /// A train just assembled: what it stands over is looked at (`StationBlockEntity.assemble`'s
+    /// `collectInitiallyOccupiedSignalBlocks`), so that a track observer or an addon edge point
+    /// under it knows it before it first moves.
+    pub fn add_train(&mut self, train: TrainOnTrack) {
+        let id = train.id;
+        self.trains.push(train);
+        self.occupy_observers(|t| t.id == id);
+    }
+
     /// `Train.invalid`: train `id` goes. The next tick runs even with no train left, so that the
     /// signals and observers it held and the station it stood at hear of it.
     pub fn remove_train(&mut self, id: u32) -> Option<TrainOnTrack> {
