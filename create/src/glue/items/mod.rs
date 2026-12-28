@@ -114,6 +114,7 @@ pub(crate) fn refresh_item_groups(host: &mut dyn ServerHost) {
     filters::refresh_item_groups(host);
 }
 
+pub(crate) use filters::append_summary as append_filter_summary;
 pub(crate) use tooltip::cut_colored;
 
 /// Create's tooltips on its items (`ClientEvents.addToItemTooltip`).
@@ -300,7 +301,8 @@ pub(crate) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32;
     false
 }
 
-/// Client to server: a left click on nothing with a worldshaper (`LeftClickPacket`).
+/// Client to server: a left click on nothing with a worldshaper (`LeftClickPacket`), or on the
+/// block it names, which the game says nothing of (`gadgets::client_mining`).
 const LEFT_CLICK: &str = "create:left_click";
 
 /// `ClientEvents.leftClickEmpty`.
@@ -314,8 +316,9 @@ pub(crate) fn client_left_click_empty(host: &mut dyn ClientHost) {
     }
 }
 
-/// `CommonEvents.leftClickEmpty`: the worldshaper picks what it is aimed at, out of reach.
-fn left_click_empty(host: &mut dyn ServerHost, player: PlayerRef) {
+/// `CommonEvents.leftClickEmpty`: the worldshaper picks what it is aimed at, out of reach. On a
+/// block, an arm's point or an ejector's target is dropped too.
+fn left_click_empty(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     if player.game_mode(&*host) == Some(crate::platform::GameMode::Spectator) {
         return;
     }
@@ -324,6 +327,11 @@ fn left_click_empty(host: &mut dyn ServerHost, player: PlayerRef) {
     };
     if let Some(mut lv) = ServerLevel::new(host, &dimension) {
         worldshaper::left_click(&mut lv, player);
+    }
+    if let ([x, y, z], []) = data.as_chunks::<4>()
+        && let pos = [x, y, z].map(|b| i32::from_le_bytes(*b))
+    {
+        crate::glue::logistics::arms::left_click(host, player, pos);
     }
 }
 
@@ -658,7 +666,7 @@ impl Subsystem for Items {
             filter_screen::CHANNEL => filters::client_message(host, player, data),
             blueprint::CHANNEL => blueprint::client_message(host, player, data),
             wrench_wheel::CHANNEL => wrench_wheel::configure(host, player, data),
-            LEFT_CLICK => left_click_empty(host, player),
+            LEFT_CLICK => left_click_empty(host, player, data),
             _ => return false,
         }
         true

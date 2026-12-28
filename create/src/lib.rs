@@ -770,7 +770,7 @@ impl Hooks for Create {
 
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
         let nothing = (host.players().acting_player())
-            .is_some_and(|p| glue::items::gadgets::mines_nothing(&*host, p));
+            .is_some_and(|p| glue::items::gadgets::server_mines_nothing(host, p, event.pos));
         if nothing {
             return Flow::Cancel;
         }
@@ -783,20 +783,22 @@ impl Hooks for Create {
         host: HostSide,
         event: &mut crate::platform::PlayerBreakSpeedEvent,
     ) -> Flow {
-        let (host, player): (&dyn crate::platform::Host, _) = match &host {
+        use glue::items::gadgets;
+        let nothing = match host {
             HostSide::Server(host) => {
                 let entity = host.entity(event.player);
-                let player = entity.and_then(|e| host.living(e)?.player(&**host));
-                (&**host, player)
+                let player = entity.and_then(|e| host.living(e)?.player(&*host));
+                player.is_some_and(|p| gadgets::server_mines_nothing(host, p, event.pos))
             }
-            HostSide::Client(host) => {
-                let own = host.local_player();
-                (&**host, own.filter(|p| p.entity().id() == event.player))
-            }
+            HostSide::Client(host) => host
+                .local_player()
+                .filter(|p| p.entity().id() == event.player)
+                .is_some_and(|p| gadgets::client_mines_nothing(&*host, p, event.pos)),
         };
-        match player {
-            Some(player) if glue::items::gadgets::mines_nothing(host, player) => Flow::Cancel,
-            _ => Flow::Continue,
+        if nothing {
+            Flow::Cancel
+        } else {
+            Flow::Continue
         }
     }
 

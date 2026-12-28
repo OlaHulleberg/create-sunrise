@@ -36,6 +36,7 @@ use crate::glue::clients::{ChosenWith, PerClient};
 use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
+use crate::platform::HostBlockStates as _;
 use crate::platform::{Compound, ItemStack, PlayerRef, ServerHost, Tag};
 use create_engine::Block;
 use create_engine::arm::{self, Kind, Point, Stack};
@@ -465,6 +466,45 @@ pub fn arm_point(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Point> {
         kind,
         facing: info.facing,
     })
+}
+
+/// `ArmInteractionPoint.isInteractable`.
+pub(crate) fn interactable(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    use arm::World as _;
+    arm_point(lv, pos).is_some_and(|p| ArmWorld { lv }.valid(&p))
+}
+
+/// [`interactable`] from what the client knows of the block.
+pub(crate) fn client_interactable(host: &dyn crate::platform::ClientHost, pos: [i32; 3]) -> bool {
+    let Some(level) = host.level(host.dimension()) else {
+        return false;
+    };
+    let Some(state) = level.block_state(host, pos) else {
+        return false;
+    };
+    let known = crate::glue::client_state(host, state)
+        .and_then(|(block, info)| Some((point_kind(block, || Some(state))?, info)));
+    let Some((kind, info)) = known else {
+        return external_kind(host, state).is_some();
+    };
+    let is = |key: &str, value: &str| {
+        let states = host.block_states();
+        matches!(state.property(&states, key), Ok(Some(v)) if v == value)
+    };
+    match kind {
+        Kind::Saw => {
+            let [speed, _] = crate::glue::kinetics::shown_speeds(host, level, pos);
+            info.facing == Some(Dir::Up) && speed != 0.0
+        }
+        Kind::Belt => {
+            let tunnel = checked_add(pos, [0, 1, 0])
+                .and_then(|above| crate::glue::client_state(host, level.block_state(host, above)?))
+                .is_some_and(|(b, _)| matches!(b, Block::AndesiteTunnel | Block::BrassTunnel));
+            !tunnel && !is("slope", "vertical") && !is("slope", "sideways")
+        }
+        Kind::Funnel => !is("extracting", "true") && !is("shape", "pushing"),
+        _ => true,
+    }
 }
 
 /// A property of the block at `pos` (`has_record`, `charge`).
@@ -2808,10 +2848,11 @@ pub fn select_ejector_target(
 /// `leftClickingBlocksDeselectsThem`: with the arm item in the main hand, a left click on a
 /// chosen point drops it (`ArmInteractionPointHandler`); sneaking with an ejector, one on the
 /// chosen target drops it (`EjectorTargetHandler`). The click is then taken: nothing is dug.
-pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> crate::platform::Flow {
-    let Some(player) = host.players().acting_player() else {
-        return crate::platform::Flow::Continue;
-    };
+pub fn left_click(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    pos: [i32; 3],
+) -> crate::platform::Flow {
     let held = crate::glue::items::held(&*host, player, crate::platform::Hand::Main);
     if is_arm_item(&*host, held.as_ref()) {
         let removed = SELECTION.with(|s| {

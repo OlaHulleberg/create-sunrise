@@ -3,6 +3,7 @@
 //! (`ShootableGadgetRenderHandler`), and a worldshaper's sends its beam to everyone near
 //! (`ZapperBeamPacket`). Whoever holds one aims it like a crossbow (`CustomArmPoseItem`).
 
+use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::outline::argb;
 use crate::glue::owned::LevelLists as _;
@@ -12,7 +13,7 @@ use crate::platform::{
     ArmPose, ClientHost, Flow, GetArmPoseEvent, Hand, HandDrawContext, Host, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ItemDisplayContext, ItemKey, ItemStack, MainHand,
     ParticleKey, ParticleOptions, PipelineQuad, PlayerRef, Registrar, RenderHandEvent, ServerHost,
-    SubmitCustomGeometryEvent,
+    SubmitCustomGeometryEvent, Tag,
 };
 use create_engine::Block;
 use create_engine::gadget::{Beam, Gadget, Held, Recoil, Step};
@@ -25,6 +26,10 @@ const SHOT: &str = "create:shoot_gadget";
 /// How far off a shot is still told (`ShootGadgetPacket.handle`).
 const TOLD_WITHIN: f64 = 100.0;
 const WHITE: u32 = 0xFF_FFFF;
+/// `AllDataComponents.SHAPER_SWAP`: the main hand's gadget lets the off hand's go next.
+pub(super) const SWAP: &str = "create:shaper_swap";
+/// Ticks this client goes by whose turn it predicted, before what the server says counts again.
+const PREDICTED: u8 = 20;
 
 /// The two gadgets' items, in [`Gadget`]'s order.
 static ITEMS: OnceLock<[ItemKey; 2]> = OnceLock::new();
@@ -33,8 +38,11 @@ static SPARKS: OnceLock<[ParticleKey; 2]> = OnceLock::new();
 thread_local! {
     static RECOIL: RefCell<[Recoil; 2]> = RefCell::default();
     static BEAMS: RefCell<Vec<Beam>> = const { RefCell::new(Vec::new()) };
-    /// The worldshaper clicked a block and the server isn't told by the game.
-    static CLICKED: Cell<bool> = const { Cell::new(false) };
+    /// The block clicked with an item that has a use for it, which the game doesn't tell the
+    /// server of.
+    static CLICKED: Cell<Option<[i32; 3]>> = const { Cell::new(None) };
+    /// The main hand's mark after this client's last use, and the ticks it still counts.
+    static TURN: Cell<(bool, u8)> = const { Cell::new((false, 0)) };
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -52,22 +60,117 @@ fn gadget(stack: &ItemStack) -> Option<Gadget> {
     }
 }
 
-/// `canAttackBlock`, which both answer with false: who holds one in the main hand breaks no block.
-/// A deployer does (`DeployerHandler.tryHarvestBlock` doesn't ask).
-pub(crate) fn mines_nothing(host: &dyn Host, player: PlayerRef) -> bool {
-    player.uuid() != create_engine::deployer::FAKE_UUID
-        && super::held(host, player, Hand::Main).is_some_and(|s| gadget(&s).is_some())
+pub(super) fn marked_for_swap(stack: &ItemStack) -> bool {
+    matches!(super::custom(stack).get(&SWAP.into()), Some(Tag::Byte(b)) if *b != 0)
+}
+
+/// `ShootableGadgetItemMethods.shouldSwap` for `stack` in `hand`, `other` being the same gadget in
+/// the other hand: whether the main hand leaves this use to the off hand. The marks change with it.
+pub(super) fn swaps(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    stack: &ItemStack,
+    hand: Hand,
+    other: Option<&ItemStack>,
+) -> bool {
+    let (marked, two) = (marked_for_swap(stack), other.is_some());
+    if hand == Hand::Main && marked && two {
+        return true;
+    }
+    let mut mark = |hand, mut stack: ItemStack, value| {
+        super::set_custom(&mut stack, &[(SWAP, value)]);
+        // Refused, the other hand only waits a turn longer.
+        let _ = super::set_held(host, player, hand, Some(stack));
+    };
+    if hand == Hand::Main {
+        if two {
+            mark(hand, stack.clone(), Some(Tag::Byte(1)));
+        }
+        return false;
+    }
+    if marked {
+        mark(hand, stack.clone(), None);
+    }
+    if let Some(other) = other.filter(|s| marked_for_swap(s)) {
+        mark(Hand::Main, other.clone(), None);
+    }
+    false
+}
+
+/// [`swaps`] as this client predicts it.
+pub(super) fn client_swaps(stack: &ItemStack, hand: Hand, two: bool) -> bool {
+    let marked = match TURN.get() {
+        (marked, 1..) => marked,
+        _ => marked_for_swap(stack),
+    };
+    if hand == Hand::Main && marked && two {
+        return true;
+    }
+    if two {
+        TURN.set((hand == Hand::Main, PREDICTED));
+    }
+    false
+}
+
+/// `canAttackBlock`: whether who holds this in the main hand breaks no block at `pos`. A deployer
+/// does (`DeployerHandler.tryHarvestBlock` doesn't ask). `arm_point`: whether an arm can use the
+/// block.
+fn mines_nothing(host: &dyn Host, player: PlayerRef, arm_point: impl FnOnce() -> bool) -> bool {
+    if player.uuid() == create_engine::deployer::FAKE_UUID {
+        return false;
+    }
+    let Some(stack) = super::held(host, player, Hand::Main) else {
+        return false;
+    };
+    match stack.item().name(host).as_str() {
+        "create:potato_cannon" | "create:handheld_worldshaper" | "create:super_glue" => true,
+        "create:mechanical_arm" => arm_point(),
+        "create:weighted_ejector" => super::sneaking(host, player),
+        _ => false,
+    }
+}
+
+/// [`mines_nothing`] of the block at `pos` on the server.
+pub(crate) fn server_mines_nothing(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    pos: [i32; 3],
+) -> bool {
+    let mut arm = false;
+    if mines_nothing(&*host, player, || {
+        arm = true;
+        false
+    }) {
+        return true;
+    }
+    let dimension = player.dimension(&*host).filter(|_| arm);
+    dimension.map(|d| d.to_string()).is_some_and(|d| {
+        crate::glue::server::ServerLevel::new(host, &d)
+            .is_some_and(|mut lv| crate::glue::logistics::arms::interactable(&mut lv, pos))
+    })
+}
+
+/// [`mines_nothing`] of the block at `pos` on this client.
+pub(crate) fn client_mines_nothing(
+    host: &dyn ClientHost,
+    player: PlayerRef,
+    pos: [i32; 3],
+) -> bool {
+    mines_nothing(host, player, || {
+        crate::glue::logistics::arms::client_interactable(host, pos)
+    })
 }
 
 /// A block they would break at once: this client would show it gone until the server refused. The
-/// server is told of no such click, so the worldshaper's goes by its message; the blocks that
-/// answer the click themselves still hear it.
+/// server is told of no such click, so one its item has a use for goes by a message; the blocks
+/// that answer the click themselves still hear it.
 pub(super) fn client_mining(
     host: &dyn ClientHost,
     event: &crate::platform::ClientMiningPredictEvent,
 ) -> Flow {
     let prediction = &event.prediction;
-    let Some(player) = host.local_player().filter(|p| mines_nothing(host, *p)) else {
+    let own = host.local_player();
+    let Some(player) = own.filter(|p| client_mines_nothing(host, *p, prediction.pos)) else {
         return Flow::Continue;
     };
     if prediction.progress < 1.0
@@ -75,10 +178,10 @@ pub(super) fn client_mining(
     {
         return Flow::Continue;
     }
-    CLICKED.set(super::is(
-        super::held(host, player, Hand::Main).as_ref(),
-        super::Item::Worldshaper,
-    ));
+    let unused = super::held(host, player, Hand::Main).is_none_or(|s| {
+        ["create:potato_cannon", "create:super_glue"].contains(&s.item().name(host).as_str())
+    });
+    CLICKED.set((!unused).then_some(prediction.pos));
     Flow::Cancel
 }
 
@@ -207,9 +310,12 @@ pub(super) fn progress(gadget: Gadget, right: bool, partial: f32) -> f32 {
 }
 
 pub(super) fn tick(host: &mut dyn ClientHost) {
-    if CLICKED.take() {
-        net::send_to_server(host, super::LEFT_CLICK, &[]);
+    if let Some(pos) = CLICKED.take() {
+        let data: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+        net::send_to_server(host, super::LEFT_CLICK, &data);
     }
+    let (marked, left) = TURN.get();
+    TURN.set((marked, left.saturating_sub(1)));
     RECOIL.with_borrow_mut(|r| r.iter_mut().for_each(Recoil::tick));
     BEAMS.with_borrow_mut(|b| b.retain_mut(Beam::tick));
 }
@@ -218,6 +324,7 @@ pub(super) fn reset() {
     RECOIL.take();
     BEAMS.take();
     CLICKED.take();
+    TURN.take();
 }
 
 /// The beams, as catnip's `LineOutline` draws them.

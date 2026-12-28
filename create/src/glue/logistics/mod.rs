@@ -541,7 +541,10 @@ impl Subsystem for Logistics {
         host: &mut dyn crate::platform::ServerHost,
         event: &mut crate::platform::LeftClickBlockEvent,
     ) -> crate::platform::Flow {
-        arms::left_click(host, event.pos)
+        match host.players().acting_player() {
+            Some(player) => arms::left_click(host, player, event.pos),
+            None => crate::platform::Flow::Continue,
+        }
     }
 
     fn right_click_block(

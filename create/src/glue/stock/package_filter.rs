@@ -44,6 +44,10 @@ impl ItemPart for PackageFilterPart {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         used(host, event.player, event.hand)
     }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut crate::platform::TooltipEvent<'_, '_>) {
+        crate::glue::items::append_filter_summary(host, event);
+    }
 }
 
 fn used(host: HostSide, player: u128, hand: Hand) -> Option<InteractionResult> {

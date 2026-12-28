@@ -4004,6 +4004,13 @@ impl crate::platform::prelude::PayloadsClientHost for TestServer {
     }
 }
 
+/// Its client has no language: a text shows its key.
+impl crate::platform::prelude::ConfigClientHost for TestServer {
+    fn translate(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
 /// Its client's screen shows the slots a test put there.
 impl crate::platform::prelude::ScreensClientHost for TestServer {
     fn screen_slot(&self, _: &str, slot: usize) -> Option<[f32; 2]> {

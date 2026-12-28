@@ -357,33 +357,44 @@ fn the_rotation_wheel_turns_nothing_in_use() {
     );
 }
 
-/// `canAttackBlock` of `PotatoCannonItem` and `WorldshaperItem`.
+/// `canAttackBlock` of `PotatoCannonItem`, `WorldshaperItem`, `SuperGlueItem`, `EjectorItem` and
+/// `ArmItem`.
 #[test]
 fn the_cannon_and_the_worldshaper_mine_nothing() {
     use crate::glue::deployer_clicks::FAKE;
+    const DEPOT: &str = "create:depot";
     const PLACARD: &str = "create:placard[face=floor,facing=north,powered=false]";
     use crate::platform::{
         ClientMiningPrediction, HostSide, prelude::PlayerInteractionBackendMut as _,
     };
     run(
         "glue::items::wrench_tests::the_cannon_and_the_worldshaper_mine_nothing",
-        &[(LYING, 0), (STANDING, 1), (PLACARD, 0)],
+        &[(LYING, 0), (STANDING, 1), (PLACARD, 0), (DEPOT, 0)],
         &[
             "create:potato_cannon",
             "create:handheld_worldshaper",
+            "create:super_glue",
+            "create:weighted_ejector",
+            "create:mechanical_arm",
             "minecraft:stick",
         ],
         |s| {
             place(s, POS, LYING);
             let mined = crate::glue::states::id(s.state(LYING)).unwrap();
-            for (who, held, mines) in [
-                (PLAYER, "create:potato_cannon", false),
-                (PLAYER, "create:handheld_worldshaper", false),
-                (PLAYER, "minecraft:stick", true),
+            for (who, held, sneaking, mines) in [
+                (PLAYER, "create:potato_cannon", false, false),
+                (PLAYER, "create:handheld_worldshaper", false, false),
+                (PLAYER, "create:super_glue", false, false),
+                (PLAYER, "create:weighted_ejector", false, true),
+                (PLAYER, "create:weighted_ejector", true, false),
+                // No arm takes from or puts on a shaft.
+                (PLAYER, "create:mechanical_arm", false, true),
+                (PLAYER, "minecraft:stick", true, true),
                 // `DeployerHandler.tryHarvestBlock` doesn't ask.
-                (FAKE, "create:potato_cannon", true),
+                (FAKE, "create:potato_cannon", false, true),
             ] {
                 let stack = s.stack(held, 1);
+                s.sneaking = sneaking;
                 s.act(who, Some(&stack));
                 let player = crate::glue::player_of(&*s, who).unwrap();
                 assert_eq!(s.player_break_canceled(player, POS), Some(!mines), "{held}");
@@ -425,11 +436,22 @@ fn the_cannon_and_the_worldshaper_mine_nothing() {
                     assert_eq!(cancelled, refused, "{held} {progress}");
                     let before = s.asked_to_send;
                     super::gadgets::tick(s);
-                    let told = refused && held == "create:handheld_worldshaper";
+                    let told = refused
+                        && ["create:handheld_worldshaper", "create:weighted_ejector"]
+                            .contains(&held);
                     assert_eq!(s.asked_to_send - before, usize::from(told), "{held}");
                 }
                 s.me = None;
             }
+
+            s.sneaking = false;
+
+            // An arm's item chooses the depot it points at.
+            place(s, NEAR, DEPOT);
+            s.act(PLAYER, Some(&s.stack("create:mechanical_arm", 1)));
+            let player = crate::glue::player_of(&*s, PLAYER).unwrap();
+            assert_eq!(s.player_break_canceled(player, NEAR), Some(true));
+            assert!(super::gadgets::client_mines_nothing(s, player, NEAR));
 
             // A placard gives its item to a survival player's click, which it must hear.
             clear(s, POS);
