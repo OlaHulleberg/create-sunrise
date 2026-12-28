@@ -118,7 +118,7 @@ impl Network {
 mod tests {
     use super::*;
     use crate::network::tests::{l_shape, line};
-    use crate::network::{Place, SignalType};
+    use crate::network::{Laid, Place, SignalType};
     use crate::track::TrackShape;
     use std::collections::HashMap;
 
@@ -127,7 +127,15 @@ mod tests {
             .map(|&pos| (Place { dim: 0, pos }, SignalType::Entry))
             .collect();
         let none = HashMap::new();
-        Network::build_world(tracks, [], &HashMap::new(), &[], &signals, &none)
+        Network::build_world(
+            tracks,
+            &Laid::default(),
+            [],
+            &HashMap::new(),
+            &[],
+            &signals,
+            &none,
+        )
     }
 
     fn straight(n: i32) -> HashMap<Place, TrackShape> {
@@ -163,7 +171,15 @@ mod tests {
     fn a_curve_is_followed_point_by_point() {
         let (tracks, curves) = l_shape();
         let none = HashMap::new();
-        let net = Network::build_world(&tracks, [(0, &curves)], &HashMap::new(), &[], &[], &none);
+        let net = Network::build_world(
+            &tracks,
+            &Laid::default(),
+            [(0, &curves)],
+            &HashMap::new(),
+            &[],
+            &[],
+            &none,
+        );
         let view = net.section_view(0, [0.0, 65.0, 0.0]);
         let turn = net.graph.edges.iter().find_map(|e| e.turn.as_ref());
         let segments = turn.expect("a curve").segments;

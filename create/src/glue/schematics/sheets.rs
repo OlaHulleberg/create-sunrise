@@ -27,11 +27,11 @@ impl Sheets {
         })
     }
 
-    /// Makes the textures of the sprites in `wanted` that have none, and gives back the others'.
     pub(super) fn forget(&mut self) {
         self.stale = true;
     }
 
+    /// Makes the textures of the sprites in `wanted` that have none, and gives back the others'.
     pub(super) fn keep(&mut self, host: &mut dyn ClientHost, wanted: &HashSet<&str>) {
         let stale = std::mem::take(&mut self.stale);
         self.made.retain(|sprite, texture| {

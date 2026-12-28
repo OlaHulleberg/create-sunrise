@@ -159,7 +159,7 @@ Played in survival with 20 health (built in creative), beside main `efe6ee18`, i
 - **Already as in Create**: a curve's outline, black or red, and an upright item on an item drain turning to face you.
 - **Steam engine**: of two engines at one shaft only the driving one shows a piston, and the other takes over when it goes. It also holds over a chunk's
   edge and after a rejoin.
-- **A second player** saw the piston, the sections and the cannon's shots. The belt was looked at in single player only.
+- **A second player** saw the piston, the sections and the cannon's shots.
 - **Sections and outline** are the same with F1, in both F5 views and at GUI scales 1 to 4; so is the ghost.
 - **Printing** a structure with belts finished as on main, with the same 11 blocks different from the original on both. Those listed are belts printed
   facing west, with start and end swapped.
@@ -167,10 +167,15 @@ Played in survival with 20 health (built in creative), beside main `efe6ee18`, i
   and 0.77; 1,040 girders 0.73 and 0.82; a ghost of 5,000 blocks 22.0 and 16.9; 250 steam engines without shafts 0.84 and 1.62, as each looks
   for its shaft every frame.
 - **Left out of a ghost**: items, fluids, a nixie tube's digits and a sign's text (`API_GAPS.md`). Its machines stand still.
-- **Not played**: a mechanical piston carrying off an engine's shaft; brackets beside placards and chutes. Girders on contraptions and in a
-  ghost show no brackets.
+- **After review**, each played before and after: a ghost of 50 full item vaults shows again (a file with more data than the limit is shown
+  without it), section colours come back after a server lag with the signal put away and taken again (lost 8 of 8 times, now 0 of 8), and a girder's
+  bracket follows a bracket put on or taken off the shaft beside it. Also played then: the belt on a server, a mechanical piston carrying
+  off an engine's shaft, brackets beside placards and chutes.
+- **Not played**: an addon's bogey renderer or track material with these, a high-resolution pack, leaving to the title with a ghost shown,
+  a cannon's flight over a chunk's edge, the branch merged with the track types. Girders on contraptions and in a ghost show no brackets.
 - **Messages**: one new (`create:signal_sections`).
-- **Unit tests**: seventeen new ones and one extended; each fails with what it covers broken on purpose.
+- **Unit tests**: twenty new ones and one extended; each fails with what it covers broken on purpose, but
+  the one for the girders' neighbours covers their list only.
 
 ## Create's item looks (branch `fix/equipment-24`), in game on Dev `814d486`
 
