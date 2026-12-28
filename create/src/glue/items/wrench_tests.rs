@@ -137,6 +137,32 @@ fn a_wrench_turns_no_block_by_its_templates_facing() {
     );
 }
 
+/// `RoseQuartzLampBlock.onWrenched`: every lamp joined to the clicked one tells its neighbours.
+#[test]
+fn a_wrenched_lamp_has_the_lamps_beside_it_tell_their_neighbours() {
+    const OFF: &str = "create:rose_quartz_lamp[activate=false,powered=false,powering=false]";
+    const ON: &str = "create:rose_quartz_lamp[activate=false,powered=false,powering=true]";
+    run(
+        "glue::items::wrench_tests::a_wrenched_lamp_has_the_lamps_beside_it_tell_their_neighbours",
+        &[(OFF, 0), (ON, 1)],
+        &["create:wrench"],
+        |s| {
+            let row = [0, 1, 2].map(|i| [POS[0] + i, POS[1], POS[2]]);
+            let apart = [POS[0] + 4, POS[1], POS[2]];
+            for pos in row.into_iter().chain([apart]) {
+                place(s, pos, OFF);
+            }
+            s.neighbors_told.clear();
+            wrench_on(s, PLAYER, Dir::Up);
+            // The clicked one's own change tells its neighbours.
+            for pos in &row[1..] {
+                assert!(s.neighbors_told.contains(pos), "{pos:?}");
+            }
+            assert!(!s.neighbors_told.contains(&apart));
+        },
+    );
+}
+
 #[test]
 fn a_wrench_known_by_its_tag_toggles_a_link() {
     const SENDS: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";

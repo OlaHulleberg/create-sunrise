@@ -615,6 +615,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) clip: Option<crate::platform::ClipOutcome>,
     /// The fake players told to act and who each acted for, in order.
     pub(in crate::glue) acted: Vec<(u128, u128)>,
+    /// Where a block's neighbours were told of it (`update_neighbors`), in order.
+    pub(in crate::glue) neighbors_told: Vec<[i32; 3]>,
     /// The players the level has (`online_players`).
     pub(in crate::glue) online: Vec<u128>,
     /// The chunks a player has in view, for those a test gave some; the others see every chunk.
@@ -819,6 +821,7 @@ impl TestServer {
             border: None,
             clip: None,
             acted: Vec::new(),
+            neighbors_told: Vec::new(),
             online: Vec::new(),
             views: HashMap::new(),
             thrown: Vec::new(),
@@ -2877,10 +2880,11 @@ impl LevelBlockUpdatesBackendMut for TestServer {
     fn level_update_neighbors(
         &mut self,
         _: LevelRef,
-        _: [i32; 3],
+        pos: [i32; 3],
         _: BlockState,
         _: NeighbourUpdate,
     ) -> Result<bool, LevelWriteError> {
+        self.neighbors_told.push(pos);
         Ok(true)
     }
 }
