@@ -583,6 +583,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) protected: HashSet<[i32; 3]>,
     /// The placements the listeners were asked about.
     pub(in crate::glue) asked_to_place: Vec<([i32; 3], BlockState)>,
+    /// Another mod's handler panics when asked about a placement.
+    pub(in crate::glue) placing_panics: bool,
     /// The connection groups published.
     pub(in crate::glue) groups: HashMap<[i32; 3], u64>,
     /// The statistics counted for players, in order: the key and by how much.
@@ -805,6 +807,7 @@ impl TestServer {
             in_the_way_of: Vec::new(),
             protected: HashSet::new(),
             asked_to_place: Vec::new(),
+            placing_panics: false,
             groups: HashMap::new(),
             stats: Vec::new(),
             spectators: Vec::new(),
@@ -5241,6 +5244,7 @@ impl crate::platform::prelude::PlayerInteractionBackendMut for TestServer {
         state: BlockState,
     ) -> Option<bool> {
         self.asked_to_place.push((pos, state));
+        assert!(!self.placing_panics, "a handler's own");
         Some(self.protected.contains(&pos))
     }
 

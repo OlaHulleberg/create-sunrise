@@ -490,10 +490,16 @@ pub(crate) fn may_place(
     pos: [i32; 3],
     state: BlockState,
 ) -> bool {
+    /// Ends with the asking, also when a mod's handler panics.
+    struct Asking;
+    impl Drop for Asking {
+        fn drop(&mut self) {
+            IMAGE.set(false);
+        }
+    }
     IMAGE.set(true);
-    let refused = player.place_canceled(host, pos, BlockFace::Up, state);
-    IMAGE.set(false);
-    refused == Some(false)
+    let _asking = Asking;
+    player.place_canceled(host, pos, BlockFace::Up, state) == Some(false)
 }
 
 /// `Level.isUnobstructed` denied: an entity that blocks building meets the collision shape
@@ -1249,6 +1255,18 @@ mod tests {
                 );
                 assert_eq!(s.asked_to_place, asked, "{what}");
             }
+            assert!(!placing_image());
+        });
+    }
+
+    #[test]
+    fn a_handler_that_panics_leaves_no_image_being_placed() {
+        wand_game("a_handler_that_panics_leaves_no_image_being_placed", |s| {
+            s.placing_panics = true;
+            let player = s.player(PLAYER).unwrap();
+            let stone = s.state(STONE);
+            let asked = std::panic::AssertUnwindSafe(|| may_place(s, player, NORTH, stone));
+            assert!(std::panic::catch_unwind(asked).is_err());
             assert!(!placing_image());
         });
     }
