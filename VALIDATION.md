@@ -105,8 +105,8 @@ through, closed and opened on the way, and killed right after a save. Same 229 b
 `create:safe_nbt` (#1455) comes from Create's own tag: the same 25 blocks as before.
 
 With its fix taken out each new test fails, but for the ones of the blaze burner and the exact stacks, which were right on main. That a block with a
-Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon killed while an addon's track is printed, a second
-player filling the chest.
+Java name gets its own type in the game is shown by the plays, not by a test. Not played: a file saved by a real Java Create, a cannon that
+pays from another mod's store.
 
 ## Addon API: items held under an empty spout (branch `feat/api-empty-spout`), in game on Dev `814d486`
 
@@ -114,14 +114,21 @@ What `FillingBySpout.canItemBeFilled` answers for an addon's items, so that an e
 throwaway addon (not committed): bread can be filled and 250 mB of water makes a golden carrot of it, a carrot can be filled but nothing
 ever fills it, and a potato makes its callback panic. In single player and on a dedicated server with a joined client:
 
-- **Dry**: bread and carrots waited under a spout on a belt or a depot, a stick went on. A depot asked each tick.
+- **Dry**: bread and carrots waited under a spout on a belt or a depot, a stick went on. A depot asked each tick. Only the carrot shows
+  what is new: bread waits on main too, since Create's own sweet roll recipe (`filling/sweet_roll`) takes it.
 - **500 mB of water** under three breads: two were filled, the spout ran dry and the third waited.
 - **A fluid nothing takes**: bread under lava and carrots under water were let go, and held again once the spout was dry.
 - **A potato**: one line in the log names the addon and its registration; the potato went on, and bread was still held after it.
 - **Saved and reopened**, and the **server restarted**, with bread waiting on the belt: still held, and filled as water came.
 
 In single player also: 100 mB held the bread until there was enough, and a held carrot went on when its spout was broken. Fluid was put in
-with `/data`, not by a pipe. Not played: an addon's block that acts as a spout, and an item told apart by its components.
+with `/data`, not by a pipe.
+
+Played again in the review, in single player and on a dedicated server with a joined client, beside main `01eae42d`, with a diamond only its
+custom name makes fillable (100 mB of water). With the player in survival: one and a stack of 64 waited under a dry spout on a belt and a
+depot, one also under an addon's block that acts as a spout, and all were filled as a pump brought water; on main they went by on the belt.
+A mechanical arm, a weighted ejector and a hand on the depot did with it what they do with Create's bucket. With the player in creative,
+standing by: a trickle, lava, and a tank run dry in mid-cycle.
 
 ## Addon API: a train signal's state (branch `feat/api-signal-state`), in game on Dev `814d486`
 
