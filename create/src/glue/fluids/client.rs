@@ -496,7 +496,9 @@ pub(crate) fn fluid_box(
             draw.push();
             draw.translate(min);
             draw.scale([max[0] - min[0], max[1] - min[1], max[2] - min[2]]);
-            crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
+            if fluid != Fluid::Milk || !super::flows::draw_milk(draw) {
+                crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
+            }
             draw.pop();
         }
     }
