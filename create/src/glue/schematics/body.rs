@@ -291,16 +291,27 @@ pub(super) fn preview_structure(
     if let Some(owner) = owner
         && integrated_owner(host).as_deref() == Some(owner)
         && let Ok(target) = Uploaded::existing(owner, file)
-        && let Some(structure) = read_uploaded(&instance, target, keep, |_, _, _| {})
+        && let Ok(dir) = target.folder(&instance, false)
+        && let Some(structure) = read_shown(&dir, target.file, keep)
     {
         return Some(structure);
     }
-    read_structure(
+    read_shown(
         &folder(&instance, false).ok()?,
         existing_leaf(file).ok()?,
         keep,
-        |_, _, _| {},
     )
+}
+
+/// A file for its ghost, without its data when the data `keep` picks is over the limits: the
+/// server, which keeps less, may still print it.
+fn read_shown(
+    dir: &DataDir,
+    file: Leaf<'_>,
+    keep: impl Fn(&PaletteState) -> bool,
+) -> Option<Structure> {
+    read_structure(dir, file, keep, |_, _, _| {})
+        .or_else(|| read_structure(dir, file, |_| false, |_, _, _| {}))
 }
 
 #[derive(Debug)]
@@ -794,6 +805,31 @@ mod tests {
             decode_structure(&receipt.file, &saved, |_| true),
             Some(structure)
         );
+    }
+
+    #[test]
+    fn a_ghost_of_more_data_than_the_limit_shows_without_it() {
+        let instance = TempDir::new("create-ghost-data");
+        let dir = folder(instance.path(), true).unwrap();
+        let vault = sch::PaletteState::new("create:item_vault".into(), BTreeMap::new()).unwrap();
+        let most = Limits::UPLOAD.with_data as i32;
+        for (file, count) in [("full.nbt", most), ("over.nbt", most + 1)] {
+            let cells = (0..count).map(|i| {
+                let at = [i % 32, i / 1024, i / 32 % 32];
+                (at, vault.clone(), sch::Class::WithEntity)
+            });
+            let mut structure = Structure::capture([32; 3], cells);
+            for block in &mut structure.blocks {
+                block.nbt = Some(Nbt::compound([("Length", Nbt::Int(1))]));
+            }
+            let leaf = file_leaf(file).unwrap();
+            dir.write_new(leaf, &encode_structure(&structure).unwrap())
+                .unwrap();
+            let shown = read_shown(&dir, leaf, |_| true).unwrap();
+            assert_eq!(shown.blocks.len(), count as usize);
+            let with_data = shown.blocks.iter().filter(|b| b.nbt.is_some()).count();
+            assert_eq!(with_data, if count > most { 0 } else { count as usize });
+        }
     }
 
     #[test]

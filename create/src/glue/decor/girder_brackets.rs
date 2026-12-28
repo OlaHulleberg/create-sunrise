@@ -45,6 +45,12 @@ pub(super) fn client_forget() {
     met(HashSet::clear);
 }
 
+/// The bracket on the block at `pos` was told of anew (`BracketedBlockEntityBehaviour.read`'s
+/// `Redraw`): no block changed, so the mesher does not look at the girders beside it.
+pub(super) fn bracket_told(pos: [i32; 3]) {
+    met(|m| m.extend(MODELS.iter().map(|(d, _)| add(pos, *d))));
+}
+
 /// Finds the girders of each section as it is meshed; it adds no geometry itself.
 pub(crate) struct Finder;
 
@@ -130,4 +136,18 @@ fn bracket_facing(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Opti
     let (_, props) = states::split(&text);
     let facing = props.iter().find(|(k, _)| *k == "facing")?.1;
     super::dir_named(facing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_girders_beside_a_bracket_told_of_are_looked_at_again() {
+        client_forget();
+        bracket_told([5, 64, 5]);
+        let around = [[4, 64, 5], [5, 64, 4], [5, 64, 6], [6, 64, 5]];
+        assert_eq!(met(|m| m.clone()), HashSet::from(around));
+        client_forget();
+    }
 }

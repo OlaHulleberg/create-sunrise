@@ -114,13 +114,15 @@ pub fn from_server(data: &[u8]) {
 
 /// `TrackGraphVisualizer`'s lines are shown again each tick a signal is in hand, and fade after.
 pub fn client_tick(host: &dyn ClientHost) {
-    let holds = host.local_player().is_some_and(|p| holds_signal(host, p));
-    if !holds {
-        LINES.with_borrow_mut(Vec::clear);
-    }
+    show(host.local_player().is_some_and(|p| holds_signal(host, p)));
+}
+
+/// The lines stay known while the signal is away: a server that lags may miss that it was, and
+/// then does not send them again.
+fn show(holds: bool) {
     LINES.with_borrow(|lines| {
         SHOWN.with_borrow_mut(|shown| {
-            if lines.is_empty() {
+            if !holds || lines.is_empty() {
                 shown.iter_mut().for_each(Shown::tick);
                 shown.retain(Option::is_some);
             } else {
@@ -155,5 +157,27 @@ mod tests {
         let data = encode([far as i32, 70, -far as i32], &view);
         assert_eq!(decode(&data), Some(view));
         assert_eq!(decode(&data[..data.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_signal_taken_back_shows_its_sections_without_another_message() {
+        client_reset();
+        let view = [Stretch {
+            color: 1,
+            points: vec![[0.5, 64.0, 0.5], [8.5, 64.0, 0.5]],
+        }];
+        from_server(&encode([0, 64, 0], &view));
+        let shown = || SHOWN.with_borrow(Vec::len);
+        show(true);
+        assert_eq!(shown(), 1);
+        for _ in 0..200 {
+            show(false);
+        }
+        assert_eq!(shown(), 0);
+        show(true);
+        assert_eq!(shown(), 1);
+        client_reset();
+        show(true);
+        assert_eq!(shown(), 0);
     }
 }
