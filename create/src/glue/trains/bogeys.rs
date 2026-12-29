@@ -83,6 +83,15 @@ pub(crate) fn register_bogey(
         });
     }
     valid_tracks(&geometry.tracks)?;
+    for (style, tracks) in &geometry.style_tracks {
+        if !crate::api::is_id(style) {
+            return Err(RegisterError::InvalidId { id: style.clone() });
+        }
+        if reserved(style) {
+            return Err(RegisterError::ReservedNamespace { id: style.clone() });
+        }
+        valid_tracks(tracks)?;
+    }
     if is_registered_id(block) {
         return Err(RegisterError::Duplicate { id: id() });
     }
@@ -110,7 +119,7 @@ pub(crate) fn register_bogey(
 /// Whether each of `tracks` can be a track type.
 fn valid_tracks(tracks: &TrackTypes) -> Result<(), RegisterError> {
     use crate::api::trains::track::RegisterError as Refused;
-    for id in std::iter::once(&tracks.on).chain(&tracks.routes) {
+    for id in (std::iter::once(&tracks.on).chain(&tracks.also)).chain(&tracks.routes) {
         super::track_materials::valid_track_type(id).map_err(|why| match why {
             Refused::ReservedNamespace { id } => RegisterError::ReservedNamespace { id },
             _ => RegisterError::InvalidId { id: id.clone() },
@@ -119,19 +128,25 @@ fn valid_tracks(tracks: &TrackTypes) -> Result<(), RegisterError> {
     Ok(())
 }
 
-/// The track a bogey `block` in style `style` runs on (`getTrackType(getStyle())`): the style's (the
-/// block's default one's when no mod registered it), else the block's own; Create's for a block
-/// none did.
+/// The track a bogey `block` in style `style` runs on (`getTrackType(getStyle())`): what the block
+/// names for the style (its default one when no mod registered it), else the style's own, else the
+/// block's; Create's for a block none did.
 fn runs_on(block: &str, style: &str) -> RunsOn {
-    let geometry = geometry_of(block);
-    let tracks = style_of(style)
-        .or_else(|| style_of(&geometry.as_ref()?.default_style))
-        .and_then(|s| s.tracks)
-        .or(geometry.map(|g| g.tracks))
-        .unwrap_or_default();
+    let tracks = geometry_of(block).map_or_else(TrackTypes::default, |g| {
+        let (id, style) = match style_of(style) {
+            Some(known) => (style, Some(known)),
+            None => (g.default_style.as_str(), style_of(&g.default_style)),
+        };
+        let own = g.style_tracks.iter().find(|(s, _)| s == id);
+        own.map(|(_, tracks)| tracks.clone())
+            .or_else(|| style?.tracks)
+            .unwrap_or(g.tracks)
+    });
+    let types = |ids: &[String]| ids.iter().map(|id| track_type(id)).collect();
     RunsOn {
         track: track_type(&tracks.on),
-        routes: tracks.routes.iter().map(|id| track_type(id)).collect(),
+        also: types(&tracks.also),
+        routes: types(&tracks.routes),
     }
 }
 
@@ -897,6 +912,7 @@ mod tests {
         assert_eq!(point_answer, Ok(()));
         let narrow = TrackTypes::new("mymod:narrow")
             .with_routes(vec!["mymod:narrow".into(), "create:standard".into()]);
+        let rack = TrackTypes::new("mymod:rack").with_also(vec!["mymod:narrow".into()]);
         let answers = [
             (
                 "bad type",
@@ -906,6 +922,46 @@ mod tests {
                     &kind,
                     api::Geometry::new(0.5, 2.0, "mymod:wide")
                         .with_tracks(TrackTypes::default().with_routes(vec!["narrow".into()])),
+                ),
+            ),
+            (
+                "bad further type",
+                api::register_bogey(
+                    r,
+                    "mymod:other",
+                    &kind,
+                    api::Geometry::new(0.5, 2.0, "mymod:wide")
+                        .with_tracks(TrackTypes::default().with_also(vec!["wide".into()])),
+                ),
+            ),
+            (
+                "bad style id",
+                api::register_bogey(
+                    r,
+                    "mymod:other",
+                    &kind,
+                    api::Geometry::new(0.5, 2.0, "mymod:wide")
+                        .with_style_tracks("fancy", TrackTypes::default()),
+                ),
+            ),
+            (
+                "create's style",
+                api::register_bogey(
+                    r,
+                    "mymod:other",
+                    &kind,
+                    api::Geometry::new(0.5, 2.0, "mymod:wide")
+                        .with_style_tracks("create:standard", TrackTypes::default()),
+                ),
+            ),
+            (
+                "bad type in a style",
+                api::register_bogey(
+                    r,
+                    "mymod:other",
+                    &kind,
+                    api::Geometry::new(0.5, 2.0, "mymod:wide")
+                        .with_style_tracks("mymod:fancy", TrackTypes::new("create:wide")),
                 ),
             ),
             (
@@ -932,7 +988,9 @@ mod tests {
                     r,
                     "mymod:wide_bogey",
                     &kind,
-                    api::Geometry::new(0.5, 3.0, "mymod:wide"),
+                    api::Geometry::new(0.5, 3.0, "mymod:wide")
+                        .with_style_tracks("mymod:long", TrackTypes::new("mymod:lost"))
+                        .with_style_tracks("mymod:long", rack.clone()),
                 ),
             ),
             (
@@ -950,7 +1008,10 @@ mod tests {
                     r,
                     "mymod:little_bogey",
                     &kind,
-                    api::Geometry::new(0.25, 1.5, "mymod:wide"),
+                    api::Geometry::new(0.25, 1.5, "mymod:wide")
+                        .with_tracks(narrow.clone())
+                        .with_style_tracks("mymod:wide", rack.clone())
+                        .with_style_tracks("mymod:gone", narrow.clone()),
                 ),
             ),
             (
@@ -1376,6 +1437,25 @@ mod tests {
                     Err(RegisterError::InvalidId { id: id("narrow") })
                 );
                 assert_eq!(
+                    answer("bad further type"),
+                    Err(RegisterError::InvalidId { id: id("wide") })
+                );
+                assert_eq!(
+                    answer("bad style id"),
+                    Err(RegisterError::InvalidId { id: id("fancy") })
+                );
+                let create_s = id("create:standard");
+                assert_eq!(
+                    answer("create's style"),
+                    Err(RegisterError::ReservedNamespace { id: create_s })
+                );
+                assert_eq!(
+                    answer("bad type in a style"),
+                    Err(RegisterError::ReservedNamespace {
+                        id: id("create:wide")
+                    })
+                );
+                assert_eq!(
                     answer("reserved type"),
                     Err(RegisterError::ReservedNamespace {
                         id: id("create:wide")
@@ -1485,10 +1565,15 @@ mod tests {
                 );
 
                 // What another mod reads.
-                assert_eq!(
-                    api::geometry_of("mymod:wide_bogey"),
-                    Some(api::Geometry::new(0.5, 3.0, "mymod:wide"))
-                );
+                let geometry = api::geometry_of("mymod:wide_bogey").unwrap();
+                assert_eq!(geometry.style_tracks.len(), 1);
+                let plain = api::Geometry::new(0.5, 3.0, "mymod:wide");
+                let style_tracks = geometry.style_tracks.clone();
+                let wide = api::Geometry {
+                    style_tracks,
+                    ..plain
+                };
+                assert_eq!(geometry, wide);
                 assert_eq!(api::geometry_of("create:small_bogey"), None);
                 assert_eq!(
                     api::block_for("mymod:wide", Size::Small).as_deref(),
@@ -2285,6 +2370,7 @@ mod tests {
                 let track = |t: &str| track_type(t);
                 let narrow = RunsOn {
                     track: track("mymod:narrow"),
+                    also: Vec::new(),
                     routes: vec![track("mymod:narrow"), track("create:standard")],
                 };
                 let of = |state: &str, data: Option<Compound>| {
@@ -2303,11 +2389,22 @@ mod tests {
                 assert_eq!(of(WIDE, None), None);
                 // Another style's over its block's; the block's for one no mod registered.
                 let long = style_data("mymod:long", &[]);
-                assert_eq!(of(WIDE, Some(long)), Some(narrow.clone()));
+                assert_eq!(of(FANCY, Some(long.clone())), Some(narrow.clone()));
                 let gone = style_data("mymod:gone", &[]);
                 assert_eq!(of(SHORT, Some(gone.clone())), Some(narrow.clone()));
                 // The default style's, where that is what names it.
-                assert_eq!(of(LONG, Some(gone)), Some(narrow));
+                assert_eq!(of(LONG, Some(gone.clone())), Some(narrow));
+                // A block's own for a style over the style's, the last one given.
+                let rack = RunsOn {
+                    track: track("mymod:rack"),
+                    also: vec![track("mymod:narrow")],
+                    routes: vec![track("mymod:rack")],
+                };
+                assert_eq!(of(WIDE, Some(long)), Some(rack.clone()));
+                // Over its block's too, and a style no mod registered is the default one, whatever
+                // the block says of it.
+                assert_eq!(of(LITTLE, None), Some(rack.clone()));
+                assert_eq!(of(LITTLE, Some(gone)), Some(rack));
                 assert_eq!(Bogey::SMALL.runs_on, None);
             },
         );

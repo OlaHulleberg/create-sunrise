@@ -886,7 +886,9 @@ how far the wheels have turned and the bogey's data (`BogeyRenderer`); `Style::w
 rolling sound and its wheels' particles; `Geometry::with_coupling` places the coupling's end and `Geometry::in_pairs`
 keeps a carriage from standing on the bogey alone. From the release after `6.0.11-0.2.12`,
 `Geometry::with_tracks` and `Style::with_tracks` name the track types it runs on (`create:standard` otherwise): its
-train stops on any other, and looks for its way over those all its bogeys take. Upside-down bogeys, the wrench's style
+train stops on any other, and looks for its way over those all its bogeys take. From the release after
+`6.0.11-0.2.13`, `TrackTypes::with_also` names further types it runs on, and `Geometry::with_style_tracks` a bogey's
+own in one style. Upside-down bogeys, the wrench's style
 cycling, size change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask
 for are not ported. See [Railway bogeys](addon-bogeys.md).
 

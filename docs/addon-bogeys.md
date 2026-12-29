@@ -9,8 +9,8 @@ with the train and lands back, with its block entity's `BogeyData`.
 |---|---|---|
 | `register_bogey(r, block, kind, Geometry)` | Registers `block` (block entity type `kind`) as a bogey; `Result<(), RegisterError>` | `AbstractBogeyBlock` |
 | `Geometry::new(radius, spacing, default_style)` | Wheel radius and wheel point spacing (blocks), default style id | `getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle` |
-| `TrackTypes::new(on)`, `.with_routes(types)` | The track type a bogey runs on, and those its train looks for its way over | `getTrackType`, `getValidPathfindingTypes` |
-| `Geometry::with_tracks(TrackTypes)`, `Style::with_tracks(TrackTypes)` | A bogey's track types, and a style's in their place | |
+| `TrackTypes::new(on)`, `.with_also(types)`, `.with_routes(types)` | The track type a bogey runs on, further ones it runs on too, and those its train looks for its way over | `getTrackType`, `isOnIncompatibleTrack`, `getValidPathfindingTypes` |
+| `Geometry::with_tracks(TrackTypes)`, `Style::with_tracks(TrackTypes)`, `Geometry::with_style_tracks(style, TrackTypes)` | A bogey's track types, a style's in their place, and a bogey's in one style, which stand over both | `getTrackType(style)` |
 | `register_style(r, style_id, Style)` | Registers a style; `Result<(), RegisterError>` | `BogeyStyle`, `AllBogeyStyles` |
 | `Style::new(blocks, cycle_group)` | Each `Size` and its block, and the group it cycles in | `BogeyStyle.sizes`, `cycleGroup` |
 | `Size` | `Small`, `Large` | `BogeySizes` |
@@ -67,10 +67,10 @@ and its messages exact.
 
 Refused:
 
-- `InvalidId`: the block, the default style, the style, its cycle group, a block it names or a track type is not a
-  `namespace:path` id.
-- `ReservedNamespace`: a bogey, its default style, a style, a style's block or a track type other than
-  `create:standard` in `create:` or `minecraft:`. Create's
+- `InvalidId`: the block, the default style, the style, its cycle group, a block it names, a style the bogey names track
+  types for or a track type is not a `namespace:path` id.
+- `ReservedNamespace`: a bogey, its default style, a style, a style the bogey names track types for, a style's block or
+  a track type other than `create:standard` in `create:` or `minecraft:`. Create's
   own bogeys and styles are its own; this API neither changes nor extends them.
 - `Duplicate`: the block or the style is registered already. The first stands.
 - `InvalidBlock`: the block, or its block entity type, has another role. It acts as one of Create's blocks
@@ -142,18 +142,32 @@ the carriage's blocks, with the carriages' blocks. Each client turns the wheels 
 From the release after `6.0.11-0.2.12`. A bogey runs on one type of track ([Railway track
 materials](addon-track-materials.md#track-types)): `create:standard`, as Create's own do, unless `Geometry::with_tracks`
 names another. A style may name its own (`Style::with_tracks`), as `getTrackType` is asked with the style; a style no
-mod registered counts as the block's default one.
+mod registered counts as the block's default one. From the release after `6.0.11-0.2.13` a bogey may name its own for
+one style (`Geometry::with_style_tracks`): those stand first, then the style's, then the bogey's for any style.
 
 ```rust
 use create::api::trains::bogeys::TrackTypes;
 
 Geometry::new(0.25, 1.5, "mymod:narrow").with_tracks(TrackTypes::new("mymod:narrow"));
+
+// Runs on Create's track and on narrow track, and finds its way over both; on narrow track alone when in the
+// style "mymod:thin".
+Geometry::new(0.4, 2.0, "mymod:dual")
+    .with_tracks(
+        TrackTypes::default()
+            .with_also(vec!["mymod:narrow".into()])
+            .with_routes(vec!["create:standard".into(), "mymod:narrow".into()]),
+    )
+    .with_style_tracks("mymod:thin", TrackTypes::new("mymod:narrow"));
 ```
 
-On track of any other type its train stops as at the end of a track, without derailing. `with_routes` gives the types its
-train looks for its way over (`getValidPathfindingTypes`), else the one it runs on. A train takes those every one of its
-bogeys names; with none in common it finds no way anywhere. The types are read from the registration as a train is
-assembled and as it is loaded, not saved with it.
+On track of any other type its train stops as at the end of a track, without derailing. From the release after
+`6.0.11-0.2.13`, `with_also` names further types it runs on, as a Java bogey does by overriding `isOnIncompatibleTrack`.
+`with_routes` gives the types its train looks for its way over (`getValidPathfindingTypes`), else the one it runs on. As
+in Java the two don't follow from each other: a train is driven by hand onto a type named in `with_also` alone, but no
+schedule leads it there. Each bogey is asked on its own, so a train comes over only what all its bogeys run on. A train
+takes those every one of its bogeys names; with none in common it finds no way anywhere. The types are read from the
+registration as a train is assembled and as it is loaded, not saved with it.
 
 ## Drawing
 
