@@ -54,10 +54,13 @@ pub(super) fn received(host: &mut dyn ClientHost, data: &[u8]) {
                     at: [choices.overlay_offset_x, choices.overlay_offset_y],
                     ..Mover::default()
                 };
-                s.shown = Some(Shown::Overlay);
             });
-            if !host.mod_screen_open(MOD) {
-                with(|s| s.shown = None);
+            // Another of the mod's own: it goes first, and what it showed with it.
+            if host.mod_screen() == Some(MOD) {
+                host.mod_screen_close(MOD);
+                with(|s| s.overlay_in = 2);
+            } else {
+                open(host);
             }
         }
         [1] => {
@@ -65,6 +68,26 @@ pub(super) fn received(host: &mut dyn ClientHost, data: &[u8]) {
             save([of.overlay_offset_x, of.overlay_offset_y]);
         }
         _ => {}
+    }
+}
+
+fn open(host: &mut dyn ClientHost) {
+    with(|s| s.shown = Some(Shown::Overlay));
+    if !host.mod_screen_open(MOD) {
+        with(|s| s.shown = None);
+    }
+}
+
+/// A client tick: the overlay's screen opens once the one that was open is closed, and every part of the mod
+/// has seen it so for a tick and let go of what it showed.
+pub(super) fn tick(host: &mut dyn ClientHost) {
+    let now = with(|s| {
+        let waits = s.overlay_in > 0;
+        s.overlay_in = s.overlay_in.saturating_sub(1);
+        waits && s.overlay_in == 0
+    });
+    if now {
+        open(host);
     }
 }
 
@@ -139,7 +162,44 @@ pub(super) fn draw(
 
 #[cfg(test)]
 mod tests {
+    use super::super::SettingsScreen;
     use super::*;
+    use crate::glue::sequencer;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// `ScreenOpener.open` closes the screen that is there, whichever of the two parts ticks first.
+    #[test]
+    fn a_gearshift_s_screen_goes_before_the_overlay_s_opens() {
+        isolated_assembly(
+            "glue::settings_screen::overlay::tests::a_gearshift_s_screen_goes_before_the_overlay_s_opens",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                let shown = |s: &TestServer| (sequencer::ours(s), with(|s| s.shown).is_some());
+                for gearshift_first in [true, false] {
+                    sequencer::server_message(&mut s, "create:sequencer", &[0; 16]);
+                    assert_eq!(shown(&s), (true, false));
+                    received(&mut s, &[Order::Open as u8]);
+                    for _ in 0..2 {
+                        if gearshift_first {
+                            sequencer::client_tick(&mut s);
+                        }
+                        SettingsScreen.client_tick(&mut s);
+                        sequencer::client_tick(&mut s);
+                        assert_ne!(shown(&s), (true, true));
+                    }
+                    assert_eq!(shown(&s), (false, true));
+                    // Over none of its own it opens at once.
+                    s.own_screen = false;
+                    SettingsScreen.client_tick(&mut s);
+                    received(&mut s, &[Order::Open as u8]);
+                    assert_eq!(shown(&s), (false, true));
+                    s.own_screen = false;
+                    SettingsScreen.client_tick(&mut s);
+                }
+            },
+        );
+    }
 
     #[test]
     fn the_sample_stays_on_the_screen() {

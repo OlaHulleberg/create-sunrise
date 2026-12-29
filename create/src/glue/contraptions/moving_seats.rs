@@ -132,14 +132,32 @@ pub(crate) fn forget() {
     CELLS.with_borrow_mut(HashMap::clear);
 }
 
+/// `ControlledContraptionEntity.shouldActorTrigger` for the seat of `s` on the axis of the bearing that
+/// holds its structure: it reaches no new block, and looks at its own now and then.
+fn looks_again(lv: &ServerLevel<'_>, s: &Seated) -> bool {
+    let Owner::Anchor(pos, 0) = s.owner else {
+        return false;
+    };
+    let turns = crate::glue::world::with_world(|w| w.dims[s.dim].windmills.contains_key(&pos))
+        == Some(true);
+    turns
+        && super::anchor_facing(lv, pos)
+            .is_some_and(|facing| seat::looks_again(s.local, facing.axis(), lv.game_time()))
+}
+
 /// `SeatMovementBehaviour.visitNewPosition`: the seat of `stand`, its middle now at `at`, reached
-/// another of the world's blocks, where its rider gets off. None while they ride on: in the same
-/// block still, or in one a seat passes through.
-pub(crate) fn reaches_solid(lv: &ServerLevel<'_>, stand: u32, at: [f64; 3]) -> Option<[f64; 3]> {
+/// another of the world's blocks, or looks at the one it is in `again`, where its rider gets off. None
+/// while they ride on: in the same block still, or in one a seat passes through.
+pub(crate) fn reaches_solid(
+    lv: &ServerLevel<'_>,
+    stand: u32,
+    at: [f64; 3],
+    again: bool,
+) -> Option<[f64; 3]> {
     let cell = at.map(|v| v.floor() as i32);
     let now = lv.game_time();
     let was = CELLS.with_borrow_mut(|c| c.insert(stand, (cell, now)));
-    if was.is_none_or(|(was, _)| was == cell) {
+    if !again && was.is_none_or(|(was, _)| was == cell) {
         return None;
     }
     let state = lv.block_state(cell)?;
@@ -720,7 +738,8 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
         let pose = colliders::pose(dim, s.owner);
         match (stand, pose) {
             (Some(e), Some(pose)) if ridden => {
-                if let Some(at) = reaches_solid(lv, s.stand, pose.to_world(middle(s.local)))
+                let there = pose.to_world(middle(s.local));
+                if let Some(at) = reaches_solid(lv, s.stand, there, looks_again(lv, &s))
                     && works(lv, s.owner, s.local)
                 {
                     SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != s.stand));
@@ -997,6 +1016,7 @@ mod tests {
                             tick(&mut s.level());
                         };
                         s.place(AT, BEARING);
+                        s.game_time = 1;
                         // It sat down in a solid block, and moves inside it.
                         s.place([5, 65, 5], "test:cube");
                         s.place([6, 65, 5], block);
@@ -1019,6 +1039,32 @@ mod tests {
         );
     }
 
+    /// `ControlledContraptionEntity.shouldActorTrigger`: a seat on its bearing's axis reaches no other
+    /// block, and a stone set into its own puts its rider off all the same.
+    #[test]
+    fn a_seat_on_the_axis_looks_at_its_own_block_every_21st_tick() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_seat_on_the_axis_looks_at_its_own_block_every_21st_tick",
+            || {
+                back_on_a_bearing(|s, mob, stand| {
+                    let cube = s.state("test:cube");
+                    s.solid.insert(cube);
+                    s.place(AT, BEARING);
+                    s.place([5, 65, 5], "test:cube");
+                    for now in 1..=20 {
+                        s.game_time = now;
+                        tick(&mut s.level());
+                        assert_eq!(mob.vehicle(&*s), Some(stand), "{now}");
+                    }
+                    s.game_time = 21;
+                    tick(&mut s.level());
+                    assert_eq!(mob.vehicle(&*s), None);
+                    assert_eq!(mob.position(&*s), Some([5.5, 66.5, 5.5]));
+                });
+            },
+        );
+    }
+
     /// A rider an assembly took along gets off at the first solid block their seat reaches, though it
     /// got there before they sat on it.
     #[test]
@@ -1033,14 +1079,14 @@ mod tests {
                     let there = [6.5, 65.5, 5.5];
                     let lv = s.level();
                     assert_eq!(
-                        reaches_solid(&lv, stand.id(), there),
+                        reaches_solid(&lv, stand.id(), there, false),
                         None,
                         "sat down in it"
                     );
                     starts_in(stand.id(), [5, 65, 5], lv.game_time());
                     let over = Some([6.5, 66.5, 5.5]);
-                    assert_eq!(reaches_solid(&lv, stand.id(), there), over);
-                    assert_eq!(reaches_solid(&lv, stand.id(), there), None, "once");
+                    assert_eq!(reaches_solid(&lv, stand.id(), there, false), over);
+                    assert_eq!(reaches_solid(&lv, stand.id(), there, false), None, "once");
                 });
             },
         );

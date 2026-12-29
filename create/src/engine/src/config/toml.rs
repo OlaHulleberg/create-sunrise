@@ -28,6 +28,9 @@ impl fmt::Display for Datum {
 
 /// A value of a file with its place in it.
 struct Placed {
+    /// The table whose own line it stands under.
+    under: String,
+    /// The table it is of, which its key may say with dots.
     section: String,
     name: String,
     value: Datum,
@@ -46,20 +49,22 @@ enum Line {
     Unreadable,
 }
 
-/// Each line of `text` with where it starts, and where its text ends.
+/// Each line of `text` with where it starts, and where its text ends: for a value over several lines that of its last, and
+/// nothing on the others.
 fn lines(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Line)> + '_ {
     let start = if text.starts_with('\u{feff}') { 3 } else { 0 };
     let mut next = start;
     // None in a table whose own line can't be read: what is in it belongs nowhere.
     let mut section = Some(String::new());
+    let mut value_to = start;
     text[start..].split_inclusive('\n').map(move |whole| {
         let from = next;
         next += whole.len();
         let line = whole.trim_start();
         let starts = from + whole.len() - line.len();
         let line = line.trim_end();
-        let span = from..starts + line.len();
-        if line.is_empty() || line.starts_with('#') {
+        let mut span = from..starts + line.len();
+        if from < value_to || line.is_empty() || line.starts_with('#') {
             return (span, Line::Nothing);
         }
         if line.starts_with('[') {
@@ -74,19 +79,27 @@ fn lines(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Line)> + '
         };
         let read = key(line).and_then(|(mut path, rest)| {
             let rest = rest.strip_prefix('=')?.trim_start();
-            let (value, len) = datum(rest)?;
+            let at = starts + line.len() - rest.len();
+            let (value, len) = match whole_value(&text[at..]) {
+                Some(len) => (Datum::Other, len),
+                None => datum(rest)?,
+            };
             let name = path.pop()?;
             if !table.is_empty() {
                 path.insert(0, table.clone());
             }
-            let at = starts + line.len() - rest.len();
             Some(Placed {
+                under: table.clone(),
                 section: path.join("."),
                 name,
                 value,
                 at: at..at + len,
             })
         });
+        if let Some(v) = &read {
+            span.end = span.end.max(v.at.end);
+            value_to = v.at.end;
+        }
         (span, read.map_or(Line::Unreadable, Line::Value))
     })
 }
@@ -104,11 +117,17 @@ pub fn read(text: &str) -> Vec<Result<(String, String, Datum), usize>> {
 }
 
 /// `text` with `e`'s value for the setting, and nothing else changed: in the line that has it (the last one, which is the
-/// one that counts), else in a line of its own at the end of its table, else in a table of its own at the end.
+/// one that counts), else in a line of its own at the end of its table, else in a table of its own at the end. A table that
+/// keys with dots have made can't have a line of its own as well: the setting goes behind them, with dots too.
 pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
     let mut there = None;
     let mut table = None;
+    let mut dotted = None;
     let mut open = false;
+    let of_it = |table: &str| {
+        let inner = table.strip_prefix(e.section);
+        inner.is_some_and(|more| more.is_empty() || more.starts_with('.'))
+    };
     for (span, line) in lines(text) {
         match line {
             Line::Table(name) => {
@@ -124,6 +143,10 @@ pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
                 if v.section == e.section && v.name == e.name {
                     there = Some(v.at);
                 }
+                if of_it(&v.section) && !of_it(&v.under) {
+                    let path = e.section[v.under.len()..].trim_start_matches('.');
+                    dotted = Some((span.end, format!("{path}.")));
+                }
             }
             Line::Unreadable if open => table = Some(span.end),
             Line::Lost => open = false,
@@ -136,16 +159,21 @@ pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
         return out;
     }
     let mut new = String::new();
-    let at = table.unwrap_or(text.len());
-    if table.is_none() {
+    let (at, path) = match (table, dotted) {
+        (Some(at), _) => (at, String::new()),
+        (None, Some(behind)) => behind,
+        (None, None) => (text.len(), String::new()),
+    };
+    let own_table = table.is_none() && path.is_empty();
+    if own_table {
         if !text.is_empty() && !text.ends_with('\n') {
             new.push('\n');
         }
         new += &format!("\n[{}]", e.section);
     }
     new.push('\n');
-    write_entry(&mut new, e, default);
-    if table.is_some() {
+    write_entry(&mut new, &path, e, default);
+    if !own_table {
         new.pop();
     }
     if text.contains("\r\n") {
@@ -211,6 +239,38 @@ fn string(s: &str) -> Option<(String, &str)> {
         });
     }
     None
+}
+
+/// How long the list, table or text over several lines at the start of `s` is, with nothing but a comment behind it.
+/// None for any other value, and for one that doesn't end.
+fn whole_value(s: &str) -> Option<usize> {
+    let mut depth = 0;
+    let mut at = 0;
+    loop {
+        let rest = &s[at..];
+        let long = [r#"""""#, "'''"].into_iter().find(|q| rest.starts_with(q));
+        at += match (long, rest.chars().next()?) {
+            (Some(quote), _) => 3 + rest[3..].find(quote)? + 3,
+            (_, '"' | '\'') if depth > 0 => {
+                let line = rest.lines().next()?;
+                line.len() - string(line)?.1.len()
+            }
+            (_, '#') if depth > 0 => rest.find('\n')?,
+            (_, '[' | '{') => {
+                depth += 1;
+                1
+            }
+            (_, ']' | '}') if depth > 0 => {
+                depth -= 1;
+                1
+            }
+            (_, c) if depth > 0 => c.len_utf8(),
+            _ => return None,
+        };
+        if depth == 0 {
+            return ends(s[at..].lines().next().unwrap_or("")).then_some(at);
+        }
+    }
 }
 
 /// A value at the start of `s`, and how long it is.
@@ -300,7 +360,8 @@ fn range(e: &Entry) -> Option<String> {
     }
 }
 
-pub(super) fn write_entry(out: &mut String, e: &Entry, default: &Datum) {
+/// `e` as a file has it, its name behind the dots of `path`.
+pub(super) fn write_entry(out: &mut String, path: &str, e: &Entry, default: &Datum) {
     let depth = depth(e.section);
     if !e.comment.is_empty() {
         comment(out, depth, e.comment);
@@ -317,5 +378,5 @@ pub(super) fn write_entry(out: &mut String, e: &Entry, default: &Datum) {
         }
     }
     indent(out, depth);
-    *out += &format!("{} = {}\n", e.name, e.value);
+    *out += &format!("{path}{} = {}\n", e.name, e.value);
 }

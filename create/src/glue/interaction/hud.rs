@@ -1343,6 +1343,9 @@ pub(super) mod tests {
         fn hud_mode(&self) -> HudMode {
             HUD.get()
         }
+        fn camera_entity(&self) -> Option<EntityRef> {
+            Some(self.player.entity())
+        }
         fn crosshair_target(&self) -> Option<CrosshairTarget> {
             self.target
         }

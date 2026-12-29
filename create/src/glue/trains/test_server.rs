@@ -433,6 +433,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) returned_late: Option<Vec<ItemStack>>,
     /// Where the client's open menu shows its slots.
     pub(in crate::glue) screen_slots: std::cell::RefCell<HashMap<usize, [f32; 2]>>,
+    /// Whether its client shows the mod's own screen.
+    pub(in crate::glue) own_screen: bool,
     /// The sounds its client heard alone, with their pitch.
     pub(in crate::glue) heard: std::cell::RefCell<Vec<(String, f32)>>,
     /// The players who died and have not respawned.
@@ -742,6 +744,7 @@ impl TestServer {
             menu_saves: None,
             returned_late: None,
             screen_slots: std::cell::RefCell::default(),
+            own_screen: false,
             heard: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
@@ -4101,7 +4104,16 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
     }
 
     fn mod_screen(&self) -> Option<&str> {
-        None
+        self.own_screen.then_some("create")
+    }
+
+    fn mod_screen_open(&mut self, _: &str) -> bool {
+        self.own_screen = true;
+        true
+    }
+
+    fn mod_screen_close(&mut self, _: &str) {
+        self.own_screen = false;
     }
 
     fn is_key_down(&self, _: &str) -> bool {

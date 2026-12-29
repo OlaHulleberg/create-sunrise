@@ -853,7 +853,7 @@ pub trait Settings: Default + Clone {
                 });
                 section = e.section;
             }
-            toml::write_entry(&mut out, e, &default.value);
+            toml::write_entry(&mut out, "", e, &default.value);
         }
         out
     }

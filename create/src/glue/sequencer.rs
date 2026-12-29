@@ -371,7 +371,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
     }
 }
 
-fn ours(host: &dyn ClientHost) -> bool {
+pub(in crate::glue) fn ours(host: &dyn ClientHost) -> bool {
     host.mod_screen() == Some(MOD) && OPEN.with_borrow(Option::is_some)
 }
 

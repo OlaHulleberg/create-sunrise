@@ -1175,7 +1175,7 @@ fn follow(lv: &mut ServerLevel<'_>) {
             }
             (Some(e), Some(f), Some(rider), Fate::Follow) => {
                 let middle = f.to_world(moving_seats::middle(s.at.local));
-                if let Some(at) = moving_seats::reaches_solid(lv, id, middle)
+                if let Some(at) = moving_seats::reaches_solid(lv, id, middle, false)
                     && puts_off(lv, s.at)
                 {
                     SEATS.with_borrow_mut(|v| {

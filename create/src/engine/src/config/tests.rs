@@ -254,6 +254,66 @@ fn a_changed_value_leaves_the_rest_of_the_file_as_its_owner_wrote_it() {
 }
 
 #[test]
+fn a_list_over_several_lines_where_one_value_belongs_goes_as_a_whole() {
+    let list = "[1, # ]\n  \"]\", [\n],\n\t2 ]";
+    let text = format!("[kinetics]\nmaxBeltLength = {list} # mine\ncrushingDamage = 5\n");
+    let refused = [Trouble::Refused("kinetics.maxBeltLength".into())];
+    assert_eq!(Server::read(&text).1, refused);
+    let belt = change("kinetics", "maxBeltLength", Datum::Int(9));
+    only(&text, belt.clone(), list, "9");
+    // One of another name stays whole, with what is added behind it.
+    let text = "[kinetics]\ncrushingDamage = 5\nmine = [\n1,\n]\n[recipes]\n";
+    let new = Server::read(text)
+        .0
+        .changed(std::slice::from_ref(&belt))
+        .unwrap();
+    let written = new.write_into(text, &[belt]);
+    assert!(written.contains("mine = [\n1,\n]\n\t#."), "{written}");
+    assert!(
+        written.ends_with("\tmaxBeltLength = 9\n[recipes]\n"),
+        "{written}"
+    );
+}
+
+/// TOML lets no table made by keys with dots have a line of its own.
+#[test]
+fn a_table_written_with_dots_gets_no_line_of_its_own() {
+    let top = "kinetics.maxBeltLength = 9\nkinetics.stats.mediumSpeed = 31.0 # so\n\n[recipes]\n";
+    let written = |text: &str, c: Change| {
+        let c = [c];
+        let new = Server::read(text).0.changed(&c).unwrap();
+        let written = new.write_into(text, &c);
+        assert_eq!(Server::read(&written), (new, vec![]), "{written}");
+        written
+    };
+    let damage = || change("kinetics", "crushingDamage", Datum::Int(7));
+    let out = written(top, damage());
+    assert!(
+        out.contains("\n\tkinetics.crushingDamage = 7\n\n[recipes]"),
+        "{out}"
+    );
+    assert!(!out.contains("[kinetics]"));
+    let fast = || change("kinetics.stats", "fastSpeed", Datum::Float(90.0));
+    let out = written(top, fast());
+    assert!(
+        out.contains("kinetics.stats.fastSpeed = 90.0\n\n[recipes]"),
+        "{out}"
+    );
+    let inside = "[kinetics]\nstats.mediumSpeed = 31.0\n[recipes]\n";
+    let out = written(inside, fast());
+    assert!(out.contains("\tstats.fastSpeed = 90.0\n[recipes]"), "{out}");
+    let out = written(inside, damage());
+    assert!(out.contains("\n\tcrushingDamage = 7\n[recipes]"), "{out}");
+    // A table inside one made so may have its line.
+    let out = written(
+        &top.replace("kinetics.stats", "kinetics.fan")
+            .replace("fan.mediumSpeed = 31.0", "crushingDamage = 5"),
+        fast(),
+    );
+    assert!(out.contains("[kinetics.stats]\n"), "{out}");
+}
+
+#[test]
 fn every_setting_is_written_into_the_file_it_is_read_from() {
     let mut server = Server::default();
     let mut file = server.file();

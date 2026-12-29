@@ -68,6 +68,18 @@ pub fn fall_damage(distance: f64, damage: f32) -> f32 {
     (distance * 0.5 - safe).ceil().max(0.0) as f32
 }
 
+/// Whether the seat `local` of a structure turning about `axis` looks at the block it is in at game
+/// time `now`: exactly on the axis it reaches no new one, and `ControlledContraptionEntity`'s
+/// `StationaryTimer` has it look every 21st tick.
+pub fn looks_again(local: [i32; 3], axis: crate::kinetics::Axis, now: i64) -> bool {
+    use crate::kinetics::Axis;
+    let off = [Axis::X, Axis::Y, Axis::Z]
+        .into_iter()
+        .zip(local)
+        .any(|(a, at)| a != axis && at != 0);
+    !off && now.rem_euclid(21) == 0
+}
+
 /// `SeatMovementBehaviour.visitNewPosition`: where a moving seat that reached `cell` puts its rider
 /// off, one of the world's blocks being there: over the middle of a `solid` one
 /// (`BlockState.canOcclude`), or of a lower `slab`. None: they ride on.
@@ -315,6 +327,17 @@ pub fn moving_dismount(pose: &crate::collider::Pose, seat: [i32; 3], body: Body)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_seat_on_the_axis_looks_at_its_block_again() {
+        use crate::kinetics::Axis;
+        let ticks = |local, axis| (0..63).filter(move |&t| looks_again(local, axis, t));
+        assert_eq!(ticks([0, 3, 0], Axis::Y).collect::<Vec<_>>(), [0, 21, 42]);
+        assert_eq!(ticks([-2, 0, 0], Axis::X).count(), 3);
+        for (local, axis) in [([1, 3, 0], Axis::Y), ([0, 3, 0], Axis::Z)] {
+            assert_eq!(ticks(local, axis).count(), 0);
+        }
+    }
 
     #[test]
     fn a_seat_puts_its_rider_off_over_the_block_it_moves_into() {

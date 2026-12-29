@@ -460,4 +460,107 @@ mod tests {
             assert_eq!(*told(), Server::default());
         });
     }
+
+    #[test]
+    fn the_items_in_filter_slots_are_drawn_as_near_as_the_player_chose() {
+        let test =
+            "glue::config::tests::the_items_in_filter_slots_are_drawn_as_near_as_the_player_chose";
+        isolated_assembly(test, || {
+            let mut server = TestServer::with_states(&[]);
+            server.join(PLAYER);
+            server.standing = vec![(PLAYER, [0.5, 64.5, 0.5])];
+            let client = TestClient {
+                player: crate::glue::player_of(&server, PLAYER).unwrap(),
+                server,
+                head: None,
+                main_hand: None,
+                target: None,
+            };
+            let seen = || [10, 11, 20, 21].map(|x| crate::glue::slots_near(&client, [x, 64, 0]));
+            assert_eq!(seen(), [true, false, false, false]);
+            CHOICES.set(Arc::new(Client {
+                filter_item_render_distance: 20.0,
+                ..Client::default()
+            }));
+            assert_eq!(seen(), [true, true, true, false]);
+        });
+    }
+
+    /// A modifier asked where nothing is known of the world.
+    struct Nowhere;
+
+    impl PlacementModifierContext for Nowhere {
+        fn metadata(&self) -> &dyn crate::platform::BlockMetadata {
+            unreachable!()
+        }
+        fn state(&self, _: crate::platform::BlockKey) -> crate::platform::BlockState {
+            unreachable!()
+        }
+        fn state_with(
+            &self,
+            _: crate::platform::BlockKey,
+            _: &[(&str, &str)],
+        ) -> crate::platform::BlockState {
+            unreachable!()
+        }
+        fn is_air(&self, _: crate::platform::BlockState) -> bool {
+            unreachable!()
+        }
+        fn world_seed(&mut self) -> Option<i64> {
+            None
+        }
+        fn min_y(&mut self) -> Option<i32> {
+            None
+        }
+        fn max_y(&mut self) -> Option<i32> {
+            None
+        }
+        fn sea_level(&mut self) -> Option<i32> {
+            None
+        }
+        fn block(&mut self, _: [i32; 3]) -> Option<crate::platform::BlockState> {
+            None
+        }
+        fn block_in_tag(&mut self, _: [i32; 3], _: &str) -> Option<bool> {
+            None
+        }
+        fn height(&mut self, _: crate::platform::HeightmapType, _: i32, _: i32) -> Option<i32> {
+            None
+        }
+        fn biome(&mut self, _: [i32; 3]) -> Option<crate::platform::BiomeKey> {
+            None
+        }
+        fn apply_modifier(
+            &mut self,
+            _: &crate::platform::PlacementModifierRef,
+            _: &mut dyn RandomSource,
+            _: [i32; 3],
+            _: &mut dyn FnMut([i32; 3]) -> Result<(), FeatureError>,
+        ) -> Result<(), FeatureError> {
+            unreachable!()
+        }
+    }
+
+    /// `ConfigPlacementFilter.shouldPlace`.
+    #[test]
+    fn ore_is_placed_unless_the_rules_say_no() {
+        let test = "glue::config::tests::ore_is_placed_unless_the_rules_say_no";
+        isolated_assembly(test, || {
+            for off in [false, true, false] {
+                set_rules(Server {
+                    disable_world_gen: off,
+                    ..Server::default()
+                });
+                let mut placed = Vec::new();
+                let mut put = |at| {
+                    placed.push(at);
+                    Ok(())
+                };
+                let mut draw = crate::platform::LegacyRandomSource::new(1);
+                let done = ConfigFilter.modify(&mut Nowhere, &mut draw, [1, 2, 3], &mut put);
+                assert!(done.is_ok());
+                assert_eq!(placed.is_empty(), off);
+            }
+        });
+    }
 }
