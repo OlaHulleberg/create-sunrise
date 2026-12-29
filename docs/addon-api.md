@@ -127,7 +127,7 @@ entity has sent its first update tag. Every belt segment (`start`, `middle`, `en
 | `client::face_speed(host, level, pos, face)` | `Option<f32>` | Applies the block's source-relative ratio (and reads `Speeds[1]` on a running `create:sequenced_gearshift`); `None` on faces without a shaft end |
 | `client::theoretical_speed(host, level, pos)` | `Option<f32>` | As shown in goggles |
 | `client::overstressed(host, level, pos)` | `Option<bool>` | As shown in goggles |
-| `client::speed_requirement_fulfilled(host, level, pos)` | `Option<bool>` | By `client::speed` and the server's speed levels, as the goggles warn |
+| `client::speed_requirement_fulfilled(host, level, pos)` | `Option<bool>` | By `client::speed` and the server's speed levels, as the goggles warn (from the release after `6.0.11-0.2.13`) |
 
 ---
 

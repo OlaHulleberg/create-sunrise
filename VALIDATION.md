@@ -42,8 +42,13 @@ After the rebase onto `42257022`, this branch again: the train at night and the 
 New then, in both modes and three languages: "Departs in 19 Minutes" of a waiting train on a board and a lectern, the schedule given by hand (not
 beside main).
 
-Not played: Create itself beside it, two players with different languages at once, the addon API's new
-`client::speed_requirement_fulfilled` in a real addon (tests only).
+**After review**: `client::speed_requirement_fulfilled` goes by the server's settings on a joined client. With `mediumSpeed` at 90 a mixer is
+too slow at 64 and 89 RPM and fast enough at 90, as the goggles say; before, 64 was fast enough. Played with a small addon on a server. Also
+played in review, survival with 20 health: a German and a Japanese player together at one board and lectern, the train at night and the idle
+engine on a server, a world of 0.2.12 opened here, there and here again, 324 fill levels through the "holds fluid" filter, brackets through
+explosions, pistons, `/clone` and casings, and clipboards and cloths broken in eleven ways: one each time.
+
+Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
 
 ## Faults found by playing (branch `fix/played-first`), in game on Dev `814d486`
 

@@ -1609,6 +1609,7 @@ pub(super) mod tests {
     #[test]
     fn an_addons_part_too_slow_for_its_speed_level_says_so() {
         use crate::api::kinetics::SpeedLevel;
+        use crate::glue::subsystem::Subsystem;
         isolated_assembly(
             "glue::interaction::hud::tests::an_addons_part_too_slow_for_its_speed_level_says_so",
             || {
@@ -1648,10 +1649,8 @@ pub(super) mod tests {
                     (15.0, true),
                 ] {
                     if rpm == -16.0 {
-                        config::set_rules(create_engine::config::Server {
-                            medium_speed: 16.0,
-                            ..Default::default()
-                        });
+                        let told = b"[kinetics.stats]\nmediumSpeed = 16.0\n";
+                        assert!(config::Config.server_message(&mut client, "create:config", told));
                     }
                     let speeds = Tag::List(vec![Tag::Float(rpm.to_bits()); 2]);
                     let data = Compound::from([

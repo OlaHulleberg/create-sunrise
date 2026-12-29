@@ -693,7 +693,7 @@ pub mod client {
     ) -> Option<bool> {
         let (block, _, data) = synced(host, level, pos)?;
         let turning = client_speeds(host, &data)[0];
-        let rules = crate::glue::config::rules();
+        let rules = crate::glue::config::told();
         let needed = crate::glue::addon_parts::minimum_speed(host, level, pos, block, &rules);
         Some(turning.abs() >= needed.unwrap_or(0.0))
     }
