@@ -2166,6 +2166,8 @@ impl KineticEntity {
             && !systems
                 .iter()
                 .any(|s| s.animated(block, event.pos, event.entity))
+            && (block != Block::SteamEngine
+                || super::fluids::engine::rests(host, event.pos, &info, event.entity.nbt()))
         {
             event.keep();
         }

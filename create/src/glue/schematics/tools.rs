@@ -357,6 +357,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         let wanted = h.preview.as_ref().map(Preview::sprites).unwrap_or_default();
         SHEETS.with_borrow_mut(|s| s.keep(host, &wanted));
     });
+    super::renderer::release_gone(host);
     let host: &dyn ClientHost = host;
     if game_mode(host) == Some(GameMode::Spectator) {
         HANDLER.with_borrow_mut(|h| {

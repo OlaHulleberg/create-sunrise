@@ -8102,6 +8102,21 @@ impl CreateWorld {
         self.set_shaft_output(dim, shaft, stopped);
     }
 
+    /// The axis and speed of the powered shaft the steam engine at `engine` moves on (`getShaft`):
+    /// none while another engine drives it (`canBePoweredBy`).
+    pub fn engine_shaft(
+        &self,
+        dim: usize,
+        engine: [i32; 3],
+    ) -> Option<(crate::kinetics::Axis, f32)> {
+        let shaft = crate::steam::shaft_pos(engine, self.engine_at(dim, engine)?);
+        let d = &self.dims[dim];
+        let (block, info) = self.table.get(*d.states.get(&shaft)?)?;
+        let its = d.shaft_engine.get(&shaft).is_none_or(|e| *e == engine);
+        (block == Block::PoweredShaft && its)
+            .then_some((info.axis?, self.speed(dim, shaft).unwrap_or(0.0)))
+    }
+
     /// What drives the powered shaft at `pos` (its engine's direction and efficiency).
     pub fn shaft_steam(&self, dim: usize, pos: [i32; 3]) -> crate::steam::Output {
         self.dims[dim]
