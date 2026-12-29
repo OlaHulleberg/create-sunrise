@@ -376,6 +376,13 @@ API, and remove it once the API has it and the port uses it.
   draw whose `spin` counts from its own pose and adds to the caller's, whose `still` ends only its own, and whose `keep` does
   nothing or only says that it doesn't mind.
   sunrise-org/sunrise#8839.
+- **The items a vanilla block entity shows, drawn by `block_entity`**: `BlockEntityDrawContext::block_entity` draws a shelf
+  and a campfire without their items (Dev `814d486`: the `SceneBlockEntity` had them in `fields.nbt` as saved and in `fields.items`),
+  so both look empty while a structure carries them and show their items again where it lands. The
+  chest, sign, skull, lectern book and pot tried beside them are drawn. Its docs say the renderer reads the data for every type. Create uses:
+  the renderer of every carried block entity
+  ([`BlockEntityRenderHelper.java:37`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/render/BlockEntityRenderHelper.java#L37)).
+  Not asked yet.
 - **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until the block's own
   light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2 ms a frame). A curved track of 30
   blocks lies far beyond its own block's light, so a lamp by its middle wouldn't show on it. The port has the server send the track again half a

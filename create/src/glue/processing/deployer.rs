@@ -2070,7 +2070,7 @@ mod tests {
                     let player = crate::glue::player_of(&s, 1).unwrap();
                     s.entity_block(DEPLOYER, crate::glue::kinetics::kind().unwrap());
                     crate::glue::deployer_clicks::place(&mut s, pos, DEPLOYER);
-                    let mut holds = |s: &mut TestServer, held: Option<&ItemStack>| {
+                    let holds = |s: &mut TestServer, held: Option<&ItemStack>| {
                         let mut d = Deployer::default();
                         set_held_stack(s, &mut d, held);
                         let id = d.held.clone().map(|h| h.0);

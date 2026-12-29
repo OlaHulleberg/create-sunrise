@@ -10,6 +10,7 @@ use super::super::states;
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::actor_draw::{self, Frame, Motion};
+use super::actors::POT;
 use super::{stand_in, state_text};
 use crate::glue::addon_calls::Role;
 use crate::platform::{
@@ -702,6 +703,8 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             let render = super::addon::entry(name).render;
             let mut entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(at_rest(e)),
+                // A pot is all its block entity's, which no structure can take yet: a plain one.
+                _ if name == POT => Some(Compound::from([("id".into(), Tag::String(POT.into()))])),
                 _ => create
                     .is_some_and(|(b, _)| draws_without_data(b))
                     .then(Compound::new),
@@ -3921,6 +3924,26 @@ mod tests {
                 ]);
                 let drawn = drawn_blocks(&s, &c, "");
                 assert_eq!(drawn.len(), 1);
+            },
+        );
+    }
+
+    /// A carried pot stands though nothing is known of its block entity.
+    #[test]
+    fn a_carried_pot_is_drawn() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::contraptions::draw::tests::a_carried_pot_is_drawn",
+            || {
+                let (s, _world) = TestServer::with_extra_states(&[], &[(POT, 0)], |r| {
+                    r.block_key(POT);
+                });
+                let c = Compound::from([
+                    ("Blocks".into(), Tag::IntArray(vec![0, 1, 0])),
+                    ("States".into(), Tag::List(vec![Tag::String(POT.into())])),
+                ]);
+                let entity = drawn_blocks(&s, &c, "")[0].entity.clone().unwrap();
+                assert_eq!(entity.get(&"id".into()), Some(&Tag::String(POT.into())));
             },
         );
     }
