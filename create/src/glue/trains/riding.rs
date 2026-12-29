@@ -41,8 +41,9 @@ use super::super::world::{level_id, with_world};
 use crate::glue::contraptions::moving_seats::{Joined, sitting_pose};
 use crate::glue::contraptions::{contacts, footing, moving_seats};
 use crate::glue::names::Named as _;
-use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
+use crate::platform::{Compound, EntityRef, EntityUuid, PlayerRef, ServerHost, Tag};
 use create_engine::hats::Hat;
+use create_engine::moving_use::{SeatClick, seat_click};
 use create_engine::train_controls::{Frame, Target};
 use create_engine::trains::LocalRange;
 use create_engine::trains::{block_coord, chunk_ahead};
@@ -629,11 +630,13 @@ fn dismount_rider(
     super::railway_data::mark_unsaved();
     let rotation = rider.rotation(&*lv.host);
     rider.stop_riding(lv.host);
-    if let Some(stand) = lv.host.entity(stand) {
-        stand.discard(lv.host);
-    }
     if let Some(id) = level_id(dim) {
         rider.teleport_to_level(lv.host, &id, at, rotation);
+    }
+    // Discarded in the tick its rider travels in, the game has it back at the next (`API_GAPS.md`):
+    // it goes then.
+    if let Some(stand) = lv.host.entity(stand) {
+        joined(lv.dim, stand);
     }
     if let Some(player) = player {
         crate::glue::advancements::award(lv.host, player, "train_portal");
@@ -732,21 +735,49 @@ fn stand_nbt() -> Compound {
     nbt
 }
 
-/// `addSittingPassenger`: `player` sits on the carriage's seat `at`, unless someone else does
-/// (a mob sitting there is put off for a player in Create; riders here keep their seat).
-/// A player on another seat moves to this one.
-pub fn sit(host: &mut dyn ServerHost, dim: usize, player: u128, at: Target) {
-    let Some(p) = host.player(player) else {
-        return;
+/// `handlePlayerInteraction`'s seat branch: `player` clicked the carriage's seat `at`. A mob sitting
+/// there is let off first, and one the player leads sits in their place (`SeatBlock.getLeashed`).
+/// Whether the click was taken.
+pub fn click(lv: &mut ServerLevel<'_>, player: PlayerRef, at: Target) -> bool {
+    let me = player.entity();
+    let rides = me.vehicle(&*lv.host).is_some();
+    let sits = seated_at(at).map(|(_, uuid)| lv.host.player(uuid).is_some());
+    if seat_click(rides, sits) == SeatClick::Refused {
+        return false;
+    }
+    let rider = crate::glue::contraptions::seats::leashed(lv, me).unwrap_or(me);
+    if !vacate(lv.host, at) {
+        return false;
+    }
+    sit_entity(lv.host, lv.dim, rider, at)
+}
+
+/// The stand-in on the carriage's seat `at`, and who sits on it.
+fn seated_at(at: Target) -> Option<(u32, u128)> {
+    SEATS.with_borrow(|s| {
+        s.iter().find_map(|s| match s.state {
+            State::Seated { stand } if s.at == at => Some((stand, s.rider)),
+            _ => None,
+        })
+    })
+}
+
+/// Who sits on the carriage's seat `at` is let off; whether it is free.
+fn vacate(host: &mut dyn ServerHost, at: Target) -> bool {
+    let Some((stand, _)) = seated_at(at) else {
+        return true;
     };
-    sit_entity(host, dim, p.entity(), at);
+    let Some(e) = host.entity(stand) else {
+        return false;
+    };
+    e.eject_passengers(host);
+    e.discard(host);
+    SEATS.with_borrow_mut(|s| s.retain(|s| s.state != (State::Seated { stand })));
+    true
 }
 
 fn occupied(at: Target) -> bool {
-    SEATS.with_borrow(|s| {
-        s.iter()
-            .any(|s| s.at == at && matches!(s.state, State::Seated { .. }))
-    })
+    seated_at(at).is_some()
 }
 
 /// `rider` (a player, or a mob a train took along from a seat) sits on the carriage's seat
@@ -815,23 +846,14 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
 /// `addSittingPassenger` of `/create passenger`: a player puts a mob off the seat `at`; anyone else
 /// keeps it.
 pub fn board(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: Target) -> bool {
-    let sitting = SEATS.with_borrow(|s| {
-        s.iter().find_map(|s| match s.state {
-            State::Seated { stand } if s.at == at => Some((stand, s.rider)),
-            _ => None,
-        })
-    });
-    if let Some((stand, sits)) = sitting {
+    if let Some((_, sits)) = seated_at(at) {
         let uuid = rider.uuid(host);
         if host.player(sits).is_some() || uuid.and_then(|u| host.player(u)).is_none() {
             return false;
         }
-        let Some(e) = host.entity(stand) else {
+        if !vacate(host, at) {
             return false;
-        };
-        e.eject_passengers(host);
-        e.discard(host);
-        SEATS.with_borrow_mut(|s| s.retain(|s| s.state != (State::Seated { stand })));
+        }
     }
     sit_entity(host, dim, rider, at)
 }
@@ -2296,6 +2318,52 @@ pub(in crate::glue) mod tests {
     }
 
     #[test]
+    fn a_click_on_a_train_s_seat_puts_a_mob_off_and_seats_the_one_on_the_player_s_lead() {
+        use crate::api::contraptions as api;
+        use crate::platform::prelude::PlayersHost as _;
+
+        isolated_assembly(
+            "glue::trains::riding::tests::a_click_on_a_train_s_seat_puts_a_mob_off_and_seats_the_one_on_the_player_s_lead",
+            || {
+                const BENCH: &str = "example:bench";
+                let (mut s, mut world) = TestServer::with_extra_states(&[], &[(BENCH, 0)], |r| {
+                    r.block_key(BENCH);
+                    api::register_seat(r, BENCH).unwrap();
+                });
+                let at = Target {
+                    train: one_car_train(&mut world),
+                    car: 0,
+                    local: [0, 1, 0],
+                };
+                s.fake.join(7, 107);
+                s.fake.join(8, 108);
+                s.standing.push((7, [2.5, 65.0, 0.5]));
+                s.standing.push((8, [2.5, 65.0, 0.5]));
+                with_test_world(world, || {
+                    let [a, b] = [7, 8].map(|p| s.player(p).unwrap());
+                    let [sat, led] = [99, 98].map(|u| s.mob(VILLAGER, u, Compound::new()));
+                    s.place_mob(led, [3.5, 65.0, 0.5]);
+                    s.in_reach.push(led);
+                    s.leads.insert(led, a.entity());
+                    assert!(board(&mut s, 0, sat, at));
+                    let riders = || SEATS.with_borrow(|v| v.iter().map(|s| s.rider).collect());
+                    let riders: &dyn Fn() -> Vec<u128> = &riders;
+                    assert!(click(&mut s.level(), a, at));
+                    assert_eq!(sat.vehicle(&s), None);
+                    assert_eq!(riders(), [98], "the mob on the lead, not who holds it");
+                    assert!(click(&mut s.level(), b, at));
+                    assert_eq!(led.vehicle(&s), None);
+                    assert_eq!(riders(), [8]);
+                    assert!(!click(&mut s.level(), b, at), "who rides sits already");
+                    s.leads.clear();
+                    assert!(!click(&mut s.level(), a, at), "a player keeps theirs");
+                    assert_eq!(riders(), [8]);
+                });
+            },
+        );
+    }
+
+    #[test]
     fn the_seats_of_a_train_whose_track_is_gone_stay_where_they_are() {
         isolated_assembly(
             "glue::trains::riding::tests::the_seats_of_a_train_whose_track_is_gone_stay_where_they_are",
@@ -2625,6 +2693,36 @@ pub(in crate::glue) mod tests {
                     s.not_ticking.clear();
                     seat_pending(&mut s.level());
                     assert_eq!(s.summons.len(), before, "no second villager");
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_seat_whose_rider_crosses_a_portal_goes_a_tick_after_them() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_seat_whose_rider_crosses_a_portal_goes_a_tick_after_them",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let at = Target {
+                    train: one_car_train(&mut world),
+                    car: 0,
+                    local: [0, 0, 0],
+                };
+                with_test_world(world, || {
+                    let mob = s.mob(VILLAGER, 99, Compound::new());
+                    assert!(sit_entity(&mut s, 0, mob, at));
+                    let (stand, _) = seated_at(at).unwrap();
+                    let seat = seat_on(stand).unwrap();
+                    dismount_rider(&mut s.level(), seat, stand, mob, (1, [41.0, 64.0, 0.5]));
+                    assert_eq!(s.level_teleports.len(), 1);
+                    assert!(
+                        s.level().host.entity(stand).is_some(),
+                        "not in the tick of the journey"
+                    );
+                    tick(&mut s.level());
+                    assert!(s.level().host.entity(stand).is_none());
                     forget();
                 });
             },

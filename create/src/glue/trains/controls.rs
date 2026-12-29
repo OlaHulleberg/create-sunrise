@@ -610,8 +610,7 @@ pub(crate) fn click_carriage(
         return Some(false);
     }
     if super::riding::is_seat(&*host, state) {
-        super::riding::sit(host, dim, player.uuid(), at);
-        return Some(false);
+        return Some(super::riding::click(lv, player, at));
     }
     None
 }

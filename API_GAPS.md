@@ -85,6 +85,11 @@ API, and remove it once the API has it and the port uses it.
   tick. They push each other apart and the rear one can go back in; it does so without Create too (Dev `814d486`). The
   port starts the cooldown of two carts that were coupled again each tick for three seconds; plain carts still do it. Letting each
   one in as many ticks after the other as they went in would do. sunrise-org/sunrise#8633
+- **Discarding a vehicle whose rider travels in the same tick**: a mob got off an item display and went to another level with
+  `EntityRef::teleport_to_level`; the display, discarded before or after that call in the same tick, was gone (`discard` true,
+  its handle and UUID found nothing) and stood there again from the next tick on, under the same id, until it was discarded
+  again (Dev `814d486`, each of three tries; one discarded a tick later stays gone). The port's train seats go a tick after
+  their riders. The removal holding would do. Not filed yet.
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from

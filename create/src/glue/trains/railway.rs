@@ -1649,6 +1649,7 @@ fn probe_schedules(
                 _ => None,
             };
             let stations = crate::glue::packages::package_stations(lv, fetch, &stacks);
+            let stations = with_world(|w| w.railway.stations_of(id, stations)).unwrap_or_default();
             p.packages = Some((stations, first));
         }
         out.push((id, p));

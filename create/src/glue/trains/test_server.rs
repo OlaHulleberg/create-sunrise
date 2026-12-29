@@ -550,6 +550,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) abilities: Option<crate::platform::PlayerAbilities>,
     /// The mobs with a target selector, and what it does.
     pub(in crate::glue) hunts: HashMap<EntityRef, Hunt>,
+    /// Who holds the lead of a mob, by the mob.
+    pub(in crate::glue) leads: HashMap<EntityRef, EntityRef>,
     /// How many messages the client tried to send.
     pub(in crate::glue) asked_to_send: Vec<(String, Vec<u8>)>,
     /// The ticks each entity has lived.
@@ -799,6 +801,7 @@ impl TestServer {
             worn: Vec::new(),
             abilities: None,
             hunts: HashMap::new(),
+            leads: HashMap::new(),
             asked_to_send: Vec::new(),
             sprint: false,
             ticks: 0,
@@ -1812,6 +1815,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         block_states,
         entity_damage,
         entity_identity,
+        entity_leash,
         entity_lifetime,
         entity_physics,
         entity_position,
@@ -2392,7 +2396,16 @@ impl ProjectilesServerHost for TestServer {
 /// The seat tests' mobs have no vanilla `Mob` side here (no sitting pose to set).
 impl MobsHost for TestServer {
     fn mob(&self, entity: EntityRef) -> Option<crate::platform::MobRef> {
-        (self.hunts.contains_key(&entity)).then(|| crate::platform::MobRef::new(entity))
+        (self.hunts.contains_key(&entity) || self.leads.contains_key(&entity))
+            .then(|| crate::platform::MobRef::new(entity))
+    }
+}
+
+impl crate::platform::prelude::EntityLeashBackend for TestServer {
+    fn entity_leash_holder(&self, entity: EntityRef) -> Option<crate::platform::LeashHolder> {
+        use crate::platform::LeashHolder;
+        let holder = self.leads.get(&entity);
+        Some(holder.map_or(LeashHolder::Unleashed, |h| LeashHolder::Entity(*h)))
     }
 }
 
@@ -2415,6 +2428,10 @@ impl crate::platform::prelude::MobsBackend for TestServer {
 }
 
 impl crate::platform::prelude::MobsBackendMut for TestServer {
+    fn mob_set_in_sitting_pose(&mut self, _: crate::platform::MobRef, _: bool) -> bool {
+        true
+    }
+
     fn mob_set_target(
         &mut self,
         mob: crate::platform::MobRef,
@@ -4692,7 +4709,7 @@ impl LevelEntitiesBackend for TestServer {
             }
         }
         for &e in &self.in_reach {
-            let at = self.standing_at(e).unwrap();
+            let at = EntityPositionBackend::entity_position(self, e).unwrap();
             let filed = self.left.iter().find(|(l, _)| *l == e).map_or(at, |l| l.1);
             let section = |v: f64| (v / 16.0).floor();
             let searched = |i: usize| section(min[i])..=section(max[i]);
