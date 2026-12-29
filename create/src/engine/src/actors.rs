@@ -269,9 +269,21 @@ pub struct Carried {
     /// What a save said its actors were in the middle of, by offset, until they are found again
     /// from its blocks.
     pub contexts: Vec<([i32; 3], Context)>,
+    /// The ticks for which it hurts nobody yet (`OrientedContraptionEntity.nonDamageTicks`).
+    pub spare_ticks: u8,
 }
 
+/// `OrientedContraptionEntity.nonDamageTicks` of a structure on a cart or a train as it comes into
+/// the world.
+pub const SPARE_TICKS: u8 = 10;
+
 impl Carried {
+    /// Whether it still hurts nobody in this tick of its own, which counts.
+    pub fn spares(&mut self) -> bool {
+        self.spare_ticks = self.spare_ticks.saturating_sub(1);
+        self.spare_ticks > 0
+    }
+
     /// Its actors, found again, go on where their save left them.
     pub fn resume(&mut self, contexts: &[([i32; 3], Context)]) {
         for (o, c) in contexts {

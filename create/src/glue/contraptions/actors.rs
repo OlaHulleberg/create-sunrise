@@ -4507,7 +4507,7 @@ fn collect_at(
         at,
         [m[0] * scale, (m[1] + 0.5) * scale, m[2] * scale],
         stack,
-        10,
+        0,
     );
 }
 
@@ -4774,6 +4774,7 @@ fn tick_each(
     pose: impl Fn(&mut Actor) -> ([f64; 3], Dir),
 ) -> bool {
     let mut stalled = false;
+    let spares = carried.spares();
     for i in 0..carried.actors.len() {
         let mut effects = Vec::new();
         let a = &mut carried.actors[i];
@@ -4799,6 +4800,9 @@ fn tick_each(
             &Reader { lv, key, shared },
             &mut effects,
         );
+        if spares {
+            effects.retain(|e| !matches!(e, Effect::Entities { .. }));
+        }
         if !effects.is_empty() {
             let a = carried.actors[i].clone();
             for e in effects {
@@ -4852,11 +4856,13 @@ fn apply(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, e: Effect) -> Optio
                         || lv.state_in_tag(s, "minecraft:needs_stone_tool")
                         || lv.state_in_tag(s, "minecraft:needs_diamond_tool")
                 });
-            let shovel = snow
-                .then(|| stack_of(lv, "minecraft:iron_shovel"))
-                .flatten();
-            let drops = break_block(lv, p, shovel.as_ref());
-            for stack in drops {
+            // Snow gives snowballs only to somebody (`LootContextParams.THIS_ENTITY`).
+            let snowballs = snow
+                .then(|| Some((stack_of(lv, "minecraft:iron_shovel")?, plough_player(lv)?)))
+                .flatten()
+                .map(|(shovel, plough)| crate::glue::drops::of_block(lv, p, &shovel, plough));
+            let drops = break_block(lv, p, None);
+            for stack in drops.into_iter().chain(snowballs.into_iter().flatten()) {
                 if a.kind == Kind::Roller && (no_harvest || lv.random_float() < 0.5) {
                     continue;
                 }
@@ -5634,7 +5640,7 @@ fn till(lv: &mut ServerLevel<'_>, p: [i32; 3]) {
     let Some(hoe) = stack_of(lv, "minecraft:diamond_hoe") else {
         return;
     };
-    let Some(player) = lv.host.fake_player(lv.level, PLOUGH_PLAYER, "Plough") else {
+    let Some(player) = plough_player(lv) else {
         return;
     };
     let top = [
@@ -5660,6 +5666,10 @@ fn till(lv: &mut ServerLevel<'_>, p: [i32; 3]) {
 
 /// The UUID of the plough's fake player.
 const PLOUGH_PLAYER: u128 = 0x9e2f_aded_cafe_4ec2_c314_dad1_29ae_971e;
+
+fn plough_player(lv: &mut ServerLevel<'_>) -> Option<crate::platform::PlayerRef> {
+    lv.host.fake_player(lv.level, PLOUGH_PLAYER, "Plough")
+}
 
 /// The highest `age` of the block of `state`, as its definition has them.
 fn oldest(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> Option<u8> {
@@ -8103,6 +8113,85 @@ mod tests {
                         let done = harvested(&mut s, ripe, (seed, 3));
                         assert_eq!(done, (AIR.to_owned(), one_less), "too dark");
                     }
+                });
+            },
+        );
+    }
+
+    /// Snow gives its drops to `PloughBlock.PloughFakePlayer`; every breaker breaks as nobody.
+    /// `MovementBehaviour.dropItem` sets no pickup delay.
+    #[test]
+    fn a_plough_gives_snowballs_and_what_a_breaker_drops_is_there_to_take_at_once() {
+        use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const SNOW: &str = "minecraft:snow[layers=3]";
+        const AT: [i32; 3] = [4, 64, 4];
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_plough_gives_snowballs_and_what_a_breaker_drops_is_there_to_take_at_once",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(SNOW, 2)],
+                    &["minecraft:snowball", "minecraft:iron_shovel"],
+                    |r| {
+                        r.block_key("minecraft:snow");
+                    },
+                );
+                with_test_world(world, || {
+                    let (state, gift) = (s.state(STONE), s.stack(STONE, 3));
+                    s.block_loot.insert(state, gift);
+                    for (kind, block, gives) in [
+                        (Kind::Plough, SNOW, Some("minecraft:snowball")),
+                        (Kind::Plough, STONE, Some(STONE)),
+                        (Kind::Drill, STONE, Some(STONE)),
+                        (Kind::Drill, SNOW, None),
+                    ] {
+                        s.place(AT, block);
+                        let mut by = Actor::new([0; 3], kind, Dir::North, -1);
+                        by.position = Some([4.5, 64.5, 4.5]);
+                        apply(&mut s.level(), [100, 64, 100], &by, Effect::Destroy(AT));
+                        assert_eq!(s.broken_by.pop(), Some(None), "{kind:?} {block}");
+                        let dropped = s.dropped_stacks.pop();
+                        let wanted = gives.map(|g| s.stack(g, 1).item());
+                        assert_eq!(dropped.map(|d| d.item()), wanted, "{kind:?} {block}");
+                        assert_eq!(s.pickup_delays.pop(), gives.map(|_| 0));
+                    }
+                });
+            },
+        );
+    }
+
+    /// `OrientedContraptionEntity.nonDamageTicks`.
+    #[test]
+    fn a_new_structure_on_a_cart_hurts_nobody_for_ten_ticks() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::prelude::PlayersHost as _;
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_new_structure_on_a_cart_hurts_nobody_for_ten_ticks",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.fake.join(1, 101);
+                s.standing.push((1, [4.5, 64.0, 4.5]));
+                s.in_reach = vec![s.player(1).unwrap().entity()];
+                with_test_world(world, || {
+                    // The tick in which the drill hurts who stands in each cell it comes to.
+                    let mut first = |spare_ticks| {
+                        let mut carried = Carried {
+                            actors: vec![Actor::new([0; 3], Kind::Drill, Dir::East, -1)],
+                            spare_ticks,
+                            ..Carried::default()
+                        };
+                        s.hurts.clear();
+                        (1..30).find(|n| {
+                            let at = [f64::from(3 + n % 2) + 0.5, 64.5, 4.5];
+                            tick_each(&mut s.level(), [100, 64, 100], &mut carried, |_| {
+                                (at, Dir::East)
+                            });
+                            !s.hurts.is_empty()
+                        })
+                    };
+                    let spared = [0, actors::SPARE_TICKS].map(&mut first).map(Option::unwrap);
+                    assert!(spared[0] < 4 && (10..13).contains(&spared[1]), "{spared:?}");
                 });
             },
         );
