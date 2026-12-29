@@ -26,6 +26,24 @@ A creative fluid tank of 2x2x2 with lava, its block entity's data set by command
 
 Not played: trains, gantries, elevators and pulleys, and an addon's own creative tank.
 
+## Other mods' renderers on moving structures (branch `fix/carried-own-renderer`), in game on Dev `814d486`
+
+Played with ports of Copycats+ (its shaft and cogwheels act as Create's and keep their own renderer; its slab doesn't act as one, and
+shares their block entity type) and Create Encased. Copycats have gold as their material. "Main" is `6f08a6ed` with a change to creative tanks only.
+
+- **Main, single player, on bearings:** the copycat shaft and both cogwheels aren't drawn while they move. With a slab on a structure
+  Copycats+ "panicked in block_entity_submit" (`RefCell already mutably borrowed`, in Create's own part), and the game drops its renderer
+  for the session.
+- **This branch, single player:** shaft, cogwheels and slab turn on bearings with their gold, beside Create Encased's cogwheel, encased shaft
+  and gearbox, and land a quarter turn on with the axis turned. On a piston they move along. No panic in the log.
+- **Dedicated server, one client:** the same on bearings, a cart contraption and an assembled (standing) train, which is taken apart again. After a
+  server restart in mid-turn the bearings' parts are drawn, and land with their gold.
+- **`draw.keep()`:** Copycats+ as it is calls the game's own, and on a piston its structure stood still in the picture while the server moved it and
+  landed it. With `client::still` and `client::keep` in the port, as the guide says, it moves (single player). Create can't undo another mod's `keep` (API_GAPS).
+- **Unit tests**, each shown to fail without its part of the fix.
+
+Not played: a moving train, gantries, pulleys, elevators, clockwork bearings, a display board or a drill of another mod's with its own renderer.
+
 ## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
 
 Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, main (`f0b29715`) beside

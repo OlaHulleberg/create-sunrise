@@ -650,17 +650,24 @@ impl Drawn {
 
     /// Whether it is drawn by its mod alone, though it acts as one of Create's: it keeps its own
     /// renderer, or wants none of a block entity's (`disableBlockEntityRendering`), which
-    /// Create's parts are.
+    /// Create's parts are. Where the movement it has from Create draws it in place of its block
+    /// entity, Create still does.
     fn own_alone(&self) -> bool {
-        self.render
-            .as_ref()
-            .is_some_and(|(r, _)| !r.block_entity || states::keeps_renderer(self.state))
+        match &self.render {
+            Some((r, _)) => !r.block_entity || states::keeps_renderer(self.state),
+            None => {
+                states::keeps_renderer(self.state)
+                    && !self
+                        .create
+                        .is_some_and(|(block, _)| drawn_by_movement(block))
+            }
+        }
     }
 }
 
-/// The state of `b` and what it carried, when it is a display board.
+/// The state of `b` and what it carried, when it is a display board Create draws.
 pub(crate) fn carried_board(b: &Drawn) -> Option<(BlockState, &Compound)> {
-    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) {
+    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) || b.own_alone() {
         return None;
     }
     match b.entity.as_ref()?.get(&super::actors::SHOWN_CARRIED.into()) {
@@ -1508,7 +1515,9 @@ pub(crate) fn draw_blocks(
 /// where its movement renderer leaves the block entity's out.
 fn own_entity(host: &dyn Host, b: &Drawn) -> Option<Compound> {
     use crate::glue::names::Named as _;
-    b.render.as_ref().filter(|(r, _)| r.block_entity)?;
+    if b.render.as_ref().is_some_and(|(r, _)| !r.block_entity) {
+        return None;
+    }
     let kind = states::alias_kind(b.state)?.name(host);
     let mut data = b.entity.clone().unwrap_or_default();
     data.insert("id".into(), Tag::String(kind.as_str().into()));
@@ -1735,20 +1744,46 @@ pub(crate) fn carried_still(draw: &mut dyn BlockEntityDrawContext) -> bool {
 /// [`draw_block_entity`] on a structure. The game lends the other mod's renderer this very draw,
 /// whose `spin` and `still` end the structure's own turn: it goes on after.
 fn carry(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compound) {
-    struct Done;
-    impl Drop for Done {
-        fn drop(&mut self) {
-            CARRIED.set(None);
-        }
+    let under = Under(TURNING.get());
+    under.play(draw, |draw| draw_block_entity(draw, state, nbt));
+    match under.0 {
+        Some(turning) => turning.spin(draw),
+        None => draw.still(),
     }
-    let _done = Done;
-    CARRIED.set(Some(Carried {
-        under: TURNING.get(),
-        turned: false,
-    }));
-    draw_block_entity(draw, state, nbt);
-    if let Some(mut carried) = CARRIED.get() {
-        carried.settle(draw);
+}
+
+/// The structure's turn a block entity another mod draws is under. A recording keeps it, as the
+/// game has the block entity drawn only when the recording is played.
+#[derive(Clone, Copy)]
+pub(super) struct Under(Option<Turning>);
+
+impl Under {
+    /// That of the one a structure is having drawn, if it is.
+    pub(super) fn now() -> Option<Under> {
+        CARRIED.get().map(|carried| Under(carried.under))
+    }
+
+    /// Has `call` draw it as one that rides, and takes off a part's turn it leaves.
+    pub(super) fn play(
+        self,
+        draw: &mut dyn BlockEntityDrawContext,
+        call: impl FnOnce(&mut dyn BlockEntityDrawContext),
+    ) {
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                CARRIED.set(None);
+            }
+        }
+        let _done = Done;
+        CARRIED.set(Some(Carried {
+            under: self.0,
+            turned: false,
+        }));
+        call(draw);
+        if CARRIED.get().is_some_and(|carried| carried.turned) {
+            draw.pop();
+        }
     }
 }
 
@@ -3771,8 +3806,11 @@ pub(super) fn elevator_turn(facing: Dir) -> f32 {
 
 /// Draws the structures the block entity at `event.pos` tells of under `KEY`, as an addon
 /// hinge's part does: its own structure is at its position, and one no longer told of is
-/// forgotten when the server has cleared the key.
+/// forgotten when the server has cleared the key. One that rides draws none, as [`submit_anchor`].
 pub(super) fn submit_hinge(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) -> bool {
+    if carries() {
+        return false;
+    }
     let pos = event.pos;
     let ones: Vec<([i32; 3], Compound, Compound)> = structures(pos, event.entity.nbt())
         .map(|(key, data, c)| (key, data.clone(), c.clone()))
@@ -3792,6 +3830,40 @@ pub(super) fn submit_hinge(host: &dyn ClientHost, event: &mut crate::glue::Submi
 /// level tick hides it when no engine anchor holds it (an addon hinge's part uses this).
 pub(super) fn note_loaded(dim: usize, pos: [i32; 3]) {
     LOADED.with_borrow_mut(|l| l.push((dim, pos)));
+}
+
+/// Draws the structures the block entity of `event` is the anchor of, its bearing's top and its
+/// rope coil. One that rides a structure itself has none, and is drawn while [`SHOWN`] is taken.
+fn submit_anchor(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    if carries() {
+        return;
+    }
+    let top = match event.block {
+        "create:mechanical_bearing" | "create:windmill_bearing" | "create:clockwork_bearing" => {
+            super::super::client_state(host, event.state)
+                .and_then(|(block, info)| Some((block, client::bearing_top(block, info.facing?)?)))
+        }
+        _ => None,
+    };
+    let entity = event.entity;
+    let data = entity.nbt();
+    let mut own = false;
+    for one in structures(event.pos, data) {
+        own |= one.0 == event.pos;
+        submit(host, event, one, top);
+    }
+    if event.block == "create:gantry_shaft" {
+        forget_landed(event.pos, data);
+    }
+    let hung = SHOWN.with_borrow(|s| s.get(&event.pos).and_then(|s| s.hung));
+    let hung = hung.unwrap_or_else(|| resting(data) as f32);
+    crate::glue::scrolled::draw_coil(host, event, hung);
+    if !own {
+        draw_bearing_top(host, event.draw, top);
+        if !forget_shown(event.pos) {
+            draw_resting(host, event);
+        }
+    }
 }
 
 /// The part every Create block entity carries that draws a structure its block anchors.
@@ -3832,34 +3904,8 @@ impl BlockEntityPart for StructurePart {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let Some(event) = &mut crate::glue::Submit::of(event) else {
-            return;
-        };
-        let top = match event.block {
-            "create:mechanical_bearing"
-            | "create:windmill_bearing"
-            | "create:clockwork_bearing" => super::super::client_state(host, event.state)
-                .and_then(|(block, info)| Some((block, client::bearing_top(block, info.facing?)?))),
-            _ => None,
-        };
-        let entity = event.entity;
-        let data = entity.nbt();
-        let mut own = false;
-        for one in structures(event.pos, data) {
-            own |= one.0 == event.pos;
-            submit(host, event, one, top);
-        }
-        if event.block == "create:gantry_shaft" {
-            forget_landed(event.pos, data);
-        }
-        let hung = SHOWN.with_borrow(|s| s.get(&event.pos).and_then(|s| s.hung));
-        let hung = hung.unwrap_or_else(|| resting(data) as f32);
-        crate::glue::scrolled::draw_coil(host, event, hung);
-        if !own {
-            draw_bearing_top(host, event.draw, top);
-            if !forget_shown(event.pos) {
-                draw_resting(host, event);
-            }
+        if let Some(mut event) = crate::glue::Submit::of(event) {
+            submit_anchor(host, &mut event);
         }
     }
 
@@ -5305,6 +5351,7 @@ mod carried_draw_tests {
                     ("test:alone[axis=x]", 0),
                     ("test:none[axis=x]", 0),
                     ("test:burner[blaze=kindled,facing=north]", 0),
+                    ("test:bare_burner[blaze=kindled,facing=north]", 0),
                     ("create:blaze_burner[blaze=kindled,facing=north]", 0),
                     ("create:andesite_encased_shaft[axis=x]", 0),
                     ("create:shaft[axis=x,waterlogged=false]", 0),
@@ -5323,7 +5370,7 @@ mod carried_draw_tests {
                         .build();
                     let burners = r
                         .block_entity_type("test:burners")
-                        .blocks(&["test:burner"])
+                        .blocks(&["test:burner", "test:bare_burner"])
                         .build();
                     let own = || AliasOptions::new().keep_own_renderer();
                     for (block, options) in [
@@ -5336,7 +5383,9 @@ mod carried_draw_tests {
                         acts_as_with(r, block, &kind, "create:andesite_encased_shaft", options)
                             .unwrap();
                     }
-                    acts_as_with(r, "test:burner", &burners, "create:blaze_burner", own()).unwrap();
+                    for block in ["test:burner", "test:bare_burner"] {
+                        acts_as_with(r, block, &burners, "create:blaze_burner", own()).unwrap();
+                    }
                     for (block, entity) in [
                         ("test:own", true),
                         ("test:shared", true),
@@ -5370,7 +5419,129 @@ mod carried_draw_tests {
                     assert!(stock.len() > alone.len(), "{stock:?}");
                     assert_eq!(draws("test:shared[axis=x]"), (2, 1));
                     assert_eq!(draws("test:none[axis=x]"), (1, 1), "nor Create's shaft");
+                    // Without a movement renderer too: its own model and its block entity's
+                    // renderer, and no part of Create's, which would be pushed.
+                    let pushes = |name: &str| {
+                        let lines = drawn(&s, &[(name, [0; 3])], 0).0;
+                        lines.iter().filter(|l| *l == "push").count()
+                    };
                     assert_eq!(draws("test:bare[axis=x]"), (2, 0));
+                    assert_eq!(pushes("test:bare[axis=x]"), 1);
+                    assert!(pushes("create:andesite_encased_shaft[axis=x]") > 1);
+                    // A burner's movement draws it, in place of its block entity.
+                    let bare = lines(&format!("test:bare_burner{burner}"));
+                    assert_eq!(bare, stock);
+                });
+            },
+        );
+    }
+
+    /// Another mod's display board that keeps its own renderer has no text of Create's as it moves.
+    #[test]
+    fn a_display_board_with_its_own_renderer_has_no_text_of_create_s() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_display_board_with_its_own_renderer_has_no_text_of_create_s",
+            || {
+                const OWN: &str =
+                    "test:own_board[down=false,facing=north,up=false,waterlogged=false]";
+                const STOCK: &str =
+                    "create:display_board[down=false,facing=north,up=false,waterlogged=false]";
+                const PLAIN: &str =
+                    "test:board[down=false,facing=north,up=false,waterlogged=false]";
+                let extra = [(OWN, 0), (PLAIN, 0), (STOCK, 0)];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let kind = r
+                        .block_entity_type("test:boards")
+                        .blocks(&["test:own_board", "test:board"])
+                        .build();
+                    let own = AliasOptions::new().keep_own_renderer();
+                    for (block, options) in
+                        [("test:own_board", own), ("test:board", AliasOptions::new())]
+                    {
+                        acts_as_with(r, block, &kind, "create:display_board", options).unwrap();
+                    }
+                });
+                with_test_world(world, || {
+                    let text = |name: &str| {
+                        let carried = Tag::Compound(Compound::new());
+                        let entity =
+                            Compound::from([(super::super::actors::SHOWN_CARRIED.into(), carried)]);
+                        let c = Compound::from([
+                            ("Entities".into(), Tag::List(vec![Tag::Compound(entity)])),
+                            ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+                            ("States".into(), Tag::List(vec![Tag::String(name.into())])),
+                        ]);
+                        let blocks = drawn_blocks(&s, &c, "");
+                        assert!(blocks[0].create.is_some());
+                        carried_board(&blocks[0]).is_some()
+                    };
+                    assert!(text(PLAIN));
+                    assert!(!text(OWN));
+                });
+            },
+        );
+    }
+
+    /// The game has a cart's or a train's block entities draw as their recording is played, and
+    /// `client::spin`, `still` and `keep` ask whether they ride only then.
+    #[test]
+    fn a_recorded_block_entity_rides_when_it_is_played() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_recorded_block_entity_rides_when_it_is_played",
+            || {
+                let (s, world) = TestServer::with_extra_states(&[], &[("test:slab", 0)], |r| {
+                    r.block_key("test:slab");
+                });
+                with_test_world(world, || {
+                    let nbt = Compound::from([("id".into(), Tag::String("test:kind".into()))]);
+                    let state = s.state("test:slab");
+                    let mut first = Recorder::new(&s, 0, 0, 0.0);
+                    carry(&mut first, state, &nbt);
+                    draw_block_entity(&mut first, state, &nbt);
+                    assert!(!carries());
+                    let mut again = Recorder::new(&s, 0, 0, 0.0);
+                    first.finish().replay(&mut again);
+                    assert!(!carries());
+                    assert_eq!(again.finish().riders(), [true, false]);
+                });
+            },
+        );
+    }
+
+    /// The game has every part of a riding block entity draw, Create's anchor part too: that one
+    /// leaves it alone, whose structures are taken while one is drawn.
+    #[test]
+    fn a_riding_block_entity_is_no_anchor() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_riding_block_entity_is_no_anchor",
+            || {
+                let (s, world) = TestServer::with_extra_states(&[], &[("test:slab", 0)], |r| {
+                    r.block_key("test:slab");
+                });
+                with_test_world(world, || {
+                    let nbt = Compound::new();
+                    let data = crate::platform::DetachedBlockEntityData::new("test:kind", &nbt);
+                    let mut r = Recorder::new(&s, 0, 0, 0.0);
+                    let mut event = crate::glue::Submit {
+                        pos: [0, 70, 0],
+                        block: "test:slab",
+                        state: s.state("test:slab"),
+                        entity: data.view(),
+                        draw: &mut r,
+                        riding: None,
+                    };
+                    CARRIED.set(Some(Carried {
+                        under: None,
+                        turned: false,
+                    }));
+                    SHOWN.with_borrow_mut(|_| {
+                        submit_anchor(&s, &mut event);
+                        assert!(!submit_hinge(&s, &mut event));
+                    });
+                    CARRIED.set(None);
+                    assert!(r.finish().lines().is_empty());
                 });
             },
         );
@@ -5526,7 +5697,7 @@ mod carried_draw_tests {
     }
 
     /// Another mod's block acting as one of Create's (`create::api::blocks::acts_as`) keeps its
-    /// own model and gets Create's parts and angle, even with its own standing renderer.
+    /// own model and gets Create's parts and angle, unless it keeps its own renderer.
     #[test]
     fn a_carried_block_acting_as_creates_gets_its_parts() {
         isolated_assembly(
@@ -5567,7 +5738,7 @@ mod carried_draw_tests {
                             block,
                             None,
                             states::AliasConfig {
-                                keep_own_renderer: true,
+                                keep_own_renderer: false,
                                 replacement: None,
                             },
                         )
