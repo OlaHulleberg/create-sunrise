@@ -1,6 +1,7 @@
 //! Where the structures of carts are (`create_engine::cart_log`), a part of the log's file: which
 //! of the game's files have a cart or its item, told as they are written, and looked at as a world
-//! opens that a crash ended.
+//! opens that a crash ended. And what they held as something moved between them and the world
+//! (`create_engine::cargo_log`).
 
 use super::log;
 use crate::glue::server::ServerLevel;
@@ -8,6 +9,7 @@ use crate::glue::world::{level_id, level_index};
 use crate::platform::{
     Compound, LoadingValidationCallback, Registrar, ServerHost, Tag, TicketController, TicketOwner,
 };
+use create_engine::cargo_log::{CargoLog, Contents, State as Held};
 use create_engine::cart_log::{CartLog, Entry, Found, Place};
 use create_engine::kept::column;
 use std::cell::RefCell;
@@ -24,9 +26,21 @@ pub(crate) const GIVES_UP: u32 = 6000;
 /// The key in a structure's saved data of the change it is there since, on a cart or in an item.
 pub(crate) const CHANGE: &str = "Change";
 
+/// The key in a structure's saved data on a cart of the last move between it and the world.
+pub(crate) const SINCE: &str = "Since";
+
+/// The keys in a structure's saved data of what its storage blocks hold, and its other blocks.
+pub(crate) const STORAGE: &str = "Storage";
+pub(crate) const HELD: &str = "Held";
+
 const LEVEL: &str = "level";
 const CART: &str = "cart";
 const CARRIED: &str = "carried";
+/// The cart's own data, for one the log has whole.
+const WHOLE: &str = "whole";
+const STATES: &str = "states";
+const WITH: &str = "with";
+const HOLDS: &str = "holds";
 const ID: &str = "id";
 const AT: &str = "at";
 const PICKED_UP: &str = "picked_up";
@@ -47,9 +61,91 @@ struct Hold {
     ticked: u32,
 }
 
+/// What a structure on a cart holds, as saved ([`STORAGE`] and [`HELD`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cargo(pub Compound);
+
+impl Contents for Cargo {
+    /// Slot by slot. What blocks without slots hold can't be told apart: it is as in `other`.
+    fn least(&self, other: &Self) -> Self {
+        let mut both = other.0.clone();
+        if let Some(Tag::List(blocks)) = both.get_mut(&STORAGE.into()) {
+            for block in blocks {
+                let Tag::Compound(block) = block else {
+                    continue;
+                };
+                let was = self.block(block.get(&"Pos".into()));
+                if let Some(Tag::List(items)) = block.get_mut(&"Items".into()) {
+                    items.retain_mut(|item| least_stack(was, item));
+                }
+            }
+        }
+        Self(both)
+    }
+}
+
+impl Cargo {
+    /// The items of the storage block at `pos`.
+    fn block(&self, pos: Option<&Tag>) -> &[Tag] {
+        let Some(Tag::List(blocks)) = self.0.get(&STORAGE.into()) else {
+            return &[];
+        };
+        let here = blocks.iter().find_map(|b| match b {
+            Tag::Compound(b) if b.get(&"Pos".into()) == pos => b.get(&"Items".into()),
+            _ => None,
+        });
+        match here {
+            Some(Tag::List(items)) => items,
+            _ => &[],
+        }
+    }
+}
+
+/// Leaves in the slot of `item` what `was` has there of the same. Whether that is anything.
+fn least_stack(was: &[Tag], item: &mut Tag) -> bool {
+    let Tag::Compound(item) = item else {
+        return false;
+    };
+    let count = |c: &Compound| match c.get(&"count".into()) {
+        Some(Tag::Int(n)) => *n,
+        _ => 1,
+    };
+    let same = |c: &&Compound| {
+        let rest = |c: &Compound| {
+            let mut c = c.clone();
+            c.remove(&"count".into());
+            c
+        };
+        rest(c) == rest(item)
+    };
+    let stacks = was.iter().filter_map(|t| match t {
+        Tag::Compound(c) => Some(c),
+        _ => None,
+    });
+    let Some(there) = stacks.into_iter().find(same).map(count) else {
+        return false;
+    };
+    let least = there.min(count(item));
+    item.insert("count".into(), Tag::Int(least));
+    true
+}
+
+/// Where a cart that is nowhere was, and that.
+pub(crate) struct Lost {
+    /// The assembler of its structure, and the level.
+    pub at: (usize, [i32; 3]),
+    pub carried: Compound,
+    /// The cart, if its structure goes on it again.
+    pub cart: Option<Compound>,
+}
+
 #[derive(Default)]
 struct State {
     log: CartLog<Compound>,
+    cargo: CargoLog<Cargo>,
+    /// The structures on carts, by the key what they carry has, that something was moved in or out
+    /// of since that was last looked at, and the columns it was with.
+    moved: BTreeMap<(usize, [i32; 3]), BTreeSet<[i32; 2]>>,
     /// The places looked at since the world opened, while carts are still to be compared.
     looked: BTreeSet<Place>,
     /// The places held loaded until their carts are compared.
@@ -88,20 +184,26 @@ pub(super) fn forget() {
 }
 
 pub(super) fn is_empty() -> bool {
-    with(|s| s.log.is_empty())
+    with(|s| s.log.is_empty() && s.cargo.is_empty())
 }
 
 pub(super) fn filed() {
-    with(|s| s.log.filed());
+    with(|s| {
+        s.log.filed();
+        s.cargo.filed();
+    });
 }
 
 pub(super) fn is_unfiled() -> bool {
-    with(|s| s.log.is_unfiled())
+    with(|s| s.log.is_unfiled() || s.cargo.is_unfiled())
 }
 
 /// A save ended: whether the log on disk has a cart too many.
 pub(super) fn saved(flushed: bool) -> bool {
-    with(|s| s.log.saved(flushed))
+    with(|s| {
+        s.cargo.saved(flushed);
+        s.log.saved(flushed)
+    })
 }
 
 /// The cart `cart` took what `carried` says at the assembler `at`, or put down what it had: the
@@ -113,7 +215,10 @@ pub(crate) fn changed(
     carried: Option<Compound>,
 ) -> i64 {
     let id = log::cart_change(lv);
-    with(|s| s.log.changed(cart, Entry::new(id, (lv.dim, at), carried)));
+    with(|s| {
+        s.cargo.gone(cart);
+        s.log.changed(cart, Entry::new(id, (lv.dim, at), carried));
+    });
     id
 }
 
@@ -124,6 +229,7 @@ pub(crate) fn picked_up(dim: usize, cart: u128, pos: [i32; 3], item: i64, carrie
         let mut on = Entry::new(super::kept::new_id(), at, Some(carried));
         on.picked_up = true;
         on.item = item;
+        s.cargo.gone(cart);
         s.log.changed(cart, on);
     });
 }
@@ -141,6 +247,115 @@ pub(crate) fn carrying() -> Vec<(u128, i64)> {
 /// The cart `cart` has `now` on it, there since change `id`.
 pub(crate) fn carries(cart: u128, id: i64, now: Compound) {
     with(|s| s.log.carries(cart, id, now));
+}
+
+/// Whether the cart `cart`, at `place` now, left the place that has it.
+pub(crate) fn has_left(cart: u128, place: Place) -> bool {
+    with(|s| s.log.has_left(cart, place))
+}
+
+/// The cart `cart`, which is `whole`, left the place that has it with `carried` on it, there since
+/// change `id`; `at` is the level and block it is in.
+pub(crate) fn left(cart: u128, id: i64, at: (usize, [i32; 3]), whole: Compound, carried: Compound) {
+    with(|s| s.log.left(cart, id, at, [whole, carried]));
+}
+
+/// The carts the log has whole.
+pub(crate) fn travelling() -> Vec<u128> {
+    with(|s| s.log.travelling().collect())
+}
+
+/// The cart `cart` is `whole` now. Unless `all` of that counts, only what it holds does.
+pub(crate) fn is_now(cart: u128, whole: Compound, all: bool) {
+    let items = |c: &Compound| c.get(&"Items".into()).cloned();
+    with(|s| {
+        let has = s.log.entry(cart).and_then(|on| on.cart.as_ref());
+        if all || has.is_some_and(|has| items(has) != items(&whole)) {
+            s.log.is_now(cart, whole);
+        }
+    });
+}
+
+/// Something was moved between the structure on a cart that `key` is the key of, in level `dim`,
+/// and the column of `with`, or cells the log has itself.
+pub(crate) fn moving(dim: usize, key: [i32; 3], with_block: Option<[i32; 3]>) {
+    if crate::glue::trains::is_cart_key(key) {
+        with(|s| {
+            let columns = s.moved.entry((dim, key)).or_default();
+            columns.extend(with_block.map(column));
+        });
+    }
+}
+
+/// The structures on carts of level `dim` that something was moved in or out of since the last call,
+/// and the columns it was with.
+pub(crate) fn take_moved(dim: usize) -> Vec<([i32; 3], BTreeSet<[i32; 2]>)> {
+    with(|s| {
+        let here = s.moved.extract_if(.., |(at, _), _| *at == dim);
+        here.map(|((_, key), columns)| (key, columns)).collect()
+    })
+}
+
+/// Whether something was moved in or out of the structure `key` of level `dim` in this tick.
+pub(crate) fn is_moving(dim: usize, key: [i32; 3]) -> bool {
+    with(|s| s.moved.contains_key(&(dim, key)))
+}
+
+/// Move `since` between the cart `cart` and the columns `columns` of level `dim`, or cells the log
+/// has: it holds `now`, and `was.1` before, since move `was.0`.
+pub(crate) fn moved(
+    dim: usize,
+    cart: u128,
+    was: (i64, impl FnOnce() -> Compound),
+    since: i64,
+    columns: &BTreeSet<[i32; 2]>,
+    now: Compound,
+) {
+    let with_columns = columns.iter().map(|c| (dim, *c)).collect();
+    let now = Held::new(since, with_columns, Cargo(now));
+    with(|s| s.cargo.moved(cart, (was.0, || Cargo(was.1())), now));
+    for c in columns {
+        log::names(dim, *c, since);
+    }
+}
+
+/// The columns of level `dim` whose names tell what carts hold, not told yet.
+pub(super) fn telling(dim: usize) -> Vec<[i32; 2]> {
+    let all = with(|s| s.cargo.unread());
+    all.into_iter()
+        .filter(|c| c.0 == dim)
+        .map(|c| c.1)
+        .collect()
+}
+
+/// The columns of level `dim` name `names` as their last changes on disk; those that couldn't be
+/// loaded have none. Whether that says of a cart what it holds.
+pub(super) fn told(dim: usize, names: &BTreeMap<[i32; 2], i64>) -> bool {
+    let wanted = telling(dim);
+    with(|s| {
+        for c in wanted {
+            let name = names.get(&c).copied().unwrap_or(0);
+            s.cargo.on_disk((dim, c), name);
+        }
+        s.cargo.settle(super::kept::new_id)
+    })
+}
+
+/// Whether what the cart `cart` holds isn't known yet.
+pub(crate) fn is_untold(cart: u128) -> bool {
+    with(|s| s.cargo.is_unread(cart))
+}
+
+/// Whether the cart `cart` didn't come from its file yet, or what it holds then isn't known.
+pub(crate) fn is_unmet(cart: u128) -> bool {
+    with(|s| s.cargo.is_unmet(cart))
+}
+
+/// The cart `cart` came with what it held since move `since`: what it is to hold instead, and the
+/// move that is since.
+pub(crate) fn met(cart: u128, since: i64) -> Option<(i64, Compound)> {
+    let (since, cargo) = with(|s| s.cargo.met(cart, since))?;
+    Some((since, cargo.0))
 }
 
 /// Whether a column at `c` of level `dim`, or beside it, was written since the level's last tick.
@@ -291,8 +506,8 @@ pub(crate) fn was_picked_up(cart: u128) -> bool {
 }
 
 /// Compares the cart `cart` with the game's files, `there` with its structure or not: what is to
-/// be put down, and the level and assembler where.
-pub(crate) fn compare(cart: u128, there: bool) -> Option<((usize, [i32; 3]), Compound)> {
+/// be put down or on its cart again, if it is nowhere.
+pub(crate) fn compare(cart: u128, there: bool) -> Option<Lost> {
     with(|s| {
         let at = s.log.entry(cart)?.at;
         let found = s.log.compare(cart, there, |p| s.looked.contains(p));
@@ -300,14 +515,26 @@ pub(crate) fn compare(cart: u128, there: bool) -> Option<((usize, [i32; 3]), Com
             s.looked.clear();
             s.nowhere.clear();
         }
-        match found {
-            Found::PutDown(carried) => {
-                s.nowhere.insert(cart);
-                Some((at, carried))
-            }
-            Found::Wait | Found::Right => None,
-        }
+        let (carried, cart_too) = match found {
+            Found::PutDown(carried) => (carried, None),
+            Found::PutOn(carried, whole) => (carried, Some(whole)),
+            Found::Wait | Found::Right => return None,
+        };
+        s.nowhere.insert(cart);
+        Some(Lost {
+            at,
+            carried,
+            cart: cart_too,
+        })
     })
+}
+
+/// The cart `cart`, which was nowhere, is in its level again with its structure.
+pub(crate) fn put_on(cart: u128) {
+    with(|s| {
+        s.nowhere.remove(&cart);
+        s.log.compare(cart, true, |_| true);
+    });
 }
 
 /// The changes of `wanted` that something in `data` names.
@@ -384,13 +611,14 @@ pub(super) fn chunk_left_ticking(lv: &mut ServerLevel<'_>, c: [i32; 2]) {
     }
 }
 
-/// Column `c` of level `dim` is about to be written.
-pub(crate) fn column_written(dim: usize, c: [i32; 2]) {
+/// Column `c` of level `dim` is about to be written. Whether the log has to be on disk first.
+pub(crate) fn column_written(dim: usize, c: [i32; 2]) -> bool {
     with(|s| {
         if s.log.carrying().next().is_some() || !s.log.items().is_empty() {
             s.written.insert((dim, c));
         }
-    });
+        s.cargo.column_written((dim, c))
+    })
 }
 
 /// The columns of level `lv` written since its last tick, which couldn't be looked into then.
@@ -512,12 +740,75 @@ pub(super) fn to_nbt() -> Tag {
         if let Some(carried) = &on.carried {
             c.insert(CARRIED.into(), Tag::Compound(carried.clone()));
         }
+        if let Some(cart) = &on.cart {
+            c.insert(WHOLE.into(), Tag::Compound(cart.clone()));
+        }
         Some(Tag::Compound(c))
     };
     with(|s| {
         let all = s.log.entries();
         Tag::List(all.filter_map(|(cart, on)| entry(s, cart, on)).collect())
     })
+}
+
+/// What carts held as something was moved ([`create_engine::cargo_log`]).
+pub(super) fn cargo_to_nbt() -> Tag {
+    let state = |state: &Held<Cargo>| {
+        let with_columns = state.with.iter();
+        let columns = with_columns.filter_map(|c| place_nbt(Place::Blocks(c.0, c.1)));
+        Tag::Compound(Compound::from([
+            (ID.into(), Tag::Long(state.since)),
+            (WITH.into(), Tag::List(columns.collect())),
+            (HOLDS.into(), Tag::Compound(state.held.0.clone())),
+        ]))
+    };
+    with(|s| {
+        let all = s.cargo.carts().map(|(cart, states)| {
+            Tag::Compound(Compound::from([
+                (CART.into(), uuid_nbt(cart)),
+                (STATES.into(), Tag::List(states.iter().map(state).collect())),
+            ]))
+        });
+        Tag::List(all.collect())
+    })
+}
+
+pub(super) fn read_cargo_back(list: Option<&Tag>) {
+    let state = |tag: &Tag| {
+        let Tag::Compound(c) = tag else { return None };
+        let (Tag::Long(since), Tag::List(columns), Tag::Compound(held)) = (
+            c.get(&ID.into())?,
+            c.get(&WITH.into())?,
+            c.get(&HOLDS.into())?,
+        ) else {
+            return None;
+        };
+        super::kept::known(*since);
+        let columns = columns.iter().map(|t| match place_from_nbt(t) {
+            Some(Place::Blocks(dim, c)) => Some((dim, c)),
+            _ => None,
+        });
+        Some(Held::new(
+            *since,
+            columns.collect::<Option<_>>()?,
+            Cargo(held.clone()),
+        ))
+    };
+    let cargo = |tag: &Tag| {
+        let Tag::Compound(c) = tag else { return None };
+        let Tag::List(states) = c.get(&STATES.into())? else {
+            return None;
+        };
+        let states = states.iter().map(state).collect::<Option<Vec<_>>>()?;
+        Some((uuid_from_nbt(c.get(&CART.into())?)?, states))
+    };
+    let Some(Tag::List(list)) = list else { return };
+    for tag in list {
+        match cargo(tag) {
+            Some((cart, states)) => with(|s| s.cargo.read(cart, states)),
+            None => crate::create_log!("[create] skipped a damaged cart's cargo of the log"),
+        }
+    }
 }
 
 pub(super) fn read_back(list: Option<&Tag>) {
@@ -551,6 +842,9 @@ fn entry_from_nbt(tag: &Tag) -> Option<()> {
     let mut on = Entry::new(long(ID)?, at, carried);
     on.picked_up = matches!(c.get(&PICKED_UP.into()), Some(Tag::Byte(1)));
     on.item = long(ITEM)?;
+    if let Some(Tag::Compound(cart)) = c.get(&WHOLE.into()) {
+        on.cart = Some(cart.clone());
+    }
     let all = |key: &str| match c.get(&key.into()) {
         Some(Tag::List(l)) => l.iter().filter_map(place_from_nbt).collect(),
         _ => Vec::new(),

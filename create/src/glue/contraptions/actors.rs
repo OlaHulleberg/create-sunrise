@@ -5249,6 +5249,7 @@ fn print(
     let Some(piece) = riding::piece(lv, schematic, pos) else {
         return false;
     };
+    let own = own_inventory(dim, key);
     let mut taken = Vec::new();
     if !creative_supply(dim, key) {
         let there = reached_stacks(&mut *lv.host, dim, key);
@@ -5283,10 +5284,25 @@ fn print(
         return false;
     }
     // What it took and what it placed reach the disk together, in whatever columns.
+    let cells = [pos].into_iter().chain(piece.other);
     if let Some(anchor) = super::cabins::anchor(dim, key) {
-        super::log::touch(dim, [pos, anchor].into_iter().chain(piece.other));
+        super::log::touch(dim, cells.chain([anchor]));
+    } else if crate::glue::trains::is_cart_key(key) && own_inventory(dim, key) == own {
+        super::log::touch_of_cart(dim, cells);
+        super::cart_log::moving(dim, key, None);
     }
     piece.stack.is_some_and(|(item, _)| placed_track(lv, &item))
+}
+
+/// What a chest minecart has itself, lent with the storage of its structure `key`: that is the
+/// cart's own data.
+fn own_inventory(dim: usize, key: [i32; 3]) -> Option<Stored> {
+    let home = home(dim, key);
+    STORAGE.with_borrow(|m| {
+        let mut all = m.get(&home)?.iter();
+        let own = all.find(|(o, _)| *o == crate::glue::trains::CART_INVENTORY);
+        own.map(|(_, stored)| stored.clone())
+    })
 }
 
 /// What the addon's actor at offset `local` of contraption `key` keeps.
@@ -6157,6 +6173,9 @@ pub(super) fn psi_transferred(dim: usize, pos: [i32; 3]) {
         let d = &mut w.dims[dim];
         if let Some(s) = d.psis.get_mut(&pos) {
             s.on_content_transferred();
+            if let Some(key) = s.can_transfer() {
+                super::cart_log::moving(dim, key, Some(pos));
+            }
         }
         if !d.psi_running.contains(&pos) {
             d.psi_running.push(pos);

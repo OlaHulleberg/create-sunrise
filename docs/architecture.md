@@ -174,6 +174,16 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    each player and column it was seen in as they were written (`item_in`). A player's own data has it for certain; the
    columns are looked into as the world opens, and the structure itself counts only while none of them has the item. A
    cart leaves the file one save after it was compared, or changed.
+   A cart the game has saved rides on, and the column it left may be written without it before the one it is in is
+   written with it. So the tick it leaves the place it was last written at, the file takes the whole cart, its own data too,
+   once for each save, and lets go of it after two saves where it stands, or one flushed. If none of the places has it as
+   the world opens, it is made again with its own UUID.
+   Items an interface or a printing deployer moves to or from such a cart are in a column and on the cart, written at
+   different moments. Each such move has a number. The column names it, the cart keeps it (`Since`), and the file has what
+   the cart held after each move a column on disk can name (`engine/src/cargo_log.rs`). As the world opens the cart gets
+   what it held after the last one the columns have. If columns it met disagree, no state fits, and it gets the least of
+   each slot: rather too little than an item twice.
+   Couplings are in a file of their own, written with a save, and as the player who paid for one is.
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
    doesn't move its blocks again.

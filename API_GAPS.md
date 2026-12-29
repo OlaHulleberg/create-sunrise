@@ -68,7 +68,8 @@ API, and remove it once the API has it and the port uses it.
   cart too: the port logs it and looks where the cart was written as the world opens. An item of such a cart can be in any
   container, ours or another mod's, and in an entity: the port notes the column a tick after it was written, and looks into it as
   the world opens, so a kill in that tick can have it twice, and one after the next save can lose an item taken out of a chest before its
-  player was written. Such a pair of hooks, or both files in one write, would close it.
+  player was written. What an interface moves to or from such a cart is logged with a number for each move; two moves
+  at different columns, with only the later column written, leave the cart the least of both. Such a pair of hooks, or both files in one write, would close it.
   sunrise-org/sunrise#8575.
 - **Entities that come while a server prepares its levels**: `entities_load` isn't told of the chunks around the spawn and those
   `/forceload` holds when they load before the first tick, and nothing says whether a chunk's entities are there (seen on Dev

@@ -4,6 +4,10 @@
 //! until one of those files has it, and where the game may have written the cart: as the world opens
 //! after a crash those places are looked at, and those its item was seen in. A copy there counts
 //! unless the log says it is an older one, and only what is nowhere is put down from the log.
+//!
+//! A cart that leaves the place it was last written at can be nowhere too, as the game writes that
+//! place without it before the next one with it. From then on the log has the cart as well, until
+//! it was written where it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +33,8 @@ pub struct Entry<R> {
     pub at: (usize, [i32; 3]),
     /// Its structure; none once that was put down, or is on another cart.
     pub carried: Option<R>,
+    /// The cart itself, once it left a place that has it with its structure.
+    pub cart: Option<R>,
     /// Whether the cart went, as its item.
     pub picked_up: bool,
     /// The change its item names, if it is one or came from one.
@@ -50,6 +56,7 @@ impl<R> Entry<R> {
             id,
             at,
             carried,
+            cart: None,
             picked_up: false,
             item: 0,
             item_in: Vec::new(),
@@ -75,6 +82,8 @@ pub enum Found<R> {
     Right,
     /// No file has its structure, which goes to its assembler.
     PutDown(R),
+    /// No file has its structure, which goes on the cart, the second.
+    PutOn(R, R),
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +92,8 @@ pub struct CartLog<R> {
     entries: BTreeMap<u128, Entry<R>>,
     /// Where the game may have written each cart with a structure, the last place last.
     places: BTreeMap<u128, Vec<Place>>,
+    /// The last place each cart was at as the last save ended.
+    saved_at: BTreeMap<u128, Place>,
     /// Whether the log on disk lacks something.
     unfiled: bool,
 }
@@ -92,6 +103,7 @@ impl<R> Default for CartLog<R> {
         Self {
             entries: BTreeMap::new(),
             places: BTreeMap::new(),
+            saved_at: BTreeMap::new(),
             unfiled: false,
         }
     }
@@ -110,7 +122,48 @@ impl<R> CartLog<R> {
         if places.last() != Some(&place) {
             places.retain(|p| *p != place);
             places.push(place);
-            self.unfiled |= self.entries.contains_key(&cart);
+            if let Some(on) = self.entries.get_mut(&cart) {
+                on.saved = false;
+                self.unfiled = true;
+            }
+        }
+    }
+
+    /// Whether cart `cart`, at `place` now, left the place that has it: the log needs it whole.
+    pub fn has_left(&self, cart: u128, place: Place) -> bool {
+        let left = self.places(cart).last().is_some_and(|last| *last != place);
+        left && self.entries.get(&cart).is_none_or(|on| {
+            on.cart.is_none() && on.carried.is_some() && !on.picked_up && !on.unread
+        })
+    }
+
+    /// Cart `cart` left the place that has it, with `carried` on it since change
+    /// `id`; `at` is where that is put down by a version that knows no carts in the log.
+    pub fn left(&mut self, cart: u128, id: i64, at: (usize, [i32; 3]), [on, carried]: [R; 2]) {
+        let new = || Entry::new(id, at, None);
+        let entry = self.entries.entry(cart).or_insert_with(new);
+        entry.cart = Some(on);
+        entry.carried = Some(carried);
+        self.unfiled = true;
+    }
+
+    /// The carts the log has whole.
+    pub fn travelling(&self) -> impl Iterator<Item = u128> {
+        let on = self.entries().filter(|(_, on)| on.cart.is_some());
+        on.filter(|(_, on)| !on.unread).map(|(cart, _)| cart)
+    }
+
+    /// Cart `cart` is as `now` says by now.
+    pub fn is_now(&mut self, cart: u128, now: R)
+    where
+        R: PartialEq,
+    {
+        let on = self.entries.get_mut(&cart);
+        if let Some(cart) = on.and_then(|on| on.cart.as_mut())
+            && *cart != now
+        {
+            *cart = now;
+            self.unfiled = true;
         }
     }
 
@@ -188,7 +241,10 @@ impl<R> CartLog<R> {
         if let Some(carried) = on.carried.as_ref().filter(|_| !there)
             && on.item_in.is_empty()
         {
-            return Found::PutDown(carried.clone());
+            return match on.cart.clone() {
+                Some(cart) => Found::PutOn(carried.clone(), cart),
+                None => Found::PutDown(carried.clone()),
+            };
         }
         on.unread = false;
         if there && on.picked_up {
@@ -280,10 +336,20 @@ impl<R> CartLog<R> {
             !done
         });
         for (cart, places) in places {
-            if !self.entries.contains_key(cart) {
-                places.drain(..places.len().saturating_sub(1));
-            }
+            let from = match self.entries.get(cart) {
+                None => places.len().saturating_sub(1),
+                Some(on) if on.unread => 0,
+                // It was written without the cart by the last save.
+                Some(_) => {
+                    let saved_at = self.saved_at.get(cart);
+                    let at = places.iter().position(|p| Some(p) == saved_at);
+                    at.unwrap_or(0)
+                }
+            };
+            places.drain(..from);
         }
+        let last = |(cart, places): (&u128, &Vec<Place>)| Some((*cart, *places.last()?));
+        self.saved_at = self.places.iter().filter_map(last).collect();
         self.entries.len() != before
     }
 
@@ -457,6 +523,58 @@ mod tests {
         assert_eq!(log.carrying().count(), 0);
         log.carries(CART, 7, "barrel");
         assert_eq!(log.entry(CART).unwrap().carried, None);
+    }
+
+    #[test]
+    fn a_cart_that_left_the_place_that_has_it_is_in_the_log_until_the_next_one_does() {
+        const NEXT: Place = Place::Entities(0, [1, 0]);
+        let with = Place::Player(7);
+        let mut log = CartLog::default();
+        assert!(!log.has_left(CART, NEAR), "it was never written");
+        log.is_at(CART, NEAR);
+        assert!(!log.has_left(CART, NEAR) && log.has_left(CART, NEXT) && log.has_left(CART, with));
+        log.left(CART, 5, AT, ["cart", "barrel"]);
+        assert!(log.is_unfiled() && !log.has_left(CART, FAR));
+        assert_eq!(log.travelling().collect::<Vec<_>>(), [CART]);
+        log.filed();
+        log.is_now(CART, "cart");
+        assert!(!log.is_unfiled());
+        log.is_now(CART, "chest cart");
+        assert!(log.is_unfiled());
+        // On disk where it was: that counts. Written without it, and not yet elsewhere: the log.
+        let right = reopened(&log).compare(CART, true, |_| true);
+        assert_eq!(right, Found::Right);
+        let mut next = reopened(&log);
+        assert!(!next.has_left(CART, NEXT) && next.travelling().count() == 0);
+        assert_eq!(next.compare(CART, false, |_| false), Found::Wait);
+        let nowhere = next.compare(CART, false, |_| true);
+        assert_eq!(nowhere, Found::PutOn("barrel", "chest cart"));
+        assert!(!next.is_stale(CART, 5), "a file's copy is the same");
+        // It goes on: no save has it where it is for certain.
+        log.is_at(CART, NEXT);
+        assert!(!log.saved(false));
+        log.is_at(CART, FAR);
+        assert!(!log.saved(false));
+        assert_eq!(log.places(CART), [NEXT, FAR], "written without it twice");
+        log.is_at(CART, FAR);
+        assert!(log.saved(false));
+        assert_eq!(log.places(CART), [FAR]);
+        // Put down while the log has it.
+        log.left(CART, 5, AT, ["cart", "barrel"]);
+        log.changed(CART, Entry::new(6, AT, None));
+        assert!(!log.has_left(CART, NEAR));
+        assert_eq!(reopened(&log).compare(CART, false, |_| true), Found::Right);
+    }
+
+    #[test]
+    fn a_cart_that_took_its_structure_since_a_save_goes_on_from_where_it_was_written() {
+        let mut log = CartLog::default();
+        log.changed(CART, took(5));
+        assert!(!log.has_left(CART, NEAR), "its assembler has it");
+        log.is_at(CART, NEAR);
+        assert!(log.has_left(CART, FAR));
+        log.left(CART, 5, (1, [9; 3]), ["cart", "barrel"]);
+        assert_eq!(log.entry(CART).unwrap().at, AT);
     }
 
     #[test]

@@ -5024,9 +5024,15 @@ impl EntityDataBackendMut for TestServer {
         if self.parked || self.unreadable {
             return None;
         }
-        let m = self.live_mob(entity)?;
-        let mut nbt = m.nbt.clone();
-        let u = m.uuid;
+        let cart = self.carts.iter().find(|c| c.entity == entity);
+        let (mut nbt, u) = match (self.live_mob(entity), cart) {
+            (Some(m), _) => (m.nbt.clone(), m.uuid),
+            (None, cart) => (Compound::new(), cart?.uuid),
+        };
+        if let Some(cart) = cart {
+            let pos = cart.pos.map(|v| crate::platform::Tag::Double(v.to_bits()));
+            nbt.insert("Pos".into(), crate::platform::Tag::List(pos.to_vec()));
+        }
         nbt.insert(
             "UUID".into(),
             crate::platform::Tag::IntArray(vec![
