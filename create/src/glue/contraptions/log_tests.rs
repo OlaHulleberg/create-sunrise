@@ -467,6 +467,8 @@ fn an_addon_hinge_gone_before_it_was_read_lands_what_it_held() {
             let level = s.level().level;
             let turned = crate::api::contraptions::hinge::turn_to(s, level, BEARING, 90.0, 10.0);
             assert_eq!(turned, Ok(()));
+            s.game_time += 60;
+            tick(s);
             let lv = s.level();
             let entity = lv.host.block_entity(lv.level, BEARING).unwrap();
             let saved = crate::glue::entity_data::saved(&lv, BEARING, entity).unwrap();

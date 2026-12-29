@@ -141,8 +141,15 @@ impl Turn {
         }
     }
 
-    /// `MechanicalBearingBlockEntity.tick`'s step, each tick of the bearing: the angle goes on
-    /// to `now` at its speed ([`Self::angle_at`]), as Java's `angle` field does.
+    /// `MechanicalBearingBlockEntity.tick`'s step, each tick of the bearing: the angle goes on one
+    /// tick's turn, however long the bearing had no tick (its chunk away or not ticking), as
+    /// Java's `angle` field does.
+    pub fn step(&mut self, now: i64) {
+        self.since = self.since.max(now - 1);
+        self.settle(now);
+    }
+
+    /// The angle, and what is left of the limit, as they are at `now`.
     pub fn settle(&mut self, now: i64) {
         let rpm = self.rpm;
         self.rebase(now, rpm);
@@ -163,6 +170,7 @@ impl Turn {
     /// `isStalled` began or ended at `now`: from then the structure turns at `rpm`. What is left
     /// of the limit goes on.
     pub fn rebase(&mut self, now: i64, rpm: f32) {
+        let now = now.max(self.since);
         let turned = self.turned(now);
         self.angle = (self.angle + turned) % 360.0;
         self.limit = self.limit.map(|l| (l - turned.abs()).max(0.0));

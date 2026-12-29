@@ -2848,7 +2848,7 @@ pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
     }
     // Its actors found again from its blocks, with what it carried besides.
     let mut extras = actors::extras_from_nbt(&*lv.host, c);
-    if let Held::Clock(k) = &held
+    if let Held::Clock(k) = &mut held
         && let Some((_, blocks)) = &k.minute
     {
         let minute = match c.get(&MINUTE.into()) {
@@ -2856,16 +2856,26 @@ pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
             _ => split_minute(&mut extras, blocks),
         };
         let found = actors::bearing_actors(&*lv.host, blocks);
-        Hand::Minute.put(dim, pos, actors::with_extras(found, &minute));
+        let mut minute = actors::with_extras(found, &minute);
+        // `AbstractContraptionEntity.readAdditional`'s `Stalled`.
+        minute.stalled = minute.actors.iter().any(|a| a.stall);
+        k.clock.stalled[Hand::Minute as usize] = minute.stalled;
+        Hand::Minute.put(dim, pos, minute);
     }
-    let carried = match &held {
+    let carried = match &mut held {
         Held::Pulley(x) => {
             actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)
         }
         Held::Elevator(e) => {
             actors::with_extras(actors::bearing_actors(&*lv.host, &e.blocks), &extras)
         }
-        Held::Clock(k) => actors::with_extras(actors::bearing_actors(&*lv.host, &k.hour), &extras),
+        Held::Clock(k) => {
+            let found = actors::bearing_actors(&*lv.host, &k.hour);
+            let mut hour = actors::with_extras(found, &extras);
+            hour.stalled = hour.actors.iter().any(|a| a.stall);
+            k.clock.stalled[Hand::First as usize] = hour.stalled;
+            hour
+        }
     };
     Hand::First.put(dim, pos, carried);
     Some((pos, held, call))
