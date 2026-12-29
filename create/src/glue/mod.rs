@@ -788,6 +788,7 @@ fn forget_drawn(pos: [i32; 3]) {
     fluids::client::forget_segments(pos);
     contraptions::actor_draw::forget_placed(pos);
     heads::forget(pos);
+    interaction::forget_value(pos);
 }
 
 /// The same of those no longer there, looked for once a second.
@@ -805,6 +806,7 @@ fn retain_drawn(there: &dyn Fn([i32; 3]) -> bool) {
     fluids::client::retain_segments(there);
     contraptions::actor_draw::retain_placed(there);
     heads::retain(there);
+    interaction::retain_values(there);
 }
 
 /// The client left its world.
