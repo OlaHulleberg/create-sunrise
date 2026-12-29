@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Creative fluid tanks on moving structures (branch `fix/creative-tank-joined`), in game on Dev `814d486`
+
+A creative fluid tank of 2x2x2 with lava, its block entity's data set by command, with no glue. Main is `6f08a6ed`.
+
+| | Main, single player | This branch, single player | This branch, dedicated server and one client |
+| --- | --- | --- | --- |
+| Mechanical bearing | 7 of 8 blocks left behind | none | none |
+| Mechanical piston | 6 left at the head, 2 pushed | all 8 pushed | all 8 pushed |
+| Cart assembler | 7 left behind | not played | none left behind |
+
+- On the bearing and the piston the tank lands whole, with its lava and window (window states read in single player). No items were dropped.
+- **Server restart** with the tank riding the bearing: it still rides after it, and all 8 blocks land.
+- A plain fluid tank right beside the creative one stays where it is (single player).
+- **Unit test**: a formed creative tank beside a plain one, and a single creative one between plain ones; it fails without either half of the fix.
+
+Not played: trains, gantries, elevators and pulleys, and an addon's own creative tank.
+
 ## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
 
 Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, main (`f0b29715`) beside

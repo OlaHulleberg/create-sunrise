@@ -39,6 +39,7 @@ mod tests {
     const AIR: &str = "minecraft:air";
     const GRASS: &str = "minecraft:short_grass";
     const TANK: &str = "create:fluid_tank";
+    const CREATIVE_TANK: &str = "create:creative_fluid_tank";
     const VAULT: &str = "create:item_vault";
 
     /// Runs the test `name` of this module by itself, with Create's blocks registered.
@@ -327,6 +328,39 @@ mod tests {
                     assert_eq!(attached(&mut s, [0, 64, 0]), bits(&[Dir::East, Dir::South]));
                     assert_eq!(attached(&mut s, [1, 64, 1]), bits(&[Dir::West, Dir::North]));
                     assert_eq!(attached(&mut s, [5, 64, 0]), 0);
+                });
+            },
+        );
+    }
+
+    /// `CreativeFluidTankBlock` is a `FluidTankBlock`; a plain tank beside is another tank.
+    #[test]
+    fn a_formed_creative_tank_is_attached_to_its_own_blocks_only() {
+        registered(
+            "a_formed_creative_tank_is_attached_to_its_own_blocks_only",
+            || {
+                let mut s = TestServer::with_states(&[(AIR, 0), (TANK, 1), (CREATIVE_TANK, 2)]);
+                let mut world = world();
+                let square = [[0, 64, 0], [1, 64, 0], [0, 64, 1], [1, 64, 1]];
+                for p in square {
+                    world.dims[0].creative_tanks.place(p);
+                    world.dims[0].creative_tanks.tick(p);
+                    s.place(p, CREATIVE_TANK);
+                }
+                world.dims[0].creative_tanks.place([5, 64, 0]);
+                s.place([5, 64, 0], CREATIVE_TANK);
+                for p in [[2, 64, 0], [6, 64, 0]] {
+                    world.dims[0].tanks.place(p);
+                    s.place(p, TANK);
+                }
+
+                with_test_world(world, || {
+                    assert_eq!(attached(&mut s, [0, 64, 0]), bits(&[Dir::East, Dir::South]));
+                    assert_eq!(attached(&mut s, [1, 64, 0]), bits(&[Dir::West, Dir::South]));
+                    assert_eq!(attached(&mut s, [1, 64, 1]), bits(&[Dir::West, Dir::North]));
+                    for alone in [[2, 64, 0], [5, 64, 0], [6, 64, 0]] {
+                        assert_eq!(attached(&mut s, alone), 0);
+                    }
                 });
             },
         );
