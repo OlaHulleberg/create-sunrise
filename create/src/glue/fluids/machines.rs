@@ -468,7 +468,8 @@ fn held_empty(
 /// while the tank holds less than that answer drains; locked under an idle spout it starts the
 /// cycle; at the commit tick that callback is asked again with `simulate = false`, and its answer
 /// drains the spout and gives the replacement stack. None (the item passes) when no callback
-/// answers, the spout is empty, or the commit answers None or an ill-formed result.
+/// answers, the spout is empty, or the commit answers None or an ill-formed result: a depot's item
+/// is then asked about again and starts the next cycle.
 ///
 /// Every call goes through [`Role::SpoutItem`]: a callback that panics counts as None, and its
 /// registration is dropped.
@@ -1405,6 +1406,52 @@ mod addon_fill_tests {
                     );
                     assert_eq!(COMMIT.load(Ordering::Relaxed), 1);
                     assert_eq!(s.sounds, ["create:spout"]);
+                });
+            },
+        );
+    }
+
+    /// As docs/addon-spout-items.md says of a commit answered with None.
+    #[test]
+    fn a_commit_that_makes_nothing_is_tried_again_on_a_depot_and_passes_on_a_belt() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::a_commit_that_makes_nothing_is_tried_again_on_a_depot_and_passes_on_a_belt",
+            || {
+                fn fill(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    simulate.then(|| ItemFillResult::new(250, named_like(q.stack, "Sandwich")))
+                }
+                register_item_filling("mymod:never", fill).unwrap();
+                let (mut s, world) = TestServer::with_create(
+                    &[("create:spout", 0), ("create:depot", 0)],
+                    &["minecraft:diamond"],
+                );
+                with_test_world(world, || {
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
+                    let bread = named_stack(&s, "minecraft:diamond", "Bread");
+                    s.put_slot(DEPOT, 0, Some(bread));
+                    put_spout_at(Some((Fluid::Water, 1000)), -1);
+                    with_world(|w| {
+                        let held = create_engine::depot::Held::new(0, false);
+                        w.dims[0].depots.insert(DEPOT, Some(held));
+                    });
+                    for _ in 0..60 {
+                        spout_on_depot(&mut s.level(), DEPOT);
+                        tick_spout();
+                    }
+                    assert_eq!(s.sounds, ["create:spout"; 3]);
+                    assert_eq!(spout_fluid(), Some((Fluid::Water, 1000)));
+                    let lv = s.level();
+                    let slots = create_engine::depot::SLOTS as u32;
+                    let slots = crate::glue::logistics::items::slots(&lv, DEPOT, slots).unwrap();
+                    assert_eq!(named(slots[0].as_ref().unwrap()).as_deref(), Some("Bread"));
+                    assert!(slots[1..].iter().all(Option::is_none));
+
+                    put_spout_at(Some((Fluid::Water, 1000)), 5);
+                    let mut item = belt_item(&s, "Bread");
+                    assert_eq!(on_belt(&mut s, &mut item, true), belt::Process::Pass);
+                    assert_eq!(spout_fluid(), Some((Fluid::Water, 1000)));
                 });
             },
         );

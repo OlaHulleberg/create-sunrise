@@ -96,8 +96,11 @@ callback. That first answer decides:
    `simulate = false`. Its answer drains `drain` from the tank and replaces one item with `output`;
    the spout's cycle runs out over the remaining ticks. A `drain` above what is in the tank then
    (in either answer) drains nothing and makes nothing: the item stays held, and the next cycle
-   starts once there is enough. If the commit answers `None` or an ill-formed result (or panics),
-   nothing drains and no item is made: the item is released and the cycle runs out.
+   starts once there is enough. If the commit answers `None` or an ill-formed result, nothing
+   drains and no item is made. On a depot the item stays and the spout tries it again: a new
+   20-tick cycle starts, with its sound, for as long as the callback answers `simulate = true`. On
+   a belt the item goes on. So answer `None` to `simulate = true` too for an item you won't fill. A
+   callback that panics is dropped and not asked again.
 
 The `simulate = true` path is asked often (as an item arrives, each idle tick it is held and at
 the commit), so it must be cheap and change nothing. The commit is asked with the fluid and stack
