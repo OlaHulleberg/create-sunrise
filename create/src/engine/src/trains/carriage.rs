@@ -66,11 +66,13 @@ pub struct Bogey {
     pub runs_on: Option<Arc<RunsOn>>,
 }
 
-/// The track types of another mod's bogey: the one it runs on (`getTrackType`), where any other
-/// stops its train, and those its train looks for its way over (`getValidPathfindingTypes`).
+/// The track types of another mod's bogey: the one it runs on (`getTrackType`) and any others it
+/// does too, where all the rest stop its train (`isOnIncompatibleTrack`), and those its train looks
+/// for its way over (`getValidPathfindingTypes`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunsOn {
     pub track: TrackType,
+    pub also: Vec<TrackType>,
     pub routes: Vec<TrackType>,
 }
 
@@ -119,14 +121,17 @@ impl Bogey {
 
     /// This bogey running on `runs_on`.
     pub fn running_on(mut self, runs_on: RunsOn) -> Bogey {
-        let standard = runs_on.track.is_none() && runs_on.routes == [None];
+        let standard =
+            runs_on.track.is_none() && runs_on.also.is_empty() && runs_on.routes == [None];
         self.runs_on = (!standard).then(|| Arc::new(runs_on));
         self
     }
 
-    /// The type of track it runs on.
-    fn track(&self) -> &TrackType {
-        self.runs_on.as_ref().map_or(&None, |r| &r.track)
+    /// Whether it runs on track of type `track`.
+    fn takes(&self, track: &TrackType) -> bool {
+        self.runs_on.as_ref().map_or(track.is_none(), |r| {
+            r.track == *track || r.also.contains(track)
+        })
     }
 
     /// The types of track its train looks for its way over.
@@ -208,7 +213,7 @@ impl Train {
                 };
                 g.edges
                     .get(point.edge)
-                    .is_some_and(|e| e.track != *bogey.track())
+                    .is_some_and(|e| !bogey.takes(&e.track))
             })
     }
 
@@ -788,6 +793,7 @@ mod tests {
     fn running_on(track: &str, routes: &[&str]) -> RunsOn {
         RunsOn {
             track: track_type(track),
+            also: Vec::new(),
             routes: routes.iter().map(|id| track_type(id)).collect(),
         }
     }
@@ -941,5 +947,69 @@ mod tests {
             .clone()
             .running_on(running_on(NARROW, &[NARROW]));
         assert!(!t.on_other_track(&r.net.graph));
+    }
+
+    /// `isOnIncompatibleTrack` overridden, as a bogey for several types does.
+    #[test]
+    fn a_bogey_of_several_track_types_runs_over_each_and_stops_on_others() {
+        let mut r = narrow_stretch("mymod:thin");
+        for x in 70..=74 {
+            r.lay_track(at([x, 64, 0]), TrackShape::Xo, Some("mymod:rack".into()));
+        }
+        r.set_materials(HashMap::from([
+            ("mymod:thin".into(), track_type(NARROW)),
+            ("mymod:rack".into(), track_type("mymod:rack")),
+        ]));
+        r.ensure(none());
+        let i = assemble(&mut r, &[[20, 64, 0], [15, 64, 0]], [1.0, 0.0, 0.0]);
+        let both = |also: &[&str]| RunsOn {
+            also: also.iter().map(|id| track_type(id)).collect(),
+            ..running_on(STANDARD, &[STANDARD, NARROW, "mymod:rack"])
+        };
+        for bogey in &mut r.trains[i].train.bogeys {
+            *bogey = bogey.clone().running_on(both(&[NARROW]));
+        }
+        let far = r.station_index(at([90, 64, 1])).unwrap();
+        assert!(r.navigate(i, &[far]));
+        let mut runs = Vec::new();
+        for _ in 0..1000 {
+            let mut events = Vec::new();
+            r.tick(&mut events);
+            runs.extend(events.iter().map(|e| e.run));
+        }
+        // Over the narrow stretch, to the edge of the rack track it doesn't run on.
+        assert!(runs.contains(&Run::Blocked) && !runs.contains(&Run::Arrived));
+        let front = r.trains[i].train.wheel(&r.net.graph, 0).at[0];
+        assert!((70.0..71.5).contains(&front), "{front}");
+        // With that type too it gets there. Its other bogey is asked as well.
+        let take = |r: &mut Railway, b: usize| {
+            let bogey = &mut r.trains[i].train.bogeys[b];
+            *bogey = bogey.clone().running_on(both(&[NARROW, "mymod:rack"]));
+            assert!(r.navigate(i, &[far]));
+            let mut runs = Vec::new();
+            for _ in 0..1000 {
+                let mut events = Vec::new();
+                r.tick(&mut events);
+                runs.extend(events.iter().map(|e| e.run));
+            }
+            (runs.contains(&Run::Blocked), runs.contains(&Run::Arrived))
+        };
+        assert_eq!(take(&mut r, 0), (true, false));
+        assert_eq!(take(&mut r, 1), (false, true));
+        // Create's own type is one it may lack.
+        let bogey = Bogey::SMALL.running_on(running_on(NARROW, &[NARROW]));
+        assert!(!bogey.takes(&None) && bogey.takes(&track_type(NARROW)));
+        // Create's own bogey with nothing more is as it was; with another type it isn't.
+        assert!(
+            Bogey::SMALL
+                .running_on(running_on(STANDARD, &[STANDARD]))
+                .runs_on
+                .is_none()
+        );
+        let more = RunsOn {
+            also: vec![track_type(NARROW)],
+            ..running_on(STANDARD, &[STANDARD])
+        };
+        assert!(Bogey::SMALL.running_on(more).takes(&track_type(NARROW)));
     }
 }

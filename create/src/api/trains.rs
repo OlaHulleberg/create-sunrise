@@ -650,6 +650,9 @@ pub mod bogeys {
         /// The track it runs on in any style that names none of its own; Create's own type alone
         /// unless [`Geometry::with_tracks`] says otherwise.
         pub tracks: TrackTypes,
+        /// The track it runs on in the style of each id (`getTrackType` is asked of the block with
+        /// the style), over what [`Style::tracks`] says for every block of that style.
+        pub style_tracks: Vec<(String, TrackTypes)>,
     }
 
     /// The types of track a bogey runs on (`AbstractBogeyBlock.getTrackType`,
@@ -659,8 +662,12 @@ pub mod bogeys {
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub struct TrackTypes {
-        /// The type under its wheels: on any other its train stops, as at the end of a track.
+        /// The type under its wheels (`getTrackType`): on any other its train stops, as at the end
+        /// of a track, but on those of [`TrackTypes::also`].
         pub on: String,
+        /// Further types it runs on as well, as a Java bogey does by overriding
+        /// `isOnIncompatibleTrack`; none unless [`TrackTypes::with_also`] names some.
+        pub also: Vec<String>,
         /// The types a train with this bogey looks for its way over. It takes those every one of
         /// its bogeys names, and finds no way when there is none.
         pub routes: Vec<String>,
@@ -672,12 +679,22 @@ pub mod bogeys {
             let on = on.into();
             Self {
                 routes: vec![on.clone()],
+                also: Vec::new(),
                 on,
             }
         }
 
+        /// These with `also`, further types it runs on. As in Java that alone doesn't make its train
+        /// look for a way over them: name them in [`TrackTypes::with_routes`] too. Without, a train
+        /// gets there by hand only.
+        pub fn with_also(mut self, also: Vec<String>) -> Self {
+            self.also = also;
+            self
+        }
+
         /// These with the types its train looks for its way over, in place of the one it runs on.
-        /// A way over another type than [`TrackTypes::on`] is found, but the train stops there.
+        /// A way over a type that is neither [`TrackTypes::on`] nor in [`TrackTypes::also`] is found,
+        /// but the train stops there.
         pub fn with_routes(mut self, routes: Vec<String>) -> Self {
             self.routes = routes;
             self
@@ -701,6 +718,7 @@ pub mod bogeys {
                 coupling: [7.0 / 32.0, 1.0],
                 single: true,
                 tracks: TrackTypes::default(),
+                style_tracks: Vec::new(),
             }
         }
 
@@ -723,6 +741,16 @@ pub mod bogeys {
             self.tracks = tracks;
             self
         }
+
+        /// This geometry on `tracks` in the style `style`, whatever the style itself or
+        /// [`Geometry::with_tracks`] says; the last one given for a style counts. The style may be
+        /// registered after the bogey, and one no mod registers counts as the default one.
+        pub fn with_style_tracks(mut self, style: impl Into<String>, tracks: TrackTypes) -> Self {
+            let style = style.into();
+            self.style_tracks.retain(|(id, _)| *id != style);
+            self.style_tracks.push((style, tracks));
+            self
+        }
     }
 
     /// A bogey style (`BogeyStyle`): the block drawn for each size it has, and the group of
@@ -741,7 +769,8 @@ pub mod bogeys {
         /// options only, and ones that exist: the game doesn't load with an unknown one.
         pub particles: [String; 2],
         /// The track a bogey in this style runs on (`getTrackType` is asked with the style);
-        /// `None` for its block's own ([`Geometry::tracks`]).
+        /// `None` for its block's own ([`Geometry::tracks`]). A block may name its own for this
+        /// style ([`Geometry::style_tracks`]), which then stand.
         pub tracks: Option<TrackTypes>,
     }
 
