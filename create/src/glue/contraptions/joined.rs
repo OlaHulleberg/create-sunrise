@@ -558,6 +558,19 @@ fn sum(a: Dir3, b: Dir3) -> Dir3 {
     std::array::from_fn(|i| a[i].saturating_add(b[i]))
 }
 
+/// Whether no face of `b` is left to draw.
+pub(super) fn hidden(b: &Drawn) -> bool {
+    let joined = b.joined.borrow();
+    joined
+        .as_ref()
+        .is_some_and(|j| j.1.as_ref().is_some_and(|f| f.is_empty()))
+}
+
+#[cfg(test)]
+pub(super) fn hide_for_test(b: &Drawn, hide: bool) {
+    *b.joined.borrow_mut() = Some((LOADED.get(), hide.then(|| [].into())));
+}
+
 /// Draws `b`: its joined faces, or its own model.
 pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, b: &Drawn) {
     let faces = b.joined.borrow().as_ref().and_then(|j| j.1.clone());

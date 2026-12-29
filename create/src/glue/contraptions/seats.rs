@@ -291,6 +291,9 @@ fn take_back(lv: &mut ServerLevel<'_>) {
         let pos = at.map(|v| v.floor() as i32);
         let free = is_seat(lv, pos) && !SEATS.with_borrow(|s| s.contains_key(&(dim, pos)));
         if !free {
+            if !is_seat(lv, pos) && super::moving_seats::left_behind(lv, e, pos) {
+                continue;
+            }
             // Removing a general entity dismounts its passengers without removing them.
             e.remove(&mut *lv.host, RemovalReason::Discarded);
             continue;

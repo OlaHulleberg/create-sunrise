@@ -40,6 +40,7 @@ struct Terrain {
     color: u32,
 }
 
+/// A structure is recorded each tick, a few for each of its blocks: what only some have is boxed.
 enum Command {
     Push,
     Pop,
@@ -54,7 +55,7 @@ enum Command {
     LevelLight,
     Unlit(bool),
     Quad {
-        sprite: String,
+        sprite: Box<str>,
         corners: [[f32; 3]; 4],
         uv: [f32; 4],
         tint: u32,
@@ -68,12 +69,12 @@ enum Command {
     Cube {
         from: [f32; 3],
         to: [f32; 3],
-        faces: [Face; 6],
+        faces: Box<[Face; 6]>,
         tint: u32,
     },
     Block(BlockState),
     Item {
-        stack: ItemStack,
+        stack: Box<ItemStack>,
         display: ItemDisplayContext,
         owner_yaw: Option<f32>,
         seed: i32,
@@ -88,27 +89,27 @@ enum Command {
     },
     Still,
     Model(ModelRef, u32),
-    TerrainModel(ModelRef, Terrain),
+    TerrainModel(ModelRef, Box<Terrain>),
     Text {
-        text: Text,
+        text: Box<Text>,
         at: [f32; 2],
         color: u32,
         glowing: bool,
         outline: Option<u32>,
     },
     ModelPart {
-        part: ModelPart,
-        sprite: String,
+        part: Box<ModelPart>,
+        sprite: Box<str>,
         tint: u32,
     },
     InstanceGroup(InstanceGroupRef),
     PreparedItem(PreparedItemRef),
     FluidBox {
-        stack: FluidStack,
+        stack: Box<FluidStack>,
         bounds: [f32; 6],
         options: FluidBoxOptions,
     },
-    BlockEntity(SceneBlockEntity),
+    BlockEntity(Box<SceneBlockEntity>),
 }
 
 /// What a draw appended, in order.
@@ -330,7 +331,7 @@ impl Recording {
                     uv,
                     tint,
                 } => What::Face(Face4 {
-                    sprite: sprite.clone(),
+                    sprite: sprite.to_string(),
                     corners: *corners,
                     uv: face_uvs(*uv, 0),
                     tint: *tint,
@@ -442,7 +443,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
     }
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         self.commands.push(Command::Quad {
-            sprite: sprite.to_owned(),
+            sprite: sprite.into(),
             corners,
             uv,
             tint,
@@ -475,7 +476,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
         self.commands.push(Command::Cube {
             from,
             to,
-            faces,
+            faces: Box::new(faces),
             tint,
         });
         true
@@ -492,7 +493,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
         seed: i32,
     ) -> bool {
         self.commands.push(Command::Item {
-            stack: stack.clone(),
+            stack: Box::new(stack.clone()),
             display,
             owner_yaw,
             seed,
@@ -509,7 +510,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
         argb: u32,
     ) -> bool {
         self.commands.push(Command::Item {
-            stack: stack.clone(),
+            stack: Box::new(stack.clone()),
             display,
             owner_yaw,
             seed,
@@ -539,7 +540,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
     ) -> Result<(), ModelError> {
         self.commands.push(Command::TerrainModel(
             model,
-            Terrain {
+            Box::new(Terrain {
                 material: options.material,
                 shade: options.shade,
                 uv_shift: options.uv_shift.map(|s| Shift {
@@ -551,7 +552,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
                 uv_shrink_ratio: options.uv_shrink_ratio,
                 tint: options.tint,
                 color: options.color,
-            },
+            }),
         ));
         Ok(())
     }
@@ -564,7 +565,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
         outline: Option<u32>,
     ) -> Result<f32, TextFormError> {
         self.commands.push(Command::Text {
-            text: text.clone(),
+            text: Box::new(text.clone()),
             at,
             color,
             glowing,
@@ -577,8 +578,8 @@ impl BlockEntityDrawContext for Recorder<'_> {
     }
     fn model_part(&mut self, part: &ModelPart, sprite: &str, tint: u32) -> bool {
         self.commands.push(Command::ModelPart {
-            part: part.clone(),
-            sprite: sprite.to_owned(),
+            part: Box::new(part.clone()),
+            sprite: sprite.into(),
             tint,
         });
         true
@@ -593,13 +594,14 @@ impl BlockEntityDrawContext for Recorder<'_> {
     }
     fn fluid_box(&mut self, stack: &FluidStack, bounds: [f32; 6], options: FluidBoxOptions) {
         self.commands.push(Command::FluidBox {
-            stack: stack.clone(),
+            stack: Box::new(stack.clone()),
             bounds,
             options,
         });
     }
     fn block_entity(&mut self, entity: &SceneBlockEntity) -> Result<(), BlockEntityDrawRefusal> {
-        self.commands.push(Command::BlockEntity(entity.clone()));
+        self.commands
+            .push(Command::BlockEntity(Box::new(entity.clone())));
         Ok(())
     }
 }
@@ -644,6 +646,8 @@ impl Command {
         }
     }
 }
+
+const _: () = assert!(size_of::<Command>() <= 104);
 
 #[cfg(test)]
 impl Recording {

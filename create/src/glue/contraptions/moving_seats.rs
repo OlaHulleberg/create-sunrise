@@ -78,6 +78,16 @@ struct Kept {
     waiting: Waiting,
 }
 
+/// A mob on the seat of a block that has gone into a structure since the mob was saved, which waits
+/// for that to stand.
+#[derive(Clone, Copy, Debug)]
+struct Left {
+    dim: usize,
+    seat: EntityRef,
+    from: [i32; 3],
+    waiting: Waiting,
+}
+
 /// The seat a stand-in stands for, saved with it. Issued by `register`.
 static SITS: RwLock<Option<AttachmentKey<Option<Place>>>> = RwLock::new(None);
 
@@ -112,6 +122,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 thread_local! {
     /// The block each stand-in's seat was last in, and the tick it was, by the stand-in.
     static CELLS: RefCell<HashMap<u32, ([i32; 3], i64)>> = RefCell::new(HashMap::new());
+    static LEFT: RefCell<Vec<Left>> = const { RefCell::new(Vec::new()) };
     static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     static SEATED: RefCell<Vec<Seated>> = const { RefCell::new(Vec::new()) };
     static BOARDING: RefCell<Vec<Board>> = const { RefCell::new(Vec::new()) };
@@ -129,6 +140,7 @@ pub(crate) fn forget() {
     BOARDING.with_borrow_mut(Vec::clear);
     JOINED.with_borrow_mut(Vec::clear);
     KEPT.with_borrow_mut(Vec::clear);
+    LEFT.with_borrow_mut(Vec::clear);
     CELLS.with_borrow_mut(HashMap::clear);
 }
 
@@ -639,6 +651,65 @@ fn mob_on(lv: &mut ServerLevel<'_>, stand: EntityRef) -> Option<EntityRef> {
     lv.host.player(uuid).is_none().then_some(rider)
 }
 
+/// The world seat `seat` is back and its block at `from` is no seat any more: whether a mob sits on
+/// it. The game writes a chunk's blocks and its mobs at different moments, so one that dies just after
+/// a structure started can have the mob on the seat that structure took.
+pub(super) fn left_behind(lv: &mut ServerLevel<'_>, seat: EntityRef, from: [i32; 3]) -> bool {
+    if mob_on(lv, seat).is_none() {
+        return false;
+    }
+    LEFT.with_borrow_mut(|l| {
+        l.push(Left {
+            dim: lv.dim,
+            seat,
+            from,
+            waiting: Waiting::default(),
+        })
+    });
+    true
+}
+
+/// The free seat of a structure that was the block at `from` as it started.
+fn went_to(lv: &mut ServerLevel<'_>, from: [i32; 3]) -> Option<(Owner, [i32; 3])> {
+    let dim = lv.dim;
+    let on = crate::glue::world::with_world(|w| w.dims[dim].offsets_of(from))?;
+    on.into_iter().find_map(|(key, local)| {
+        let owner = owner_at(dim, key, local)?;
+        is_free(lv, owner, local).then_some((owner, local))
+    })
+}
+
+/// The mobs left on seats that went into structures sit down there as those stand; one whose
+/// structure is no more is put on the ground below.
+fn follow_seats(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let mine: Vec<Left> = LEFT.with_borrow_mut(|l| l.extract_if(.., |l| l.dim == dim).collect());
+    for mut l in mine {
+        let Some(seat) = lv.host.entity(l.seat.id()) else {
+            continue;
+        };
+        let rider = mob_on(lv, seat);
+        if let Some(rider) = rider {
+            if let Some((owner, local)) = went_to(lv, l.from) {
+                sit(lv, owner, local, rider);
+            } else {
+                let ticking = lv.level.entity_ticking(&*lv.host, l.from) == Some(true);
+                let found = Found::Missing { ticking };
+                if !ticking || l.waiting.step(found, false) != Step::Down {
+                    LEFT.with_borrow_mut(|v| v.push(l));
+                    continue;
+                }
+                seat.eject_passengers(&mut *lv.host);
+                sitting_pose(&mut *lv.host, rider, false);
+                if let Some(to) = rejoin::ground(lv, l.from.map(|v| f64::from(v) + 0.5)) {
+                    rider.teleport_to(&mut *lv.host, to, None);
+                }
+            }
+        }
+        seat.discard(&mut *lv.host);
+    }
+}
+
 /// The mobs back on their stand-ins sit on their seats again as their structures stand; where one is
 /// no more, on the seat block it left, or on the ground below.
 fn take_back(lv: &mut ServerLevel<'_>) {
@@ -701,6 +772,7 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
     let held = |id| SEATED.with_borrow(|s| s.iter().any(|s| s.stand == id));
     let_off_strays(lv, &JOINED, held, keep);
     take_back(lv);
+    follow_seats(lv);
     // A structure stands once its own tick placed it: a cart's from its next tick on.
     let now = lv.game_time();
     // Those nobody sits on any more (each level has the same game time).
@@ -1163,6 +1235,49 @@ mod tests {
                     assert!(mob.vehicle(&*s).is_some_and(|v| v != stand));
                     assert!(seats::occupied(0, landed));
                     assert!(SEATED.with_borrow(Vec::is_empty) && KEPT.with_borrow(Vec::is_empty));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_saved_on_the_seat_a_structure_took_sits_down_on_it() {
+        use super::super::seats;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_mob_saved_on_the_seat_a_structure_took_sits_down_on_it",
+            || {
+                back_on_a_bearing(|s, mob, stand| {
+                    let from = [0, 1, 2].map(|i| AT[i] + LOCAL[i]);
+                    let mut lv = s.level();
+                    mob.stop_riding(&mut *lv.host);
+                    stand.discard(&mut *lv.host);
+                    let old = |lv: &mut ServerLevel<'_>, at: [i32; 3]| {
+                        let at = at.map(|v| f64::from(v) + 0.5);
+                        let kind = seats::ENTITY_TYPE;
+                        let seat = lv.level.summon(&mut *lv.host, kind, at, Compound::new());
+                        let seat = seat.unwrap().unwrap();
+                        mob.start_riding(&mut *lv.host, seat, true).unwrap();
+                        seat
+                    };
+                    let seat = old(&mut lv, from);
+                    assert!(left_behind(&mut lv, seat, from));
+                    tick(&mut lv);
+                    let on = SEATED.with_borrow(|s| s.first().map(|s| (s.owner, s.local)));
+                    assert_eq!(on, Some((Owner::Anchor(AT, 0), LOCAL)));
+                    assert_eq!(seat.is_alive(&*lv.host), Some(false));
+                    // Where no structure took it: some ticks later it is on the ground.
+                    forget();
+                    mob.stop_riding(&mut *lv.host);
+                    let far = [from[0] + 1, from[1] + 6, from[2]];
+                    let seat = old(&mut lv, far);
+                    assert!(left_behind(&mut lv, seat, far));
+                    tick(&mut lv);
+                    assert_eq!(mob.vehicle(&*lv.host), Some(seat), "it may stand yet");
+                    (0..30).for_each(|_| tick(&mut lv));
+                    assert_eq!(seat.is_alive(&*lv.host), Some(false));
+                    assert_eq!(mob.vehicle(&*lv.host), None);
+                    assert!(!left_behind(&mut lv, seat, far));
                 });
             },
         );
