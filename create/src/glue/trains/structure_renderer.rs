@@ -519,7 +519,7 @@ struct Parsed {
     /// The blocks that show (the portal's cutoff leaves the others out).
     blocks: Vec<Drawn>,
     /// Whether anything in them moves: actors, controls, a blaze burner. Other block entities draw the
-    /// same each tick, so their recording is made once.
+    /// same each tick, so their recording is made once where they stand.
     animated: bool,
     /// Whether a display board shows among them, whose text `submit_carried_boards` draws.
     boards: bool,
@@ -528,6 +528,9 @@ struct Parsed {
     easing: bool,
     /// The cutoff the blocks were taken for; none until recorded.
     range: Option<LocalRange>,
+    /// The cell its pivot was in when they were recorded, and the light there: what they hold is
+    /// drawn in the light of then.
+    lit: ([i32; 3], u32),
 }
 
 thread_local! {
@@ -668,6 +671,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                     boards: false,
                     easing: false,
                     range: None,
+                    lit: ([0; 3], 0),
                 },
             );
         }
@@ -705,6 +709,9 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                     (LocalRange::WHOLE, [1, 0], pivot, motion)
                 }
             };
+            let cell = pivot.map(|v| v.floor() as i32);
+            let light = WorldPose::translated(cell, [0.0; 3]).light(host, level.as_ref(), [0.0; 3]);
+            let relit = p.lit != (cell, light) && p.blocks.iter().any(|b| b.entity.is_some());
             if p.range != Some(range) {
                 let carriage = matches!(p.shown.subject, Subject::Carriage { .. });
                 // Another mod's bogeys ride at their carriage's blocks, but the carriage draws them
@@ -746,6 +753,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
                 p.range = Some(range);
             } else if !p.animated
                 && !p.easing
+                && !relit
                 && shared()
                     .entries
                     .get(id)
@@ -753,8 +761,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             {
                 continue;
             }
-            let cell = pivot.map(|v| v.floor() as i32);
-            let light = WorldPose::translated(cell, [0.0; 3]).light(host, level.as_ref(), [0.0; 3]);
+            p.lit = (cell, light);
             let clock = game_time as f64;
             let frame_view = WorldRenderView::new(seen, None, 0.0, game_time, clock, false, &[]);
             let mut recorder = Recorder::new(host, light, game_time, clock).seen(frame_view);

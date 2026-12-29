@@ -1336,9 +1336,35 @@ pub(crate) fn programmed(
     let (i, mut stack) = drops
         .enumerate()
         .find_map(|(i, s)| s.filter(cloth).map(|s| (i, s)))?;
-    items::set_custom(&mut stack, &[(super::AUTO_REQUEST, Some(shop.item_data))]);
-    let _ = stack.set(&super::Glint, true);
+    program(&mut stack, shop.item_data);
     Some((i, stack))
+}
+
+fn program(stack: &mut ItemStack, request: Tag) {
+    items::set_custom(stack, &[(super::AUTO_REQUEST, Some(request))]);
+    let _ = stack.set(&super::Glint, true);
+}
+
+/// [`programmed`] by what the saved block entity `entity` keeps: whether it is a shop.
+pub(crate) fn program_as_saved(stack: &mut ItemStack, entity: &Compound) -> bool {
+    let Some(Tag::Compound(cloth)) = entity.get(&DATA.into()) else {
+        return false;
+    };
+    let Some(Tag::Compound(shop)) = cloth.get(&"Shop".into()) else {
+        return false;
+    };
+    let kept = [
+        ("EncodedRequest", "Order"),
+        ("EncodedAddress", "Address"),
+        (TARGET_POS, "Ticker"),
+        (TARGET_DIM, "Dim"),
+    ];
+    let request = kept.into_iter().filter_map(|(key, from)| {
+        let value = shop.get(&from.into())?.clone();
+        Some((key, value))
+    });
+    program(stack, Tag::compound(request));
+    true
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2362,6 +2388,18 @@ mod deployer_tests {
                         .fake_player(lv.level, 0xA11CE, "Shopkeeper")
                         .unwrap();
                     placed(&mut s.level(), player, AT, &request);
+                    // `/loot` and a break before the data is read go by what the cloth saves.
+                    let kept = cloths(0, |m| m[&AT].clone());
+                    let saved = |s: &TestServer, cloth: &Cloth| {
+                        let tag = cloth_tag(s, cloth);
+                        Compound::from([(DATA.into(), Tag::Compound(tag))])
+                    };
+                    let mut by_loot = cloth.clone();
+                    assert!(program_as_saved(&mut by_loot, &saved(&s, &kept)));
+                    let by_hand = found(&mut s, &[&cloth]).unwrap().1;
+                    assert_eq!(items::custom(&by_loot), items::custom(&by_hand));
+                    let bare = Cloth { shop: None, ..kept };
+                    assert!(!program_as_saved(&mut by_loot, &saved(&s, &bare)));
                     for (drops, at) in [
                         (vec![&cloth], Some(0)),
                         (vec![&paper, &cloth], Some(1)),

@@ -733,6 +733,21 @@ pub mod client {
         synced(host, level, pos).map(|(_, _, data)| theory_of(&data).0)
     }
 
+    /// The server's [`speed_requirement_fulfilled`](super::speed_requirement_fulfilled) on a
+    /// client, by [`speed`] and the server's settings, as the goggles warn. `None` as for
+    /// [`speed`].
+    pub fn speed_requirement_fulfilled(
+        host: &dyn ClientHost,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<bool> {
+        let (block, _, data) = synced(host, level, pos)?;
+        let turning = client_speeds(host, &data)[0];
+        let rules = crate::glue::config::told();
+        let needed = crate::glue::addon_parts::minimum_speed(host, level, pos, block, &rules);
+        Some(turning.abs() >= needed.unwrap_or(0.0))
+    }
+
     /// `KineticBlockEntity.isOverStressed` on a client, as the goggles show it. `None` as for
     /// [`speed`].
     pub fn overstressed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<bool> {

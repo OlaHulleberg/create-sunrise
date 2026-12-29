@@ -80,6 +80,16 @@ pub fn connects(neighbour: Cell, toward: Dir) -> bool {
     }
 }
 
+/// A plain pipe as its neighbours join it: one with a bracket only along its axis, whatever is
+/// beside it (`FluidPipeBlock.canConnectTo`).
+pub fn joined_pipe(sides: u8, bracket: bool) -> Cell {
+    match (bracket, straight_axis(sides)) {
+        (false, _) => Cell::Pipe(sides),
+        (true, Some(axis)) => Cell::Axis(axis, Gate::Open),
+        (true, None) => Cell::Solid,
+    }
+}
+
 /// `VanillaFluidTargets.canProvideFluidWithoutCapability`, independent of contents.
 pub fn vanilla_target(block: &str, has_honey_level: bool) -> bool {
     has_honey_level

@@ -1729,6 +1729,8 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         let own = super::own_speed::is_registered(host, state);
         let setting = data.get(&key.into()).filter(|_| own).cloned();
         saved_data::keep_printed(block, of, &mut data, fluid);
+        // Its Java keys were read with the file, and are not again.
+        data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
         data.extend(setting.map(|value| (key.into(), value)));
         super::entity_data::merged(lv, pos, block, &data);
         persist::mark_pos_unsaved(lv.dim, pos);
@@ -4639,7 +4641,10 @@ mod hardening_tests {
                     let read = with_world(|w| (w.speed(0, pos), w.motor_setting(0, pos)));
                     assert_eq!(read, Some((Some(0.0), Some(77.0))));
                 });
-                let kept = Compound::from([("ScrollValue".into(), Tag::Int(77))]);
+                let kept = Compound::from([
+                    ("ScrollValue".into(), Tag::Int(77)),
+                    (crate::glue::entity_data::MARKER.into(), Tag::Byte(1)),
+                ]);
                 assert_eq!(s.entity_data[&pos], kept);
             },
         );
@@ -6562,6 +6567,37 @@ mod hardening_tests {
                     let (safe, _) = print(3, SAFE);
                     assert_eq!(safe.get(&"Filter".into()), create.get(&"Filter".into()));
                     assert_eq!(safe.get(&"MyModCharge".into()), Some(&Tag::Int(7)));
+                });
+            },
+        );
+    }
+
+    /// What a block tagged `create:safe_nbt` prints is the port's own and counted: Java's keys
+    /// beside it, which nothing was paid for, are not read again.
+    #[test]
+    fn a_tagged_block_s_java_keys_give_nothing() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const SHAFT: &str = "create:shaft[axis=x,waterlogged=false]";
+        const AT: [i32; 3] = [4, 64, 4];
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_tagged_block_s_java_keys_give_nothing",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(SHAFT, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                s.tag_block("create:safe_nbt", SHAFT);
+                with_test_world(world, || {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(AT, SHAFT, kind, Compound::new());
+                    let name = ("Name", Tag::String("create:wooden_bracket".into()));
+                    let file = Compound::from([("Bracket".into(), Tag::compound([name]))]);
+                    let state = s.state(SHAFT);
+                    merge_block_data(&mut s.level(), AT, state, &engine(&file));
+                    let saved = &s.entity_data[&AT];
+                    let marker = crate::glue::entity_data::MARKER;
+                    assert!(saved.contains_key(&marker.into()), "{saved:?}");
                 });
             },
         );

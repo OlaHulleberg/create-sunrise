@@ -56,7 +56,7 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
                 speed: (t.train.throttle * pace.top).min((pace.top + pace.turn) / 2.0),
             };
             let name = if t.name.is_empty() {
-                "Unnamed Train".to_owned()
+                super::with_names(&*lv.host, |lang| lang.get("create.train.unnamed"))
             } else {
                 t.name.clone()
             };

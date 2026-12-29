@@ -456,13 +456,15 @@ pub fn use_basin(
     let held = crate::glue::logistics::items::potion_name(&*lv.host, stack)
         .unwrap_or_else(|| stacks::id(&*lv.host, stack));
     let mut tanks = basin_tanks(dim, pos);
-    let emptying = crate::glue::fluids::clicks::emptying(&held);
+    let emptying = crate::glue::fluids::clicks::emptying_of(lv, &held, stack);
     // `tryEmptyItemIntoBE`: all of it through the basin's handler (into its inputs), or nothing.
     if let Some(e) = &emptying {
         let mut filled = tanks;
         if filled.fill_handler(e.fluid, e.amount) == e.amount {
             if !creative {
-                let left = crate::glue::fluids::clicks::left_of(lv, e);
+                let Some(left) = crate::glue::fluids::clicks::emptied(lv, &held, stack, e) else {
+                    return true;
+                };
                 if stack.count() <= 1 {
                     if !items::replace_held(lv.host, player, hand, left) {
                         return true;
@@ -510,7 +512,10 @@ pub fn use_basin(
         return true;
     }
     // An item that could be emptied or filled is used up all the same.
-    if emptying.is_some() || crate::glue::fluids::clicks::can_be_filled(&held) {
+    if emptying.is_some()
+        || crate::glue::fluids::clicks::can_be_filled(&held)
+        || crate::glue::fluids::item_tanks::has_handler(&held)
+    {
         return true;
     }
     if held != SPONGE || !tanks.hold_fluid() {

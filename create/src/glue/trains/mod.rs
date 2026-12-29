@@ -184,7 +184,7 @@ pub(crate) fn waiting_status(lv: &super::server::ServerLevel<'_>, pos: [i32; 3])
     let day_time = lv.level.day_time(&*lv.host).unwrap_or(0);
     super::world::with_world(|w| {
         let t = w.railway.trains.iter().find(|t| t.id == id)?;
-        super::display::with_language(&*lv.host, |lang| {
+        super::display::with_names(&*lv.host, |lang| {
             create_engine::display::train_status(
                 t.schedule.as_ref(),
                 &t.runtime,
@@ -213,7 +213,7 @@ pub(crate) fn observed_train_name(
         let t = r.trains.iter().find(|t| t.id == id)?;
         // `Train.name`: an unnamed train is `train.unnamed`.
         Some(if t.name.is_empty() {
-            super::display::with_language(&*lv.host, |lang| lang.get("create.train.unnamed"))
+            super::display::with_names(&*lv.host, |lang| lang.get("create.train.unnamed"))
         } else {
             t.name.clone()
         })

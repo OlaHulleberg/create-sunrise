@@ -49,6 +49,22 @@ pub struct Drain {
     /// `processingTicks`: counting down while an item is emptied.
     pub processing: i32,
     pub fluid: Option<(Fluid, u32)>,
+    /// The fluid running out of the held item, while one is emptied.
+    pub pouring: Option<Fluid>,
+}
+
+impl Drain {
+    /// The held item, when the next [`tick`] asks what emptying it gives, and whether that tick
+    /// empties it.
+    pub fn asks(&self) -> Option<(&str, bool)> {
+        let held = self.held.as_ref()?;
+        let asks = if self.processing > 0 {
+            self.processing > 5
+        } else {
+            held.position < 0.5 && held.position + SPEED >= 0.5
+        };
+        asks.then_some((held.item.as_str(), self.processing == 6))
+    }
 }
 
 /// What emptying an item gives (`GenericItemEmptying`): a fluid and how much, and what is left
@@ -62,8 +78,8 @@ pub struct Emptying {
 
 /// `GenericItemEmptying.emptyItem`: a potion's quarter bucket leaving its glass bottle
 /// (`PotionFluidHandler.emptyPotion`), a `create:emptying` recipe for the item (`recipes`, by
-/// item), else a filled bucket's worth leaving the bucket. `item` is a stack's name, of which
-/// only the item, and a potion's contents, count.
+/// item, or by the stack's whole name), else a filled bucket's worth leaving the bucket. `item`
+/// is a stack's name.
 pub fn contents(item: &str, recipes: &[(String, Emptying)]) -> Option<Emptying> {
     if let Some(fluid) = crate::tank::potion_fluid(item) {
         return Some(Emptying {
@@ -72,8 +88,9 @@ pub fn contents(item: &str, recipes: &[(String, Emptying)]) -> Option<Emptying> 
             leftover: Some(Output::one("minecraft:glass_bottle")),
         });
     }
+    let whole = item;
     let item = crate::arm::item_id(item);
-    if let Some((_, e)) = recipes.iter().find(|(i, _)| i == item) {
+    if let Some((_, e)) = recipes.iter().find(|(i, _)| i == item || i == whole) {
         return Some(e.clone());
     }
     Fluid::of_bucket(item).map(|fluid| Emptying {
@@ -143,6 +160,7 @@ pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)], next: impl FnMut() ->
             d.processing = 0;
             return Tick::Idle;
         };
+        d.pouring = Some(e.fluid);
         let room = d
             .fluid
             .is_none_or(|(f, n)| f == e.fluid && n + e.amount <= CAPACITY);
@@ -188,12 +206,12 @@ pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)], next: impl FnMut() ->
 
 /// The fluid running out of the held item and how many ticks of its cycle are left, while the
 /// cycle counts down to the item's change (`ItemDrainRenderer`).
-pub fn running_out(d: &Drain, recipes: &[(String, Emptying)]) -> Option<(Fluid, i32)> {
-    let held = d.held.as_ref()?;
+pub fn running_out(d: &Drain) -> Option<(Fluid, i32)> {
+    d.held.as_ref()?;
     if !(6..FILLING_TIME).contains(&d.processing) {
         return None;
     }
-    Some((contents(&held.item, recipes)?.fluid, d.processing))
+    Some((d.pouring?, d.processing))
 }
 
 /// Drained by a pump: up to `amount`.
@@ -229,18 +247,18 @@ mod tests {
         let mut d = Drain::default();
         assert_eq!(insert(&mut d, "minecraft:water_bucket", 1, Dir::Up, &[]), 1);
         d.processing = FILLING_TIME;
-        assert_eq!(running_out(&d, &[]), None);
+        assert_eq!(running_out(&d), None);
         tick(&mut d, &[], || 0.0);
-        assert_eq!(running_out(&d, &[]), Some((Fluid::Water, FILLING_TIME - 1)));
+        assert_eq!(running_out(&d), Some((Fluid::Water, FILLING_TIME - 1)));
         // No room: the cycle starts over, tick after tick.
         d.fluid = Some((Fluid::Lava, 1));
         tick(&mut d, &[], || 0.0);
-        assert_eq!(running_out(&d, &[]), None);
+        assert_eq!(running_out(&d), None);
         d.fluid = None;
         while d.processing > 5 {
             tick(&mut d, &[], || 0.0);
         }
-        assert_eq!(running_out(&d, &[]), None);
+        assert_eq!(running_out(&d), None);
     }
 
     fn run(d: &mut Drain, recipes: &[(String, Emptying)], ticks: usize) -> Vec<Tick> {
@@ -423,6 +441,27 @@ mod tests {
         insert(&mut d, "minecraft:stone", 5, Dir::West, &[]);
         assert_eq!(d.held.as_ref().unwrap().count, 5);
         assert_eq!(run(&mut d, &[], 9), vec![Tick::Out(Dir::West)]);
+    }
+
+    #[test]
+    fn an_item_is_asked_for_only_as_it_is_emptied() {
+        let mut d = Drain::default();
+        assert_eq!(d.asks(), None);
+        insert(&mut d, "minecraft:water_bucket", 1, Dir::East, &[]);
+        let mut asked = Vec::new();
+        for t in 0..40 {
+            if let Some((item, empties)) = d.asks() {
+                asked.push((t, item.to_owned(), empties));
+            }
+            if tick(&mut d, &[], || 0.0) == Tick::Emptied {
+                break;
+            }
+        }
+        // As it comes to the middle, then every tick of the cycle, the last of which empties it.
+        let ticks: Vec<_> = asked.iter().map(|(t, _, _)| *t).collect();
+        assert_eq!(ticks, (3..=18).collect::<Vec<_>>());
+        assert!(asked.iter().all(|(t, _, empties)| *empties == (*t == 18)));
+        assert!(asked.iter().all(|(_, i, _)| i == "minecraft:water_bucket"));
     }
 
     #[test]

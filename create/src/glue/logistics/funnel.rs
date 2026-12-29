@@ -156,7 +156,7 @@ fn take_accepted(
         lv,
         &*from,
         |host, r| {
-            crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack())
+            crate::glue::items::filters::passes_on(host, filter.as_ref(), r.as_stack())
                 && onto.is_none_or(|onto| {
                     super::depot::accepts(dim, onto, &items::id_of(&*host, r.as_stack()))
                 })
@@ -378,7 +378,7 @@ fn push_what_fits(
     let refused = std::cell::Cell::new(false);
     let mut offers = items::offers(lv.host, &*from, |host, r| {
         let passes = filter.is_none()
-            || crate::glue::items::filters::passes(&*host, filter.as_ref(), r.as_stack());
+            || crate::glue::items::filters::passes_on(host, filter.as_ref(), r.as_stack());
         let other = holds.as_ref().is_some_and(|(held, _)| held != r);
         refused.set(refused.get() || passes && other);
         passes && !other

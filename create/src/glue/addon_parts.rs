@@ -1074,7 +1074,12 @@ mod tests {
                     ("test:part[needs=medium]", 2),
                     ("test:part[needs=fast]", 3),
                 ];
-                let (mut server, world) = TestServer::with_extra_states(&[], &states, |r| {
+                let own = [
+                    ("create:mechanical_mixer", 0),
+                    ("create:display_board[facing=north,waterlogged=false]", 0),
+                ];
+                let all = [&states[..], &own].concat();
+                let (mut server, world) = TestServer::with_extra_states(&[], &all, |r| {
                     crate::glue::kinetics::register_kinetics(r);
                     r.block_key("test:part");
                     let kind = r
@@ -1125,6 +1130,25 @@ mod tests {
                     });
                     assert_eq!(answers(16.0), [true, true, true, false]);
                     assert_eq!(answers(100.0), [true, true, true, false]);
+
+                    // Create's own ask for medium.
+                    crate::glue::config::set_rules(Default::default());
+                    for (z, (id, _)) in own.into_iter().enumerate() {
+                        let pos = [0, 64, 2 + z as i32];
+                        server.place(pos, id);
+                        let state = server.level().block(pos);
+                        with_world(|w| w.block_loaded(0, pos, state));
+                        let fast = |rpm: f32| {
+                            with_world(|w| {
+                                let part = KineticPart::shaft(Axis::X).generating(rpm, 8.0);
+                                w.dims[0].kinetics.set(pos, engine_part(part));
+                                w.dims[0].kinetics.solve(&mut Vec::new());
+                            });
+                            let lv = server.level();
+                            speed_requirement_fulfilled(&*lv.host, lv.level, pos)
+                        };
+                        assert_eq!([29.0, 30.0].map(fast), [Some(false), Some(true)], "{id}");
+                    }
                 });
             },
         );

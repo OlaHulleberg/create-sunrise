@@ -6578,8 +6578,11 @@ impl CreateWorld {
             self.set_creative_fluid(dim, pos, fluid);
             return;
         }
-        d.plumbing.creative.insert(pos, fluid);
-        d.plumbing.creative_changes.push(pos);
+        // Part of a tank, it has the tank's fluid; only an empty tank takes its own.
+        let empty = |(_, m): ([i32; 3], &crate::tank::Multi)| m.tank.fluid.is_none();
+        if fluid.is_some() && d.creative_tanks.get(pos).is_some_and(empty) {
+            self.set_creative_fluid(dim, pos, fluid);
+        }
     }
 
     /// `FluidTankBlockEntity.read` of a placed creative tank's `Window`: the tank it leads shows
@@ -16405,6 +16408,15 @@ mod tests {
         assert_eq!(w.dims[0].plumbing.creative.len(), 8);
         let saved = w.column_creative_tanks(0, 0, 0);
         assert_eq!(saved.len(), 1);
+        // A block printed into it without a fluid gives the tank's, whichever it says.
+        for own in [None, Some(crate::tank::Fluid::Lava)] {
+            w.read_creative_tank(0, [1, 1, 1], own, None);
+            assert!(w.dims[0].plumbing.creative.values().all(|f| *f == water));
+        }
+        // An empty tank takes what its last block brings.
+        assert!(w.set_creative_fluid(0, [0, 0, 0], None));
+        w.read_creative_tank(0, [1, 1, 1], water, None);
+        assert!(w.dims[0].plumbing.creative.values().all(|f| *f == water));
         // Its controller broken: the rest split and form again, each keeping the fluid.
         w.block_changed(0, [0, 0, 0], 10, 0);
         w.tick_fluid_entities(0, |_| None);

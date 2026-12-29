@@ -188,12 +188,26 @@ pub(in crate::glue) fn has_block_entity(host: &dyn Host, state: BlockState) -> b
 }
 
 /// Blocks a bracket goes on (`BracketedBlockEntityBehaviour`: shafts and cogs,
-/// `AbstractSimpleShaftBlock`; fluid pipes).
+/// `AbstractSimpleShaftBlock`; fluid pipes, with a window too, but no encased one).
 pub(in crate::glue) fn bracketed(b: Block) -> bool {
     matches!(
         b,
-        Block::Shaft | Block::Cogwheel | Block::LargeCogwheel | Block::FluidPipe
+        Block::Shaft
+            | Block::Cogwheel
+            | Block::LargeCogwheel
+            | Block::FluidPipe
+            | Block::GlassFluidPipe
     )
+}
+
+/// `BracketedBlockEntityBehaviour.isBracketPresent` of the block at `pos`.
+pub(in crate::glue) fn has_bracket(dim: usize, pos: [i32; 3]) -> bool {
+    DECOR.with_borrow(|d| d.get(&dim).is_some_and(|d| d.brackets.contains_key(&pos)))
+}
+
+/// Whether the block entity's data tells of a bracket, on either side.
+pub(in crate::glue) fn shows_bracket(data: &Compound) -> bool {
+    matches!(data.get(&BRACKET.into()), Some(crate::platform::Tag::String(s)) if s.modified_utf8_len() > 0)
 }
 
 /// Whether the placard at `pos` holds an item.
@@ -548,8 +562,7 @@ impl Subsystem for Decor {
     ) {
         let (o, n) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
         let mine = |b: Option<Block>| b.is_some_and(ours);
-        let bracket = o.is_some_and(bracketed)
-            && DECOR.with_borrow(|d| d.get(&dim).is_some_and(|d| d.brackets.contains_key(&pos)));
+        let bracket = o.is_some_and(bracketed) && has_bracket(dim, pos);
         if mine(o) || mine(n) || bracket {
             let kept = o.is_some_and(|b| crate::glue::empties(b, old, new, flags));
             let held = (o.filter(|_| o != n || kept))
@@ -705,6 +718,7 @@ impl Subsystem for Decor {
 }
 
 pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item, is_registered_bracket};
+pub(in crate::glue) use carried::{stage_clipboard, unlanded_clipboard};
 pub(crate) use girder_brackets::Finder as GirderFinder;
 pub(crate) use girders::add_family as add_girder_family;
 pub(crate) use hatch::FILTER as HATCH_FILTER;

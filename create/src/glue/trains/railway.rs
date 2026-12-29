@@ -1534,6 +1534,10 @@ fn probe_schedules(
                         .then(|| crate::glue::items::filter_screen::stack_of(&*lv.host, item))
                         .flatten()
                         .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
+                    // Tested at once: "less than" would pass before the items are asked.
+                    for s in &stacks {
+                        crate::glue::items::filters::ask_about(&mut *lv.host, s);
+                    }
                     stacks
                         .iter()
                         .filter(|s| {

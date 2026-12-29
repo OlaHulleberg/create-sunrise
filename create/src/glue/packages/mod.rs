@@ -67,6 +67,8 @@ use create_engine::package;
 use create_engine::port::{Out, Packaging, Target};
 use create_engine::pos::saturating_add as add;
 use inv::Inv;
+#[cfg(test)]
+pub(crate) use inv::insert_items;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use unpacking::Own;

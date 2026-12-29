@@ -170,6 +170,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
         Block::Cogwheel,
         Block::LargeCogwheel,
         Block::FluidPipe,
+        Block::GlassFluidPipe,
     ] {
         states::block_part(r, block, Bracketed);
     }
@@ -250,6 +251,7 @@ pub(super) fn use_bracket(
     };
     let (kind, target) = match block {
         Block::Shaft => (BracketKind::Shaft, info.axis),
+        Block::GlassFluidPipe => (BracketKind::Pipe, info.axis),
         Block::FluidPipe => {
             let state = lv.block_state(pos);
             let host = &*lv.host;
@@ -313,6 +315,8 @@ fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: PlayerRef) -> bool {
         return false;
     };
     removed_effect(lv, pos, b);
+    // `updateNeighbourShapes`: the pipes beside it may join it again.
+    crate::glue::fluids::look_around(dim, pos);
     with(dim, |d| d.shown.push(pos));
     girders::around(dim, pos);
     persist::mark_pos_unsaved(dim, pos);
@@ -689,6 +693,87 @@ mod tests {
                     }
                     super::super::saved::load_entity(&mut s.level(), POS, Block::Shaft, &old);
                     assert_eq!(bracket_at(POS).map(|b| b.block), Some(BracketBlock::Wooden));
+                });
+            },
+        );
+    }
+
+    /// `StraightPipeBlockEntity` has a bracket as a plain pipe's does, and
+    /// `EncasedPipeBlock` none.
+    #[test]
+    fn a_glass_pipe_takes_a_bracket_and_an_encased_one_none() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_glass_pipe_takes_a_bracket_and_an_encased_one_none",
+            || {
+                const GLASS: &str = "create:glass_fluid_pipe[axis=x,waterlogged=false]";
+                const ENCASED: &str = "create:encased_fluid_pipe[down=false,east=true,north=false,south=false,up=false,west=true]";
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(GLASS, 0), (ENCASED, 0)],
+                    &["create:metal_bracket"],
+                    |r| crate::glue::kinetics::register_kinetics(r),
+                );
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    let held = s.stack("create:metal_bracket", 2);
+                    s.act(PLAYER, Some(&held));
+                    let side = (POS, Dir::North.offset());
+                    s.place(POS, ENCASED);
+                    use_bracket(&mut s, (PLAYER, Hand::Main), side, BracketBlock::Metal);
+                    assert_eq!(bracket_at(POS), None);
+                    s.place(POS, GLASS);
+                    use_bracket(&mut s, (PLAYER, Hand::Main), side, BracketBlock::Metal);
+                    assert_eq!(bracket_at(POS).map(|b| b.kind), Some(BracketKind::Pipe));
+                    assert_eq!(s.carried(PLAYER), [("create:metal_bracket".to_owned(), 1)]);
+                    assert!(wrench(&mut s.level(), POS, player));
+                    assert_eq!(s.carried(PLAYER), [("create:metal_bracket".to_owned(), 2)]);
+                    assert_eq!(s.level().block_state(POS), Some(s.state(GLASS)));
+                });
+            },
+        );
+    }
+
+    /// `FluidPipeBlock.updateBlockState` and `canConnectTo`: a pipe with a bracket stays as it
+    /// is, and is joined only along its axis, until the bracket is off.
+    #[test]
+    fn a_bracket_keeps_a_pipe_straight() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_bracket_keeps_a_pipe_straight",
+            || {
+                const X: &str = "create:fluid_pipe[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=true]";
+                let states =
+                    states::tests::every_state("create:fluid_pipe", states::tests::PIPE, &[]);
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &states,
+                    &["create:metal_bracket"],
+                    |r| crate::glue::kinetics::register_kinetics(r),
+                );
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    let beside = [0, 64, 1];
+                    let ends = [[-1, 64, 0], [1, 64, 0]];
+                    for pos in ends.into_iter().chain([POS]) {
+                        s.place(pos, X);
+                    }
+                    s.place(beside, X);
+                    let held = s.stack("create:metal_bracket", 1);
+                    s.act(PLAYER, Some(&held));
+                    let up = (POS, Dir::Up.offset());
+                    use_bracket(&mut s, (PLAYER, Hand::Main), up, BracketBlock::Metal);
+                    let look = |s: &mut TestServer| {
+                        crate::glue::fluids::look_around(0, POS);
+                        crate::glue::fluids::look_around(0, beside);
+                        crate::glue::fluids::tick_pipe_shapes(&mut s.level());
+                    };
+                    look(&mut s);
+                    assert_eq!(s.blocks[&POS], s.state(X));
+                    assert_eq!(s.blocks[&beside], s.state(X), "joined along its axis only");
+                    assert!(ends.iter().all(|p| s.blocks[p] == s.state(X)));
+                    assert!(wrench(&mut s.level(), POS, player));
+                    look(&mut s);
+                    assert_ne!(s.blocks[&POS], s.state(X));
+                    assert_ne!(s.blocks[&beside], s.state(X));
                 });
             },
         );

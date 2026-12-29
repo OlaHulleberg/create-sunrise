@@ -1163,6 +1163,10 @@ impl ServerLevel<'_> {
         };
         let own = own_item(host, state);
         let acts_as = states::aliased(state);
+        // Written or not, it drops as what it holds (`decor::unlanded_clipboard`).
+        if state.block() == states::key(Block::Clipboard) {
+            return Vec::new();
+        }
         if acts_as.is_none() || own.is_none() {
             let name = acts_as.map_or(name, |block| format!("create:{}", block.name()));
             if let Some(items) = create_engine::block_item::loot(&name, prop) {

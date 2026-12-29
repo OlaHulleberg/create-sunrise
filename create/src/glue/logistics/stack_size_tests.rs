@@ -201,6 +201,23 @@ fn a_handler_fills_its_slots() {
     });
 }
 
+/// A package emptied into an inventory (`packages::inv::insert_items`).
+#[test]
+fn an_unpacked_stack() {
+    sized("an_unpacked_stack", |s| {
+        for stack in both(s) {
+            block(s, VAULT, create_engine::vault::SLOTS);
+            with_world(|w| w.tick_vaults(0));
+            let mut lv = s.level();
+            let vault = items::items_at(&mut lv, AT, None).unwrap();
+            let left = crate::glue::packages::insert_items(&mut lv, &vault, stack.clone());
+            assert_eq!(left, None);
+            assert_eq!(counts(s, create_engine::vault::SLOTS), [16, 16, 8]);
+            s.place(AT, "minecraft:air");
+        }
+    });
+}
+
 #[test]
 fn a_belt_takes_one_stack() {
     sized("a_belt_takes_one_stack", |s| {

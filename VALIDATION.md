@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Drains, words on displays, brackets, drops and the schematicannon (branch `fix/small-e3`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
+`8696f8fc` beside this branch with the same scripts unless said otherwise.
+
+- **Other mods' fluid items on drains (#1604)**, with a small test mod's canister (partly full, full, three in a stack, empty), flask, pouch that gives nothing
+  back and a gold block with a fluid, thrown on and by hand: main empties none, this branch all, with nothing lost or doubled. An item whose mod panics is
+  asked once, logged and left alone. The attribute filter "holds fluid" sorts ten items right (this branch, single player).
+- **Words in the reader's language (#1604)**: boards with a speed, a boiler, items and a fluid, lecterns with the first three, and a row of nixie tubes on a
+  piston, read in English, German and Japanese. On main units, boiler lines, "Notch's Head", lecterns and riding tubes stay English. A long label can be
+  cut on a boiler's board, as its column is as wide as the server's words, in Create too. (Main on the server only.)
+- **Played as #1607 left it**: an order in the stock keeper's own screen with stacks limited to 16 and raised to 99 (all counted), nixie tubes with
+  names, a narrow display board, and the roller's and a factory gauge's settings in German and Japanese.
+- **Tanks on a train at night (#1571)**, seven fluids beside each other: on main honey, tea and chocolate shine, on this branch only lava. Single player only.
+- **Goggles on a steam engine without steam (#1571)**: main shows "0su", this branch nothing. Single player only.
+- **Goggles through falling water (#1571)** show a water wheel's stats in both modes when it is in reach. Water that runs over a wall pushes the player out
+  of reach, and then nothing behind it, stone neither, is looked at.
+- **The seedling a bearing's harvester replants (#1571)**, nine structures on a server, 12 kills a run: it stood through all of them on 0.2.11, 0.2.12 and this
+  branch. It goes only when the arm stops and lands with its harvester in the seedling's cell, on 0.2.11 too. The arm's angle after each kill is the same on both.
+- **Schematicannon**: a schematic made for Java with a bracket and a copycat's material, both blocks tagged `create:safe_nbt` by a data pack (#1590). Neither main
+  nor this branch gave anything unpaid, in both modes. A printed creative tank three high (#1599): a pump at its last block gives water on this
+  branch and nothing on main.
+- **Brackets (#1401)** on plain, glass, encased, smart pipes and a pump, a tank set beside, the wrench, and breaking or encasing a bracketed pipe: glass takes
+  one now, a bracketed pipe stays straight, and each bracket comes back once. Water runs through bracketed glass. Tunnels side by side, against stone and
+  against glass look the same on both, as Create's rule for the flaps says.
+- **Drops (#1259)**: a written clipboard on a piston that lands on bedrock keeps its name and pages, on main it is blank. `/loot give … mine` of a shop's
+  cloth has the shop's settings, on main none. 24 printed factory gauges broken in the tick they print: a gauge without panels costs nothing and drops
+  itself, on both, as in Create.
+
+After the rebase onto `42257022`, this branch again: the train at night and the drain (single player) and the boards in three languages (server), all as before.
+New then, in both modes and three languages: "Departs in 19 Minutes" of a waiting train on a board and a lectern, the schedule given by hand (not
+beside main).
+
+**After review**: `client::speed_requirement_fulfilled` goes by the server's settings on a joined client. With `mediumSpeed` at 90 a mixer is
+too slow at 64 and 89 RPM and fast enough at 90, as the goggles say; before, 64 was fast enough. Played with a small addon on a server. Also
+played in review, survival with 20 health: a German and a Japanese player together at one board and lectern, the train at night and the idle
+engine on a server, a world of 0.2.12 opened here, there and here again, 324 fill levels through the "holds fluid" filter, brackets through
+explosions, pistons, `/clone` and casings, and clipboards and cloths broken in eleven ways: one each time.
+
+Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
+
 ## Riding on moving structures (#1421, #1470, #1457, #1462, #1317, #1469), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance; scenes were built in creative. Main (`bef713e6`) beside this branch with the

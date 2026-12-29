@@ -54,6 +54,7 @@ mod glow;
 mod goggles;
 pub(crate) mod handler;
 pub(crate) mod heaters;
+pub(crate) mod item_tanks;
 mod lava;
 pub(crate) mod machines;
 mod open_end;
@@ -423,6 +424,7 @@ impl Subsystem for Fluids {
     /// Pumps, drains and spouts run on their registration turn in that walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         handler::learn_others(&*lv.host);
+        item_tanks::learn_again(lv.host);
         crate::glue::items::filters::ask_items(lv.host);
         crate::glue::processing::recipes::read_pending_tags(&*lv.host);
         machines::drop_drained(lv);
@@ -1063,6 +1065,15 @@ fn flag(b: bool) -> &'static str {
 /// Vanilla's `Block.UPDATE_ALL`.
 fn all() -> BlockUpdateFlags {
     super::server::update_all()
+}
+
+/// The pipes beside `pos` look again which sides they join (`FluidPipeBlock.updateShape`).
+pub(crate) fn look_around(dim: usize, pos: [i32; 3]) {
+    with_world(|w| {
+        w.dims[dim]
+            .pipe_checks
+            .extend(create_engine::kinetics::Dir::ALL.map(|d| offset(pos, d)));
+    });
 }
 
 /// Deliver committed shape updates before the level starts scheduled ticks.

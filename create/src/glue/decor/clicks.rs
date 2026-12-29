@@ -293,7 +293,7 @@ fn use_placard(
         (Some(a), Some(b)) => {
             if create_engine::filter::FilterItem::of(&b.item().name(&*lv.host)).is_some() {
                 let f = filters::filter_of(&*lv.host, b);
-                filters::passes(&*lv.host, Some(&f), a)
+                filters::passes_on(lv.host, Some(&f), a)
             } else {
                 a.is_stackable_with(b)
             }
@@ -499,7 +499,7 @@ fn use_hatch(
         let id = stack.item().name(&*host);
         if !(create_engine::toolbox::fits_inside_container_items(&id, &config::rules())
             || create_engine::package::is_package(&id))
-            || !crate::glue::items::filters::passes(&*host, filter.as_ref(), stack)
+            || !crate::glue::items::filters::passes_on(host, filter.as_ref(), stack)
         {
             continue;
         }

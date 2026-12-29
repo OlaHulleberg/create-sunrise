@@ -747,5 +747,8 @@ API, and remove it once the API has it and the port uses it.
 - **A mod screen that pauses the game**: `mod_screen_open` doesn't (its docs say so), where Java's `Screen.isPauseScreen` does. The
   settings opened over the pause menu keep it paused, as a mod can stop the unpausing (`client_pause_change_pre`);
   opened by `/create overlay` they don't pause. To ask for: a choice in the call. sunrise-org/sunrise#8672.
+- **What a player reads whose version of the mod doesn't fit the server's**: Sunrise refuses them with `incompatible payload create:net
+  (Play): Version`, and a mod can neither change the text nor add to it. To ask for: a text of the mod's own, or a plain one that
+  names the mod and both versions. sunrise-org/sunrise#8353.
 
 More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.
