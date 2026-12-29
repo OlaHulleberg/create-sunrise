@@ -9,6 +9,36 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Carts, printing, loops and packages after a crash or restart (branch `fix/safe-carts-d5`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
+`9cd88452` beside this branch with the same scripts. The game was killed, items were counted from the files and again after opening. The table's cases but the
+deployer's, and six more random rounds, were played again on the last build, with main `4605161c` merged.
+
+| | Main | Now |
+|---|---|---|
+| A machine on a cart rides on after a save, then a kill (#1555) | cart, machine and 33 gold gone, both modes | there, both modes |
+| A storage interface empties a cart, then a kill | 33 gold in the chest and on the cart, both modes | once |
+| An interface fills a cart, then a kill, server | 33 gold gone in one of two runs | there |
+| A deployer on a cart prints, 8 kills in each mode | 7 stones too many once, 1 too many once | right each time |
+| A coupling whose player left before the kill | item gone, no coupling | both kept |
+| A cannon's stores after a save torn between two regions (#1628), three worlds, each opened twice and again after a save | single player 20 of 108 unpaid, server none | none of 108 in each mode |
+| A speed controller on a loop whose far end is away, turned up after a restart (#1474) | breaks off on the server, stays in single player | stays in both |
+
+- **Random kills**, three machines on carts at a time, moved, filled, emptied, picked up, the game killed at any moment and
+  about half the time again while the world opens. Here 30 rounds with 46 kills, 89 of 90 machines right; main 18 rounds with 28 kills, 51 of 54 right, the other three with items too many.
+  The one here was an item then: in the player's inventory as they left, put into a hopper over a chest, then the kill. The player and the chest both had it. Main
+  has it twice in 5 of 5 replays of that round, this branch too: the game writes the two at other moments (sunrise-org/sunrise#8575).
+- **Worlds of 0.2.12** with such carts under way open here and go on, and what is saved here opens in 0.2.12 again, both modes, with a kill between. One machine was
+  already lost in 0.2.12's own files.
+- **Cost** on the server, all carts moving, a save every 15 seconds, three alternating runs: 200 carts take 49.3 to 52.1 ms of the server's CPU time a tick, main 49.8 to 52.9. With 1 and 50 carts the
+  ticks last as long too (4.3 and 11.8 ms, main 4.2 and 11.8). The log is written three times at a save instead of once, up to 13 KB for 200 carts.
+- **Packages of megabytes (#1451)**, server: a component of the port's own with 3 MB on a sheet of paper in a chest disconnects the player who opens it, as a package does today. Left out again.
+- **Loops**: a motor turned round, and a gearshift inside the loop, did the same on main and here in both modes (one shaft of the second breaks, as its ends then oppose each other).
+  Of 20,000 random lines with restarts nine broke a part before and one does now. `tools/create-fuzz` allows eight of its nine cases by name; the ninth needs no allowance.
+  The Java side wasn't run: the engine of before #1483 stood in for it on those nine.
+
+Not played: two players at one cart, addons' stores, a real power cut (the game was killed, the machine wasn't).
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 
 Played with a throwaway addon (not committed): a directional point that answers `None` while its `on` property is `false`, beside one
